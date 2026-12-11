@@ -21,6 +21,16 @@ named in `AGENTS.md`; PATCH releases do not.
   did not create stays in force. The Scheduled row shows the last check, last attempt, the outcome
   (`updated <old>-><new>`, `refused: …`, `failed: …`) and the deployed head; a landed deploy is
   recorded by the next daemon start, because the restart kills the task that started it.
+- Mechanical merge repairs share one card per failure class. A blocked check is
+  classified (`pr_body`, `stated_counts`, `lint`, `hygiene`, a `rebase_clean`
+  conflict, else `other`); batchable classes join an unstarted backlog repair
+  card up to `[scheduler.repair_batch] batch_size` (default 4, `enabled` default
+  true) instead of one card per PR. The card names its class and members, the
+  authoring turn does one commit and push per branch with its own evidence, a
+  member needing judgement is dropped with a reason and its own card, and the
+  card closes `done` when every member is fixed, dropped or skipped. A batch
+  member's landing never retires the card working the others. `enabled = false`
+  keeps the per-PR cards exactly as before.
 - The PR reconcile pass keeps GitHub's merge queue full instead of landing one PR per merge-lane
   slot. Every open factory PR that is green, mergeable, non-draft and whose owner is done is
   enqueued in the same pass with `gh pr merge --merge --auto`, bounded by the free slots of

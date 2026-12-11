@@ -49,9 +49,9 @@ import threading
 import time
 from typing import Any, Callable
 
-from autofactory.config import FactoryConfig
+from autofactory.config import FactoryConfig, RepairBatchConfig
 from autofactory.db import FactoryDB
-from autofactory.models import Item, ItemKind, ItemStatus, Stage
+from autofactory.models import ConflictError, Item, ItemKind, ItemStatus, Stage
 
 
 # Bounded waits: a PR whose checks never settle must block, not hang the daemon.
@@ -341,6 +341,7 @@ def _prepare(
     remote = str(getattr(github, "remote", "") or "origin")
     base = str(getattr(github, "base_branch", "") or "main")
     repo_dir = Path(cfg.app.paths.repo_dir)
+    batch = _repair_batch_policy(cfg)
 
     # ---- 1. Resolve the PR: open, this origin, base main; pin the head sha.
     view = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", _GH_VIEW_FIELDS], repo_dir)
@@ -468,6 +469,7 @@ def _prepare(
                     fix_title=f"Rebase PR #{pr_number}",
                     fix_paths=paths,
                     fix_output=output,
+                    batch=batch,
                 )
             head_for_checks = _git_out(tree, "rev-parse", "HEAD")
             _record_step(
@@ -479,7 +481,8 @@ def _prepare(
 
         # ---- 3. The repo's local gate on the rebased tree: red never merges.
         gate_block = _gate_or_block(
-            db, item, merge, tree, pr_number, remote=remote, base=base, actor=actor
+            db, item, merge, tree, pr_number, remote=remote, base=base, actor=actor,
+            batch=batch,
         )
         if gate_block is not None:
             return gate_block
@@ -517,6 +520,7 @@ def _prepare(
                     step="push",
                     fix_title=f"Push the rebased PR #{pr_number}",
                     fix_output=_excerpt(proc),
+                    batch=batch,
                 )
             _record_step(db, item, actor=actor, step="push", status="ok",
                          detail=f"pushed {head_for_checks[:12]}")
@@ -645,6 +649,7 @@ def _merge(
             pr_number=pr_number,
             head_sha=head_sha,
             actor=actor,
+            batch=_repair_batch_policy(cfg),
         )
         if waited is not None:
             return waited
@@ -746,6 +751,7 @@ def _ci_wait_or_block(
     pr_number: int,
     head_sha: str,
     actor: str,
+    batch: RepairBatchConfig | None = None,
 ) -> tuple[MergeOutcome | None, list[str]]:
     """Wait for GitHub's checks on the gated head; no lock is held meanwhile."""
     ci_status, ci_detail, ci_urls = _wait_for_checks(gh_bin, pr_number, head_sha, repo_dir)
@@ -774,6 +780,7 @@ def _ci_wait_or_block(
             step="ci",
             fix_title=f"Fix failing CI on PR #{pr_number}",
             fix_output=ci_detail,
+            batch=batch,
         ), []
     _record_step(db, item, actor=actor, step="ci", status="ok", detail="green")
     return None, ci_urls
@@ -872,6 +879,7 @@ def _admit(
     remote = str(getattr(github, "remote", "") or "origin")
     base = str(getattr(github, "base_branch", "") or "main")
     repo_dir = Path(cfg.app.paths.repo_dir)
+    batch = _repair_batch_policy(cfg)
 
     again = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", "state,headRefOid"], repo_dir)
     again_state = str(again.get("state") or "")
@@ -931,6 +939,7 @@ def _admit(
                 step="merge",
                 fix_title=f"Finish the merge of PR #{pr_number}",
                 fix_output=_excerpt(proc),
+                batch=batch,
             )
         )
     final = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", "state,mergeCommit"], repo_dir)
@@ -1418,6 +1427,7 @@ def _gate_or_block(
     base: str,
     actor: str,
     detail: str = "green",
+    batch: RepairBatchConfig | None = None,
 ) -> MergeOutcome | None:
     """Pass the local gate on ``tree``; red blocks exactly like the rebase path.
 
@@ -1451,6 +1461,7 @@ def _gate_or_block(
         step="local_gate",
         fix_title=f"Fix the local gate on PR #{pr_number}",
         fix_output=gate_detail,
+        batch=batch,
     )
 
 
@@ -1476,6 +1487,7 @@ def _try_fast_merge(
     land (a local no-ff merge of the head with the current base), and the merge
     pins the gated head with ``--match-head-commit``.
     """
+    batch = _repair_batch_policy(cfg)
     try:
         view = _fast_view(gh_bin, pr_number, repo_dir)
     except MergeError as exc:
@@ -1530,6 +1542,7 @@ def _try_fast_merge(
             db, item, merge, tree, pr_number,
             remote=remote, base=base, actor=actor,
             detail=f"green on the no-ff merge tree {gated_tree[:12]}",
+            batch=batch,
         )
         if gate_block is not None:
             return gate_block
@@ -1580,6 +1593,7 @@ def _try_fast_merge(
                 actor=actor, step="ci",
                 fix_title=f"Fix failing CI on PR #{pr_number}",
                 fix_output=verdict_detail,
+                batch=batch,
             )
         if verdict != "green":
             _record_step(db, item, actor=actor, step="fast_path", status="skipped",
@@ -1879,6 +1893,120 @@ def pr_input_state(view: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+# A repair whose fix is mechanical shares one card with the same failure class;
+# a failing test or a code conflict always gets its own turn.
+REPAIR_BATCH_CLASSES = ("pr_body", "stated_counts", "lint", "hygiene", "rebase_clean")
+_MARKDOWN_SUFFIXES = (".md", ".mdx", ".rst")
+_REPAIR_CLASS_PATTERNS = (
+    ("pr_body", re.compile(r"pr[-_ ]?body|pull request template|six[- ]section", re.I)),
+    ("stated_counts", re.compile(r"stated|suite total|test_doc_hygiene|test count", re.I)),
+    ("hygiene", re.compile(r"hygiene|rfc1918|tracked address", re.I)),
+    ("lint", re.compile(r"\blint\b|ruff|bash-ism|biome|eslint", re.I)),
+)
+
+
+def classify_repair(reason: str, output: str = "", paths: tuple[str, ...] = ()) -> str:
+    """The mechanical failure class the blocking check names, or ``"other"``."""
+    text = f"{reason}\n{output}"
+    for klass, pattern in _REPAIR_CLASS_PATTERNS:
+        if pattern.search(text):
+            return klass
+    # A conflict in prose-only files carries counts and index rows, not code.
+    markdown = [str(path).lower().endswith(_MARKDOWN_SUFFIXES) for path in paths]
+    if "conflict" in text.lower() and markdown and all(markdown):
+        return "rebase_clean"
+    return "other"
+
+
+def merge_fix(item: Item) -> dict[str, Any]:
+    """The card's single-PR repair record, copied."""
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    fix = spec.get("merge_fix")
+    return dict(fix) if isinstance(fix, dict) else {}
+
+
+def repair_batch(item: Item) -> dict[str, Any]:
+    """The card's batch record (``{}`` for a single-PR repair), copied."""
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    batch = spec.get("merge_fix_batch")
+    return dict(batch) if isinstance(batch, dict) else {}
+
+
+def is_batch_repair(item: Item) -> bool:
+    """Whether one repair card carries several PRs."""
+    return bool(repair_batch(item))
+
+
+def repair_batch_members(item: Item) -> list[dict[str, Any]]:
+    members = repair_batch(item).get("members")
+    return [dict(m) for m in members if isinstance(m, dict)] if isinstance(members, list) else []
+
+
+def repair_class(item: Item) -> str:
+    """The card's failure class; a pre-batch card still records it."""
+    return str(repair_batch(item).get("class") or merge_fix(item).get("repair_class") or "other")
+
+
+def repair_member(item: Item, number: int) -> dict[str, Any]:
+    """The repair record for one PR: a batch member, else the single-PR record."""
+    for member in repair_batch_members(item):
+        if int(member.get("pr_number") or 0) == number:
+            return member
+    fix = merge_fix(item)
+    if int(fix.get("pr_number") or 0) == number:
+        return {
+            "pr_number": number,
+            "pr_url": str(fix.get("pr_url") or item.pr_url or ""),
+            "head_branch": str(fix.get("head_branch") or item.pr_branch or ""),
+            "head_sha": str(fix.get("head_sha") or ""),
+            "outcome": "",
+        }
+    return {}
+
+
+def repair_member_numbers(item: Item) -> list[int]:
+    """Every PR one repair card targets."""
+    numbers = [int(m.get("pr_number") or 0) for m in repair_batch_members(item)]
+    if not numbers:
+        numbers = [int(merge_fix(item).get("pr_number") or 0)]
+    if not any(numbers) and item.pr_url:
+        numbers = [_pr_number_from_url(item.pr_url)]
+    return [number for number in numbers if number > 0]
+
+
+def set_repair_member_outcome(
+    spec: dict[str, Any],
+    number: int,
+    outcome: str,
+    *,
+    reason: str = "",
+    evidence: str = "",
+    commit_sha: str = "",
+    card_id: str = "",
+) -> dict[str, Any]:
+    """A copy of ``spec`` with one batch member's per-PR outcome recorded."""
+    out = dict(spec) if isinstance(spec, dict) else {}
+    batch = dict(out.get("merge_fix_batch") or {})
+    members = [dict(m) for m in batch.get("members") or [] if isinstance(m, dict)]
+    for member in members:
+        if int(member.get("pr_number") or 0) != number:
+            continue
+        member.update(
+            {
+                "outcome": outcome,
+                "reason": reason[:500],
+                "evidence": evidence[:2000],
+                "commit_sha": commit_sha[:40],
+                "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+        )
+        if card_id:
+            member["card_id"] = card_id
+    batch["members"] = members
+    out["merge_fix_batch"] = batch
+    return out
+
+
 def repair_effectiveness(
     item: Item,
     cfg: FactoryConfig | None,
@@ -1959,6 +2087,80 @@ def repair_effectiveness(
     if verdict != "green":
         return False, f"repair_check_{verdict or 'unknown'}", evidence
     return True, "repair_effective", evidence
+
+
+def repair_batch_effectiveness(
+    item: Item,
+    cfg: FactoryConfig | None,
+    *,
+    db: FactoryDB | None = None,
+    prober: Callable[[int], dict[str, Any] | None] | None = None,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Prove every batch member is fixed-and-pushed, dropped or already merged.
+
+    A fixed member must be merged, or open with a head past the one recorded at
+    card creation and every check green. A dropped member must have its own
+    repair card. A skipped member must be merged or closed. Anything else fails
+    the card with the member named, so a partial batch is never a silent pass.
+    """
+    members = repair_batch_members(item)
+    if not members:
+        return False, "repair_batch_empty", {"members": []}
+
+    def probe(number: int) -> dict[str, Any] | None:
+        if prober is not None:
+            return prober(number)
+        if cfg is None:
+            return None
+        try:
+            return _gh_json(
+                str(getattr(cfg.app.github, "gh_binary", "") or "gh"),
+                ["pr", "view", str(number), "--json", REPAIR_VIEW_FIELDS],
+                Path(cfg.app.paths.repo_dir),
+            )
+        except (MergeError, OSError, subprocess.TimeoutExpired):
+            return None
+
+    evidence: list[dict[str, Any]] = []
+    for member in members:
+        number = int(member.get("pr_number") or 0)
+        outcome = str(member.get("outcome") or "")
+        entry: dict[str, Any] = {"pr_number": number, "outcome": outcome}
+        evidence.append(entry)
+        if not outcome:
+            return False, "repair_batch_member_unrecorded", {"members": evidence}
+        if outcome == "dropped":
+            card = db.get_item(str(member.get("card_id") or "")) if db is not None else None
+            if card is None or card.stage is Stage.RETIRED:
+                return False, "repair_batch_drop_card_missing", {"members": evidence}
+            continue
+        if outcome not in {"fixed", "skipped"}:
+            return False, "repair_batch_member_outcome_unknown", {"members": evidence}
+        view = probe(number)
+        if view is None:
+            return False, "repair_batch_probe_failed", {"members": evidence}
+        state = str(view.get("state") or "").upper()
+        new_head = str(view.get("headRefOid") or "")
+        verdict, detail = check_rollup_verdict(view.get("statusCheckRollup"))
+        entry.update({"state": state, "new_head": new_head, "check_verdict": verdict})
+        if outcome == "skipped":
+            if state in {"MERGED", "CLOSED"}:
+                continue
+            return False, "repair_batch_member_not_skipped", {"members": evidence}
+        old_head = str(member.get("head_sha") or "").strip()
+        entry["old_head"] = old_head
+        if state == "MERGED":
+            continue
+        if state != "OPEN":
+            return False, "repair_batch_member_not_open", {"members": evidence}
+        if not old_head:
+            return False, "repair_batch_member_head_unknown", {"members": evidence}
+        if not new_head or new_head == old_head:
+            return False, "repair_batch_member_head_unchanged", {"members": evidence}
+        if verdict != "green":
+            entry["check_detail"] = detail
+            return False, "repair_batch_member_check_not_green", {"members": evidence}
+    return True, "repair_batch_effective", {"members": evidence}
 
 
 def repair_supersession(
@@ -2124,6 +2326,100 @@ def _active_repair_item(
     return None
 
 
+def _repair_batch_policy(cfg: FactoryConfig | None) -> RepairBatchConfig | None:
+    scheduler = getattr(getattr(cfg, "app", None), "scheduler", None) if cfg else None
+    return getattr(scheduler, "repair_batch", None)
+
+
+def _batch_title(klass: str, members: list[dict[str, Any]]) -> str:
+    numbers = ", ".join(f"#{int(m.get('pr_number') or 0)}" for m in members)
+    return f"Repair {len(members)} PRs ({klass}): {numbers}"[:300]
+
+
+def _repair_member_record(item: Item, merge: dict[str, Any], paths: list[str] | tuple[str, ...], output: str) -> dict[str, Any]:
+    return {
+        "pr_number": int(merge.get("pr_number") or 0),
+        "pr_url": str(merge.get("pr_url") or item.pr_url or ""),
+        "merge_item_id": item.id,
+        "head_branch": str(merge.get("head_branch") or item.pr_branch or ""),
+        "head_sha": str(merge.get("head_sha") or ""),
+        "paths": [str(path) for path in paths],
+        "output": str(output)[:OUTPUT_EXCERPT],
+        "outcome": "",
+        "reason": "",
+        "evidence": "",
+    }
+
+
+def _adopt_into_batch(
+    db: FactoryDB,
+    klass: str,
+    member: dict[str, Any],
+    batch_size: int,
+    *,
+    item: Item,
+    actor: str,
+) -> str:
+    """Join an unstarted backlog repair card of ``klass`` that still has room."""
+    number = int(member.get("pr_number") or 0)
+    for host in db.list_items():
+        if (
+            host.id == item.id
+            or host.stage is not Stage.BACKLOG
+            or host.status is not ItemStatus.QUEUED
+            or not merge_fix(host)
+            or repair_class(host) != klass
+        ):
+            continue
+        members = repair_batch_members(host)
+        if not members:
+            fix = merge_fix(host)
+            members = [
+                {
+                    "pr_number": int(fix.get("pr_number") or 0),
+                    "pr_url": str(fix.get("pr_url") or host.pr_url or ""),
+                    "merge_item_id": str(fix.get("merge_item_id") or ""),
+                    "head_branch": str(fix.get("head_branch") or host.pr_branch or ""),
+                    "head_sha": str(fix.get("head_sha") or ""),
+                    "paths": list(fix.get("paths") or []),
+                    "output": str(fix.get("output") or ""),
+                    "outcome": "",
+                    "reason": "",
+                    "evidence": "",
+                }
+            ]
+        if any(int(m.get("pr_number") or 0) == number for m in members):
+            return host.id
+        if len(members) >= batch_size:
+            continue
+        members.append(member)
+        spec = dict(host.spec if isinstance(host.spec, dict) else {})
+        spec["merge_fix_batch"] = {"class": klass, "members": members}
+        try:
+            updated = db.update_item(
+                host.id,
+                expected_version=host.version,
+                spec=spec,
+                title=_batch_title(klass, members),
+                actor=actor,
+            )
+        except ConflictError:
+            continue
+        db.append_event(
+            "item",
+            host.id,
+            "item.repair_batch_joined",
+            actor=actor,
+            payload={
+                "class": klass,
+                "pr_number": number,
+                "members": [int(m.get("pr_number") or 0) for m in members],
+            },
+        )
+        return updated.id
+    return ""
+
+
 def _block(
     db: FactoryDB,
     item: Item,
@@ -2135,12 +2431,21 @@ def _block(
     fix_title: str = "",
     fix_paths: list[str] | tuple[str, ...] = (),
     fix_output: str = "",
+    batch: RepairBatchConfig | None = None,
 ) -> MergeOutcome:
     """Block the item with the exact reason; one maintenance item owns a technical fix."""
     fix_item_id = ""
     if fix_title:
         fix_item_id = _ensure_fix_item(
-            db, item, merge, title=fix_title, paths=fix_paths, output=fix_output, actor=actor
+            db,
+            item,
+            merge,
+            title=fix_title,
+            paths=fix_paths,
+            output=fix_output,
+            actor=actor,
+            reason=reason,
+            batch=batch,
         )
     merge = {
         **merge,
@@ -2174,14 +2479,27 @@ def ensure_merge_fix_item(
     paths: list[str] | tuple[str, ...] = (),
     output: str = "",
     actor: str = "policy",
+    reason: str = "",
+    batch: RepairBatchConfig | None = None,
+    force_new: bool = False,
 ) -> str:
     """Create (or reuse) the PR's repair card — the merge worker's own helper.
 
     The merge-queue policy re-uses this seam when a blocked job is red without a
-    repair card, so the card is identical to the one a merge run creates.
+    repair card, so the card is identical to the one a merge run creates. With a
+    batch policy a mechanical repair joins an unstarted card of its class.
     """
     return _ensure_fix_item(
-        db, item, merge, title=title, paths=paths, output=output, actor=actor
+        db,
+        item,
+        merge,
+        title=title,
+        paths=paths,
+        output=output,
+        actor=actor,
+        reason=reason,
+        batch=batch,
+        force_new=force_new,
     )
 
 
@@ -2194,23 +2512,44 @@ def _ensure_fix_item(
     paths: list[str] | tuple[str, ...],
     output: str,
     actor: str,
+    reason: str = "",
+    batch: RepairBatchConfig | None = None,
+    force_new: bool = False,
 ) -> str:
     """Create (once per PR) the maintenance item that owns the technical fix."""
     pr_number = int(merge.get("pr_number") or 0)
+    klass = classify_repair(reason, output, tuple(str(p) for p in paths))
+    member = _repair_member_record(item, merge, paths, output)
+    if (
+        batch is not None
+        and batch.enabled
+        and klass in REPAIR_BATCH_CLASSES
+        and not force_new
+    ):
+        adopted = _adopt_into_batch(
+            db,
+            klass,
+            member,
+            max(1, int(batch.batch_size)),
+            item=item,
+            actor=actor,
+        )
+        if adopted:
+            return adopted
     fix_id = f"item-merge-fix-pr-{pr_number}"
     held = db.get_item(fix_id)
-    if held is not None and held.stage is not Stage.RETIRED:
+    if held is not None and held.stage is not Stage.RETIRED and not force_new:
         return held.id
     if held is not None:
-        # An operator retired the old repair card: a later genuine repair needs
-        # a fresh card, because retired is terminal. The new id keeps the per-PR
-        # identity and adds the merge attempt's version.
+        # An operator retired the old repair card, or a batch member was
+        # dropped: a fresh card is needed, because retired is terminal. The new
+        # id keeps the per-PR identity and adds the merge attempt's version.
         base = f"{fix_id}-r{int(item.version or 1)}"
         fix_id = base
         bump = 0
         while True:
             held = db.get_item(fix_id)
-            if held is None or held.stage is not Stage.RETIRED:
+            if held is None or held.stage is Stage.RETIRED:
                 break
             bump += 1
             fix_id = f"{base}.{bump}"
@@ -2236,6 +2575,7 @@ def _ensure_fix_item(
                 "head_sha": str(merge.get("head_sha") or ""),
                 "paths": [str(path) for path in paths],
                 "output": str(output)[:OUTPUT_EXCERPT],
+                "repair_class": klass,
             },
             # The repair pushes onto the PR's own branch: no second PR to merge.
             "support": {"repair_branch": head_branch} if head_branch else {},
