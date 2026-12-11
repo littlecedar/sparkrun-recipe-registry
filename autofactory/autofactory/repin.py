@@ -428,7 +428,7 @@ def evidence(db: Any, item: Any) -> dict[str, Any]:
     if pin:
         block["pin"] = pin
     group = group_of(item)
-    if group:
+    if group and is_linked(item):
         owner_id = str(group.get("owner") or "").strip()
         owner = db.get_item(owner_id) if owner_id else None
         owner_pin = pin_of(owner) if owner is not None else None
