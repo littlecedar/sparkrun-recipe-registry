@@ -328,20 +328,21 @@ def _module_file(module: str) -> Path:
 
 
 def cite(module: str, symbol: str, in_class: str = "") -> str:
-    """``package/file.py:line`` for a function/class, verified; optional class scope."""
+    """``package/file.py::symbol`` for a function/class, verified; optional class scope."""
     path = _module_file(module)
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    anchor = path.relative_to(PROJECT).as_posix()
     stack = list(tree.body)
     while stack:
         node = stack.pop(0)
         if isinstance(node, ast.ClassDef) and node.name == in_class:
             for member in node.body:
                 if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name == symbol:
-                    return f"{path.relative_to(PROJECT).as_posix()}:{member.lineno}"
+                    return f"{anchor}::{in_class}.{symbol}"
             raise SystemExit(f"appmap: cite target vanished: {module}:{in_class}.{symbol}")
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if not in_class and node.name == symbol:
-                return f"{path.relative_to(PROJECT).as_posix()}:{node.lineno}"
+                return f"{anchor}::{symbol}"
             stack.extend(node.body)
         elif isinstance(node, ast.If):
             stack.extend(node.body + node.orelse)
@@ -462,7 +463,7 @@ def api_rows(path: Path | None = None) -> list[tuple[str, ...]]:
                     for value in values:
                         if isinstance(value, str) and value.startswith("/api"):
                             for method in methods:
-                                rows.append((method, f"`{value}`", f"autofactory/api.py:{sub.lineno}", "yes" if method != "GET" else "no"))
+                                rows.append((method, f"`{value}`", "autofactory/api.py::_dispatch", "yes" if method != "GET" else "no"))
             # dynamic families: parts[1] == "segment"
             for sub in ast.walk(node.test):
                 if (isinstance(sub, ast.Compare) and isinstance(sub.left, ast.Subscript)
@@ -479,7 +480,7 @@ def api_rows(path: Path | None = None) -> list[tuple[str, ...]]:
                         == ["api", "gaps"]):
                     families.add("gaps")
     # regex routes assigned to a name, then matched in a later if
-    regex_vars: dict[str, tuple[str, int]] = {}
+    regex_vars: dict[str, str] = {}
     for node in ast.walk(dispatch):
         if isinstance(node, ast.Assign) and len(node.targets) == 1 \
                 and isinstance(node.targets[0], ast.Name) \
@@ -487,7 +488,7 @@ def api_rows(path: Path | None = None) -> list[tuple[str, ...]]:
                 and node.value.func.attr == "fullmatch" and node.value.args:
             pattern = node.value.args[0]
             if isinstance(pattern, ast.Constant) and isinstance(pattern.value, str):
-                regex_vars[node.targets[0].id] = (pattern.value, node.lineno)
+                regex_vars[node.targets[0].id] = pattern.value
     for node in ast.walk(dispatch):
         if not isinstance(node, ast.If):
             continue
@@ -496,15 +497,15 @@ def api_rows(path: Path | None = None) -> list[tuple[str, ...]]:
             continue
         for method in _methods(node.test) or ["*"]:
             for var in named:
-                pattern, line = regex_vars[var]
-                rows.append((method, f"`{pattern}`", f"autofactory/api.py:{line}", "yes" if method != "GET" else "no"))
+                pattern = regex_vars[var]
+                rows.append((method, f"`{pattern}`", "autofactory/api.py::_dispatch", "yes" if method != "GET" else "no"))
 
     for segment in sorted(families):
         if segment not in API_DYNAMIC:
             raise SystemExit(f"appmap: dynamic API family /api/{segment} has no curated row")
         for method, pattern, mutates in API_DYNAMIC[segment]:
-            line = _guard_line(dispatch, segment)
-            rows.append((method, f"`{pattern}`", f"autofactory/api.py:{line}", "yes" if mutates else "no"))
+            anchor = _guard_anchor(dispatch, segment)
+            rows.append((method, f"`{pattern}`", anchor, "yes" if mutates else "no"))
     for segment in API_DYNAMIC:
         if segment not in families:
             raise SystemExit(f"appmap: curated dynamic API family /api/{segment} vanished from api.py")
@@ -512,7 +513,7 @@ def api_rows(path: Path | None = None) -> list[tuple[str, ...]]:
     return sorted(set(rows))
 
 
-def _guard_line(dispatch: ast.AST, segment: str) -> int:
+def _guard_anchor(dispatch: ast.AST, segment: str) -> str:
     for node in ast.walk(dispatch):
         if not (isinstance(node, ast.Compare) and isinstance(node.left, ast.Subscript)
                 and isinstance(node.left.value, ast.Name) and node.left.value.id == "parts"):
@@ -520,11 +521,11 @@ def _guard_line(dispatch: ast.AST, segment: str) -> int:
         if isinstance(node.left.slice, ast.Constant) and node.left.slice.value == 1:
             for op, comp in zip(node.ops, node.comparators):
                 if isinstance(op, ast.Eq) and isinstance(comp, ast.Constant) and comp.value == segment:
-                    return node.lineno
+                    return f"autofactory/api.py::_dispatch[{segment}]"
         if isinstance(node.left.slice, ast.Slice) and isinstance(node.comparators[0], ast.List):
             values = [e.value for e in node.comparators[0].elts if isinstance(e, ast.Constant)]
             if values == ["api", segment]:
-                return node.lineno
+                return f"autofactory/api.py::_dispatch[{segment}]"
     raise SystemExit(f"appmap: no parts guard for {segment}")
 
 
@@ -601,7 +602,6 @@ def _view_info() -> dict[str, dict]:
     info = {}
     for name, fn in fns.items():
         info[name] = {
-            "line": fn.lineno,
             "csrf_exempt": any(
                 ast.unparse(d).endswith("csrf_exempt") for d in fn.decorator_list
             ),
@@ -654,7 +654,7 @@ def urlconf_rows() -> list[tuple[str, ...]]:
         rows.append((
             f"`{shown}`",
             f"`{name or view_name}`",
-            f"`{view_name}` autofactory/webdjango/views.py:{meta['line']}",
+            f"`{view_name}` autofactory/webdjango/views.py::{view_name}",
             csrf,
             "write" if writes else "read",
         ))
@@ -708,7 +708,7 @@ def page_rows() -> list[tuple[str, ...]]:
         writes = any(m != "GET" for m, _ in meta["calls"])
         rows.append((
             f"`{page}`", f"`/{pattern}`",
-            f"`{view}` autofactory/webdjango/views.py:{meta['line']}",
+            f"`{view}` autofactory/webdjango/views.py::{view}",
             PAGE_SHOWS[page], f"{group}: {label}", meta["calls"], "write" if writes else "read",
         ))
     shared = set.intersection(*(set(row[5]) for row in rows)) if rows else set()
@@ -756,7 +756,7 @@ def scheduled_rows() -> list[tuple[str, ...]]:
         calls, spend, nodes = TASK_INFO[name]
         rows.append((
             f"`{name}`", str(spec["interval_s"]) + "s",
-            f"`{handler.__name__}` {Path(inspect.getsourcefile(handler)).relative_to(PROJECT).as_posix()}:{inspect.getsourcelines(handler)[1]}",
+            f"`{handler.__name__}` {Path(inspect.getsourcefile(handler)).relative_to(PROJECT).as_posix()}::{handler.__name__}",
             calls, spend, nodes,
         ))
     unknown = set(registry) - set(TASK_SPECS)
@@ -807,7 +807,7 @@ def tui_rows() -> list[tuple[str, ...]]:
             if bindings:
                 raise SystemExit(f"appmap: TUI screen {node.name!r} has no curated purpose")
             continue
-        rows.append((f"`{node.name}`", f"autofactory/tui.py:{node.lineno}",
+        rows.append((f"`{node.name}`", f"autofactory/tui.py::{node.name}",
                      ", ".join(bindings) or "—", TUI_INFO[node.name]))
     for name in TUI_INFO:
         if not any(r[0] == f"`{name}`" for r in rows):
