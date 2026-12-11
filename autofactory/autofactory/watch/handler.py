@@ -32,6 +32,7 @@ from autofactory.models import TERMINAL_STAGES
 from autofactory.watch import decisions, repairs, suppressions
 from autofactory.watch.detectors import Finding, detectors, suppression_reason
 from autofactory.watch.evidence import (
+    ABSENCE_GRACE_S,
     BOOT_SILENCE_S,
     CONTAINER_SCAN_EVENT,
     collect_run_evidence,
@@ -210,11 +211,12 @@ def _settings_snapshot(ctx: Any) -> dict[str, Any]:
     }
 
 
-def prior_container_scan(db: Any, run_id: str) -> tuple[str, int]:
-    """The last recorded container scan for a run: ``(state, absent_scans)``.
+def prior_container_scan(db: Any, run_id: str) -> tuple[str, int, str]:
+    """The last recorded container scan for a run: ``(state, absent_scans, seen_at)``.
 
-    History is best-effort: an unreadable event log returns ``("", 0)``, which
-    starts a fresh absence run rather than inventing one.
+    ``seen_at`` is the run's first sighting of its container, empty when it was
+    never seen.  History is best-effort: an unreadable event log returns
+    ``("", 0, "")``, which starts a fresh absence run rather than inventing one.
     """
     try:
         rows = db.list_recent_events(
@@ -224,14 +226,18 @@ def prior_container_scan(db: Any, run_id: str) -> tuple[str, int]:
             limit=1,
         )
     except Exception:  # noqa: BLE001 - history is best-effort, never a crash
-        return "", 0
+        return "", 0, ""
     if not rows:
-        return "", 0
+        return "", 0, ""
     payload = rows[-1].payload if isinstance(rows[-1].payload, dict) else {}
     try:
-        return str(payload.get("state") or ""), max(0, int(payload.get("absent_scans") or 0))
+        return (
+            str(payload.get("state") or ""),
+            max(0, int(payload.get("absent_scans") or 0)),
+            str(payload.get("seen_at") or ""),
+        )
     except (TypeError, ValueError):
-        return str(payload.get("state") or ""), 0
+        return str(payload.get("state") or ""), 0, str(payload.get("seen_at") or "")
 
 
 def record_container_scans(db: Any, snapshot: dict[str, Any]) -> None:
@@ -248,9 +254,11 @@ def record_container_scans(db: Any, snapshot: dict[str, Any]) -> None:
         if not state:
             continue
         streak = max(0, int(proof.get("absent_scans") or 0))
+        seen_at = str(proof.get("seen_at") or "")
         if (
             state == str(proof.get("prior_scan_state") or "")
             and streak == max(0, int(proof.get("prior_absent_scans") or 0))
+            and bool(seen_at) == bool(proof.get("prior_seen_at"))
         ):
             continue
         nodes = tuple(str(node) for node in (proof.get("node_ids") or ()))
@@ -263,6 +271,8 @@ def record_container_scans(db: Any, snapshot: dict[str, Any]) -> None:
                 payload={
                     "state": state,
                     "absent_scans": streak,
+                    "seen": bool(seen_at),
+                    "seen_at": seen_at,
                     "task_id": str(proof.get("task_id") or ""),
                     "nodes": list(nodes),
                     "detail": container_scan_text(state, streak, nodes),
@@ -284,12 +294,13 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     by_id = {str(item.get("id")): item for item in items}
     watch_cfg = getattr(getattr(getattr(ctx, "cfg", None), "app", None), "watch", None)
     silence_s = float(getattr(watch_cfg, "boot_silence_s", BOOT_SILENCE_S))
+    grace_s = float(getattr(watch_cfg, "absence_grace_s", ABSENCE_GRACE_S))
     evidence: dict[str, Any] = {}
     for run in open_runs:
         item = by_id.get(str(run.get("item_id")))
         if item is None:
             continue
-        prior_state, prior_absent = prior_container_scan(db, str(run.get("id")))
+        prior_state, prior_absent, prior_seen_at = prior_container_scan(db, str(run.get("id")))
         try:
             proof = collect_run_evidence(
                 db,
@@ -301,6 +312,8 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
                 silence_s=silence_s,
                 prior_absent=prior_absent,
                 prior_scan_state=prior_state,
+                prior_seen_at=prior_seen_at,
+                absence_grace_s=grace_s,
             )
         except Exception as exc:  # noqa: BLE001 - coverage gap, never a crash
             proof = None

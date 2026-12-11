@@ -194,6 +194,18 @@ def dead_run(snapshot: dict[str, Any]) -> list[Finding]:
                     state="quiet",
                 )
             )
+        elif verdict == "never_appeared":
+            # Past the boot grace with no sighting: a warning an operator reads,
+            # never a critical (and so never a repair).
+            out.append(
+                Finding(
+                    "dead_run",
+                    "warn",
+                    subject,
+                    f"never_appeared|{proof.get('task_id') or ''}",
+                    dict(proof),
+                )
+            )
         elif verdict == "unresolvable":
             out.append(
                 Finding(

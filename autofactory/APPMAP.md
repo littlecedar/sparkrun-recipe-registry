@@ -545,6 +545,7 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[gc]` | `dry_run` | `False` | Report without deleting |
 | `[watch]` | `shared_checkout_path` | `~/src/sparkrun-recipe-registry` | Shared clone the off-main detector reads |
 | `[watch]` | `boot_silence_s` | `150.0` | Boot silence that marks a child stalled |
+| `[watch]` | `absence_grace_s` | `900.0` | Never-seen run before the warning |
 | `[watch]` | `gap_drain_alert_s` | `21600.0` | Drain time before a gap warning |
 | `[watch.decisions]` | `timeout_s` | `900` | One watch decision's wall clock |
 | `[watch.decisions]` | `budget_usd` | `0.25` | One decision's dollar bound |

@@ -904,6 +904,15 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- The watch ladder no longer kills a healthy boot in its pre-container window. Absence is death
+  only for a run whose container was actually seen: a `found` scan or a heartbeat frame with the
+  container up records the first sighting (`seen_at`, persisted on the run's `watch.container_scan`
+  event, read back by the next pass), and both absence rules — two consecutive absent scans and a
+  heartbeat `ctr=absent` — wait for it. A run never seen is `unknown` (no finding) and, past
+  `[watch] absence_grace_s` (default 900 s) of running, a `never_appeared` warn finding an operator
+  reads, never a critical and never a repair. The scan's node list now keeps the heartbeat frame's
+  own lease order instead of sorting it, so an ordered or partial rank set can no longer swap
+  node↔rank and fake an absence.
 - A support item that recorded a deploy wait under one build is no longer
   stranded after that deploy: each wait carries the build identity (`git
   HEAD`), startup clears every wait whose build differs from the running one

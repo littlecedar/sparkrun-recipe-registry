@@ -922,6 +922,14 @@ class RolesAndWatchConfigTests(unittest.TestCase):
         self.assertEqual(omp.configured_budgets, frozenset({"fit"}))
         self.assertEqual(omp.configured_models, frozenset({"backlog"}))
 
+    def test_the_absence_grace_defaults_and_refuses_a_non_positive_value(self) -> None:
+        self.assertEqual(self._load().watch.absence_grace_s, 900.0)
+        self.assertEqual(
+            self._load("[watch]\nabsence_grace_s = 60\n").watch.absence_grace_s, 60.0
+        )
+        with self.assertRaisesRegex(ConfigError, "watch.absence_grace_s"):
+            self._load("[watch]\nabsence_grace_s = 0\n")
+
     def test_a_misspelled_decision_key_refuses_start(self) -> None:
         with self.assertRaisesRegex(ConfigError, "watch.decisions"):
             self._load("[watch.decisions]\nturns = 5\n")
