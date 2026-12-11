@@ -316,8 +316,13 @@ candidate, its reference scan and the estimated bytes; no separate timer exists.
 
 Scheduled tasks are in-daemon periodic work, never systemd timers and never a shell command. The
 seeded rows are `deploy-check` (hourly), `discovery` (hourly, the sole Discovery driver),
-`gc-sweep` (hourly, `[gc]`-seeded), `recipe-updates` (daily, 3600 s timeout, due at startup) and
-`watch` (300 s, 300 s timeout, due at startup; report-only until a live pass is compared).
+`gc-sweep` (hourly, `[gc]`-seeded), `recipe-updates` (daily, 3600 s timeout, due at startup)
+`watch` (300 s, 300 s timeout, due at startup; report-only until a live pass is compared) and
+`repo_sync` (600 s, `[repo_sync]`-seeded, disabled until a host sets `enabled`; returns a clean
+clone to the configured branch with `git switch` — `restored-from:<name>` — and never touches an
+off-branch dirty clone, then fetches into `refs/autofactory/repo-sync/<branch>` and only ever
+`git merge --ff-only`s a clean, on-branch, strictly-behind clone; every other state is refused with
+a reason and no write).
 A row
 in `scheduled_tasks` carries `interval_s` (≥60), `timeout_s`, `enabled`, `next_run_at` and the last
 outcome; `events` carries history. `ScheduledTaskRunner.pass_due` claims due rows in one transaction
@@ -476,7 +481,7 @@ Module map:
 | `recipe_index.py` | Discovery dedupe against the tracked tree: scans `recipes/**` and `attic/**` into model/served/family identities and ranks candidate matches (shipped before archived) |
 | `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
-| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, plus the daily `recipe-updates` census |
+| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
@@ -759,7 +764,8 @@ one when its size changed.
   scheduled deploy check, and `autofactory deploy check`; `bin/autofactory-deploy` is the only
   writer that clears it.
 - `autofactory/scheduled.py` — scheduled-task model, handler registry, one-worker runner,
-  timeout/backoff; `autofactory/deploycheck.py` — the hourly deployed-vs-origin handler.
+  timeout/backoff; `autofactory/deploycheck.py` — the hourly deployed-vs-origin handler;
+  `autofactory/reposync.py` — the shared-clone restore + fast-forward handler.
 - `autofactory/spend.py` — the spend ledger windows, budget document and its enforcement state.
 - `autofactory/prompts/*.md` — stage contracts; output schemas are enforced by `omp_runner.py`.
 - `docs/ARCHITECTURE.md` — authoritative module/gate/state contracts; read before structural changes.

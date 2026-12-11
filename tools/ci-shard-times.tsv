@@ -271,6 +271,7 @@ ms	tests	kind	unit
 224	15	module	tests.test_repin_autonomy
 355	25	module	tests.test_repin_ingest
 970	25	module	tests.test_repin_pipeline
+1225	14	module	tests.test_reposync
 4620	12	module	tests.test_reservation_priority
 10620	18	module	tests.test_resolver
 10156	18	class	tests.test_resolver.ResolverTests
