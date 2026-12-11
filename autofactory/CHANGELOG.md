@@ -316,6 +316,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Every operator-facing fence path now produces an operator-class hold. `tools/fleet-fence.py
+  fence` on a human's terminal mints and sends the same single-use 120 s
+  `X-Autofactory-Operator` token `autofactory fleet fence` spends; a piped or agent session, or a
+  non-loopback endpoint whose database is not the daemon's, sends none and stays agent-class. The
+  fleet page and the CLI help now state that operator-class records intent, not authority: any
+  same-UID process can post to the loopback API, so it is not a security boundary.
 - The Discovery card's Reject button posts to its own item endpoint again. The buttons are named
   `action`, so `form.action` resolved to a `RadioNodeList` and the board received
   `POST /board/discovery/[object RadioNodeList]`; the card's script now reads a server-rendered

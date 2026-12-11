@@ -32,6 +32,10 @@
     <input name="ttl_s" type="number" value="3600" min="60" required />
     <input name="reason" placeholder="reason" value="manual reservation" required />
     <button type="submit">Reserve</button>
+    <p class="meta">A request from this page is <strong>operator-class</strong>: it
+    outranks every agent hold in the schedule. That class records intent, not
+    authority — any process running as the same user can post to the loopback
+    API, so it is not a security boundary.</p>
   </form>
   <form class="card" method="post" action="{% url 'board_fence_create' %}">
     {% csrf_token %}
@@ -60,6 +64,10 @@
     <input name="workload_healthy_check" placeholder="command proving it is healthy" />
     <input name="workload_port" type="number" min="1" max="65535" placeholder="port (optional)" />
     <button type="submit">Fence Nodes</button>
+    <p class="meta">A fence from this page is <strong>operator-class</strong> while it
+    waits for busy nodes: it outranks every agent hold. That class records intent,
+    not authority — any process running as the same user can post to the loopback
+    API, so it is not a security boundary.</p>
   </form>
 </div>
 

@@ -1929,6 +1929,13 @@ the tool refuses rather than write into a state no scheduler reads. Nodes may be
 fleet files name them (`node-31`, `.31`, or an address form): they resolve by their last numeric
 component against the daemon's own node ids.
 
+**`fence` is operator-class on a human's terminal.** It mints the same single-use 120 s
+`X-Autofactory-Operator` token `autofactory fleet fence` spends, into the loopback daemon's own
+database, so a fence queued behind busy nodes outranks agent holds. A piped or agent session has no
+tty, so its fence stays agent-class; a non-loopback endpoint mints nothing because the row must
+land in the daemon's database. The class is an intent marker, not a security boundary: any
+same-UID process can write the same row.
+
 **What is written.** The tool never writes local state: `fence` checks the fleet sources and
 `POST`s one permanent fence with the workload, reason and actor; `release` `DELETE`s only the fence
 whose node set is exactly those nodes (recorded in the daemon's `fence_audit_log`). A `production`

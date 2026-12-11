@@ -28,8 +28,14 @@ The endpoint is `--url`, else `AUTOFACTORY_URL`, else `AUTOFACTORY_BOARD_API_URL
 named the way the fleet files name them (`node-31`, `.31`, or an address form): they resolve by their
 last numeric component against the daemon's own node ids.
 
+`fence` is operator-class on a human's terminal against a loopback daemon (it mints the same 120 s
+single-use token `autofactory fleet fence` spends); a piped or agent session is agent-class.  The
+class records intent, not authority: any same-UID process can write the token row, so it is not a
+security boundary.
+
 Exit: 0 done (or not fenced, for `check`), 2 refused here or the daemon cannot be proven to
-have taken the write (fail closed), 3 `check` found a fence.  Stdlib only, like every tool here.
+have taken the write (fail closed), 3 `check` found a fence.  Standard library plus the sibling
+`autofactory` core (itself dependency-free).
 """
 
 from __future__ import annotations
@@ -44,6 +50,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 #: This session's untracked fleet file (`research:` list); absent on a clone with no fleet set.
@@ -86,11 +93,42 @@ def endpoint(given: str | None) -> str:
     return url
 
 
-def request(url: str, method: str, path: str, body: dict | None = None) -> dict:
+def _interactive_terminal() -> bool:
+    """True only on a human's terminal; an agent session has no tty to prove."""
+    return bool(sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def mint_operator_token(url: str) -> str | None:
+    """Mint the 120 s single-use token `fence` spends on operator priority.
+
+    The row is written to the daemon host's own database, exactly as
+    ``autofactory fleet fence`` does; the daemon consumes it once and never
+    infers the class from the transport. Only a human terminal on a loopback
+    daemon can mint, so an agent session's fence stays agent-class. This is an
+    intent marker, not a security boundary: any same-UID process can write the
+    same row.
+    """
+    if not _interactive_terminal():
+        return None
+    if (urlsplit(url).hostname or "").lower() not in {"127.0.0.1", "localhost", "::1"}:
+        return None
+    sys.path.insert(0, str(REPO / "autofactory"))
+    try:
+        from autofactory.cli import _mint_operator_token
+        return _mint_operator_token(source="fleet-fence")
+    except Exception as exc:  # noqa: BLE001 - a missing config leaves an agent fence
+        print(f"warning: operator token not minted ({exc}); fence is agent-class",
+              file=sys.stderr)
+        return None
+
+
+def request(url: str, method: str, path: str, body: dict | None = None,
+            headers: dict[str, str] | None = None) -> dict:
     """One JSON call to the daemon; any failure is a refusal naming the call."""
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url + path, data=data, method=method,
-                                 headers={"Content-Type": "application/json"} if data else {})
+    sent = {"Content-Type": "application/json"} if data else {}
+    sent.update(headers or {})
+    req = urllib.request.Request(url + path, data=data, method=method, headers=sent)
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
             raw = response.read()
@@ -338,10 +376,13 @@ def main(argv: list[str] | None = None) -> int:
                     f"window lock, {args.fleet} or --nodes; known: "
                     f"{','.join(sorted(known.values())) or '(none)'}")
             ids = resolve(nodes, node_ids(fleet))
+            token = mint_operator_token(url)
             request(url, "POST", "/api/fences",
                     {"node_ids": ids, "workload": workload, "reason": reason,
-                     "actor": args.by})
-            print(f"fenced {','.join(ids)} for {workload} ({args.by})")
+                     "actor": args.by},
+                    headers={"X-Autofactory-Operator": token} if token else None)
+            print(f"fenced {','.join(ids)} for {workload} ({args.by}"
+                  + (", operator-class)" if token else ", agent-class)"))
             return 0
         if args.command == "release":
             nodes = [node.strip() for node in args.nodes if node.strip()]
