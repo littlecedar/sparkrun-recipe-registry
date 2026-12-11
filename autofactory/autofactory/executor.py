@@ -273,10 +273,15 @@ class LogSubscription:
                     info = _post_json(self.logs_url + "/channels", self.body)
                 except urllib.error.HTTPError as exc:
                     body = exc.read(500).decode("utf-8", errors="replace")
-                    logger.warning(
-                        "log channel create failed: HTTP %s %s", exc.code, body.strip()
-                    )
-                    raise RuntimeError(f"HTTP {exc.code} {body.strip()}") from exc
+                    message = f"HTTP {exc.code} {body.strip()}".strip()
+                    self.failure = message
+                    logger.warning("log channel create failed: %s", message)
+                    # A 4xx other than 429 is permanent: the daemon will reject the
+                    # same request for the run's whole life, so stop retrying and
+                    # leave the failure to the stage run row.
+                    if 400 <= exc.code < 500 and exc.code != 429:
+                        return
+                    raise RuntimeError(message) from exc
                 created = True
                 # A transient daemon hiccup that later recovers is not a missing
                 # log; only a run that never got a channel records one.
