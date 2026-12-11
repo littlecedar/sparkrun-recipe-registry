@@ -83,7 +83,8 @@ _RESOLVER_KEYS = frozenset(
     }
 )
 _GATES_KEYS = frozenset({"auto_approve"})
-_WATCH_KEYS = frozenset({"shared_checkout_path", "boot_silence_s"})
+_WATCH_KEYS = frozenset({"shared_checkout_path", "boot_silence_s", "decisions"})
+_WATCH_DECISION_KEYS = frozenset({"timeout_s", "budget_usd", "pass_budget_usd"})
 _GC_KEYS = frozenset(
     {
         "enabled",
@@ -246,6 +247,11 @@ class OmpConfig:
     binary: str
     default_model: str
     stages: dict[str, OmpStageBudget]
+    # Which steps had a model or a budget actually written in config.toml, so a
+    # real pin can be told from a loader-supplied default. The live roles file
+    # outranks both.
+    configured_models: frozenset[str] = frozenset()
+    configured_budgets: frozenset[str] = frozenset()
 
     def budget_for(self, stage: str) -> OmpStageBudget:
         if stage not in self.stages:
@@ -392,6 +398,20 @@ class GcConfig:
 
 
 @dataclass(frozen=True)
+class WatchDecisionsConfig:
+    """Bounds on one watch decision call and on one acting pass.
+
+    Never a count: a decision is bounded by wall clock and money, and a pass
+    stops before the next row when the remaining money cannot pay one worst
+    case decision.
+    """
+
+    timeout_s: int = 900
+    budget_usd: float = 0.25
+    pass_budget_usd: float = 1.00
+
+
+@dataclass(frozen=True)
 class WatchConfig:
     """The shared operator clone the off-main detector watches."""
 
@@ -402,6 +422,7 @@ class WatchConfig:
     # calls it stalled. 150 s is the longest silent stretch across the 46 boots
     # that reached healthy (2026-11-03, every watchdog receipt on the head).
     boot_silence_s: float = 150.0
+    decisions: WatchDecisionsConfig = field(default_factory=WatchDecisionsConfig)
 
 
 @dataclass(frozen=True)
@@ -784,7 +805,24 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
                 st_tbl, "max_time_s", default_time, f"omp.stages.{stage_name}", min_value=1
             ),
         )
-    omp = OmpConfig(binary=omp_binary, default_model=default_model, stages=stages)
+    configured_models = frozenset(
+        name
+        for name, table in stages_tbl.items()
+        if isinstance(table, dict) and "model" in table
+    )
+    configured_budgets = frozenset(
+        name
+        for name, table in stages_tbl.items()
+        if isinstance(table, dict)
+        and ("max_cost_usd" in table or "max_time_s" in table)
+    )
+    omp = OmpConfig(
+        binary=omp_binary,
+        default_model=default_model,
+        stages=stages,
+        configured_models=configured_models,
+        configured_budgets=configured_budgets,
+    )
 
     sched_tbl = _optional_table(data, "scheduler", "scheduler")
     _check_keys(sched_tbl, _SCHEDULER_KEYS, "scheduler")
@@ -1049,6 +1087,26 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
 
     watch_tbl = _optional_table(data, "watch", "watch")
     _check_keys(watch_tbl, _WATCH_KEYS, "watch")
+    decisions_tbl = _optional_table(watch_tbl, "decisions", "watch.decisions")
+    _check_keys(decisions_tbl, _WATCH_DECISION_KEYS, "watch.decisions")
+    decision_budget = _optional_float(
+        decisions_tbl, "budget_usd", 0.25, "watch.decisions", strictly_positive=True
+    )
+    pass_budget = _optional_float(
+        decisions_tbl, "pass_budget_usd", 1.00, "watch.decisions", strictly_positive=True
+    )
+    if pass_budget < decision_budget:
+        raise ConfigError(
+            "watch.decisions.pass_budget_usd "
+            f"({pass_budget}) must be >= watch.decisions.budget_usd ({decision_budget})"
+        )
+    watch_decisions = WatchDecisionsConfig(
+        timeout_s=_optional_int(
+            decisions_tbl, "timeout_s", 900, "watch.decisions", min_value=1
+        ),
+        budget_usd=decision_budget,
+        pass_budget_usd=pass_budget,
+    )
     watch_config = WatchConfig(
         shared_checkout_path=Path(
             _optional_str(
@@ -1061,6 +1119,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         boot_silence_s=_optional_float(
             watch_tbl, "boot_silence_s", 150.0, "watch", min_value=1.0
         ),
+        decisions=watch_decisions,
     )
 
     return AppConfig(

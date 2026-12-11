@@ -863,5 +863,56 @@ class RepinConfigTests(unittest.TestCase):
         self.assertEqual((plain.per_day, plain.source("per_day")), (0, "default"))
 
 
+class RolesAndWatchConfigTests(unittest.TestCase):
+    """Configured step records and the fail-closed watch decision bounds."""
+
+    def _load(self, body: str = ""):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        root = Path(self._td.name)
+        repo = root / "repo"
+        repo.mkdir()
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        cfg = _write_minimal_config(cfg_dir, repo, root / "state")
+        if body:
+            cfg.write_text(cfg.read_text() + body, encoding="utf-8")
+        return load_app_config(cfg, require_repo_exists=False)
+
+    def test_a_fresh_install_writes_no_step_model_or_budget(self) -> None:
+        omp = self._load().omp
+        self.assertEqual(omp.configured_models, frozenset())
+        self.assertEqual(omp.configured_budgets, frozenset())
+        decisions = self._load().watch.decisions
+        self.assertEqual(
+            (decisions.timeout_s, decisions.budget_usd, decisions.pass_budget_usd),
+            (900, 0.25, 1.00),
+        )
+
+    def test_a_written_step_model_or_budget_is_recorded(self) -> None:
+        omp = self._load(
+            '[omp.stages.fit]\nmax_cost_usd = 1.0\n'
+            '[omp.stages.backlog]\nmodel = "@plan"\n'
+        ).omp
+        self.assertEqual(omp.configured_budgets, frozenset({"fit"}))
+        self.assertEqual(omp.configured_models, frozenset({"backlog"}))
+
+    def test_a_misspelled_decision_key_refuses_start(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "watch.decisions"):
+            self._load("[watch.decisions]\nturns = 5\n")
+
+    def test_non_positive_bounds_name_the_offending_key(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "watch.decisions.budget_usd"):
+            self._load("[watch.decisions]\nbudget_usd = 0.0\n")
+        with self.assertRaisesRegex(ConfigError, "watch.decisions.pass_budget_usd"):
+            self._load("[watch.decisions]\npass_budget_usd = 0.0\n")
+
+    def test_the_pass_budget_cannot_be_below_one_decision(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "pass_budget_usd"):
+            self._load(
+                "[watch.decisions]\nbudget_usd = 0.50\npass_budget_usd = 0.25\n"
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

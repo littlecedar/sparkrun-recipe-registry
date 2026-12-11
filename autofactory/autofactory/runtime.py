@@ -50,6 +50,7 @@ from autofactory.fleet import (
 from autofactory.leases import LeaseManager, StaleLeaseReapReport
 from autofactory.identity import code_identity, remote_branch_tip
 from autofactory.limits import LIMIT_FILE_NAME, MAX_LIMIT, LimitsStore
+from autofactory.roles import ROLE_FILE_NAME, RolesStore
 from autofactory.scheduled import ScheduledContext, ScheduledTaskRunner
 from autofactory.scheduler import FactoryScheduler, list_open_pull_requests
 from autofactory.spend import SPEND_BUDGET_FILE_NAME, SpendBudgetStore
@@ -516,9 +517,18 @@ class FactoryRuntime:
     _stopping: threading.Event = field(init=False, default_factory=threading.Event)
     _last_discovery: float = field(init=False, default=0.0)
     _last_lease_sweep: float = field(init=False, default=0.0)
+    roles_store: RolesStore = field(init=False)
 
     def __post_init__(self) -> None:
         self._started_at = time.time()
+        # One live store shared by the runner (per-command resolution) and the
+        # API (the roles page); the file needs no restart to take effect.
+        self.roles_store = RolesStore(
+            Path(self.cfg.app.paths.state_dir) / ROLE_FILE_NAME,
+            omp=getattr(self.cfg.app, "omp", None),
+        )
+        if isinstance(self.omp, OmpRunner):
+            self.omp.roles_store = self.roles_store
         max_runs = self.cfg.app.scheduler.max_parallel_runs
         # Threads are created lazily; the ceiling lets a live global raise apply
         # without a restart while the scheduler still enforces the effective cap.
