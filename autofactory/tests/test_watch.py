@@ -189,12 +189,35 @@ class DetectorFixtures(unittest.TestCase):
         deploy = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
                                      "reason": "autofactory-deploy: drain before restart",
                                      "at": iso(NOW - 3600)})
-        self.assertEqual([f.severity for f in stray_pause(deploy)], ["critical"])
-        live = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
+        self.assertEqual([f.severity for f in stray_pause(deploy)], ["critical"],
+                         "a deploy pause with no marker is a leftover")
+        in_flight = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
+                                        "reason": "autofactory-deploy: drain before restart",
+                                        "at": iso(NOW - 60)},
+                             deploy={"in_progress_fence_at": NOW - 60,
+                                     "in_progress_bound_s": 2700})
+        found = stray_pause(in_flight)
+        self.assertEqual([f.severity for f in found], ["info"],
+                         "a deploy's own live drain is quiet")
+        self.assertTrue(found[0].evidence["deploy_in_flight"])
+        self.assertEqual(found[0].evidence["deploy_drain_bound_s"], 2700)
+        past = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
                                    "reason": "autofactory-deploy: drain before restart",
-                                   "at": iso(NOW - 60)},
-                        deploy={"drain_fence_at": NOW - 60, "drain_recorded_at": 0})
-        self.assertEqual(stray_pause(live), [], "a live deploy drain is not a defect")
+                                   "at": iso(NOW - 3000)},
+                        deploy={"in_progress_fence_at": NOW - 3000,
+                                "in_progress_bound_s": 2700})
+        exceeded = stray_pause(past)
+        self.assertEqual([f.severity for f in exceeded], ["critical"])
+        self.assertEqual(exceeded[0].evidence["reason"], "deploy exceeded its drain bound")
+        # Mutation: a marker from an earlier window does not silence this pause.
+        stale = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
+                                    "reason": "autofactory-deploy: drain before restart",
+                                    "at": iso(NOW - 60)},
+                         deploy={"in_progress_fence_at": NOW - 7200,
+                                 "in_progress_bound_s": 2700})
+        self.assertEqual([f.severity for f in stray_pause(stale)], ["critical"])
+        self.assertNotEqual(stray_pause(stale)[0].evidence["reason"],
+                            "deploy exceeded its drain bound")
         unattributed = snapshot(scheduler={"paused": True, "reason":
                                            "autofactory-deploy: drain before restart",
                                            "at": iso(NOW - 60)})
@@ -912,6 +935,34 @@ class HandlerTests(_DBTestCase):
         result = run_watch(self._ctx(), dry_run=False, apply_repairs=False)
         self.assertEqual(self.db.get_watch_finding(stalled.key).state, "closed")
         self.assertEqual(result.counts["closed"], 1)
+
+    def test_deploy_in_progress_pause_is_info_and_closes_after_success(self):
+        now = time.time()
+        reason = "autofactory-deploy: drain before restart " + "a" * 12 + "->" + "b" * 12
+        (self.root / "scheduler-state.json").write_text(
+            json.dumps({"paused": True, "actor": "autofactory-deploy",
+                        "reason": reason, "at": iso(now - 60), "source": "api"}),
+            encoding="utf-8",
+        )
+        (self.root / "deploy-in-progress.json").write_text(
+            json.dumps({"fence_at": iso(now - 60), "from_sha": "a" * 40,
+                        "to_sha": "b" * 40, "drain_bound_s": 2700, "pid": 1234}),
+            encoding="utf-8",
+        )
+        first = run_watch(self._ctx(now), dry_run=False, apply_repairs=False)
+        found = [row for row in first.findings if row["detector"] == "stray_pause"]
+        self.assertEqual([row["severity"] for row in found], ["info"])
+        key = found[0]["key"]
+        # The window completed: the deploy cleared its marker and resumed.
+        (self.root / "deploy-in-progress.json").unlink()
+        (self.root / "scheduler-state.json").write_text(
+            json.dumps({"paused": False}), encoding="utf-8"
+        )
+        second = run_watch(self._ctx(now + 30), dry_run=False, apply_repairs=False)
+        self.assertEqual(
+            [row for row in second.findings if row["detector"] == "stray_pause"], []
+        )
+        self.assertEqual(self.db.get_watch_finding(key).state, "closed")
 
     def test_escalation_dedupe_opens_one_pair(self):
         self._stalled_item()

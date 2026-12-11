@@ -23,7 +23,15 @@ Marker schema (JSON object, one per file):
   ``deploy-state.json``:    {"deployed_head": "<git sha>", "recorded_at": "<utc iso>"}
   ``deploy-pending.json``:  {"deployed_head": "<git sha>", "main_head": "<git sha>",
                              "detected_at": "<utc iso>"}
+  ``deploy-in-progress.json``: {"fence_at": "<utc iso>", "from_sha": "<git sha>",
+                                "to_sha": "<git sha>", "drain_bound_s": <seconds>,
+                                "pid": <deploy script pid>}
   fail-closed form:         {"error": "<sentence>", "detected_at": "<utc iso>"}
+
+``deploy-in-progress.json`` is written by ``bin/autofactory-deploy`` atomically
+before it pauses the scheduler and removed on any exit (success, abort or
+refusal).  The watch reads it so a deploy's own live drain is quiet, and treats
+a matching pause past the bound as critical.
 
 A malformed or unreadable marker fails closed: the scheduler refuses new
 dispatch with ``deploy_pending`` and the read error is surfaced in health.
@@ -43,6 +51,7 @@ from autofactory.models import utc_now_iso
 
 DEPLOY_STATE_FILE_NAME = "deploy-state.json"
 DEPLOY_PENDING_FILE_NAME = "deploy-pending.json"
+DEPLOY_IN_PROGRESS_FILE_NAME = "deploy-in-progress.json"
 
 _SHA = re.compile(r"^[0-9a-f]{7,64}$")
 

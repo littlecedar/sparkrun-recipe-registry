@@ -545,9 +545,11 @@ window, critical past it. The discovery stage is the operator's holding queue an
 never a stall. A deliberate state is not a defect: an `actor=operator` pause raises nothing, and
 every `stalled_item` candidate is withheld while the scheduler is paused; both appear as
 `suppressed` counts (`operator_pause`, `scheduler_paused`) in `last_detail`, `watch run` output
-and the report JSON, and return after a resume. A deploy-actor pause is critical unless a deploy
-run is live for it; a drain fence with no recorded actor is a warning. Evidence carries the
-actor, reason and age. `flaky_gate` reads the GitHub Actions API (one runs query per head sha, at
+and the report JSON, and return after a resume. A deploy-actor pause is informational while
+`<state_dir>/deploy-in-progress.json` names that pause (its `fence_at` within 120 s of the pause)
+and the marker is inside the drain bound it carries; with no marker, or past the bound (reason
+`deploy exceeded its drain bound`), it is critical. A drain fence with no recorded actor is a
+warning. Evidence carries the actor, reason, age, marker age and drain bound. `flaky_gate` reads the GitHub Actions API (one runs query per head sha, at
 most five heads per pass, `per_page=20`, the same `gh` token path) and reports a `warn` per
 distinct (job name, test id) whose job failed or was cancelled and then succeeded for the same
 head; an API failure logs as no evidence, never a finding. Three configuration notices close the
