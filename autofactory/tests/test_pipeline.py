@@ -1233,6 +1233,137 @@ class PipelineStagesTests(unittest.TestCase):
         ]
         self.assertIn("preprod.model_revision_normalized", events)
 
+    def test_preprod_refreshes_a_stale_empty_tool_call_parser_from_the_hub(self) -> None:
+        """A fit record predating the MiniCPM5 detector must not suppress the flags."""
+        revision = "7" * 40
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="MiniCPM5 Tools",
+            model_repo="org/minicpm5",
+            model_revision=revision,
+            target_lane="explore",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={
+                "needs_download": False,
+                "needs_container_build": False,
+                "hf_checkpoint": {
+                    "model_repo": "org/minicpm5",
+                    "revision": revision,
+                    "tool_call_parser": "",
+                },
+            },
+        )
+        inspected = HFCheckpointInfo(
+            model_repo="org/minicpm5",
+            revision=revision,
+            total_size_bytes=None,
+            gated=False,
+            license_name="apache-2.0",
+            license_status=LicenseStatus.PERMISSIVE,
+            tool_call_parser="minicpm5",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            rel = "recipes/explore/minicpm5-tools.yaml"
+            body = (
+                "model: org/minicpm5\n"
+                f"model_revision: {revision}\n"
+                "runtime: vllm\n"
+                "command: >\n"
+                "  vllm serve {model}\n"
+            )
+            omp_bin = _make_scripted_omp(
+                root / "omp-tools",
+                {
+                    "recipe_path": rel,
+                    "mod_paths": [],
+                    "model_repo": "org/minicpm5",
+                    "model_revision": revision,
+                    "notes": "",
+                },
+                write_recipe=(rel, body),
+            )
+            inspector = mock.Mock(return_value=inspected)
+            res = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+                hf_inspector=inspector,
+            )
+            inspector.assert_called_once_with("org/minicpm5", revision)
+            self.assertTrue(res.ok, res.detail)
+            assert res.validation is not None
+            self.assertEqual([e.code for e in res.validation.errors], [])
+            authored = (Path(res.workspace_path) / rel).read_text(encoding="utf-8")
+        self.assertIn("--enable-auto-tool-choice --tool-call-parser minicpm5", authored)
+        events = [
+            e.event_type
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+        ]
+        self.assertIn("preprod.tool_call_parser_refreshed", events)
+        self.assertIn("preprod.tool_choice_flags_added", events)
+
+    def test_preprod_does_not_inspect_the_hub_for_a_non_vllm_recipe(self) -> None:
+        """Only a vLLM serve command can need the parser refresh; plain arms stay offline."""
+        revision = "8" * 40
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="GGUF Arm",
+            model_repo="org/gguf",
+            model_revision=revision,
+            target_lane="llamacpp",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            rel = "recipes/llamacpp/gguf.yaml"
+            body = (
+                "model: org/gguf\n"
+                f"model_revision: {revision}\n"
+                "runtime: llamacpp\n"
+                "command: >\n"
+                "  llama-server -m {model}\n"
+            )
+            omp_bin = _make_scripted_omp(
+                root / "omp-gguf",
+                {
+                    "recipe_path": rel,
+                    "mod_paths": [],
+                    "model_repo": "org/gguf",
+                    "model_revision": revision,
+                    "notes": "",
+                },
+                write_recipe=(rel, body),
+            )
+            inspector = mock.Mock()
+            res = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+                hf_inspector=inspector,
+            )
+            inspector.assert_not_called()
+            self.assertTrue(res.ok, res.detail)
+            assert res.validation is not None
+            self.assertEqual([e.code for e in res.validation.errors], [])
+
     def test_preprod_advances_after_asset_acquirer_bumps_version(self) -> None:
         """The acquirer's db.update_item version bump must not drop the turn as stale."""
         item = self._preprod_download_item("item-asset-version-bump")
