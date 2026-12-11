@@ -507,11 +507,17 @@ auto-extends, keeps the key out of severity, counts it as `suppressed: operator_
 the candidate's evidence in `report.json`. A pause fences watch-created work too: `escalate_finding` still opens the resolver pair, queued with a `watch.escalation_deferred` reason `scheduler_paused`, and a pause that lands mid-turn defers triage with `troubleshooting.deferred` instead of starting it.
 
 `watch/evidence.py` reads a run strongest-first: the run's `run.heartbeat.jsonl` (node, container,
-serve, tail, exit; a stalled heartbeat is the tailer's own death), exact-name container state per
-rank, the serve-child probe, the launcher pid (only with no container and no serve child), and
-non-log forward progress (item transition, run row, receipt). A silent log with a live probe is
-`quiet`; a run no rung can resolve is `unresolvable` with a coverage warning. Neither is ever
-`dead`, and silence alone never fails a run.
+serve, io, tail, exit; a stalled heartbeat is the tailer's own death), exact-name container state per
+rank, the serve-child probe, the launcher pid (only with no container and no serve child),
+non-log forward progress (item transition, run row, receipt), and the node's own earlyoom syslog for
+the boot window. A silent log with a live probe is `quiet`; a live child that moved neither log nor
+any rank's io across the 150 s boot-silence band (`[watch] boot_silence_s`; `io` is read from two
+heartbeat frames, so an unmeasured counter fails closed and never stalls a run) is `stalled`; a
+readable earlyoom `sending SIGTERM to process …` naming the engine turns the keep-alive's
+`Up (healthy)` into `dead` with `oom_verdict: earlyoom` and the matched line, while an unreadable
+syslog is a rung (`earlyoom=unreadable`), never a kill. A run no rung can resolve is `unresolvable`
+with a coverage warning. `quiet` and `unresolvable` are never `dead`, and silence alone never fails
+a run.
 
 `watch/logs.py` is the only place the pass touches a file or a subprocess: it reads the last
 256 KiB of each run artifact under `receipts/**/run-*/` (24 h mtime window, benchmark consoles
@@ -531,9 +537,9 @@ Findings persist in `watch_findings` (schema v16) keyed by
 `sha1(detector|subject|signature)[:12]`, with `state` (`open|quiet|repaired|escalated|stale|closed`),
 first/last seen, the action and its resolver pair id. A key that stops firing closes; a changed
 signature opens a new key. `watch/repairs.py` is a closed list — `requeue_item` (no gate, no open
-run, not already queued), `fail_dead_run` (evidence `dead` only), `clear_orphan_lease` (item
-terminal/missing, or expired with no workload; never a fence) and `fail_cadence` (next run before
-the recorded failure) — and every applied repair writes its evidence to the event log. Repairs
+run, not already queued), `fail_dead_run` (evidence `dead` or `stalled` only), `clear_orphan_lease`
+(item terminal/missing, or expired with no workload; never a fence) and `fail_cadence` (next run
+before the recorded failure) — and every applied repair writes its evidence to the event log. Repairs
 are off in the scheduled task until a live report-only pass is compared with the thread that
 motivated it. Everything else opens one resolver pair per finding key (`watch:<key>` family,
 turn ceilings from `[resolver]`, `structural_change` untouched). A never-started pair retires with

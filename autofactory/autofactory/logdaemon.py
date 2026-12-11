@@ -32,7 +32,7 @@ from . import logwire
 from .config import FactoryConfig, LogsConfig
 from .fleet import pinned_sparkrun_env_prefix
 from .ssh import SSHStream, SSHStreamError, SSHTransport, validate_remote_stage_path
-from .watchdog import SERVE_FATAL_RE
+from .watchdog import SERVE_FATAL_RE, parse_io
 
 logger = logging.getLogger(__name__)
 
@@ -538,25 +538,36 @@ class LogChannel:
                 names.append(str(entry.get("status") or "up"))
         return names
 
-    def _probe_serve(self, node: Any) -> str:
-        """The serve child's liveness (not the container's), by pid inside it."""
+    def _probe_serve(self, node: Any) -> tuple[str, tuple[int, int] | None]:
+        """The serve child's liveness and its ``/proc/<pid>/io`` counters, inside the container.
+
+        One exec answers both: without the counters a frozen child that keeps
+        writing nothing looks exactly like a healthy idle one, and the watchdog
+        already reads them the same way.
+        """
         if not self.job_id:
-            return "unprobed"
+            return "unprobed", None
+        inner = (
+            "p=$(cat /tmp/sparkrun_serve.pid 2>/dev/null); "
+            '[ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo alive || echo gone; '
+            '[ -n "$p" ] && cat /proc/$p/io 2>/dev/null'
+        )
         command = (
             f"n=$(docker ps --filter {shlex.quote('name=^sparkrun_' + self.job_id + '_')}"
             " --format '{{.Names}}' | head -1); "
             '[ -n "$n" ] || { echo absent; exit 0; }; '
-            "docker exec \"$n\" sh -c "
-            "'p=$(cat /tmp/sparkrun_serve.pid 2>/dev/null) && kill -0 \"$p\" 2>/dev/null "
-            "&& echo alive || echo gone'"
+            f"docker exec \"$n\" sh -c {shlex.quote(inner)}"
         )
         try:
             res = self.daemon.transport.run(node, command, timeout=20.0)
         except Exception:  # noqa: BLE001 - an unprobed serve is honest, a guess is not
-            return "unprobed"
+            return "unprobed", None
         if not res.ok:
-            return "unprobed"
-        return res.stdout.strip().splitlines()[-1].strip() if res.stdout.strip() else "unprobed"
+            return "unprobed", None
+        lines = res.stdout.strip().splitlines()
+        if not lines:
+            return "unprobed", None
+        return lines[0].strip() or "unprobed", parse_io("\n".join(lines[1:]))
 
     def _launch_rc(self) -> int | None:
         if self.persist_path is None:
@@ -586,6 +597,9 @@ class LogChannel:
                 ctr = "up" if state.get("containers") else "absent"
             else:
                 ctr = "unprobeable"
+            serve, io = (
+                self._probe_serve(node) if ctr == "up" else ("unprobed", None)
+            )
             cache[node_id] = {
                 "node": state.get("node"),
                 "node_ev": {
@@ -595,7 +609,10 @@ class LogChannel:
                     "detail": state.get("detail", ""),
                 },
                 "ctr": ctr,
-                "serve": self._probe_serve(node) if ctr == "up" else "unprobed",
+                "serve": serve,
+                # Cumulative /proc/<pid>/io totals; two frames apart are the
+                # io-flat evidence the watch ladder's stall rule reads.
+                "io": list(io) if io is not None else None,
             }
         if cache:
             with self._state_lock:

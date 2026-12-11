@@ -83,7 +83,7 @@ _RESOLVER_KEYS = frozenset(
     }
 )
 _GATES_KEYS = frozenset({"auto_approve"})
-_WATCH_KEYS = frozenset({"shared_checkout_path"})
+_WATCH_KEYS = frozenset({"shared_checkout_path", "boot_silence_s"})
 _GC_KEYS = frozenset(
     {
         "enabled",
@@ -398,6 +398,10 @@ class WatchConfig:
     shared_checkout_path: Path = field(
         default_factory=lambda: Path("~/src/sparkrun-recipe-registry").expanduser()
     )
+    # Seconds a live child may go without log or io movement before the ladder
+    # calls it stalled. 150 s is the longest silent stretch across the 46 boots
+    # that reached healthy (2026-11-03, every watchdog receipt on the head).
+    boot_silence_s: float = 150.0
 
 
 @dataclass(frozen=True)
@@ -1053,6 +1057,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
                 "watch",
             )
         ).expanduser().resolve(strict=False),
+        boot_silence_s=_optional_float(
+            watch_tbl, "boot_silence_s", 150.0, "watch", min_value=1.0
+        ),
     )
 
     return AppConfig(

@@ -112,12 +112,13 @@ def requeue_item(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairR
 
 
 def fail_dead_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairResult:
-    """Fail a run only on the ladder's dead conclusion; silence never qualifies."""
+    """Fail a run only on the ladder's dead or stalled conclusion; silence never qualifies."""
     run_id = str(finding.evidence.get("run_id") or "")
-    if str(finding.evidence.get("verdict") or "") != "dead":
+    verdict = str(finding.evidence.get("verdict") or "")
+    if verdict not in {"dead", "stalled"}:
         return _refuse(
             "fail_dead_run",
-            f"run {run_id} is {finding.evidence.get('verdict')!r}, not dead",
+            f"run {run_id} is {finding.evidence.get('verdict')!r}, not dead or stalled",
         )
     run = next(
         (r for r in snapshot.get("runs", []) if str(r.get("id") or "") == run_id), None
@@ -126,10 +127,13 @@ def fail_dead_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> Repair
         return _refuse("fail_dead_run", f"run {run_id} is not open")
     item_id = str(run.get("item_id") or "")
     reason = str(finding.evidence.get("reason") or "watch: run has no live owner")[:300]
+    oom = str(finding.evidence.get("oom_verdict") or "")
+    if oom and oom != "unknown":
+        reason = f"oom_verdict={oom}: {reason}"[:300]
     db.finish_stage_run(
         run_id,
         status="failed",
-        error_class="watch_dead_run",
+        error_class="watch_stalled_run" if verdict == "stalled" else "watch_dead_run",
         error_detail=reason,
         actor="watch",
     )
@@ -145,11 +149,11 @@ def fail_dead_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> Repair
                 to_stage=Stage(str(item.get("stage"))),
                 to_status=ItemStatus.QUEUED,
                 actor="watch",
-                reason=f"watch: run {run_id} was dead; re-queued at {item.get('stage')}",
+                reason=f"watch: run {run_id} was {verdict}; re-queued at {item.get('stage')}",
             )
         except (ConflictError, InvalidTransitionError):
             pass
-    detail = f"run {run_id} failed as dead: {reason}"
+    detail = f"run {run_id} failed as {verdict}: {reason}"
     _record(db, finding, "fail_dead_run", detail)
     return RepairResult("fail_dead_run", True, detail)
 
