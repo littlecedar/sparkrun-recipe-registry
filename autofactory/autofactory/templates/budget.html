@@ -11,6 +11,7 @@
   <h3 id="spend-summary-heading">This {{ spend.window }}</h3>
   <div class="fields">
     <div class="field"><span class="field-label">Measured spend</span><span class="field-value">${{ spend.spent_usd|floatformat:2 }}{% if spend.configured %} of ${{ spend.total_usd|floatformat:2 }}{% endif %}</span></div>
+    <div class="field"><span class="field-label">Remaining budget</span><span class="field-value">{% if spend.remaining_usd is not None %}${{ spend.remaining_usd|floatformat:2 }}{% else %}unknown — no total set{% endif %}</span></div>
     <div class="field"><span class="field-label">Agent turns</span><span class="field-value">${{ spend.agent_spend_usd|floatformat:2 }}</span></div>
     <div class="field"><span class="field-label">Fleet time</span><span class="field-value">{{ spend.node_hours|floatformat:1 }} node-hours = ${{ spend.fleet_usd|floatformat:2 }}</span></div>
     <div class="field"><span class="field-label">Projected at window end</span><span class="field-value">{% if spend.projected_usd is not None %}${{ spend.projected_usd|floatformat:2 }}{% else %}collecting — under 10% of the window elapsed{% endif %}</span></div>

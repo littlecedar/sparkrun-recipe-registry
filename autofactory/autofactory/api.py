@@ -2239,10 +2239,13 @@ class FactoryAPI:
             "support_dispatch": bool(
                 self.scheduler.support_dispatch if self.scheduler is not None else False
             ),
-            # The re-pin ceilings in force and where each came from (default,
-            # file, env), so an operator can read the live knob without a shell.
+            # The re-pin promotion policy in force: each ceiling (null when it is
+            # budget-driven), where it came from, and the operator budget's
+            # remaining money, which is what actually stops promotion.
             "repin_limits": (
-                self.scheduler.repin_limits.effective()
+                self.scheduler.repin_limits.effective(
+                    self.scheduler.budget_state().get("remaining_usd")
+                )
                 if self.scheduler is not None
                 else {}
             ),

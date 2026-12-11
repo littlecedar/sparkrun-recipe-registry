@@ -12,11 +12,15 @@ from autofactory.models import ItemKind, ItemStatus, Stage
 from autofactory.pipeline.updates import land_findings
 from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
 from autofactory.repin_ingest import promote_repin_discovery
+from autofactory.spend import SpendBudgetStore
 
 OLD_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "54" * 32
 NEW_A = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "e1" * 32
 NEW_B = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "e2" * 32
 NOW = 1_797_000_000.0
+# A configured operator budget with ample room: promotion is budget-driven, so
+# every test that expects a promotion passes one.
+BUDGET = {"configured": True, "status": "within", "total_usd": 1000.0, "spent_usd": 0.0}
 
 
 class IngestTests(unittest.TestCase):
@@ -84,6 +88,7 @@ class IngestTests(unittest.TestCase):
         now: float = NOW,
         validator=None,
         limits=None,
+        budget=BUDGET,
     ):
         return promote_repin_discovery(
             self.db,
@@ -92,6 +97,7 @@ class IngestTests(unittest.TestCase):
             available_nodes=lambda: nodes,
             recipe_validator=validator,
             limits=limits,
+            budget=budget,
             now=now,
         )
 
@@ -109,25 +115,33 @@ class IngestTests(unittest.TestCase):
             self.db.list_recent_events(event_type="item.repin_promoted"), []
         )
 
-    def test_promotes_to_fit_assessment_oldest_stale_pin_first_and_one_per_tick(self) -> None:
+    def test_promotes_to_fit_assessment_oldest_stale_pin_first(self) -> None:
         pins = {name: NEW_A[:-2] + suffix for name, suffix in (("new", "0a"), ("old", "0b"), ("mid", "0c"))}
         self._card("item-new", new=pins["new"], as_of="2026-12-09T00:00:00Z")
         self._card("item-old", new=pins["old"], as_of="2026-11-01T00:00:00Z")
         self._card("item-mid", new=pins["mid"], as_of="2026-12-01T00:00:00Z")
         report = self._promote()
-        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-old"])
+        # No ceiling ships: one tick promotes every card the budget covers, in
+        # oldest-stale-pin order.
+        self.assertEqual(
+            [row["item_id"] for row in report["promoted"]],
+            ["item-old", "item-mid", "item-new"],
+        )
         self.assertEqual(report["linked"], [])
+        self.assertTrue(report["limits"]["budget_driven"])
+        self.assertIsNone(report["limits"]["per_day"]["value"])
         self.assertEqual(self.db.get_item("item-old").stage, Stage.FIT_ASSESSMENT)
-        self.assertEqual(self.db.get_item("item-mid").stage, Stage.DISCOVERY)
         events = self.db.list_recent_events(event_type="item.repin_promoted")
-        self.assertEqual(len(events), 1)
+        self.assertEqual(len(events), 3)
         self.assertEqual(events[0].payload["pin"]["to"], pins["old"])
 
     def test_severity_breaks_a_tie_before_age(self) -> None:
         self._card("item-low", new=NEW_A[:-2] + "0a", severity="low", as_of="2026-11-01T00:00:00Z")
         self._card("item-high", new=NEW_A[:-2] + "0b", severity="high", as_of="2026-12-09T00:00:00Z")
         report = self._promote()
-        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-high"])
+        self.assertEqual(
+            [row["item_id"] for row in report["promoted"]], ["item-high", "item-low"]
+        )
 
     def test_dedupe_against_an_open_item_for_the_same_pin(self) -> None:
         self._card("item-dup")
@@ -146,7 +160,7 @@ class IngestTests(unittest.TestCase):
 
     def test_cap_in_flight_refuses_without_promoting(self) -> None:
         self._card("item-waiting")
-        for index in range(DEFAULT_REPIN_LIMITS.max_in_flight):
+        for index in range(2):
             self.db.create_item(
                 item_id=f"item-flight-{index}",
                 kind=ItemKind.REPIN,
@@ -156,29 +170,34 @@ class IngestTests(unittest.TestCase):
                 status=ItemStatus.RUNNING,
                 spec={"repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_B + str(index)}}},
             )
-        report = self._promote()
+        report = self._promote(limits=RepinLimits(max_in_flight=2))
         self.assertEqual(report["promoted"], [])
         self.assertTrue(self._refusal("item-waiting", "cap_in_flight"))
 
-    def test_daily_cap_stops_promotion(self) -> None:
-        cards = [self._card(f"item-day-{i}", new=NEW_A[:-2] + f"{i:02d}") for i in range(DEFAULT_REPIN_LIMITS.per_day + 1)]
-        promoted = 0
-        for _ in range(DEFAULT_REPIN_LIMITS.per_day + 1):
-            report = self._promote()
-            promoted += len(report["promoted"])
-            for row in report["promoted"]:
-                item = self.db.get_item(row["item_id"])
-                self.db.transition_item(
-                    item.id,
-                    to_stage=Stage.RETIRED,
-                    to_status=ItemStatus.RETIRED,
-                    expected_version=item.version,
-                    actor="test",
-                )
-        self.assertEqual(promoted, DEFAULT_REPIN_LIMITS.per_day)
-        self.assertEqual(
-            sum(1 for card in cards if self.db.get_item(card.id).stage is Stage.DISCOVERY), 1
-        )
+    def test_promotion_past_four_a_day_when_the_budget_remains(self) -> None:
+        for index in range(6):
+            self._card(f"item-day-{index}", new=NEW_A[:-2] + f"{index:02d}")
+        report = self._promote()
+        self.assertEqual(len(report["promoted"]), 6)
+        self.assertEqual(report["limits"]["budget"]["remaining_usd"], 1000.0)
+
+    def test_promotion_stops_when_the_remaining_budget_cannot_cover_the_item(self) -> None:
+        self._card("item-spent")
+        report = self._promote(budget={**BUDGET, "spent_usd": 1000.0})
+        self.assertEqual(report["promoted"], [])
+        self.assertTrue(self._refusal("item-spent", "budget_exhausted"))
+        refusal = self.db.get_item("item-spent").spec["repin"]["refusal"]
+        self.assertEqual(refusal["remaining_usd"], 0.0)
+        self.assertIn("$0.00", refusal["detail"])
+
+    def test_an_unknown_remaining_budget_never_promotes(self) -> None:
+        self._card("item-unbudgeted")
+        report = self._promote(budget={})
+        self.assertEqual(report["promoted"], [])
+        self.assertTrue(self._refusal("item-unbudgeted", "budget_exhausted"))
+        refusal = self.db.get_item("item-unbudgeted").spec["repin"]["refusal"]
+        self.assertIsNone(refusal["remaining_usd"])
+        self.assertIn("unknown", refusal["detail"])
 
     def test_budget_exceeded_refuses(self) -> None:
         self._card("item-budget")
@@ -298,11 +317,9 @@ class IngestTests(unittest.TestCase):
         self._card("item-aaaa")
         self._card("item-bbbb", recipe="recipes/qwen4/b.yaml", new=NEW_B)
         report = self._promote()
-        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-aaaa"])
-        self.assertEqual(report["linked"], [])
-        self.assertEqual(self.db.get_item("item-bbbb").stage, Stage.DISCOVERY)
-        report = self._promote(now=NOW + 60)
-        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-bbbb"])
+        self.assertEqual(
+            [row["item_id"] for row in report["promoted"]], ["item-aaaa", "item-bbbb"]
+        )
         self.assertEqual(report["linked"], [])
 
     def test_a_later_card_links_to_the_live_measurement_owner(self) -> None:
@@ -413,12 +430,16 @@ class SchedulerWiringTests(unittest.TestCase):
         (self.repo / "recipes" / "qwen4").mkdir(parents=True)
         (self.repo / "recipes" / "qwen4" / "a.yaml").write_text("model: org/m\n")
         self.store = AutonomyStore(root / "gate-autonomy.json")
+        # Promotion is budget-driven: the tick reads this store's remaining money.
+        self.budget = SpendBudgetStore(root / "spend-budget.json")
+        self.budget.update({"total_usd": 1000.0})
         self.scheduler = FactoryScheduler(
             self.db,
             autonomy_store=self.store,
             repo_dir=self.repo,
             available_nodes_fn=lambda: 4,
             initially_paused=False,
+            spend_store=self.budget,
         )
         self.db.create_item(
             item_id="item-wire",
@@ -460,6 +481,7 @@ class SchedulerWiringTests(unittest.TestCase):
             repo_dir=self.repo,
             available_nodes_fn=lambda: 4,
             initially_paused=False,
+            spend_store=self.budget,
             repin_limits=RepinLimits(per_tick=2, sources={"per_tick": "env"}),
         )
         self.assertEqual(scheduler.repin_limits.source("per_tick"), "env")
@@ -473,6 +495,14 @@ class SchedulerWiringTests(unittest.TestCase):
         self.store.update_class("repin", True)
         self.scheduler.tick()
         self.assertEqual(self.db.get_item("item-wire").stage, Stage.FIT_ASSESSMENT)
+
+    def test_a_tick_with_unknown_budget_promotes_nothing(self) -> None:
+        self.store.update_class("repin", True)
+        self.budget.update({"total_usd": None})
+        self.scheduler.tick()
+        item = self.db.get_item("item-wire")
+        self.assertEqual(item.stage, Stage.DISCOVERY)
+        self.assertEqual(item.spec["repin"]["refusal"]["code"], "budget_exhausted")
 
 
 if __name__ == "__main__":

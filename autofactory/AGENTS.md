@@ -83,14 +83,18 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `quality_regression`, `missing_paired_baseline`, `performance_regression`) that the inbox card
   shows. A retire recommendation keeps the `ship_or_retire` class. The class also ingests:
   `repin_ingest.promote_repin_discovery` runs from the tick (before the pause fence, like the gate
-  pass) and promotes executable re-pin cards out of Discovery to `fit_assessment` — one
-  measurement per tick, four per day, two in flight, stalest pin first. Those ceilings are
-  `[scheduler.repin]` (`per_tick` 1, `per_day` 4, `max_in_flight` 2) with one env override each
-  (`AUTOFACTORY_REPIN_PER_TICK`, `AUTOFACTORY_REPIN_PER_DAY`,
-  `AUTOFACTORY_REPIN_MAX_IN_FLIGHT`) that wins over the file; the loader refuses a negative, a
-  zero in-flight cap or a per-tick above per-day instead of clamping, and a `cap_in_flight`
-  refusal names the binding ceiling, its value and its source (`default`, `file` or `env`) as
-  does `/api/status`'s `repin_limits`. Cards resolving to the
+  pass) and promotes executable re-pin cards out of Discovery to `fit_assessment`, stalest pin
+  first. Promotion is budget-driven: it proceeds while the operator spend budget's remaining
+  money (`spend-budget.json`) covers each item's expected cost and refuses with `budget_exhausted`
+  — carrying `remaining_usd` — when it does not, or when no `total_usd` is set so the remaining
+  money is unknown. `[scheduler.repin]` ceilings (`per_tick`, `per_day`, `max_in_flight`) still
+  exist with one env override each (`AUTOFACTORY_REPIN_PER_TICK`,
+  `AUTOFACTORY_REPIN_PER_DAY`, `AUTOFACTORY_REPIN_MAX_IN_FLIGHT`) that wins over the file, but
+  ship at `0` = no ceiling; the loader refuses a negative, or a per-tick above a non-zero
+  per-day, instead of clamping. A `cap_in_flight` refusal names the binding ceiling, its value
+  and its source (`default`, `file` or `env`) as does `/api/status`'s `repin_limits`, which
+  renders an unset ceiling as `null` with `budget_driven` and carries the budget's
+  `remaining_usd`. Cards resolving to the
   identical pin move (every field equal) are one measurement: the owner is promoted and the rest
   are linked into it (`spec.repin.group.owner`, event `item.repin_linked`) under
   `fit_assessment` too, each shipping its own recipe PR; the caps and the in-flight count ignore

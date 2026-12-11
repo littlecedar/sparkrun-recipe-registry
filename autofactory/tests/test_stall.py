@@ -1003,7 +1003,7 @@ class HealthApiTests(unittest.TestCase):
         self.assertIn("waiting_reason", items[self.item_id])
         self.assertIn("queued_s", items[self.item_id])
 
-    def test_status_carries_the_repin_ceilings_and_their_sources(self) -> None:
+    def test_status_carries_the_repin_policy_and_remaining_budget(self) -> None:
         from autofactory.repin import RepinLimits
 
         self.api.scheduler = FactoryScheduler(
@@ -1012,7 +1012,17 @@ class HealthApiTests(unittest.TestCase):
         )
         limits = self.api.handle("GET", "/api/status").body["repin_limits"]
         self.assertEqual(limits["per_day"], {"value": 6, "source": "file"})
-        self.assertEqual(limits["per_tick"], {"value": 1, "source": "default"})
+        # An unset ceiling renders as budget-driven, never as a fixed number.
+        self.assertEqual(limits["per_tick"], {"value": None, "source": "default"})
+        self.assertFalse(limits["budget_driven"])
+        self.assertIn("remaining_usd", limits["budget"])
+
+    def test_status_renders_unbounded_repin_ceilings_as_budget_driven(self) -> None:
+        self.api.scheduler = FactoryScheduler(self.db)
+        limits = self.api.handle("GET", "/api/status").body["repin_limits"]
+        self.assertTrue(limits["budget_driven"])
+        self.assertIsNone(limits["max_in_flight"]["value"])
+        self.assertIsNone(limits["budget"]["remaining_usd"])
 
     def test_gate_blocked_item_is_explained_not_called_starved(self) -> None:
         self.db.open_gate(

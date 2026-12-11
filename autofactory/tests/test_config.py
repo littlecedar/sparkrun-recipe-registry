@@ -787,13 +787,15 @@ class RepinConfigTests(unittest.TestCase):
         with mock.patch.dict(os.environ, cleared):
             return load_app_config(cfg, require_repo_exists=False)
 
-    def test_defaults_are_unchanged_when_unset(self) -> None:
+    def test_defaults_are_unbounded_when_unset(self) -> None:
         limits = self._load().scheduler.repin
         self.assertEqual(
-            (limits.per_tick, limits.per_day, limits.max_in_flight), (1, 4, 2)
+            (limits.per_tick, limits.per_day, limits.max_in_flight), (0, 0, 0)
         )
         for key in ("per_tick", "per_day", "max_in_flight"):
             self.assertEqual(limits.source(key), "default")
+            self.assertIsNone(limits.effective()[key]["value"])
+        self.assertTrue(limits.effective()["budget_driven"])
 
     def test_the_file_table_is_read(self) -> None:
         limits = self._load(
@@ -822,9 +824,8 @@ class RepinConfigTests(unittest.TestCase):
 
     def test_invalid_values_are_refused_loudly(self) -> None:
         for body in (
-            "[scheduler.repin]\nper_tick = 0\n",
+            "[scheduler.repin]\nper_tick = -1\n",
             "[scheduler.repin]\nper_day = -1\n",
-            "[scheduler.repin]\nmax_in_flight = 0\n",
             "[scheduler.repin]\nbogus = 1\n",
             "[scheduler.repin]\nper_tick = 5\nper_day = 2\n",
         ):
@@ -832,10 +833,20 @@ class RepinConfigTests(unittest.TestCase):
                 with self.assertRaises(ConfigError):
                     self._load(body)
 
+    def test_zero_is_the_explicit_no_ceiling_sentinel(self) -> None:
+        limits = self._load(
+            "[scheduler.repin]\nper_tick = 0\nper_day = 6\nmax_in_flight = 0\n"
+        ).scheduler.repin
+        self.assertEqual((limits.per_tick, limits.per_day, limits.max_in_flight), (0, 6, 0))
+        self.assertIsNone(limits.effective()["per_tick"]["value"])
+        self.assertEqual(limits.effective()["per_day"], {"value": 6, "source": "file"})
+        self.assertFalse(limits.effective()["budget_driven"])
+        unbounded = self._load(env={"AUTOFACTORY_REPIN_PER_DAY": "0"}).scheduler.repin
+        self.assertEqual((unbounded.per_day, unbounded.source("per_day")), (0, "env"))
+
     def test_invalid_env_values_are_refused_loudly(self) -> None:
         for env in (
             {"AUTOFACTORY_REPIN_PER_DAY": "zero"},
-            {"AUTOFACTORY_REPIN_PER_DAY": "0"},
             {"AUTOFACTORY_REPIN_MAX_IN_FLIGHT": "-1"},
             {"AUTOFACTORY_REPIN_PER_TICK": "5", "AUTOFACTORY_REPIN_PER_DAY": "2"},
         ):
@@ -849,7 +860,7 @@ class RepinConfigTests(unittest.TestCase):
         ).scheduler.repin
         self.assertEqual((overridden.per_day, overridden.source("per_day")), (9, "env"))
         plain = self._load().scheduler.repin
-        self.assertEqual((plain.per_day, plain.source("per_day")), (4, "default"))
+        self.assertEqual((plain.per_day, plain.source("per_day")), (0, "default"))
 
 
 if __name__ == "__main__":

@@ -81,12 +81,13 @@ class RepinLimits:
 
     Sources are ``default``, ``file`` (``[scheduler.repin]``) or ``env``; a refusal
     names the ceiling that bound it, its value and that source, so an operator can
-    see which knob to turn without reading the code.
+    see which knob to turn without reading the code. ``0`` is the sentinel for "no
+    ceiling": promotion is then driven only by the operator spend budget.
     """
 
-    per_tick: int = 1
-    per_day: int = 4
-    max_in_flight: int = 2
+    per_tick: int = 0
+    per_day: int = 0
+    max_in_flight: int = 0
     sources: Mapping[str, str] = field(default_factory=dict)
 
     def source(self, key: str) -> str:
@@ -95,11 +96,24 @@ class RepinLimits:
     def of(self, key: str) -> tuple[int, str]:
         return int(getattr(self, key)), self.source(key)
 
-    def effective(self) -> dict[str, dict[str, Any]]:
-        return {key: {"value": int(getattr(self, key)), "source": self.source(key)} for key in REPIN_LIMIT_KEYS}
+    def effective(self, remaining_usd: float | None = None) -> dict[str, Any]:
+        """The one live policy view every surface renders: each ceiling (``null``
+        when budget-driven) plus the operator budget's remaining money."""
+        view: dict[str, Any] = {
+            key: {"value": int(getattr(self, key)) or None, "source": self.source(key)}
+            for key in REPIN_LIMIT_KEYS
+        }
+        view["budget_driven"] = not any(
+            int(getattr(self, key)) > 0 for key in REPIN_LIMIT_KEYS
+        )
+        view["budget"] = {
+            "remaining_usd": None if remaining_usd is None else round(float(remaining_usd), 6)
+        }
+        return view
 
 
-#: The shipped ceilings: one measurement per tick, four per day, two in flight.
+#: The shipped ceilings: none, so the spend budget alone decides how much promotion
+#: happens. An operator can still set a number in ``[scheduler.repin]``.
 DEFAULT_REPIN_LIMITS = RepinLimits()
 
 
