@@ -269,6 +269,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     + """;
 CREATE INDEX IF NOT EXISTS idx_items_stage_status ON items(stage, status);
 CREATE INDEX IF NOT EXISTS idx_items_model_repo ON items(model_repo);
+CREATE INDEX IF NOT EXISTS idx_items_delegated_gate
+  ON items(json_extract(spec_json, '$.delegation.source_gate_id'));
 
 CREATE TABLE IF NOT EXISTS dependencies (
   blocker_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -2370,6 +2372,20 @@ class FactoryDB:
 
     def get_item(self, item_id: str) -> Item | None:
         row = self._conn().execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+        return None if row is None else _row_to_item(row)
+
+    def find_delegated_support_item(self, gate_id: str) -> Item | None:
+        """The support item delegated from a gate, read in one query.
+
+        Board pages resolve this for every active gate, so a full support-track
+        scan per gate turned a page render into thousands of row conversions.
+        """
+        row = self._conn().execute(
+            "SELECT * FROM items WHERE dismissed_at = '' AND track = 'support' "
+            "AND json_extract(spec_json, '$.delegation.source_gate_id') = ? "
+            "ORDER BY priority_tier ASC, created_at ASC, id ASC LIMIT 1",
+            (gate_id,),
+        ).fetchone()
         return None if row is None else _row_to_item(row)
 
     def require_item(self, item_id: str) -> Item:

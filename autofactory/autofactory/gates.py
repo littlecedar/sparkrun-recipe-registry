@@ -704,15 +704,7 @@ def open_technical_escalation(
 
 
 def _delegated_item_for_gate(db: Any, gate: Gate) -> Item | None:
-    for candidate in db.list_items(track=Track.SUPPORT):
-        spec = candidate.spec if isinstance(candidate.spec, dict) else {}
-        delegation = spec.get("delegation")
-        if (
-            isinstance(delegation, dict)
-            and str(delegation.get("source_gate_id") or "") == gate.id
-        ):
-            return candidate
-    return None
+    return db.find_delegated_support_item(gate.id)
 
 
 def _needs_retry(gate: Gate) -> bool:
