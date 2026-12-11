@@ -84,6 +84,12 @@ class _Handler(BaseHTTPRequestHandler):
         state["actors"].append(payload.get("actor"))
         state["reasons"].append(payload.get("reason"))
         if self.path == "/api/scheduler/pause":
+            if state.get("state_dir") is not None:
+                marker = Path(state["state_dir"]) / "deploy-in-progress.json"
+                state["marker_at_pause"] = (
+                    json.loads(marker.read_text(encoding="utf-8"))
+                    if marker.exists() else None
+                )
             state["paused"] = True
             state["pauses"] += 1
             state["last_change"] = {
@@ -112,6 +118,7 @@ class StubAPI:
             "paused": False, "head": head, "pauses": 0, "resumes": 0,
             "pause_event": threading.Event(),
             "last_change": None, "actors": [], "reasons": [],
+            "state_dir": None, "marker_at_pause": None,
             "tasks": [{
                 "name": "deploy-check", "enabled": True,
                 "next_run_at": time.time() + 3600,
@@ -301,12 +308,24 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_apply_restarts_only_after_a_fence_effective_zero(self) -> None:
         self.fx.init_state()
+        old = self.fx.head()
         new = self.fx.advance(lock=None)
         api = StubAPI(head=new)
+        api.state["state_dir"] = self.fx.state
         self.addCleanup(api.close)
         log = Path(self._tmp.name) / "systemctl.log"
         proc = self.fx.run("--apply", env=self._apply_env(api, log))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        marker = api.state["marker_at_pause"]
+        self.assertIsNotNone(marker, "the pause was posted without an in-progress marker")
+        self.assertEqual((marker["from_sha"], marker["to_sha"]), (old, new))
+        self.assertEqual(marker["drain_bound_s"], 30)
+        self.assertGreater(marker["pid"], 0)
+        self.assertTrue(marker["fence_at"])
+        self.assertFalse(
+            (self.fx.state / "deploy-in-progress.json").exists(),
+            "the in-progress marker survived a completed window",
+        )
         self.assertIn("drain: 0 live stage runs on two consecutive polls, fence proven", proc.stdout)
         self.assertIn("PASS:", proc.stdout)
         self.assertIn("timer=next@", proc.stdout)
@@ -631,6 +650,10 @@ class DeployScriptTests(unittest.TestCase):
         self.assertFalse(log.exists(), "the restart ran despite the fence breach")
         self.assertEqual(api.state["pauses"], 1)
         self.assertEqual(api.state["resumes"], 0, "resumed after an aborted apply")
+        self.assertFalse(
+            (self.fx.state / "deploy-in-progress.json").exists(),
+            "an aborted window left its in-progress marker behind",
+        )
 
 
 if __name__ == "__main__":

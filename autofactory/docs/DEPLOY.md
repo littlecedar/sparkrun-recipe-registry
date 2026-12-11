@@ -76,6 +76,10 @@ local commits (a fast-forward is impossible).
    and resume the scheduler. `timer=` is the probed next run of the in-daemon `deploy-check`
    task; missing, disabled or never-scheduled fails the verification.
 
+`<state_dir>/deploy-in-progress.json` (`fence_at`, `from_sha`, `to_sha`, `drain_bound_s`, `pid`;
+atomic, written before the pause and removed on any exit) is what the watch reads to keep a
+deploy's in-flight drain quiet; with no marker, or past its bound, the pause is critical.
+
 `--no-resume` leaves the scheduler paused at the end (maintenance windows). The scheduler is never
 resumed over a pause a person or another actor set. A pause the deploy itself left behind when an
 earlier window aborted (actor `autofactory-deploy`, reason starting `autofactory-deploy: drain

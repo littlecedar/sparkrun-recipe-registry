@@ -23,7 +23,11 @@ import time
 from typing import Any, Callable
 
 from autofactory import resolver
-from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, DEPLOY_STATE_FILE_NAME
+from autofactory.deploy import (
+    DEPLOY_IN_PROGRESS_FILE_NAME,
+    DEPLOY_PENDING_FILE_NAME,
+    DEPLOY_STATE_FILE_NAME,
+)
 from autofactory.models import TERMINAL_STAGES
 from autofactory.watch import decisions, repairs, suppressions
 from autofactory.watch.detectors import Finding, detectors, suppression_reason
@@ -121,6 +125,11 @@ def _deploy_evidence(ctx: Any) -> dict[str, Any]:
     if not deployed:
         deployed = str(state.get("deployed_head") or "")
     drain = state.get("drain") if isinstance(state.get("drain"), dict) else {}
+    in_progress = _read_json(state_dir / DEPLOY_IN_PROGRESS_FILE_NAME)
+    try:
+        drain_bound = float(in_progress.get("drain_bound_s") or 0.0)
+    except (TypeError, ValueError):
+        drain_bound = 0.0
     pending = _read_json(state_dir / DEPLOY_PENDING_FILE_NAME)
     pending_error = str(pending.get("error") or "")
     since = epoch(pending.get("detected_at")) if pending else 0.0
@@ -132,9 +141,11 @@ def _deploy_evidence(ctx: Any) -> dict[str, Any]:
         "pending": bool(pending),
         "since": since,
         "error": error or pending_error,
-        "drain_fence_at": epoch(drain.get("fence_at")),
-        "drain_recorded_at": epoch(state.get("recorded_at")),
         "drain_prior_actor": str(drain.get("prior_actor") or ""),
+        "in_progress_fence_at": epoch(in_progress.get("fence_at")),
+        "in_progress_bound_s": drain_bound,
+        "in_progress_from_sha": str(in_progress.get("from_sha") or ""),
+        "in_progress_to_sha": str(in_progress.get("to_sha") or ""),
     }
 
 

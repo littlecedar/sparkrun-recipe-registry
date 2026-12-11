@@ -29,6 +29,9 @@ AGED_GATE_S = 24 * 3600.0
 # A teardown that leaves survivors is expected to settle within the normal stop
 # window (sparkrun stop 120 s + bounded reap); past it the node is held blind.
 DIRTY_TEARDOWN_GRACE_S = 300.0
+# A deploy writes its in-progress marker within this window of the pause it
+# describes; a marker outside it belongs to a different (stale) window.
+DEPLOY_FENCE_MATCH_S = 120.0
 _CONTAINER_TASK_RE = re.compile(
     r"^sparkrun_(?P<task>[A-Za-z0-9][A-Za-z0-9_.-]*)_(?:solo|node_\d+)$"
 )
@@ -362,8 +365,10 @@ def stray_pause(snapshot: dict[str, Any]) -> list[Finding]:
     """A pause nobody meant, or a deploy drain held past its bound.
 
     A human pause is intentional: `actor=operator` raises nothing (the handler
-    counts it as suppressed). A deploy-actor pause is critical unless a deploy
-    run is live for it; a fence whose actor was never recorded is a warning.
+    counts it as suppressed). A deploy-actor pause is informational while the
+    deploy's own in-progress marker names that pause and is inside the drain
+    bound it carries; with no marker, or past the bound, it is critical. A
+    fence whose actor was never recorded is a warning.
     """
     scheduler = _scheduler(snapshot)
     if not scheduler.get("paused"):
@@ -374,10 +379,15 @@ def stray_pause(snapshot: dict[str, Any]) -> list[Finding]:
     at = _epoch(scheduler.get("at") or scheduler.get("paused_at"))
     age = max(0.0, now - at) if at else None
     deploy = _deploy_state(snapshot)
-    fence_at = float(deploy.get("drain_fence_at") or 0.0)
-    recorded_at = float(deploy.get("drain_recorded_at") or 0.0)
-    live = bool(fence_at) and fence_at >= (at or 0.0) and not (
-        recorded_at and recorded_at >= fence_at
+    marker_at = float(deploy.get("in_progress_fence_at") or 0.0)
+    marker_bound = float(deploy.get("in_progress_bound_s") or 0.0)
+    marker_age = now - marker_at if marker_at else None
+    matches = bool(marker_at and at and abs(marker_at - at) <= DEPLOY_FENCE_MATCH_S)
+    in_flight = bool(
+        matches
+        and marker_bound > 0
+        and marker_age is not None
+        and 0 <= marker_age < marker_bound
     )
     evidence = {
         "paused": True,
@@ -387,12 +397,13 @@ def stray_pause(snapshot: dict[str, Any]) -> list[Finding]:
         "paused_at": str(scheduler.get("at") or ""),
         "age_s": None if age is None else int(age),
         "deploy_drain": "deploy" in reason.lower() or "drain" in reason.lower(),
-        "deploy_live": live,
-        "deploy_completed_at": int(recorded_at) if recorded_at else None,
+        "deploy_in_flight": in_flight,
+        "deploy_marker_age_s": None if marker_age is None else int(marker_age),
+        "deploy_drain_bound_s": int(marker_bound) if marker_bound > 0 else None,
+        "deploy_from_sha": str(deploy.get("in_progress_from_sha") or ""),
+        "deploy_to_sha": str(deploy.get("in_progress_to_sha") or ""),
     }
     if _suppress(snapshot) and actor == "operator":
-        return []
-    if _suppress(snapshot) and actor == "autofactory-deploy" and live:
         return []
     if not actor:
         if evidence["deploy_drain"]:
@@ -407,12 +418,24 @@ def stray_pause(snapshot: dict[str, Any]) -> list[Finding]:
             ]
         return [Finding("stray_pause", "warn", "scheduler", f"paused|{reason[:120]}", evidence)]
     if actor == "autofactory-deploy":
+        if in_flight:
+            return [
+                Finding(
+                    "stray_pause",
+                    "info",
+                    "scheduler",
+                    f"deploy_drain|{int(at or 0.0)}",
+                    evidence,
+                )
+            ]
+        if matches:
+            evidence["reason"] = "deploy exceeded its drain bound"
         return [
             Finding(
                 "stray_pause",
                 "critical",
                 "scheduler",
-                f"deploy_drain|{int(at)}",
+                f"deploy_drain|{int(at or 0.0)}",
                 evidence,
             )
         ]
@@ -1317,8 +1340,6 @@ def suppression_reason(finding: Finding, snapshot: dict[str, Any]) -> str:
         actor = str(scheduler.get("actor") or "")
         if actor == "operator":
             return "operator_pause"
-        if actor == "autofactory-deploy":
-            return "deploy_in_progress"
     return ""
 
 
