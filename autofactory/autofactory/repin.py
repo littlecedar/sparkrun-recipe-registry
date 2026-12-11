@@ -325,6 +325,27 @@ def aggregate_cells(payloads: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         first["aggregated_legs"] = len(cells)
         mean_cells.append(first)
     mean_cells.sort(key=lambda cell: cell.get("concurrency") or 0)
+    if not mean_cells:
+        # No rung was measured: carry the legs' own diagnostics so the receipt
+        # names the failing surface instead of only "decision.cells is empty".
+        details: list[str] = []
+        errors: list[str] = []
+        for payload in legs:
+            detail = payload.get("detail")
+            if isinstance(detail, str) and detail.strip() and detail.strip() not in details:
+                details.append(detail.strip())
+            for item in payload.get("errors") or []:
+                if isinstance(item, str) and item.strip() and item.strip() not in errors:
+                    errors.append(item.strip())
+        return {
+            "ok": False,
+            "cells": [],
+            "detail": "; ".join(details) if details else "no ladder rung measured",
+            "errors": errors[:10] or details[:10],
+            "aggregate": "mean",
+            "legs": len(legs),
+            "rungs": 0,
+        }
     return {
         "ok": True,
         "cells": mean_cells,

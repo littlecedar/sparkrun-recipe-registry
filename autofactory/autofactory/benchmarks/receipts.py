@@ -149,7 +149,11 @@ def _valid_decision(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
         return False, ["decision payload missing or empty"]
     cells = throughput.get("cells")
     if not isinstance(cells, list) or not cells:
-        return False, ["decision.cells is empty"]
+        detail = throughput.get("detail")
+        reason = "decision.cells is empty"
+        if isinstance(detail, str) and detail.strip():
+            reason = f"{reason}: {detail.strip()}"
+        return False, [reason]
     for idx, c in enumerate(cells):
         if not isinstance(c, dict):
             reasons.append(f"decision.cells[{idx}] is not a dict")
