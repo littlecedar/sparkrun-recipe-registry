@@ -118,7 +118,9 @@ def resolve_roles(choices: Mapping[str, Any], omp: Any = None) -> dict[str, Reso
         if track is not None and track in file_track:
             resolved[stage] = ResolvedRole(file_track[track], "track")
             continue
-        if file_default:
+        # The reviewer never inherits the overlay's global default: reviewer
+        # independence must survive a single global choice.
+        if file_default and stage != "resolver_review":
             resolved[stage] = ResolvedRole(file_default, "default")
             continue
         if stage in configured or stage in _STAGE_MODEL_DEFAULTS:
@@ -258,8 +260,8 @@ class RolesStore:
         if resolver and resolver == reviewer:
             raise RolesError(
                 "resolver and resolver_review both resolve to "
-                f"{resolver}; set stage.resolver_review or the default to a "
-                "different slot"
+                f"{resolver}; the reviewer must stay independent, so pin "
+                "stage.resolver_review to a different slot"
             )
 
     def report(self) -> dict[str, Any]:

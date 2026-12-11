@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from autofactory.api import FactoryAPI
 from autofactory.db import FactoryDB
 from autofactory.omp_runner import DEFAULT_STAGE_SPECS
+from autofactory.resolver import models_are_distinct
 from autofactory.roles import (
     GLOBAL_ONLY,
     ROLE_TRACKS,
@@ -160,6 +161,54 @@ class RolesStoreTests(unittest.TestCase):
         self.assertTrue(catalog["error"])
         store.write({"default": "@tiny", "stage": {"resolver_review": "@plan"}})
         self.assertEqual(store.report()["choices"]["default"], "@tiny")
+
+
+class ReviewerIndependenceTests(unittest.TestCase):
+    """The reviewer never inherits the overlay's global default."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "omp-roles.json"
+        self.omp = _omp(
+            stages={
+                "resolver": SimpleNamespace(model="@task"),
+                "resolver_review": SimpleNamespace(model="@plan"),
+            }
+        )
+        self.store = RolesStore(self.path, omp=self.omp)
+
+    def _cfg(self):
+        return SimpleNamespace(app=SimpleNamespace(omp=self.omp))
+
+    def test_a_bare_config_default_saves_and_keeps_the_pair_distinct(self) -> None:
+        report = self.store.write({})
+        self.assertEqual(report["stages"]["resolver"]["slot"], "@task")
+        self.assertEqual(report["stages"]["resolver_review"]["slot"], "@plan")
+        self.assertTrue(models_are_distinct(self._cfg()))
+
+    def test_both_stage_pins_to_one_slot_are_refused(self) -> None:
+        with self.assertRaisesRegex(
+            RolesError, r"resolver and resolver_review both resolve to @task"
+        ):
+            self.store.write(
+                {"stage": {"resolver": "@task", "resolver_review": "@task"}}
+            )
+        self.assertFalse(self.path.exists())
+
+    def test_a_global_default_equal_to_the_reviewer_is_refused(self) -> None:
+        with self.assertRaisesRegex(
+            RolesError, r"resolver and resolver_review both resolve to @plan"
+        ):
+            self.store.write({"default": "@plan"})
+        self.assertFalse(self.path.exists())
+
+    def test_a_global_default_plus_a_reviewer_pin_stays_distinct(self) -> None:
+        report = self.store.write(
+            {"default": "@tiny", "stage": {"resolver_review": "@plan"}}
+        )
+        self.assertEqual(report["stages"]["resolver"]["slot"], "@tiny")
+        self.assertEqual(report["stages"]["resolver_review"]["slot"], "@plan")
 
 
 class RolesAPITests(unittest.TestCase):
