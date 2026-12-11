@@ -831,6 +831,47 @@ class LinkedGroupTests(unittest.TestCase):
         ]
         self.assertTrue(any(r.startswith(repin.LINK_PIN_MISMATCH) for r in reasons))
 
+    def test_an_owner_card_carrying_a_members_list_measures_and_has_no_mismatch(self) -> None:
+        # The owner's group block has no "owner" key: it is the measurement owner,
+        # not a linked card, and must measure rather than refuse.
+        owner = self._card(
+            "item-owner",
+            "repin-arm.yaml",
+            group={"pin": PIN, "members": ["item-link-b"]},
+        )
+        res = self._measure(owner, _LegExecutor())
+        self.assertTrue(res.measured, res.detail)
+        self.assertIsNotNone(res.receipt)
+        gate = self.db.open_gate(
+            res.item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship",
+            details={"recommendation": "ship"},
+        )
+        block = gate.details["repin"]
+        self.assertNotIn("link_pin_mismatch", block)
+        self.assertEqual(block["boot_receipt"], res.receipt.id)
+
+    def test_a_linked_card_whose_owner_is_missing_is_refused_by_perf_and_by_the_gate(
+        self,
+    ) -> None:
+        executor = _NoBootExecutor()
+        res = self._measure(
+            self._link("item-link-b", "repin-b.yaml", owner="item-ghost"), executor
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error, repin.LINK_PIN_MISMATCH)
+        self.assertEqual(executor.calls, 0)
+        gate = self.db.open_gate(
+            res.item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship",
+            details={"recommendation": "ship"},
+        )
+        self.assertEqual(
+            gate.details["repin"]["link_pin_mismatch"]["owner"], "item-ghost"
+        )
+
     def test_a_linked_card_cannot_be_retired(self) -> None:
         self._owner()
         link = self._link("item-link-b", "repin-b.yaml")
