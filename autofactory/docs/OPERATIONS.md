@@ -422,7 +422,9 @@ journalctl --user -u autofactory-logs -n 100  # daemon log
   failing. Boot channels tail `launch.log`/`sparkrun_serve.log` until the job id is known.
 - `autofactory logs tail <job-id>` and `autofactory logs tail --run-id <run-id>` open a channel and print
   the WebSocket stream; `autofactory runs log <run-id> --follow` follows a stage transcript or the
-  persisted arm log.
+  persisted arm log. If a run's channel cannot be created (daemon down, bad request), the executor
+  warns once, retries at most three times with backoff, records a `stage_run.log_channel_missing`
+  event on the run, and lets the boot proceed without live logs.
 - Retention: `autofactory events prune --progress-days 7 --dry-run`, then `--yes`. Only `%.progress`
   volume rows are pruned by default; gate/item/receipt/stage-run-finished evidence is protected. The
   command appends an `event.pruned` audit row; `VACUUM` remains manual.

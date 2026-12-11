@@ -516,6 +516,19 @@ def run_perf_stage(
         if legs:
             exec_res = legs[0][1]
             candidate_tp, candidate_ql = legs[0][2], legs[0][3]
+            for label, leg_res, _tp, _ql in legs:
+                if leg_res.log_channel_error:
+                    db.append_event(
+                        "stage_run",
+                        run.id,
+                        "stage_run.log_channel_missing",
+                        actor=actor,
+                        payload={
+                            "leg": label,
+                            "run_id": leg_res.run_id,
+                            "error": leg_res.log_channel_error,
+                        },
+                    )
     except Exception as exc:
         tb = traceback.format_exc()
         db.finish_stage_run(

@@ -984,6 +984,76 @@ class LogSubscriptionHttpTests(unittest.TestCase):
             server.server_close()
 
 
+class LogChannelCreateBoundTests(unittest.TestCase):
+    def test_create_failures_are_bounded_and_recorded_once(self) -> None:
+        import io
+        import urllib.error
+
+        import autofactory.executor as executor_mod
+
+        posts: list[str] = []
+        waits: list[float] = []
+
+        def reject(url: str, _body: dict) -> dict:
+            posts.append(url)
+            raise urllib.error.HTTPError(
+                url,
+                400,
+                "Bad Request",
+                {},
+                io.BytesIO(b'{"error":"bad_request","detail":"invalid run_id"}'),
+            )
+
+        original = executor_mod._post_json
+        executor_mod._post_json = reject
+        try:
+            subscription = executor_mod.LogSubscription(
+                "http://127.0.0.1:1/",
+                {"run_id": "run-b254c4b57c33-a1"},
+                wait_fn=lambda seconds: waits.append(seconds) or False,
+            )
+            subscription._follow()
+        finally:
+            executor_mod._post_json = original
+
+        self.assertEqual(len(posts), 3)
+        self.assertEqual(waits, [1.0, 2.0])
+        self.assertIn("invalid run_id", subscription.failure)
+
+    def test_a_create_that_recovers_records_no_missing_log(self) -> None:
+        import autofactory.executor as executor_mod
+
+        posts: list[str] = []
+        waits: list[float] = []
+
+        def scripted(url: str, _body: dict) -> dict:
+            posts.append(url)
+            if len(posts) <= 2:
+                raise RuntimeError("daemon down")
+            return {"channel": "c1", "ws_url": "ws://127.0.0.1:1/x", "key": "k"}
+
+        subscription = executor_mod.LogSubscription(
+            "http://127.0.0.1:1/",
+            {"run_id": "run-late-a1"},
+        )
+
+        def stop_after_the_recovery(seconds: float) -> bool:
+            waits.append(seconds)
+            return len(waits) >= 3
+
+        subscription._wait = stop_after_the_recovery
+        original = executor_mod._post_json
+        executor_mod._post_json = scripted
+        try:
+            subscription._follow()
+        finally:
+            executor_mod._post_json = original
+
+        self.assertEqual(len(posts), 3)
+        self.assertEqual(waits, [1.0, 2.0, 4.0])
+        self.assertEqual(subscription.failure, "")
+
+
 class FailureDetailRetentionTests(unittest.TestCase):
     """A recorded failure keeps the final exception even when the log outruns the caps."""
 

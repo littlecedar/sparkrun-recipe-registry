@@ -171,9 +171,19 @@ def _post_json(url: str, body: dict[str, Any], *, timeout: float = 3.0) -> dict[
 class LogSubscription:
     """Subscribes to a logging-daemon channel; never stops a task itself."""
 
-    def __init__(self, logs_url: str, body: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        logs_url: str,
+        body: dict[str, Any],
+        *,
+        max_create_attempts: int = 3,
+        wait_fn: Callable[[float], bool] | None = None,
+    ) -> None:
         self.logs_url = logs_url.rstrip("/")
         self.body = dict(body)
+        self.failure = ""
+        self._max_create_attempts = max(1, max_create_attempts)
+        self._wait = wait_fn
         self.fatal = threading.Event()
         self.fatal_line = ""
         self.fatal_source = ""
@@ -252,8 +262,12 @@ class LogSubscription:
             self._revoke()
 
     def _follow(self) -> None:
+        wait = self._wait or self._stop.wait
         backoff = 1.0
+        create_failures = 0
         while not self._stop.is_set():
+            created = False
+            error: Exception | None = None
             try:
                 try:
                     info = _post_json(self.logs_url + "/channels", self.body)
@@ -262,7 +276,12 @@ class LogSubscription:
                     logger.warning(
                         "log channel create failed: HTTP %s %s", exc.code, body.strip()
                     )
-                    raise
+                    raise RuntimeError(f"HTTP {exc.code} {body.strip()}") from exc
+                created = True
+                # A transient daemon hiccup that later recovers is not a missing
+                # log; only a run that never got a channel records one.
+                create_failures = 0
+                self.failure = ""
                 self._channel = str(info.get("channel") or "")
                 url = str(info.get("ws_url") or "")
                 key = str(info.get("key") or "")
@@ -285,11 +304,26 @@ class LogSubscription:
                     except TimeoutError:
                         pass
                 backoff = 1.0
-            except Exception:  # noqa: BLE001 - daemon down/restarted: retry with backoff
+            except Exception as exc:  # noqa: BLE001 - daemon down/restarted: retry with backoff
+                error = exc
                 if self._stop.is_set():
                     return
                 logger.debug("log subscription reconnect", exc_info=True)
-            if self._stop.wait(backoff):
+            if not created:
+                # A channel that cannot be created never will be for this run:
+                # give up after a few attempts instead of warning every backoff
+                # tick for the whole boot. The run itself proceeds unlogged.
+                create_failures += 1
+                if not self.failure:
+                    self.failure = str(error) or type(error).__name__
+                if create_failures >= self._max_create_attempts:
+                    logger.warning(
+                        "log channel create abandoned after %d attempts; run continues without live logs: %s",
+                        create_failures,
+                        self.failure,
+                    )
+                    return
+            if wait(backoff):
                 return
             backoff = min(10.0, backoff * 2.0)
 
@@ -352,6 +386,7 @@ class ExecutionResult:
     teardown_errors: tuple[str, ...] = ()
     fatal_line: str = ""
     fatal_source: str = ""
+    log_channel_error: str = ""
 
     def teardown_record(self) -> dict[str, Any]:
         """The before/after teardown evidence a stage run writes into ``output``."""
@@ -1837,6 +1872,7 @@ class ArmExecutor:
             teardown_errors=tuple(teardown_errors),
             fatal_line=fatal_line,
             fatal_source=fatal_source,
+            log_channel_error=streamer.failure if streamer is not None else "",
         )
 
     def sweep_orphaned_stage_dirs(

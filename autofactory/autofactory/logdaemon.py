@@ -37,7 +37,7 @@ from .watchdog import SERVE_FATAL_RE, parse_io
 logger = logging.getLogger(__name__)
 
 _JOB_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
-_RUN_RE = re.compile(r"^run-[a-z0-9]+$")
+_RUN_RE = re.compile(r"^run-[a-z0-9]+(?:-[a-z0-9]+)*$")
 _CHANNEL_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _SERVE_LOG = "/tmp/sparkrun_serve.log"
