@@ -2526,6 +2526,28 @@ class SupportTitleTests(FactoryDBTestBase):
         )
 
 
+class DelegatedSupportLookupTests(FactoryDBTestBase):
+    def test_finds_the_support_item_delegated_from_a_gate(self) -> None:
+        wanted = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Delegated support: arm",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            spec={"delegation": {"source_gate_id": "gate-1"}},
+        )
+        self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Delegated support: other",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            spec={"delegation": {"source_gate_id": "gate-2"}},
+        )
+        self.assertEqual(self.db.find_delegated_support_item("gate-1").id, wanted.id)
+        self.assertIsNone(self.db.find_delegated_support_item("gate-missing"))
+
+
 class GatePassCacheTests(FactoryDBTestBase):
     """Local-gate pass cache: exact-key hits, passes only, count-capped retention."""
 

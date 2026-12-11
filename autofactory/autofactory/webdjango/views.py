@@ -573,9 +573,12 @@ def _nav_menus(page: str, counts: dict[str, Any]) -> list[dict[str, Any]]:
     return menus
 
 
-def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
+def _base_context(
+    request: HttpRequest, page: str, *, buckets: dict[str, list[dict[str, Any]]] | None = None
+) -> dict[str, Any]:
     status = _call("GET", "/api/status")
-    buckets = _awaiting_buckets()
+    if buckets is None:
+        buckets = _awaiting_buckets()
     discovery = _call("GET", "/api/items?stage=discovery").get("items", [])
     for item in discovery:
         item["source_url"] = _source_url(item)
@@ -621,9 +624,10 @@ def _render(
     status: int = 200,
     form=None,
     api_error: str = "",
+    buckets: dict[str, list[dict[str, Any]]] | None = None,
     **extra: Any,
 ) -> HttpResponse:
-    context = _base_context(request, page)
+    context = _base_context(request, page, buckets=buckets)
     context.update(extra)
     if form is not None:
         context["form"] = form
@@ -1079,8 +1083,11 @@ def _inbox_pointers(buckets: dict[str, list[dict[str, Any]]]) -> list[dict[str, 
     return pointers
 
 
-def _gates_context() -> dict[str, Any]:
-    buckets = _awaiting_buckets()
+def _gates_context(
+    buckets: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    if buckets is None:
+        buckets = _awaiting_buckets()
     owner_gates = [entry["gate"] for entry in _waiting_entries(buckets)]
     handled_gates = [entry["gate"] for entry in _handled_entries(buckets)]
     repair_items = _repair_rows(_repair_entries(buckets))
@@ -1107,6 +1114,7 @@ def _render_gates(
     api_error: str = "",
     autonomy_error: str = "",
 ) -> HttpResponse:
+    buckets = _awaiting_buckets()
     return _render(
         request,
         "gates.html",
@@ -1115,7 +1123,8 @@ def _render_gates(
         form=form,
         api_error=api_error,
         autonomy_error=autonomy_error,
-        **_gates_context(),
+        buckets=buckets,
+        **_gates_context(buckets),
     )
 
 
@@ -1307,7 +1316,9 @@ SUPPORT_FORMS = {
 }
 
 
-def _support_entries() -> list[dict[str, Any]]:
+def _support_entries(
+    buckets: dict[str, list[dict[str, Any]]] | None = None,
+) -> list[dict[str, Any]]:
     """Every support-track item, plus any technical gate that has no support task."""
     items = _call("GET", "/api/items?track=support").get("items", [])
     gates = _call("GET", "/api/gates?active=1").get("gates", [])
@@ -1390,7 +1401,9 @@ def _support_entries() -> list[dict[str, Any]]:
                 "card": cards.support_item_card(item, gate=gate, gates=candidates),
             }
         )
-    for entry in _technical_entries(_awaiting_buckets()):
+    for entry in _technical_entries(
+        _awaiting_buckets() if buckets is None else buckets
+    ):
         gate = entry.get("gate")
         if not isinstance(gate, dict):
             continue
@@ -1429,7 +1442,8 @@ def _support_entries() -> list[dict[str, Any]]:
 
 
 def _render_support(request, *, status: int = 200, form=None, api_error: str = ""):
-    entries = _support_entries()
+    buckets = _awaiting_buckets()
+    entries = _support_entries(buckets)
     groups = []
     for bucket in cards.SUPPORT_BUCKETS:
         rows = [entry for entry in entries if entry["bucket"] == bucket]
@@ -1450,6 +1464,7 @@ def _render_support(request, *, status: int = 200, form=None, api_error: str = "
         status=status,
         form=form,
         api_error=api_error,
+        buckets=buckets,
         support_groups=groups,
         support_summary=summary,
     )
