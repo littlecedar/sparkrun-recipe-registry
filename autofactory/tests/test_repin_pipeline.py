@@ -769,6 +769,7 @@ class LinkedGroupTests(unittest.TestCase):
         block = gate.details["repin"]
         self.assertNotIn(repin.LINK_PIN_MISMATCH, block)
         self.assertEqual(block["boot_receipt"], res.receipt.id)
+        self.assertEqual(block["performance"]["candidate_receipt"], res.receipt.id)
 
     def test_a_linked_card_waits_without_booting_until_the_owner_measured(self) -> None:
         self._owner()
