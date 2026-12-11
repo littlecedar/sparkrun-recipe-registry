@@ -56,7 +56,7 @@ from autofactory.deploy import DeployFence, read_deploy_pending
 from autofactory.leases import LeaseManager
 from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
 from autofactory.intake import IntakePolicy, IntakeReport, run_intake
-from autofactory.pipeline.merge import check_rollup_verdict, ensure_merge_fix_item
+from autofactory.pipeline.merge import arm_mode, check_rollup_verdict, ensure_merge_fix_item
 from autofactory.spend import SpendBudgetStore, budget_state as read_budget_state
 from autofactory.models import (
     ORIGIN_AGENT,
@@ -82,6 +82,21 @@ LOGGER = logging.getLogger(__name__)
 # wait holds no lock, so a cap of 2 overlaps the waits, while prepare and admit
 # stay serialized by the DB merge lock.
 MERGE_LANE_CAP_DEFAULT = 1
+# GitHub's merge queue serializes the landings itself: it builds and merges one
+# merge group at a time, so a deep queue buys a continuously fed queue (no idle
+# gap, fewer rebase retries), not parallel merges — with the owner's 20-deep
+# queue and a ~2 min merge-group duration, 20 entries drain in ~40 min of queue
+# time. The pass counts the entries it can see and only fills the free slots,
+# so it never over-fills the queue. The depth tracks the queue's configured
+# depth on GitHub (20 today; raise both together). If GitHub's real depth is
+# lower than configured, the queue ejects and the ejection path records it.
+MERGE_QUEUE_DEPTH_DEFAULT = 20
+_MERGE_QUEUE_EVENT_PREFIX = "pr.merge_queue_"
+# mergeStateStatus values an arm may be placed from: CLEAN for a green head and
+# BEHIND for a green head GitHub itself will bring up to date (the queue merges
+# into the moved base). Anything else is a required review/check/tree conflict,
+# and arming it only parks the PR in the queue.
+_QUEUE_ARM_STATES = frozenset({"CLEAN", "BEHIND"})
 # Operator rule (2026-12-08), "largest_fit_first": at dispatch, among the
 # candidates that fit the current free nodes, the largest ``node_cost`` goes
 # first so a multi-node reservation is placed while its nodes are still
@@ -121,7 +136,7 @@ _MERGE_JOB_WAITING_STATUSES = frozenset(
 # emits all of them, so a missing one means the tool changed shape (skip).
 _PR_LIST_FIELDS = (
     "number,state,isDraft,headRefName,url,headRefOid,baseRefName,mergeable,"
-    "statusCheckRollup,body"
+    "mergeStateStatus,autoMergeRequest,statusCheckRollup,body"
 )
 _PR_BODY_ITEM_RE = re.compile(r"Support-track work for `([^`]+)`")
 
@@ -986,18 +1001,462 @@ def _merge_state_source(job: Item) -> str:
     return str(merge.get("source_item_id") or "")
 
 
+def _gh_run_process(
+    argv: Sequence[str], *, cwd: Path | None, timeout: float = 120.0
+) -> tuple[int, str, str]:
+    """One bounded ``gh`` call for the merge-queue pass; the tests inject this."""
+    proc = subprocess.run(
+        list(argv),
+        cwd=str(cwd) if cwd is not None else None,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _slug_repo(url: str) -> str:
+    slug = _repo_slug(url)
+    return slug if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", slug or "") else ""
+
+
+def _merge_queue_membership(
+    gh_bin: str, slug: str, gh_run: Callable[[Sequence[str]], tuple[int, str, str]]
+) -> set[int]:
+    """PR numbers GitHub reports inside its merge queue; raises when unreadable.
+
+    ``gh pr view``/``gh pr list`` cannot see queue membership (the installed
+    gh 2.106.1 rejects ``isInMergeQueue``), so this is the one GraphQL read:
+    the open-PR page with each entry's queue flag.
+    """
+    if not slug:
+        raise PullRequestListError("no repository slug on any open PR; the queue depth is unknown")
+    owner, name = slug.split("/", 1)
+    query = (
+        "query{repository(owner:\"%s\",name:\"%s\")"
+        "{pullRequests(first:100,states:OPEN){nodes{number isInMergeQueue}}}}"
+        % (owner, name)
+    )
+    rc, out, err = gh_run([_gh_cmd(gh_bin), "api", "graphql", "-f", f"query={query}"])
+    if rc != 0:
+        raise PullRequestListError(
+            f"merge queue probe failed (rc={rc}): {(err or out).strip()[:300]}"
+        )
+    try:
+        data = json.loads(out or "{}")
+    except ValueError as exc:
+        raise PullRequestListError(f"merge queue probe returned non-JSON: {exc}") from exc
+    repo = data.get("data", {}).get("repository") if isinstance(data, dict) else None
+    page = repo.get("pullRequests") if isinstance(repo, dict) else None
+    nodes = page.get("nodes") if isinstance(page, dict) else None
+    queued: set[int] = set()
+    for node in nodes if isinstance(nodes, list) else []:
+        if not isinstance(node, dict) or node.get("isInMergeQueue") is not True:
+            continue
+        try:
+            queued.add(int(node.get("number")))
+        except (TypeError, ValueError):
+            continue
+    return queued
+
+
+def _queue_arm_mode(
+    gh_bin: str, slug: str, base: str, gh_run: Callable[[Sequence[str]], tuple[int, str, str]]
+) -> str:
+    """'queue', 'auto', or '' when the base rules do not require the ``gate`` check.
+
+    Fail-closed: an unreadable rules probe or a base without a required ``gate``
+    check means no enqueue at all — without required checks GitHub would merge
+    the moment the request is placed, which is the one thing the merge code
+    never does unverified.
+    """
+    rc, out, _err = gh_run([_gh_cmd(gh_bin), "api", f"repos/{slug}/rules/branches/{base}"])
+    if rc != 0:
+        return ""
+    try:
+        rules = json.loads(out or "[]")
+    except ValueError:
+        return ""
+    return arm_mode(rules if isinstance(rules, list) else None)
+
+
+def _last_merge_group_seconds(
+    gh_bin: str, slug: str, gh_run: Callable[[Sequence[str]], tuple[int, str, str]]
+) -> int | None:
+    """Duration of the most recent completed merge-group run, or None if unreadable.
+
+    Observable, not assumed: GitHub still builds and merges one merge group at
+    a time, so ``depth * this`` is the honest drain estimate the surface can
+    show instead of claiming parallel merges.
+    """
+    rc, out, _err = gh_run(
+        [
+            _gh_cmd(gh_bin),
+            "api",
+            f"repos/{slug}/actions/runs?event=merge_group&status=completed&per_page=1",
+        ]
+    )
+    if rc != 0:
+        return None
+    try:
+        data = json.loads(out or "{}")
+    except ValueError:
+        return None
+    runs = data.get("workflow_runs") if isinstance(data, dict) else None
+    if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
+        return None
+    start = str(runs[0].get("run_started_at") or runs[0].get("created_at") or "")
+    end = str(runs[0].get("updated_at") or "")
+    try:
+        seconds = (
+            datetime.fromisoformat(end.replace("Z", "+00:00")).timestamp()
+            - datetime.fromisoformat(start.replace("Z", "+00:00")).timestamp()
+        )
+    except ValueError:
+        return None
+    return int(seconds) if seconds >= 0 else None
+
+
+def merge_queue_states(
+    db: FactoryDB, numbers: Sequence[int] | None = None, *, now: float | None = None
+) -> dict[int, dict[str, Any]]:
+    """Per-PR merge-queue state folded from the append-only ``pr.merge_queue_*`` events.
+
+    One query per caller, newest fact last: ``armed`` (request placed), ``queued``
+    (GitHub shows it in the queue), ``ejected`` (the queue removed it, reason
+    recorded). ``waited_s`` is the time since the latest enqueue/re-arm.
+    """
+    wanted = {int(number) for number in numbers} if numbers is not None else None
+    moment = time.time() if now is None else float(now)
+    states: dict[int, dict[str, Any]] = {}
+    for event in db.list_recent_events(
+        entity_type="pr", search=_MERGE_QUEUE_EVENT_PREFIX, limit=1000
+    ):
+        if not str(event.event_type).startswith(_MERGE_QUEUE_EVENT_PREFIX):
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        try:
+            number = int(payload.get("pr_number") or event.entity_id)
+        except (TypeError, ValueError):
+            continue
+        if wanted is not None and number not in wanted:
+            continue
+        record = states.setdefault(
+            number,
+            {
+                "state": "",
+                "head_sha": "",
+                "entered_head": "",
+                "ejection_head": "",
+                "ejections": 0,
+                "ejection_reason": "",
+                "enqueued_at": 0.0,
+                "waited_s": 0,
+            },
+        )
+        at = float(payload.get("at") or 0.0)
+        head = str(payload.get("head_sha") or "")
+        if event.event_type == "pr.merge_queue_enqueued":
+            record.update(state="armed", head_sha=head, enqueued_at=at, entered_head="")
+        elif event.event_type == "pr.merge_queue_entered":
+            record.update(state="queued", entered_head=head or record["head_sha"])
+        elif event.event_type == "pr.merge_queue_ejected":
+            record.update(
+                state="ejected",
+                ejections=record["ejections"] + 1,
+                ejection_head=head,
+                ejection_reason=str(payload.get("reason") or ""),
+            )
+        elif event.event_type == "pr.merge_queue_rearmed":
+            record.update(state="armed", head_sha=head, enqueued_at=at, entered_head="")
+    for record in states.values():
+        record["waited_s"] = int(max(0.0, moment - float(record["enqueued_at"] or 0.0)))
+    return states
+
+
+def fill_merge_queue(
+    db: FactoryDB,
+    *,
+    rows: Sequence[Mapping[str, Any]],
+    views: Sequence[Mapping[str, Any]],
+    depth: int,
+    repo_dir: Path | None,
+    gh_bin: str = "",
+    dry_run: bool = False,
+    gh_run: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
+    actor: str = "policy",
+) -> dict[str, Any]:
+    """Arm every eligible factory PR on GitHub's merge queue, in one pass.
+
+    The queue serializes the landings itself, so the factory does not: every
+    green, mergeable, open, non-draft PR whose owner is done and that nobody has
+    armed yet is enqueued with ``gh pr merge --merge --auto``, bounded by the
+    free slots the queue shows (``depth`` minus the entries in it and the arms
+    already pending). GitHub still builds and merges one merge group at a time,
+    so a deep queue is a continuously fed queue, not parallel merges. State per
+    PR lives in events and is re-read each pass: an ejection (routine for a
+    stale entry once main moves) records its reason and is re-armed once, only
+    after the branch moved; a second ejection is left to the merge-job path,
+    which repairs and re-gates. Fail-closed at every read: no slug, rules or
+    queue view means nothing is enqueued and the error is reported.
+    """
+    report: dict[str, Any] = {
+        "enabled": True,
+        "depth": max(1, int(depth)),
+        "queued_before": 0,
+        "armed_pending": 0,
+        "free_slots": 0,
+        "enqueued": [],
+        "enqueued_count": 0,
+        "skipped": [],
+        "ejected": [],
+        "errors": [],
+        "merge_group_seconds": None,
+        "drain_minutes": None,
+    }
+    view_by_number: dict[int, Mapping[str, Any]] = {}
+    for view in views:
+        try:
+            number = int(view.get("number"))
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            view_by_number[number] = view
+    if not view_by_number:
+        return report
+
+    slug = ""
+    for view in views:
+        slug = _slug_repo(str(view.get("url") or ""))
+        if slug:
+            break
+    base = str(next(iter(view_by_number.values())).get("baseRefName") or "main")
+    run = gh_run or (lambda argv: _gh_run_process(argv, cwd=repo_dir))
+    mode = _queue_arm_mode(gh_bin, slug, base, run)
+    if not mode:
+        report["errors"].append(
+            f"the base branch {base!r} does not require the gate check (or its rules "
+            "were unreadable); nothing is enqueued"
+        )
+        return report
+    try:
+        queued = _merge_queue_membership(gh_bin, slug, run)
+    except PullRequestListError as exc:
+        report["errors"].append(str(exc)[:300])
+        return report
+    report["queued_before"] = len(queued)
+    report["merge_group_seconds"] = _last_merge_group_seconds(gh_bin, slug, run)
+    report["drain_minutes"] = (
+        round(int(depth) * report["merge_group_seconds"] / 60.0, 1)
+        if report["merge_group_seconds"]
+        else None
+    )
+    armed_pending = {
+        number
+        for number, view in view_by_number.items()
+        if number not in queued and view.get("autoMergeRequest") is not None
+    }
+    report["armed_pending"] = len(armed_pending)
+    free = max(0, int(depth) - len(queued) - len(armed_pending))
+    report["free_slots"] = free
+    states = merge_queue_states(db, list(view_by_number))
+
+    # Observe queue entries we armed: the only reliable ejection signal is
+    # "was inside the queue at this head, is not any more, and the PR is open".
+    for number, view in sorted(view_by_number.items()):
+        record = states.get(number)
+        if record is None or number not in queued:
+            continue
+        head = str(view.get("headRefOid") or record["head_sha"])
+        if record["entered_head"] == head:
+            continue
+        if not dry_run:
+            db.append_event(
+                "pr",
+                str(number),
+                "pr.merge_queue_entered",
+                actor=actor,
+                payload={"pr_number": number, "head_sha": head, "at": time.time()},
+            )
+        record.update(state="queued", entered_head=head)
+
+    def skip(number: int, reason: str, branch: str, **detail: Any) -> None:
+        report["skipped"].append({"pr_number": number, "reason": reason, **detail})
+        if not dry_run:
+            _skip_event(db, number, reason, actor=actor, detail={"branch": branch, **detail})
+
+    for row in sorted(rows, key=lambda entry: int(entry.get("pr_number") or 0)):
+        if row.get("action") != "queue":
+            continue
+        try:
+            number = int(row.get("pr_number") or 0)
+        except (TypeError, ValueError):
+            continue
+        view = view_by_number.get(number)
+        if view is None:
+            continue
+        branch = str(view.get("headRefName") or "")
+        head = str(view.get("headRefOid") or "")
+        record = states.get(number)
+        # An ejection this pass observed is recorded once; a re-arm needs the
+        # branch to have moved since, and only once ever.
+        if record is not None and record["entered_head"] and number not in queued:
+            if record["ejection_head"] != record["entered_head"]:
+                verdict, detail = check_rollup_verdict(view.get("statusCheckRollup"))
+                reason = (
+                    detail
+                    if verdict == "red"
+                    else f"merge state {view.get('mergeStateStatus') or 'unknown'}"
+                )
+                if not dry_run:
+                    db.append_event(
+                        "pr",
+                        str(number),
+                        "pr.merge_queue_ejected",
+                        actor=actor,
+                        payload={
+                            "pr_number": number,
+                            "head_sha": record["entered_head"],
+                            "reason": reason,
+                            "at": time.time(),
+                        },
+                    )
+                record.update(
+                    state="ejected",
+                    ejections=record["ejections"] + 1,
+                    ejection_head=record["entered_head"],
+                    ejection_reason=reason,
+                )
+                report["ejected"].append(
+                    {"pr_number": number, "head_sha": record["entered_head"], "reason": reason}
+                )
+        if number in queued:
+            skip(number, "in_merge_queue", branch)
+            continue
+        if number in armed_pending:
+            skip(number, "already_armed", branch)
+            continue
+        verdict, verdict_detail = check_rollup_verdict(view.get("statusCheckRollup"))
+        if verdict != "green":
+            skip(number, "checks_not_green", branch, checks=verdict_detail)
+            continue
+        if str(view.get("mergeable") or "").upper() != "MERGEABLE":
+            skip(number, "not_mergeable", branch, mergeable=str(view.get("mergeable") or ""))
+            continue
+        merge_state = str(view.get("mergeStateStatus") or "").upper()
+        if merge_state not in _QUEUE_ARM_STATES:
+            skip(number, "merge_state_not_armable", branch, merge_state=merge_state)
+            continue
+        rearm = False
+        if record is not None and record["state"] == "ejected":
+            ejections = int(record["ejections"] or 0)
+            if ejections > 1 or not head or head == record["ejection_head"]:
+                # A second ejection, or the same head again: never a loop. The
+                # merge-job path repairs and re-gates this PR instead.
+                reason = (
+                    "merge_queue_ejected_twice"
+                    if ejections > 1
+                    else "merge_queue_ejected_awaiting_branch_update"
+                )
+                skip(
+                    number,
+                    reason,
+                    branch,
+                    ejections=ejections,
+                    ejection_reason=str(record["ejection_reason"] or ""),
+                    ejection_head=str(record["ejection_head"] or ""),
+                )
+                continue
+            rearm = True
+        if free <= 0:
+            skip(number, "merge_queue_full", branch)
+            continue
+        at = time.time()
+        if dry_run:
+            report["enqueued"].append(
+                {"pr_number": number, "head_sha": head, "rearmed": rearm, "dry_run": True}
+            )
+        else:
+            try:
+                rc, out, err = run([_gh_cmd(gh_bin), "pr", "merge", str(number), "--merge", "--auto"])
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                report["errors"].append(
+                    f"PR #{number} enqueue: {type(exc).__name__}: {exc}"
+                )
+                continue
+            if rc != 0:
+                detail = (err or out).strip()[:200]
+                report["errors"].append(f"PR #{number} enqueue refused (rc={rc}): {detail}")
+                _skip_event(
+                    db, number, "enqueue_refused", actor=actor,
+                    detail={"branch": branch, "error": detail},
+                )
+                continue
+            payload: dict[str, Any] = {
+                "pr_number": number,
+                "head_sha": head,
+                "mode": mode,
+                "depth": int(depth),
+                "queued_before": len(queued),
+                "at": at,
+            }
+            if rearm:
+                payload["after"] = {
+                    "head_sha": str(record["ejection_head"] or ""),
+                    "reason": str(record["ejection_reason"] or ""),
+                }
+            db.append_event(
+                "pr",
+                str(number),
+                "pr.merge_queue_rearmed" if rearm else "pr.merge_queue_enqueued",
+                actor=actor,
+                payload=payload,
+            )
+            report["enqueued"].append(
+                {"pr_number": number, "head_sha": head, "rearmed": rearm, "mode": mode}
+            )
+        free -= 1
+    report["enqueued_count"] = len(report["enqueued"])
+    return report
+
+
+def _apply_merge_lane_cap(
+    rows: list[dict[str, Any]],
+    view_by_number: Mapping[int, Mapping[str, Any]],
+    free: int,
+) -> list[int]:
+    """Downgrade queue rows past ``free`` merge-lane slots; return the queue numbers."""
+    queueable = [row for row in rows if row["action"] == "queue"]
+    queueable.sort(
+        key=lambda row: _queue_priority(row["pr_number"], view_by_number[row["pr_number"]])
+    )
+    numbers: list[int] = []
+    for index, row in enumerate(queueable):
+        if index < free:
+            numbers.append(int(row["pr_number"]))
+        else:
+            row["action"] = "wait"
+            row["reason"] = "at_merge_lane_limit"
+    return numbers
+
+
 def classify_open_pull_requests(
     db: FactoryDB,
     *,
     views: Sequence[Mapping[str, Any]],
     lane_cap: int,
     closable: Mapping[int, Mapping[str, Any]] | None = None,
+    apply_lane_cap: bool = True,
 ) -> dict[str, Any]:
     """Read-only classification of every open PR: queue, repair, close, wait.
 
     Slots are assigned in priority order (clean before dirty), so a PR listed
     ``queue`` is one this tick would actually request; the rest report
-    ``at_merge_lane_limit``. Nothing here writes the DB or calls GitHub.
+    ``at_merge_lane_limit``. ``apply_lane_cap=False`` leaves every owner-eligible
+    row ``queue`` so the merge-queue fill can consider them all (the cap is a
+    merge-job slot, not a queue entry). Nothing here writes the DB or calls
+    GitHub.
     """
     all_items = db.list_items()
     items_by_pr, items_by_branch = _pr_item_index(all_items)
@@ -1034,17 +1493,12 @@ def classify_open_pull_requests(
         for number, view in ordered
     ]
     view_by_number = {number: view for number, view in ordered}
-    queueable = [row for row in rows if row["action"] == "queue"]
-    queueable.sort(
-        key=lambda row: _queue_priority(row["pr_number"], view_by_number[row["pr_number"]])
-    )
-    queue_numbers: list[int] = []
-    for index, row in enumerate(queueable):
-        if index < free:
-            queue_numbers.append(int(row["pr_number"]))
-        else:
-            row["action"] = "wait"
-            row["reason"] = "at_merge_lane_limit"
+    if apply_lane_cap:
+        queue_numbers = _apply_merge_lane_cap(rows, view_by_number, free)
+    else:
+        queue_numbers = [
+            int(row["pr_number"]) for row in rows if row["action"] == "queue"
+        ]
     counts = {"queue": 0, "repair": 0, "close": 0, "wait": 0}
     by_reason: dict[str, int] = {}
     by_mergeable: dict[str, int] = {}
@@ -1600,6 +2054,9 @@ def reconcile_open_pull_requests(
     gh_bin: str = "",
     dry_run: bool = False,
     actor: str = "policy",
+    merge_queue_fill: bool = True,
+    merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
+    gh_run: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
 ) -> dict[str, Any]:
     """One pass that owns every open factory PR's lifecycle.
 
@@ -1607,8 +2064,9 @@ def reconcile_open_pull_requests(
     ``repair``, ``close`` or ``wait`` with the reason, but never writes the DB,
     closes a PR or requests a merge. When applying it first reconciles jobs and
     repair cards and held cards whose PR already closed/merged, closes provably
-    superseded open PRs, then queues the priority-ordered ready PRs and re-arms blocked jobs
-    whose repair landed — each through the same DB seams the board uses.
+    superseded open PRs, then fills GitHub's merge queue with every ready PR,
+    and queues the remaining ready PRs and re-arms blocked jobs whose repair
+    landed — each through the same DB seams the board uses.
     """
     report: dict[str, Any] = {
         "dry_run": bool(dry_run),
@@ -1697,6 +2155,10 @@ def reconcile_open_pull_requests(
         views=[view for _, view in ordered],
         lane_cap=lane_cap,
         closable=closable,
+        # The merge-lane slot is a merge-job cap, not a queue-entry cap: the
+        # fill must see every owner-eligible PR, and the cap is applied below
+        # to whatever the queue did not take.
+        apply_lane_cap=False,
     )
     report["rows"] = plan["rows"]
     report["counts"] = plan["counts"]
@@ -1705,8 +2167,72 @@ def reconcile_open_pull_requests(
     report["by_merge_state"] = plan["by_merge_state"]
     report["lane"] = plan["lane"]
 
+    if not merge_queue_fill:
+        queue_report: dict[str, Any] = {
+            "enabled": False,
+            "reason": "disabled by scheduler.merge_queue_fill",
+            "enqueued": [],
+            "enqueued_count": 0,
+            "skipped": [],
+            "ejected": [],
+            "errors": [],
+        }
+    elif repo_dir is None:
+        queue_report = {
+            "enabled": False,
+            "reason": "no repository checkout is configured for the GitHub calls",
+            "enqueued": [],
+            "enqueued_count": 0,
+            "skipped": [],
+            "ejected": [],
+            "errors": [],
+        }
+    else:
+        queue_report = fill_merge_queue(
+            db,
+            rows=plan["rows"],
+            views=[view for _, view in ordered],
+            depth=merge_queue_depth,
+            repo_dir=repo_dir,
+            gh_bin=gh_bin,
+            dry_run=dry_run,
+            gh_run=gh_run,
+            actor=actor,
+        )
+    report["merge_queue"] = queue_report
+    report["errors"].extend(
+        f"merge queue: {error}" for error in queue_report.get("errors") or []
+    )
+    armed = {int(row["pr_number"]) for row in queue_report["enqueued"]}
+    in_queue = {
+        int(row["pr_number"])
+        for row in queue_report["skipped"]
+        if row["reason"] == "in_merge_queue"
+    }
+    # A PR already enqueued must not also get a merge job: that job would
+    # refuse the foreign arm and block for nothing. The queue owns it now.
+    for row in plan["rows"]:
+        if row["action"] != "queue":
+            continue
+        number = int(row["pr_number"])
+        if number in armed:
+            row["action"], row["reason"] = "wait", "merge_queue_armed"
+        elif number in in_queue:
+            row["action"], row["reason"] = "wait", "in_merge_queue"
+    view_by_number = {number: view for number, view in ordered}
+    plan["queue"] = _apply_merge_lane_cap(
+        plan["rows"], view_by_number, int(plan["lane"].get("free") or 0)
+    )
+    plan["counts"] = {"queue": 0, "repair": 0, "close": 0, "wait": 0}
+    plan["by_reason"] = {}
+    for row in plan["rows"]:
+        plan["counts"][row["action"]] = plan["counts"].get(row["action"], 0) + 1
+        key = f"{row['action']}:{row['reason']}"
+        plan["by_reason"][key] = plan["by_reason"].get(key, 0) + 1
+    report["counts"] = plan["counts"]
+    report["by_reason"] = plan["by_reason"]
+
     if not dry_run:
-        view_by_number = {number: view for number, view in ordered}
         queue_views = [
             view_by_number[number] for number in plan["queue"] if number in view_by_number
         ]
@@ -2105,6 +2631,8 @@ class FactoryScheduler:
         support_overflow_runs: int = 1,
         support_max_attempts: int = 3,
         merge_lane_cap: int = MERGE_LANE_CAP_DEFAULT,
+        merge_queue_fill: bool = True,
+        merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
         state_path: Path | None = None,
         deploy_pending_path: Path | None = None,
         lease_manager: LeaseManager | None = None,
@@ -2141,6 +2669,8 @@ class FactoryScheduler:
         self._support_dispatch = bool(support_dispatch)
         self._support_max_attempts = max(1, int(support_max_attempts))
         self._merge_lane_cap = max(1, int(merge_lane_cap))
+        self._merge_queue_fill = bool(merge_queue_fill)
+        self._merge_queue_depth = max(1, int(merge_queue_depth))
         self._state_path = state_path
         self._deploy_pending_path = (
             Path(deploy_pending_path) if deploy_pending_path is not None else None
@@ -2566,6 +3096,8 @@ class FactoryScheduler:
                 lane_cap=self._merge_lane_cap,
                 repo_dir=self._pr_repo_dir,
                 gh_bin=self._pr_gh_bin,
+                merge_queue_fill=self._merge_queue_fill,
+                merge_queue_depth=self._merge_queue_depth,
             )
             self._closed_pr_states = {
                 int(number): str(state)
@@ -2601,6 +3133,22 @@ class FactoryScheduler:
                 len(report["resolved_jobs"]),
                 len(report["retired_repairs"]),
                 len(report["errors"]),
+            )
+        queue = report.get("merge_queue") or {}
+        if queue.get("enabled") and (
+            queue.get("enqueued_count") or queue.get("ejected") or queue.get("errors")
+        ):
+            LOGGER.info(
+                "merge queue: enqueued=%d queued_before=%s depth=%s free_slots=%s "
+                "armed_pending=%s ejected=%d merge_group_seconds=%s drain_minutes=%s",
+                int(queue.get("enqueued_count") or 0),
+                queue.get("queued_before"),
+                queue.get("depth"),
+                queue.get("free_slots"),
+                queue.get("armed_pending"),
+                len(queue.get("ejected") or []),
+                queue.get("merge_group_seconds"),
+                queue.get("drain_minutes"),
             )
 
     def _live_pr_list(self) -> list[dict[str, Any]] | None:

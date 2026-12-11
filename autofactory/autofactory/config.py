@@ -138,6 +138,8 @@ _SCHEDULER_KEYS = frozenset(
         "max_parallel_runs",
         "pool_capacity",
         "merge_lane_cap",
+        "merge_queue_fill",
+        "merge_queue_depth",
         "max_retries",
         "retry_backoff_s",
         "lease_ttl_s",
@@ -277,6 +279,15 @@ class SchedulerConfig:
     # ten-merge window shows the coupled/failure rate pays for the extra prepare
     # (docs/ARCHITECTURE.md "Merge lane").
     merge_lane_cap: int = 1
+    # Fill GitHub's merge queue from every ready PR instead of landing one PR
+    # per merge-lane slot. The depth tracks the queue's configured depth on
+    # GitHub (20 today); raise both together. The queue still merges one merge
+    # group at a time, so this buys a continuously fed queue, not parallel
+    # merges. Enabled by the owner's directive (2026-12-11) that the queue must
+    # be kept full; fail-closed on every unreadable probe, and no arm without a
+    # required ``gate`` check.
+    merge_queue_fill: bool = True
+    merge_queue_depth: int = 20
     max_retries: int = 3
     retry_backoff_s: tuple[float, ...] = (60.0, 300.0, 900.0)
     lease_ttl_s: float = 1800.0
@@ -905,6 +916,12 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         max_parallel_runs=max_parallel_runs,
         pool_capacity=pool_capacity,
         merge_lane_cap=merge_lane_cap,
+        merge_queue_fill=_optional_bool(
+            sched_tbl, "merge_queue_fill", True, "scheduler"
+        ),
+        merge_queue_depth=_optional_int(
+            sched_tbl, "merge_queue_depth", 20, "scheduler", min_value=1
+        ),
         max_retries=_optional_int(sched_tbl, "max_retries", 3, "scheduler", min_value=1),
         retry_backoff_s=tuple(backoff),
         lease_ttl_s=_optional_float(

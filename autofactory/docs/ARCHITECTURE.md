@@ -205,6 +205,23 @@ merge code's `merge_fix` block is a merge repair, runs under the top-level `merg
 (`scheduler-limits.json`, default 1, skip reason `at_repair_limit`), consumes no support track or
 stage cap, stays bounded by `max_parallel_runs`, and ranks after merges and before production;
 `support_dispatch=false` still stops its agent work.
+Beside that lane, one reconcile pass keeps GitHub's merge queue full instead of landing one PR per
+lane slot: every open factory PR that is green, mergeable (`MERGEABLE`, `CLEAN` or `BEHIND`),
+non-draft and whose owning item is done is enqueued in the same pass with `gh pr merge --merge
+--auto` (`scheduler.merge_queue_fill`, default on; owner directive 2026-12-11). The pass reads the
+queue's membership over GraphQL (`gh pr view --json` has no queue field) and enqueues at most
+`scheduler.merge_queue_depth` (default 20, matching the queue's configured depth on GitHub) minus
+the entries it can see in the queue and the arms already pending — it fills free slots, never
+over-fills. Fail-closed: an unreadable rules probe, a base without a required `gate` check, or an
+unreadable queue means nothing is enqueued and the error is reported. GitHub still builds and
+merges one merge group at a time, so depth buys a continuously fed queue and fewer rebase retries,
+not parallel merges (20 entries at a roughly two-minute merge group is roughly forty minutes of
+queue time). Per-PR state lives in `pr.merge_queue_enqueued|entered|ejected|rearmed` events:
+an ejection is routine for a stale entry once main moves, its reason is recorded, and it is
+re-armed once only after the branch actually moved; a second ejection goes to the merge-job lane,
+which repairs and re-gates rather than looping. `GET /api/prs/reconcile` reports `queued_before`,
+`armed_pending`, `free_slots`, `enqueued`, `merge_group_seconds` (the last completed merge-group
+run's duration) and `drain_minutes`, and the PR board shows each PR's queue state and wait.
 The job holds the DB-backed `merge_lock` row in two separate scopes
 (`FactoryDB.acquire_merge_lock`): PREPARE (resolve, fast path, clone, rebase, gate, push) and ADMIT
 (re-view the PR, prove the base, `gh pr merge --match-head-commit`). The CI wait runs between them

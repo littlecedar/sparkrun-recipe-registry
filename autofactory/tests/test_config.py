@@ -635,6 +635,29 @@ class PoolCapacityConfigTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 self._load(body)
 
+    def test_merge_queue_fill_defaults_to_twenty_and_loads(self) -> None:
+        app = self._load("")
+        self.assertTrue(app.scheduler.merge_queue_fill)
+        self.assertEqual(app.scheduler.merge_queue_depth, 20)
+        loaded = self._load(
+            "[scheduler]\nmerge_queue_fill = false\nmerge_queue_depth = 5\n"
+        ).scheduler
+        self.assertFalse(loaded.merge_queue_fill)
+        self.assertEqual(loaded.merge_queue_depth, 5)
+
+    def test_merge_queue_depth_refuses_zero_and_booleans_by_key(self) -> None:
+        for body in (
+            "[scheduler]\nmerge_queue_depth = 0\n",
+            "[scheduler]\nmerge_queue_depth = true\n",
+            "[scheduler]\nmerge_queue_depth = 1.5\n",
+        ):
+            with self.assertRaisesRegex(ConfigError, "scheduler.merge_queue_depth"):
+                self._load(body)
+
+    def test_merge_queue_fill_refuses_non_boolean_by_key(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "scheduler.merge_queue_fill"):
+            self._load('[scheduler]\nmerge_queue_fill = "yes"\n')
+
 
 class GatesAutonomyConfigTests(unittest.TestCase):
     def _load(self, body: str):

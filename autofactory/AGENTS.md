@@ -345,7 +345,12 @@ tier/weight/queue-age order is the tiebreak for equal reservations, with product
 support runs under the single support track cap. An item queued past `queue_starve_s` (default
 900 s) is boosted ahead of larger non-starved work, so a stream of large reservations cannot pin it
 forever. Merge jobs and their repair cards are mechanical lanes that reserve no nodes, so they keep
-their prefix.
+their prefix. Beside those lanes, the PR reconcile pass keeps GitHub's merge queue full: every
+green, mergeable, non-draft factory PR whose owner is done is enqueued in one pass with `gh pr
+merge --merge --auto`, filling only the free slots of `scheduler.merge_queue_depth` (default 20,
+matching the queue's depth on GitHub) minus the entries and pending arms it can see. GitHub still
+merges one merge group at a time, so this feeds the queue; it does not merge in parallel.
+`scheduler.merge_queue_fill` (default on) switches it off, and every unreadable probe arms nothing.
 `merge_pr` items are the exception: the board's Merge button queues one and it runs in a lane of
 its own that never consumes the support track or a stage cap (`scheduler.merge_lane_cap`, default
 1, reason `at_merge_lane_limit`, exempt from `max_parallel_runs`), ranked ahead of agent work. Each

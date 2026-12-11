@@ -68,6 +68,15 @@
       <span class="meta">automation resolves conflicts and runs the checks before merging.</span>
     </form>
     {% endif %}
+    {% if row.queue.state == "queued" %}
+    <p class="merge-state"><span class="badge warn status-indicator">in the merge queue{% if row.queue.waited_s %} · waited {{ row.queue.waited_s }} s{% endif %}</span></p>
+    {% elif row.queue.state == "armed" %}
+    <p class="merge-state"><span class="badge warn status-indicator">merge queue armed{% if row.queue.head_sha %} · {{ row.queue.head_sha|slice:":12" }}{% endif %}</span></p>
+    {% elif row.queue.state == "ejected" %}
+    <p class="merge-state"><span class="badge err status-indicator">ejected from the merge queue{% if row.queue.ejection_reason %}: {{ row.queue.ejection_reason|truncatechars:80 }}{% endif %}</span></p>
+    {% elif row.queue.state == "merged" %}
+    <p class="merge-state"><span class="badge ok status-indicator">merged from the queue{% if row.queue.waited_s %} · waited {{ row.queue.waited_s }} s{% endif %}</span></p>
+    {% endif %}
   </article>
   {% empty %}
   <p class="meta">No pull requests recorded.</p>
