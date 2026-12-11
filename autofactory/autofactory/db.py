@@ -88,10 +88,12 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
+# An operator-intent token proves a human asked for operator lease priority.
+OPERATOR_TOKEN_TTL_S = RESUME_INTENT_TTL_S
 # A delegation grant an operator mints for a later agent consume (12 h default).
 RESUME_GRANT_TTL_S = 43200.0
 MAX_GATE_TIER = 3
@@ -640,6 +642,22 @@ CREATE TABLE IF NOT EXISTS resume_intents (
 );
 
 CREATE INDEX IF NOT EXISTS idx_resume_intents_expiry ON resume_intents(expires_at);
+
+-- One-time operator-intent tokens: the only way a request earns operator
+-- priority on a lease. A human at a terminal or board mints one from this
+-- store; the API's own loopback origin never grants it, so any same-user
+-- process that merely posts to /api/leases gets an agent hold and an audited
+-- refusal. Valid for two minutes, consumed once.
+CREATE TABLE IF NOT EXISTS operator_tokens (
+  token TEXT PRIMARY KEY CHECK(length(trim(token)) > 0),
+  actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
+  source TEXT NOT NULL DEFAULT '',
+  minted_at TEXT NOT NULL,
+  expires_at REAL NOT NULL,
+  used_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_operator_tokens_expiry ON operator_tokens(expires_at);
 
 -- Findings raised by the headless watch pass. ``key`` is a content signature, so
 -- a repeat sighting updates one row and a changed signature opens a new key; the
@@ -1752,6 +1770,13 @@ class FactoryDB:
                 """,
                 (24, now_iso, "add grant id and instruction to resume intents"),
             )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (25, now_iso, "add operator_tokens for one-time operator lease priority"),
+            )
 
     def close_thread_connection(self) -> None:
         """Close only the current thread's cached connection (request threads)."""
@@ -2051,6 +2076,76 @@ class FactoryDB:
             record["used_at"] = utc_now_iso()
             conn.execute(
                 "UPDATE resume_intents SET used_at = ? WHERE token = ? AND used_at = ''",
+                (record["used_at"], clean),
+            )
+        return record, "ok"
+
+    def mint_operator_token(
+        self,
+        *,
+        actor: str,
+        source: str = "",
+        ttl_s: float = OPERATOR_TOKEN_TTL_S,
+    ) -> dict[str, Any]:
+        """Store a single-use operator-intent token; the caller is a human surface.
+
+        Deliberately separate from ``resume_intents``: spending one on a lease
+        must not consume a resume, and vice versa. No API route mints one.
+        """
+        name = str(actor or "").strip()
+        if not name:
+            raise DatabaseError("an operator token needs the minting surface's actor")
+        token = secrets.token_urlsafe(32)
+        now = utc_now_iso()
+        moment = time.time()
+        expires = moment + float(ttl_s)
+        with self.transaction() as conn:
+            conn.execute(
+                "DELETE FROM operator_tokens WHERE expires_at < ?", (moment - 3600.0,)
+            )
+            conn.execute(
+                "INSERT INTO operator_tokens "
+                "(token, actor, source, minted_at, expires_at, used_at) "
+                "VALUES (?, ?, ?, ?, ?, '')",
+                (token, name, str(source or "").strip(), now, expires),
+            )
+        return {
+            "token": token,
+            "actor": name,
+            "source": str(source or "").strip(),
+            "minted_at": now,
+            "expires_at": expires,
+        }
+
+    def consume_operator_token(
+        self, token: str, *, now: float | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Consume an operator token once: ``(record, "ok")`` or ``(None, refusal)``.
+
+        The refusal is one of ``missing`` (no token sent), ``unknown``,
+        ``expired`` or ``used``; the read-check-write runs inside one immediate
+        transaction so two requests cannot both spend the same token.
+        """
+        clean = str(token or "").strip()
+        if not clean:
+            return None, "missing"
+        moment = time.time() if now is None else float(now)
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT token, actor, source, minted_at, expires_at, used_at "
+                "FROM operator_tokens WHERE token = ?",
+                (clean,),
+            ).fetchone()
+            if row is None:
+                return None, "unknown"
+            record = {key: row[key] for key in row.keys()}
+            if record["used_at"]:
+                return None, "used"
+            if float(record["expires_at"]) <= moment:
+                return None, "expired"
+            record["used_at"] = utc_now_iso()
+            conn.execute(
+                "UPDATE operator_tokens SET used_at = ? WHERE token = ? AND used_at = ''",
                 (record["used_at"], clean),
             )
         return record, "ok"

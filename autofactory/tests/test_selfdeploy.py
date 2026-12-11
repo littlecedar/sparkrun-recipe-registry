@@ -1,24 +1,33 @@
 """``self-deploy``: update and restart a paused queue with no outside help.
 
-Every case stubs the deploy child (``deploy_runner``), so no test runs the real
-script; the assertions are the argv, the row outcome, the state file counts and
-the recorded events.
+Every case stubs the unit launcher (``deploy_runner``) except the launcher's
+own tests, which put a fake ``systemd-run`` on ``PATH``; the assertions are the
+argv, the recorded unit, the row outcome, the state file counts and the
+recorded events.
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
-from types import SimpleNamespace
+import stat
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 from autofactory.config import SelfDeployConfig
 from autofactory.db import FactoryDB
 from autofactory.deploy import DEPLOY_IN_PROGRESS_FILE_NAME, write_deploy_pending
 from autofactory.scheduled import ScheduledContext, ScheduledTaskRunner
-from autofactory.selfdeploy import run_self_deploy
+from autofactory.selfdeploy import (
+    NO_MANAGER_REASON,
+    UNIT_PREFIX,
+    DeployLaunch,
+    run_self_deploy,
+)
 
 DEPLOYED = "a" * 40
 MAIN = "b" * 40
@@ -33,19 +42,19 @@ class _Clock:
         return self.value
 
 
-class _Child:
-    """The stub deploy child: records argv and reports a canned exit."""
+class _Launcher:
+    """The stub unit launcher: records argv and the unit it was asked to start."""
 
-    def __init__(self, returncode: int = 0, output: str = "PASS: deployed\n") -> None:
-        self.calls: list[list[str]] = []
-        self.returncode = returncode
-        self.output = output
+    def __init__(self, started: bool = True, reason: str = "") -> None:
+        self.calls: list[tuple[list[str], str]] = []
+        self.started = started
+        self.reason = reason
 
-    def __call__(self, argv, log_path: Path, timeout_s: float):
-        self.calls.append(list(argv))
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_path.write_text(self.output, encoding="utf-8")
-        return SimpleNamespace(returncode=self.returncode, stdout=self.output, stderr="")
+    def __call__(self, argv, unit: str) -> DeployLaunch:
+        self.calls.append((list(argv), unit))
+        if not self.started:
+            return DeployLaunch(unit="", started=False, reason=self.reason)
+        return DeployLaunch(unit=unit, started=True)
 
 
 class SelfDeployTests(unittest.TestCase):
@@ -67,7 +76,7 @@ class SelfDeployTests(unittest.TestCase):
         self,
         *,
         paused: bool = True,
-        child: _Child | None = None,
+        child: _Launcher | None = None,
         deployed: str = DEPLOYED,
         script: Path | None = None,
         cfg: SelfDeployConfig | None = None,
@@ -92,6 +101,9 @@ class SelfDeployTests(unittest.TestCase):
     def _pending(self) -> None:
         write_deploy_pending(self.marker, DEPLOYED, MAIN, "2026-12-11T00:00:00Z")
 
+    def _state(self) -> dict:
+        return json.loads((self.root / "self-deploy.json").read_text(encoding="utf-8"))
+
     def _failed_events(self) -> list:
         return self.db.list_recent_events(
             entity_type="scheduled_task",
@@ -99,25 +111,51 @@ class SelfDeployTests(unittest.TestCase):
             event_type="self_deploy_failed",
         )
 
-    def test_paused_and_pending_invokes_apply_once(self) -> None:
+    def test_paused_and_pending_starts_one_unit_with_its_name_recorded(self) -> None:
         self._pending()
-        child = _Child()
+        child = _Launcher()
         result = run_self_deploy(self._ctx(child=child))
 
-        self.assertEqual(child.calls, [[str(self.script), "--apply"]])
+        self.assertEqual(len(child.calls), 1)
+        argv, unit = child.calls[0]
+        self.assertEqual(argv, [str(self.script), "--apply"])
+        self.assertTrue(unit.startswith(UNIT_PREFIX))
+        self.assertEqual(self._state()["unit"], unit)
         self.assertEqual(result.outcome, "ok")
-        self.assertIn("updated aaaaaaaaaaaa->bbbbbbbbbbbb", result.detail)
+        self.assertIn(f"started {unit}", result.detail)
         self.assertIn("deployed head aaaaaaaaaaaa", result.detail)
         self.assertIn("last attempt 1970-01-01T00:16:40Z", result.detail)
 
-        # The head is done: a second check must not spawn the deploy again.
+        # A detached unit's outcome is unknown here, so the next tick inside the
+        # backoff window must not start a second one.
         second = run_self_deploy(self._ctx(child=child))
         self.assertEqual(len(child.calls), 1)
-        self.assertEqual(second.outcome, "ok")
+        self.assertEqual(second.outcome, "refused")
+        self.assertIn("backing off until", second.detail)
+
+    def test_the_started_unit_retries_once_the_backoff_has_passed(self) -> None:
+        self._pending()
+        child = _Launcher()
+        run_self_deploy(self._ctx(child=child))
+        self.clock.value = NOW + 901
+        run_self_deploy(self._ctx(child=child))
+        self.assertEqual(len(child.calls), 2)
+        self.assertEqual(self._state()["attempts"], 2)
+
+    def test_a_unit_that_cannot_start_is_refused_with_its_reason(self) -> None:
+        self._pending()
+        child = _Launcher(started=False, reason=NO_MANAGER_REASON)
+        result = run_self_deploy(self._ctx(child=child))
+
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(result.outcome, "refused")
+        self.assertIn(f"refused: {NO_MANAGER_REASON}", result.detail)
+        self.assertEqual(self._state()["outcome"], "refused")
+        self.assertNotIn("attempts", self._state())
 
     def test_not_paused_does_not_invoke(self) -> None:
         self._pending()
-        child = _Child()
+        child = _Launcher()
         result = run_self_deploy(self._ctx(paused=False, child=child))
 
         self.assertEqual(child.calls, [])
@@ -125,7 +163,7 @@ class SelfDeployTests(unittest.TestCase):
         self.assertIn("not paused", result.detail)
 
     def test_no_pending_does_not_invoke(self) -> None:
-        child = _Child()
+        child = _Launcher()
         result = run_self_deploy(self._ctx(child=child))
 
         self.assertEqual(child.calls, [])
@@ -146,7 +184,7 @@ class SelfDeployTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        child = _Child()
+        child = _Launcher()
         result = run_self_deploy(self._ctx(child=child))
 
         self.assertEqual(child.calls, [])
@@ -165,45 +203,64 @@ class SelfDeployTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        child = _Child()
+        child = _Launcher()
         result = run_self_deploy(self._ctx(child=child))
 
         self.assertEqual(len(child.calls), 1)
         self.assertEqual(result.outcome, "ok")
 
-    def test_failure_backs_off_then_retries(self) -> None:
+    def test_failure_state_backs_off_then_retries(self) -> None:
         self._pending()
-        child = _Child(returncode=1, output="begin\nFAIL: drain bound reached\n")
+        (self.root / "self-deploy.json").write_text(
+            json.dumps(
+                {
+                    "head": MAIN,
+                    "attempts": 1,
+                    "attempt_at": "1970-01-01T00:16:40Z",
+                    "attempt_epoch": NOW,
+                    "outcome": "failed",
+                    "detail": "failed: drain bound reached",
+                }
+            ),
+            encoding="utf-8",
+        )
+        child = _Launcher()
         cfg = SelfDeployConfig(deploy_script=str(self.script), retry_after_s=900)
 
-        first = run_self_deploy(self._ctx(child=child, cfg=cfg))
-        self.assertEqual(first.outcome, "failed")
-        self.assertIn("failed: FAIL: drain bound reached", first.detail)
-
-        self.clock.value = NOW + 60
         second = run_self_deploy(self._ctx(child=child, cfg=cfg))
-        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(child.calls, [])
         self.assertEqual(second.outcome, "refused")
         self.assertIn("backing off until", second.detail)
 
         self.clock.value = NOW + 901
         third = run_self_deploy(self._ctx(child=child, cfg=cfg))
-        self.assertEqual(len(child.calls), 2)
-        self.assertEqual(third.outcome, "failed")
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(third.outcome, "ok")
+        self.assertEqual(self._state()["attempts"], 2)
 
     def test_cap_records_the_event_and_stops(self) -> None:
         self._pending()
-        child = _Child(returncode=1, output="begin\nFAIL: verify failed\n")
+        (self.root / "self-deploy.json").write_text(
+            json.dumps(
+                {
+                    "head": MAIN,
+                    "attempts": 3,
+                    "attempt_at": "1970-01-01T00:16:40Z",
+                    "attempt_epoch": NOW - 1000,
+                    "outcome": "attempting",
+                    "unit": f"{UNIT_PREFIX}19700101T001640Z",
+                    "detail": "attempt 3/3: started unit",
+                }
+            ),
+            encoding="utf-8",
+        )
+        child = _Launcher()
         cfg = SelfDeployConfig(
             deploy_script=str(self.script), retry_after_s=0, max_attempts_per_head=3
         )
-        for _ in range(3):
-            run_self_deploy(self._ctx(child=child, cfg=cfg))
-            self.clock.value += 1
-        self.assertEqual(len(child.calls), 3)
-
         capped = run_self_deploy(self._ctx(child=child, cfg=cfg))
-        self.assertEqual(len(child.calls), 3)
+
+        self.assertEqual(child.calls, [])
         self.assertEqual(capped.outcome, "refused")
         self.assertIn("3/3 attempts used", capped.detail)
 
@@ -212,35 +269,22 @@ class SelfDeployTests(unittest.TestCase):
         self.assertEqual(events[0].actor, "scheduled_task")
         self.assertEqual(events[0].payload["head"], MAIN)
         self.assertEqual(events[0].payload["attempts"], 3)
-        self.assertIn("FAIL: verify failed", events[0].payload["last_lines"])
+        self.assertEqual(
+            events[0].payload["unit"], f"{UNIT_PREFIX}19700101T001640Z"
+        )
 
-        # Recorded once: further checks stay quiet and never spawn again.
+        # Recorded once: further checks stay quiet and never start a unit.
         run_self_deploy(self._ctx(child=child, cfg=cfg))
         self.assertEqual(len(self._failed_events()), 1)
-        self.assertEqual(len(child.calls), 3)
+        self.assertEqual(child.calls, [])
 
-    def test_precondition_refusal_is_refused_not_failed(self) -> None:
+    def test_a_start_never_resumes_the_pause_itself(self) -> None:
         self._pending()
-        child = _Child(
-            returncode=2,
-            output="autofactory-deploy: deployed checkout is dirty; refusing\n",
-        )
-        result = run_self_deploy(self._ctx(child=child))
-
-        self.assertEqual(result.outcome, "refused")
-        self.assertIn("refused: autofactory-deploy: deployed checkout is dirty", result.detail)
-
-    def test_success_leaves_the_pause_as_the_script_left_it(self) -> None:
-        self._pending()
-        child = _Child(
-            output="pause: already paused by operator (maintenance); left untouched\n"
-            "PASS: bbbbbbbbbbbb health=200\n"
-        )
+        child = _Launcher()
         result = run_self_deploy(self._ctx(child=child))
 
         self.assertEqual(result.outcome, "ok")
         self.assertTrue(self.pause["paused"], "the task must never resume a pause itself")
-        self.assertIn("updated", result.detail)
 
     def test_a_landed_deploy_is_recorded_after_the_restart(self) -> None:
         self._pending()
@@ -257,7 +301,7 @@ class SelfDeployTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        child = _Child()
+        child = _Launcher()
         with self.assertLogs("autofactory.selfdeploy", level="INFO") as logs:
             result = run_self_deploy(self._ctx(child=child, deployed=MAIN))
 
@@ -275,7 +319,7 @@ class SelfDeployTests(unittest.TestCase):
 
     def test_a_missing_script_is_refused(self) -> None:
         self._pending()
-        child = _Child()
+        child = _Launcher()
         result = run_self_deploy(
             self._ctx(child=child, script=self.root / "nope" / "autofactory-deploy")
         )
@@ -283,6 +327,94 @@ class SelfDeployTests(unittest.TestCase):
         self.assertEqual(child.calls, [])
         self.assertEqual(result.outcome, "refused")
         self.assertIn("deploy script missing", result.detail)
+
+
+class DefaultLauncherTests(unittest.TestCase):
+    """The real launcher: a fake ``systemd-run`` on PATH, no waiting on the unit."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.db = FactoryDB(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.initialize()
+        self.clock = _Clock()
+        self.marker = self.root / "deploy-pending.json"
+        self.script = self.root / "bin" / "autofactory-deploy"
+        self.script.parent.mkdir()
+        self.script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        write_deploy_pending(self.marker, DEPLOYED, MAIN, "2026-12-11T00:00:00Z")
+        self.bin = self.root / "stub-bin"
+        self.bin.mkdir()
+        self.argv_file = self.root / "systemd-run-argv"
+
+    def _fake_systemd_run(self, body: str) -> None:
+        path = self.bin / "systemd-run"
+        path.write_text(body, encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+    def _ctx(self) -> ScheduledContext:
+        return ScheduledContext(
+            db=self.db,
+            state_dir=self.root,
+            repo_dir=None,
+            remote="origin",
+            base_branch="main",
+            deployed_head=DEPLOYED,
+            origin_tip=lambda: MAIN,
+            worktree=lambda: {},
+            clock=self.clock,
+            paused=lambda: True,
+            self_deploy=SelfDeployConfig(deploy_script=str(self.script)),
+            deploy_runner=None,
+        )
+
+    def _env(self, **extra: str) -> dict[str, str]:
+        env = dict(os.environ)
+        env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
+        env.update(extra)
+        return env
+
+    def test_starts_the_exact_transient_unit_argv_without_waiting(self) -> None:
+        self._fake_systemd_run(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$@\" > {self.argv_file}\n"
+            "sleep 5\n"
+        )
+        started = time.monotonic()
+        with mock.patch.dict(
+            os.environ, self._env(XDG_RUNTIME_DIR=str(self.root)), clear=True
+        ):
+            result = run_self_deploy(self._ctx())
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(result.outcome, "ok")
+        self.assertLess(elapsed, 2.0, "the launcher must not wait for the unit")
+        deadline = time.monotonic() + 2.0
+        while not self.argv_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        argv = self.argv_file.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(argv[:5], ["--user", argv[1], "--collect", "--quiet", "--"])
+        self.assertTrue(argv[1].startswith(f"--unit={UNIT_PREFIX}"))
+        self.assertEqual(argv[5:], [str(self.script), "--apply"])
+        state = json.loads((self.root / "self-deploy.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["unit"], argv[1].removeprefix("--unit="))
+        self.assertEqual(state["outcome"], "attempting")
+
+    def test_no_user_manager_refuses_instead_of_running_in_process(self) -> None:
+        # Empty PATH: no systemd-run anywhere; XDG_RUNTIME_DIR deliberately unset.
+        empty = self.root / "empty-bin"
+        empty.mkdir()
+        env = {"PATH": str(empty), "HOME": os.environ.get("HOME", str(self.root))}
+        with mock.patch.dict(os.environ, env, clear=True):
+            result = run_self_deploy(self._ctx())
+
+        self.assertEqual(result.outcome, "refused")
+        self.assertIn(f"refused: {NO_MANAGER_REASON}", result.detail)
+        state = json.loads((self.root / "self-deploy.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["outcome"], "refused")
+        self.assertNotIn("attempts", state)
 
 
 class SelfDeploySeedingTests(unittest.TestCase):

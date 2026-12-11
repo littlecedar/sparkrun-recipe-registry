@@ -207,14 +207,17 @@ def _call(
     body: dict[str, Any] | None = None,
     *,
     text: bool = False,
+    headers: dict[str, str] | None = None,
 ) -> Any:
     base_url = os.environ.get("AUTOFACTORY_BOARD_API_URL", "").strip()
     if base_url:
         try:
-            return FactoryClient(base_url).request(method, path, body=body, expect_text=text)
+            return FactoryClient(base_url).request(
+                method, path, body=body, expect_text=text, headers=headers
+            )
         except CLIError as exc:
             raise _proxy_error(exc) from exc
-    response = get_factory_api().handle(method, path, body)
+    response = get_factory_api().handle(method, path, body, headers)
     if response.status >= 400:
         raise BoardAPIError(response.status, _api_detail(response.body), response.body)
     return response.encode().decode("utf-8", "replace") if text else response.body
@@ -2290,6 +2293,9 @@ def lease_create(request):
     if not form.is_valid():
         return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
     try:
+        token = get_factory_api().db.mint_operator_token(
+            actor="operator", source="web"
+        )["token"]
         _call(
             "POST",
             "/api/leases",
@@ -2298,7 +2304,9 @@ def lease_create(request):
                 "holder": form.cleaned_data["holder"],
                 "ttl_s": form.cleaned_data["ttl_s"],
                 "reason": form.cleaned_data["reason"],
+                "origin": "operator",
             },
+            headers={"X-Autofactory-Operator": str(token)},
         )
     except BoardAPIError as exc:
         return _render_fleet(request, status=400, form=form, api_error=exc.detail)
@@ -2333,8 +2341,17 @@ def fence_create(request):
     spec = form.workload_spec()
     if spec is not None:
         body["workload_spec"] = spec
+    body["origin"] = "operator"
     try:
-        _call("POST", "/api/fences", body)
+        token = get_factory_api().db.mint_operator_token(
+            actor="operator", source="web"
+        )["token"]
+        _call(
+            "POST",
+            "/api/fences",
+            body,
+            headers={"X-Autofactory-Operator": str(token)},
+        )
     except BoardAPIError as exc:
         return _render_fleet(request, status=400, form=form, api_error=exc.detail)
     return redirect(_next_target(request, "board_fleet"))
@@ -2686,7 +2703,9 @@ def api_view(request: HttpRequest) -> HttpResponse:
                 )
                 response["Cache-Control"] = "no-store"
                 return response
-    resp = services.get_api().handle(request.method, request.get_full_path(), body)
+    resp = services.get_api().handle(
+        request.method, request.get_full_path(), body, dict(request.headers)
+    )
     response = HttpResponse(resp.encode(), status=resp.status, content_type=resp.content_type)
     response["Cache-Control"] = "no-store"
     return response

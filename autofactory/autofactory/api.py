@@ -25,6 +25,7 @@ from autofactory.logs import MAX_LINES, read_tail, read_tail_bytes
 from autofactory import health
 from autofactory.config import SchedulerConfig
 from autofactory.models import (
+    ORIGIN_AGENT,
     ORIGIN_OPERATOR,
     TERMINAL_STAGES,
     TRACK_STAGES,
@@ -63,6 +64,21 @@ from autofactory.scheduler import (
 def _pr_number(url: str) -> int | None:
     match = re.search(r"/pull/(\d+)", str(url or ""))
     return int(match.group(1)) if match else None
+
+
+# Operator lease priority is never inferred from the transport: the loopback
+# API is open to any same-user process, so it takes a one-time token minted by
+# a human surface (``POST /api/leases`` with this header).
+OPERATOR_HEADER = "X-Autofactory-Operator"
+LEASE_ORIGIN_REFUSAL = "lease.operator_refused"
+
+
+def _header(headers: dict[str, str] | None, name: str) -> str:
+    """One header value, case-insensitively; ``""`` when absent."""
+    for key, value in (headers or {}).items():
+        if str(key).lower() == name.lower():
+            return str(value).strip()
+    return ""
 
 
 _PR_VIEW_CACHE: dict[str, tuple[float, str, dict[str, Any]]] = {}
@@ -410,11 +426,46 @@ class FactoryAPI:
         except OSError as exc:
             raise ValueError(f"cannot scaffold lane at {lane_dir}: {exc}") from exc
 
+    def _lease_origin(
+        self,
+        data: dict[str, Any],
+        headers: dict[str, str] | None,
+        *,
+        holder: str,
+        node_ids: list[str],
+    ) -> str:
+        """Operator priority needs a minted token; the transport never grants it.
+
+        Any same-user process can post to the loopback API, so a claimed
+        ``origin: operator`` without a valid one-time token becomes an agent
+        hold, with an audited refusal saying why.
+        """
+        claimed = str(data.get("origin") or "").strip()
+        token = _header(headers, OPERATOR_HEADER)
+        _, refusal = self.db.consume_operator_token(token)
+        if refusal == "ok":
+            return ORIGIN_OPERATOR
+        if claimed == ORIGIN_OPERATOR or token:
+            self.db.append_event(
+                "lease",
+                ",".join(node_ids) or holder or "unassigned",
+                LEASE_ORIGIN_REFUSAL,
+                actor=str(data.get("actor") or "unknown"),
+                payload={
+                    "claimed_origin": claimed,
+                    "token_state": refusal,
+                    "holder": holder,
+                    "node_ids": node_ids,
+                },
+            )
+        return ORIGIN_AGENT
+
     def handle(
         self,
         method: str,
         raw_path: str,
         body: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> APIResponse:
         parsed = urlparse(raw_path)
         path = parsed.path.rstrip("/") or "/"
@@ -422,7 +473,7 @@ class FactoryAPI:
         data = body or {}
 
         try:
-            return self._dispatch(method.upper(), path, qs, data)
+            return self._dispatch(method.upper(), path, qs, data, headers)
         except NotFoundError as exc:
             return APIResponse(404, {"error": "not_found", "detail": str(exc)})
         except (ConflictError, CycleError, LeasePolicyError) as exc:
@@ -815,6 +866,7 @@ class FactoryAPI:
         path: str,
         qs: dict[str, list[str]],
         data: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> APIResponse:
         # ---- Status ----
         if method == "GET" and path == "/api/status":
@@ -1570,6 +1622,7 @@ class FactoryAPI:
             node_cost = data.get("node_cost")
             tp = int(data.get("tp", 1))
             count = int(data.get("count", 1))
+            origin = self._lease_origin(data, headers, holder=holder, node_ids=node_ids)
             if node_ids or node_cost is not None:
                 holder_item_id = data.get("holder_item_id")
                 if self.leases is not None:
@@ -1586,7 +1639,7 @@ class FactoryAPI:
                             str(holder_item_id) if holder_item_id else None
                         ),
                         actor=actor,
-                        origin=ORIGIN_OPERATOR,
+                        origin=origin,
                     )
                 else:
                     reservation = self.db.create_reservation(
@@ -1602,7 +1655,7 @@ class FactoryAPI:
                             str(holder_item_id) if holder_item_id else None
                         ),
                         actor=actor,
-                        origin=ORIGIN_OPERATOR,
+                        origin=origin,
                     )
                 leases = [
                     lease.to_dict()
@@ -1655,13 +1708,14 @@ class FactoryAPI:
             actor = str(data.get("actor", "operator"))
             raw_spec = data.get("workload_spec")
             workload_spec = dict(raw_spec) if isinstance(raw_spec, dict) else None
+            origin = self._lease_origin(data, headers, holder=actor, node_ids=node_ids)
             if self.leases is not None:
                 result = self.leases.fence(
                     node_ids,
                     workload=workload,
                     reason=reason,
                     actor=actor,
-                    origin=ORIGIN_OPERATOR,
+                    origin=origin,
                     workload_spec=workload_spec,
                 )
                 if isinstance(result, Reservation):
@@ -1682,7 +1736,7 @@ class FactoryAPI:
                     workload_spec=workload_spec,
                     reason=reason,
                     actor=actor,
-                    origin=ORIGIN_OPERATOR,
+                    origin=origin,
                 )
             return APIResponse(201, {"fence": lease.to_dict()})
 

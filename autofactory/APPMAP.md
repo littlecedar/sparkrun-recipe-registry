@@ -312,6 +312,7 @@ and the fence audit logs are append-only by trigger.
 | `leases` | Live holds and permanent fences | leases.py |
 | `merge_lock` | Single-row serialized merge lane | db.py, pipeline/merge.py |
 | `nodes` | Fleet inventory and cached probe telemetry | db.py, leases.py |
+| `operator_tokens` | One-time operator-intent tokens for lease priority | db.py, api.py |
 | `receipts` | Performance measurement artifacts | db.py, benchmarks/ |
 | `reclaims` | Pins a shipped re-pin superseded | reclaim.py |
 | `reservations` | Queued whole-node holds above dispatch | leases.py |

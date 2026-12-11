@@ -275,7 +275,10 @@ class CLIParityTests(unittest.TestCase):
         self.assertEqual(self._run_cli("gates", "approve", gate.id, "--note", "lgtm")[0], 0)
 
         # fleet reserve/release/fence/unfence
-        rc, r_out = self._run_cli("fleet", "reserve", "node-31", "--holder", "cli-op", "--ttl", "600")
+        with mock.patch("autofactory.cli._interactive_terminal", return_value=True):
+            rc, r_out = self._run_cli(
+                "fleet", "reserve", "node-31", "--holder", "cli-op", "--ttl", "600"
+            )
         self.assertEqual(rc, 0)
         lease_id = json.loads(r_out)["lease"]["id"]
         rc, s_out = self._run_cli("fleet", "status")
@@ -285,7 +288,27 @@ class CLIParityTests(unittest.TestCase):
             row for row in status_fleet["reservations"] if row["holder"] == "cli-op"
         ]
         self.assertEqual(cli_reservations[0]["priority_class"], "operator")
+        tokens = self.db._conn().execute(
+            "SELECT actor, source, used_at FROM operator_tokens"
+        ).fetchall()
+        self.assertEqual(len(tokens), 1)
+        self.assertEqual((tokens[0]["actor"], tokens[0]["source"]), ("operator", "cli"))
+        self.assertTrue(tokens[0]["used_at"])
         self.assertEqual(self._run_cli("fleet", "release", lease_id)[0], 0)
+
+        # A piped (agent) session cannot mint operator priority.
+        with mock.patch("autofactory.cli._interactive_terminal", return_value=False):
+            rc, a_out = self._run_cli(
+                "fleet", "reserve", "node-33", "--holder", "piped-op", "--ttl", "600"
+            )
+        self.assertEqual(rc, 0, a_out)
+        self.assertEqual(json.loads(a_out)["reservation"]["priority_class"], "agent")
+        rows = self.db._conn().execute("SELECT origin FROM reservations").fetchall()
+        self.assertEqual([row["origin"] for row in rows], ["operator", "agent"])
+        tokens = self.db._conn().execute(
+            "SELECT token FROM operator_tokens WHERE used_at = ''"
+        ).fetchall()
+        self.assertEqual(tokens, [])
 
         rc, f_out = self._run_cli("fleet", "fence", "node-35", "--workload", "production-x", "--reason", "prod")
         self.assertEqual(rc, 0)
