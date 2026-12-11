@@ -486,7 +486,18 @@ def promote_repin_discovery(
                 continue
             links.append(other)
 
-        promote(item, block, pin, group={"pin": pin, "members": [link.id for link in links]})
+        # Only a group that names an owner is a linked measurement; an owner
+        # card with no members must measure itself, so omit the block entirely.
+        promote(
+            item,
+            block,
+            pin,
+            **(
+                {"group": {"pin": pin, "members": [link.id for link in links]}}
+                if links
+                else {}
+            ),
+        )
         db.append_event(
             "item",
             item.id,

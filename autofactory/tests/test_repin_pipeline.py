@@ -263,7 +263,7 @@ class PreprodPinTests(unittest.TestCase):
                         "severity": "error",
                         "code": "british-spelling",
                         "line": 24,
-                        "message": "non-American spelling 'licence' in recipes/qwen4/repin-arm.yaml",
+                        "message": "non-American spelling 'license' in recipes/qwen4/repin-arm.yaml",
                     }
                 ]
             },
@@ -749,6 +749,56 @@ class LinkedGroupTests(unittest.TestCase):
             {"repin": True},
         )
         self.assertEqual([row["class"] for row in report["resolved"]], ["repin"] * 3)
+
+    def test_an_unlinked_group_owner_measures_and_ships_itself(self) -> None:
+        # repin_ingest promotes the owner card with group {"pin", "members"} and
+        # no owner; it must take the ordinary boot path, not the linked one.
+        owner = self._card(
+            "item-owner", "repin-arm.yaml", group={"pin": PIN, "members": []}
+        )
+        executor = _LegExecutor()
+        res = self._measure(owner, executor)
+        self.assertTrue(res.measured, res.detail)
+        self.assertEqual(len(executor.run_ids), 4)
+        gate = self.db.open_gate(
+            res.item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship",
+            details={"recommendation": "ship"},
+        )
+        block = gate.details["repin"]
+        self.assertNotIn("link_pin_mismatch", block)
+        self.assertEqual(block["boot_receipt"], res.receipt.id)
+        self.assertEqual(block["performance"]["candidate_receipt"], res.receipt.id)
+
+    def test_an_owner_with_one_member_measures_and_ships_itself(self) -> None:
+        owner = self._card(
+            "item-owner",
+            "repin-arm.yaml",
+            group={"pin": PIN, "members": ["item-link-b"]},
+        )
+        executor = _LegExecutor()
+        owner_res = self._measure(owner, executor)
+        self.assertTrue(owner_res.measured, owner_res.detail)
+        self.assertEqual(len(executor.run_ids), 4)
+        no_boot = _NoBootExecutor()
+        link_res = self._measure(self._link("item-link-b", "repin-b.yaml"), no_boot)
+        self.assertTrue(link_res.measured, link_res.detail)
+        self.assertEqual(no_boot.calls, 0)
+        self.assertEqual(link_res.receipt.id, owner_res.receipt.id)
+        for res in (owner_res, link_res):
+            gate = self.db.open_gate(
+                res.item.id,
+                GateType.SHIP_OR_RETIRE,
+                "ship",
+                details={"recommendation": "ship"},
+            )
+            block = gate.details["repin"]
+            self.assertNotIn("link_pin_mismatch", block)
+            self.assertEqual(block["boot_receipt"], owner_res.receipt.id)
+            self.assertEqual(
+                block["performance"]["candidate_receipt"], owner_res.receipt.id
+            )
 
     def test_a_linked_card_waits_without_booting_until_the_owner_measured(self) -> None:
         self._owner()
