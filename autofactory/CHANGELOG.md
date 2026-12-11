@@ -292,6 +292,12 @@ named in `AGENTS.md`; PATCH releases do not.
   `GET /api/scheduler/limits` reports `merge_repair: null` plus an explicit `repair_cap:
   "unlimited"`, and the caps screen says "unlimited" in words. Budgets and the other caps remain
   the only limits on repair work.
+- The merge-lane cap is optional and no longer shipped. `merge_lane_cap` (in `[scheduler]` or as a
+  live `scheduler-limits.json` key) may be absent or `null` for unlimited (the fresh-install
+  default), a positive integer still caps merge jobs with skip reason `at_merge_lane_limit`, and
+  `0` stays refused because it has no stop meaning for merges. Negative values are refused naming
+  the key. `GET /api/scheduler/limits` reports `merge_lane_cap` plus an explicit `merge_lane:
+  "unlimited"`, and the caps screen says "unlimited" in words.
 - The board receipts page hides receipts whose item is drained (dismissed or
   retired) by default and states the count with an include link
   (`?include_drained=1`). `GET /api/receipts` gained an optional

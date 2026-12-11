@@ -312,11 +312,11 @@ class SchedulerConfig:
     # The worker pool is created at this size; live caps may rise to it without
     # a restart. Raising it is a config edit plus daemon restart.
     pool_capacity: int = 64
-    # Merge jobs in flight at once. The default keeps today's serial queue; the
-    # CI wait is unlocked, so 2 overlaps the waits — raise only after a
-    # ten-merge window shows the coupled/failure rate pays for the extra prepare
-    # (docs/ARCHITECTURE.md "Merge lane").
-    merge_lane_cap: int = 1
+    # Merge jobs in flight at once: ``None`` is unlimited (the shipped default;
+    # the lane is a slot, not a worker, and the DB merge lock serializes
+    # prepare/admit), a positive integer caps it. Raising it is a config edit
+    # plus restart, or a live ``merge_lane_cap`` key in scheduler-limits.json.
+    merge_lane_cap: int | None = None
     # Fill GitHub's merge queue from every ready PR instead of landing one PR
     # per merge-lane slot. The depth tracks the queue's configured depth on
     # GitHub (20 today); raise both together. The queue still merges one merge
@@ -974,9 +974,15 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
     max_parallel_runs = _optional_int(
         sched_tbl, "max_parallel_runs", 4, "scheduler", min_value=1
     )
-    merge_lane_cap = _optional_int(
-        sched_tbl, "merge_lane_cap", 1, "scheduler", min_value=1
-    )
+    merge_lane_cap: int | None = None
+    if "merge_lane_cap" in sched_tbl:
+        raw_lane_cap = sched_tbl["merge_lane_cap"]
+        # Absent and null both mean unlimited; 0 stays refused (it has no stop meaning).
+        merge_lane_cap = (
+            None
+            if raw_lane_cap is None
+            else _optional_int(sched_tbl, "merge_lane_cap", 1, "scheduler", min_value=1)
+        )
     pool_capacity = _optional_int(
         sched_tbl, "pool_capacity", 64, "scheduler", min_value=1
     )

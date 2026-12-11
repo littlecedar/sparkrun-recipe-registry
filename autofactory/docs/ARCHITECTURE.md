@@ -199,8 +199,10 @@ repair cards reserve no nodes and keep their prefix. Support runs under the sing
 no support stage leases a node unless a `verifying` item carries an explicit
 `spec.support.verification_boot`. The merge queue is the first exception to the
 support caps: a `merge_pr` job (the board's Merge button, `POST /api/prs/{n}/merge`) runs in a lane
-of its own — at most `scheduler.merge_lane_cap` merge jobs are active (default 1) and the next is
-skipped `at_merge_lane_limit`; it never consumes the support track or a support stage cap, it ranks
+of its own — its cap is the optional `merge_lane_cap` (`scheduler` config or
+`scheduler-limits.json`; absent or null = unlimited, the shipped default; a positive integer caps
+with skip reason `at_merge_lane_limit`; 0 is refused) — and it never consumes the support track or a
+support stage cap, it ranks
 ahead of agent work, and it is exempt from `max_parallel_runs` because it runs no `omp` turn. The
 second exception is its repair cards: a maintenance item on the support track whose spec carries the
 merge code's `merge_fix` block is a merge repair, runs under the optional top-level `merge_repair`

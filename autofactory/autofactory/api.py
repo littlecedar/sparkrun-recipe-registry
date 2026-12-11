@@ -2224,7 +2224,7 @@ class FactoryAPI:
                 return APIResponse(
                     503, {"error": "pull_request_list_error", "detail": str(exc)}
                 )
-            lane_cap = int(getattr(self.scheduler, "_merge_lane_cap", 1))
+            lane_cap = self.scheduler.limits_report()["merge_lane_cap"]
             report = reconcile_open_pull_requests(
                 self.db,
                 views=views,

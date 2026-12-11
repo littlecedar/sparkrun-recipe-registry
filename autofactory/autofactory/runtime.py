@@ -583,7 +583,7 @@ class FactoryRuntime:
             support_handlers=support_handlers,
             support_dispatch=support_dispatch,
             support_max_attempts=getattr(scheduler_cfg, "support_max_attempts", 3),
-            merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", 1),
+            merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", None),
             merge_queue_fill=bool(getattr(scheduler_cfg, "merge_queue_fill", True)),
             merge_queue_depth=int(getattr(scheduler_cfg, "merge_queue_depth", 20)),
             queue_starve_s=getattr(scheduler_cfg, "queue_starve_s", 900.0),
@@ -612,6 +612,7 @@ class FactoryRuntime:
                     1, int(getattr(scheduler_cfg, "support_max_runs", 1))
                 )
                 + max(0, int(getattr(scheduler_cfg, "support_overflow_runs", 1))),
+                default_merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", None),
                 max_cap=self._pool_capacity,
             ),
             autonomy_store=self._autonomy_store,

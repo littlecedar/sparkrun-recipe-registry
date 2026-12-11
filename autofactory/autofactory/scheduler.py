@@ -89,10 +89,10 @@ LOGGER = logging.getLogger(__name__)
 
 # The merge lane is its own slot: it never consumes the support track or a
 # support stage cap, because a mechanical merge is not agent work. The cap is
-# ``scheduler.merge_lane_cap`` (default 1, today's serial queue); the merge's CI
-# wait holds no lock, so a cap of 2 overlaps the waits, while prepare and admit
-# stay serialized by the DB merge lock.
-MERGE_LANE_CAP_DEFAULT = 1
+# ``merge_lane_cap`` (absent/null = unlimited, the shipped default; a positive
+# integer caps, live in scheduler-limits.json); prepare and admit stay
+# serialized by the DB merge lock either way.
+MERGE_LANE_CAP_DEFAULT: int | None = None
 # GitHub's merge queue serializes the landings itself: it builds and merges one
 # merge group at a time, so a deep queue buys a continuously fed queue (no idle
 # gap, fewer rebase retries), not parallel merges — with the owner's 20-deep
@@ -481,7 +481,7 @@ def auto_queue_merge_jobs(
     db: FactoryDB,
     *,
     views: Sequence[Mapping[str, Any]],
-    lane_cap: int,
+    lane_cap: int | None,
     actor: str = "policy",
 ) -> dict[str, Any]:
     """Queue merge jobs for eligible factory PRs through ``request_pr_merge``.
@@ -504,7 +504,7 @@ def auto_queue_merge_jobs(
         and (number := _pull_number(item.pr_url)) is not None
     }
     used = sum(1 for job in merge_jobs.values() if job.status in _LANE_STATUSES)
-    free = max(0, int(lane_cap) - used)
+    free = None if lane_cap is None else max(0, int(lane_cap) - used)
 
     def skip(number: int, reason: str, **detail: Any) -> None:
         _skip_event(db, number, reason, actor=actor, detail=detail)
@@ -578,7 +578,7 @@ def auto_queue_merge_jobs(
         if not owner_id:
             skip(number, basis, **{**owner_detail, **detail})
             continue
-        if free <= 0:
+        if free is not None and free <= 0:
             skip(number, "at_merge_lane_limit", item_id=owner_id, **detail)
             continue
         try:
@@ -595,7 +595,8 @@ def auto_queue_merge_jobs(
             LOGGER.exception("auto-merge could not queue PR #%s", number)
             skip(number, "merge_request_failed", error=str(exc)[:200], **detail)
             continue
-        free -= 1
+        if free is not None:
+            free -= 1
         merge_item_id = str(job_state.get("item_id") or f"item-merge-pr-{number}")
         db.append_event(
             "pr",
@@ -1496,7 +1497,7 @@ def fill_merge_queue(
 def _apply_merge_lane_cap(
     rows: list[dict[str, Any]],
     view_by_number: Mapping[int, Mapping[str, Any]],
-    free: int,
+    free: int | None,
 ) -> list[int]:
     """Downgrade queue rows past ``free`` merge-lane slots; return the queue numbers."""
     queueable = [row for row in rows if row["action"] == "queue"]
@@ -1505,7 +1506,7 @@ def _apply_merge_lane_cap(
     )
     numbers: list[int] = []
     for index, row in enumerate(queueable):
-        if index < free:
+        if free is None or index < free:
             numbers.append(int(row["pr_number"]))
         else:
             row["action"] = "wait"
@@ -1517,7 +1518,7 @@ def classify_open_pull_requests(
     db: FactoryDB,
     *,
     views: Sequence[Mapping[str, Any]],
-    lane_cap: int,
+    lane_cap: int | None,
     closable: Mapping[int, Mapping[str, Any]] | None = None,
     apply_lane_cap: bool = True,
 ) -> dict[str, Any]:
@@ -1540,7 +1541,7 @@ def classify_open_pull_requests(
         and (number := _pull_number(item.pr_url)) is not None
     }
     used = sum(1 for job in merge_jobs.values() if job.status in _LANE_STATUSES)
-    free = max(0, int(lane_cap) - used)
+    free = None if lane_cap is None else max(0, int(lane_cap) - used)
     ordered: list[tuple[int, Mapping[str, Any]]] = []
     for view in views:
         try:
@@ -1590,7 +1591,7 @@ def classify_open_pull_requests(
         "by_mergeable": by_mergeable,
         "by_merge_state": by_merge_state,
         "queue": queue_numbers,
-        "lane": {"cap": int(lane_cap), "used": used, "free": free},
+        "lane": {"cap": lane_cap, "used": used, "free": free},
     }
 
 
@@ -2407,7 +2408,7 @@ def reconcile_open_pull_requests(
             row["action"], row["reason"] = "wait", "in_merge_queue"
     view_by_number = {number: view for number, view in ordered}
     plan["queue"] = _apply_merge_lane_cap(
-        plan["rows"], view_by_number, int(plan["lane"].get("free") or 0)
+        plan["rows"], view_by_number, plan["lane"]["free"]
     )
     plan["counts"] = {"queue": 0, "repair": 0, "close": 0, "wait": 0}
     plan["by_reason"] = {}
@@ -2819,7 +2820,7 @@ class FactoryScheduler:
         support_max_runs: int = 1,
         support_overflow_runs: int = 1,
         support_max_attempts: int = 3,
-        merge_lane_cap: int = MERGE_LANE_CAP_DEFAULT,
+        merge_lane_cap: int | None = MERGE_LANE_CAP_DEFAULT,
         merge_queue_fill: bool = True,
         merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
         state_path: Path | None = None,
@@ -2858,7 +2859,9 @@ class FactoryScheduler:
         self._paused_at = ""
         self._support_dispatch = bool(support_dispatch)
         self._support_max_attempts = max(1, int(support_max_attempts))
-        self._merge_lane_cap = max(1, int(merge_lane_cap))
+        self._merge_lane_cap_default = (
+            None if merge_lane_cap is None else max(1, int(merge_lane_cap))
+        )
         self._merge_queue_fill = bool(merge_queue_fill)
         self._merge_queue_depth = max(1, int(merge_queue_depth))
         self._state_path = state_path
@@ -2899,6 +2902,7 @@ class FactoryScheduler:
             default_global_total=MAX_LIMIT,
             default_support_cap=max(1, int(support_max_runs))
             + max(0, int(support_overflow_runs)),
+            default_merge_lane_cap=self._merge_lane_cap_default,
         )
         self._autonomy = autonomy_store
         self._spend = spend_store
@@ -3007,6 +3011,8 @@ class FactoryScheduler:
             "max_parallel_runs": limits.global_total,
             "merge_repair": limits.merge_repair,
             "repair_cap": "unlimited" if limits.merge_repair is None else "capped",
+            "merge_lane_cap": limits.merge_lane_cap,
+            "merge_lane": "unlimited" if limits.merge_lane_cap is None else "capped",
             "pool_ceiling": self._limits.max_cap,
             "tracks": dict(limits.tracks),
             "stages": dict(limits.stages),
@@ -3285,7 +3291,7 @@ class FactoryScheduler:
             report = reconcile_open_pull_requests(
                 self._db,
                 views=views,
-                lane_cap=self._merge_lane_cap,
+                lane_cap=self._limits.resolve().merge_lane_cap,
                 repo_dir=self._pr_repo_dir,
                 gh_bin=self._pr_gh_bin,
                 merge_queue_fill=self._merge_queue_fill,
@@ -3998,7 +4004,9 @@ class FactoryScheduler:
         if item.kind is ItemKind.MERGE_PR:
             # The merge lane: its own slot, exempt from the support track,
             # stage caps and the global total (a merge is not a stage turn).
-            if merge_active >= self._merge_lane_cap:
+            # None is unlimited; a positive integer caps.
+            cap = limits.merge_lane_cap
+            if cap is not None and merge_active >= cap:
                 return "at_merge_lane_limit"
             return ""
         if is_merge_repair(item):
