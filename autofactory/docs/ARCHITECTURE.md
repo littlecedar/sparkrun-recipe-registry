@@ -589,7 +589,11 @@ any rank's io across the 150 s boot-silence band (`[watch] boot_silence_s`; `io`
 heartbeat frames, so an unmeasured counter fails closed and never stalls a run) is `stalled`; a
 readable earlyoom `sending SIGTERM to process …` naming the engine turns the keep-alive's
 `Up (healthy)` into `dead` with `oom_verdict: earlyoom` and the matched line, while an unreadable
-syslog is a rung (`earlyoom=unreadable`), never a kill. A run no rung can resolve is `unresolvable`
+syslog is a rung (`earlyoom=unreadable`), never a kill. Two consecutive scans that find the run's
+container on none of its reserved nodes are `dead`, but only once the container has been seen (a
+`found` scan or a heartbeat frame with it up); a run never seen is `unknown`, and after
+`[watch] absence_grace_s` (default 900 s) of running it is the `never_appeared` warning instead — the
+pre-container window never preempts. A run no rung can resolve is `unresolvable`
 with a coverage warning. `quiet` and `unresolvable` are never `dead`, and silence alone never fails
 a run.
 

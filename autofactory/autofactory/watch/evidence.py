@@ -19,12 +19,17 @@ that shape into ``dead`` with ``oom_verdict=earlyoom`` instead of an endless
 ``quiet``.  An unreadable syslog is ``earlyoom=unreadable``: it fails closed and
 never invents a kill.
 
-A vanished container outranks the heartbeat: two consecutive scans that find the
-run's container on none of its reserved nodes are ``dead`` whatever the
-heartbeat says and whichever way the scheduler is paused.  Each scan is
-``found``/``absent``/``unknown``; ``unknown`` (an ssh or exec failure) is not a
-scan and neither counts nor resets the run of absences, and only ``found``
-resets it.
+A vanished container outranks the heartbeat only once the run's container has
+actually been seen: two consecutive scans that find it on none of its reserved
+nodes are ``dead`` whatever the heartbeat says and whichever way the scheduler
+is paused, but a run that was never seen with a container is ``unknown``, not
+``dead``.  Each scan is ``found``/``absent``/``unknown``; ``unknown`` (an ssh or
+exec failure) is not a scan and neither counts nor resets the run of absences,
+and only ``found`` resets it.  A sighting is a ``found`` scan or a heartbeat
+frame that had the container up; ``seen_at`` survives across passes in the
+recorded scan event.  A run still unseen after ``absence_grace_s`` of running
+(``[watch] absence_grace_s``, default 900) becomes ``never_appeared``: a warning
+finding an operator reads, never a kill.
 
 The live tailer writes ``run.heartbeat.jsonl`` beside ``run.log`` (one frame a
 minute with node, container, serve, io, tail and exit facts).  When a heartbeat
@@ -35,7 +40,7 @@ to the container and launcher probes.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -66,6 +71,10 @@ BOOT_SILENCE_S = 150.0
 # doing.  A scan that could not run (``unknown``) never counts and never resets
 # the run of absences; only a ``found`` scan resets it.
 CONTAINER_ABSENT_SCANS = 2
+# A run whose container was never seen is not dead on absent scans; past this
+# much running time the absence becomes a ``never_appeared`` warning instead.
+# Configurable: ``watch.absence_grace_s``.
+ABSENCE_GRACE_S = 900.0
 CONTAINER_SCAN_EVENT = "watch.container_scan"
 SCAN_FOUND = "found"
 SCAN_ABSENT = "absent"
@@ -87,7 +96,7 @@ class RunEvidence:
 
     run_id: str
     item_id: str
-    verdict: str  # "alive" | "quiet" | "dead" | "stalled" | "unresolvable"
+    verdict: str  # "alive" | "quiet" | "dead" | "stalled" | "unresolvable" | "unknown" | "never_appeared"
     reason: str
     ladder: tuple[dict[str, Any], ...] = ()
     heartbeat_age_s: float | None = None
@@ -100,6 +109,11 @@ class RunEvidence:
     absent_scans: int = 0  # the run of consecutive absent scans, this one included
     prior_scan_state: str = ""
     prior_absent_scans: int = 0
+    seen: bool = False  # the container was observed present at least once
+    seen_at: str = ""
+    prior_seen_at: str = ""
+    run_age_s: float | None = None
+    absence_grace_s: float | None = None
     receipt_id: str = ""
     engine: str = ""
     silence_band_s: float | None = None
@@ -131,6 +145,13 @@ class RunEvidence:
             "absent_scans": self.absent_scans,
             "prior_scan_state": self.prior_scan_state,
             "prior_absent_scans": self.prior_absent_scans,
+            "seen": self.seen,
+            "seen_at": self.seen_at,
+            "prior_seen_at": self.prior_seen_at,
+            "run_age_s": None if self.run_age_s is None else int(self.run_age_s),
+            "absence_grace_s": None
+            if self.absence_grace_s is None
+            else int(self.absence_grace_s),
             "receipt_id": self.receipt_id,
             "engine": self.engine,
             "silence_band_s": None
@@ -250,6 +271,46 @@ def next_absent_scans(prior: int, state: str) -> int:
     if state == SCAN_FOUND:
         return 0
     return prior
+
+
+def _stamp(now: float) -> str:
+    """The UTC ISO stamp a first sighting is recorded with."""
+    return datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds")
+
+
+def frame_sees_container(frame: dict[str, Any]) -> bool:
+    """True when a heartbeat frame had the run's container up on any rank."""
+    if str(frame.get("ctr") or "") == "up":
+        return True
+    nodes = frame.get("nodes")
+    if not isinstance(nodes, dict):
+        return False
+    return any(
+        isinstance(rank, dict) and str(rank.get("ctr") or "") == "up"
+        for rank in nodes.values()
+    )
+
+
+def never_seen(
+    where: str, absent_scans: int, run_age_s: float | None, grace_s: float
+) -> tuple[str, str]:
+    """Absence without a sighting is ``unknown`` inside the grace, a warning after.
+
+    The pre-container window is exactly this shape: the launcher is alive and
+    the container has not appeared yet, so two absent scans must not kill it.
+    ``never_appeared`` is a warn-severity ladder answer, never ``dead``.
+    """
+    if run_age_s is not None and run_age_s >= float(grace_s):
+        return "never_appeared", (
+            f"no container was ever seen on any reserved node ({where}) in "
+            f"{int(run_age_s)}s of run time (grace {int(grace_s)}s); "
+            "a warning, not a kill"
+        )
+    return "unknown", (
+        f"no container seen yet on any reserved node ({where}) after "
+        f"{absent_scans} absent scan(s); not death inside the {int(grace_s)}s "
+        "boot grace"
+    )
 
 
 def container_scan_text(state: str, absent_scans: int, node_ids: tuple[str, ...] | list[str]) -> str:
@@ -431,7 +492,9 @@ def _heartbeat_view(frames: list[dict[str, Any]], now: float) -> dict[str, Any] 
         "age_s": age,
         "log_age_s": log_age,
         "task": str(last.get("task") or ""),
-        "node_ids": sorted(str(n) for n in (last.get("nodes") or {})),
+        # The frame's own order is the lease order (the tailer builds it from
+        # ``node_ids``); sorting it would swap node↔rank and fake an absence.
+        "node_ids": list(str(n) for n in (last.get("nodes") or {})),
         "ctr": str(last.get("ctr") or ""),
         "serve": str(last.get("serve") or ""),
         "node": str(last.get("node") or ""),
@@ -519,12 +582,16 @@ def collect_run_evidence(
     silence_s: float = BOOT_SILENCE_S,
     prior_absent: int = 0,
     prior_scan_state: str = "",
+    prior_seen_at: str = "",
+    absence_grace_s: float = ABSENCE_GRACE_S,
 ) -> RunEvidence:
     """Run the ladder for one open stage run and classify it.
 
     ``prior_absent`` is the run of consecutive absent scans the last recorded
-    ``watch.container_scan`` event carries for this run; the caller reads it so
-    the rule survives across passes.
+    ``watch.container_scan`` event carries for this run, and ``prior_seen_at``
+    is that event's first sighting; the caller reads both so the rule survives
+    across passes.  ``absence_grace_s`` bounds how long a never-seen run may run
+    before the absence becomes a ``never_appeared`` warning.
     """
     ladder: list[dict[str, Any]] = []
     receipt = _receipt_for_run(db, run)
@@ -550,6 +617,8 @@ def collect_run_evidence(
         epoch(getattr(receipt, "created_at", "")) if receipt is not None else 0.0,
     )
     progress_age = max(0.0, now - progress_at) if progress_at else None
+    started_at = epoch(run.started_at)
+    run_age_s = max(0.0, now - started_at) if started_at else None
 
     if heart is not None:
         ladder.append(
@@ -569,11 +638,22 @@ def collect_run_evidence(
     )
     scan_state = container_scan_state(str(container.get("verdict") or ""))
     absent_scans = next_absent_scans(prior_absent, scan_state)
+    seen_now = scan_state == SCAN_FOUND or any(
+        frame_sees_container(frame) for frame in frames
+    )
+    seen_at = prior_seen_at or (_stamp(now) if seen_now else "")
     ladder.append(
         _rung(
             "container_scan",
             scan_state,
             container_scan_text(scan_state, absent_scans, node_ids),
+        )
+    )
+    ladder.append(
+        _rung(
+            "sighting",
+            "seen" if seen_at else "never",
+            f"container first seen {seen_at}" if seen_at else "container never seen on any rank",
         )
     )
     serve = _serve_probe_rung(transport, node_ids, task_id, container)
@@ -615,6 +695,9 @@ def collect_run_evidence(
         silence_s=float(silence_s),
         scan_state=scan_state,
         absent_scans=absent_scans,
+        seen=bool(seen_at),
+        run_age_s=run_age_s,
+        absence_grace_s=float(absence_grace_s),
     )
     # earlyoom is the one rung that outranks a keep-alive's "health": read it only
     # when the run is not already clearly alive, so a healthy boot costs no probe.
@@ -653,6 +736,11 @@ def collect_run_evidence(
         absent_scans=absent_scans,
         prior_scan_state=prior_scan_state,
         prior_absent_scans=max(0, int(prior_absent)),
+        seen=bool(seen_at),
+        seen_at=seen_at,
+        prior_seen_at=str(prior_seen_at or ""),
+        run_age_s=run_age_s,
+        absence_grace_s=float(absence_grace_s),
         receipt_id=str(getattr(receipt, "id", "") or "") if receipt is not None else "",
         engine=str(getattr(item, "runtime_name", "") or ""),
         silence_band_s=float(silence_s),
@@ -686,17 +774,27 @@ def _classify(
     silence_s: float = BOOT_SILENCE_S,
     scan_state: str = "",
     absent_scans: int = 0,
+    seen: bool = False,
+    run_age_s: float | None = None,
+    absence_grace_s: float = ABSENCE_GRACE_S,
 ) -> tuple[str, str]:
-    """The verdict rules, in order: silence is never death on its own."""
+    """The verdict rules, in order: silence is never death on its own.
+
+    Absence is death only for a run whose container was seen at least once; a
+    run never seen is ``unknown`` (nothing) inside ``absence_grace_s`` and a
+    ``never_appeared`` warning after it, so the pre-container window is safe.
+    """
     silence = "log silent"
     if log_age is not None:
         silence = f"log silent {int(log_age)}s"
 
     # Two successful scans with no container on any reserved node are death on
-    # their own: the heartbeat may be stale, fresh, or absent, and a paused
-    # scheduler changes nothing here (this rule never reads the pause).
+    # their own, but only once the container has actually been seen: the exact
+    # pre-container window that must not kill a healthy boot.
     if absent_scans >= CONTAINER_ABSENT_SCANS:
         where = ", ".join(str(node) for node in node_ids) or "no recorded node"
+        if not seen:
+            return never_seen(where, absent_scans, run_age_s, absence_grace_s)
         return "dead", (
             f"no container on any reserved node ({where}) for {absent_scans} "
             f"consecutive scans"
@@ -720,6 +818,9 @@ def _classify(
         state = str(heart.get("state") or "")
         reason = str(heart.get("reason") or "")
         if ctr in {"absent", "exited", "dead"}:
+            if not seen:
+                where = ", ".join(str(node) for node in node_ids) or "no recorded node"
+                return never_seen(where, absent_scans, run_age_s, absence_grace_s)
             return "dead", f"container {ctr} on every rank ({reason or 'heartbeat'})"
         if ctr == "up" and serve in {"gone", "absent"}:
             watchdog_agrees = tail in {"ended", "killed"} or state in {"ended", "failed"}

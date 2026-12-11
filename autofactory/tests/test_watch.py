@@ -45,6 +45,7 @@ from autofactory.watch.detectors import (
 )
 from autofactory.watch import suppressions
 from autofactory.watch.evidence import (
+    ABSENCE_GRACE_S,
     collect_run_evidence,
     classify_flakes,
     epoch,
@@ -153,6 +154,20 @@ class DetectorFixtures(unittest.TestCase):
         found = dead_run(unresolvable)
         self.assertEqual((found[0].state, found[0].severity), ("open", "warn"))
         self.assertIn("coverage_warning", found[0].evidence)
+        never = dead_run(
+            snapshot(
+                open_runs=[run("r1", finished=False)],
+                run_evidence={
+                    "r1": {
+                        "run_id": "r1",
+                        "verdict": "never_appeared",
+                        "reason": "no container was ever seen",
+                    }
+                },
+            )
+        )
+        self.assertEqual((never[0].severity, never[0].state), ("warn", "open"))
+        self.assertIn("never_appeared", never[0].signature)
         # Mutation: the verdict is what decides, never the detector's mood.
         self.assertEqual(dead_run(snapshot(open_runs=[run("r1", finished=False)])), [])
 
@@ -665,7 +680,7 @@ class ContainerAbsenceTests(unittest.TestCase):
         self.root = Path(self._td.name)
         self.db = _StubDB()
 
-    def _run(self, frames, *, log_age=1500):
+    def _run(self, frames, *, log_age=1500, started_age=3600):
         run_dir = self.root / "receipts" / "item-1" / "run-1"
         run_dir.mkdir(parents=True, exist_ok=True)
         log = run_dir / "run.log"
@@ -674,7 +689,9 @@ class ContainerAbsenceTests(unittest.TestCase):
         (run_dir / "run.heartbeat.jsonl").write_text(
             "\n".join(json.dumps(frame) for frame in frames) + "\n", encoding="utf-8"
         )
-        return _RunStub(str(log))
+        run_row = _RunStub(str(log))
+        run_row.started_at = iso(NOW - started_age)
+        return run_row
 
     def _alive_frame(self, nodes=("node-30", "node-35")):
         return {
@@ -684,10 +701,21 @@ class ContainerAbsenceTests(unittest.TestCase):
             "sources": [{"src": "serve.log", "age_s": 1500}],
         }
 
-    def _evidence(self, run_row, transport, *, prior=0, prior_state=""):
+    def _absent_frame(self, nodes=("node-30", "node-35")):
+        """A frame from the pre-container window: every node up, no container yet."""
+        return {
+            "t": iso(NOW - 30), "task": "abc123",
+            "nodes": {node: {"node": "up", "ctr": "absent"} for node in nodes},
+            "ctr": "absent", "serve": "unprobed", "tail": "attaching",
+            "state": "running",
+            "sources": [{"src": "launch.log", "age_s": 30}],
+        }
+
+    def _evidence(self, run_row, transport, *, prior=0, prior_state="", prior_seen=""):
         return collect_run_evidence(
             self.db, run_row, self.db.item, now=NOW,
             transport=transport, prior_absent=prior, prior_scan_state=prior_state,
+            prior_seen_at=prior_seen,
         )
 
     def test_two_absent_scans_are_dead_even_when_the_heartbeat_says_alive(self):
@@ -707,6 +735,84 @@ class ContainerAbsenceTests(unittest.TestCase):
         )
         # The same frame still said ctr=up and serve=alive: the rule outranks it.
         self.assertIn("ctr=up serve=alive", second.ladder[0]["detail"])
+
+    def test_never_seen_absent_scans_are_unknown_not_dead(self):
+        # The pre-container window: every node up, no container yet, never seen.
+        run_row = self._run([self._absent_frame()], started_age=300)
+        gone = _ContainerTransport({})
+        first = self._evidence(run_row, gone)
+        self.assertEqual(
+            (first.scan_state, first.absent_scans, first.verdict), ("absent", 1, "unknown")
+        )
+        self.assertFalse(first.seen)
+        second = self._evidence(
+            run_row, gone, prior=first.absent_scans, prior_state=first.scan_state
+        )
+        self.assertEqual((second.absent_scans, second.verdict), (2, "unknown"))
+        self.assertFalse(second.seen)
+        self.assertIn("not death", second.reason)
+
+    def test_never_seen_past_the_grace_is_a_warning_not_a_kill(self):
+        gone = _ContainerTransport({})
+        inside = self._run([self._absent_frame()], started_age=ABSENCE_GRACE_S - 1)
+        self.assertEqual(
+            self._evidence(inside, gone, prior=1, prior_state="absent").verdict, "unknown"
+        )
+        at_bound = self._run([self._absent_frame()], started_age=ABSENCE_GRACE_S)
+        proof = self._evidence(at_bound, gone, prior=1, prior_state="absent")
+        self.assertEqual(proof.verdict, "never_appeared")
+        self.assertNotEqual(proof.verdict, "dead")
+        self.assertIn("ever seen", proof.reason)
+        self.assertEqual(proof.seen, False)
+        self.assertEqual(proof.absence_grace_s, int(ABSENCE_GRACE_S))
+
+    def test_a_seen_run_absent_twice_is_dead(self):
+        run_row = self._run([self._absent_frame()])
+        gone = _ContainerTransport({})
+        proof = self._evidence(
+            run_row, gone, prior=1, prior_state="absent", prior_seen=iso(NOW - 120)
+        )
+        self.assertTrue(proof.seen)
+        self.assertEqual(proof.seen_at, iso(NOW - 120))
+        self.assertEqual((proof.absent_scans, proof.verdict), (2, "dead"))
+
+    def test_unknown_between_absents_still_reaches_death(self):
+        run_row = self._run([self._alive_frame()])
+        seen = iso(NOW - 120)
+        unknown = _ContainerTransport({}, unknown=("node-30",))
+        mid = self._evidence(run_row, unknown, prior=1, prior_state="absent", prior_seen=seen)
+        self.assertEqual((mid.scan_state, mid.absent_scans), ("unknown", 1))
+        self.assertNotEqual(mid.verdict, "dead")
+        self.assertEqual(mid.seen_at, seen)
+        gone = _ContainerTransport({})
+        last = self._evidence(
+            run_row, gone, prior=mid.absent_scans, prior_state=mid.scan_state,
+            prior_seen=mid.seen_at,
+        )
+        self.assertEqual((last.absent_scans, last.verdict), (2, "dead"))
+
+    def test_two_unknown_scans_before_a_sighting_stay_unknown(self):
+        run_row = self._run([self._absent_frame()], started_age=300)
+        unknown = _ContainerTransport({}, unknown=("node-30", "node-35"))
+        proof = self._evidence(run_row, unknown, prior=0, prior_state="unknown")
+        self.assertEqual(
+            (proof.scan_state, proof.absent_scans, proof.verdict), ("unknown", 0, "unknown")
+        )
+        self.assertFalse(proof.seen)
+
+    def test_the_frame_order_decides_rank_not_a_sorted_node_list(self):
+        # The lease lists node-35 first; the containers follow that rank order.
+        run_row = self._run([self._alive_frame(nodes=("node-35", "node-30"))])
+        ordered = _ContainerTransport({
+            "node-35": "sparkrun_abc123_node_0|running|Up 5 minutes\n",
+            "node-30": "sparkrun_abc123_node_1|running|Up 5 minutes\n",
+        })
+        proof = self._evidence(run_row, ordered, prior=1, prior_state="absent")
+        self.assertEqual(list(proof.node_ids), ["node-35", "node-30"])
+        self.assertEqual((proof.scan_state, proof.absent_scans), ("found", 0))
+        self.assertNotEqual(proof.verdict, "dead")
+        container = next(rung for rung in proof.ladder if rung["rung"] == "container")
+        self.assertIn("2 running, 0 absent", container["detail"])
 
     def test_absent_then_found_is_not_dead(self):
         run_row = self._run([self._alive_frame()])
@@ -885,7 +991,9 @@ class _DBTestCase(unittest.TestCase):
 class ContainerScanRecordTests(_DBTestCase):
     """The scan event carries the absence run so the next pass can count it."""
 
-    def _proof(self, state, streak, prior_state="", prior_streak=0):
+    def _proof(
+        self, state, streak, prior_state="", prior_streak=0, seen_at="", prior_seen_at=""
+    ):
         return {
             "run_evidence": {
                 "run-1": {
@@ -893,6 +1001,9 @@ class ContainerScanRecordTests(_DBTestCase):
                     "absent_scans": streak,
                     "prior_scan_state": prior_state,
                     "prior_absent_scans": prior_streak,
+                    "seen": bool(seen_at),
+                    "seen_at": seen_at,
+                    "prior_seen_at": prior_seen_at,
                     "task_id": "abc123",
                     "node_ids": ["node-30", "node-35"],
                 }
@@ -906,21 +1017,40 @@ class ContainerScanRecordTests(_DBTestCase):
         )
 
     def test_one_event_per_change_and_the_streak_reads_back(self):
-        record_container_scans(self.db, self._proof("found", 0))
+        seen = iso(NOW - 120)
+        record_container_scans(self.db, self._proof("found", 0, seen_at=seen))
         self.assertEqual(len(self._events()), 1)
-        self.assertEqual(prior_container_scan(self.db, "run-1"), ("found", 0))
+        self.assertEqual(prior_container_scan(self.db, "run-1"), ("found", 0, seen))
         # The same scan repeated is not a second event.
-        record_container_scans(self.db, self._proof("found", 0, "found", 0))
+        record_container_scans(
+            self.db,
+            self._proof("found", 0, "found", 0, seen_at=seen, prior_seen_at=seen),
+        )
         self.assertEqual(len(self._events()), 1)
-        record_container_scans(self.db, self._proof("absent", 1, "found", 0))
-        record_container_scans(self.db, self._proof("absent", 2, "absent", 1))
+        record_container_scans(self.db, self._proof("absent", 1, "found", 0, seen_at=seen))
+        record_container_scans(
+            self.db, self._proof("absent", 2, "absent", 1, seen_at=seen)
+        )
         events = self._events()
         self.assertEqual(len(events), 3)
-        self.assertEqual(prior_container_scan(self.db, "run-1"), ("absent", 2))
+        self.assertEqual(prior_container_scan(self.db, "run-1"), ("absent", 2, seen))
+        self.assertTrue(events[-1].payload["seen"])
+        self.assertEqual(events[-1].payload["seen_at"], seen)
         self.assertEqual(
             events[-1].payload["detail"],
             "no container on any reserved node (node-30, node-35); scan 2/2 absent",
         )
+
+    def test_a_first_sighting_is_recorded_without_a_state_change(self):
+        # Seen is its own fact: an unchanged unknown/0 scan gains the sighting.
+        record_container_scans(self.db, self._proof("unknown", 0))
+        self.assertEqual(prior_container_scan(self.db, "run-1"), ("unknown", 0, ""))
+        seen = iso(NOW - 60)
+        record_container_scans(
+            self.db, self._proof("unknown", 0, "unknown", 0, seen_at=seen)
+        )
+        self.assertEqual(len(self._events()), 2)
+        self.assertEqual(prior_container_scan(self.db, "run-1"), ("unknown", 0, seen))
 
 
 class RepairTests(_DBTestCase):

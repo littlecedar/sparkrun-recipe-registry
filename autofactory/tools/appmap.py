@@ -265,6 +265,7 @@ CONFIG_INFO = {
     ("gc", "dry_run"): "Report without deleting",
     ("watch", "shared_checkout_path"): "Shared clone the off-main detector reads",
     ("watch", "boot_silence_s"): "Boot silence that marks a child stalled",
+    ("watch", "absence_grace_s"): "Never-seen run before the warning",
     ("watch", "gap_drain_alert_s"): "Drain time before a gap warning",
     ("watch.decisions", "timeout_s"): "One watch decision's wall clock",
     ("watch.decisions", "budget_usd"): "One decision's dollar bound",
