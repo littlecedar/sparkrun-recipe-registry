@@ -562,7 +562,6 @@ class FactoryRuntime:
         self._autonomy_store = AutonomyStore(
             Path(self.cfg.app.paths.state_dir) / GATE_AUTONOMY_FILE_NAME,
             defaults=getattr(gates_cfg, "auto_approve", None) or default_auto_approve(),
-            reviewer_model_distinct=resolver_mod.models_are_distinct(self.cfg),
         )
         self._spend_store = SpendBudgetStore(
             Path(self.cfg.app.paths.state_dir) / SPEND_BUDGET_FILE_NAME

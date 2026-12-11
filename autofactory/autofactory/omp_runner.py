@@ -141,6 +141,7 @@ class OmpRunResult:
     tokens_out: int = 0
     model: str = ""
     provider: str = ""
+    session_id: str = ""
     transcript_path: str = ""
     error_class: str = ""
     error_detail: str = ""
@@ -158,6 +159,7 @@ class OmpRunResult:
             "tokens_out": self.tokens_out,
             "model": self.model,
             "provider": self.provider,
+            "session_id": self.session_id,
             "transcript_path": self.transcript_path,
             "error_class": self.error_class,
             "error_detail": self.error_detail,
@@ -1678,6 +1680,7 @@ class OmpRunner:
                     command=cmd,
                 )
             raw_out = "".join(stdout_lines)
+            session_id = _stream_session_id(raw_out)
             if turn_limit:
                 # The allowance is spent, but the evidence is in the session: one
                 # tool-free resume turns it into the final JSON instead of a bare
@@ -1691,7 +1694,6 @@ class OmpRunner:
                     provider,
                 ) = parse_omp_json_stream(raw_out)
                 cost_usd = max(cost_usd, _stream_usage_cost(raw_out))
-                session_id = _stream_session_id(raw_out)
                 if session_id:
                     finish_cmd = self.build_command(
                         spec,
@@ -1739,6 +1741,7 @@ class OmpRunner:
                         tokens_out=tokens_out,
                         model=model,
                         provider=provider,
+                        session_id=session_id,
                         transcript_path=str(transcript_path),
                         error_class="turn_limit",
                         error_detail=f"omp stopped after {effective_turns} turns",
@@ -1749,6 +1752,7 @@ class OmpRunner:
                     ok=False,
                     stage=stage,
                     returncode=124,
+                    session_id=session_id,
                     transcript_path=str(transcript_path),
                     error_class="timeout",
                     error_detail=f"omp timed out after {effective_time}s",
@@ -1763,7 +1767,6 @@ class OmpRunner:
             # loop) still has its evidence in the session: one tool-free resume turns
             # it into the answer.  A session that never started cannot be salvaged.
             if returncode in (0, 1) and _json_object_or_none(final_text) is None:
-                session_id = _stream_session_id(raw_out)
                 if session_id:
                     finish_cmd = self.build_command(
                         spec,
@@ -1825,6 +1828,7 @@ class OmpRunner:
                 tokens_out=tokens_out,
                 model=model,
                 provider=provider,
+                session_id=session_id,
                 transcript_path=str(transcript_path),
                 truncations=tuple(truncations),
                 command=cmd,
@@ -1842,6 +1846,7 @@ class OmpRunner:
                 tokens_out=tokens_out,
                 model=model,
                 provider=provider,
+                session_id=session_id,
                 transcript_path=str(transcript_path),
                 truncations=tuple(truncations),
                 error_class="timeout",
@@ -1859,6 +1864,7 @@ class OmpRunner:
                 tokens_out=tokens_out,
                 model=model,
                 provider=provider,
+                session_id=session_id,
                 transcript_path=str(transcript_path),
                 truncations=tuple(truncations),
                 error_class="budget_exceeded",
@@ -1876,6 +1882,7 @@ class OmpRunner:
                 tokens_out=tokens_out,
                 model=model,
                 provider=provider,
+                session_id=session_id,
                 transcript_path=str(transcript_path),
                 truncations=tuple(truncations),
                 error_class="nonzero_exit",
@@ -1893,6 +1900,7 @@ class OmpRunner:
             tokens_out=tokens_out,
             model=model,
             provider=provider,
+            session_id=session_id,
             transcript_path=str(transcript_path),
             truncations=tuple(truncations),
             error_class="empty_response" if not final_text.strip() else "schema_error",

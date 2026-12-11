@@ -1406,23 +1406,16 @@ class StructuralChangeDecisionTests(unittest.TestCase):
         self.assertFalse(DECISION_CLASSES["structural_change"]["default"])
         self.assertEqual(decision_class(self._gate()), "structural_change")
 
-    def test_a_class_post_flips_it_with_a_separate_reviewer(self) -> None:
-        store = AutonomyStore(self.path, reviewer_model_distinct=True)
+    def test_a_class_post_flips_it(self) -> None:
+        store = AutonomyStore(self.path)
         classes = store.update_class("structural_change", True)
         self.assertTrue(classes["structural_change"])
 
-    def test_enabling_without_a_separate_reviewer_is_refused_at_write_time(self) -> None:
-        store = AutonomyStore(self.path, reviewer_model_distinct=False)
-        with self.assertRaises(AutonomyError):
-            store.update_class("structural_change", True)
-        self.assertFalse(self.path.exists())
-
-    def test_same_model_review_cannot_be_auto_approved(self) -> None:
-        decision, _extra, reason = gate_decision(
+    def test_same_model_review_from_a_separate_session_is_executable(self) -> None:
+        decision, _extra, _reason = gate_decision(
             self._gate(review_model="@task", resolver_model="@task")
         )
-        self.assertIsNone(decision)
-        self.assertIn("separate reviewer", reason)
+        self.assertIs(decision, GateStatus.APPROVED)
 
     def test_agreeing_review_by_a_separate_model_is_executable(self) -> None:
         decision, _extra, _reason = gate_decision(self._gate())
