@@ -651,6 +651,45 @@ existing `shared_checkout_off_main` finding already reports a clone left on anot
 carrying tracked modifications, and being merely behind is the state this task corrects rather
 than an alarm.
 
+## 6f. Self-deploy while the queue is paused (`self-deploy`)
+
+A paused queue with a pending update deploys itself: the seeded `self-deploy` scheduled task
+(300 s interval, 3600 s timeout) runs the deployed checkout's `autofactory-deploy --apply` — the
+same audited command an operator runs — so no person or agent is needed to restart the factory after
+an aborted window leaves it paused. It ships **on**; a host can switch it off in its untracked
+`config.toml`:
+
+```toml
+[scheduler.self_deploy]
+enabled = true                      # the owner asked for this behaviour; left on by default
+interval_s = 300                    # the row's cadence on first seed (>= 60)
+retry_after_s = 900                 # at most one attempt per head per this window
+max_attempts_per_head = 3           # then it stops and records self_deploy_failed
+deploy_script = "bin/autofactory-deploy"  # relative to the running checkout's autofactory/
+```
+
+An unknown key refuses start naming itself. All of the trigger conditions are required: the
+scheduler is paused, `deploy-pending.json` is present (the daemon's hourly `deploy-check` raised it),
+no live `deploy-in-progress.json` window holds the queue, and this head has attempts left and is
+past `retry_after_s` since the last one. A window killed hard leaves its marker with a dead pid; that
+marker (or, with no readable pid, one past its drain bound) does not block recovery.
+
+The child runs in a transient `systemd-run --user --scope` when the user manager is available:
+`autofactory-deploy` restarts `autofactory.service`, and a child inside that unit's cgroup would be
+killed by the restart it is performing. Its stdout/stderr goes to
+`<state_dir>/logs/self-deploy/<utc>-<head>.log` rather than a pipe, because the daemon reading a
+pipe dies at that restart while the script is still finishing. The drain, fast-forward, restart,
+verification and pause rule stay in the script: a pause the deploy did not create (a person, the
+TUI, the queue viewer) stays in force, and the task itself never resumes or pauses anything.
+
+The restart also kills the task that started the deploy, so the attempt is recorded before the spawn
+and the outcome after it. A landed deploy is observed by the next daemon start: the running head
+matches the recorded target, the row reads `updated <old>-><new>`, and the log line is
+`self-deploy: updated <old>-><new>; deployed head <head>`. The Scheduled row always carries
+`checked <utc>; last attempt <utc>; updated|refused: …|failed: …; deployed head <sha>`. After
+`max_attempts_per_head` the task records one `self_deploy_failed` event naming the head and the
+deploy's last lines and refuses further attempts for that head until a new head is pending.
+
 ## 7. Versioning & Releases
 
 - Check the running build with `./autofactory/bin/autofactory --version`; the

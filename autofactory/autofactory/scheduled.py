@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from autofactory.config import GcConfig, RepoSyncConfig
+from autofactory.config import GcConfig, RepoSyncConfig, SelfDeployConfig
 from autofactory.db import FactoryDB
 
 LOGGER = logging.getLogger(__name__)
@@ -76,6 +76,14 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "interval_s": 60,
         "timeout_s": 600,
     },
+    # Five minutes: cheap file reads until a paused queue has a pending update,
+    # then one bounded deploy attempt. The timeout clears the deploy's drain
+    # bound plus restart and verification.
+    "self-deploy": {
+        "title": "Update and restart while the queue is paused",
+        "interval_s": 300,
+        "timeout_s": 3600,
+    },
 }
 
 # Outcomes that mean the handler finished its job; everything else is a failure
@@ -111,6 +119,11 @@ class ScheduledContext:
     gc: GcConfig = GcConfig()
     # The operator clone the ``repo_sync`` task fast-forwards; disabled by default.
     repo_sync: RepoSyncConfig = RepoSyncConfig()
+    # The scheduler's live pause state, for the paused-queue self-deploy.
+    paused: Callable[[], bool] = lambda: False
+    self_deploy: SelfDeployConfig = SelfDeployConfig()
+    # Test seam: the deploy child; omitted, it runs under a systemd scope.
+    deploy_runner: Callable[[list[str], Path, float], Any] | None = None
     gh_bin: str = "gh"
     # Test seam: replace the gc handler's real legs with these callables.
     gc_legs: dict[str, Callable[[], None]] | None = None
@@ -200,8 +213,10 @@ def handler_registry() -> dict[str, Handler]:
     from autofactory.deploycheck import HANDLERS
     from autofactory.gc import HANDLERS as GC_HANDLERS
     from autofactory.reposync import HANDLERS as REPO_SYNC_HANDLERS
+    from autofactory.selfdeploy import HANDLERS as SELF_DEPLOY_HANDLERS
 
-    return {**HANDLERS, **GC_HANDLERS, **REPO_SYNC_HANDLERS, "discovery": run_discovery,
+    return {**HANDLERS, **GC_HANDLERS, **REPO_SYNC_HANDLERS, **SELF_DEPLOY_HANDLERS,
+            "discovery": run_discovery,
             "recipe-updates": run_recipe_updates, "watch": run_watch,
             "gap-sweep": run_gap_sweep}
 
@@ -241,12 +256,14 @@ class ScheduledTaskRunner:
     def ensure_seeded(self) -> list[str]:
         """Insert the seed rows whose handlers exist.
 
-        Operator edits stick, with one exception: ``repo_sync``'s enabled flag is
-        re-applied from ``[repo_sync]``, because that key is the host opt-in.
+        Operator edits stick, with two exceptions: ``repo_sync``'s and
+        ``self-deploy``'s enabled flags are re-applied from their config sections,
+        because those keys are the host's opt-in/opt-out.
         """
         created: list[str] = []
         available = self._registry()
         repo_sync_cfg = getattr(self._ctx, "repo_sync", None) or RepoSyncConfig()
+        self_deploy_cfg = getattr(self._ctx, "self_deploy", None) or SelfDeployConfig()
         for name, spec in TASK_SPECS.items():
             if name not in available:
                 continue
@@ -261,6 +278,9 @@ class ScheduledTaskRunner:
                 # authoritative: re-applied each start, a config flip takes
                 # effect without a hand edit to the row.
                 enabled = repo_sync_cfg.enabled
+            if name == "self-deploy":
+                interval_s = max(MIN_INTERVAL_S, int(self_deploy_cfg.interval_s))
+                enabled = self_deploy_cfg.enabled
             created_row = self._db.ensure_scheduled_task(
                 name,
                 str(spec["title"]),
@@ -270,7 +290,7 @@ class ScheduledTaskRunner:
             )
             if created_row:
                 created.append(name)
-            elif name == "repo_sync":
+            elif name in {"repo_sync", "self-deploy"}:
                 row = self._db.get_scheduled_task(name)
                 if row is not None and bool(row.enabled) != enabled:
                     self._db.set_scheduled_task_enabled(name, enabled=enabled, actor="config")

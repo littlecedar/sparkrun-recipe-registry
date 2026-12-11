@@ -9,6 +9,18 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- A paused queue deploys itself. The seeded `self-deploy` scheduled task (300 s interval, on by
+  default under `[scheduler.self_deploy]`) runs the deployed checkout's `autofactory-deploy
+  --apply` when the scheduler is paused and `deploy-pending.json` is pending, with the drain, backup,
+  restart and verification left in that script. The child runs in a transient systemd scope so the
+  restart it performs does not kill it, and its output is captured under
+  `<state_dir>/logs/self-deploy/`. It is bounded: one attempt per head per `retry_after_s` (default
+  900) and at most `max_attempts_per_head` (default 3), after which the row records a
+  `self_deploy_failed` event naming the head and the deploy's last lines. A live
+  `deploy-in-progress.json` blocks it; a killed window's dead-pid marker does not. A pause the deploy
+  did not create stays in force. The Scheduled row shows the last check, last attempt, the outcome
+  (`updated <old>-><new>`, `refused: …`, `failed: …`) and the deployed head; a landed deploy is
+  recorded by the next daemon start, because the restart kills the task that started it.
 - The PR reconcile pass keeps GitHub's merge queue full instead of landing one PR per merge-lane
   slot. Every open factory PR that is green, mergeable, non-draft and whose owner is done is
   enqueued in the same pass with `gh pr merge --merge --auto`, bounded by the free slots of
