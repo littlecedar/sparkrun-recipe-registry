@@ -1134,7 +1134,7 @@ class AutoApprovedShipTests(unittest.TestCase):
         self.db.close()
         self._td.cleanup()
 
-    def _bypassed_ship(self):
+    def _bypassed_ship(self, evidence=None):
         pre = self.root / "pre"
         (pre / "recipes" / "qwen4").mkdir(parents=True)
         (pre / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(NEW_REF))
@@ -1161,7 +1161,9 @@ class AutoApprovedShipTests(unittest.TestCase):
                 "class": "repin",
                 "decision": "approve",
                 "recommendation": "ship",
-                "evidence": {"repin": {"pin": dict(PIN)}},
+                "evidence": (
+                    {"repin": {"pin": dict(PIN)}} if evidence is None else evidence
+                ),
                 "details": {},
                 "policy": {"auto_approve": True, "class": "repin"},
                 "from_stage": Stage.PERFORMANCE_ASSESSMENT.value,
@@ -1196,3 +1198,18 @@ class AutoApprovedShipTests(unittest.TestCase):
         self.assertEqual(record.old_ref, OLD_REF)
         self.assertEqual(record.new_value, NEW_REF)
         self.assertEqual(record.reclaim_state, "pending")
+
+    def test_a_bypassed_ship_without_pin_evidence_still_reaches_done(self) -> None:
+        item = self._bypassed_ship(evidence={})
+        res = apply_inclusion_decision(
+            self.db,
+            item,
+            decision="ship",
+            source_repo=self.src,
+            workspaces_root=self.root / "ws",
+            push_branch=False,
+            open_pr=False,
+        )
+        self.assertTrue(res.ok)
+        self.assertEqual(res.item.stage, Stage.DONE)
+        self.assertEqual(self.db.list_reclaims(), [])
