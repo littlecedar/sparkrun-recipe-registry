@@ -1229,6 +1229,77 @@ class WebdjangoBoardTests(unittest.TestCase):
                 self.assertEqual(run.status_code, 302)
                 self.assertEqual(run["Location"], "/board/discovery/")
 
+    def test_discovery_controls_post_to_server_rendered_urls(self) -> None:
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
+        forms = re.findall(r"<form\b[^>]*>", page)
+
+        actions = []
+        for form in forms:
+            with self.subTest(form=form):
+                self.assertNotIn("[object", form)
+                match = re.search(r'\baction="([^"]*)"', form)
+                self.assertIsNotNone(match, form)
+                actions.append(match.group(1))
+                self.assertTrue(match.group(1).startswith("/"), form)
+        # Every button on the page rides one of these forms; none of them may be
+        # built from a DOM element (`form.action` with a control named "action").
+        self.assertIn("/board/items/item-disc/action/", actions)
+        self.assertIn("/board/discovery/run/", actions)
+        self.assertIn("/board/discovery/sources/add/", actions)
+        self.assertIn(
+            'data-action="/board/items/item-disc/action/"', page
+        )
+
+        # A lead's remove control is the other form the page can grow; audit it too.
+        self.client.post(
+            "/board/discovery/sources/add/",
+            {"kind": "url", "value": "https://huggingface.co/org/t9-audit"},
+        )
+        with_sources = self.client.get("/board/discovery/").content.decode("utf-8")
+        remove_forms = re.findall(r'<form\b[^>]*action="([^"]*remove/)"', with_sources)
+        self.assertEqual(len(remove_forms), 1)
+        self.assertTrue(remove_forms[0].startswith("/board/discovery/sources/"))
+        self.assertEqual(self.client.post(remove_forms[0], {}).status_code, 302)
+
+        # The reject control posts the card's own item endpoint and retires it.
+        reject_target = self.store.create_item(
+            kind="model",
+            title="t9 reject candidate",
+            item_id="item-disc-reject",
+            stage="discovery",
+            status="queued",
+            model_repo="org/t9-reject",
+        )
+        card_page = self.client.get("/board/discovery/").content.decode("utf-8")
+        title_at = card_page.index("t9 reject candidate")
+        start_at = card_page.rindex("<article", 0, title_at)
+        card = card_page[start_at : card_page.index("</article>", start_at)]
+        self.assertIn(
+            f'action="/board/items/{reject_target.id}/action/"', card
+        )
+        self.assertIn('name="action" value="cancel"', card.replace("\n", " "))
+        reject = self.client.post(
+            f"/board/items/{reject_target.id}/action/",
+            {"action": "cancel", "next": "/board/discovery/"},
+        )
+        self.assertEqual(reject.status_code, 302)
+        self.assertEqual(reject["Location"], "/board/discovery/")
+        self.assertEqual(self.store.get_item(reject_target.id).stage.value, "retired")
+
+    def test_board_refuses_a_url_stringified_from_a_dom_element(self) -> None:
+        refused = self.client.post(
+            "/board/discovery/[object RadioNodeList]", {"action": "cancel"}
+        )
+        self.assertEqual(refused.status_code, 400)
+        payload = refused.json()
+        self.assertEqual(payload["error"], "control_url_not_a_string")
+        self.assertIn("[object RadioNodeList]", payload["detail"])
+        self.assertIn('"cancel" button', payload["detail"])
+        self.assertEqual(
+            self.client.get("/board/discovery/[object RadioNodeList]").status_code,
+            400,
+        )
+
     def test_discovery_cards_use_a_three_column_grid_that_wraps(self) -> None:
         page = self.client.get("/board/discovery/").content.decode("utf-8")
         css = b"".join(

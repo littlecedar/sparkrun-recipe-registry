@@ -41,7 +41,8 @@
         {% else %}
         <button type="button" disabled title="no source URL recorded">more info</button>
         {% endif %}
-        <form method="post" action="{% url 'board_item_action' item.id %}">
+        {# data-action is the JS endpoint: form.action resolves the button named "action" first. #}
+        <form method="post" action="{% url 'board_item_action' item.id %}" data-action="{% url 'board_item_action' item.id %}">
           {% csrf_token %}
           <input type="hidden" name="next" value="{{ request.path }}" />
           <button name="action" value="promote">accept</button>
@@ -177,6 +178,18 @@ function markDecided(card, action) {
   }
 }
 
+function showRefusal(card, detail) {
+  if (!card) return;
+  let refusal = card.querySelector(".card-refusal");
+  if (!refusal) {
+    refusal = document.createElement("p");
+    refusal.className = "status-err card-refusal";
+    refusal.setAttribute("role", "alert");
+    card.appendChild(refusal);
+  }
+  refusal.textContent = detail || "the board refused this action (network error)";
+}
+
 document.addEventListener("submit", (event) => {
   const form = event.target.closest && event.target.closest("#discovery-cards form");
   if (!form || !event.submitter || !DECIDED[event.submitter.value]) return;
@@ -185,9 +198,16 @@ document.addEventListener("submit", (event) => {
   const card = form.closest("article");
   const csrfMeta = document.querySelector('meta[name="csrf-token"]');
   const buttons = form.querySelectorAll("button");
+  // Never read form.action: the buttons are named "action", so the IDL property
+  // resolves to a RadioNodeList and the browser posts "[object RadioNodeList]".
+  const endpoint = form.dataset.action || "";
+  if (!endpoint.startsWith("/")) {
+    showRefusal(card, "this card has no server-rendered action; reload the page");
+    return;
+  }
   for (const button of buttons) button.disabled = true;
   if (card) card.setAttribute("aria-busy", "true");
-  fetch(form.action, {
+  fetch(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -209,7 +229,7 @@ document.addEventListener("submit", (event) => {
       }
       if (!contentType.includes("application/json")) {
         throw {
-          detail: `the board answered HTTP ${response.status} to ${form.action} with a non-JSON body; this board is from a different build than the server; reload the page`,
+          detail: `the board answered HTTP ${response.status} to ${endpoint} with a non-JSON body; this board is from a different build than the server; reload the page`,
         };
       }
       throw payload || { detail: `the board refused this action (${response.status})` };
@@ -222,15 +242,7 @@ document.addEventListener("submit", (event) => {
         return;
       }
       if (!card) return;
-      let refusal = card.querySelector(".card-refusal");
-      if (!refusal) {
-        refusal = document.createElement("p");
-        refusal.className = "status-err card-refusal";
-        refusal.setAttribute("role", "alert");
-        card.appendChild(refusal);
-      }
-      refusal.textContent =
-        (failure && failure.detail) || "the board refused this action (network error)";
+      showRefusal(card, failure && failure.detail);
     });
 });
 </script>
