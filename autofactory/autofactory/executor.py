@@ -48,6 +48,7 @@ from .fleet import (
     check_port_conflicts,
     extract_task_id,
     pinned_sparkrun_env_prefix,
+    probe_dir_holders,
     reap_and_verify,
     reconcile_dead_claims,
     stop_detached_launcher,
@@ -351,6 +352,12 @@ class ExecutionResult:
     teardown_errors: tuple[str, ...] = ()
     fatal_line: str = ""
     fatal_source: str = ""
+
+    def teardown_record(self) -> dict[str, Any]:
+        """The before/after teardown evidence a stage run writes into ``output``."""
+        if self.reap_result is not None:
+            return self.reap_result.to_dict()
+        return {"clean": self.teardown_clean, "task_id": self.task_id}
 
 
 @dataclass(frozen=True)
@@ -1257,6 +1264,7 @@ class ArmExecutor:
         preflight: PreflightResult | None = None
         task_id = ""
         endpoint = ""
+        effective_port: int | None = None
         watchdog_res: WatchdogResult | None = None
         callback_result: Any = None
         reap_res: ReapResult | None = None
@@ -1715,7 +1723,7 @@ class ArmExecutor:
                     harvest_errors.append(msg)
                     teardown_errors.append(msg)
 
-            # 4. Guaranteed scoped all-rank teardown + verifying re-probe whenever launch was attempted.
+            # 4. Guaranteed scoped all-rank teardown + verified re-probe whenever launch was attempted.
             if launcher_started or task_id:
                 try:
                     reap_res = reap_and_verify(
@@ -1725,6 +1733,8 @@ class ArmExecutor:
                         task_id=task_id or None,
                         sparkrun_bin=self._sparkrun_bin,
                         reconcile_claims=True,
+                        port=effective_port,
+                        sleep_fn=self._sleep,
                     )
                     if (
                         reap_res.claim_reconciliation is not None
@@ -1745,6 +1755,17 @@ class ArmExecutor:
                             teardown_errors.append(
                                 f"sparkrun-stop({sr.task_id}): rc={sr.returncode} {sr.detail}"
                             )
+                    for node_id, name in reap_res.survivors:
+                        teardown_errors.append(f"survivor({node_id}): {name}")
+                    for conflict in reap_res.port_conflicts:
+                        teardown_errors.append(
+                            f"port({conflict.node_id}:{conflict.port}): "
+                            f"{conflict.holder_kind} {conflict.detail}"
+                        )
+                    for node_id in reap_res.unprobeable_nodes:
+                        teardown_errors.append(
+                            f"unprobeable({node_id}): teardown could not be verified"
+                        )
                     teardown_clean = bool(reap_res.clean and launcher_stopped)
                 except Exception as exc:
                     teardown_clean = False
@@ -1752,15 +1773,29 @@ class ArmExecutor:
             else:
                 teardown_clean = True
 
-            # 5. Always remove remote per-run staging directory on head `.30`.
+            # 5. Always remove remote per-run staging directory on head `.30`, then
+            # prove no same-user process still sits in it.
             try:
                 stage_cleaned = self._cleanup_remote_stage_dir(bundle.remote_stage_dir)
                 if not stage_cleaned:
                     teardown_errors.append(
                         f"stage-cleanup: failed to remove {bundle.remote_stage_dir}"
                     )
+                    teardown_clean = False
+                holders = probe_dir_holders(bundle.remote_stage_dir, self._transport)
+                if holders is None:
+                    teardown_errors.append(
+                        f"stage-holder-probe: unverified for {bundle.remote_stage_dir}"
+                    )
+                    teardown_clean = False
+                elif holders:
+                    teardown_errors.append(
+                        "stage-holders: " + "; ".join(holders)
+                    )
+                    teardown_clean = False
             except Exception as exc:
                 stage_cleaned = False
+                teardown_clean = False
                 teardown_errors.append(f"stage-cleanup: {type(exc).__name__}: {exc}")
 
         launch_log_path = request.local_receipt_dir / "remote-stage" / "launch.log"

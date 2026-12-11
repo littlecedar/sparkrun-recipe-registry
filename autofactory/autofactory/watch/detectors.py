@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
+import re
 from typing import Any
 
 TERMINAL_STAGES = frozenset({"done", "retired"})
@@ -23,6 +24,12 @@ REPEAT_FAILURES = 3
 DEPLOY_DRIFT_S = 30 * 60.0
 DEPLOY_DRAIN_BOUND_S = 30 * 60.0
 AGED_GATE_S = 24 * 3600.0
+# A teardown that leaves survivors is expected to settle within the normal stop
+# window (sparkrun stop 120 s + bounded reap); past it the node is held blind.
+DIRTY_TEARDOWN_GRACE_S = 300.0
+_CONTAINER_TASK_RE = re.compile(
+    r"^sparkrun_(?P<task>[A-Za-z0-9][A-Za-z0-9_.-]*)_(?:solo|node_\d+)$"
+)
 # Log evidence (watch/logs.py): the recurrence window the board's loop rule uses,
 # and the thresholds the three log rules climb.
 LOG_WINDOW_S = 6 * 3600.0
@@ -846,6 +853,116 @@ def log_source_stale(snapshot: dict[str, Any]) -> list[Finding]:
     return out
 
 
+def _teardown_record(run: dict[str, Any]) -> dict[str, Any]:
+    """The teardown evidence a boot wrote into the stage run's ``output``."""
+    output = run.get("output")
+    if not isinstance(output, dict):
+        return {}
+    record = output.get("teardown")
+    return record if isinstance(record, dict) else {}
+
+
+def dirty_teardown(snapshot: dict[str, Any]) -> list[Finding]:
+    """A boot whose teardown left survivors, or node telemetry still holding its task.
+
+    The run's recorded before/after is the primary source: a dirty record names
+    the survivors, the port conflicts, and the unverified ranks.  A run that
+    recorded clean still links its task id to the node probe, so a container
+    that reappeared after the assertion is caught by name.
+    """
+    now = float(snapshot["now"])
+    grace = _threshold(snapshot, "dirty_teardown_grace_s", DIRTY_TEARDOWN_GRACE_S)
+    out: list[Finding] = []
+    ended: dict[str, tuple[str, float]] = {}
+    dirty_tasks: set[str] = set()
+    for run in snapshot.get("runs", []):
+        record = _teardown_record(run)
+        run_id = str(run.get("id") or "")
+        dirty_class = str(run.get("error_class") or "") == "teardown_dirty"
+        if not record and not dirty_class:
+            continue
+        finished = _epoch(run.get("finished_at"))
+        age = max(0.0, now - (finished or _epoch(run.get("started_at"))))
+        task_id = str(record.get("task_id") or "")
+        if task_id and finished:
+            ended[task_id] = (run_id, age)
+        survivors = [
+            f"{node}:{name}"
+            for node, name in (record.get("survivors") or [])
+            if isinstance(node, str) and isinstance(name, str)
+        ]
+        conflicts = [
+            f"{c.get('node_id')}:{c.get('port')} {c.get('holder_kind')}"
+            for c in (record.get("port_conflicts") or [])
+            if isinstance(c, dict)
+        ]
+        unprobeable = [str(n) for n in (record.get("unprobeable_nodes") or [])]
+        if record.get("clean") is True and not dirty_class:
+            continue
+        severity = "info" if age <= grace else "critical"
+        reason = "; ".join(
+            part
+            for part in (
+                f"survivors {', '.join(survivors)}" if survivors else "",
+                f"port {', '.join(conflicts)}" if conflicts else "",
+                f"unprobeable {', '.join(unprobeable)}" if unprobeable else "",
+                str(run.get("error_detail") or "")[:200],
+            )
+            if part
+        )
+        if survivors or conflicts or unprobeable:
+            dirty_tasks.add(task_id)
+        out.append(
+            Finding(
+                "dirty_teardown",
+                severity,
+                f"run:{run_id}",
+                f"{task_id}|{len(survivors)}|{len(conflicts)}|{len(unprobeable)}",
+                {
+                    "run_id": run_id,
+                    "item_id": str(run.get("item_id") or ""),
+                    "task_id": task_id,
+                    "survivors": survivors,
+                    "port_conflicts": conflicts,
+                    "unprobeable_nodes": unprobeable,
+                    "age_s": int(age),
+                    "reason": reason or "teardown recorded a dirty result",
+                },
+            )
+        )
+    for node in snapshot.get("nodes") or []:
+        node_id = str(node.get("node_id") or "")
+        if not node_id:
+            continue
+        for name in node.get("running_containers") or []:
+            match = _CONTAINER_TASK_RE.match(str(name).strip())
+            if match is None:
+                continue
+            task_id = match.group("task")
+            hit = ended.get(task_id)
+            if hit is None or task_id in dirty_tasks:
+                continue
+            run_id, age = hit
+            severity = "info" if age <= grace else "critical"
+            out.append(
+                Finding(
+                    "dirty_teardown",
+                    severity,
+                    f"node:{node_id}",
+                    task_id,
+                    {
+                        "node_id": node_id,
+                        "container": str(name),
+                        "task_id": task_id,
+                        "run_id": run_id,
+                        "age_s": int(age),
+                        "reason": f"node still runs {name} from ended run {run_id}",
+                    },
+                )
+            )
+    return out
+
+
 DETECTORS = (
     stalled_item,
     dead_run,
@@ -863,6 +980,7 @@ DETECTORS = (
     log_signature_recurring,
     log_daemon_signature,
     log_source_stale,
+    dirty_teardown,
 )
 
 

@@ -200,6 +200,7 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
         "gates": [gate.to_dict() for gate in db.list_gates()],
         "leases": [lease.to_dict() for lease in db.list_leases()],
         "scheduled": [task.to_dict() for task in db.list_scheduled_tasks()],
+        "nodes": [node.to_dict() for node in nodes],
         "scheduler": _scheduler_state(Path(ctx.state_dir)),
         "deploy": _deploy_evidence(ctx),
         "queue": {
