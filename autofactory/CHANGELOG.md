@@ -299,6 +299,14 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- One answer to "is an update pending". `deploy.update_pending()` is the comparison `deploy check`
+  already made, now also used by `deploy update` (which no longer refuses while `origin/main` is
+  ahead of the recorded head just because the hourly marker is absent; `--dry-run` prints the
+  deployed/main pair), by `GET /api/status`'s new `update_pending` key, by the health banner, the web
+  badge and the queue viewer. The remote tip is cached in `<state_dir>/deploy-remote-main.json`, so
+  the request path reads the cache and never shells out to git; a failed lookup returns
+  `pending: false, source: "none"` with a reason and a 15 s bound instead of raising. The marker is
+  a secondary hint only when the revision comparison cannot run.
 - A blocked merge job no longer starves the queue once its PR is healthy. A job blocked by the
   merge worker's arm window ("was not merged within 30 minutes of queue-arming") with no repair
   card and a live PR that is `CLEAN`/`BEHIND`, `MERGEABLE` and green classifies as `queue`

@@ -1140,34 +1140,40 @@ def _run_deploy_update(args: Any) -> int:
     """Deploy the pending update by running the existing ``autofactory-deploy --apply``.
 
     The drain, backup, restart, verification and pause handling stay in that one
-    script; this command only checks that an update is pending and propagates
-    the script's exit code.
+    script; this command proves an update is pending (the same comparison as
+    ``deploy check``) and propagates the script's exit code.
     """
     from autofactory.config import load_factory_config
-    from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, read_deploy_pending
+    from autofactory.deploy import update_pending
 
     cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
-    pending_path = Path(cfg.app.paths.state_dir) / DEPLOY_PENDING_FILE_NAME
-    fence = read_deploy_pending(pending_path)
-    if not fence.pending:
-        print(f"deploy update: no pending deploy at {pending_path}")
+    result = update_pending(
+        Path(cfg.app.paths.state_dir), Path(cfg.app.paths.repo_dir), refresh=True
+    )
+    pair = f"deployed {result.deployed[:12]}, main {result.target[:12]}"
+    if not result.pending:
+        if result.source == "none":
+            print(f"deploy update: cannot prove: {result.reason or 'no revisions'}")
+            return 2
+        print(f"deploy update: no pending deploy ({pair})")
         return 2
-    if fence.error or not fence.main_head:
-        print(f"deploy update: unreadable pending deploy at {pending_path}: {fence.error}")
-        return 2
+    if result.source == "marker":
+        print(
+            "deploy update: revision check unavailable: "
+            f"{result.reason or 'unknown'}; using the deploy marker"
+        )
     script = Path(cfg.app.paths.repo_dir) / "autofactory" / "bin" / "autofactory-deploy"
     units = os.environ.get(
         "AUTOFACTORY_DEPLOY_UNITS", "autofactory-logs.service autofactory.service"
     )
     if args.dry_run:
-        print(f"deploy update: pending at {pending_path}")
-        print(f"deploy update: target {fence.main_head} (deployed {fence.deployed_head})")
+        print(f"deploy update: pending ({pair})")
         print(f"deploy update: would run {script} --apply, restarting {units}")
         return 0
     if not script.is_file():
         print(f"deploy update: deploy tool not found at {script}")
         return 2
-    print(f"deploy update: applying {fence.main_head} via {script} --apply")
+    print(f"deploy update: applying {result.target} via {script} --apply")
     return subprocess.run([str(script), "--apply"]).returncode
 
 

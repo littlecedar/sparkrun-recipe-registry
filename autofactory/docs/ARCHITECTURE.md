@@ -493,7 +493,13 @@ reason `deploy_pending` while still running the owner-gate resolver and leaving 
 unreadable marker fails closed: dispatch is refused and the read error is named in health and on the
 board. The deploy command is the only writer that clears the marker; no worker may resume or clear
 it. The manual `autofactory deploy check` command still runs the recorded-head comparison for an
-operator, with exit codes 0 up to date, 1 pending, 2 cannot prove.
+operator, with exit codes 0 up to date, 1 pending, 2 cannot prove. That comparison is
+`deploy.update_pending()` -- the one answer for `deploy check`, `deploy update`, `/api/status`'s
+`update_pending`, the health banner, the web badge and the queue viewer. It caches the remote tip in
+`deploy-remote-main.json` (bounded 15 s `git ls-remote` on the CLI/hourly path); the request path
+reads the cache only, so `/api/status` never shells out to git. The marker becomes a secondary hint
+only when the revision comparison cannot run; a failed lookup returns `source: "none"` with a
+reason instead of raising.
 
 #### Per-worker model slots (`roles.py`, `<state_dir>/omp-roles.json`)
 

@@ -630,7 +630,7 @@ class NewLoggingCliParserTests(unittest.TestCase):
 
 
 class DeployUpdateCLITests(unittest.TestCase):
-    """`deploy update` gates on the pending marker and shells out to the deploy script."""
+    """`deploy update` gates on the revision check and shells out to the deploy script."""
 
     def _config(self, root: Path) -> Path:
         repo = root / "repo"
@@ -650,6 +650,12 @@ class DeployUpdateCLITests(unittest.TestCase):
             encoding="utf-8",
         )
         return cfg_dir
+
+    def _state(self, root: Path, head: str = "a" * 40) -> None:
+        (root / "state" / "deploy-state.json").write_text(
+            json.dumps({"deployed_head": head, "recorded_at": "2026-12-11T00:00:00Z"}),
+            encoding="utf-8",
+        )
 
     def _pending(self, root: Path, *, main_head: str = "b" * 40) -> Path:
         pending = root / "state" / "deploy-pending.json"
@@ -674,44 +680,70 @@ class DeployUpdateCLITests(unittest.TestCase):
         stub.chmod(0o755)
         return stub
 
-    def test_no_pending_file_exits_nonzero_and_names_the_path(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cfg_dir = self._config(root)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = cli_main(["deploy", "update", "--config-dir", str(cfg_dir)])
-            self.assertNotEqual(code, 0)
-            self.assertIn("deploy-pending.json", out.getvalue())
-            self.assertIn(str(root / "state"), out.getvalue())
+    def _run(self, cfg_dir: Path, *extra: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli_main(["deploy", "update", *extra, "--config-dir", str(cfg_dir)])
+        return code, out.getvalue()
 
-    def test_dry_run_prints_target_and_does_not_invoke_the_script(self) -> None:
+    def test_no_revision_evidence_exits_nonzero_and_names_the_reason(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cfg_dir = self._config(root)
-            pending = self._pending(root, main_head="c" * 40)
+            code, out = self._run(cfg_dir)
+            self.assertNotEqual(code, 0)
+            self.assertIn("cannot prove", out)
+            self.assertIn("deploy-state.json", out)
+
+    def test_dry_run_prints_the_pair_from_the_marker_and_does_not_invoke_the_script(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            self._pending(root, main_head="c" * 40)
             record = root / "argv.txt"
             self._stub(root, record, 0)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = cli_main(
-                    ["deploy", "update", "--dry-run", "--config-dir", str(cfg_dir)]
-                )
+            code, out = self._run(cfg_dir, "--dry-run")
             self.assertEqual(code, 0)
-            self.assertIn("c" * 40, out.getvalue())
-            self.assertIn(str(pending), out.getvalue())
-            self.assertIn("autofactory.service", out.getvalue())
+            self.assertIn(f"deployed {'a' * 12}, main {'c' * 12}", out)
+            self.assertIn("using the deploy marker", out)
+            self.assertIn("autofactory.service", out)
             self.assertFalse(record.exists(), "dry-run invoked the deploy script")
+
+    def test_dry_run_prints_the_pair_when_only_the_revision_is_ahead(self) -> None:
+        """The marker is not required: a moved origin/main is enough."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            self._state(root, "a" * 40)
+            record = root / "argv.txt"
+            self._stub(root, record, 0)
+            with mock.patch("autofactory.deploy.remote_main_head", return_value="d" * 40):
+                code, out = self._run(cfg_dir, "--dry-run")
+            self.assertEqual(code, 0)
+            self.assertIn(f"deploy update: pending (deployed {'a' * 12}, main {'d' * 12})", out)
+            self.assertFalse(record.exists())
+
+    def test_equal_revisions_refuse_and_name_both(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            self._state(root, "d" * 40)
+            with mock.patch("autofactory.deploy.remote_main_head", return_value="d" * 40):
+                code, out = self._run(cfg_dir)
+            self.assertEqual(code, 2)
+            self.assertIn(f"no pending deploy (deployed {'d' * 12}, main {'d' * 12})", out)
 
     def test_happy_path_invokes_apply_and_propagates_exit_code(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cfg_dir = self._config(root)
-            self._pending(root)
+            self._state(root, "a" * 40)
             record = root / "argv.txt"
             self._stub(root, record, 7)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = cli_main(["deploy", "update", "--config-dir", str(cfg_dir)])
+            with mock.patch("autofactory.deploy.remote_main_head", return_value="e" * 40):
+                code, out = self._run(cfg_dir)
             self.assertEqual(code, 7)
+            self.assertIn(f"applying {'e' * 40}", out)
             self.assertEqual(record.read_text(encoding="utf-8").split(), ["--apply"])

@@ -8,6 +8,10 @@ reads only the marker, so a scheduler tick never shells out to git.
 
 This module is the stable binding point for any scheduled deploy check:
 
+- ``update_pending(state_dir, repo_dir, refresh=...)``: the one answer to "is
+  an update pending" -- the recorded deployed head against ``origin/main``, with
+  the marker as a secondary hint. Never raises; never runs a network call when
+  ``refresh=False``.
 - ``check_deploy_pending(state_dir, repo_dir)``: the whole check; writes or
   clears the marker and returns a :class:`DeployFence`; raises
   :class:`DeployCheckError` when it cannot prove the comparison.
@@ -18,6 +22,13 @@ This module is the stable binding point for any scheduled deploy check:
   single atomic writer for a pending marker.
 - ``read_deploy_state(path)``: the recorded deployed head; raises
   :class:`DeployCheckError`.
+- ``read_remote_main(state_dir)``: the cached ``origin/main`` head and when it
+  was read; empty when the cache is absent or malformed.
+
+The request path must never shell out to git, so ``update_pending`` caches the
+remote tip in ``deploy-remote-main.json``. The CLI commands and the hourly
+deploy-check fill the cache with a bounded ``git ls-remote``
+(``REMOTE_TIMEOUT_S``); ``/api/status`` reads it with ``refresh=False``.
 
 Marker schema (JSON object, one per file):
   ``deploy-state.json``:    {"deployed_head": "<git sha>", "recorded_at": "<utc iso>"}
@@ -52,6 +63,8 @@ from autofactory.models import utc_now_iso
 DEPLOY_STATE_FILE_NAME = "deploy-state.json"
 DEPLOY_PENDING_FILE_NAME = "deploy-pending.json"
 DEPLOY_IN_PROGRESS_FILE_NAME = "deploy-in-progress.json"
+DEPLOY_REMOTE_FILE_NAME = "deploy-remote-main.json"
+REMOTE_TIMEOUT_S = 15.0
 
 _SHA = re.compile(r"^[0-9a-f]{7,64}$")
 
@@ -77,6 +90,28 @@ class DeployFence:
             "main_head": self.main_head,
             "detected_at": self.detected_at,
             "error": self.error,
+        }
+
+
+@dataclass(frozen=True)
+class UpdatePending:
+    """One answer to "is an update pending"; ``source`` names the evidence used."""
+
+    pending: bool = False
+    deployed: str = ""
+    target: str = ""
+    source: str = "none"
+    checked_at: str = ""
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pending": self.pending,
+            "deployed": self.deployed,
+            "target": self.target,
+            "source": self.source,
+            "checked_at": self.checked_at,
+            "reason": self.reason,
         }
 
 
@@ -176,7 +211,7 @@ def remote_main_head(
     repo_dir: Path,
     *,
     runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-    timeout_s: float = 15.0,
+    timeout_s: float = REMOTE_TIMEOUT_S,
 ) -> str:
     """The full sha of ``origin/main`` as the remote reports it, without a fetch."""
     try:
@@ -204,6 +239,108 @@ def remote_main_head(
         raise DeployCheckError(f"git ls-remote output malformed: {lines[0][:200]}") from exc
 
 
+def _joined(reason: str, detail: str) -> str:
+    return f"{reason}; {detail}" if reason else detail
+
+
+def read_remote_main(state_dir: Path) -> tuple[str, str]:
+    """The cached ``origin/main`` head and its read time; empty when absent or malformed."""
+    path = Path(state_dir) / DEPLOY_REMOTE_FILE_NAME
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "", ""
+    if not isinstance(payload, dict):
+        return "", ""
+    try:
+        return _sha(payload.get("main_head"), "main_head"), str(
+            payload.get("checked_at") or ""
+        ).strip()
+    except ValueError:
+        return "", ""
+
+
+def write_remote_main(state_dir: Path, main_head: str, checked_at: str) -> None:
+    """Cache the remote tip so a request path can compare without a network call."""
+    _write_json_atomic(
+        Path(state_dir) / DEPLOY_REMOTE_FILE_NAME,
+        {"main_head": _sha(main_head, "main_head"), "checked_at": checked_at},
+    )
+
+
+def update_pending(
+    state_dir: Path,
+    repo_dir: Path | None = None,
+    *,
+    refresh: bool = True,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    clock: Callable[[], str] = utc_now_iso,
+    timeout_s: float = REMOTE_TIMEOUT_S,
+) -> UpdatePending:
+    """Is the recorded deployed head behind ``origin/main``? Never raises.
+
+    ``refresh=True`` reads the remote with a bounded ``git ls-remote`` and updates
+    the cache; ``refresh=False`` reads only the cache, so a request path never
+    stalls on the network. With no revision comparison, a readable pending marker
+    is the secondary hint; otherwise ``source="none"`` carries the reason.
+    """
+    state_dir = Path(state_dir)
+    checked_at = clock()
+    reason = ""
+    deployed = ""
+    try:
+        deployed = read_deploy_state(state_dir / DEPLOY_STATE_FILE_NAME)
+    except DeployCheckError as exc:
+        reason = str(exc)
+
+    target = ""
+    if refresh:
+        if repo_dir is None:
+            reason = _joined(reason, "no repository path to read origin/main from")
+        else:
+            try:
+                target = remote_main_head(
+                    Path(repo_dir), runner=runner, timeout_s=timeout_s
+                )
+                write_remote_main(state_dir, target, checked_at)
+            except DeployCheckError as exc:
+                reason = _joined(reason, str(exc))
+    else:
+        target, cached_at = read_remote_main(state_dir)
+        if target:
+            checked_at = cached_at or checked_at
+        else:
+            reason = _joined(
+                reason, "no cached origin/main yet: the hourly deploy check fills it"
+            )
+
+    if deployed and target:
+        return UpdatePending(
+            pending=deployed != target,
+            deployed=deployed,
+            target=target,
+            source="revision",
+            checked_at=checked_at,
+        )
+
+    fence = read_deploy_pending(state_dir / DEPLOY_PENDING_FILE_NAME)
+    if fence.deployed_head and fence.main_head:
+        return UpdatePending(
+            pending=True,
+            deployed=fence.deployed_head,
+            target=fence.main_head,
+            source="marker",
+            checked_at=fence.detected_at or checked_at,
+            reason=reason or fence.error,
+        )
+    if fence.error:
+        marker = f"deploy marker: {fence.error}"
+        reason = f"{reason}; {marker}" if reason else marker
+    return UpdatePending(
+        deployed=deployed, target=target, source="none", checked_at=checked_at, reason=reason
+    )
+
+
 def check_deploy_pending(
     state_dir: Path,
     repo_dir: Path,
@@ -220,7 +357,7 @@ def check_deploy_pending(
     state_dir = Path(state_dir)
     pending_path = state_dir / DEPLOY_PENDING_FILE_NAME
     try:
-        deployed = read_deploy_state(state_dir / DEPLOY_STATE_FILE_NAME)
+        read_deploy_state(state_dir / DEPLOY_STATE_FILE_NAME)
     except DeployCheckError as exc:
         detected = clock()
         _write_json_atomic(
@@ -228,9 +365,16 @@ def check_deploy_pending(
         )
         raise
 
-    main = remote_main_head(Path(repo_dir), runner=runner)
-    if deployed == main:
-        clear_deploy_pending(pending_path)
-        return DeployFence(detected_at=clock(), deployed_head=deployed, main_head=main)
-    detected = clock()
-    return write_deploy_pending(pending_path, deployed, main, detected)
+    result = update_pending(
+        state_dir, Path(repo_dir), refresh=True, runner=runner, clock=clock
+    )
+    if result.source != "revision":
+        raise DeployCheckError(result.reason or "cannot prove the comparison")
+    if result.pending:
+        return write_deploy_pending(
+            pending_path, result.deployed, result.target, clock()
+        )
+    clear_deploy_pending(pending_path)
+    return DeployFence(
+        detected_at=clock(), deployed_head=result.deployed, main_head=result.target
+    )

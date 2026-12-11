@@ -44,7 +44,7 @@ from autofactory.containerbuild import (
     ContainerImageBuilder,
 )
 from autofactory.db import FactoryDB
-from autofactory.deploy import DEPLOY_PENDING_FILE_NAME
+from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, update_pending
 from autofactory.executor import ArmExecutor
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.fleet import (
@@ -2718,6 +2718,11 @@ class FactoryRuntime:
             ),
             scheduler_limits=self.scheduler.limits_report(),
             deploy_fence=self.scheduler.deploy_fence(),
+            update_pending=update_pending(
+                Path(self.cfg.app.paths.state_dir),
+                Path(self.cfg.app.paths.repo_dir),
+                refresh=False,
+            ).to_dict(),
             skip_reasons=self.scheduler.skip_reasons,
         )
 

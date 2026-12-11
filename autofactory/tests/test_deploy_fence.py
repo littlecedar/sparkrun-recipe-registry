@@ -12,6 +12,7 @@ import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
+import subprocess
 import tempfile
 import time
 import unittest
@@ -22,12 +23,15 @@ from autofactory.cli import main as cli_main
 from autofactory.db import FactoryDB
 from autofactory.deploy import (
     DEPLOY_PENDING_FILE_NAME,
+    DEPLOY_REMOTE_FILE_NAME,
     DEPLOY_STATE_FILE_NAME,
     DeployCheckError,
     DeployFence,
+    UpdatePending,
     check_deploy_pending,
     read_deploy_pending,
     read_deploy_state,
+    update_pending,
 )
 from autofactory.models import ItemKind, ItemStatus, Stage
 from autofactory.scheduler import REQUIRED_PIPELINE_STAGES, FactoryScheduler
@@ -302,7 +306,23 @@ class DeployHealthTests(unittest.TestCase):
         self.assertIn("deploy fence error", snap["banner"])
         self.assertIn(DEPLOY_PENDING_FILE_NAME, snap["banner"])
 
-    def test_control_a_valid_marker_is_unhealthy_and_bannered(self) -> None:
+    def test_a_pending_update_is_unhealthy_and_bannered(self) -> None:
+        update = UpdatePending(
+            pending=True,
+            deployed=DEPLOYED,
+            target=MAIN,
+            source="revision",
+            checked_at="2026-12-11T00:00:00Z",
+        )
+        snap = health.snapshot(self.db, update_pending=update.to_dict())
+        self.assertTrue(snap["unhealthy"], "a pending deploy is an operator action, not a healthy state")
+        self.assertIn(
+            f"update pending: {DEPLOYED[:12]} → {MAIN[:12]}",
+            snap["banner"],
+        )
+
+    def test_control_a_valid_marker_alone_does_not_claim_a_pending_update(self) -> None:
+        """Mutation control: the pending note comes from the revision check, not the marker."""
         fence = DeployFence(
             pending=True,
             deployed_head=DEPLOYED,
@@ -310,29 +330,126 @@ class DeployHealthTests(unittest.TestCase):
             detected_at="2026-12-08T00:00:00Z",
         )
         snap = health.snapshot(self.db, deploy_fence=fence)
-        self.assertTrue(snap["unhealthy"], "a pending deploy is an operator action, not a healthy state")
-        self.assertIn(
-            f"update pending: deployed {DEPLOYED[:12]} is not origin/main {MAIN[:12]}",
-            snap["banner"],
+        self.assertTrue(snap["unhealthy"])
+        self.assertNotIn("update pending:", snap["banner"])
+
+
+class UpdatePendingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+
+    def _state(self, head: str = DEPLOYED) -> None:
+        (self.state / DEPLOY_STATE_FILE_NAME).write_text(
+            json.dumps({"deployed_head": head, "recorded_at": "2026-12-08T00:00:00Z"}),
+            encoding="utf-8",
         )
+
+    def _cache(self, head: str = MAIN, checked_at: str = "2026-12-11T00:00:00Z") -> None:
+        (self.state / DEPLOY_REMOTE_FILE_NAME).write_text(
+            json.dumps({"main_head": head, "checked_at": checked_at}),
+            encoding="utf-8",
+        )
+
+    def test_marker_absent_and_main_ahead_is_pending_by_revision(self) -> None:
+        self._state(DEPLOYED)
+        result = update_pending(
+            self.state,
+            self.root / "repo",
+            runner=DeployCheckTests._runner(MAIN),
+        )
+        self.assertTrue(result.pending)
+        self.assertEqual((result.deployed, result.target), (DEPLOYED, MAIN))
+        self.assertEqual(result.source, "revision")
+        self.assertFalse((self.state / DEPLOY_PENDING_FILE_NAME).exists())
+        self.assertEqual(read_deploy_pending(self.state / DEPLOY_PENDING_FILE_NAME).pending, False)
+
+    def test_equal_revisions_are_not_pending_even_with_a_marker(self) -> None:
+        self._state(MAIN)
+        _write_pending(self.state / DEPLOY_PENDING_FILE_NAME)
+        result = update_pending(
+            self.state,
+            self.root / "repo",
+            runner=DeployCheckTests._runner(MAIN),
+        )
+        self.assertFalse(result.pending)
+        self.assertEqual(result.source, "revision")
+
+    def test_cached_read_never_fetches(self) -> None:
+        self._state(DEPLOYED)
+        self._cache(MAIN, checked_at="2026-12-11T06:00:00Z")
+
+        def boom(*_args, **_kwargs):
+            raise AssertionError("a cached read must not run git")
+
+        result = update_pending(self.state, self.root / "repo", refresh=False, runner=boom)
+        self.assertTrue(result.pending)
+        self.assertEqual(result.source, "revision")
+        self.assertEqual(result.checked_at, "2026-12-11T06:00:00Z")
+
+    def test_fetch_failure_reports_none_with_a_reason(self) -> None:
+        self._state(DEPLOYED)
+
+        def boom(*_args, **_kwargs):
+            raise subprocess.TimeoutExpired(["git", "ls-remote"], 15.0)
+
+        result = update_pending(self.state, self.root / "repo", runner=boom)
+        self.assertFalse(result.pending)
+        self.assertEqual(result.source, "none")
+        self.assertIn("timed out", result.reason)
+
+    def test_fetch_failure_honours_the_marker_as_a_secondary_hint(self) -> None:
+        self._state(DEPLOYED)
+        _write_pending(self.state / DEPLOY_PENDING_FILE_NAME)
+        result = update_pending(
+            self.state,
+            self.root / "repo",
+            runner=DeployCheckTests._runner(returncode=1),
+        )
+        self.assertTrue(result.pending)
+        self.assertEqual(result.source, "marker")
+        self.assertEqual((result.deployed, result.target), (DEPLOYED, MAIN))
+        self.assertIn("ls-remote failed", result.reason)
+
+    def test_missing_state_and_cache_report_none_with_the_state_error(self) -> None:
+        result = update_pending(self.state, self.root / "repo", refresh=False)
+        self.assertFalse(result.pending)
+        self.assertEqual(result.source, "none")
+        self.assertIn(DEPLOY_STATE_FILE_NAME, result.reason)
 
 
 class ApiSurfaceTests(unittest.TestCase):
-    def test_status_and_health_carry_the_pending_heads(self) -> None:
+    def test_status_carries_update_pending_heads(self) -> None:
         from autofactory.api import FactoryAPI
 
         with tempfile.TemporaryDirectory() as td:
-            pending = Path(td) / DEPLOY_PENDING_FILE_NAME
-            _write_pending(pending)
+            root = Path(td)
+            state = root / "state"
+            state.mkdir()
+            (state / DEPLOY_STATE_FILE_NAME).write_text(
+                json.dumps({"deployed_head": DEPLOYED, "recorded_at": "now"}),
+                encoding="utf-8",
+            )
+            (state / DEPLOY_REMOTE_FILE_NAME).write_text(
+                json.dumps({"main_head": MAIN, "checked_at": "2026-12-11T00:00:00Z"}),
+                encoding="utf-8",
+            )
             db = FactoryDB(":memory:")
             db.initialize()
             self.addCleanup(db.close)
-            api = FactoryAPI(db, scheduler=_scheduler(db, pending))
+            api = FactoryAPI(db, scheduler=_scheduler(db, state / DEPLOY_PENDING_FILE_NAME), state_dir=state)
             status = api.get_status()
-            self.assertEqual(status["deploy"]["deployed_head"], DEPLOYED)
+            self.assertTrue(status["update_pending"]["pending"])
+            self.assertEqual(
+                (status["update_pending"]["deployed"], status["update_pending"]["target"]),
+                (DEPLOYED, MAIN),
+            )
             health_snap = api.get_health()
             self.assertIn(
-                f"update pending: deployed {DEPLOYED[:12]} is not origin/main {MAIN[:12]}",
+                f"update pending: {DEPLOYED[:12]} → {MAIN[:12]}",
                 health_snap["banner"],
             )
 

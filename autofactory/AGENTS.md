@@ -312,7 +312,11 @@ git call on a tick — and refuses stage, support and merge dispatch with the st
 report `deploy_pending`, never starvation; a malformed marker fails closed and its read error is
 named in health. Only the deploy command clears the marker; a worker may not. The manual
 `autofactory deploy check` command remains for an operator (exit 0 up to date, 1 pending, 2 cannot
-prove) and compares the recorded `deploy-state.json` head instead.
+prove) and compares the recorded `deploy-state.json` head instead. That comparison is
+`deploy.update_pending()`: `deploy check`, `deploy update` (no marker needed; `--dry-run` prints the
+deployed/main pair), `GET /api/status`'s `update_pending`, the health banner, the web badge and the
+queue viewer all read it. It caches `origin/main` in `<state_dir>/deploy-remote-main.json`, so the
+request path reads the cache and never shells out to git.
 
 A shipped re-pin supersedes the image digest and/or model revision it replaced. `inclusion`
 records that supersession at ship time (`reclaim.py::record_ship_supersession`, from the approved
@@ -796,9 +800,9 @@ one when its size changed.
 - `autofactory/db.py` — schema, triggers, transactions, CAS; all state invariants.
 - `autofactory/executor.py` — the SSH arm lifecycle (stage, preflight, launch, watchdog, teardown).
 - `autofactory/config.py` — fail-closed config contract; `autofactory/models.py` — domain types.
-- `autofactory/deploy.py` — deploy-pending marker/state contract shared by the scheduler, the
-  scheduled deploy check, and `autofactory deploy check`; `bin/autofactory-deploy` is the only
-  writer that clears it.
+- `autofactory/deploy.py` — the one update comparison (`update_pending`) and the deploy-pending
+  marker/state contract shared by the scheduler, the scheduled deploy check, `autofactory deploy
+  check|update` and `/api/status`; `bin/autofactory-deploy` is the only writer that clears it.
 - `autofactory/scheduled.py` — scheduled-task model, handler registry, one-worker runner,
   timeout/backoff; `autofactory/deploycheck.py` — the hourly deployed-vs-origin handler;
   `autofactory/reposync.py` — the shared-clone restore + fast-forward handler.
