@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+from types import SimpleNamespace
 from typing import Any
 
 from autofactory import autonomy, gates, reclaim as reclaim_mod, repin
@@ -269,13 +270,24 @@ def apply_inclusion_decision(
         )
 
     approved = db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE, status=GateStatus.APPROVED)
-    if not approved and autonomy.auto_approved_decision(
+    auto = None if approved else autonomy.auto_approved_decision(
         db, item.id, GateType.SHIP_OR_RETIRE
-    ) is None:
+    )
+    if not approved and auto is None:
         raise WorkspaceError(
             f"cannot apply inclusion decision for {item.id!r} without an approved "
             "or auto-approved ship_or_retire decision"
         )
+    # A creation-time auto-approval records its decision on an item event instead
+    # of a gate row; carry the same evidence forward so reclaim bookkeeping sees it.
+    decision_gate: Any = (
+        approved[-1]
+        if approved
+        else SimpleNamespace(
+            id=f"auto:{auto['event_id']}",
+            details=auto["payload"].get("evidence") or {},
+        )
+    )
 
     run = db.create_stage_run(
         item_id=item.id,
@@ -402,11 +414,11 @@ def apply_inclusion_decision(
         # Record what this re-pin replaced while the ship gate still carries the
         # resolved diff; the reclaim pass consumes these rows later.
         try:
-            reclaim_mod.record_ship_supersession(db, item, approved[-1])
+            reclaim_mod.record_ship_supersession(db, item, decision_gate)
         except Exception as exc:  # bookkeeping must never sink a published PR
             db.append_event(
                 "item", item.id, "reclaim.record_failed", actor=actor,
-                payload={"gate_id": approved[-1].id, "error": str(exc)[:300]},
+                payload={"gate_id": decision_gate.id, "error": str(exc)[:300]},
             )
 
     final_stage = Stage.DONE if decision == "ship" else Stage.RETIRED

@@ -1028,6 +1028,64 @@ class LinkedGroupTests(unittest.TestCase):
         self.assertIn("item-owner", str(caught.exception))
         self.assertIn("shipping its own PR", str(caught.exception))
 
+    def test_a_ship_with_only_a_creation_time_approval_records_the_supersession(
+        self,
+    ) -> None:
+        # Regression: a creation-time auto-approval records the decision on an
+        # item event instead of a gate row, and the reclaim path dereferenced the
+        # empty gate list (IndexError at inclusion.py:405 then again in the
+        # failure handler).
+        item = self.db.create_item(
+            item_id="item-auto-ship",
+            kind=ItemKind.REPIN,
+            title="re-pin item-auto-ship",
+            model_repo="org/e2e-nvfp4",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/repin-arm.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            pr_url="https://github.com/org/repo/pull/345",
+            spec={"repin": {"pin": dict(PIN)}, "workspace_path": str(self.workspace)},
+        )
+        event = self.db.append_event(
+            "item",
+            item.id,
+            "autonomy.auto_approved",
+            actor="inclusion",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "recommendation": "ship",
+                "evidence": {"repin": {"pin": dict(PIN)}},
+            },
+        )
+        bare, src = _init_bare_and_source(self.root)
+
+        res = apply_inclusion_decision(
+            self.db,
+            item,
+            decision="ship",
+            source_repo=bare,
+            workspaces_root=self.root / "ws-inc",
+            push_branch=False,
+            open_pr=False,
+        )
+
+        self.assertTrue(res.ok)
+        self.assertEqual(res.item.stage, Stage.DONE)
+        self.assertEqual(res.item.status, ItemStatus.DONE)
+        reclaims = self.db.list_reclaims()
+        self.assertEqual(len(reclaims), 1)
+        self.assertEqual(reclaims[0].gate_id, f"auto:{event.id}")
+        self.assertEqual(reclaims[0].old_value, OLD_REF)
+        self.assertEqual(reclaims[0].new_value, NEW_REF)
+        failures = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+            if e.event_type == "reclaim.record_failed"
+        ]
+        self.assertEqual(failures, [])
+
     def test_the_group_spends_four_boots_where_two_pins_spend_eight(self) -> None:
         shared = _LegExecutor()
         owner_res = self._measure(self._owner(), shared)
