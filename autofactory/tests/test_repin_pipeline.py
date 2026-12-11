@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from autofactory import repin
-from autofactory.autonomy import resolve_owner_gates
+from autofactory.autonomy import GATE_BYPASS_EVENT, resolve_owner_gates
 from autofactory.benchmarks.receipts import MeasuredVerdict
 from autofactory.db import FactoryDB
 from autofactory.executor import (
@@ -1085,3 +1085,91 @@ class LinkedGroupTests(unittest.TestCase):
             {"repin": True},
         )
         self.assertEqual([row["class"] for row in report["resolved"]], ["repin"])
+
+
+class AutoApprovedShipTests(unittest.TestCase):
+    """A creation-bypassed ship carries an event, not a gate row; it still ships."""
+
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.bare, self.src = _init_bare_and_source(self.root)
+        (self.src / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(OLD_REF))
+        import subprocess
+
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "pin"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _bypassed_ship(self):
+        pre = self.root / "pre"
+        (pre / "recipes" / "qwen4").mkdir(parents=True)
+        (pre / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(NEW_REF))
+        item = self.db.create_item(
+            item_id="item-auto-ship",
+            kind=ItemKind.REPIN,
+            title="re-pin auto ship",
+            model_repo="org/e2e-nvfp4",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/repin-arm.yaml",
+            pr_url="https://github.com/littlecedar/registry/pull/336",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            spec={"repin": {"pin": dict(PIN)}, "workspace_path": str(pre)},
+        )
+        self.event = self.db.append_event(
+            "item",
+            item.id,
+            GATE_BYPASS_EVENT,
+            actor="autonomy",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "class": "repin",
+                "decision": "approve",
+                "recommendation": "ship",
+                "evidence": {"repin": {"pin": dict(PIN)}},
+                "details": {},
+                "policy": {"auto_approve": True, "class": "repin"},
+                "from_stage": Stage.PERFORMANCE_ASSESSMENT.value,
+                "to_stage": Stage.INCLUSION_ASSESSMENT.value,
+                "to_status": ItemStatus.RUNNING.value,
+            },
+        )
+        return item
+
+    def test_a_bypassed_ship_uses_the_event_pin_and_reaches_done(self) -> None:
+        item = self._bypassed_ship()
+        self.assertEqual(
+            self.db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE), []
+        )
+        res = apply_inclusion_decision(
+            self.db,
+            item,
+            decision="ship",
+            source_repo=self.src,
+            workspaces_root=self.root / "ws",
+            push_branch=False,
+            open_pr=False,
+        )
+        self.assertTrue(res.ok)
+        self.assertEqual(res.item.stage, Stage.DONE)
+        reclaims = self.db.list_reclaims()
+        self.assertEqual(len(reclaims), 1)
+        record = reclaims[0]
+        self.assertEqual(record.gate_id, "auto:" + str(self.event.id))
+        self.assertEqual(record.kind, "container")
+        self.assertEqual(record.old_value, OLD_REF)
+        self.assertEqual(record.old_ref, OLD_REF)
+        self.assertEqual(record.new_value, NEW_REF)
+        self.assertEqual(record.reclaim_state, "pending")
