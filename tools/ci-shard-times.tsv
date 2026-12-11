@@ -182,6 +182,7 @@ ms	tests	kind	unit
 10426	15	module	tests.test_cli
 364	2	class	tests.test_cli.AutonomyOutputTests
 813	1	class	tests.test_cli.BudgetBackfillCLITests
+44	3	class	tests.test_cli.DeployUpdateCLITests
 10073	10	class	tests.test_cli.CLIParityTests
 360	2	class	tests.test_cli.NewLoggingCliParserTests
 114	8	module	tests.test_commit_message
