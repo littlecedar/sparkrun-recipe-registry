@@ -119,6 +119,17 @@ def models_are_distinct(cfg: FactoryConfig) -> bool:
     return bool(resolver) and bool(reviewer) and resolver != reviewer
 
 
+def _live_model(omp: Any, stage: str) -> str:
+    """The slot the runner resolves this stage to right now, if it can say."""
+    resolver = getattr(omp, "model_for", None)
+    if not callable(resolver):
+        return ""
+    try:
+        return str(resolver(stage) or "")
+    except Exception:  # noqa: BLE001 - evidence must never break the turn
+        return ""
+
+
 def turn_limits(
     iteration: int,
     *,
@@ -990,6 +1001,11 @@ def _run_iteration(
         )
         turn.cost_usd = float(result.cost_usd or 0.0)
         turn.duration_s = time.time() - started
+        # The gate's safety check needs the model that actually wrote the fix;
+        # the stream reports it, and the live slot is the fallback.
+        case["resolver_model"] = (
+            str(getattr(result, "model", "") or "") or _live_model(omp, "resolver")
+        )
         if not result.ok:
             turn.error_class = result.error_class or "resolver_failed"
             turn.error = (result.error_detail or "resolver turn failed")[:2000]
@@ -1161,8 +1177,13 @@ def _run_iteration(
         actor=actor,
     )
     case["review"] = review
-    configured_reviewer = _models(cfg)[1]
-    case["review_model"] = configured_reviewer or str(review.get("model") or "")
+    # The reviewer names the model that produced its answer; prefer that over
+    # the configured slot, and fall back to the live slot and then config.
+    case["review_model"] = (
+        str(review.get("model") or "")
+        or _live_model(omp, "resolver_review")
+        or _models(cfg)[1]
+    )
     total_cost = turn.cost_usd + review_turn.cost_usd
     total_duration = turn.duration_s + review_turn.duration_s
     ceiling = _ceiling_error(review_turn)

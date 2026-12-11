@@ -1380,6 +1380,16 @@ class OmpRunner:
         self._specs = dict(DEFAULT_STAGE_SPECS)
         if stage_specs:
             self._specs.update(stage_specs)
+        # Attached by the runtime: live per-step slots outrank the flattened
+        # config values above, so a roles-file change needs no restart.
+        self.roles_store: Any = None
+
+    def model_for(self, stage: str) -> str:
+        """The slot this stage resolves to right now; empty means no --model."""
+        if self.roles_store is not None:
+            return self.roles_store.resolve_stage(stage).model
+        spec = self._specs.get(stage)
+        return ((spec.model if spec is not None else "") or self._model).strip()
 
     def build_command(
         self,
@@ -1418,7 +1428,11 @@ class OmpRunner:
         ]
         if resume:
             cmd.extend(["--resume", resume])
-        model = spec.model or self._model
+        model = (
+            self.roles_store.resolve_stage(spec.stage).model
+            if self.roles_store is not None
+            else (spec.model or self._model)
+        )
         if model:
             cmd.extend(["--model", model])
         cmd.extend(["--config", str(stage_config_overlay(session_dir))])

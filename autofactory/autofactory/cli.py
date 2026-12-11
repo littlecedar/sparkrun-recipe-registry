@@ -150,6 +150,46 @@ def _print_autonomy(view: dict[str, Any]) -> None:
         )
 
 
+def _apply_role_set(document: dict[str, Any], assignment: str) -> None:
+    """Apply one ``key=slot`` assignment to a roles document."""
+    key, sep, value = assignment.partition("=")
+    key = key.strip()
+    value = value.strip()
+    if not sep or not key or not value:
+        raise CLIError(f"--set wants key=slot, got {assignment!r}")
+    if key == "default":
+        document["default"] = value
+    elif key.startswith("track.") and len(key) > 6:
+        document.setdefault("track", {})[key[6:]] = value
+    elif key.startswith("stage.") and len(key) > 6:
+        document.setdefault("stage", {})[key[6:]] = value
+    else:
+        raise CLIError(
+            f"unknown --set key {key!r}; use default, track.<name>, or stage.<name>"
+        )
+
+
+def _print_roles(view: dict[str, Any]) -> None:
+    if view.get("file_error"):
+        print(f"roles file problem: {view['file_error']}")
+    print(f"roles file: {view.get('file') or 'not configured'}")
+    choices = view.get("choices") or {}
+    print(f"default: {choices.get('default') or '(none)'}")
+    for name, row in (view.get("tracks") or {}).items():
+        steps = ", ".join(row.get("steps") or [])
+        print(f"{name}: {row.get('slot') or '(inherit)'}  [{steps}]")
+    for stage, row in (view.get("stages") or {}).items():
+        slot = row.get("slot") or "(no --model)"
+        print(f"  {stage:<16} {slot:<20} [{row.get('source')}]")
+    catalog = view.get("catalog") or {}
+    if catalog.get("error"):
+        print(f"slot list: {catalog['error']}")
+    elif not catalog.get("slots"):
+        print("slot list: not fetched; run `autofactory roles --refresh`")
+    elif catalog.get("stale"):
+        print("slot list: stale; run `autofactory roles --refresh`")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="autofactory", description="Autofactory workstation control CLI.")
     parser.add_argument(
@@ -391,6 +431,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_spb.add_argument("--since", default=None, help="Only runs started at/after this ISO time")
     p_spb.add_argument("--actor", default="operator")
+
+    # roles
+    p_roles = sub.add_parser("roles", help="Show or change the per-worker model slots")
+    p_roles.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=SLOT",
+        help="default=@slot, track.<name>=@slot, or stage.<name>=@slot (repeatable)",
+    )
+    p_roles.add_argument(
+        "--refresh", action="store_true", help="Refresh omp's slot list (cached 12 hours)"
+    )
+    p_roles.add_argument("--actor", default="cli")
+    p_roles.add_argument(
+        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS,
+        help="Emit raw JSON output",
+    )
 
     # fleet
     p_f = sub.add_parser("fleet", help="Inspect fleet nodes and manage leases/fences")
@@ -1162,6 +1220,10 @@ def main(argv: list[str] | None = None) -> int:
                 health_provider=runtime.health_snapshot,
                 state_dir=Path(cfg.app.paths.state_dir),
                 spend_store=spend_store,
+                roles_store=runtime.roles_store,
+                budgets_configured=bool(
+                    getattr(cfg.app.omp, "configured_budgets", frozenset())
+                ),
                 gc_runner=lambda dry: gc.sweep(
                     db,
                     state_dir=Path(cfg.app.paths.state_dir),
@@ -1366,6 +1428,28 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 data = client.request("GET", "/api/spend")
             _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "roles":
+            data = client.request("GET", "/api/roles")
+            catalog = data.get("catalog") or {}
+            if args.refresh or (not args.set and catalog.get("stale")):
+                data = client.request(
+                    "POST", "/api/roles/refresh", body={"actor": args.actor}
+                )
+            if args.set:
+                document = json.loads(json.dumps(data.get("choices") or {}))
+                for assignment in args.set:
+                    _apply_role_set(document, assignment)
+                data = client.request(
+                    "PUT",
+                    "/api/roles",
+                    body={"actor": args.actor, "roles": document},
+                )
+            if args.as_json:
+                _emit(data, as_json=True)
+            else:
+                _print_roles(data)
             return 0
 
         if args.cmd == "scheduler":

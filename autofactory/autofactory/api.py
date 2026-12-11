@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, dag, discovery_sources, escalation, estimates, gates, gc, spend
+from autofactory import __version__, dag, discovery_sources, escalation, estimates, gates, gc, roles, spend
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.leases import LeaseManager, LeasePolicyError
@@ -319,6 +319,8 @@ class FactoryAPI:
         health_provider: Callable[[], dict[str, Any]] | None = None,
         state_dir: Path | None = None,
         spend_store: spend.SpendBudgetStore | None = None,
+        roles_store: roles.RolesStore | None = None,
+        budgets_configured: bool = False,
         gc_runner: Callable[[bool], dict[str, Any]] | None = None,
         watch_runner: Callable[..., Any] | None = None,
         watch_escalator: Callable[[Any], dict[str, Any]] | None = None,
@@ -343,6 +345,12 @@ class FactoryAPI:
                 None if base is None else base / spend.SPEND_BUDGET_FILE_NAME
             )
         self.spend_store = spend_store
+        if roles_store is None and self.state_dir is not None:
+            roles_store = roles.RolesStore(
+                self.state_dir / roles.ROLE_FILE_NAME
+            )
+        self.roles_store = roles_store
+        self.budgets_configured = bool(budgets_configured)
         if getattr(db, "item_budget_provider", None) is None:
             db.item_budget_provider = lambda: spend.item_default_budget(
                 self.spend_store.document()
@@ -1293,6 +1301,36 @@ class FactoryAPI:
                 payload={"runs": result["runs"], "since": result["since"]},
             )
             return APIResponse(200, result)
+
+        # ---- Per-worker model slots ----
+        if path == "/api/roles" and method == "GET":
+            if self.roles_store is None:
+                return APIResponse(409, {"error": "roles_not_configured"})
+            return APIResponse(200, self.roles_store.report())
+
+        if path == "/api/roles" and method == "PUT":
+            if self.roles_store is None:
+                return APIResponse(409, {"error": "roles_not_configured"})
+            document = data.get("roles")
+            if not isinstance(document, dict):
+                raise ValueError("body must carry a 'roles' object")
+            actor = str(data.get("actor") or "operator")
+            before = self.roles_store.report().get("choices")
+            report = self.roles_store.write(document)
+            self.db.append_event(
+                "roles",
+                "roles",
+                "roles.updated",
+                actor=actor,
+                payload={"before": before, "after": report.get("choices")},
+            )
+            return APIResponse(200, report)
+
+        if path == "/api/roles/refresh" and method == "POST":
+            if self.roles_store is None:
+                return APIResponse(409, {"error": "roles_not_configured"})
+            self.roles_store.refresh_catalog()
+            return APIResponse(200, self.roles_store.report())
 
         # ---- Approval Gates ----
         if path == "/api/gates/autonomy" and method in {"GET", "POST"}:
@@ -2260,6 +2298,9 @@ class FactoryAPI:
                 if item.track is Track.SUPPORT and item.status is ItemStatus.RUNNING
             ),
             "discovery_ready": self._discovery_trigger is not None,
+            # False on a fresh install: every step runs on its shipped ceiling,
+            # which is finite, so the board can say so instead of implying "unlimited".
+            "budgets_configured": self.budgets_configured,
             "total_items": len(items),
             "shipped_recent": len(self.db.list_shipped()),
             "by_stage": stage_counts,
