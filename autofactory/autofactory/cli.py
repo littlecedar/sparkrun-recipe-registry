@@ -47,18 +47,23 @@ def _interactive_terminal() -> bool:
     return bool(sys.stdin.isatty() and sys.stdout.isatty())
 
 
-def _mint_resume_intent(*, actor: str = "operator", source: str = "cli") -> str:
-    """Mint the one-time resume token in this terminal's process.
+def _mint_resume_grant(
+    *,
+    actor: str = "operator",
+    source: str = "cli",
+    instruction: str = "",
+    ttl_s: float | None = None,
+) -> dict[str, Any]:
+    """Mint a bounded resume grant in this terminal's process.
 
     No API route mints one: the token row is written straight to the daemon's
-    database, so an unattended request has nothing to consume. This is only
-    reachable from `autofactory scheduler resume` on a terminal, at the daemon
-    host's config.
+    database, so an unattended request has nothing to consume. Only
+    `autofactory scheduler resume --grant` on a terminal reaches this.
     """
     if not _interactive_terminal():
         raise CLIError(
             "scheduler resume needs an interactive terminal: only a human at the "
-            "daemon host can mint the one-time resume intent."
+            "daemon host can mint a resume grant."
         )
     from autofactory.config import default_config_dir, load_app_config
     from autofactory.db import FactoryDB
@@ -67,12 +72,31 @@ def _mint_resume_intent(*, actor: str = "operator", source: str = "cli") -> str:
     try:
         cfg = load_app_config(config_path, require_repo_exists=False)
     except Exception as exc:  # noqa: BLE001 - a missing config is an operator error
-        raise CLIError(f"cannot read {config_path} to mint a resume intent: {exc}") from exc
+        raise CLIError(f"cannot read {config_path} to mint a resume grant: {exc}") from exc
+    ttl = cfg.scheduler.resume_grant.ttl_s if ttl_s is None else float(ttl_s)
+    if ttl <= 0.0:
+        raise CLIError("--ttl-s must be positive")
     db = FactoryDB(cfg.paths.db_path)
     try:
-        return str(db.mint_resume_intent(actor=actor, source=source)["token"])
+        return db.mint_resume_intent(
+            actor=actor,
+            source=source,
+            ttl_s=ttl,
+            instruction=instruction,
+        )
     finally:
         db.close()
+
+
+def _mint_resume_intent(*, actor: str = "operator", source: str = "cli") -> str:
+    """Mint the 120 s click-through intent a bare `scheduler resume` consumes."""
+    from autofactory.db import RESUME_INTENT_TTL_S
+
+    return str(
+        _mint_resume_grant(
+            actor=actor, source=source, ttl_s=RESUME_INTENT_TTL_S
+        )["token"]
+    )
 
 
 class FactoryClient:
@@ -340,6 +364,25 @@ def build_parser() -> argparse.ArgumentParser:
     sch_sub = p_sch.add_subparsers(dest="sch_cmd", required=True)
     p_pause = sch_sub.add_parser("pause", help="Pause scheduling")
     p_resume = sch_sub.add_parser("resume", help="Resume scheduling (needs a terminal)")
+    p_resume.add_argument(
+        "--grant",
+        action="store_true",
+        help="Mint a single-use resume grant for an agent and print its token; does not resume",
+    )
+    p_resume.add_argument(
+        "--instruction", default="", help="Operator instruction recorded with the grant"
+    )
+    p_resume.add_argument(
+        "--ttl-s",
+        type=float,
+        default=None,
+        help="Grant lifetime in seconds (default: [scheduler.resume_grant] ttl_s)",
+    )
+    p_resume.add_argument(
+        "--intent",
+        default="",
+        help="Consume this minted resume token instead of minting here",
+    )
     p_pause.add_argument(
         "--actor",
         default="cli",
@@ -1531,6 +1574,18 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.sch_cmd == "pause":
                 body = {"actor": args.actor or "cli", "source": "cli"}
+            elif args.sch_cmd == "resume" and args.grant:
+                # Mint a bounded grant for an agent to spend later; this call
+                # deliberately leaves the scheduler paused.
+                data = _mint_resume_grant(
+                    instruction=args.instruction,
+                    ttl_s=args.ttl_s,
+                )
+                _emit(data, as_json=args.as_json)
+                return 0
+            elif args.sch_cmd == "resume" and args.intent:
+                # An agent consumes a token an operator relayed to it.
+                body = {"intent": args.intent, "source": "cli"}
             else:
                 # A resume consumes a token minted right here on the terminal;
                 # the recorded actor is the human, never a flag an agent can set.

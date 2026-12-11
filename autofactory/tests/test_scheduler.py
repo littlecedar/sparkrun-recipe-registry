@@ -191,6 +191,38 @@ class SchedulerTests(unittest.TestCase):
         )
         self.assertFalse(sched.paused)
 
+    def test_grant_records_consuming_agent_and_is_single_use(self) -> None:
+        sched = self._wired(initially_paused=False)
+        sched.pause(actor="tui", reason="queue viewer", source="tui")
+        grant = sched.mint_resume_intent(
+            actor="operator",
+            source="cli",
+            instruction="resume after the roles/fleet batch",
+        )
+        self.assertTrue(grant["grant_id"])
+        self.assertEqual(grant["instruction"], "resume after the roles/fleet batch")
+        self.assertTrue(
+            sched.resume(
+                intent=grant["token"],
+                actor="agent",
+                source="cli",
+                reason="delegated",
+            )
+        )
+        resumed = self._scheduler_events("scheduler.resumed")[-1]
+        self.assertEqual(resumed.payload["consuming_actor"], "agent")
+        self.assertEqual(resumed.payload["grant_actor"], "operator")
+        self.assertEqual(resumed.payload["grant_id"], grant["grant_id"])
+        self.assertEqual(
+            resumed.payload["instruction"], "resume after the roles/fleet batch"
+        )
+        self.assertNotIn("token", resumed.payload)
+        sched.pause(actor="tui", reason="queue viewer", source="tui")
+        with self.assertRaises(ResumeRefusedError) as ctx:
+            sched.resume(intent=grant["token"], actor="agent", source="cli")
+        self.assertEqual(ctx.exception.code, "scheduler.resume_refused_intent_used")
+        self.assertTrue(sched.paused)
+
     def test_deploy_resumes_only_the_pause_it_wrote(self) -> None:
         sched = self._wired(initially_paused=False)
         self.assertTrue(

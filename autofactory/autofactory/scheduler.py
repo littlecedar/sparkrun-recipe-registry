@@ -3340,13 +3340,27 @@ class FactoryScheduler:
             and reason.strip() == self._pause_reason.strip()
         )
 
-    def mint_resume_intent(self, *, actor: str, source: str = "") -> dict[str, Any]:
+    def mint_resume_intent(
+        self,
+        *,
+        actor: str,
+        source: str = "",
+        ttl_s: float | None = None,
+        instruction: str = "",
+    ) -> dict[str, Any]:
         """Mint the one-time token an interactive surface hands to :meth:`resume`.
 
         Only the terminal CLI, the TUI pause screen and the board's resume button
         call this; no HTTP route mints one, so a worker request cannot obtain it.
         """
-        return self._db.mint_resume_intent(actor=actor, source=source)
+        kwargs: dict[str, Any] = {
+            "actor": actor,
+            "source": source,
+            "instruction": instruction,
+        }
+        if ttl_s is not None:
+            kwargs["ttl_s"] = ttl_s
+        return self._db.mint_resume_intent(**kwargs)
 
     def _refuse_resume(
         self,
@@ -3357,9 +3371,9 @@ class FactoryScheduler:
         client: dict[str, str],
         intent_state: str,
         detail: str,
+        code: str = "scheduler.resume_refused_missing_intent",
     ) -> None:
         """Audit a resume that carried no usable human intent, then refuse it."""
-        code = "scheduler.resume_refused_missing_intent"
         self._db.append_event(
             "scheduler",
             "scheduler",
@@ -3402,6 +3416,7 @@ class FactoryScheduler:
         human identity.
         """
         actor, source = request_identity(actor, source, default_source="unspecified")
+        consuming_actor = actor
         client_record = normalize_client(client)
         missing = self.missing_stage_handlers
         if missing:
@@ -3413,10 +3428,15 @@ class FactoryScheduler:
         self_release = self._paused and self._may_self_release(
             actor=actor, reason=reason
         )
+        grant_record: dict[str, Any] | None = None
         token = str(intent or "").strip()
         if token or (self._paused and self._pause_actor and not self_release):
             record, intent_state = self._db.consume_resume_intent(token)
             if record is None:
+                refused_code = {
+                    "expired": "scheduler.resume_refused_intent_expired",
+                    "used": "scheduler.resume_refused_intent_used",
+                }.get(intent_state, "scheduler.resume_refused_missing_intent")
                 self._refuse_resume(
                     actor=actor,
                     source=source,
@@ -3437,7 +3457,9 @@ class FactoryScheduler:
                         "minted intent. A worker may pause the factory but only a "
                         "human may resume a human's pause."
                     ),
+                    code=refused_code,
                 )
+            grant_record = record
             actor = str(record["actor"] or "unknown")
             source = str(record["source"] or source)
         pause_actor = self._pause_actor
@@ -3469,6 +3491,10 @@ class FactoryScheduler:
                 "self_release": bool(self_release),
                 "pause_actor": pause_actor,
                 "pause_reason": pause_reason,
+                "consuming_actor": consuming_actor,
+                "grant_id": (grant_record or {}).get("grant_id", ""),
+                "grant_actor": (grant_record or {}).get("actor", ""),
+                "instruction": (grant_record or {}).get("instruction", ""),
                 "client": client_record,
             },
         )
