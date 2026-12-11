@@ -434,14 +434,20 @@ nodes. Performance-stage items that need more free nodes than
 exist are skipped without head-of-line blocking; the same node check applies only to a support
 `verifying` item that carries an explicit `spec.support.verification_boot`.
 
-**Reservations are first-class queue entries** (`reservations` table; `autofactory fleet reserve`
-with node ids or `--node-cost`): ranked by requested node count descending, then `requested_at`
-ascending, with the reservation id as the final tie-break — a total order, so no two reservations
-tie. A pending reservation takes free nodes **incrementally** as they free, never preempts a live
-lease, and a later (lower-ranked) reservation or ordinary allocation may not take a node an earlier
-pending reservation can still use; the refusal names the reservation and the node it waits on. TTL
+**Reservations and fences are first-class queue entries** (`reservations` table; `autofactory
+fleet reserve` with node ids or `--node-cost`, `fleet fence`): an operator hold (created from the
+CLI or the board forms) outranks every agent hold (an item's own claim); inside a class the order
+is requested node count descending, then `requested_at` ascending, with the hold id as the final
+tie-break — a total order, so no two holds tie. Both are greedy: a pending hold takes its **full
+node set or nothing** the moment all of it is free, never preempts a live lease, and a later
+(lower-ranked) hold or ordinary allocation may not take a node an earlier pending hold can still
+use; the refusal names the hold and the node it waits on. A reservation is TTL-bounded and its
 expiry releases its holds, keeping any lease a boot holds for the verified reaper; the scheduler
-sweeps expiry every tick. `GET /api/fleet` lists `reservations` beside `leases`.
+sweeps expiry every tick. A fence is permanent: a queued fence becomes a permanent production
+fence the moment its whole node set is free, and a waiting fence never expires. `GET /api/fleet`
+lists `reservations` (queued fences included, flagged `fence: true`) in rank order with
+`priority_class` (`operator`/`agent`), `position`, `blocking_nodes`, and a bounded `blocked_reason`
+(`blocked-by:<node>:<holder>`).
 
 A reservation may carry `holder_item_id`: only that item's own allocations skip it, and every other
 allocation is refused with `held for item <id>` plus the waiting nodes. `fleet reserve --for-item

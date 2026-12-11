@@ -1636,22 +1636,72 @@ class APIServerTests(unittest.TestCase):
                 "holder": "alice",
                 "reason": "wide hold",
                 "ttl_s": 600.0,
-                "node_cost": 4,
-                "tp": 4,
+                "node_cost": 3,
+                "tp": 3,
                 "count": 1,
             },
         )
         self.assertEqual(status, 201, body)
         payload = json.loads(body)
         self.assertEqual(payload["reservation"]["holder"], "alice")
-        self.assertEqual(payload["reservation"]["node_count"], 4)
+        self.assertEqual(payload["reservation"]["node_count"], 3)
+        # A CLI/board reservation is an operator hold.
+        self.assertEqual(payload["reservation"]["priority_class"], "operator")
         self.assertTrue(payload["reservation"]["lease_ids"])
         self.assertIn(payload["lease"]["id"], payload["reservation"]["lease_ids"])
+        self.assertEqual(len(payload["lease"]["node_ids"]), 3)
         fleet = json.loads(self._req("GET", "/api/fleet")[1])
         self.assertEqual(
             [row["id"] for row in fleet["reservations"]],
             [payload["reservation"]["id"]],
         )
+
+    def test_fleet_lists_a_pending_fence_and_reservation_by_class_and_blocker(self) -> None:
+        for node_id in ("node-30", "node-31", "node-32", "node-33", "node-34", "node-35"):
+            self.lm.acquire_nodes(
+                [node_id],
+                holder="worker",
+                purpose=LeasePurpose.MANUAL,
+                ttl_s=600.0,
+            )
+        status, body = self._req(
+            "POST",
+            "/api/leases",
+            {
+                "node_ids": ["node-31"],
+                "holder": "operator",
+                "reason": "reservation",
+                "ttl_s": 600.0,
+            },
+        )
+        self.assertEqual(status, 201, body)
+        reservation_id = json.loads(body)["reservation"]["id"]
+        status, body = self._req(
+            "POST",
+            "/api/fences",
+            {
+                "node_ids": ["node-32"],
+                "workload": "production-wait",
+                "reason": "fence waits for the node",
+            },
+        )
+        self.assertEqual(status, 201, body)
+        fenced = json.loads(body)
+        self.assertIsNone(fenced["fence"])
+        fence_id = fenced["reservation"]["id"]
+        self.assertTrue(fenced["reservation"]["fence"])
+        self.assertEqual(fenced["reservation"]["priority_class"], "operator")
+
+        fleet = json.loads(self._req("GET", "/api/fleet")[1])
+        rows = {row["id"]: row for row in fleet["reservations"]}
+        self.assertEqual(rows[reservation_id]["position"], 1)
+        self.assertEqual(rows[reservation_id]["priority_class"], "operator")
+        self.assertEqual(rows[reservation_id]["blocking_nodes"], ["node-31"])
+        self.assertEqual(rows[reservation_id]["blocked_reason"], "blocked-by:node-31:worker")
+        self.assertEqual(rows[fence_id]["position"], 2)
+        self.assertTrue(rows[fence_id]["fence"])
+        self.assertEqual(rows[fence_id]["blocking_nodes"], ["node-32"])
+        self.assertEqual(rows[fence_id]["blocked_reason"], "blocked-by:node-32:worker")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,13 @@ from urllib.parse import urlparse
 
 SUPPORT_TITLE_PREFIXES = ("Delegated support: ", "Technical support: ")
 
+# Who asked for a fleet hold. Only a human surface (CLI, board UI) creates an
+# operator hold; an item's own claim is an agent hold. Stored, never inferred.
+ORIGIN_OPERATOR = "operator"
+ORIGIN_AGENT = "agent"
+ORIGINS: frozenset[str] = frozenset({ORIGIN_OPERATOR, ORIGIN_AGENT})
+
+
 # Every card carries its own money/time allowance; these are the factory defaults
 # (`[budget] item_allowed_*` and the spend-budget document override them).
 DEFAULT_ITEM_BUDGET_H: float = 12.0
@@ -596,6 +603,8 @@ class Lease:
     expires_at: float | None = None
     released_at: str = ""
     release_reason: str = ""
+    # Meaningful for permanent fences (who asked); internal leases keep the default.
+    origin: str = ORIGIN_AGENT
 
     @property
     def is_released(self) -> bool:
@@ -625,12 +634,13 @@ class Lease:
             "expires_at": self.expires_at,
             "released_at": self.released_at,
             "release_reason": self.release_reason,
+            "origin": self.origin,
         }
 
 
 @dataclass(frozen=True)
 class Reservation:
-    """A queued fleet claim; it becomes leases incrementally as nodes free."""
+    """A queued fleet claim; it takes its full node set at once, never partially."""
 
     id: str
     holder: str
@@ -650,6 +660,16 @@ class Reservation:
     released_at: str = ""
     release_reason: str = ""
     actor: str = ""
+    origin: str = ORIGIN_AGENT
+    # True for a queued "Permanent Production Fence"; expires_at is then unused.
+    fence: bool = False
+    workload: str = ""
+    blocked_reason: str = ""
+
+    @property
+    def priority_class(self) -> str:
+        """The ordering class: operator holds outrank every agent hold."""
+        return ORIGIN_OPERATOR if self.origin == ORIGIN_OPERATOR else ORIGIN_AGENT
 
     @property
     def node_count(self) -> int:
@@ -681,6 +701,11 @@ class Reservation:
             "released_at": self.released_at,
             "release_reason": self.release_reason,
             "actor": self.actor,
+            "origin": self.origin,
+            "priority_class": self.priority_class,
+            "fence": self.fence,
+            "workload": self.workload,
+            "blocked_reason": self.blocked_reason,
         }
 
 

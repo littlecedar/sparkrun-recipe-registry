@@ -28,6 +28,7 @@ from typing import Any, Iterator, Mapping
 from .config import FleetConfig
 from . import repin
 from .models import (
+    ORIGINS,
     RESOLVED_GATE_STATUSES,
     TERMINAL_STAGES,
     TRACK_STAGES,
@@ -76,7 +77,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -349,6 +350,7 @@ CREATE TABLE IF NOT EXISTS leases (
   expires_at REAL,
   released_at TEXT NOT NULL DEFAULT '',
   release_reason TEXT NOT NULL DEFAULT '',
+  origin TEXT NOT NULL DEFAULT 'agent' CHECK(origin IN ('operator','agent')),
   CHECK(
     (purpose = 'fence' AND permanent = 1 AND expires_at IS NULL)
     OR (purpose != 'fence' AND permanent = 0 AND expires_at IS NOT NULL)
@@ -375,7 +377,11 @@ CREATE TABLE IF NOT EXISTS reservations (
   expires_at REAL NOT NULL,
   released_at TEXT NOT NULL DEFAULT '',
   release_reason TEXT NOT NULL DEFAULT '',
-  actor TEXT NOT NULL DEFAULT ''
+  actor TEXT NOT NULL DEFAULT '',
+  origin TEXT NOT NULL DEFAULT 'agent' CHECK(origin IN ('operator','agent')),
+  fence INTEGER NOT NULL DEFAULT 0 CHECK(fence IN (0,1)),
+  workload TEXT NOT NULL DEFAULT '',
+  blocked_reason TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_reservations_pending
@@ -739,6 +745,7 @@ def _row_to_lease(row: sqlite3.Row) -> Lease:
         expires_at=None if row["expires_at"] is None else float(row["expires_at"]),
         released_at=row["released_at"],
         release_reason=row["release_reason"],
+        origin=row["origin"],
     )
 
 
@@ -775,6 +782,10 @@ def _row_to_reservation(row: sqlite3.Row) -> Reservation:
         released_at=row["released_at"],
         release_reason=row["release_reason"],
         actor=row["actor"],
+        origin=row["origin"],
+        fence=bool(row["fence"]),
+        workload=row["workload"],
+        blocked_reason=row["blocked_reason"],
     )
 
 
@@ -1297,6 +1308,14 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE leases ADD COLUMN launch_meta_json TEXT NOT NULL DEFAULT '{}'"
                 )
+            if "origin" not in lease_cols:
+                c.execute(
+                    "ALTER TABLE leases ADD COLUMN origin TEXT NOT NULL DEFAULT 'agent'"
+                )
+                c.execute(
+                    "UPDATE leases SET origin = 'operator' "
+                    "WHERE purpose = 'fence' AND holder = 'operator'"
+                )
             stage_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(stage_runs)").fetchall()
             }
@@ -1327,6 +1346,25 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE reservations ADD COLUMN holder_item_id TEXT "
                     "REFERENCES items(id) ON DELETE SET NULL"
+                )
+            if "origin" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN origin TEXT NOT NULL DEFAULT 'agent'"
+                )
+                c.execute(
+                    "UPDATE reservations SET origin = 'operator' WHERE actor = 'operator'"
+                )
+            if "fence" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN fence INTEGER NOT NULL DEFAULT 0"
+                )
+            if "workload" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN workload TEXT NOT NULL DEFAULT ''"
+                )
+            if "blocked_reason" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN blocked_reason TEXT NOT NULL DEFAULT ''"
                 )
             item_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(items)").fetchall()
@@ -1494,6 +1532,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (21, now_iso, "add item_deferrals for repeated-dispatch dedupe"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (22, now_iso, "add origin to fleet holds and queued fence requests"),
             )
 
     def close_thread_connection(self) -> None:
@@ -4902,11 +4947,15 @@ class FactoryDB:
         expires_at: float | None = None,
         now: float | None = None,
         actor: str | None = None,
+        origin: str = "agent",
     ) -> Lease:
         purpose_enum = LeasePurpose(purpose)
         clean_holder = holder.strip()
         if not clean_holder:
             raise ValueError("lease holder must be non-empty")
+        clean_origin = origin.strip()
+        if clean_origin not in ORIGINS:
+            raise ValueError(f"lease origin must be one of {sorted(ORIGINS)}")
         if not node_ids:
             raise ValueError("lease must specify at least one node_id")
         ordered_nodes = tuple(dict.fromkeys(node_ids))
@@ -4966,8 +5015,9 @@ class FactoryDB:
                     INSERT INTO leases (
                       id, item_id, holder, purpose, node_ids_json, permanent,
                       workload, reason, window_name, guardrail_proof_json,
-                      launch_meta_json, acquired_at, expires_at, released_at, release_reason
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '')
+                      launch_meta_json, acquired_at, expires_at, released_at,
+                      release_reason, origin
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?)
                     """,
                     (
                         resolved_id,
@@ -4983,6 +5033,7 @@ class FactoryDB:
                         _dump_json(launch_meta or {}),
                         acquired_at,
                         expires_at,
+                        clean_origin,
                     ),
                 )
             except sqlite3.IntegrityError as exc:
@@ -5328,20 +5379,31 @@ class FactoryDB:
         reservation_id: str | None = None,
         now: float | None = None,
         actor: str | None = None,
+        origin: str = "agent",
+        fence: bool = False,
+        workload: str = "",
     ) -> Reservation:
         """Insert a pending reservation; it holds nothing until a lease is attached."""
         clean_holder = holder.strip()
         if not clean_holder:
             raise ValueError("reservation holder must be non-empty")
+        clean_origin = origin.strip()
+        if clean_origin not in ORIGINS:
+            raise ValueError(f"reservation origin must be one of {sorted(ORIGINS)}")
         purpose_enum = LeasePurpose(purpose)
         if purpose_enum is LeasePurpose.FENCE:
             raise ValueError("a fence cannot be a reservation; use fence()")
         check_now = time.time() if now is None else float(now)
-        if float(expires_at) <= check_now:
+        # A fence request is permanent, so it has no TTL to compare against.
+        if not fence and float(expires_at) <= check_now:
             raise ValueError("reservation expires_at must be in the future")
+        if fence and (purpose_enum is not LeasePurpose.MANUAL or not workload.strip()):
+            raise ValueError("a fence request needs a workload and purpose=manual")
         ordered_nodes = tuple(dict.fromkeys(node_ids))
         if len(ordered_nodes) != len(node_ids):
             raise ValueError("reservation node_ids must not contain duplicates")
+        if fence and not ordered_nodes:
+            raise ValueError("a fence request must name its nodes")
         if ordered_nodes:
             if count != 1:
                 raise ValueError("an explicit node set is one reservation unit (count=1)")
@@ -5373,8 +5435,8 @@ class FactoryDB:
                       id, holder, reason, node_ids_json, tp, node_cost, count,
                       memory_risky, window_name, purpose, item_id, holder_item_id,
                       lease_ids_json, requested_at, expires_at, released_at,
-                      release_reason, actor
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, '', '', ?)
+                      release_reason, actor, origin, fence, workload, blocked_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, '', '', ?, ?, ?, ?, '')
                     """,
                     (
                         resolved_id,
@@ -5392,6 +5454,9 @@ class FactoryDB:
                         requested_at,
                         float(expires_at),
                         event_actor,
+                        clean_origin,
+                        1 if fence else 0,
+                        workload,
                     ),
                 )
             except sqlite3.IntegrityError as exc:
@@ -5407,6 +5472,8 @@ class FactoryDB:
                     "node_ids": list(ordered_nodes),
                     "node_count": len(ordered_nodes) if ordered_nodes else int(node_cost) * int(count),
                     "expires_at": float(expires_at),
+                    "origin": clean_origin,
+                    "fence": bool(fence),
                 },
             )
             row = conn.execute("SELECT * FROM reservations WHERE id = ?", (resolved_id,)).fetchone()
@@ -5465,6 +5532,15 @@ class FactoryDB:
                 "SELECT * FROM reservations WHERE id = ?", (reservation_id,)
             ).fetchone()
             return _row_to_reservation(updated)
+
+    def set_reservation_blocked_reason(self, reservation_id: str, reason: str) -> None:
+        """Record why a pending reservation cannot take its full node set yet."""
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE reservations SET blocked_reason = ? "
+                "WHERE id = ? AND released_at = '' AND blocked_reason != ?",
+                (reason, reservation_id, reason),
+            )
 
     def release_reservation(
         self, reservation_id: str, *, actor: str, reason: str

@@ -19,12 +19,13 @@ from urllib.parse import parse_qs, unquote, urlparse
 from autofactory import __version__, dag, discovery_sources, escalation, estimates, gates, gc, spend
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
-from autofactory.leases import LeaseManager, LeasePolicyError
+from autofactory.leases import LeaseManager, LeasePolicyError, reservation_priority
 from autofactory.omp_runner import TRUNCATION_MARKER, format_omp_progress
 from autofactory.logs import MAX_LINES, read_tail, read_tail_bytes
 from autofactory import health
 from autofactory.config import SchedulerConfig
 from autofactory.models import (
+    ORIGIN_OPERATOR,
     TERMINAL_STAGES,
     TRACK_STAGES,
     ConflictError,
@@ -38,6 +39,7 @@ from autofactory.models import (
     ItemStatus,
     LeasePurpose,
     NotFoundError,
+    Reservation,
     Stage,
     Track,
     fold_support_title,
@@ -1532,6 +1534,7 @@ class FactoryAPI:
                             str(holder_item_id) if holder_item_id else None
                         ),
                         actor=actor,
+                        origin=ORIGIN_OPERATOR,
                     )
                 else:
                     reservation = self.db.create_reservation(
@@ -1547,6 +1550,7 @@ class FactoryAPI:
                             str(holder_item_id) if holder_item_id else None
                         ),
                         actor=actor,
+                        origin=ORIGIN_OPERATOR,
                     )
                 leases = [
                     lease.to_dict()
@@ -1598,7 +1602,19 @@ class FactoryAPI:
             reason = str(data["reason"])
             actor = str(data.get("actor", "operator"))
             if self.leases is not None:
-                lease = self.leases.fence(node_ids, workload=workload, reason=reason, actor=actor)
+                result = self.leases.fence(
+                    node_ids,
+                    workload=workload,
+                    reason=reason,
+                    actor=actor,
+                    origin=ORIGIN_OPERATOR,
+                )
+                if isinstance(result, Reservation):
+                    # The nodes are busy: the fence waits, it never evicts.
+                    return APIResponse(
+                        201, {"fence": None, "reservation": result.to_dict()}
+                    )
+                lease = result
             else:
                 if not workload.strip():
                     raise ValueError("fence requires a non-empty workload")
@@ -1610,6 +1626,7 @@ class FactoryAPI:
                     workload=workload,
                     reason=reason,
                     actor=actor,
+                    origin=ORIGIN_OPERATOR,
                 )
             return APIResponse(201, {"fence": lease.to_dict()})
 
@@ -2343,7 +2360,34 @@ class FactoryAPI:
     def get_fleet(self) -> dict[str, Any]:
         nodes = [n.to_dict() for n in self.db.list_nodes()]
         leases = [le.to_dict() for le in self.db.list_active_leases()]
-        reservations = [res.to_dict() for res in self.db.list_reservations()]
+        now = time.time()
+        if self.leases is not None:
+            pending = self.leases.pending_reservations(now=now)
+            blocking = {
+                reservation.id: self.leases.blocking_nodes(reservation)
+                for reservation in pending
+            }
+        else:
+            # No manager wired (bare router): expire-only view, still ranked.
+            pending = sorted(
+                (
+                    reservation
+                    for reservation in self.db.list_reservations()
+                    if reservation.fence or reservation.expires_at > now
+                ),
+                key=reservation_priority,
+            )
+            blocking = {reservation.id: [] for reservation in pending}
+        positions = {reservation.id: index + 1 for index, reservation in enumerate(pending)}
+        reservations = []
+        for reservation in sorted(
+            self.db.list_reservations(),
+            key=lambda row: positions.get(row.id, len(positions) + 1),
+        ):
+            row = reservation.to_dict()
+            row["position"] = positions.get(reservation.id, 0)
+            row["blocking_nodes"] = blocking.get(reservation.id, [])
+            reservations.append(row)
         audit = [a.to_dict() for a in self.db.list_fence_audit_log()[-50:]]
         return {
             "nodes": nodes,
