@@ -1160,6 +1160,86 @@ class PoolingDecisionMediaTests(unittest.TestCase):
         self.assertIn("HTTP 404", res.detail)
         self.assertEqual(len(state.post_bodies), 1)
 
+    def test_decision_ladder_waits_for_model_resolution_during_load(self) -> None:
+        models_calls = {"n": 0}
+
+        def _respond(path: str) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/models":
+                return None
+            models_calls["n"] += 1
+            if models_calls["n"] <= 3:
+                return 503, {"error": "model still loading"}
+            return 200, {"data": [{"id": "LiquidAI/d1-2B-Q8_0"}]}
+
+        def _post(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/systemone":
+                return None
+            return 200, {
+                "answers": {qid: {"type": "noul", "value": 0.9} for qid in body["questions"]}
+            }
+
+        state = MockOpenAIState(
+            model_id="LiquidAI/d1-2B-Q8_0", get_responder=_respond, post_responder=_post
+        )
+        with MockOpenAIServer(state) as srv:
+            res = run_decision_ladder(srv.base_url, ready_timeout=5.0, ready_poll=0.01)
+        self.assertTrue(res.ok, res.detail)
+        self.assertEqual(len(res.cells), 2)
+        self.assertTrue(all(c.succeeded > 0 and c.failed == 0 for c in res.cells))
+        self.assertEqual(res.model_id, "LiquidAI/d1-2B-Q8_0")
+        self.assertGreaterEqual(models_calls["n"], 4)
+
+    def test_decision_ladder_waits_for_the_systemone_probe_during_load(self) -> None:
+        probe_calls = {"n": 0}
+
+        def _respond(path: str) -> tuple[int, dict[str, Any]] | None:
+            if path != "/health":
+                return None
+            return 503, {"status": "loading"}
+
+        def _post(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/systemone":
+                return None
+            probe_calls["n"] += 1
+            if probe_calls["n"] <= 3:
+                return 503, {"error": "model still loading"}
+            return 200, {
+                "answers": {qid: {"type": "noul", "value": 0.9} for qid in body["questions"]}
+            }
+
+        state = MockOpenAIState(
+            model_id="LiquidAI/d1-2B-Q8_0", get_responder=_respond, post_responder=_post
+        )
+        with MockOpenAIServer(state) as srv:
+            res = run_decision_ladder(srv.base_url, ready_timeout=5.0, ready_poll=0.01)
+        self.assertTrue(res.ok, res.detail)
+        self.assertEqual(len(res.cells), 2)
+        self.assertTrue(all(c.succeeded > 0 and c.failed == 0 for c in res.cells))
+        self.assertEqual(probe_calls["n"], 4 + sum(c.requests for c in res.cells))
+
+    def test_decision_ladder_reports_the_systemone_status_when_never_ready(self) -> None:
+        def _respond(path: str) -> tuple[int, dict[str, Any]] | None:
+            if path != "/health":
+                return None
+            return 503, {"status": "loading"}
+
+        def _post(path: str, _body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/systemone":
+                return None
+            return 503, {"error": "model still loading"}
+
+        state = MockOpenAIState(
+            model_id="LiquidAI/d1-2B-Q8_0", get_responder=_respond, post_responder=_post
+        )
+        with MockOpenAIServer(state) as srv:
+            res = run_decision_ladder(srv.base_url, ready_timeout=0.2, ready_poll=0.01)
+        self.assertFalse(res.ok)
+        self.assertEqual(res.cells, ())
+        self.assertIn("POST", res.detail)
+        self.assertIn("/v1/systemone", res.detail)
+        self.assertIn("HTTP 503", res.detail)
+        self.assertGreater(len(state.post_bodies), 1)
+
     def test_media_smoke_artifact_validation(self) -> None:
         png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
         self.assertTrue(verify_artifact_bytes(png_bytes, "png"))

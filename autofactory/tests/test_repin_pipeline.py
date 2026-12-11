@@ -10,7 +10,7 @@ import unittest
 
 from autofactory import repin
 from autofactory.autonomy import GATE_BYPASS_EVENT, resolve_owner_gates
-from autofactory.benchmarks.receipts import MeasuredVerdict
+from autofactory.benchmarks.receipts import MeasuredVerdict, evaluate_measured
 from autofactory.db import FactoryDB
 from autofactory.executor import (
     ExecutionRequest,
@@ -107,6 +107,29 @@ class PinHelperTests(unittest.TestCase):
         self.assertEqual(payload["aggregate"], "mean")
         self.assertEqual(payload["cells"][0]["tg_ts_mean"], 102.0)
         self.assertEqual(payload["cells"][0]["samples"], 6)
+
+    def test_aggregate_cells_carries_leg_failures_when_no_rung_was_measured(self) -> None:
+        detail = "POST http://node.lan:8000/v1/systemone -> HTTP 503: model still loading"
+        payload = repin.aggregate_cells(
+            [
+                {"ok": False, "cells": [], "detail": detail, "errors": [detail]},
+                {"ok": False, "cells": [], "detail": detail, "errors": [detail]},
+            ]
+        )
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["cells"], [])
+        self.assertEqual(payload["rungs"], 0)
+        self.assertIn(detail, payload["detail"])
+        self.assertEqual(payload["errors"], [detail])
+        verdict = evaluate_measured(
+            lane_kind="decision",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=payload,
+            quality={"not_applicable": "lane decision has no eval quality axes"},
+        )
+        self.assertFalse(verdict.measured)
+        self.assertIn(detail, " ".join(verdict.reasons))
 
     def test_banded_quality_takes_the_band_from_the_baseline(self) -> None:
         baseline = {"axes": {"house": {"score": 0.90, "total": 4, "error_count": 0}}}
