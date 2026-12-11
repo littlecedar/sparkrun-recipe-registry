@@ -504,6 +504,16 @@ checkout is brought up to date.
 `autofactory deploy check` remains a manual operator command over the recorded
 `deploy-state.json` head (exit 0 up to date, 1 pending, 2 cannot prove).
 
+A window that aborts (a fence breach, a drain that never reaches zero, a failed verify) leaves
+its own pause in force, and `autofactory-deploy --apply` pauses as `autofactory-deploy` with a
+reason starting `autofactory-deploy: drain before restart`. A later successful window recognizes
+that pause as its own leftover, prints
+`pause: leftover from an aborted deploy (actor=…, at=…, reason=…); will clear it on success`,
+and resumes the scheduler after the verified restart — or, when the retry finds the new head
+already deployed, on that up-to-date `--apply` (`resume: cleared the deploy's leftover pause`) —
+so an aborted deploy never strands the factory paused. A pause set by any other actor — a person,
+the TUI, the queue viewer — is never lifted: the deploy leaves it in force and says so.
+
 The same machinery runs Discovery hourly (`discovery`, 1800 s timeout, due at startup). It is the
 **single Discovery driver**: its handler calls the runtime's forced `maybe_scheduled_discovery` and
 blocks, so the task claim prevents a second sweep and the outcome carries the discovered count or the

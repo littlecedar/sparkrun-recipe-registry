@@ -272,6 +272,8 @@ class DeployScriptTests(unittest.TestCase):
             "pause drain fast-forward restart verify record-state resume",
             "PASS: self-check prior-paused-stays-paused: "
             "pause drain fast-forward restart verify record-state",
+            "PASS: self-check own-leftover-pause-resumes: "
+            "pause drain fast-forward restart verify record-state resume",
             "PASS: self-check no-resume-flag: "
             "pause drain fast-forward restart verify record-state",
             "PASS: self-check lock-change-sync-order: "
@@ -392,6 +394,51 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(state["deployed_head"], self.fx.head())
         self.assertFalse(log.exists(), "an up-to-date apply must not touch systemd")
 
+    def test_up_to_date_apply_clears_its_own_leftover_pause(self) -> None:
+        """The retry after an aborted window finds the new head deployed; only the pause remains."""
+        reason = "autofactory-deploy: drain before restart " + "a" * 12 + "->" + "b" * 12
+        at = "2026-12-10T06:18:00.000000Z"
+        self._prior_pause("autofactory-deploy", reason, at)
+        api = self._paused_api(self.fx.head(), "autofactory-deploy", reason, at)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            "pause: leftover from an aborted deploy "
+            f"(actor=autofactory-deploy, at={at}, reason={reason}); will clear it on success",
+            proc.stdout,
+        )
+        self.assertIn("resume: cleared the deploy's leftover pause", proc.stdout)
+        self.assertIn("PASS: already at origin/main", proc.stdout)
+        self.assertEqual(api.state["pauses"], 0)
+        self.assertEqual(api.state["resumes"], 1)
+        self.assertFalse(api.state["paused"], "an up-to-date apply left its own pause in force")
+        self.assertFalse(log.exists(), "an up-to-date apply must not touch systemd")
+
+    def test_up_to_date_apply_leaves_a_human_pause(self) -> None:
+        reason = "autofactory-deploy: drain before restart " + "a" * 12 + "->" + "b" * 12
+        self._prior_pause("tui", reason)
+        api = self._paused_api(self.fx.head(), "tui", reason)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("leftover from an aborted deploy", proc.stdout)
+        self.assertNotIn("cleared the deploy's leftover pause", proc.stdout)
+        self.assertIn("PASS: already at origin/main", proc.stdout)
+        self.assertEqual(api.state["resumes"], 0)
+        self.assertTrue(api.state["paused"], "an up-to-date apply lifted a human pause")
+
+    def test_up_to_date_dry_run_reports_the_leftover_resume(self) -> None:
+        reason = "autofactory-deploy: drain before restart " + "a" * 12 + "->" + "b" * 12
+        self._prior_pause("autofactory-deploy", reason)
+        api = self._paused_api(self.fx.head(), "autofactory-deploy", reason)
+        proc = self.fx.run(env={"AUTOFACTORY_DEPLOY_API": f"{api.base}/api"})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("dry-run: would resume the deploy's leftover pause", proc.stdout)
+        self.assertIn("PASS: already at origin/main", proc.stdout)
+        self.assertEqual(api.state["resumes"], 0)
+        self.assertTrue(api.state["paused"], "a dry run lifted the pause")
+
     def test_verify_fails_when_the_deploy_check_task_is_absent(self) -> None:
         self.fx.init_state()
         new = self.fx.advance(lock=None)
@@ -432,6 +479,93 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(record["drain"]["prior_paused"], "true")
         self.assertEqual(record["drain"]["prior_actor"], "tui")
         self.assertEqual(record["drain"]["prior_reason"], "queue viewer")
+
+    def _prior_pause(self, actor: str, reason: str,
+                     at: str = "2026-12-10T06:18:00.000000Z") -> None:
+        (self.fx.state / "scheduler-state.json").write_text(json.dumps({
+            "actor": actor, "reason": reason, "paused": True, "at": at, "source": "api",
+        }), encoding="utf-8")
+
+    def _paused_api(self, new: str, actor: str, reason: str,
+                    at: str = "2026-12-10T06:18:00.000000Z") -> StubAPI:
+        api = StubAPI(head=new)
+        api.state["paused"] = True
+        api.state["last_change"] = {
+            "action": "pause", "actor": actor, "reason": reason, "at": at,
+        }
+        self.addCleanup(api.close)
+        return api
+
+    def test_leftover_deploy_pause_is_resumed_after_success(self) -> None:
+        """An aborted window's own pause must not strand the factory paused forever."""
+        self.fx.init_state()
+        reason = "autofactory-deploy: drain before restart " + "a" * 12 + "->" + "b" * 12
+        at = "2026-12-10T06:18:00.000000Z"
+        self._prior_pause("autofactory-deploy", reason, at)
+        new = self.fx.advance(lock=None)
+        api = self._paused_api(new, "autofactory-deploy", reason, at)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            "pause: leftover from an aborted deploy "
+            f"(actor=autofactory-deploy, at={at}, reason={reason}); will clear it on success",
+            proc.stdout,
+        )
+        self.assertEqual(api.state["pauses"], 0, "posted a pause over its own leftover")
+        self.assertEqual(api.state["resumes"], 1)
+        self.assertFalse(api.state["paused"], "leftover deploy pause survived a successful window")
+
+    def test_leftover_deploy_pause_survives_an_aborted_window(self) -> None:
+        self.fx.init_state()
+        reason = "autofactory-deploy: drain before restart " + "a" * 12 + "->" + "b" * 12
+        self._prior_pause("autofactory-deploy", reason)
+        new = self.fx.advance(lock=None)
+        api = self._paused_api(new, "autofactory-deploy", reason)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc_env = self._apply_env(api, log)
+        proc_env["AUTOFACTORY_DEPLOY_SETTLE_SECONDS"] = "4"
+
+        def spawn() -> None:
+            time.sleep(1.0)
+            self.fx.add_run("run-leftover-1", offset_s=30)
+
+        thread = threading.Thread(target=spawn, daemon=True)
+        thread.start()
+        proc = self.fx.run("--apply", env=proc_env)
+        thread.join(timeout=10)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("fence breach: run=run-leftover-1", proc.stdout)
+        self.assertIn("will clear it on success", proc.stdout)
+        self.assertFalse(log.exists(), "restarted despite the fence breach")
+        self.assertEqual(api.state["pauses"], 0)
+        self.assertEqual(api.state["resumes"], 0)
+        self.assertTrue(api.state["paused"], "aborted window lifted its leftover pause")
+
+    def test_a_human_pause_with_a_deploy_like_reason_is_not_resumed(self) -> None:
+        """The actor gate holds: a deploy-shaped reason on a human pause proves nothing."""
+        self.fx.init_state()
+        reason = "autofactory-deploy: drain before restart " + "a" * 12 + "->" + "b" * 12
+        self._prior_pause("tui", reason)
+        new = self.fx.advance(lock=None)
+        api = self._paused_api(new, "tui", reason)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("leftover from an aborted deploy", proc.stdout)
+        self.assertIn("resume: skipped (no-resume=0, scheduler was paused=true)", proc.stdout)
+        self.assertEqual(api.state["resumes"], 0, "lifted a human pause with a deploy-like reason")
+        self.assertTrue(api.state["paused"])
+
+    def test_dry_run_plans_to_clear_its_own_leftover_pause(self) -> None:
+        self.fx.advance(lock=None)
+        reason = "autofactory-deploy: drain before restart " + "a" * 12 + "->" + "b" * 12
+        self._prior_pause("autofactory-deploy", reason)
+        api = self._paused_api(self.fx.head(), "autofactory-deploy", reason)
+        proc = self.fx.run(env={"AUTOFACTORY_DEPLOY_API": f"{api.base}/api"})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("will clear it on success", proc.stdout)
+        self.assertIn("resume the scheduler", proc.stdout)
 
     def test_a_live_triage_run_holds_the_drain(self) -> None:
         """A triage turn is live work: the drain must wait for it, not restart over it."""
