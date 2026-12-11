@@ -165,13 +165,13 @@ systemctl --user restart autofactory.service
 The daemon starts with scheduling paused, with every production stage handler and the Discovery trigger registered (`status --json` reports `pipeline_ready: true`, `discovery_ready: true`, and `missing_support_handlers: []` when support dispatch is on). On startup it restores the scheduler's last intentional state: if that state was running and recovery opened no `unknown_exception`/`failure_triage` gate, it auto-resumes (`scheduler startup: auto-resumed; last intentional state was running`); it stays paused on a first run, when the last state was paused, when recovery opened such a gate, or when the pipeline is not ready. On startup it reclaims items a previous instance left `running` or `troubleshooting`: stale stage runs become `interrupted`, production items requeue with a restart budget (a repeated restart opens `unknown_exception`), and support items requeue with a `support.reclaimed` event and no gate. It reconciles provably dead sparkrun claims, reaps only verified-clean expired leases, sweeps orphaned head stage directories, and probes the fleet. If the startup log says `staying paused`, run `./autofactory/bin/autofactory scheduler resume`; stage turns then run on a worker pool capped by `scheduler.max_parallel_runs` (support is additionally capped by `support_max_runs`, default 1), and a stage that returns without advancing its item begins bounded troubleshooting and escalates to `failure_triage` only on an agent/bounds/triage-error verdict, instead of leaving it `running`.
 
 `./autofactory/bin/autofactory discover` streams a sweep as it runs. Novel candidates land in the
-`discovery` holding stage and appear on the Discovery tab; accept one there (or run
+`discovery` holding stage and appear on the Discovery page; accept one there (or run
 `queue promote <id>`) to move it to `fit_assessment`, or reject it to retire it. Discovery candidates
 are never approval gates and do not appear in the Approval Inbox; on the Work DAG they appear as cards
 under the Discovery source node.
 
-Approved work that reaches `done` moves to the **Shipped** tab, a descending board fed by
-`GET /api/shipped` that lists items shipped in the last 7 days. Older cards drop off the tab while their
+Approved work that reaches `done` moves to the **Shipped** page, a descending board fed by
+`GET /api/shipped` that lists items shipped in the last 7 days. Older cards drop off the page while their
 rows stay in SQLite as history; a `retired` item leaves the board without appearing on Shipped.
 
 ### Owner-gate autonomy
@@ -190,7 +190,7 @@ decision uses, and records `gate.resolved` plus `gate.auto_resolved` events with
 
 `unknown_exception`, technical/delegated gates, discovery candidates, and a `ship_or_retire` whose
 recommendation is `retest` (or absent) are never auto-resolved; the latter two warn once with a
-`gate.auto_resolve_skipped` event and stay pending. Accept/reject on the Discovery tab remains the
+`gate.auto_resolve_skipped` event and stay pending. Accept/reject on the Discovery page remains the
 operator's routine decision.
 
 The live switch is one boolean per gate type in `<state_dir>/gate-autonomy.json` (atomic writes,
@@ -231,7 +231,7 @@ everywhere.
 ### Item budget and its overage
 
 Every card carries its own allowance in `spec.budget`: `allowed_h` and `allowed_usd`. Creation
-resolves it as the explicit spec pair, else the Budget tab's `item_default_budget` in
+resolves it as the explicit spec pair, else the Budget page's `item_default_budget` in
 `spend-budget.json`, else `[budget] item_allowed_h`/`item_allowed_usd` in `config.toml` (default
 12 h / $3). The Budget page shows both fields (`item_allowed_h`, `item_allowed_usd`); empty fields
 remove the document field and restore the config fallback. Edit one card with
@@ -368,7 +368,7 @@ Tail it from either surface:
 ./autofactory/bin/autofactory logs --follow         # live SSE stream
 ```
 
-The Web UI Activity tab streams factory events; per-run logs live in the item drawer. The daemon log
+The Web UI Activity page streams factory events; per-run logs live in the item drawer. The daemon log
 itself is available over `GET /api/logs/stream` (SSE) and `GET /api/logs?lines=200` (JSON), and from the
 CLI via `autofactory logs --follow`. The gate cards' `details` disclosure still carries the stored traceback
 for an `unknown_exception` gate.
@@ -481,14 +481,14 @@ There are no systemd timers for them and no shell command strings. The first one
 `origin/main` and the serving worktree; when the checkout is dirty, or the running head is not the
 branch tip, it writes `<state_dir>/deploy-pending.json` and the scheduler refuses stage, support and
 merge dispatch with the stable reason `deploy_pending` (the scheduler is not paused; in-flight runs
-finish). Health and `/api/status` carry `deploy`; the Scheduled tab shows both short heads, the
+finish). Health and `/api/status` carry `deploy`; the Scheduled page shows both short heads, the
 outcome word and Run now / Disable-Enable.
 
 Restarting from a clean checkout at `origin/main` is the deploy that clears the fence. The deploy
 command clears the marker after a verified restart; a daemon process that started after the raise is
 the evidence that lets the next check clear it on its own. Disabling `deploy-check` stops new raises,
 but an existing marker keeps refusing. The first deploy that lands this feature must be on
-`origin/main`; otherwise the new daemon starts fenced (visible on the Scheduled tab) until the
+`origin/main`; otherwise the new daemon starts fenced (visible on the Scheduled page) until the
 checkout is brought up to date.
 
 `autofactory deploy check` remains a manual operator command over the recorded
@@ -501,7 +501,7 @@ failure reason. A failure (including a budget-stop skip) is recorded and retried
 backoff, never silently skipped. `[scheduler] discovery_interval_s` is accepted but no longer
 consulted; the background maintenance hook no longer calls discovery, so the config cannot start a
 second driver. Disabling the task stops Discovery; re-enable it here or run one sweep from the
-Discovery tab.
+Discovery page.
 
 ## 6c. Garbage collection (`gc-sweep`)
 

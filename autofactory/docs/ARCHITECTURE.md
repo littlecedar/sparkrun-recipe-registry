@@ -149,7 +149,7 @@ stateDiagram-v2
 A discovery sweep lands each novel candidate at `Stage.DISCOVERY` / `queued` on the production track as
 a holding stage. The scheduler never dispatches `discovery` (`scheduler.rank_queued_items` excludes it),
 and discovery candidates are never approval gates, so they do not appear in the Approval Inbox. The
-Discovery tab lists them with an accept action (`POST /api/items/{id}/promote`, which transitions the
+Discovery page lists them with an accept action (`POST /api/items/{id}/promote`, which transitions the
 candidate to `fit_assessment` / `queued`) and a reject action (`POST /api/items/{id}/cancel`, which
 retires it); the Work DAG shows them as cards under the Discovery source node. Discovery progress is written to the
 `events` table and streamed live over SSE, so the Web UI and `autofactory discover` follow a sweep as it
@@ -172,7 +172,7 @@ file is gone, whose node shape the fleet cannot hold, whose support deploy has n
 gates are unresolved, or while the spend budget is stopped.
 
 Every sweep also mines the operator's lead list at `<state_dir>/discovery-sources.json` (up to 50 URLs
-and search terms, `GET/POST/DELETE /api/discovery/sources`, panel on the Discovery tab): the sweep
+and search terms, `GET/POST/DELETE /api/discovery/sources`, panel on the Discovery page): the sweep
 reads each URL and runs each search term within its 12-call budget before looking elsewhere, a
 malformed file fails the sweep before any `omp` turn and is never overwritten, and an empty list
 leaves the stage input unchanged.
@@ -789,7 +789,7 @@ Both the board UI (`autofactory/webdjango/templates/` with assets in `autofactor
 | Queue viewer (optional) | `GET /api/items`, `GET /api/items/{id}`, `GET /api/runs/{id}/log` (`offset`/`next_offset`/`reset`, `format=progress`), `POST /api/scheduler/{pause,resume}`, `GET/PUT /api/scheduler/limits` (report carries `pool_ceiling`) | `autofactory tui` (`tui` extra): grouped queue table, item detail, live log tail, pause/resume and live caps |
 | PRs & export | `GET /api/prs`, `GET /api/export?format=json\|md` | `autofactory pr status`, `autofactory export --format json\|md` |
 
-The Pipeline Board no longer exists: the Work DAG and the Discovery tab are the surface. `GET /api/graph`
+The Pipeline Board no longer exists: the Work DAG and the Discovery page are the surface. `GET /api/graph`
 returns one connected graph laid out left to right: the page runs the vendored Dagr `layout()` and
 falls back to the classic `graph.js` SVG; the three source nodes feed the cards they originated,
 `blocker` edges run between dependent cards, and leaf cards flow into the single **Shipped** drain
@@ -803,7 +803,7 @@ groups, or separate unblocked section, and terminal (`done`/`retired`) items are
 card's controls are Inspect, Promote (production `discovery` only), Advance (`support` only), Retry,
 Park, and Cancel.
 
-Reaching `done` stamps `shipped_at` and moves the card to the **Shipped** tab; reaching `retired`
+Reaching `done` stamps `shipped_at` and moves the card to the **Shipped** page; reaching `retired`
 removes it from the board without appearing on Shipped, and a done item that leaves `done` clears
 `shipped_at`. The Shipped page is a descending, time-ordered board backed by `GET /api/shipped`, which
 returns done items shipped within the last 7 days newest first; older cards drop off the view while

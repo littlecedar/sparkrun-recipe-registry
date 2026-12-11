@@ -18,7 +18,7 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
 - Every item records a `source` — `discovery` (landed by the discovery sweep), `operator` (manual
   UI/API/CLI request), or `maintenance` (pin moves, refreshes, updates) — set at creation and shown as
   the card's origin on the Work DAG.
-- Reaching `done` stamps `shipped_at` and moves the card to the **Shipped** tab, a descending board of
+- Reaching `done` stamps `shipped_at` and moves the card to the **Shipped** page, a descending board of
   items shipped in the last 7 days (`GET /api/shipped`); older rows drop off the view but stay in
   SQLite as history. Reaching `retired` leaves the board without appearing on Shipped.
 - Gate contract: four decision gates (`post_fit`, `license_unlock`, `asset_acquisition`,
@@ -139,7 +139,7 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   switching a type off leaves its gates pending.
 - Item budget: every card carries its own allowance in `spec.budget` (`allowed_h`,
   `allowed_usd`), written by `FactoryDB.create_item` from an explicit spec pair, else the Budget
-  tab's `item_default_budget` in `spend-budget.json`, else `[budget] item_allowed_h` /
+  page's `item_default_budget` in `spend-budget.json`, else `[budget] item_allowed_h` /
   `item_allowed_usd` (default 12 h / $3). An explicit pair IS the ceiling — even below the derived
   track base ($5.25 production, $3.75 support); the derived stage-budget sum only fills a card with
   no explicit pair. `FactoryDB.set_item_budget` validates (> 0 h, >= $0, finite) and writes with
@@ -485,7 +485,7 @@ Key invariants and traps:
 
 - `Stage.DISCOVERY` is a holding stage: a discovery sweep lands novel candidates there as `queued`, and
   the scheduler excludes it in `rank_queued_items`, so nothing dispatches until an operator decides on
-  the Discovery tab — accept (`POST /api/items/{id}/promote` / `queue promote`, which advances
+  the Discovery page — accept (`POST /api/items/{id}/promote` / `queue promote`, which advances
   it to `fit_assessment` / `queued`) or reject (`POST /api/items/{id}/cancel`, which retires it).
   Discovery candidates are not gates and never enter the Approval Inbox, and the Work DAG shows them as
   cards under the Discovery source. `db.create_item()` still defaults to `Stage.DISCOVERY`, so a direct
@@ -502,7 +502,7 @@ Key invariants and traps:
   unchanged.
 - `source` is set at creation (`discovery`/`operator`/`maintenance`) and changed only by
   `reassess_item`, which may correct it and records an `item.reassessed` event.
-- Reaching `done` stamps `shipped_at` and moves the card to the Shipped tab (7-day retention;
+- Reaching `done` stamps `shipped_at` and moves the card to the Shipped page (7-day retention;
   `GET /api/shipped`); reaching `retired` leaves the board without appearing on Shipped, and leaving
   `done` clears `shipped_at`.
 - Terminal (`done`/`retired`) items are excluded from the Work DAG; leaf cards drain into the single
