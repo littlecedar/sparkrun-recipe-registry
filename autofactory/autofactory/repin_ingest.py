@@ -486,7 +486,16 @@ def promote_repin_discovery(
                 continue
             links.append(other)
 
-        promote(item, block, pin, group={"pin": pin, "members": [link.id for link in links]})
+        promote(
+            item,
+            block,
+            pin,
+            **(
+                {"group": {"pin": pin, "members": [link.id for link in links]}}
+                if links
+                else {}
+            ),
+        )
         db.append_event(
             "item",
             item.id,
