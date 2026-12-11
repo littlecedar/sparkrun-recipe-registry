@@ -1206,7 +1206,11 @@ def _poll_armed(
         )
         return None
     elapsed = time.time() - float(merge.get("armed_at") or 0.0)
-    if elapsed >= ARMING_WAIT_TIMEOUT_S:
+    # A queue entry waits behind every merge group ahead of it; at a configured
+    # depth its drain exceeds this window, and the block it writes is not
+    # repairable, so the timeout is for auto-mode arms only — GitHub owns a
+    # queue entry.
+    if mode != "queue" and elapsed >= ARMING_WAIT_TIMEOUT_S:
         failure = _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir)
         merge = _disarm_spec(merge, state="blocked")
         return _block(

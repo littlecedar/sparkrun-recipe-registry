@@ -219,7 +219,11 @@ not parallel merges (20 entries at a roughly two-minute merge group is roughly f
 queue time). Per-PR state lives in `pr.merge_queue_enqueued|entered|ejected|rearmed` events:
 an ejection is routine for a stale entry once main moves, its reason is recorded, and it is
 re-armed once only after the branch actually moved; a second ejection goes to the merge-job lane,
-which repairs and re-gates rather than looping. `GET /api/prs/reconcile` reports `queued_before`,
+which repairs and re-gates rather than looping. A blocked job does not hide a healthy PR: a block
+that is the merge worker's arm timeout, with no repair card and a live PR that is green, mergeable
+and owned, classifies `queue` (`stale_merge_block`) and the fill re-arms it. A repair card holds
+its PR's branch only while its turn is running; a queued card classifies `repair_not_running`
+instead of keeping a clean PR out of the queue. `GET /api/prs/reconcile` reports `queued_before`,
 `armed_pending`, `free_slots`, `enqueued`, `merge_group_seconds` (the last completed merge-group
 run's duration) and `drain_minutes`, and the PR board shows each PR's queue state and wait.
 The job holds the DB-backed `merge_lock` row in two separate scopes
@@ -264,11 +268,12 @@ authoritative the check wait is handed over instead: a required merge queue arms
 and time) and the job requeues for a one-minute poll without holding `merge_lock` for the wait;
 the poll finishes on merged, blocks on closed, and stops the arm (`--disable-auto`, best-effort)
 and falls back when the head moved, the auto-merge request vanished (auto mode), the PR is
-dirty/draft (or behind, auto mode only — a queue entry is expected to be behind), or thirty
-minutes pass without a merge (tooling block, no card). No required check, a probe error, a refused
-arm or a second auto-mode arm keeps the synchronous path, a PR armed elsewhere blocks and is never
-adopted, and retiring an armed job stops its arm; `gate.yml` carries `merge_group:` so queue
-branches run the same gate. A second request for a blocked job (`POST
+dirty/draft (or behind, auto mode only — a queue entry is expected to be behind), or, for an
+auto-mode arm only, thirty minutes pass without a merge (tooling block, no card; a queue entry
+keeps polling, since its drain exceeds that window at a configured depth). No required check, a
+probe error, a refused arm or a second auto-mode arm keeps the synchronous path, a PR armed
+elsewhere blocks and is never adopted, and retiring an armed job stops its arm; `gate.yml` carries
+`merge_group:` so queue branches run the same gate. A second request for a blocked job (`POST
 /api/prs/{n}/merge` again, the board's Retry merge button) re-queues that same job — never a new one.
 A local-gate pass is cached in `gate_pass_cache`, keyed by the exact tree (`git rev-parse
 HEAD^{tree}` in the merge clone, after any rebase), the base commit

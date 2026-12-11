@@ -261,6 +261,14 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A blocked merge job no longer starves the queue once its PR is healthy. A job blocked by the
+  merge worker's arm window ("was not merged within 30 minutes of queue-arming") with no repair
+  card and a live PR that is `CLEAN`/`BEHIND`, `MERGEABLE` and green classifies as `queue`
+  (`stale_merge_block`) so the fill re-arms it; a repair card holds the branch only while its turn
+  is running, so a merely queued card no longer keeps a clean PR out of the queue
+  (`repair_not_running`). The arm window itself no longer blocks a queue-mode arm: at the
+  configured depth the queue's drain exceeds 30 minutes and the block was not repairable, so the
+  timeout now applies to auto-mode arms only.
 - A grouped re-pin owner that carries `{"pin", "members"}` and no owner measures itself:
   `perf.run_perf_stage` and `repin.evidence` dispatch on `repin.is_linked` instead of a non-empty
   group block, so an owner card boots its own ABBA pair and its ship gate records that receipt

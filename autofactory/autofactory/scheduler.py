@@ -111,15 +111,11 @@ LARGEST_FIT_FIRST_RULE = "largest_fit_first"
 # of burning a queued->running->queued version pair every tick; the repeat only
 # bumps the deferral counter. ``scheduler.deferral_cooldown_s`` overrides it.
 DEFERRAL_COOLDOWN_S = 60.0
-# An auto-queued merge job only exists while the operator has pr_merge on. The
-# same fail-closed rules the merge worker applies to a repair card decide
-# whether a repair still owns the PR's branch (pipeline/merge.py
-# ``_active_repair_item``): a card parked in a working stage, or queued/running
-# anywhere, may still push to that branch.
-_REPAIR_ACTIVE_STAGES = frozenset(
-    {Stage.BACKLOG, Stage.RESEARCHING, Stage.AUTHORING, Stage.VERIFYING}
-)
-_REPAIR_ACTIVE_STATUSES = frozenset({ItemStatus.QUEUED, ItemStatus.RUNNING})
+# An auto-queued merge job only exists while the operator has pr_merge on. A
+# repair card owns the PR's branch only while its turn is running
+# (``_repair_owns_branch``); the merge worker stays more conservative and also
+# waits for a queued/parked card before rebasing under it (pipeline/merge.py
+# ``_active_repair_item``).
 # Merge jobs that will dispatch: the lane slots an auto-queue may fill. A
 # blocked/parked job holds no slot, but its PR is never queued again either.
 _LANE_STATUSES = frozenset(
@@ -139,6 +135,12 @@ _PR_LIST_FIELDS = (
     "mergeStateStatus,autoMergeRequest,statusCheckRollup,body"
 )
 _PR_BODY_ITEM_RE = re.compile(r"Support-track work for `([^`]+)`")
+# The merge worker's arm window (``pipeline.merge.ARMING_WAIT_TIMEOUT_S``)
+# blocks a job with this text; it says nothing about the PR, so a clean one
+# re-queues instead of waiting forever on a block no repair can clear.
+_ARM_TIMEOUT_BLOCK_RE = re.compile(
+    r"was not merged within \d+ minutes of (?:auto|queue)-arming; the arm was stopped"
+)
 
 
 class PullRequestListError(RuntimeError):
@@ -194,12 +196,14 @@ def _pull_number(url: str) -> int | None:
 
 
 def _repair_owns_branch(item: Item) -> bool:
-    """A repair card that may still push to the PR's branch."""
+    """A repair card that may push to the PR's branch: only while its turn runs.
+
+    A queued or authoring card has not touched the branch yet; letting it hold
+    a clean PR starves the merge queue for as long as the card sits in the lane.
+    """
     if not is_merge_repair(item):
         return False
-    if item.stage in _REPAIR_ACTIVE_STAGES or item.status in _REPAIR_ACTIVE_STATUSES:
-        return True
-    return False
+    return item.status is ItemStatus.RUNNING
 
 
 def _support_state(item: Item) -> dict[str, Any]:
@@ -349,7 +353,7 @@ def _owner_decision(
 ) -> tuple[str, str, dict[str, Any]]:
     """The merge owner for one PR: ``(owner_id, basis, detail)`` or a skip reason.
 
-    Fail-closed: an active repair card, an ambiguous owner set, a newer attempt
+    Fail-closed: a repair card whose turn is running, an ambiguous owner set, a newer attempt
     of the same work, an active/retired-for-other-reasons owning item, or no
     recorded owner all return ``""`` plus the skip reason. Content readiness is
     a separate path from ``done``: an item that is not actively authoring and
@@ -848,6 +852,15 @@ def _merge_job_repair(db: FactoryDB, merge: Mapping[str, Any], number: int) -> I
     return None
 
 
+def _queue_ready(view: Mapping[str, Any]) -> bool:
+    """The live PR admits a merge-queue arm: mergeable, armable state, all green."""
+    return (
+        str(view.get("mergeable") or "").upper() == "MERGEABLE"
+        and str(view.get("mergeStateStatus") or "").upper() in _QUEUE_ARM_STATES
+        and check_rollup_verdict(view.get("statusCheckRollup"))[0] == "green"
+    )
+
+
 def _retry_block_reason(
     db: FactoryDB,
     job: Item,
@@ -863,12 +876,16 @@ def _retry_block_reason(
     if repair is None:
         if _repair_worthy(reason):
             return "repair", "repair_pending"
+        if owner_id and _ARM_TIMEOUT_BLOCK_RE.search(reason) and _queue_ready(view):
+            return "queue", "stale_merge_block"
         return "wait", "merge_blocked"
     terminal = repair.stage in {Stage.DONE, Stage.RETIRED} or repair.status in {
         ItemStatus.DONE,
         ItemStatus.RETIRED,
     }
     if not terminal:
+        if owner_id and _queue_ready(view):
+            return "queue", "repair_not_running"
         return "wait", "repair_inactive"
     if str(view.get("mergeable") or "").upper() != "MERGEABLE":
         return "wait", "retry_pr_not_mergeable"

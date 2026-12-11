@@ -1798,6 +1798,25 @@ class MergePrTests(unittest.TestCase):
         self.assertEqual(self._maintenance(), [], "a timeout is tooling, not agent work")
         self.assertTrue(any("--disable-auto" in line for line in self._trace_merges(trace)))
 
+    def test_a_queue_mode_arm_past_the_window_keeps_polling(self) -> None:
+        self._seed_armed(armed_at=time.time() - (31 * 60), mode="queue")
+        stub, trace = self._arm_stub(
+            "gh-queue-window",
+            rules=_AUTO_RULES,
+            payload=self._payload(mergeStateStatus="CLEAN"),
+        )
+        outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.deferred)
+        item = self._item()
+        self.assertIsNot(item.status, ItemStatus.BLOCKED)
+        self.assertEqual(item.spec["merge"]["state"], "armed")
+        self.assertFalse(
+            any("--disable-auto" in line for line in self._trace_merges(trace)),
+            "a queue entry is GitHub's to land; the auto window does not disarm it",
+        )
+
     def test_a_pr_armed_by_someone_else_blocks(self) -> None:
         stub = _write_fake_gh(
             self.tmp / "gh-foreign",
