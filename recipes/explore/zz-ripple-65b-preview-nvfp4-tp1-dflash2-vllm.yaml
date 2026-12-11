@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: ricursiveAI/Ripple-65B-Preview-NVFP4
-model_revision: 99eea4477a001a41b86914e41feb4b2ed86105e5
+model_revision: b4b4e36de43b5401f95c8e467cb3d1a355fd1e9f
 # Same engine pin as the no-drafter twin: vLLM >= 0.33.0 (nightly, cu130) is
 # the only image that carries `ricursive` (vllm-project/vllm#65745), the
 # `dflash` speculative method and the `ripple` parsers. Digest resolved
