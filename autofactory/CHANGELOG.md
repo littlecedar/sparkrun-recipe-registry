@@ -33,6 +33,14 @@ named in `AGENTS.md`; PATCH releases do not.
   that resolves to no slot at all; `stage_budgets_unconfigured` is informational while no
   `[omp.stages.<name>]` budget is written. None of the three is ever repaired, escalated, or
   decided, and the watch snapshot now carries the live role choices and resolution.
+- Reservations and permanent fences rank by origin first: an operator hold (CLI `fleet reserve` /
+  `fleet fence`, or the board forms) outranks every agent hold (an item's own claim); inside a class
+  the order stays requested node count descending, then request time ascending, then id. Both are
+  greedy — a hold takes its full node set or nothing the moment all of it is free, never evicts a
+  running lease or stage, and a queued fence becomes a permanent production fence as soon as its
+  nodes free. A partial free set takes nothing and records a bounded
+  `blocked-by:<node>:<holder>` reason. `GET /api/fleet` and `fleet status` show each pending hold's
+  `priority_class`, `position`, blocking nodes and that reason. Internal leases are unchanged.
 
 - `autofactory deploy update` runs the pending activation from the CLI: it refuses when no
   `deploy-pending.json` exists (exit 2, naming the path), `--dry-run` prints the target sha
