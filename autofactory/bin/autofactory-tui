@@ -1,0 +1,18 @@
+#!/bin/sh
+# autofactory-tui: short form for the optional Textual queue viewer.
+# Prefers the interpreter already having the TUI's deps; else falls back to uv run
+# with both extras. Foreground, args passed through.
+set -eu
+
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+PROJECT_DIR="$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd)"
+PYTHONPATH="${PROJECT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONPATH
+
+# Fast path: a python3 that already imports both textual and autofactory.
+if python3 -B -c 'import textual; import autofactory' 2>/dev/null; then
+    exec python3 -B -m autofactory.cli tui "$@"
+fi
+
+# Fall back: uv run with both extras (a tui-only sync would prune the web deps).
+exec uv run --project "$PROJECT_DIR" --extra web --extra tui "${PROJECT_DIR}/bin/autofactory" tui "$@"
