@@ -755,9 +755,11 @@ class LinkedGroupTests(unittest.TestCase):
     def test_a_solo_owner_with_a_group_and_no_owner_measures_itself(self) -> None:
         owner = self._owner()
         self.assertFalse(repin.is_linked(owner))
-        res = self._measure(owner, _LegExecutor())
+        executor = _LegExecutor()
+        res = self._measure(owner, executor)
         self.assertTrue(res.measured, res.detail)
         self.assertNotEqual(res.error, repin.LINK_PIN_MISMATCH)
+        self.assertEqual(len(executor.run_ids), 4)
         gate = self.db.open_gate(
             res.item.id,
             GateType.SHIP_OR_RETIRE,
