@@ -280,7 +280,11 @@ named in `AGENTS.md`; PATCH releases do not.
 - The deploy command pauses as `autofactory-deploy` and resumes only that pause. A drain no longer
   impersonates `operator`, so the daemon's human-only resume guard no longer refuses the deploy's own
   activation; a pause a human set (`operator`/`tui`) still needs the human, and a factory already
-  paused when the deploy starts is left paused with its actor and reason untouched.
+  paused when the deploy starts is left paused with its actor and reason untouched. A pause the
+  deploy itself left behind when an earlier window aborted (actor `autofactory-deploy`, reason
+  starting `autofactory-deploy: drain before restart`) is its own state: the next successful window
+  logs it and resumes the scheduler instead of leaving the factory paused forever, including when
+  that window finds the new head already deployed.
 - Discovery checks the tracked tree before proposing: every candidate is matched against
   `recipes/**` and `attic/**` by org-stripped model repo, served model name, normalized model family
   (size, quant, runtime, and route tokens ignored), and an exact repo+revision pair. A shipped match

@@ -24,10 +24,10 @@ Whenever system code changes are waiting for a restart, the sequence is:
 3. **Fast-forward** the deployed checkout, syncing the venv when `autofactory/uv.lock` moved.
 4. **Restart** both units.
 5. **Verify**, record the deployed head in `<state_dir>/deploy-state.json`, clear any
-   `<state_dir>/deploy-pending.json`, then **resume** the scheduler — only when it was running before,
-   `--no-resume` was not asked for, and the pause in force is the deploy's own (`autofactory-deploy`).
-   A pause a human set (`operator` or the TUI) is left for the human; the daemon refuses a worker
-   lifting it.
+   `<state_dir>/deploy-pending.json`, then **resume** the scheduler — only when `--no-resume` was
+   not asked for and the pause in force is the deploy's own (`autofactory-deploy`): either it was
+   running before, or the pause is a leftover from an aborted window. A pause a human set
+   (`operator` or the TUI) is left for the human; the daemon refuses a worker lifting it.
 
 ## Dry run first (the default)
 
@@ -77,10 +77,15 @@ local commits (a fast-forward is impossible).
    task; missing, disabled or never-scheduled fails the verification.
 
 `--no-resume` leaves the scheduler paused at the end (maintenance windows). The scheduler is never
-resumed when it was already paused before the command ran.
+resumed over a pause a person or another actor set. A pause the deploy itself left behind when an
+earlier window aborted (actor `autofactory-deploy`, reason starting `autofactory-deploy: drain
+before restart`) is its own state: a later successful window logs it and clears it.
 
 When the checkout is already at `origin/main`, a dry run prints `PASS: already at origin/main` and
-changes nothing. `--apply` there records the deployed head, clears any pending marker, and prints
+changes nothing; if the only pause in force is the deploy's own leftover, it adds
+`dry-run: would resume the deploy's leftover pause`. `--apply` there records the deployed head,
+clears any pending marker, and — again only for its own leftover — resumes the scheduler and
+prints `resume: cleared the deploy's leftover pause`, then
 `PASS: already at origin/main (<sha>); deploy state recorded`.
 
 `autofactory deploy update` is the same `--apply` path from the CLI: it refuses with exit 2

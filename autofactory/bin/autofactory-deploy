@@ -8,7 +8,9 @@
 # rule for system code: pause the scheduler, prove the dispatch fence, let
 # in-flight work drain, restart, then resume the state it was in.  The pause is
 # written as `autofactory-deploy`, and the resume lifts only that pause: a pause
-# a human set is recorded for the human and is never lifted here.
+# a human set is recorded for the human and is never lifted here.  A pause an
+# aborted window left behind is still the deploy's own, so a later successful
+# window clears it.
 #
 # The drain is fenced, not just counted: after the pause response the script
 # treats any stage run whose start time is later than the pause as proof the
@@ -59,6 +61,8 @@ SELF=0
 # Provenance of a pause the deploy did not create; empty when it paused itself.
 DRAIN_PRIOR_ACTOR=""
 DRAIN_PRIOR_REASON=""
+# 1 when the pause in force is the deploy's own leftover from an aborted window.
+LEFT_OWN_PAUSE=0
 FENCE=""
 
 say() { printf '%s\n' "$*"; }
@@ -156,18 +160,26 @@ print("%s\t%s" % (data.get("actor") or "", data.get("reason") or ""))
 PY
 }
 
-# The actor of the pause currently in force, from the daemon's own status.  A
-# restart restores it from scheduler-state.json, so the deploy's own pause is
-# still identifiable after activation; "none"/"unknown" is never ours.
-current_pause_actor() {
-  python3 - "${API_BASE}/status" <<'PY' 2>/dev/null || printf 'unknown\n'
+# The pause currently in force, from the daemon's own status: actor, reason and
+# time, tab-separated.  A restart restores it from scheduler-state.json, so the
+# deploy's own pause is still identifiable after activation; "none"/"unknown"
+# is never ours.
+current_pause_record() {
+  python3 - "${API_BASE}/status" <<'PY' 2>/dev/null || printf 'unknown\t\t\n'
 import json, sys, urllib.request
 data = json.load(urllib.request.urlopen(sys.argv[1], timeout=5))
 if not data.get("scheduler_paused"):
-    print("none")
+    print("none\t\t")
     raise SystemExit(0)
 change = (data.get("scheduler") or {}).get("last_change") or {}
-print(str(change.get("actor") or "unknown") if change.get("action") == "pause" else "unknown")
+if change.get("action") != "pause":
+    print("unknown\t\t")
+    raise SystemExit(0)
+print("%s\t%s\t%s" % (
+    change.get("actor") or "unknown",
+    change.get("reason") or "",
+    change.get("at") or "",
+))
 PY
 }
 
@@ -313,15 +325,22 @@ do_restart() {
   systemctl --user restart $UNITS
 }
 
+# Whether the window must leave the scheduler paused: `--no-resume`, or a pause
+# in force that this deploy did not leave behind itself.
+resume_blocked() {
+  [ "$NO_RESUME" -eq 1 ] || { [ "$PRIOR_PAUSED" = true ] && [ "$LEFT_OWN_PAUSE" -eq 0 ]; }
+}
+
 do_resume() {
-  if [ "$NO_RESUME" -eq 1 ] || [ "$PRIOR_PAUSED" = true ]; then
+  if resume_blocked; then
     if [ "$SELF" -eq 1 ]; then return 0; fi
     say "resume: skipped (no-resume=$NO_RESUME, scheduler was paused=$PRIOR_PAUSED)"
     return 0
   fi
   if [ "$SELF" -eq 1 ]; then ACTIONS+=(resume); return 0; fi
   local actor
-  actor=$(current_pause_actor)
+  actor=$(current_pause_record)
+  actor=${actor%%$'\t'*}
   case "$actor" in
     "$DEPLOY_ACTOR") ;;
     none)
@@ -481,8 +500,9 @@ plan_apply() {
 self_check() {
   local rc=0
   run_case() {
-    local name=$1 prior=$2 noresume=$3 lock=$4 breach=$5 want=$6 got
+    local name=$1 prior=$2 noresume=$3 lock=$4 breach=$5 want=$6 own=${7:-0} got
     ACTIONS=(); SELF=1; PRIOR_PAUSED=$prior; NO_RESUME=$noresume
+    LEFT_OWN_PAUSE=$own
     LOCK_CHANGED=$lock; SELF_FENCE_BREACH=$breach
     OLD=aaaaaaaaaaaa; NEW=bbbbbbbbbbbb
     plan_apply >/dev/null || true
@@ -496,6 +516,7 @@ self_check() {
   }
   run_case "resume-after-verify" false 0 no 0 "pause drain fast-forward restart verify record-state resume"
   run_case "prior-paused-stays-paused" true 0 no 0 "pause drain fast-forward restart verify record-state"
+  run_case "own-leftover-pause-resumes" true 0 no 0 "pause drain fast-forward restart verify record-state resume" 1
   run_case "no-resume-flag" false 1 no 0 "pause drain fast-forward restart verify record-state"
   run_case "lock-change-sync-order" false 0 yes 0 "pause drain fast-forward sync restart verify record-state resume"
   run_case "fence-breach-aborts-before-restart" false 0 no 1 "pause"
@@ -552,6 +573,22 @@ say "drain bound:    ${DRAIN_BOUND}s"
 say "units:        $UNITS"
 say "ports:        $PORTS"
 
+# A pause this deploy left behind when an earlier window aborted (its own actor
+# and drain reason) is the state it found before that attempt, not a person's
+# hold: the successful window clears it.  Any other actor stays untouchable.
+if [ "$PRIOR_PAUSED" = true ]; then
+  pause_record=$(current_pause_record)
+  LEFT_PAUSE_ACTOR=${pause_record%%$'\t'*}
+  pause_rest=${pause_record#*$'\t'}
+  LEFT_PAUSE_REASON=${pause_rest%%$'\t'*}
+  LEFT_PAUSE_AT=${pause_rest#*$'\t'}
+  if [ "$LEFT_PAUSE_ACTOR" = "$DEPLOY_ACTOR" ] &&
+     [ "${LEFT_PAUSE_REASON#"$DEPLOY_ACTOR: drain before restart"}" != "$LEFT_PAUSE_REASON" ]; then
+    LEFT_OWN_PAUSE=1
+    say "pause: leftover from an aborted deploy (actor=$LEFT_PAUSE_ACTOR, at=${LEFT_PAUSE_AT:-unknown}, reason=$LEFT_PAUSE_REASON); will clear it on success"
+  fi
+fi
+
 if [ "$OLD" = "$NEW" ]; then
   if [ "$APPLY" -eq 1 ]; then
     if [ "$PRIOR_PAUSED" = true ]; then
@@ -563,8 +600,20 @@ if [ "$OLD" = "$NEW" ]; then
       say "FAIL: could not record the deployed head"
       exit 1
     }
+    # The second run after an aborted window finds the new head already
+    # deployed; the leftover pause is the only thing left to clear.
+    if [ "$LEFT_OWN_PAUSE" -eq 1 ] && ! resume_blocked; then
+      if ! do_resume; then
+        say "FAIL: could not clear the deploy's leftover pause; the scheduler stays paused"
+        exit 1
+      fi
+      say "resume: cleared the deploy's leftover pause"
+    fi
     say "PASS: already at origin/main (${NEW:0:12}); deploy state recorded"
   else
+    if [ "$LEFT_OWN_PAUSE" -eq 1 ] && ! resume_blocked; then
+      say "dry-run: would resume the deploy's leftover pause"
+    fi
     say "PASS: already at origin/main (${NEW:0:12}); nothing to deploy"
   fi
   exit 0
@@ -574,7 +623,7 @@ if [ "$APPLY" -eq 0 ]; then
   plan="pause, drain $LIVE live stage run(s) to a fence-proven zero (bound ${DRAIN_BOUND}s), fast-forward"
   [ "$LOCK_CHANGED" = yes ] && plan+=", uv sync --frozen"
   plan+=", daemon-reload, restart both units, verify, "
-  if [ "$NO_RESUME" -eq 1 ] || [ "$PRIOR_PAUSED" = true ]; then
+  if resume_blocked; then
     plan+="leave the scheduler paused"
   else
     plan+="resume the scheduler"
