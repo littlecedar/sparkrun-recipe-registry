@@ -910,6 +910,83 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(code, 404)
         self.assertIn("unknown fleet node", raw)
 
+    GAP_WORKLOAD = {
+        "kind": "sparkrun",
+        "name": "prod-serve",
+        "stop": "stop-serve",
+        "gone_check": "pgrep -f serve || true",
+        "start": "start-serve",
+        "healthy_check": "curl -sf localhost:8000/health",
+    }
+
+    def _fence(self, *, workload_spec=None, nodes=None) -> str:
+        result = self.lm.fence(
+            nodes or ["node-35"],
+            workload="production-serve",
+            workload_spec=workload_spec,
+            reason="prod",
+            actor="operator",
+            origin="operator",
+        )
+        self.assertEqual(type(result).__name__, "Lease")
+        return result.id
+
+    def _gap_body(self, fence_id: str, **overrides: object) -> dict:
+        now = time.time()
+        body = {
+            "fence_lease_id": fence_id,
+            "start_at": now + 3600,
+            "end_at": now + 7200,
+            "reason": "nightly window",
+            "creator": "operator",
+        }
+        body.update(overrides)
+        return body
+
+    def test_gap_create_list_and_cancel_round_trip(self) -> None:
+        fence_id = self._fence(workload_spec=self.GAP_WORKLOAD)
+        code, raw = self._req("POST", "/api/gaps", self._gap_body(fence_id))
+        self.assertEqual(code, 201, raw)
+        gap_id = json.loads(raw)["gap"]["id"]
+
+        fleet = json.loads(self._req("GET", "/api/fleet")[1])
+        self.assertEqual([gap["id"] for gap in fleet["gaps"]], [gap_id])
+        self.assertEqual(
+            [entry["action"] for entry in fleet["gap_audit_log"]], ["created"]
+        )
+        self.assertEqual(fleet["gap_audit_log"][0]["gap_id"], gap_id)
+
+        code, raw = self._req("DELETE", f"/api/gaps/{gap_id}", {"reason": "storm"})
+        self.assertEqual(code, 200, raw)
+        self.assertEqual(json.loads(raw)["gap"]["cancel_reason"], "storm")
+        fleet = json.loads(self._req("GET", "/api/fleet")[1])
+        self.assertNotEqual(fleet["gaps"][0]["cancelled_at"], "")
+        self.assertEqual(
+            [entry["action"] for entry in fleet["gap_audit_log"]],
+            ["created", "cancelled"],
+        )
+
+    def test_gap_without_a_recorded_workload_is_refused_with_its_reason(self) -> None:
+        fence_id = self._fence()  # no typed workload record
+        code, raw = self._req("POST", "/api/gaps", self._gap_body(fence_id))
+        self.assertEqual(code, 400, raw)
+        payload = json.loads(raw)
+        self.assertEqual(payload["detail"], "no-workload")
+
+    def test_gap_refusals_report_the_stable_reason_not_a_500(self) -> None:
+        fence_id = self._fence(workload_spec=self.GAP_WORKLOAD)
+        cases = {
+            "missing-window": self._gap_body(fence_id, start_at=None, end_at=None),
+            "end-not-after-start": self._gap_body(
+                fence_id, start_at=time.time() + 7200, end_at=time.time() + 3600
+            ),
+            "incomplete-recurrence": self._gap_body(fence_id, weekdays=[0]),
+        }
+        for reason, body in cases.items():
+            code, raw = self._req("POST", "/api/gaps", body)
+            self.assertEqual(code, 400, f"{reason}: {raw}")
+            self.assertEqual(json.loads(raw)["detail"], reason)
+
     def test_logs_endpoint_returns_tail_of_configured_log(self) -> None:
         log_file = Path(self._td.name) / "autofactoryd.log"
         log_file.write_text("first\nsecond\nthird\n", encoding="utf-8")

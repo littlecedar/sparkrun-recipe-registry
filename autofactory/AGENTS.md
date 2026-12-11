@@ -454,6 +454,17 @@ lists `reservations` (queued fences included, flagged `fence: true`) in rank ord
 `priority_class` (`operator`/`agent`), `position`, `blocking_nodes`, and a bounded `blocked_reason`
 (`blocked-by:<node>:<holder>`).
 
+A fence can also book **gaps**, windows in which its nodes may be handed to queued work. The typed
+workload record (kind, name, stop/start commands, gone/healthy evidence, optional port) is what the
+sweep stops and restarts, and a gap cannot be created without one (`no-workload`). Booking is
+`fleet gap add --fence <id> --start ISO --end ISO [--days mon,tue --from HH:MM --to HH:MM --tz ZONE
+--until ISO] --reason …` or the board's per-fence form; `fleet gap list` and `fleet gap cancel <id>
+--reason …` (the board's gaps table cancels the same way). `POST /api/gaps` refuses fail-closed and
+the refusal reason rides the 400 as `detail`; `DELETE /api/gaps/<id>` cancels. `GET /api/fleet`
+carries `gaps` and the append-only `gap_audit_log`, so the board shows a fence's booked state, the
+gaps table and the audit tail beside the lease list. The one-minute `gap-sweep` scheduled task runs
+the lifecycle; the lease/placement rules above never open a fenced node outside an open gap.
+
 A reservation may carry `holder_item_id`: only that item's own allocations skip it, and every other
 allocation is refused with `held for item <id>` plus the waiting nodes. `fleet reserve --for-item
 ITEM` and the API's `holder_item_id` create a manual hold. A support boot that declares
@@ -480,8 +491,9 @@ Module map:
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
 | `recipe_index.py` | Discovery dedupe against the tracked tree: scans `recipes/**` and `attic/**` into model/served/family identities and ranks candidate matches (shipped before archived) |
 | `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
+| `gaps.py` | Pure gap logic: one-time and weekday recurrence (cross-midnight, documented `fold=0` DST policy), the lift rule, missed-window detection, and fail-closed validation of a gap and of the fence workload record with named refusal reasons |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
-| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
+| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |

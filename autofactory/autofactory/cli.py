@@ -190,6 +190,32 @@ def _print_roles(view: dict[str, Any]) -> None:
         print("slot list: stale; run `autofactory roles --refresh`")
 
 
+_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def _iso_ts(value: str) -> float:
+    """Absolute seconds from an ISO 8601 timestamp (a naive value reads as UTC)."""
+    from datetime import datetime, timezone
+
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _weekday_numbers(value: str | None) -> list[int] | None:
+    """`mon,tue` → [0, 1]; an unreadable day is a CLI error, never a silent drop."""
+    if not value:
+        return None
+    days: list[int] = []
+    for raw in value.split(","):
+        day = raw.strip().lower()[:3]
+        if day not in _WEEKDAYS:
+            raise CLIError(f"unknown weekday {raw.strip()!r}; use e.g. mon,tue")
+        days.append(_WEEKDAYS.index(day))
+    return days
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="autofactory", description="Autofactory workstation control CLI.")
     parser.add_argument(
@@ -490,6 +516,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_fuf.add_argument("--nodes", nargs="*", default=None)
     p_fuf.add_argument("--reason", required=True)
     p_fuf.add_argument("--force", action="store_true")
+    p_fgap = f_sub.add_parser("gap", help="Book, list or cancel a fence's scheduled gap windows")
+    gap_sub = p_fgap.add_subparsers(dest="gap_cmd", required=True)
+    p_gadd = gap_sub.add_parser("add", help="Book a window on one fence")
+    p_gadd.add_argument("--fence", required=True, help="The fence lease id")
+    p_gadd.add_argument("--start", required=True, help="Absolute start (ISO 8601)")
+    p_gadd.add_argument("--end", required=True, help="Absolute end (ISO 8601)")
+    p_gadd.add_argument("--reason", required=True)
+    p_gadd.add_argument("--creator", default="operator")
+    p_gadd.add_argument("--days", default=None, help="Recurrence weekdays, e.g. mon,tue")
+    p_gadd.add_argument("--from", dest="recur_start", default=None, help="Local start HH:MM")
+    p_gadd.add_argument("--to", dest="recur_end", default=None, help="Local end HH:MM")
+    p_gadd.add_argument("--tz", dest="timezone", default=None, help="IANA timezone name")
+    p_gadd.add_argument("--until", dest="recur_until", default=None, help="Last day (ISO 8601)")
+    gap_sub.add_parser("list", help="List every booked gap and its state")
+    p_gcancel = gap_sub.add_parser("cancel", help="Cancel a booked gap")
+    p_gcancel.add_argument("gap_id")
+    p_gcancel.add_argument("--reason", default="operator cancelled")
 
     # receipts
     p_r = sub.add_parser("receipts", help="Inspect receipts and stage logs")
@@ -1696,6 +1739,36 @@ def main(argv: list[str] | None = None) -> int:
                 if args.nodes:
                     body["node_ids"] = args.nodes
                 data = client.request("DELETE", "/api/fences", body=body)
+            elif args.f_cmd == "gap":
+                if args.gap_cmd == "add":
+                    gap_body: dict[str, Any] = {
+                        "fence_lease_id": args.fence,
+                        "start_at": _iso_ts(args.start),
+                        "end_at": _iso_ts(args.end),
+                        "reason": args.reason,
+                        "creator": args.creator,
+                    }
+                    days = _weekday_numbers(args.days)
+                    if days is not None:
+                        gap_body["weekdays"] = days
+                        gap_body["recur_start"] = args.recur_start or ""
+                        gap_body["recur_end"] = args.recur_end or ""
+                        gap_body["timezone"] = args.timezone or ""
+                        if args.recur_until:
+                            gap_body["recur_until"] = _iso_ts(args.recur_until)
+                    data = client.request("POST", "/api/gaps", body=gap_body)
+                elif args.gap_cmd == "list":
+                    fleet = client.request("GET", "/api/fleet")
+                    data = {
+                        "gaps": fleet.get("gaps") or [],
+                        "gap_audit_log": fleet.get("gap_audit_log") or [],
+                    }
+                else:
+                    data = client.request(
+                        "DELETE",
+                        f"/api/gaps/{urllib.parse.quote(args.gap_id, safe='')}",
+                        body={"reason": args.reason},
+                    )
             else:
                 raise CLIError(f"unknown fleet subcommand: {args.f_cmd}")
             _emit(data, as_json=args.as_json)

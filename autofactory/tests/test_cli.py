@@ -263,6 +263,80 @@ class CLIParityTests(unittest.TestCase):
             0,
         )
 
+        # fleet gap add/list/cancel: recurrence flags become the API's own body
+        from datetime import datetime, timedelta, timezone
+
+        rc, spec_out = self._run_cli(
+            "fleet",
+            "fence",
+            "node-34",
+            "--workload",
+            "production-gap",
+            "--reason",
+            "gap host",
+            "--workload-kind",
+            "sparkrun",
+            "--workload-name",
+            "prod-serve",
+            "--workload-stop",
+            "stop-serve",
+            "--workload-gone-check",
+            "true",
+            "--workload-start",
+            "start-serve",
+            "--workload-healthy-check",
+            "true",
+        )
+        self.assertEqual(rc, 0, spec_out)
+        gap_fence = json.loads(spec_out)["fence"]["id"]
+        anchor = datetime.now(timezone.utc).replace(hour=22, minute=0, second=0, microsecond=0)
+        day = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[anchor.weekday()]
+        rc, g_out = self._run_cli(
+            "fleet",
+            "gap",
+            "add",
+            "--fence",
+            gap_fence,
+            "--start",
+            anchor.isoformat(),
+            "--end",
+            (anchor + timedelta(hours=8)).isoformat(),
+            "--days",
+            day,
+            "--from",
+            "22:00",
+            "--to",
+            "06:00",
+            "--tz",
+            "UTC",
+            "--until",
+            (anchor + timedelta(days=7)).isoformat(),
+            "--reason",
+            "cli recurrence",
+        )
+        self.assertEqual(rc, 0, g_out)
+        gap = json.loads(g_out)["gap"]
+        self.assertEqual(gap["weekdays"], [anchor.weekday()])
+        self.assertEqual(gap["recur_start"], "22:00")
+        self.assertEqual(gap["recur_end"], "06:00")
+        self.assertEqual(gap["timezone"], "UTC")
+        self.assertAlmostEqual(gap["start_at"], anchor.timestamp(), places=3)
+        self.assertEqual(gap["creator"], "operator")
+
+        rc, l_out = self._run_cli("fleet", "gap", "list")
+        self.assertEqual(rc, 0, l_out)
+        listed = json.loads(l_out)
+        self.assertEqual([row["id"] for row in listed["gaps"]], [gap["id"]])
+        self.assertEqual([row["action"] for row in listed["gap_audit_log"]], ["created"])
+
+        rc, c_out = self._run_cli("fleet", "gap", "cancel", gap["id"], "--reason", "storm")
+        self.assertEqual(rc, 0, c_out)
+        self.assertEqual(json.loads(c_out)["gap"]["cancel_reason"], "storm")
+        self.assertEqual(
+            self._run_cli("fleet", "unfence", "--lease-id", gap_fence, "--reason", "done", "--force")[0],
+            0,
+        )
+
         # discover, receipts, pr, export
         self.assertEqual(self._run_cli("discover")[0], 0)
         self.assertEqual(self._run_cli("receipts", "list")[0], 0)
