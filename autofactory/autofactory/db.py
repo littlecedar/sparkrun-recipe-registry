@@ -1182,6 +1182,9 @@ class FactoryDB:
         self.item_budget_defaults = normalize_item_budget(fallback=item_budget_defaults)
         # Read live so a Budget-tab edit applies to the next item creation.
         self.item_budget_provider = item_budget_provider
+        # The live gate autonomy policy, read when a gate is about to be written
+        # (see autonomy.creation_decision). None keeps today's pending-gate path.
+        self.gate_creation_policy: Any = None
         self._local = threading.local()
         self._conn_lock = threading.Lock()
         self._connections: set[sqlite3.Connection] = set()
@@ -4403,7 +4406,7 @@ class FactoryDB:
         actor: str = "system",
         pause_item: bool = True,
         initial_status: GateStatus | str = GateStatus.PENDING,
-    ) -> Gate:
+    ) -> Gate | None:
         gtype = GateType(gate_type)
         open_status = GateStatus(initial_status)
         if open_status not in (GateStatus.PENDING, GateStatus.DEFERRED):
@@ -4422,6 +4425,13 @@ class FactoryDB:
             gate_item = self.get_item(item_id)
             if gate_item is not None and gate_item.kind is ItemKind.REPIN:
                 payload["repin"] = repin.evidence(self, gate_item)
+        # Read the live policy before the write lock: a deferred or technical
+        # gate never consults it.
+        policy_snapshot = (
+            self._gate_policy_snapshot()
+            if open_status is GateStatus.PENDING
+            else None
+        )
 
         with self.transaction() as conn:
             if conn.execute("SELECT 1 FROM gates WHERE id = ?", (item_id,)).fetchone():
@@ -4460,6 +4470,35 @@ class FactoryDB:
                 "model_card_url": model_card_url(item_row["model_repo"]),
             }
             merged_details = {**identity, **payload}
+
+            creation = None
+            if policy_snapshot is not None:
+                from . import autonomy
+
+                try:
+                    creation = autonomy.creation_decision(
+                        self, gtype, clean_summary, merged_details, policy=policy_snapshot
+                    )
+                except Exception:  # noqa: BLE001 - a bad policy read keeps today's path
+                    logging.getLogger(__name__).exception(
+                        "gate creation autonomy failed; writing the gate"
+                    )
+                    creation = None
+            if creation is not None and creation.bypass and creation.decision is not None:
+                # The enabled class resolved the question before it became a
+                # gate: one item event records the decision and its evidence,
+                # and the item moves in this same transaction.
+                if not self._auto_approval_recorded(
+                    conn,
+                    item_id,
+                    gtype,
+                    str(item_row["stage"]),
+                    str(item_row["status"]),
+                ):
+                    self._record_creation_approval(
+                        conn, item_row, gtype, creation, merged_details, actor=actor
+                    )
+                return None
 
             now = utc_now_iso()
             try:
@@ -4523,8 +4562,145 @@ class FactoryDB:
                 actor,
                 {"item_id": item_id, "gate_type": gtype.value, "summary": clean_summary},
             )
+            if creation is not None and creation.enabled:
+                # The class is on but the evidence refused: the gate carries the
+                # same named refusal the next resolver pass would record.
+                self._insert_event(
+                    conn,
+                    "gate",
+                    resolved_id,
+                    "gate.auto_resolve_skipped",
+                    actor,
+                    {
+                        "gate_id": resolved_id,
+                        "item_id": item_id,
+                        "gate_type": gtype.value,
+                        "reason": creation.reason,
+                    },
+                )
             row = conn.execute("SELECT * FROM gates WHERE id = ?", (resolved_id,)).fetchone()
             return _row_to_gate(row)
+
+    def _gate_policy_snapshot(self) -> Any:
+        """The live policy provider's snapshot, or None to keep today's path."""
+        provider = self.gate_creation_policy
+        if provider is None:
+            return None
+        try:
+            return provider()
+        except Exception:  # noqa: BLE001 - an unreadable policy keeps today's path
+            logging.getLogger(__name__).exception(
+                "gate creation policy read failed; writing the gate"
+            )
+            return None
+
+    def _auto_approval_recorded(
+        self,
+        conn: sqlite3.Connection,
+        item_id: str,
+        gtype: GateType,
+        stage: str,
+        status: str,
+    ) -> bool:
+        """True when this decision is already recorded or its effect is in place.
+
+        The key is the gate type plus the stage the question was asked at, so
+        two racing handlers submit the same decision once; an item already
+        sitting at the recorded target is never advanced twice.
+        """
+        from . import autonomy
+
+        rows = conn.execute(
+            """
+            SELECT payload_json FROM events
+            WHERE entity_type = 'item' AND entity_id = ? AND event_type = ?
+            ORDER BY id DESC LIMIT 50
+            """,
+            (item_id, autonomy.GATE_BYPASS_EVENT),
+        ).fetchall()
+        for row in rows:
+            try:
+                recorded = json.loads(row["payload_json"] or "{}")
+            except ValueError:
+                continue
+            if not isinstance(recorded, dict):
+                continue
+            if str(recorded.get("gate_type") or "") != gtype.value:
+                continue
+            if str(recorded.get("from_stage") or "") == stage:
+                return True
+            if (
+                str(recorded.get("to_stage") or "") == stage
+                and str(recorded.get("to_status") or "") == status
+            ):
+                return True
+        return False
+
+    def _record_creation_approval(
+        self,
+        conn: sqlite3.Connection,
+        item_row: sqlite3.Row,
+        gtype: GateType,
+        creation: Any,
+        details: dict[str, Any],
+        *,
+        actor: str,
+    ) -> None:
+        """Record the creation-time approval and move the item in this transaction."""
+        from . import autonomy
+
+        item_id = str(item_row["id"])
+        extra = dict(creation.details or {})
+        recommendation = str(
+            extra.get("recommendation") or details.get("recommendation") or ""
+        )
+        self._insert_event(
+            conn,
+            "item",
+            item_id,
+            autonomy.GATE_BYPASS_EVENT,
+            actor,
+            {
+                "gate_type": gtype.value,
+                "class": creation.subject,
+                "decision": creation.decision.value,
+                "recommendation": recommendation,
+                "evidence": details,
+                "details": extra,
+                "policy": {"auto_approve": True, "class": creation.subject},
+                "from_stage": str(item_row["stage"]),
+                "to_stage": creation.next_stage,
+                "to_status": creation.next_status,
+                "at": utc_now_iso(),
+            },
+        )
+        held = conn.execute(
+            """
+            SELECT 1 FROM gates
+            WHERE item_id = ? AND status IN ('pending', 'deferred')
+            LIMIT 1
+            """,
+            (item_id,),
+        ).fetchone()
+        if held is not None or not creation.next_status:
+            # Another gate holds the item; the policy pass applies the recorded
+            # target the moment that gate clears.
+            return
+        try:
+            with self.transaction():
+                self.transition_item(
+                    item_id,
+                    to_stage=creation.next_stage or None,
+                    to_status=creation.next_status,
+                    actor=actor,
+                    reason=f"auto-approved {creation.subject} at gate creation"[:300],
+                )
+        except (ConflictError, InvalidTransitionError):
+            logging.getLogger(__name__).warning(
+                "auto-approved %s gate for %s could not move the item yet",
+                creation.subject,
+                item_id,
+            )
 
     def get_gate(self, gate_id: str) -> Gate | None:
         row = self._conn().execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
@@ -4885,13 +5061,28 @@ class FactoryDB:
                     ItemStatus.DONE,
                 )
                 if remaining_gate is None or not resuming:
-                    self.transition_item(
-                        current.item_id,
-                        to_stage=next_item_stage,
-                        to_status=next_item_status,
-                        actor=clean_actor,
-                        reason=f"gate {gate_id} {target_decision.value}: {note}".strip(),
-                    )
+                    applied = False
+                    if (
+                        remaining_gate is None
+                        and target_decision is GateStatus.APPROVED
+                    ):
+                        # A creation-time approval deferred because this gate
+                        # held the item now takes its own recorded target.
+                        from . import autonomy
+
+                        applied = bool(
+                            autonomy.apply_deferred_auto_approvals(
+                                self, item_ids={current.item_id}, actor=clean_actor
+                            )
+                        )
+                    if not applied:
+                        self.transition_item(
+                            current.item_id,
+                            to_stage=next_item_stage,
+                            to_status=next_item_status,
+                            actor=clean_actor,
+                            reason=f"gate {gate_id} {target_decision.value}: {note}".strip(),
+                        )
             # A resolved owner decision must never leave a support row parked in
             # awaiting_approval: another unresolved gate skips the transition above.
             self.repair_awaiting_without_owner_gate(

@@ -1,6 +1,6 @@
 <section class="gate-section gate-section-autonomy" id="gate-autonomy" aria-labelledby="gate-autonomy-heading">
   <h3 id="gate-autonomy-heading">Gate autonomy</h3>
-  <p class="meta">Switches apply to the owner gate types below. The re-pin class also promotes executable re-pin cards out of Discovery; every other discovery candidate is always your decision.</p>
+  <p class="meta">Switches apply to the owner gate types below. The re-pin class also promotes executable re-pin cards out of Discovery; every other discovery candidate is always your decision.{% if autonomy_panel.bypasses_today %} {{ autonomy_panel.bypasses_today }} owner gate(s) were approved at creation today, so they never entered the approval queue.{% endif %}</p>
   {% if autonomy_error %}<p class="status-err" role="alert">{{ autonomy_error }}</p>{% endif %}
   {% if autonomy_panel.available %}
   {% if autonomy_panel.file_error %}<p class="status-err" role="alert">Policy file problem: {{ autonomy_panel.file_error }} The switches show the last good policy; fix or remove the file before changing one.</p>{% endif %}
@@ -12,6 +12,7 @@
       <span class="field-value">
         <span class="badge {% if row.on %}ok{% else %}warn{% endif %} status-indicator">{% if row.on %}on{% else %}off{% endif %}</span>
         {% if row.on %}{{ row.on_text }}{% else %}{{ row.off_text }}{% endif %}
+        {% if row.bypassed_today %}<span class="meta">Auto-approved {{ row.bypassed_today }} today without entering the queue.</span>{% endif %}
         <form class="autonomy-form" method="post" action="{% url 'board_gate_autonomy' %}">
           {% csrf_token %}
           <input type="hidden" name="next" value="{{ request.path }}" />
@@ -36,6 +37,7 @@
           <span class="badge {% if row.on %}ok{% else %}warn{% endif %} status-indicator">{% if row.on %}on{% else %}off{% endif %}</span>
           {{ row.enables }}
           <span class="meta">{{ row.note }}</span>
+          {% if row.bypassed_today %}<span class="meta">Auto-approved {{ row.bypassed_today }} today without entering the queue.</span>{% endif %}
           {% if row.name == "ambiguity" %}
           <span class="meta" data-ambiguity-holdings>
             {% if row.held_count %}Held now ({{ row.held_count }}): {% for title in row.held_titles %}{{ title }}{% if not forloop.last %}, {% endif %}{% endfor %}{% if row.held_more %} and {{ row.held_more }} more{% endif %}

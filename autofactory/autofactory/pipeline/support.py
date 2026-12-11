@@ -586,8 +586,11 @@ def _open_owner_card(
     *,
     details: dict[str, Any],
     actor: str,
-) -> Gate:
+) -> Gate | None:
     """Open an owner card, or merge the need into the item's one open owner card.
+
+    ``None`` means creation-time autonomy resolved the need: the item advanced
+    (or holds a recorded decision) and no card exists to merge into.
 
     Every card asks one short sentence naming the concrete spend; the rationale
     goes to ``why`` and operational instructions never appear as owner text.

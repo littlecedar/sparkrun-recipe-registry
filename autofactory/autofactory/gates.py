@@ -419,8 +419,13 @@ def open_gate(
     actor: str = "system",
     pause_item: bool = True,
     initial_status: GateStatus | str = GateStatus.PENDING,
-) -> Gate:
-    """Open an owner gate (pending) or an explicitly deferred gate."""
+) -> Gate | None:
+    """Open an owner gate (pending) or an explicitly deferred gate.
+
+    ``None`` means the live autonomy policy resolved the gate at creation:
+    the item advanced (or has a recorded decision waiting on another gate) and
+    no gate row exists. A deferred or technical gate is always written.
+    """
     return db.open_gate(
         item_id,
         gate_type,
@@ -522,6 +527,8 @@ def open_technical_gate(
         # delegate to, so the card is owner-pending instead of deferred.
         initial_status=GateStatus.PENDING if support_source else GateStatus.DEFERRED,
     )
+    if gate is None:  # a technical gate is never auto-approved at creation
+        raise RuntimeError("a technical gate is never bypassed by gate autonomy")
     if support_source:
         db.annotate_gate(
             gate.id,
@@ -630,6 +637,8 @@ def open_budget_overage_gate(
         details=details,
         actor=actor,
     )
+    if gate is None:  # origin=item_budget is never auto-approved
+        raise RuntimeError("an item-budget gate is never bypassed by gate autonomy")
     db.append_event(
         "item",
         item.id,
@@ -681,7 +690,7 @@ def open_technical_escalation(
     if options is not None:
         merged["agent_options"] = [str(opt)[:500] for opt in list(options)[:10]]
     merged["tier_history"] = list(tier_history or [])
-    return db.open_gate(
+    gate = db.open_gate(
         item_id,
         gate_type,
         summary,
@@ -689,6 +698,9 @@ def open_technical_escalation(
         actor=actor,
         pause_item=True,
     )
+    if gate is None:  # a tier-3 technical escalation is never auto-approved
+        raise RuntimeError("a technical escalation is never bypassed by gate autonomy")
+    return gate
 
 
 def _delegated_item_for_gate(db: Any, gate: Gate) -> Item | None:

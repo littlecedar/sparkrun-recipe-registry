@@ -1101,6 +1101,7 @@ def _autonomy_panel() -> dict[str, Any]:
             "available": False,
             "file_error": "",
             "ignored_keys": [],
+            "bypasses_today": 0,
             "rows": [],
             "class_groups": [],
         }
@@ -1118,6 +1119,7 @@ def _autonomy_panel() -> dict[str, Any]:
         "available": True,
         "file_error": str(view.get("file_error") or ""),
         "ignored_keys": list(view.get("ignored_keys") or []),
+        "bypasses_today": int(view.get("bypasses_today") or 0),
         "rows": rows,
         "class_groups": class_groups,
     }
