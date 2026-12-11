@@ -544,6 +544,37 @@ gated on the dispatch pause: it deletes nothing live.
   line, `receipt.recorded` and `gc.receipt_purged` events, the stage runs, the item row and the PR.
   Dismissal is fully reversible.
 
+## 6d. Watch decisions
+
+The `watch` scheduled task still runs report-only: it records and closes findings, repairs nothing,
+and spends nothing. On an explicit acting pass, each repairable finding (a stalled item, a dead run,
+an orphan lease, a broken cadence) gets one bounded `omp` turn that may pick the finding's one
+allowed repair or decline. The call cannot invent a repair, dispatch work, resume the scheduler, or
+change a budget or a gate. A decline, a refused answer, or a bound kill leaves the row open, and the
+existing two-agent escalation applies.
+
+- **Bounds live under `[watch.decisions]`** in `config.toml`: `timeout_s` (900), `budget_usd`
+  (0.25 per decision), and `pass_budget_usd` (1.00 per pass). There is no count. A misspelled key,
+  a non-positive bound, or a pass budget below one decision refuses service start, so a typo cannot
+  remove a bound.
+- **A pass stops on money, not on a row count.** Before each decision it reserves one worst-case
+  decision; when the remainder cannot pay one more it stops, and the report carries
+  `decisions_stopped: "pass_budget"`, the amount spent, and the rows left. A turn that exceeds its
+  time or money ceiling repairs nothing, keeps the row open, and records `timeout` or
+  `budget_exceeded` on the run and on the finding row.
+- **Every call is in the money record.** It is a `stage_runs` row with `stage='watch'` and
+  `run_kind='watch'` on the finding's work card, finished with the reported cost, model, provider,
+  and the decision in `output`. A finding with no work card (a scheduled task's cadence, a lease
+  whose item is missing) keeps the deterministic allowlist instead, so it costs nothing.
+- **The command line decides too.** `autofactory watch run --apply` builds the same runner and live
+  role store the daemon builds; `watch run` without `--apply` is the report-only pass.
+- **Configuration notices are inert.** `role_default_fallback` (seven standing warnings on a fresh
+  install, naming the generic default), `role_default_missing` (informational), and
+  `stage_budgets_unconfigured` (informational) never repair, escalate, or call a model.
+- **Before deploying:** back up `factory.db` (`.backup`). The run table is rebuilt once on the next
+  start to accept the `watch` stage and run kind; rows are preserved, and no step budget value
+  changes, so no config retune is needed.
+
 ## 7. Versioning & Releases
 
 - Check the running build with `./autofactory/bin/autofactory --version`; the

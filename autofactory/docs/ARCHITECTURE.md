@@ -472,12 +472,43 @@ board. The deploy command is the only writer that clears the marker; no worker m
 it. The manual `autofactory deploy check` command still runs the recorded-head comparison for an
 operator, with exit codes 0 up to date, 1 pending, 2 cannot prove.
 
+#### Per-worker model slots (`roles.py`, `<state_dir>/omp-roles.json`)
+
+Thirteen workers ask `omp` to think for them, and each runs on a named slot (`@task`, `@plan`, …).
+`config.toml` stays the hand-edited baseline; the roles page writes choices only, never resolved
+values, to the live file `<state_dir>/omp-roles.json` (atomic tmp + `os.replace`, mtime/size
+guarded, last-good choices kept and the error surfaced when the file is malformed). Resolution is
+re-read per command build, so a change needs no daemon restart, and runs highest layer first:
+
+1. the per-step choice (`stage.<name>`);
+2. the work-stream default (`track.production`, `track.support`) for the eight stream-bound
+   workers;
+3. the screen's global default (`default`);
+4. a `config.toml` per-step pin, or the code exception (`resolver_review` → `@plan`);
+5. the config default (`omp.default_model`, shipped as `@task`);
+6. nothing, so no `--model` is passed and `omp`'s own slots apply.
+
+The stream table is written by hand, and a guard test asserts its union equals the stage registry's
+key set exactly once each: production `discovery`, `fit`, `preprod`, `inclusion`; support `backlog`,
+`researching`, `authoring`, `verifying`; no stream `troubleshooting`, `updates`, `watch`,
+`resolver`, `resolver_review`. The reviewer never inherits the overlay's global default — reviewer
+independence must survive one global choice — so a single global slot cannot make the resolver and
+reviewer identical; a genuinely equal pair is still refused at write time, naming the pair.
+
+The dropdown list is `omp`'s own slot table (`omp config get modelRoles --json`), offered as
+`@name` and labelled with the concrete model, cached twelve hours with one refresh endpoint that
+the page, the command line, and the terminal screen share (a failed query is surfaced, and saving
+still works). A write refuses an unknown key, stream, or step by name, an empty value, a slot the
+catalog does not list, and the equal resolver/reviewer pair. `GET`/`PUT /api/roles` and
+`POST /api/roles/refresh` back the page; `autofactory roles --set default=…|track.k=…|stage.k=…`
+is the command line, and `/api/status` carries `budgets_configured`.
+
 #### Headless watch (`watch/`, `scheduled.py`, schema v16)
 
 The `watch` scheduled task (300 s, 300 s timeout, due at startup) runs one deterministic pass; it
 is not gated on the dispatch pause. `watch/handler.py` builds a plain snapshot from the store, the
-state files, the run ladder and the log reader, then `watch/detectors.py` evaluates seventeen pure
-rules over it:
+state files, the run ladder, the log reader, and the resolved role settings, then
+`watch/detectors.py` evaluates twenty pure rules over it:
 `stalled_item` (active, no open run, no gate, 20 min), `dead_run` (evidence verdicts only),
 `repeat_failure` (stage + error class + first-line hash, 3 in 6 h), `loop` (one stage 3 times in
 6 h without a terminal state), `orphan_lease` (terminal/missing item, or expired and held empty),
@@ -502,7 +533,13 @@ run is live for it; a drain fence with no recorded actor is a warning. Evidence 
 actor, reason and age. `flaky_gate` reads the GitHub Actions API (one runs query per head sha, at
 most five heads per pass, `per_page=20`, the same `gh` token path) and reports a `warn` per
 distinct (job name, test id) whose job failed or was cancelled and then succeeded for the same
-head; an API failure logs as no evidence, never a finding. An operator silence is a file, not a
+head; an API failure logs as no evidence, never a finding. Three configuration notices close the
+list, all inert (never repaired, never escalated, never a model call): `role_default_fallback`
+(one standing warning per missing role setting — a stream row while any of its steps falls through,
+then one per streamless step; seven on a fresh install, each naming the generic default, and none
+for a step inheriting a configured stream), `role_default_missing` (informational, one row per
+worker that resolves to no slot at all), and `stage_budgets_unconfigured` (informational, one row
+while no `[omp.stages.<name>]` budget is written). An operator silence is a file, not a
 schema: `<state_dir>/watch-suppressions.json` maps a finding key to
 `{until, reason, actor, added_at}`, edited by `autofactory watch suppress|unsuppress|suppressions`
 (atomic write, mode 600). The pass reads it once, prunes expired entries with one log line, never
@@ -544,7 +581,24 @@ run, not already queued), `fail_dead_run` (evidence `dead` or `stalled` only), `
 (item terminal/missing, or expired with no workload; never a fence) and `fail_cadence` (next run
 before the recorded failure) — and every applied repair writes its evidence to the event log. Repairs
 are off in the scheduled task until a live report-only pass is compared with the thread that
-motivated it. Everything else opens one resolver pair per finding key (`watch:<key>` family,
+motivated it. On an explicit acting pass with an `omp` runner, the four repairable detectors instead
+get one bounded decision turn each (`watch/decisions.py`, prompt `prompts/watch.md`): the model may
+pick the finding's one allowed repair or decline, and the repair still checks its own precondition
+and may refuse. The answer is validated strictly (`finding_key`, `action`, `reason`, `evidence_keys`,
+`confidence`; anything else refused), and the row-specific checks — the key names this row, the
+action is the one its detector allows — refuse a foreign answer without repairing. A decline, a
+bound kill, or a refusal leaves the row open and the existing two-agent escalation applies. Each
+call is a `run_kind='watch'`, `stage='watch'` stage run on the finding's work card, finished with
+its cost, model and provider and the decision in `output`; a finding with no work card (a scheduled
+task's cadence, a lease whose item is missing) keeps the deterministic allowlist, which spends
+nothing. Bounds come from `[watch.decisions]`, never a count: `timeout_s` and `budget_usd` per
+decision, `pass_budget_usd` per pass. A pass reserves one worst-case decision before spending on it
+and stops before the next row when the remainder cannot pay one more, recording
+`decisions_stopped: "pass_budget"`, the amount spent and the rows left. A decision over time or
+money repairs nothing, keeps the row open, and records which bound was hit on the run and on the
+finding row. The timer never decides: `apply_repairs=False` makes zero calls and spends nothing.
+The findings report is written before the loop so the decision turn reads the pass it is judging.
+Everything else opens one resolver pair per finding key (`watch:<key>` family,
 turn ceilings from `[resolver]`, `structural_change` untouched). A never-started pair retires with
 its finding; once a turn has started the pair owns closure (`_anomaly_clear` ignores `watch:`
 families, which the daemon's four triggers cannot speak for), so a log signature merely aging out
@@ -552,7 +606,8 @@ of its window cannot abort a live case. Every pass writes
 `sessions/watch/<run_id>/{report.json,run.log}` and rewrites `sessions/watch/latest.json`
 atomically, so a consumer that is not a browser never scans run directories.
 `autofactory watch run [--dry-run|--apply]`, `watch findings` and `watch escalate <key>` run
-in-process against the live store; `GET /api/watch?state=` and the read-only Watch page list
+in-process against the live store with the same runner and live role store the daemon builds, so
+`--apply` can decide; `GET /api/watch?state=` and the read-only Watch page list
 findings and expose run-now and escalate.
 
 #### Recipe-updates census (`pipeline/updates.py`, `tools/recipe-updates.py`)
@@ -675,6 +730,9 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
   - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).
   - `[watch]`: `shared_checkout_path` (default `~/src/sparkrun-recipe-registry`); the
     `shared_checkout_off_main` detector reads its branch and dirty count and never writes.
+    `[watch.decisions]` bounds one decision turn and one acting pass: `timeout_s` (900),
+    `budget_usd` (0.25 per decision), `pass_budget_usd` (1.00 per pass); unknown keys, a
+    non-positive bound, or a pass budget below one decision refuse service start.
   - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s` (accepted but ignored; the hourly `discovery` scheduled task is the sole driver), `max_parallel_runs`, `pool_capacity` (64; the worker pool size and live-cap ceiling, refused below `max_parallel_runs`), `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`, `support_dispatch` (default true), `support_max_runs` (1), `support_starvation_s` (900), `support_max_stage_runs` (6), `support_max_episode_cost_usd` (10), `support_verification_boot` (true), and `[scheduler.intake]` (`enabled` false until a human turns it on, `per_tick` 1, `per_day` 8, `max_in_flight` 8, `kinds` = `model`/`runtime`/`combo`/`repin`/`maintenance`, `min_age_s` 3600; unknown or `merge_pr` kinds are refused), and `[scheduler.repin]` (`per_tick`, `per_day`, `max_in_flight`; `0` = no ceiling and the shipped default, so promotion is budget-driven — it stops when the spend budget's remaining money cannot cover the next item's expected cost, or is unknown; a negative, a per-tick above a non-zero per-day, or an unknown key is refused rather than clamped, and each ceiling also has one env override — `AUTOFACTORY_REPIN_PER_TICK`, `AUTOFACTORY_REPIN_PER_DAY`, `AUTOFACTORY_REPIN_MAX_IN_FLIGHT` — which wins over the file and is reported with its source in `/api/status` and in a `cap_in_flight` refusal). Set `support_dispatch=false` to disable support dispatch without touching the production pipeline.
   - `[gates]`: `[gates.auto_approve]` per-type initial defaults (`post_fit`, `license_unlock`, `asset_acquisition`, `ship_or_retire`, `failure_triage`; missing entry = `true`); the live switch is `<state_dir>/gate-autonomy.json`. Unknown keys/types are refused.
   - `[sparkrun]`: `binary`, optional `home_override`.
@@ -705,7 +763,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `leases` | Atomic multi-rank reservations & permanent fences | `CHECK` binding `purpose='fence' <=> permanent=1 AND expires_at IS NULL`; fail-closed overlap check blocking acquisition against any unreleased lease (live, fenced, or expired-unreaped); production fences require `forced=True` to release |
 | `reservations` | Pending fleet claims above ordinary dispatch | `node_ids_json` (explicit set) or `node_cost * count`; `lease_ids_json` records each incremental hold; rank is `node_count DESC, requested_at ASC, id ASC` (total order); TTL expiry releases unlaunched holds and leaves boot-held leases to the verified reaper |
 | `fence_audit_log` | Permanent record of every fence/unfence action | `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing strict append-only immutability |
-| `stage_runs` | Per-attempt execution ledger (`omp`, `ssh_exec`, `git_pr`; `run_kind` `stage`/`triage`; `stage` covers production and support stages) | Records attempt number, status, cost (`cost_usd`), token counts, the omp `model`/`provider` attribution, output JSON, log path, and error taxonomy; triage turns are addressable rows with `run_kind='triage'` and a live transcript path; v8 widened the `stage` CHECK so support turns and support triage are recorded; v13 adds `model`/`provider` (empty on old rows, filled for new turns) and `idx_stage_runs_started` for windowed spend queries |
+| `stage_runs` | Per-attempt execution ledger (`omp`, `ssh_exec`, `git_pr`; `run_kind` `stage`/`triage`/`watch`; `stage` covers production and support stages plus the `watch` decision stage) | Records attempt number, status, cost (`cost_usd`), token counts, the omp `model`/`provider` attribution, output JSON, log path, and error taxonomy; triage turns are addressable rows with `run_kind='triage'` and a live transcript path; a watch decision is a `run_kind='watch'`, `stage='watch'` row on the finding's work card, priced and attributed, so the pass spend is in the money record; v8 widened the `stage` CHECK so support turns and support triage are recorded, and the same guarded rebuild widens it once more for `watch`; v13 adds `model`/`provider` (empty on old rows, filled for new turns) and `idx_stage_runs_started` for windowed spend queries. No card may hold the `watch` stage: `TRACK_STAGES` omits it and the items `CHECK` refuses it |
 | `scheduled_tasks` | In-daemon periodic work (handler key, interval, timeout, last outcome) | `interval_s >= 60`, `timeout_s > 0`, `failures >= 0`; `claim_holder`/`claim_proc`/`claim_started_at` take the row in one `BEGIN IMMEDIATE` transaction; a live process signature is never displaced, a dead one is recovered at startup with `next_run_at=now` |
 | `receipts` | Performance Assessment measurement artifacts | Links `item_id`, `stage_run_id`, hosts, task ID, image digest, model revision, TTR, boot/OOM verdicts, structured throughput/quality/metrics payloads, and field-verified `measured` flag |
 | `watch_findings` | Persisted headless-watch findings (schema v16) | `key` is `sha1(detector\|subject\|signature)[:12]`; `severity` and `state` are strict `CHECK`s; a repeat sighting updates one row while `first_seen` stays, and a changed signature opens a new key |
@@ -748,7 +806,7 @@ is not gated on the dispatch pause (it deletes nothing live).
 | `db.py` | 1 | SQLite WAL schema, migrations, transactions, CAS, track-aware transitions and reassessment, item `source`/`shipped_at`, 7-day Shipped retention queries, DAG queries, gate/lease/audit invariants | Scheduling policy or remote execution |
 | `gates.py`, `autonomy.py` | 1 | Gate classification/delegation lifecycle; per-type and per-decision-class owner-gate autonomy (switch file, fail-closed resolver, audited switches; the resolver composes with the spend budget as a suppress-only layer) | Scheduling policy or remote execution |
 | `spend.py` | 4 | Spend ledger windows: `spend-budget.json` store, measured/committed state, scope limits, node-hours, projection, SVG geometry, explicit transcript backfill | Pricing guesses, LLM calls, or direct dispatch |
-| `watch/*` | 7 | Evidence ladder, the log reader, seventeen pure detectors (thirteen board, four log), the four allowlisted repairs, the pass handler (dedupe/close/repair/escalate), per-run reports and `latest.json` | Dispatch, resume, retirement, budgets, gates, repository edits, deploy, arming |
+| `watch/*` | 7 | Evidence ladder, the log reader, twenty pure detectors (sixteen board, four log; three of the board rules are inert configuration notices), the four allowlisted repairs, the decision turn, the pass handler (dedupe/close/repair/decide/escalate), per-run reports and `latest.json` | Dispatch, resume, retirement, budgets, gates, repository edits, deploy, arming |
 | `containerbuild.py` | 1 | Executable container builds: anonymous registry discovery/reuse, one leased free node, arm64 `docker build`/push from the item branch, public visibility + missing-scope diagnosis, anonymous pull probe, digest pin and build receipt | Build recipes or mutate the registry's contents beyond visibility |
 | `ssh.py` | 2 | Non-interactive batch SSH execution (`no_probe` isolation) and `tar`-over-SSH bundle/receipt transfers | Cluster scheduling decisions |
 | `fleet.py`, `guardrails.py` | 2 | Live Docker occupancy, `ss` port checks, BeeGFS residency, `sparkrun daemon status/resources` dead-owner claim reconciliation, `.30` waiver proof | Writing leases or launching jobs |

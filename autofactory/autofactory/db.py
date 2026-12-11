@@ -207,7 +207,8 @@ CREATE TABLE IF NOT EXISTS {table} (
 """
 
 # Single DDL source for the stage_runs table: the v8 migration rebuilds it under
-# a temporary name to widen the stage CHECK to support stages.
+# a temporary name to widen the stage CHECK to support stages, and the same
+# rebuild carries the ``watch`` decision stage and run kind on an older table.
 _STAGE_RUNS_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS {table} (
   id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
@@ -215,10 +216,10 @@ CREATE TABLE IF NOT EXISTS {table} (
   stage TEXT NOT NULL CHECK(stage IN (
     'discovery','fit_assessment','pre_production',
     'performance_assessment','inclusion_assessment',
-    'backlog','researching','authoring','verifying','done','retired')),
+    'backlog','researching','authoring','verifying','done','retired','watch')),
   attempt INTEGER NOT NULL CHECK(attempt >= 1),
   runner_kind TEXT NOT NULL CHECK(runner_kind IN ('omp','ssh_exec','git_pr')),
-  run_kind TEXT NOT NULL DEFAULT 'stage' CHECK(run_kind IN ('stage','triage')),
+  run_kind TEXT NOT NULL DEFAULT 'stage' CHECK(run_kind IN ('stage','triage','watch')),
   status TEXT NOT NULL CHECK(length(trim(status)) > 0),
   started_at TEXT NOT NULL,
   finished_at TEXT NOT NULL DEFAULT '',
@@ -1235,11 +1236,14 @@ class FactoryDB:
             conn.execute("PRAGMA foreign_keys = ON")
 
     def _migrate_stage_runs_support_stages(self, conn: sqlite3.Connection) -> None:
-        """Rebuild a pre-v8 stage_runs table whose stage CHECK omits support stages."""
+        """Rebuild a stage_runs table whose CHECK omits support stages or ``watch``."""
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'stage_runs'"
         ).fetchone()
-        if row is None or "'backlog'" in str(row["sql"]):
+        sql = str(row["sql"]) if row is not None else ""
+        # Both widened values must be present: a v8 table already carries the
+        # support stages but not the watch decision stage or run kind.
+        if row is None or ("'backlog'" in sql and "'watch'" in sql):
             return
         old_columns = [
             str(r["name"]) for r in conn.execute("PRAGMA table_info(stage_runs)").fetchall()
@@ -1303,7 +1307,7 @@ class FactoryDB:
             if "run_kind" not in stage_cols:
                 c.execute(
                     "ALTER TABLE stage_runs ADD COLUMN run_kind TEXT NOT NULL DEFAULT 'stage' "
-                    "CHECK(run_kind IN ('stage','triage'))"
+                    "CHECK(run_kind IN ('stage','triage','watch'))"
                 )
             if "model" not in stage_cols:
                 c.execute(
@@ -5540,8 +5544,8 @@ class FactoryDB:
             raise ValueError("attempt must be >= 1")
         resolved_id = run_id.strip() if run_id is not None else _new_id("run")
         clean_run_kind = str(run_kind).strip()
-        if clean_run_kind not in {"stage", "triage"}:
-            raise ValueError("run_kind must be 'stage' or 'triage'")
+        if clean_run_kind not in {"stage", "triage", "watch"}:
+            raise ValueError("run_kind must be 'stage', 'triage', or 'watch'")
         now = utc_now_iso()
 
         with self.transaction() as conn:

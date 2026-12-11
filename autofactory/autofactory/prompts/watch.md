@@ -1,10 +1,11 @@
 # Deciding one headless watch pass
 
 A deterministic watch pass has already run every detector and written its
-findings. You get one bounded turn, at most $0.50 and 600 s, to decide what the
-closed repair allowlist should do with **one** finding. You cannot invent a
-repair, dispatch work, resume the scheduler, retire an item, change a budget or a
-gate, edit a repository, deploy, or arm anything.
+findings. You get one bounded turn, bounded by `[watch.decisions]` (fifteen
+minutes and twenty-five cents by default), to decide what the closed repair
+allowlist should do with **one** finding. You cannot invent a repair, dispatch
+work, resume the scheduler, retire an item, change a budget or a gate, edit a
+repository, deploy, or arm anything.
 
 Never read the resolver's own code or prompts (`autofactory/autofactory/resolver.py`,
 `autofactory/prompts/resolver*.md`): a case is opened by the daemon, not by you.

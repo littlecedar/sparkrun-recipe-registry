@@ -18,9 +18,10 @@ import types
 import unittest
 from unittest import mock
 
+from autofactory import roles
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind, ItemStatus, LeasePurpose, Stage, Track
-from autofactory.watch import repairs
+from autofactory.watch import decisions, repairs
 from autofactory.watch.detectors import (
     Finding,
     aged_gate,
@@ -33,15 +34,18 @@ from autofactory.watch.detectors import (
     loop,
     orphan_lease,
     repeat_failure,
+    role_default_fallback,
+    role_default_missing,
     shared_checkout_off_main,
     flaky_gate,
+    stage_budgets_unconfigured,
     stalled_item,
     suppression_reason,
     stray_pause,
 )
 from autofactory.watch import suppressions
 from autofactory.watch.evidence import collect_run_evidence, classify_flakes, epoch, github_flakes
-from autofactory.watch.handler import escalate_finding, run_watch
+from autofactory.watch.handler import INERT_DETECTORS, escalate_finding, run_watch
 from tests.support import make_test_fleet_config
 
 NOW = 1_800_000_000.0
@@ -597,18 +601,29 @@ class _CFG:
                 turn_growth=1.5, turn_cap=200,
             ),
             paths=types.SimpleNamespace(repo_dir=str(root)),
-            omp=types.SimpleNamespace(stages={}),
-            watch=types.SimpleNamespace(shared_checkout_path=root / "no-checkout"),
+            omp=types.SimpleNamespace(
+                stages={},
+                default_model="@task",
+                configured_models=frozenset(),
+                configured_budgets=frozenset(),
+            ),
+            watch=types.SimpleNamespace(
+                shared_checkout_path=root / "no-checkout",
+                decisions=types.SimpleNamespace(
+                    timeout_s=900, budget_usd=0.25, pass_budget_usd=1.0
+                ),
+            ),
         )
 
 
 class _Ctx:
-    def __init__(self, db, state_dir, clock, cfg=None, transport=None):
+    def __init__(self, db, state_dir, clock, cfg=None, transport=None, omp=None):
         self.db = db
         self.state_dir = state_dir
         self.clock = clock
         self.cfg = cfg
         self.transport = transport
+        self.omp = omp
         self.gc = types.SimpleNamespace(interval_s=3600, enabled=True)
         self.deployed_head = "a" * 40
         self.repo_dir = state_dir
@@ -620,6 +635,48 @@ class _Ctx:
 
     def worktree(self):
         return {"state": "clean"}
+
+
+class _FakeRunner:
+    """A stage runner that records calls and answers with one canned payload."""
+
+    def __init__(self, payload=None, *, cost_usd=0.0, error_class="", returncode=0):
+        self.payload = payload
+        self.cost_usd = cost_usd
+        self.error_class = error_class
+        self.returncode = returncode
+        self.calls: list[dict[str, object]] = []
+
+    def transcript_path(self, stage, run_id, transcript_dir):
+        return Path(transcript_dir) / f"omp-{stage}-{run_id}.jsonl"
+
+    def run_stage(self, stage, **kwargs):
+        from autofactory.omp_runner import OmpRunResult
+
+        self.calls.append({"stage": stage, **kwargs})
+        finding: dict[str, object] = {}
+        block = kwargs.get("context_block")
+        if isinstance(block, str):
+            try:
+                finding = json.loads(block)["findings"][0]
+            except (KeyError, IndexError, TypeError, ValueError):
+                finding = {}
+        payload = self.payload(finding) if callable(self.payload) else self.payload
+        failed = bool(self.error_class) or self.returncode not in (0, None)
+        return OmpRunResult(
+            ok=not failed,
+            stage=stage,
+            returncode=self.returncode,
+            payload={} if failed else dict(payload or {}),
+            cost_usd=self.cost_usd,
+            model="@task",
+            provider="fake",
+            transcript_path=self.transcript_path(
+                stage, kwargs.get("run_id", ""), kwargs.get("transcript_dir", Path("."))
+            ),
+            error_class=self.error_class,
+            error_detail=f"fake failure ({self.error_class})" if failed else "",
+        )
 
 
 class _DBTestCase(unittest.TestCase):
@@ -1182,3 +1239,307 @@ class SuppressionFileTests(unittest.TestCase):
 
 def stat_mode(path):
     return path.stat().st_mode & 0o777
+
+
+class RoleNoticeTests(unittest.TestCase):
+    """The three configuration notices: seven warnings, one budget info, inert."""
+
+    def _settings(self, **overrides):
+        base = {"default_model": "@task", "choices": {}, "configured_budgets": []}
+        base.update(overrides)
+        return {"settings": base}
+
+    def test_fresh_install_is_exactly_seven_warnings_naming_the_default(self):
+        found = role_default_fallback(snapshot(**self._settings()))
+        self.assertEqual(len(found), 7)
+        self.assertEqual({f.detector for f in found}, {"role_default_fallback"})
+        self.assertEqual({f.severity for f in found}, {"warn"})
+        self.assertEqual(
+            {f.subject for f in found},
+            {
+                "track:production",
+                "track:support",
+                *(f"stage:{step}" for step in roles.GLOBAL_ONLY),
+            },
+        )
+        self.assertTrue(all(f.evidence["inherits"] == "@task" for f in found))
+        self.assertEqual(len(roles.GLOBAL_ONLY), 5)
+
+    def test_a_step_inheriting_a_configured_stream_raises_nothing(self):
+        found = role_default_fallback(
+            snapshot(
+                **self._settings(
+                    choices={"track": {"production": "@fast"}, "stage": {}}
+                )
+            )
+        )
+        subjects = {f.subject for f in found}
+        self.assertNotIn("track:production", subjects)
+        self.assertIn("track:support", subjects)
+        self.assertEqual(len(found), 6)
+
+    def test_configuring_a_step_row_removes_its_key(self):
+        found = role_default_fallback(
+            snapshot(**self._settings(choices={"track": {}, "stage": {"watch": "@fast"}}))
+        )
+        self.assertNotIn("stage:watch", {f.subject for f in found})
+        self.assertEqual(len(found), 6)
+
+    def test_no_generic_default_is_the_missing_notice_not_a_fallback(self):
+        snap = snapshot(
+            settings={
+                "default_model": "",
+                "choices": {},
+                "resolved": {"watch": {"slot": "", "source": "none"}},
+                "configured_budgets": ["fit"],
+            }
+        )
+        self.assertEqual(role_default_fallback(snap), [])
+        missing = role_default_missing(snap)
+        self.assertEqual([(f.severity, f.subject) for f in missing], [("info", "stage:watch")])
+        self.assertEqual(stage_budgets_unconfigured(snap), [])
+
+    def test_budget_notice_clears_once_any_budget_is_written(self):
+        empty = stage_budgets_unconfigured(snapshot(**self._settings()))
+        self.assertEqual([(f.severity, f.subject) for f in empty], [("info", "config:omp.stages")])
+        written = stage_budgets_unconfigured(
+            snapshot(**self._settings(configured_budgets=["fit"]))
+        )
+        self.assertEqual(written, [])
+        self.assertEqual(stage_budgets_unconfigured(snapshot()), [], "no settings is no evidence")
+
+    def test_every_notice_is_inert(self):
+        from autofactory.watch.detectors import WATCH_DETECTORS
+
+        self.assertEqual(
+            INERT_DETECTORS,
+            {
+                "role_default_fallback",
+                "role_default_missing",
+                "stage_budgets_unconfigured",
+            },
+        )
+        self.assertTrue(INERT_DETECTORS <= set(WATCH_DETECTORS))
+
+
+class DecisionTests(_DBTestCase):
+    def _ctx(self, runner=None, *, pass_budget=None):
+        ctx = _Ctx(self.db, self.root, lambda: time.time(), _CFG(self.root), omp=runner)
+        if pass_budget is not None:
+            ctx.cfg.app.watch.decisions.pass_budget_usd = pass_budget
+        return ctx
+
+    def _persist(self, report_only=True):
+        result = run_watch(
+            self._ctx(), dry_run=False, apply_repairs=False, escalate=False
+        )
+        return result
+
+    def _payload(self, row, action="requeue_item", **overrides):
+        key = row if isinstance(row, str) else row.key
+        payload = {
+            "finding_key": key,
+            "action": action,
+            "reason": "no open gate and no open run" if action != "decline" else "needs a human",
+            "evidence_keys": ["age_s"],
+            "confidence": "high",
+        }
+        payload.update(overrides)
+        return payload
+
+    def _act(self, payload, *, cost_usd=0.0, error_class="", returncode=0, escalate=False):
+        runner = _FakeRunner(payload, cost_usd=cost_usd, error_class=error_class, returncode=returncode)
+        result = run_watch(
+            self._ctx(runner), dry_run=False, apply_repairs=True, escalate=escalate
+        )
+        return runner, result
+
+    def _stalled_row(self):
+        item = self._stalled_item(status=ItemStatus.BLOCKED)
+        self._persist()
+        row = next(
+            f for f in self.db.list_watch_findings() if f.detector == "stalled_item"
+        )
+        return item, row
+
+    def test_decline_repairs_nothing_and_keeps_the_row_open(self):
+        item, row = self._stalled_row()
+        runner, result = self._act(self._payload(row, action="decline"), cost_usd=0.11)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(runner.calls[0]["max_cost_usd"], 0.25)
+        self.assertEqual(runner.calls[0]["max_time_s"], 900)
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(result.decisions[0]["action"], "decline")
+        self.assertFalse(result.decisions[0]["applied"])
+        self.assertAlmostEqual(result.decisions_spend_usd, 0.11)
+        # The money record: a watch run on the item's card, priced and attributed.
+        runs = self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0].run_kind, "watch")
+        self.assertAlmostEqual(runs[0].cost_usd, 0.11)
+        self.assertEqual((runs[0].model, runs[0].provider), ("@task", "fake"))
+        self.assertEqual(runs[0].status, "succeeded")
+        self.assertIn("decline", runs[0].output["decision"]["action"])
+
+    def test_valid_action_repairs_and_closes_the_row(self):
+        item, row = self._stalled_row()
+        runner, result = self._act(self._payload(row), cost_usd=0.02)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "repaired")
+        self.assertTrue(result.decisions[0]["applied"])
+        self.assertEqual(result.repairs[0]["repair"], "requeue_item")
+
+    def test_foreign_finding_key_is_refused(self):
+        item, row = self._stalled_row()
+        payload = self._payload(row, finding_key="abcdef012345")
+        runner, result = self._act(payload)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
+        self.assertEqual(result.decisions[0]["outcome"], "refused")
+        self.assertIn("finding_key", result.decisions[0]["refusal"])
+        self.assertEqual(result.repairs, ())
+        run = self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH)[0]
+        self.assertEqual(run.status, "failed")
+        self.assertEqual(run.error_class, "foreign_decision")
+
+    def test_foreign_repair_for_the_detector_is_refused(self):
+        item, row = self._stalled_row()
+        runner, result = self._act(self._payload(row, action="clear_orphan_lease"))
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(result.decisions[0]["outcome"], "refused")
+        self.assertIn("clear_orphan_lease", result.decisions[0]["refusal"])
+        self.assertEqual(repairs.REPAIRS.count("clear_orphan_lease"), 1)
+
+    def test_timeout_repairs_nothing_and_records_the_bound(self):
+        item, row = self._stalled_row()
+        runner, result = self._act(
+            self._payload(row), error_class="timeout", returncode=124
+        )
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
+        self.assertEqual(result.decisions[0]["outcome"], "timeout")
+        run = self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH)[0]
+        self.assertEqual((run.status, run.error_class), ("failed", "timeout"))
+        self.assertIn("timeout", self.db.get_watch_finding(row.key).action)
+        self.assertEqual(result.repairs, ())
+
+    def test_budget_exceeded_repairs_nothing_and_records_the_bound(self):
+        item, row = self._stalled_row()
+        runner, result = self._act(
+            self._payload(row), error_class="budget_exceeded", returncode=3
+        )
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(result.decisions[0]["outcome"], "budget_exceeded")
+        run = self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH)[0]
+        self.assertEqual((run.status, run.error_class), ("failed", "budget_exceeded"))
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
+
+    def test_pass_budget_stops_before_the_second_row(self):
+        first = self._stalled_item(status=ItemStatus.BLOCKED)
+        self.db.create_item(
+            item_id="item-stalled-2",
+            kind=ItemKind.MODEL,
+            title="Second stalled arm",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.BLOCKED,
+        )
+        self._age_item("item-stalled-2")
+        self._persist()
+        rows = [
+            f
+            for f in self.db.list_watch_findings()
+            if f.detector == "stalled_item"
+        ]
+        self.assertEqual(len(rows), 2)
+        runner = _FakeRunner(
+            lambda finding: self._payload(str(finding.get("key") or ""), action="decline"),
+            cost_usd=0.05,
+        )
+        result = run_watch(
+            self._ctx(runner, pass_budget=0.25),
+            dry_run=False,
+            apply_repairs=True,
+            escalate=False,
+        )
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(len(result.decisions), 1)
+        self.assertEqual(result.decisions_stopped, "pass_budget")
+        self.assertEqual(result.decisions_rows_left, 1)
+        report = json.loads(Path(result.report_path).read_text(encoding="utf-8"))
+        self.assertEqual(report["decisions_stopped"], "pass_budget")
+        self.assertEqual(report["decisions_rows_left"], 1)
+        self.assertEqual(len(report["decisions"]), 1)
+
+    def test_the_timer_path_spends_nothing(self):
+        item, row = self._stalled_row()
+        runner = _FakeRunner(self._payload(row))
+        result = run_watch(
+            self._ctx(runner), dry_run=False, apply_repairs=False, escalate=False
+        )
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(result.decisions, ())
+        self.assertAlmostEqual(result.decisions_spend_usd, 0.0)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH), [])
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
+
+    def test_configuration_notices_are_never_escalated(self):
+        runner = _FakeRunner({})
+        ctx = self._ctx(runner)
+        with mock.patch(
+            "autofactory.watch.handler.escalate_finding"
+        ) as escalator:
+            result = run_watch(ctx, dry_run=False, apply_repairs=True, escalate=True)
+        self.assertEqual(escalator.call_args_list, [])
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(result.escalations, ())
+        self.assertEqual(
+            [i for i in self.db.list_items() if i.id.startswith("item-resolver-")], []
+        )
+        role_rows = [
+            f for f in self.db.list_watch_findings() if f.detector in INERT_DETECTORS
+        ]
+        self.assertEqual(len(role_rows), 8)  # seven fallbacks plus the budget notice
+
+    def test_fresh_install_persists_seven_role_rows_naming_the_default(self):
+        run_watch(self._ctx(_FakeRunner({})), dry_run=False, apply_repairs=False)
+        rows = [
+            f
+            for f in self.db.list_watch_findings()
+            if f.detector == "role_default_fallback"
+        ]
+        self.assertEqual(len(rows), 7)
+        self.assertTrue(all(f.evidence["inherits"] == "@task" for f in rows))
+        self.assertEqual(
+            len([f for f in self.db.list_watch_findings() if f.detector == "role_default_missing"]),
+            0,
+            "the config generic default leaves no worker without a slot",
+        )
+
+    def test_configuring_a_row_closes_its_key(self):
+        omp_cfg = _CFG(self.root).app.omp
+        store = roles.RolesStore(self.root / "omp-roles.json", omp=omp_cfg)
+        ctx = _Ctx(
+            self.db,
+            self.root,
+            lambda: time.time(),
+            _CFG(self.root),
+            omp=types.SimpleNamespace(roles_store=store),
+        )
+        run_watch(ctx, dry_run=False, apply_repairs=False)
+        row = next(
+            f
+            for f in self.db.list_watch_findings()
+            if f.detector == "role_default_fallback" and f.subject == "stage:watch"
+        )
+        store.write({"stage": {"watch": "@task"}})
+        run_watch(ctx, dry_run=False, apply_repairs=False)
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "closed")
+        remaining = [
+            f
+            for f in self.db.list_watch_findings()
+            if f.detector == "role_default_fallback" and f.state != "closed"
+        ]
+        self.assertEqual(len(remaining), 6)

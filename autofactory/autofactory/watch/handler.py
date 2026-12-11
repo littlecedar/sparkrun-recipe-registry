@@ -25,7 +25,7 @@ from typing import Any, Callable
 from autofactory import resolver
 from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, DEPLOY_STATE_FILE_NAME
 from autofactory.models import TERMINAL_STAGES
-from autofactory.watch import repairs, suppressions
+from autofactory.watch import decisions, repairs, suppressions
 from autofactory.watch.detectors import Finding, detectors, suppression_reason
 from autofactory.watch.evidence import (
     BOOT_SILENCE_S,
@@ -38,6 +38,15 @@ from autofactory.watch.evidence import (
 LOGGER = logging.getLogger(__name__)
 REPORT_ACTOR = "watch"
 RUN_WINDOW_S = 6 * 3600.0
+# Configuration notices describe a setting, not a defect: no repair, no model
+# call, and no resolver pair. They stay informational or a standing warning.
+INERT_DETECTORS = frozenset(
+    {
+        "role_default_fallback",
+        "role_default_missing",
+        "stage_budgets_unconfigured",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -48,6 +57,10 @@ class WatchResult:
     findings: tuple[dict[str, Any], ...] = ()
     repairs: tuple[dict[str, Any], ...] = ()
     escalations: tuple[dict[str, Any], ...] = ()
+    decisions: tuple[dict[str, Any], ...] = ()
+    decisions_stopped: str = ""
+    decisions_spend_usd: float = 0.0
+    decisions_rows_left: int = 0
     report_path: str = ""
     detail: str = ""
     suppressed: dict[str, int] = field(default_factory=dict)
@@ -63,6 +76,10 @@ class WatchResult:
             "findings": list(self.findings),
             "repairs": list(self.repairs),
             "escalations": list(self.escalations),
+            "decisions": list(self.decisions),
+            "decisions_stopped": self.decisions_stopped,
+            "decisions_spend_usd": round(self.decisions_spend_usd, 6),
+            "decisions_rows_left": self.decisions_rows_left,
             "report_path": self.report_path,
             "detail": self.detail,
         }
@@ -143,6 +160,43 @@ def _head_node_id(ctx: Any) -> str:
         return ""
 
 
+def _settings_snapshot(ctx: Any) -> dict[str, Any]:
+    """The live role choices and resolution, plus which config rows exist.
+
+    A runner carries the live store the roles page writes; without one the
+    choices are empty and resolution uses the config baseline alone.
+    """
+    from autofactory import roles
+
+    omp_cfg = getattr(getattr(getattr(ctx, "cfg", None), "app", None), "omp", None)
+    store = getattr(getattr(ctx, "omp", None), "roles_store", None)
+    file_path: str | None = None
+    file_error: str | None = None
+    if store is not None:
+        choices = store.choices()
+        resolved = store.resolve()
+        file_path = str(store.path) if getattr(store, "path", None) else None
+        file_error = store.file_error()
+    else:
+        choices = {}
+        try:
+            resolved = roles.resolve_roles({}, omp_cfg)
+        except Exception:  # noqa: BLE001 - a bad baseline is no evidence
+            resolved = {}
+    return {
+        "file": file_path,
+        "file_error": file_error,
+        "choices": choices,
+        "default_model": str(getattr(omp_cfg, "default_model", "") or ""),
+        "configured_models": sorted(getattr(omp_cfg, "configured_models", ()) or ()),
+        "configured_budgets": sorted(getattr(omp_cfg, "configured_budgets", ()) or ()),
+        "resolved": {
+            str(stage): {"slot": role.model, "source": role.source}
+            for stage, role in resolved.items()
+        },
+    }
+
+
 def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     """Read the DB, the state files and the run ladder into one plain dict."""
     db = ctx.db
@@ -213,6 +267,7 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
             else 0,
         },
         "run_evidence": evidence,
+        "settings": _settings_snapshot(ctx),
         "shared_checkout": shared_checkout_state(_shared_checkout_path(ctx)) or {},
         "flaky_gate": github_flakes(
             _gh_bin(ctx), getattr(ctx, "repo_dir", "."), now=ts
@@ -434,9 +489,44 @@ def run_watch(
         )
     repairs_out: list[dict[str, Any]] = []
     escalations: list[dict[str, Any]] = []
+    decisions_out: list[dict[str, Any]] = []
+    decisions_stopped = ""
+    decisions_spent = 0.0
+    decisions_rows_left = 0
     closed = 0
     fired = {finding.key: finding for finding in findings}
     db = ctx.db
+    bounds = decisions.decision_bounds(ctx)
+    decide_with_runner = bool(apply_repairs and getattr(ctx, "omp", None) is not None)
+    counts = _counts(findings)
+    findings_payload = [
+        {
+            "key": finding.key,
+            "detector": finding.detector,
+            "severity": finding.severity,
+            "subject": finding.subject,
+            "state": finding.state,
+            "evidence": finding.evidence,
+        }
+        for finding in findings
+    ]
+    payload: dict[str, Any] = {
+        "run_id": run_id,
+        "generated_at": _iso(started),
+        "dry_run": dry_run,
+        "apply_repairs": apply_repairs,
+        "counts": counts,
+        "suppressed": suppressed,
+        "suppressed_findings": suppressed_findings,
+        "detail": "",
+        "findings": findings_payload,
+        "repairs": [],
+        "escalations": [],
+        "decisions": [],
+        "decisions_stopped": "",
+        "decisions_spend_usd": 0.0,
+        "decisions_rows_left": 0,
+    }
 
     if not dry_run:
         for finding in findings:
@@ -454,31 +544,107 @@ def run_watch(
                 db.close_watch_finding(row.key, actor=REPORT_ACTOR)
                 _close_pair(ctx, db.get_watch_finding(row.key) or row)
                 closed += 1
+        # The decision turn reads this report, so it must exist before the loop.
+        _write_report(ctx, run_id, payload, findings)
+        pending: list[tuple[Finding, Any]] = []
         for finding in findings:
             row = db.get_watch_finding(finding.key)
             if row is None or row.state == "quiet" or finding.severity == "info":
                 continue
-            result = None
-            if apply_repairs:
-                result = repairs.apply_allowlist(db, finding, snapshot)
-            if result is not None and result.applied:
-                repairs_out.append(result.to_dict())
-                updated = db.set_watch_finding_action(
-                    finding.key,
-                    state="repaired",
-                    action=result.detail,
-                    agent_run_id=row.agent_run_id,
-                    actor=REPORT_ACTOR,
-                )
-                _close_pair(ctx, updated)
+            if finding.detector in INERT_DETECTORS:
                 continue
-            if result is not None and result.refusal:
-                repairs_out.append(result.to_dict())
+            pending.append((finding, row))
+        opener = escalate_fn or (
+            lambda _ctx, _finding: escalate_finding(_ctx, _finding)
+        )
+        reserved = 0.0
+        for index, (finding, row) in enumerate(pending):
+            decided = False
+            if (
+                decide_with_runner
+                and decisions.allowed_repairs(finding.detector, finding.state)
+                and decisions.card_id(snapshot, finding)
+            ):
+                remaining = bounds["pass_budget_usd"] - reserved
+                if remaining < bounds["budget_usd"]:
+                    decisions_stopped = "pass_budget"
+                    decisions_rows_left = len(pending) - index
+                    break
+                # Reserve one worst-case decision before spending on it: a free
+                # answer must not let a pass outrun its own budget.
+                reserved += bounds["budget_usd"]
+                decision = decisions.decide(
+                    ctx,
+                    finding,
+                    snapshot,
+                    report_run_id=run_id,
+                    snapshot_counts=dict(counts),
+                )
+                decided = True
+                decisions_spent += decision.cost_usd
+                decisions_out.append(decision.to_dict())
+                if decision.applied:
+                    repairs_out.append(
+                        {
+                            "repair": decision.repair,
+                            "applied": True,
+                            "detail": decision.detail,
+                            "refusal": "",
+                        }
+                    )
+                    updated = db.set_watch_finding_action(
+                        finding.key,
+                        state="repaired",
+                        action=decision.detail,
+                        agent_run_id=row.agent_run_id,
+                        actor=REPORT_ACTOR,
+                    )
+                    _close_pair(ctx, updated)
+                    continue
+                if decision.repair and decision.refusal:
+                    repairs_out.append(
+                        {
+                            "repair": decision.repair,
+                            "applied": False,
+                            "detail": "",
+                            "refusal": decision.refusal,
+                        }
+                    )
+                if decision.outcome in {"timeout", "budget_exceeded", "refused", "failed"}:
+                    db.set_watch_finding_action(
+                        finding.key,
+                        state=row.state,
+                        action=f"decision {decision.outcome}: {decision.refusal}"[:500],
+                        agent_run_id=row.agent_run_id,
+                        actor=REPORT_ACTOR,
+                    )
+                elif decision.action == decisions.DECLINE:
+                    db.set_watch_finding_action(
+                        finding.key,
+                        state=row.state,
+                        action=f"declined: {decision.reason}"[:500],
+                        agent_run_id=row.agent_run_id,
+                        actor=REPORT_ACTOR,
+                    )
+            if not decided:
+                result = None
+                if apply_repairs:
+                    result = repairs.apply_allowlist(db, finding, snapshot)
+                if result is not None and result.applied:
+                    repairs_out.append(result.to_dict())
+                    updated = db.set_watch_finding_action(
+                        finding.key,
+                        state="repaired",
+                        action=result.detail,
+                        agent_run_id=row.agent_run_id,
+                        actor=REPORT_ACTOR,
+                    )
+                    _close_pair(ctx, updated)
+                    continue
+                if result is not None and result.refusal:
+                    repairs_out.append(result.to_dict())
             if not escalate:
                 continue
-            opener = escalate_fn or (
-                lambda _ctx, _finding: escalate_finding(_ctx, _finding)
-            )
             try:
                 outcome = opener(ctx, finding)
             except Exception as exc:  # noqa: BLE001 - escalation failure is a row, not a crash
@@ -514,41 +680,35 @@ def run_watch(
         f"closed {counts['closed']}, repaired {counts['repaired']}, "
         f"escalated {counts['escalated']}, unresolvable {unresolvable}, "
         f"suppressed {suppressed_total}" + (f" ({withheld})" if withheld else "")
+        + f", decisions {len(decisions_out)} (${decisions_spent:.2f})"
         + (", dry-run" if dry_run else "")
     )
-    payload = {
-        "run_id": run_id,
-        "generated_at": _iso(started),
-        "dry_run": dry_run,
-        "apply_repairs": apply_repairs,
-        "counts": counts,
-        "suppressed": suppressed,
-        "suppressed_findings": suppressed_findings,
-        "detail": detail,
-    }
-    # ``Finding`` is a dataclass; render it explicitly so keys and states match
-    # what the DB and API carry.
-    payload["findings"] = [
+    if decisions_stopped:
+        detail += f", stopped: {decisions_stopped}, {decisions_rows_left} row(s) left"
+    payload.update(
         {
-            "key": finding.key,
-            "detector": finding.detector,
-            "severity": finding.severity,
-            "subject": finding.subject,
-            "state": finding.state,
-            "evidence": finding.evidence,
+            "counts": counts,
+            "detail": detail,
+            "repairs": repairs_out,
+            "escalations": escalations,
+            "decisions": decisions_out,
+            "decisions_stopped": decisions_stopped,
+            "decisions_spend_usd": round(decisions_spent, 6),
+            "decisions_rows_left": decisions_rows_left,
         }
-        for finding in findings
-    ]
-    payload["repairs"] = repairs_out
-    payload["escalations"] = escalations
+    )
     report_path = _write_report(ctx, run_id, payload, findings)
     return WatchResult(
         run_id=run_id,
         dry_run=dry_run,
         counts=counts,
-        findings=tuple(payload["findings"]),
+        findings=tuple(findings_payload),
         repairs=tuple(repairs_out),
         escalations=tuple(escalations),
+        decisions=tuple(decisions_out),
+        decisions_stopped=decisions_stopped,
+        decisions_spend_usd=decisions_spent,
+        decisions_rows_left=decisions_rows_left,
         report_path=report_path,
         detail=detail,
         suppressed=suppressed,

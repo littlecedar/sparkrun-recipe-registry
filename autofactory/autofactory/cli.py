@@ -787,6 +787,13 @@ def _watch_context(args: Any, *, initialize: bool):
     repo_dir = Path(cfg.app.paths.repo_dir)
     remote = str(getattr(cfg.app.github, "remote", "origin") or "origin")
     base_branch = str(getattr(cfg.app.github, "base_branch", "main") or "main")
+    # The local verb must be able to decide: the same runner and live roles
+    # store the daemon builds, so `watch run --apply` makes the same calls.
+    from autofactory.roles import ROLE_FILE_NAME, RolesStore
+    from autofactory.runtime import build_omp_runner
+
+    omp = build_omp_runner(cfg)
+    omp.roles_store = RolesStore(state_dir / ROLE_FILE_NAME, omp=cfg.app.omp)
     ctx = ScheduledContext(
         db=db,
         state_dir=state_dir,
@@ -799,6 +806,7 @@ def _watch_context(args: Any, *, initialize: bool):
         clock=_time.time,
         cfg=cfg,
         transport=SSHClient(cfg.fleet),
+        omp=omp,
     )
     return db, ctx
 

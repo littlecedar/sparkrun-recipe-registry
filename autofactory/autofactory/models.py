@@ -300,6 +300,9 @@ class Stage(str, Enum):
     RESEARCHING = "researching"
     AUTHORING = "authoring"
     VERIFYING = "verifying"
+    # A watch decision run only: no card may hold this stage, and neither track
+    # admits it (``TRACK_STAGES`` omits it and the items CHECK refuses it).
+    WATCH = "watch"
     DONE = "done"
     RETIRED = "retired"
 

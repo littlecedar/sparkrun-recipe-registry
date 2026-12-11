@@ -2365,6 +2365,123 @@ class SupportStageRunMigrationTests(unittest.TestCase):
             migrated.close()
 
 
+class WatchStageRunTests(unittest.TestCase):
+    """The watch decision run kind: fresh schema, and no card ever holds the stage."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.path = Path(self._td.name) / "watch.db"
+        self.db = FactoryDB(self.path)
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        self.addCleanup(self._td.cleanup)
+
+    def _item(self):
+        return self.db.create_item(
+            item_id="watch-card",
+            kind=ItemKind.MODEL,
+            title="Watch card",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.BLOCKED,
+        )
+
+    def test_fresh_schema_accepts_a_watch_run(self) -> None:
+        item = self._item()
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.WATCH,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            run_kind="watch",
+        )
+        self.assertEqual((run.stage, run.run_kind), (Stage.WATCH, "watch"))
+        finished = self.db.finish_stage_run(
+            run.id,
+            status="succeeded",
+            cost_usd=0.2,
+            model="@task",
+            provider="fake",
+            output={"decision": {"action": "decline"}},
+        )
+        self.assertEqual((finished.status, finished.model, finished.provider), ("succeeded", "@task", "fake"))
+        self.assertAlmostEqual(finished.cost_usd, 0.2)
+        # A watch run never counts as the card's own stage run.
+        self.assertEqual(self.db.latest_stage_run_id(item.id), "")
+
+    def test_a_card_can_never_enter_the_watch_stage(self) -> None:
+        item = self._item()
+        with self.assertRaises(InvalidTransitionError):
+            self.db.create_item(
+                item_id="watch-only",
+                kind=ItemKind.MODEL,
+                title="Watch only",
+                stage=Stage.WATCH,
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db._conn().execute(
+                "UPDATE items SET stage = 'watch' WHERE id = ?", (item.id,)
+            )
+
+    def test_v8_table_without_watch_rebuilds_and_preserves_rows(self) -> None:
+        item = self._item()
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        self.db.close()
+
+        raw = sqlite3.connect(str(self.path))
+        try:
+            raw.execute("PRAGMA writable_schema = ON")
+            raw.execute(
+                "UPDATE sqlite_master SET sql = replace(sql, ?, '') "
+                "WHERE type = 'table' AND name = 'stage_runs'",
+                (",'watch'",),
+            )
+            raw.execute("DELETE FROM schema_migrations WHERE version = 8")
+            raw.execute("PRAGMA schema_version = 99")
+            raw.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                raw.execute(
+                    "INSERT INTO stage_runs "
+                    "(id, item_id, stage, attempt, runner_kind, status, started_at) "
+                    "VALUES ('pre-watch', ?, 'watch', 1, 'omp', 'running', 'x')",
+                    (item.id,),
+                )
+            raw.rollback()
+            with self.assertRaises(sqlite3.IntegrityError):
+                raw.execute(
+                    "INSERT INTO stage_runs "
+                    "(id, item_id, stage, attempt, runner_kind, run_kind, status, started_at) "
+                    "VALUES ('bad-kind', ?, 'fit_assessment', 1, 'omp', 'watch', 'running', 'x')",
+                    (item.id,),
+                )
+            raw.rollback()
+        finally:
+            raw.close()
+
+        migrated = FactoryDB(self.path)
+        migrated.initialize()
+        try:
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
+            self.assertEqual(migrated.get_stage_run(run.id).stage, Stage.FIT_ASSESSMENT)
+            watch = migrated.create_stage_run(
+                item_id=item.id,
+                stage=Stage.WATCH,
+                attempt=1,
+                runner_kind=RunnerKind.OMP,
+                run_kind="watch",
+            )
+            self.assertEqual(watch.run_kind, "watch")
+            self.assertEqual(
+                migrated._conn().execute("PRAGMA foreign_key_check").fetchall(), []
+            )
+        finally:
+            migrated.close()
+
+
 class SupportTitleTests(FactoryDBTestBase):
     def test_fold_collapses_stacked_prefix_to_one(self) -> None:
         doubled = "Delegated support: Delegated support: Arm"

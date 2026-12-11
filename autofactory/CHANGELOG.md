@@ -9,6 +9,31 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The `watch` worker decides. On an acting pass (`watch run --apply`, or the board's run-now with
+  `apply`), each repairable finding gets one bounded `omp` turn that may pick the finding's one
+  allowed repair or decline; the repair still checks its own precondition, a decline or a refused
+  answer leaves the row open for the existing two-agent escalation, and the timer path still spends
+  nothing. The answer is validated strictly (`finding_key`, `action`, `reason`, `evidence_keys`,
+  `confidence`; anything else refused), and a foreign key or a repair outside the finding's own
+  allowlist repairs nothing. Bounds live under `[watch.decisions]` (`timeout_s` 900, `budget_usd`
+  $0.25 per decision, `pass_budget_usd` $1.00 per pass; a typo or a pass budget below one decision
+  refuses start). A pass reserves one worst-case decision before spending on it and stops before
+  the next row when the remainder cannot pay one more, recording `decisions_stopped:
+  "pass_budget"`, the amount spent, and the rows left; a turn over its time or money ceiling
+  repairs nothing and records `timeout` or `budget_exceeded`. Every call is a `stage='watch'`,
+  `run_kind='watch'` stage run on the finding's work card with its cost, model, provider, and the
+  decision, so the pass spend is in the money record. The run table is rebuilt once on the next
+  start to accept the widened stage and run-kind CHECK; rows are preserved, and no card can hold
+  the `watch` stage. The command-line watch context now builds the same runner and live role store
+  the daemon does.
+- Three inert configuration notices join the watch pass. `role_default_fallback` leaves one
+  standing warning per missing role setting — a stream row while any of its steps falls through,
+  then one per streamless step (seven on a fresh install, each naming the generic default, and none
+  for a step inheriting a configured stream); `role_default_missing` is informational for a worker
+  that resolves to no slot at all; `stage_budgets_unconfigured` is informational while no
+  `[omp.stages.<name>]` budget is written. None of the three is ever repaired, escalated, or
+  decided, and the watch snapshot now carries the live role choices and resolution.
+
 - `autofactory deploy update` runs the pending activation from the CLI: it refuses when no
   `deploy-pending.json` exists (exit 2, naming the path), `--dry-run` prints the target sha
   and unit names without acting, and otherwise execs the deployed checkout's

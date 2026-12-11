@@ -1088,5 +1088,37 @@ class OmpRunnerTests(unittest.TestCase):
             )
 
 
+    def test_watch_validator_refuses_anything_outside_the_contract(self) -> None:
+        good = {
+            "finding_key": "0123456789ab",
+            "action": "requeue_item",
+            "reason": "no open gate and no open run",
+            "evidence_keys": ["age_s"],
+            "confidence": "high",
+        }
+        self.assertEqual(validate_stage_payload("watch", good), good)
+        refused = [
+            {**good, "action": "delete_item"},
+            {**good, "action": "decline", "reason": ""},
+            {**good, "reason": "x" * 501},
+            {**good, "finding_key": "not-a-key"},
+            {**good, "confidence": "certain"},
+            {**good, "evidence_keys": "age_s"},
+            {**good, "evidence_keys": [""]},
+            {**good, "prose": "outside the object"},
+        ]
+        for payload in refused:
+            with self.assertRaises(OmpSchemaError, msg=str(payload)):
+                validate_stage_payload("watch", payload)
+        decline = {
+            "finding_key": "0123456789ab",
+            "action": "decline",
+            "reason": "needs a human",
+            "evidence_keys": [],
+            "confidence": "low",
+        }
+        self.assertEqual(validate_stage_payload("watch", decline)["action"], "decline")
+
+
 if __name__ == "__main__":
     unittest.main()
