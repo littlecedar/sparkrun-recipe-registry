@@ -810,6 +810,8 @@ one when its size changed.
 - `autofactory/spend.py` — the spend ledger windows, budget document and its enforcement state.
 - `autofactory/prompts/*.md` — stage contracts; output schemas are enforced by `omp_runner.py`.
 - `docs/ARCHITECTURE.md` — authoritative module/gate/state contracts; read before structural changes.
+- `APPMAP.md` — capability map (CLI, API, stages, pages, TUI, tools, config) with `file:line`
+  cites; regenerate its tables with `python3 tools/appmap.py --write`, verify with `--check`.
 - `tests/support.py` — shared fakes (`FakeSSHTransport`, `FakeClock`, `MockOpenAIServer`,
   `make_test_fleet_config`).
 
