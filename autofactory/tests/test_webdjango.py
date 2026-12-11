@@ -625,14 +625,14 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertNotIn('id="gates-list"', page)
         self.assertNotIn("Waiting on you", page)
 
-        # The count pill rides the Discovery tab; the inbox tab carries gates only.
+        # The count pill rides the Discovery link; the inbox link carries gates only.
         self.assertIn(
-            '<a class="tab active" aria-current="page" href="/board/discovery/">Discovery '
+            '<a class="menu-item active" aria-current="page" href="/board/discovery/">Discovery '
             '<span id="discovery-count"',
             page,
         )
         self.assertIn(
-            '<a class="tab" href="/board/gates/">Approval Inbox '
+            '<a class="menu-item" href="/board/gates/">Approval Inbox '
             '<span id="gate-count"',
             page,
         )
@@ -841,17 +841,17 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertNotIn("rcpt-t9", prs)
         self.assertNotIn("<h2>Receipts</h2>", prs)
 
-        # Each page marks its own tab active and no other.
+        # Each page marks its own link active and no other.
         self.assertIn(
-            '<a class="tab active" aria-current="page" href="/board/receipts/">Receipts</a>',
+            '<a class="menu-item active" aria-current="page" href="/board/receipts/">Receipts</a>',
             receipts,
         )
-        self.assertIn('<a class="tab" href="/board/pull-requests/">Pull Requests</a>', receipts)
+        self.assertIn('<a class="menu-item" href="/board/pull-requests/">Pull Requests</a>', receipts)
         self.assertIn(
-            '<a class="tab active" aria-current="page" href="/board/pull-requests/">Pull Requests</a>',
+            '<a class="menu-item active" aria-current="page" href="/board/pull-requests/">Pull Requests</a>',
             prs,
         )
-        self.assertIn('<a class="tab" href="/board/receipts/">Receipts</a>', prs)
+        self.assertIn('<a class="menu-item" href="/board/receipts/">Receipts</a>', prs)
 
     def test_receipts_hide_drained_items_by_default(self) -> None:
         page = self.client.get("/board/receipts/").content.decode("utf-8")
@@ -1314,16 +1314,65 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn('d="M0,', html)
         self.assertIn("$50.00 budget", html)
 
-    def test_tab_bar_marks_active_tab_and_is_styled(self) -> None:
-        body = self.client.get("/board/gates/").content.decode("utf-8")
-        nav = re.search(r'<nav class="tabs">(.*?)</nav>', body, re.S)
-        self.assertIsNotNone(nav)
-        anchors = re.findall(r"<a\b[^>]*>", nav.group(1))
-        self.assertEqual(len(anchors), 12, anchors)
-        active = [tag for tag in anchors if 'aria-current="page"' in tag]
-        self.assertEqual(len(active), 1, anchors)
-        self.assertIn('class="tab active"', active[0])
-        self.assertIn('href="/board/gates/"', active[0])
+    def _nav_html(self, path: str) -> str:
+        body = self.client.get(path).content.decode("utf-8")
+        nav = re.search(r'<nav class="tabs"[^>]*>(.*?)</nav>', body, re.S)
+        self.assertIsNotNone(nav, f"no nav on {path}")
+        return nav.group(1)
+
+    def test_nav_places_every_registered_page_exactly_once(self) -> None:
+        from django.urls import get_resolver, reverse
+
+        # Derive the reader-facing roster from the URLconf, not the menu markup:
+        # every page view is named board or *_page.
+        page_routes = []
+        for pattern in get_resolver().url_patterns:
+            callback = getattr(pattern, "callback", None)
+            name = getattr(callback, "__name__", "")
+            if name == "board" or name.endswith("_page"):
+                page_routes.append(pattern.name)
+        self.assertGreaterEqual(len(page_routes), 12, page_routes)
+        self.assertIn("board", page_routes)
+
+        nav = self._nav_html("/board/gates/")
+        for name in page_routes:
+            href = reverse(name)
+            self.assertEqual(
+                nav.count(f'href="{href}"'),
+                1,
+                f"{name} ({href}) must appear in exactly one menu",
+            )
+
+    def test_nav_marks_the_current_page_in_summary_and_list(self) -> None:
+        for path, label in (
+            ("/board/gates/", "Approval Inbox"),
+            ("/board/budget/", "Budget"),
+        ):
+            nav = self._nav_html(path)
+            active_tags = re.findall(r"<a\b[^>]*aria-current=\"page\"[^>]*>", nav)
+            self.assertEqual(len(active_tags), 1, (path, active_tags))
+            self.assertIn("active", active_tags[0])
+            self.assertIn(
+                f'href="{path}"', active_tags[0], (path, active_tags[0])
+            )
+            summaries = re.findall(r"<summary[^>]*>(.*?)</summary>", nav, re.S)
+            self.assertTrue(
+                any(label in summary for summary in summaries), (path, summaries)
+            )
+            self.assertTrue(
+                any(
+                    "active" in tag
+                    for tag in re.findall(r"<summary[^>]*>", nav)
+                ),
+                (path, nav),
+            )
+
+    def test_nav_has_no_scripts(self) -> None:
+        self.assertNotIn("<script", self._nav_html("/board/").lower())
+
+    def test_dropdown_menu_is_styled(self) -> None:
+        nav = self._nav_html("/board/gates/")
+        self.assertEqual(len(re.findall(r"<a\b", nav)), 12, nav)
 
         css = b"".join(
             self.client.get("/static/app.css", streaming=True).streaming_content
@@ -1333,7 +1382,8 @@ class WebdjangoBoardTests(unittest.TestCase):
         for rule in tab_rules:
             self.assertNotIn("underline", rule)
         self.assertRegex(css, r"\.tab\.active\s*\{[^}]*box-shadow:")
-        self.assertRegex(css, r"\.tab \.pill\s*\{[^}]*color:")
+        self.assertRegex(css, r"\.menu-item\.active\s*\{[^}]*box-shadow:")
+        self.assertRegex(css, r"\.menu-list\s*\{[^}]*position:")
 
     def _drop_money_runs(self) -> None:
         # The page-wide spend band sums every run; this test's seeded spend must

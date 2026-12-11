@@ -492,6 +492,86 @@ def _scheduler_badge_title(status: dict[str, Any]) -> str:
     return title
 
 
+# Reader-facing pages, grouped by what the reader is doing. base.html renders
+# one <details> menu per group; the nav test derives the page roster from the
+# URLconf, so a new page fails until it is placed in exactly one group.
+NAV_MENUS: tuple[tuple[str, tuple[dict[str, Any], ...]], ...] = (
+    (
+        "Work",
+        (
+            {"page": "board", "label": "Work DAG", "url": "board"},
+            {
+                "page": "gates",
+                "label": "Approval Inbox",
+                "url": "board_gates",
+                "count": "gate_count",
+                "count_id": "gate-count",
+                "live": True,
+            },
+            {
+                "page": "discovery",
+                "label": "Discovery",
+                "url": "board_discovery",
+                "count": "discovery_count",
+                "count_id": "discovery-count",
+                "count_title": "discovered candidates awaiting a decision",
+            },
+            {
+                "page": "support",
+                "label": "Technical Support",
+                "url": "board_support",
+                "count": "support_count",
+                "count_id": "support-count",
+            },
+        ),
+    ),
+    (
+        "Ship",
+        (
+            {"page": "shipped", "label": "Shipped", "url": "board_shipped"},
+            {
+                "page": "pull_requests",
+                "label": "Pull Requests",
+                "url": "board_pull_requests",
+            },
+        ),
+    ),
+    (
+        "Operate",
+        (
+            {"page": "fleet", "label": "WOPR Fleet", "url": "board_fleet"},
+            {"page": "scheduled", "label": "Scheduled", "url": "board_scheduled"},
+            {"page": "watch", "label": "Watch", "url": "board_watch"},
+            {"page": "receipts", "label": "Receipts", "url": "board_receipts"},
+        ),
+    ),
+    (
+        "Spend",
+        (
+            {"page": "budget", "label": "Budget", "url": "board_budget"},
+            {"page": "activity", "label": "Activity", "url": "board_activity"},
+        ),
+    ),
+)
+
+
+def _nav_menus(page: str, counts: dict[str, Any]) -> list[dict[str, Any]]:
+    menus = []
+    for label, links in NAV_MENUS:
+        built = []
+        for link in links:
+            entry = dict(link)
+            entry["active"] = link["page"] == page
+            if "count" in link:
+                entry["count_value"] = counts.get(link["count"], 0)
+            built.append(entry)
+        current = next((entry["label"] for entry in built if entry["active"]), "")
+        menus.append(
+            {"label": label, "links": built, "active": bool(current), "current": current}
+        )
+    return menus
+
+
 def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
     status = _call("GET", "/api/status")
     buckets = _awaiting_buckets()
@@ -503,7 +583,7 @@ def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
     except BoardAPIError:
         # A daemon that predates the spend surface must not break every page.
         spend_band = None
-    return {
+    context = {
         "page": page,
         "status": status,
         "deploy": status.get("deploy") or None,
@@ -522,6 +602,8 @@ def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
             str((spend_band or {}).get("status") or ""), ""
         ),
     }
+    context["nav_menus"] = _nav_menus(page, context)
+    return context
 
 
 def _form_error(form) -> str:
