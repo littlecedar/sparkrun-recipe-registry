@@ -4698,6 +4698,14 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         graph = response.json()
         api_graph = self.api.get_graph()
+        self.assertEqual(
+            [node["id"] for node in api_graph["nodes"]],
+            sorted(node["id"] for node in api_graph["nodes"]),
+        )
+        self.assertEqual(
+            [(e["blocker_id"], e["blocked_id"], e["kind"]) for e in api_graph["edges"]],
+            sorted((e["blocker_id"], e["blocked_id"], e["kind"]) for e in api_graph["edges"]),
+        )
         self.assertEqual(graph["edges"], api_graph["edges"])
         for node in graph["nodes"]:
             self.assertIn("card", node)
