@@ -881,7 +881,7 @@ class TuiLauncherTests(unittest.TestCase):
 
     SCRIPT = PROJECT_ROOT / "bin" / "autofactory-tui"
 
-    def _run(self, argv, probe_rc):
+    def _run(self, argv, probe_rc, tui_rc=0):
         """Run the launcher against stubbed python3/uv; return (result, argv lines)."""
         root = Path(tempfile.mkdtemp())
         stub = root / "bin"
@@ -892,6 +892,7 @@ class TuiLauncherTests(unittest.TestCase):
             f"printf 'python3 %s\\n' \"$*\" >> '{log}'\n"
             'case " $* " in\n'
             f'  *" -c "*) exit {probe_rc} ;;\n'
+            f'  *" -m autofactory.cli "*) exit {tui_rc} ;;\n'
             "esac\n"
             "exit 0\n"
         )
@@ -931,6 +932,14 @@ class TuiLauncherTests(unittest.TestCase):
         self.assertEqual(len(lines), 2, lines)  # probe, then the exec'd interpreter
         self.assertIn("python3 -B -c import textual; import autofactory", lines[0])
         self.assertEqual(lines[1], "python3 -B -m autofactory.cli tui --help")
+        self.assertFalse(any(line.startswith("uv ") for line in lines), lines)
+
+    def test_fast_path_failure_names_the_uv_fallback_once(self) -> None:
+        result, lines = self._run(["--help"], probe_rc=0, tui_rc=1)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("retry with: uv run --project ", result.stderr)
+        self.assertIn("--extra web --extra tui", result.stderr)
+        self.assertEqual(result.stderr.count("retry with:"), 1, result.stderr)
         self.assertFalse(any(line.startswith("uv ") for line in lines), lines)
 
 

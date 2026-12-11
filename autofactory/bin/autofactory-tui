@@ -10,8 +10,14 @@ PYTHONPATH="${PROJECT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONPATH
 
 # Fast path: a python3 that already imports both textual and autofactory.
+# Same module entry as bin/autofactory; no exec, so a failure can name the fallback.
 if python3 -B -c 'import textual; import autofactory' 2>/dev/null; then
-    exec python3 -B -m autofactory.cli tui "$@"
+    python3 -B -m autofactory.cli tui "$@" || {
+        rc=$?
+        echo "autofactory-tui: the TUI exited $rc; retry with: uv run --project $PROJECT_DIR --extra web --extra tui bin/autofactory tui" >&2
+        exit "$rc"
+    }
+    exit 0
 fi
 
 # Fall back: uv run with both extras (a tui-only sync would prune the web deps).
