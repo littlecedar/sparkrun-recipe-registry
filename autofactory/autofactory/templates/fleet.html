@@ -115,7 +115,7 @@
         <label for="gap-end-{{ fence.id }}">End</label>
         <input id="gap-end-{{ fence.id }}" type="datetime-local" name="end" value="{{ fence.form.end }}" />
         {% include "_field_errors.html" with errors=fence.form.errors.end %}
-        <p class="meta">Times are read in {{ fence.form.timezone }}, the server zone.</p>
+        <p class="meta">Times are read in {{ fence.form.once_timezone }}, the default zone.</p>
       </div>
 
       <div class="gap-weekly">
