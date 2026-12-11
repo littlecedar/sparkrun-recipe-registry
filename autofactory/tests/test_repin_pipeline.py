@@ -756,6 +756,34 @@ class LinkedGroupTests(unittest.TestCase):
         )
         self.assertEqual([row["class"] for row in report["resolved"]], ["repin"] * 3)
 
+    def test_a_linked_card_with_a_different_serving_identity_measures_itself(self) -> None:
+        # The two cards share a weight pin but their recipes pin different
+        # container digests: the owner's receipt cannot attest this serving, so
+        # the card must boot its own measurement keyed to its own recipe.
+        rev_pin = {"field": "model_revision", "from": "b" * 40, "to": "a" * 40}
+        owner = self._card(
+            "item-owner",
+            "repin-arm.yaml",
+            group={"pin": rev_pin, "members": ["item-link-b"]},
+            pin=rev_pin,
+        )
+        owner_res = self._measure(owner, _LegExecutor())
+        self.assertTrue(owner_res.measured, owner_res.detail)
+        link = self._link("item-link-b", "repin-b.yaml", pin=rev_pin)
+        other_ref = NEW_REF[:-2] + "ab"
+        (self.workspace / "recipes" / "qwen4" / "repin-b.yaml").write_text(
+            _recipe(other_ref)
+        )
+        executor = _LegExecutor()
+        res = self._measure(link, executor)
+        self.assertTrue(res.measured, res.detail)
+        self.assertGreater(executor.calls, 0)
+        self.assertFalse(repin.is_linked(self.db.get_item(link.id)))
+        self.assertNotEqual(res.receipt.id, owner_res.receipt.id)
+        self.assertEqual(res.receipt.recipe_path, "recipes/qwen4/repin-b.yaml")
+        self.assertEqual(res.receipt.image_digest, "sha256:" + "e0" * 31 + "ab")
+        self.assertEqual(res.receipt.model_revision, "a" * 40)
+
     def test_a_solo_owner_with_a_group_and_no_owner_measures_itself(self) -> None:
         owner = self._owner()
         self.assertFalse(repin.is_linked(owner))

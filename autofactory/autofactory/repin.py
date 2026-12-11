@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .models import Gate, GateStatus, GateType
@@ -40,6 +41,7 @@ QUALITY_REGRESSION = "quality_regression"
 MISSING_PAIRED_BASELINE = "missing_paired_baseline"
 PERFORMANCE_REGRESSION = "performance_regression"
 LINK_PIN_MISMATCH = "link_pin_mismatch"
+LINK_SERVING_MISMATCH = "link_serving_mismatch"
 REFUSAL_REASONS: tuple[str, ...] = (
     MISSING_PIN_DIFF,
     MISSING_BOOT_RECEIPT,
@@ -49,6 +51,7 @@ REFUSAL_REASONS: tuple[str, ...] = (
     MISSING_PAIRED_BASELINE,
     PERFORMANCE_REGRESSION,
     LINK_PIN_MISMATCH,
+    LINK_SERVING_MISMATCH,
 )
 PAIRED_DESIGNS = frozenset({"abba", "interleaved"})
 #: The factory's stated re-pin tolerance, applied to the decode cell and to each
@@ -268,6 +271,78 @@ def resolved_pin(text: str) -> dict[str, str]:
     return out
 
 
+def _recipe_text(item: Any, repo_dir: Any | None = None) -> str | None:
+    """The recipe the card would boot: its workspace copy, else the tracked tree."""
+    rel = str(getattr(item, "recipe_path", "") or "").strip()
+    if not rel:
+        return None
+    spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
+    roots: list[Path] = []
+    workspace = str(spec.get("workspace_path") or "").strip()
+    if workspace:
+        roots.append(Path(workspace))
+    if repo_dir:
+        roots.append(Path(repo_dir))
+    roots.append(Path.cwd())
+    for root in roots:
+        try:
+            path = root / rel
+            if path.is_file():
+                return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    return None
+
+
+def serving_identity(text: str) -> dict[str, Any] | None:
+    """What a recipe actually serves: image digest, weights, engine and geometry.
+
+    A shared pin move is not a shared serving: two cards can carry the same old
+    -> new line and still boot different container digests or slot geometry. An
+    owner's receipt is evidence for its own identity only.
+    """
+    pin = resolved_pin(text)
+    digest = str(pin.get("digest") or "").strip()
+    if not digest:
+        return None
+    from .executor import parse_recipe_meta
+
+    meta = parse_recipe_meta(text)
+    return {
+        "digest": digest,
+        "model": meta.model,
+        "model_revision": meta.model_revision or str(pin.get("model_revision") or ""),
+        "runtime": meta.runtime,
+        "parallel": meta.parallel,
+        "max_num_seqs": meta.max_num_seqs,
+        "mods": list(meta.mods),
+    }
+
+
+def serving_identity_of(item: Any, repo_dir: Any | None = None) -> dict[str, Any] | None:
+    """The serving identity of the recipe this card would boot, if readable."""
+    text = _recipe_text(item, repo_dir)
+    return serving_identity(text) if text else None
+
+
+def serving_identity_mismatch(
+    card: Any, owner: Any, *, repo_dir: Any | None = None
+) -> dict[str, Any] | None:
+    """The two cards' differing identities, or ``None`` when not proven different.
+
+    Only two resolved identities can disagree. A recipe that names no container
+    digest (or cannot be read) carries no serving proof either way, so the
+    existing pin-level dedupe stands; the guard never refuses on absence.
+    """
+    card_identity = serving_identity_of(card, repo_dir)
+    owner_identity = serving_identity_of(owner, repo_dir)
+    if card_identity is None or owner_identity is None:
+        return None
+    if card_identity == owner_identity:
+        return None
+    return {"card": card_identity, "owner": owner_identity}
+
+
 def cell_rate(cell: Any) -> float | None:
     """The lane's own index unit: decode tok/s, or req/s for a prefill-only decision arm."""
     if not isinstance(cell, Mapping):
@@ -442,6 +517,10 @@ def evidence(db: Any, item: Any) -> dict[str, Any]:
                 "owner_pin": owner_pin,
             }
             return block
+        renting = serving_identity_mismatch(item, owner)
+        if renting is not None:
+            block["link_serving_mismatch"] = {"owner": owner_id, **renting}
+            return block
         receipts = db.list_receipts(item_id=owner.id)
     else:
         receipts = db.list_receipts(item_id=item.id)
@@ -499,6 +578,14 @@ def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | Non
             LINK_PIN_MISMATCH,
             f"linked measurement owner {mismatch.get('owner')!r} carries a different pin "
             f"(card {mismatch.get('card_pin')}, owner {mismatch.get('owner_pin')})",
+        )
+
+    serving = block.get("link_serving_mismatch")
+    if isinstance(serving, Mapping):
+        return None, None, _refuse(
+            LINK_SERVING_MISMATCH,
+            f"linked measurement owner {serving.get('owner')!r} serves a different "
+            "identity (container digest or engine/geometry)",
         )
 
     boot_id = str(block.get("boot_receipt") or "").strip()
