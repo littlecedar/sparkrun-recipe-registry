@@ -59,6 +59,7 @@ from autofactory.intake import IntakePolicy, IntakeReport, run_intake
 from autofactory.pipeline.merge import check_rollup_verdict, ensure_merge_fix_item
 from autofactory.spend import SpendBudgetStore, budget_state as read_budget_state
 from autofactory.models import (
+    ORIGIN_AGENT,
     SUPPORT_DISPATCH_STAGES,
     ConflictError,
     GateStatus,
@@ -3029,6 +3030,7 @@ class FactoryScheduler:
                 item_id=item.id,
                 holder_item_id=item.id,
                 actor="scheduler",
+                origin=ORIGIN_AGENT,
             )
         except Exception as exc:  # noqa: BLE001 - the item waits with its own reason
             self._record_exclusive_wait(item, None, str(exc)[:300])

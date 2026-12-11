@@ -246,6 +246,13 @@ class CLIParityTests(unittest.TestCase):
         rc, r_out = self._run_cli("fleet", "reserve", "node-31", "--holder", "cli-op", "--ttl", "600")
         self.assertEqual(rc, 0)
         lease_id = json.loads(r_out)["lease"]["id"]
+        rc, s_out = self._run_cli("fleet", "status")
+        self.assertEqual(rc, 0)
+        status_fleet = json.loads(s_out)
+        cli_reservations = [
+            row for row in status_fleet["reservations"] if row["holder"] == "cli-op"
+        ]
+        self.assertEqual(cli_reservations[0]["priority_class"], "operator")
         self.assertEqual(self._run_cli("fleet", "release", lease_id)[0], 0)
 
         rc, f_out = self._run_cli("fleet", "fence", "node-35", "--workload", "production-x", "--reason", "prod")
