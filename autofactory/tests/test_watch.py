@@ -44,8 +44,20 @@ from autofactory.watch.detectors import (
     stray_pause,
 )
 from autofactory.watch import suppressions
-from autofactory.watch.evidence import collect_run_evidence, classify_flakes, epoch, github_flakes
-from autofactory.watch.handler import INERT_DETECTORS, escalate_finding, run_watch
+from autofactory.watch.evidence import (
+    collect_run_evidence,
+    classify_flakes,
+    epoch,
+    github_flakes,
+    next_absent_scans,
+)
+from autofactory.watch.handler import (
+    INERT_DETECTORS,
+    escalate_finding,
+    prior_container_scan,
+    record_container_scans,
+    run_watch,
+)
 from tests.support import make_test_fleet_config
 
 NOW = 1_800_000_000.0
@@ -616,6 +628,139 @@ class DeadRunEvidenceFixtures(unittest.TestCase):
         )
 
 
+class _ContainerTransport:
+    """A transport whose ``docker ps -a`` answer is scripted per node."""
+
+    def __init__(self, by_node, *, unknown=()):
+        self.by_node = dict(by_node)
+        self.unknown = set(unknown)
+
+    def resolve_node(self, node_id):
+        return node_id
+
+    def run(self, node, command, *, timeout=30.0, stdin_text=None):
+        def result(stdout="", returncode=0, no_probe=False):
+            return types.SimpleNamespace(
+                returncode=returncode, stdout=stdout, stderr="",
+                transport_error="ssh no_probe" if no_probe else "",
+                no_probe=no_probe, ok=returncode == 0 and not no_probe,
+            )
+
+        if command.startswith("docker ps -a"):
+            if str(node) in self.unknown:
+                return result(returncode=255)
+            return result(self.by_node.get(str(node), ""))
+        if command == "sh -s":
+            # The earlyoom rung: one readable node clock, no kill line.
+            return result(f"__NODE_CLOCK__ {int(NOW)} +0000\n")
+        return result("")
+
+
+class ContainerAbsenceTests(unittest.TestCase):
+    """Two consecutive scans with no container on any reserved node are death."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        self.db = _StubDB()
+
+    def _run(self, frames, *, log_age=1500):
+        run_dir = self.root / "receipts" / "item-1" / "run-1"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        log = run_dir / "run.log"
+        log.write_text("boot message\n", encoding="utf-8")
+        os.utime(log, (NOW - log_age, NOW - log_age))
+        (run_dir / "run.heartbeat.jsonl").write_text(
+            "\n".join(json.dumps(frame) for frame in frames) + "\n", encoding="utf-8"
+        )
+        return _RunStub(str(log))
+
+    def _alive_frame(self, nodes=("node-30", "node-35")):
+        return {
+            "t": iso(NOW - 30), "task": "abc123",
+            "nodes": {node: {"node": "up"} for node in nodes},
+            "ctr": "up", "serve": "alive", "tail": "attached", "state": "running",
+            "sources": [{"src": "serve.log", "age_s": 1500}],
+        }
+
+    def _evidence(self, run_row, transport, *, prior=0, prior_state=""):
+        return collect_run_evidence(
+            self.db, run_row, self.db.item, now=NOW,
+            transport=transport, prior_absent=prior, prior_scan_state=prior_state,
+        )
+
+    def test_two_absent_scans_are_dead_even_when_the_heartbeat_says_alive(self):
+        run_row = self._run([self._alive_frame()])
+        gone = _ContainerTransport({})
+        first = self._evidence(run_row, gone)
+        self.assertEqual(
+            (first.scan_state, first.absent_scans, first.verdict), ("absent", 1, "quiet")
+        )
+        second = self._evidence(
+            run_row, gone, prior=first.absent_scans, prior_state=first.scan_state
+        )
+        self.assertEqual(second.verdict, "dead")
+        self.assertIn(
+            "no container on any reserved node (node-30, node-35) for 2 consecutive scans",
+            second.reason,
+        )
+        # The same frame still said ctr=up and serve=alive: the rule outranks it.
+        self.assertIn("ctr=up serve=alive", second.ladder[0]["detail"])
+
+    def test_absent_then_found_is_not_dead(self):
+        run_row = self._run([self._alive_frame()])
+        found = _ContainerTransport({
+            "node-30": "sparkrun_abc123_node_0|running|Up 5 minutes\n",
+            "node-35": "sparkrun_abc123_node_1|running|Up 5 minutes\n",
+        })
+        proof = self._evidence(run_row, found, prior=1, prior_state="absent")
+        self.assertEqual((proof.scan_state, proof.absent_scans), ("found", 0))
+        self.assertNotEqual(proof.verdict, "dead")
+        self.assertEqual(next_absent_scans(1, "found"), 0)
+
+    def test_unknown_between_two_absents_keeps_the_run(self):
+        self.assertEqual(next_absent_scans(1, "unknown"), 1)
+        self.assertEqual(next_absent_scans(1, "absent"), 2)
+        run_row = self._run([self._alive_frame()])
+        unknown = _ContainerTransport({}, unknown=("node-30",))
+        proof = self._evidence(run_row, unknown, prior=1, prior_state="absent")
+        self.assertEqual((proof.scan_state, proof.absent_scans), ("unknown", 1))
+        self.assertNotEqual(proof.verdict, "dead")
+
+    def test_two_unknown_scans_are_nothing(self):
+        run_row = self._run([self._alive_frame()])
+        unknown = _ContainerTransport({}, unknown=("node-30", "node-35"))
+        first = self._evidence(run_row, unknown)
+        self.assertEqual((first.scan_state, first.absent_scans), ("unknown", 0))
+        self.assertNotEqual(first.verdict, "dead")
+        second = self._evidence(
+            run_row, unknown, prior=first.absent_scans, prior_state=first.scan_state
+        )
+        self.assertEqual(second.absent_scans, 0)
+        self.assertNotEqual(second.verdict, "dead")
+
+    def test_one_node_found_and_one_absent_is_partial_not_death(self):
+        run_row = self._run([self._alive_frame()])
+        partial = _ContainerTransport({
+            "node-30": "sparkrun_abc123_node_0|running|Up 5 minutes\n",
+        })
+        proof = self._evidence(run_row, partial, prior=1, prior_state="absent")
+        self.assertEqual((proof.scan_state, proof.absent_scans), ("found", 0))
+        self.assertNotEqual(proof.verdict, "dead")
+        container = next(rung for rung in proof.ladder if rung["rung"] == "container")
+        self.assertIn("1 running, 1 absent", container["detail"])
+
+    def test_solo_container_name_counts_as_found(self):
+        run_row = self._run([self._alive_frame(nodes=("node-30",))])
+        solo = _ContainerTransport({
+            "node-30": "sparkrun_abc123_solo|running|Up 5 minutes\n",
+        })
+        proof = self._evidence(run_row, solo, prior=1, prior_state="absent")
+        self.assertEqual((proof.scan_state, proof.absent_scans), ("found", 0))
+        self.assertNotEqual(proof.verdict, "dead")
+
+
 class _CFG:
     def __init__(self, root: Path):
         self.app = types.SimpleNamespace(
@@ -737,6 +882,47 @@ class _DBTestCase(unittest.TestCase):
         return item
 
 
+class ContainerScanRecordTests(_DBTestCase):
+    """The scan event carries the absence run so the next pass can count it."""
+
+    def _proof(self, state, streak, prior_state="", prior_streak=0):
+        return {
+            "run_evidence": {
+                "run-1": {
+                    "scan_state": state,
+                    "absent_scans": streak,
+                    "prior_scan_state": prior_state,
+                    "prior_absent_scans": prior_streak,
+                    "task_id": "abc123",
+                    "node_ids": ["node-30", "node-35"],
+                }
+            }
+        }
+
+    def _events(self):
+        return self.db.list_recent_events(
+            entity_type="stage_run", entity_id="run-1",
+            event_type="watch.container_scan", limit=10,
+        )
+
+    def test_one_event_per_change_and_the_streak_reads_back(self):
+        record_container_scans(self.db, self._proof("found", 0))
+        self.assertEqual(len(self._events()), 1)
+        self.assertEqual(prior_container_scan(self.db, "run-1"), ("found", 0))
+        # The same scan repeated is not a second event.
+        record_container_scans(self.db, self._proof("found", 0, "found", 0))
+        self.assertEqual(len(self._events()), 1)
+        record_container_scans(self.db, self._proof("absent", 1, "found", 0))
+        record_container_scans(self.db, self._proof("absent", 2, "absent", 1))
+        events = self._events()
+        self.assertEqual(len(events), 3)
+        self.assertEqual(prior_container_scan(self.db, "run-1"), ("absent", 2))
+        self.assertEqual(
+            events[-1].payload["detail"],
+            "no container on any reserved node (node-30, node-35); scan 2/2 absent",
+        )
+
+
 class RepairTests(_DBTestCase):
     def _finding(self, detector, evidence, severity="warn"):
         return Finding(detector, severity, "subject", "sig", evidence)
@@ -803,6 +989,42 @@ class RepairTests(_DBTestCase):
         )
         self.assertTrue(repairs.fail_dead_run(self.db, dead, snap).applied)
         self.assertEqual(self.db.get_stage_run(run_row.id).status, "failed")
+
+    def test_absent_scan_death_is_repaired_while_the_scheduler_is_paused(self):
+        item = self.db.create_item(
+            item_id="item-absent", kind=ItemKind.MODEL, title="Vanished container",
+            stage=Stage.PERFORMANCE_ASSESSMENT, status=ItemStatus.RUNNING,
+        )
+        run_row = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        snap = self._snapshot()
+        snap["open_runs"] = [run_row.to_dict()]
+        snap["scheduler"] = {"paused": True, "reason": "deploy drain"}
+        snap["run_evidence"] = {
+            run_row.id: {
+                "run_id": run_row.id,
+                "item_id": item.id,
+                "verdict": "dead",
+                "reason": (
+                    "no container on any reserved node (node-30, node-35) "
+                    "for 2 consecutive scans"
+                ),
+                "scan_state": "absent",
+                "absent_scans": 2,
+            }
+        }
+        found = dead_run(snap)
+        self.assertEqual(
+            [(finding.detector, finding.severity) for finding in found],
+            [("dead_run", "critical")],
+        )
+        self.assertEqual(found[0].evidence["absent_scans"], 2)
+        result = repairs.apply_allowlist(self.db, found[0], snap)
+        self.assertTrue(result.applied)
+        self.assertEqual(self.db.get_stage_run(run_row.id).status, "failed")
+        self.assertEqual(self.db.get_stage_run(run_row.id).error_class, "watch_dead_run")
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
 
     def test_fail_dead_run_releases_a_stalled_row_and_the_item(self):
         item = self.db.create_item(
