@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from autofactory.config import load_fleet_config
-from autofactory.db import GATE_PASS_CACHE_CAP, SCHEMA_VERSION, FactoryDB
+from autofactory.db import GATE_PASS_CACHE_CAP, SCHEMA_VERSION, FactoryDB, parent_run_id
 from autofactory.gaps import GapValidationError
 from autofactory.models import (
     GapState,
@@ -3059,6 +3059,27 @@ class FenceGapSchemaTests(FactoryDBTestBase):
                 expires_at=1500.0,
                 now=700.0,
             )
+
+
+class ParentRunIdTests(unittest.TestCase):
+    def test_strips_every_leg_shape_the_factory_mints(self) -> None:
+        cases = {
+            "run-8fcae2b1f3e1": "run-8fcae2b1f3e1",
+            "run-8fcae2b1f3e1-a1": "run-8fcae2b1f3e1",
+            "run-8fcae2b1f3e1-a2": "run-8fcae2b1f3e1",
+            "run-8fcae2b1f3e1-b1": "run-8fcae2b1f3e1",
+            "run-8fcae2b1f3e1-b2": "run-8fcae2b1f3e1",
+            # support retries append -r<turn> to the stage run
+            "run-8fcae2b1f3e1-r2": "run-8fcae2b1f3e1",
+            # resolver turns: -i<iteration>, and a re-run of the re-run item -r<turn>-i<iteration>
+            "item-d2a9cecb2247-i1": "item-d2a9cecb2247",
+            "item-d2a9cecb2247-r2-i1": "item-d2a9cecb2247",
+            "item-d2a9cecb2247-review-3-a1": "item-d2a9cecb2247-review-3",
+            "": "",
+        }
+        for value, parent in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(parent_run_id(value), parent)
 
 
 if __name__ == "__main__":

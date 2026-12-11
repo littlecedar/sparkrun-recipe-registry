@@ -671,6 +671,170 @@ class RuntimeTests(unittest.TestCase):
             self.rt._settle(item, result)
             begin.assert_called_once()
 
+    _RETRY_TRIAGE = {
+        "action": "retry",
+        "reason": "transient launcher exit",
+        "confidence": "high",
+        "edits": [],
+        "target_stage": "",
+        "retry_scope": "stage",
+    }
+
+    def _leg_result(self, item, run_id: str) -> PerfStageResult:
+        return PerfStageResult(
+            ok=False,
+            item=item,
+            error="perf not measured",
+            execution=ExecutionResult(
+                run_id=run_id,
+                status="preflight_failed",
+                detail="stub",
+                teardown_clean=True,
+            ),
+        )
+
+    def test_settle_settles_a_perf_leg_result_against_its_parent_run(self) -> None:
+        """Regression: run-…-a1 is the item's own run, not a superseded turn."""
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        run_x = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+        )
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(
+                ok=True, payload=self._RETRY_TRIAGE, cost_usd=0.01
+            ),
+        ):
+            self.rt._settle(item, self._leg_result(item, f"{run_x.id}-a1"))
+        current = self.db.get_item(item.id)
+        self.assertEqual(
+            (current.stage, current.status),
+            (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.QUEUED),
+        )
+        self.assertEqual(len(self._events(item.id, "troubleshooting.action")), 1)
+        self.assertFalse(self._events(item.id, "item.turn_superseded"))
+
+    def test_settle_still_bails_when_the_origin_run_is_truly_superseded(self) -> None:
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        old = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+        )
+        newer = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=2,
+            runner_kind=RunnerKind.SSH_EXEC,
+        )
+        with mock.patch.object(self.rt, "_begin_troubleshooting") as begin:
+            self.rt._settle(item, self._leg_result(item, f"{old.id}-b2"))
+            begin.assert_not_called()
+        stale = self._events(item.id, "item.turn_superseded")
+        self.assertEqual(len(stale), 1)
+        self.assertEqual(stale[0].payload["origin_run_id"], old.id)
+        self.assertEqual(stale[0].payload["current_run_id"], newer.id)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
+
+    def test_triage_accepts_a_leg_origin_as_its_own_parent_run(self) -> None:
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        run_x = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+        )
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(
+                ok=True, payload=self._RETRY_TRIAGE, cost_usd=0.01
+            ),
+        ):
+            self.rt._begin_troubleshooting(
+                item,
+                SimpleNamespace(ok=False, error="launcher exited"),
+                origin_run_id=f"{run_x.id}-a1",
+            )
+        current = self.db.get_item(item.id)
+        self.assertEqual(
+            (current.stage, current.status),
+            (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.QUEUED),
+        )
+        self.assertEqual(len(self._events(item.id, "troubleshooting.action")), 1)
+
+    def test_handle_perf_passes_the_configured_retry_cap(self) -> None:
+        self.rt.scheduler.resume(actor="operator", reason="test")
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        with mock.patch(
+            "autofactory.runtime.run_perf_stage", return_value=SimpleNamespace(ok=True)
+        ) as stage, mock.patch("autofactory.runtime._logs_url", return_value=""):
+            self.rt.handle_perf(item)
+        self.assertEqual(self.cfg.app.scheduler.max_retries, 3)
+        self.assertEqual(stage.call_args.kwargs["max_retries"], 3)
+
+    def test_perf_stage_keeps_its_default_retry_cap_without_a_configured_value(self) -> None:
+        """A direct caller that passes no cap still stops at perf's own default of 2."""
+        root = self.tmp / "repo"
+        recipe_rel = "recipes/explore/arm.yaml"
+        (root / recipe_rel).parent.mkdir(parents=True)
+        (root / recipe_rel).write_text(
+            "model: org/arm\ndefaults:\n  port: 8000\n", encoding="utf-8"
+        )
+        queued = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="perf default retries",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            recipe_path=recipe_rel,
+        )
+        item = self.db.transition_item(
+            queued.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        item = self.db.update_item(
+            item.id, expected_version=item.version, retry_count=1
+        )
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = SimpleNamespace(
+            id="lease-1", node_ids=("node-31",)
+        )
+        executor = mock.Mock()
+        executor.execute.return_value = ExecutionResult(
+            run_id="r-leg", status="preflight_failed", detail="stub", teardown_clean=True
+        )
+        with mock.patch(
+            "autofactory.pipeline.perf.record_verified_receipt",
+            return_value=(
+                SimpleNamespace(id="receipt-1"),
+                SimpleNamespace(measured=False, reasons=("not ready",)),
+                self.tmp / "receipt.json",
+            ),
+        ):
+            res = run_perf_stage(
+                self.db,
+                self.cfg.fleet,
+                lease_manager,
+                executor,
+                mock.Mock(),
+                item,
+                repo_dir=root,
+                receipts_root=self.tmp / "receipts",
+                benchmark_runner=mock.Mock(
+                    side_effect=AssertionError("benchmark must not run")
+                ),
+                port_prober=lambda _nodes, _port: [],
+            )
+        self.assertFalse(res.ok)
+        self.assertFalse(res.stale)
+        current = self.db.get_item(item.id)
+        self.assertEqual(current.retry_count, 2)
+        self.assertEqual(current.status, ItemStatus.RUNNING)
+
     def test_handler_that_leaves_item_running_retries_via_triage(self) -> None:
         """Negative control: a silent omp failure must not leave the item `running` forever."""
         item = self._running()

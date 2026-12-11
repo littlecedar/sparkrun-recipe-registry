@@ -725,6 +725,25 @@ def _new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
 
 
+# A run id's legs: perf boots append -a1/-b2, support retries -r2, and a
+# resolver turn -r2-i1 (the -r suffix belongs to the item it re-ran).
+_LEG_SUFFIX = re.compile(r"-(?:[abri])\d+$")
+
+
+def parent_run_id(value: str) -> str:
+    """The stage run that owns an item, with any boot/turn leg suffix stripped.
+
+    ``run-abc-a1``, ``run-abc-r2`` and ``item-abc-r2-i1`` all name children of
+    the run (or item) that owns the item, so every run-id comparison uses this.
+    """
+    clean = str(value or "")
+    while True:
+        stripped = _LEG_SUFFIX.sub("", clean)
+        if stripped == clean:
+            return clean
+        clean = stripped
+
+
 def _dump_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
@@ -6631,7 +6650,7 @@ class FactoryDB:
         return (
             item is not None
             and item.status is ItemStatus.RUNNING
-            and self.latest_stage_run_id(item_id) == run_id
+            and self.latest_stage_run_id(item_id) == parent_run_id(run_id)
         )
 
     # ------------------------------------------------------------------
