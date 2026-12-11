@@ -172,12 +172,16 @@ def limit_row_specs() -> list[tuple[str, str, str]]:
     rows = [
         ("top", "max_parallel_runs", "Overall"),
         ("top", "merge_repair", "Merge repairs"),
+        ("top", "merge_lane_cap", "Merge lane"),
     ]
     for track in ("production", "support"):
         rows.append(("tracks", track, f"Track: {human_track(track)}"))
     for stage in STAGE_LIMIT_KEYS:
         rows.append(("stages", stage, f"Stage: {human_stage(stage)}"))
     return rows
+
+
+_OPTIONAL_TOP_KEYS = frozenset({"merge_repair", "merge_lane_cap"})
 
 
 def resolve_cap(
@@ -188,8 +192,8 @@ def resolve_cap(
         if key in doc:
             return doc[key]
         fallback = report.get(key)
-        # merge_repair is optional: absent or null means unlimited.
-        return fallback if fallback is not None or key == "merge_repair" else 1
+        # merge_repair and merge_lane_cap are optional: absent or null is unlimited.
+        return fallback if fallback is not None or key in _OPTIONAL_TOP_KEYS else 1
     if section == "tracks":
         fallback = (report.get("tracks") or {}).get(key, 0)
         return int((doc.get("tracks") or {}).get(key, fallback))
@@ -198,7 +202,7 @@ def resolve_cap(
 
 def cap_text(value: int | None, key: str | None = None) -> str:
     if value is None:
-        return "unlimited" if key == "merge_repair" else "no cap"
+        return "unlimited" if key in _OPTIONAL_TOP_KEYS else "no cap"
     return str(value)
 
 
@@ -1390,8 +1394,9 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         )
         text.append(
             "0 means stop new starts in that lane — never unlimited. Merges are exempt; "
-            "merge repairs are unlimited unless capped here (clear the row to restore "
-            "unlimited); a track cap of 0 stops that whole queue.",
+            "merge repairs and the merge lane are unlimited unless capped here or in "
+            "config (clear the row to follow the config default); a track cap of 0 stops "
+            "that whole queue.",
             style="dim",
         )
         return text
@@ -1438,7 +1443,7 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
     def _in_flight(self, section: str, key: str) -> int:
         counts = self.report.get("counts") or {}
         if section == "top":
-            field = "repair" if key == "merge_repair" else "total"
+            field = {"merge_repair": "repair", "merge_lane_cap": "merge"}.get(key, "total")
             return int(counts.get(field) or 0)
         if section == "tracks":
             return int((counts.get("tracks") or {}).get(key) or 0)

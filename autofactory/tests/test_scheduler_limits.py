@@ -95,6 +95,7 @@ class LimitsStoreTests(unittest.TestCase):
         self.assertEqual(limits.track_cap(Track.PRODUCTION), 4)
         self.assertIsNone(limits.stage_cap("authoring"))
         self.assertIsNone(limits.merge_repair)
+        self.assertIsNone(limits.merge_lane_cap)
         self.assertIsNone(store.file_error())
 
     def test_file_overlay_wins_and_normalizes_aliases(self) -> None:
@@ -174,6 +175,26 @@ class LimitsStoreTests(unittest.TestCase):
         with self.assertRaises(LimitsError):
             store.write({"max_parallel_runs": 6, "merge_repair": -1})
         self.assertEqual(json.loads(self.path.read_text()), {"merge_repair": None})
+
+    def test_merge_lane_cap_is_an_optional_top_level_lever(self) -> None:
+        self.assertEqual(parse_limits({"merge_lane_cap": 2}), {"merge_lane_cap": 2})
+        self.assertEqual(parse_limits({"merge_lane_cap": None}), {"merge_lane_cap": None})
+        # 0 has no stop meaning for merges; negatives and junk refuse by name.
+        for bad in (0, -1, True, "two", MAX_LIMIT + 1):
+            with self.assertRaises(LimitsError) as caught:
+                parse_limits({"merge_lane_cap": bad})
+            self.assertIn("merge_lane_cap", str(caught.exception))
+        store = LimitsStore(
+            self.path,
+            default_global_total=4,
+            default_support_cap=2,
+            default_merge_lane_cap=3,
+        )
+        self.assertEqual(store.resolve().merge_lane_cap, 3)
+        store.write({"merge_lane_cap": 2})
+        self.assertEqual(store.resolve().merge_lane_cap, 2)
+        store.write({"merge_lane_cap": None})
+        self.assertIsNone(store.resolve().merge_lane_cap)
 
 
 class SchedulerLimitEnforcementTests(unittest.TestCase):
@@ -315,10 +336,11 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         self.assertEqual(counts["total"], 1)
         self.assertEqual(counts["merge"], 1)
 
-    def test_one_merge_runs_at_a_time(self) -> None:
+    def test_one_merge_runs_at_a_time_when_capped_to_one(self) -> None:
         first = _merge_job(self.db, 1)
         second = _merge_job(self.db, 2)
         store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"merge_lane_cap": 1})
         scheduler = self._scheduler(
             store,
             support_dispatch=True,
@@ -330,15 +352,16 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         self.assertEqual(report.support_dispatched, (first.id,))
         self.assertEqual(report.skipped_reasons[second.id], "at_merge_lane_limit")
         self.assertEqual(scheduler.limits_report()["binding"], "at_merge_lane_limit")
+        self.assertEqual(scheduler.limits_report()["merge_lane"], "capped")
 
     def test_merge_lane_cap_two_dispatches_two_and_skips_a_third(self) -> None:
         jobs = [_merge_job(self.db, number) for number in (1, 2, 3)]
         store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"merge_lane_cap": 2})
         scheduler = self._scheduler(
             store,
             support_dispatch=True,
             support_handlers={Stage.BACKLOG: lambda item: None},
-            merge_lane_cap=2,
         )
 
         report = scheduler.tick(max_dispatches=4)
@@ -348,6 +371,33 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         for job in jobs[:2]:
             self.assertIs(self.db.get_item(job.id).status, ItemStatus.RUNNING)
         self.assertIs(self.db.get_item(jobs[2].id).status, ItemStatus.QUEUED)
+
+    def test_unlimited_merge_lane_never_refuses_ten_running(self) -> None:
+        jobs = [_merge_job(self.db, number) for number in range(1, 11)]
+        store = LimitsStore(self.path, default_global_total=16, default_support_cap=2)
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+
+        # Absent key, then an explicit null: both are unlimited.
+        for payload in ({}, {"merge_lane_cap": None}):
+            store.write(payload)
+            report = scheduler.tick(max_dispatches=20)
+            self.assertEqual(set(report.support_dispatched), {job.id for job in jobs})
+            self.assertNotIn("at_merge_lane_limit", report.skipped_reasons.values())
+            limits = scheduler.limits_report()
+            self.assertEqual(limits["counts"]["merge"], 10)
+            self.assertIsNone(limits["merge_lane_cap"])
+            self.assertEqual(limits["merge_lane"], "unlimited")
+            for job in jobs:
+                self.db.transition_item(
+                    job.id,
+                    to_status=ItemStatus.QUEUED,
+                    expected_status=ItemStatus.RUNNING,
+                    actor="test",
+                )
 
     def test_a_full_global_cap_does_not_hold_the_merge_lane(self) -> None:
         for idx in range(2):

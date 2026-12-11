@@ -375,8 +375,9 @@ matching the queue's depth on GitHub) minus the entries and pending arms it can 
 merges one merge group at a time, so this feeds the queue; it does not merge in parallel.
 `scheduler.merge_queue_fill` (default on) switches it off, and every unreadable probe arms nothing.
 `merge_pr` items are the exception: the board's Merge button queues one and it runs in a lane of
-its own that never consumes the support track or a stage cap (`scheduler.merge_lane_cap`, default
-1, reason `at_merge_lane_limit`, exempt from `max_parallel_runs`), ranked ahead of agent work. Each
+its own that never consumes the support track or a stage cap (`merge_lane_cap`, absent or null =
+unlimited, the shipped default; a positive integer caps with reason `at_merge_lane_limit`, and 0 is
+refused), ranked ahead of agent work. Each
 merge takes the DB-backed `merge_lock` row twice — for PREPARE (resolve, clone, rebase, gate,
 push) and for ADMIT (re-view, base check, `gh pr merge --match-head-commit`) — and the CI wait in
 between holds no lock, so at a cap above one a waiting merge overlaps the next job's prepare while

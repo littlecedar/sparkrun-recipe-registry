@@ -557,12 +557,14 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: isinstance(app.screen, LimitsScreen))
             screen = app.screen
             table = screen.query_one(DataTable)
-            self.assertEqual(table.row_count, 13)
+            self.assertEqual(table.row_count, 14)
             self.assertEqual(self._rows(table)[0][:2], ["Overall", "4"])
             self.assertEqual(self._rows(table)[0][3], "config default")
             self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "unlimited"])
             self.assertEqual(self._rows(table)[1][3], "config default")
-            self.assertEqual(self._rows(table)[4][:2], ["Stage: fit check", "no cap"])
+            self.assertEqual(self._rows(table)[2][:2], ["Merge lane", "unlimited"])
+            self.assertEqual(self._rows(table)[2][3], "config default")
+            self.assertEqual(self._rows(table)[5][:2], ["Stage: fit check", "no cap"])
 
             await pilot.press("plus")
             await pilot.pause(0.1)
@@ -605,13 +607,28 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
                 json.loads(self.limits_path.read_text())["stages"], {"authoring": 2}
             )
 
+            # The merge-lane lever round-trips too: unlimited becomes 1 in the file.
+            table.move_cursor(row=2)
+            await pilot.press("plus")
+            await pilot.pause(0.1)
+            self.assertEqual(self._rows(table)[2][:2], ["Merge lane", "1"])
+            await pilot.press("s")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            confirm = app.screen.query_one("#confirm-box").children[0].content.plain
+            self.assertIn("Merge lane: unlimited → 1", confirm)
+            await pilot.press("y")
+            await self.wait_for(
+                pilot,
+                lambda: json.loads(self.limits_path.read_text()).get("merge_lane_cap") == 1,
+            )
+
             # A cap above the daemon's ceiling is refused by the API, naming it.
-            table.move_cursor(row=4)
+            table.move_cursor(row=5)
             await pilot.press("enter")
             await pilot.press("9")
             await pilot.press("enter")
             await pilot.pause(0.1)
-            self.assertEqual(self._rows(table)[4][:2], ["Stage: fit check", "9"])
+            self.assertEqual(self._rows(table)[5][:2], ["Stage: fit check", "9"])
             await pilot.press("s")
             await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
             await pilot.press("y")

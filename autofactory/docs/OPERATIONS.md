@@ -471,11 +471,13 @@ Live scheduler caps: `[scheduler] pool_capacity` in `config.toml` (default 64) s
 pool and is the ceiling for every cap; a config with `pool_capacity` below `max_parallel_runs` is
 refused. Caps may be raised live up to the ceiling and take effect at the next scheduler tick;
 raising the ceiling itself is a config edit plus a daemon restart. A cap of `0` stops new starts in
-that lane and never means unlimited; merge jobs are exempt, merge repairs are unlimited unless the
-optional top-level `merge_repair` lever is set (absent or null = unlimited, the shipped default; a
-positive integer caps, 0 stops; exempt from the track and stage caps but still bounded by
-`max_parallel_runs`), and a support track cap of `0` stops that queue. An older daemon rejects the
-whole limits file once it contains `merge_repair`, so delete that key before rolling back. A
+that lane and never means unlimited; merge jobs are exempt, and both merge lanes are unlimited by
+default: merge repairs use the optional top-level `merge_repair` lever (absent or null =
+unlimited; a positive integer caps, 0 stops; exempt from the track and stage caps but still
+bounded by `max_parallel_runs`) and merge jobs the optional `merge_lane_cap` lever (`[scheduler]`
+or the same file; absent or null = unlimited, a positive integer caps, 0 is refused), and a
+support track cap of `0` stops that queue. An older daemon rejects the whole limits file once it
+contains `merge_repair` or `merge_lane_cap: null`, so delete those keys before rolling back. A
 rejected save shows the API's own sentence (for example
 `stages.authoring must be <= 64`) and leaves the editor open.
 
