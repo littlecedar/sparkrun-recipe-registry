@@ -5834,6 +5834,9 @@ class ServeWiringTests(unittest.TestCase):
     """``cli.py serve`` hands uvicorn the ASGI app and starts one loop set via lifespan."""
 
     def test_serve_runs_asgi_app_and_starts_loops_once(self) -> None:
+        # asgi.py configures Django settings at import; give settings a temp DB first
+        # (the sibling classes' mechanism) so no real ~/.config/autofactory is read.
+        _ensure_django()
         from autofactory.webdjango.asgi import LifespanApp
 
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,6 +1,6 @@
 # tools/ci-shard-times.tsv -- weights for tools/ci-shards.py; regenerate with `measure`.
 # machine slopfarm (Linux-7.3.7-2-cachyos-x86_64-with-glibc2.44)
-# measured 2026-12-10
+# measured 2026-12-11
 # python repo 3.12.16, autofactory 3.13.18 (the suites' own venvs)
 # note one process per unit, warm uv cache, measured durations
 # suite repo
@@ -295,12 +295,13 @@ ms	tests	kind	unit
 388	4	class	tests.test_support_pipeline.FactoryStateContextTests
 7872	78	class	tests.test_support_pipeline.SupportPipelineTests
 810	13	module	tests.test_tiers
-39265	26	module	tests.test_tui
-519	2	class	tests.test_tui.ScreenPreComposeTests
-39854	17	class	tests.test_tui.TuiAppTests
-599	1	class	tests.test_tui.TuiCliTests
-506	5	class	tests.test_tui.TuiHelperTests
-893	1	class	tests.test_tui.TuiTtyTests
+28914	30	module	tests.test_tui
+818	2	class	tests.test_tui.ScreenPreComposeTests
+27774	17	class	tests.test_tui.TuiAppTests
+859	1	class	tests.test_tui.TuiCliTests
+811	5	class	tests.test_tui.TuiHelperTests
+830	4	class	tests.test_tui.TuiLauncherTests
+1487	1	class	tests.test_tui.TuiTtyTests
 5130	14	module	tests.test_updates_pipeline
 167	5	module	tests.test_version
 7471	44	module	tests.test_watch

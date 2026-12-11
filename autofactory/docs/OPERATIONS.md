@@ -441,6 +441,10 @@ uv sync --project autofactory --extra web --extra tui
 uv run --project autofactory --extra web --extra tui autofactory/bin/autofactory tui
 ```
 
+`bin/autofactory-tui` is the short form: it picks an interpreter that already imports
+`textual` (else falls back to the `uv run` line above) and execs `autofactory tui` in the
+foreground.
+
 Both extras are synced because the viewer and the daemon share this project venv; a `--extra
 tui`-only sync would prune Django and uvicorn and break the board on the next daemon restart.
 It needs an interactive terminal (stdin and stdout must be a tty) and talks to

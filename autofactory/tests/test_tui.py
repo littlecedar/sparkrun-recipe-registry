@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -872,6 +873,74 @@ class TuiTtyTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("needs an interactive terminal", result.stderr)
+
+
+
+class TuiLauncherTests(unittest.TestCase):
+    """`bin/autofactory-tui`: executable, POSIX shebang, passthrough, fast path."""
+
+    SCRIPT = PROJECT_ROOT / "bin" / "autofactory-tui"
+
+    def _run(self, argv, probe_rc, tui_rc=0):
+        """Run the launcher against stubbed python3/uv; return (result, argv lines)."""
+        root = Path(tempfile.mkdtemp())
+        stub = root / "bin"
+        stub.mkdir()
+        log = root / "argv.log"
+        (stub / "python3").write_text(
+            "#!/bin/sh\n"
+            f"printf 'python3 %s\\n' \"$*\" >> '{log}'\n"
+            'case " $* " in\n'
+            f'  *" -c "*) exit {probe_rc} ;;\n'
+            f'  *" -m autofactory.cli "*) exit {tui_rc} ;;\n'
+            "esac\n"
+            "exit 0\n"
+        )
+        (stub / "uv").write_text(
+            "#!/bin/sh\n"
+            f"printf 'uv %s\\n' \"$*\" >> '{log}'\n"
+            "exit 0\n"
+        )
+        for name in ("python3", "uv"):
+            (stub / name).chmod(0o755)
+        env = dict(os.environ, PATH=f"{stub}{os.pathsep}{os.environ['PATH']}")
+        result = subprocess.run(
+            [str(self.SCRIPT), *argv], cwd=str(root), env=env,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=30, check=False,
+        )
+        lines = log.read_text().splitlines() if log.exists() else []
+        return result, lines
+
+    def test_script_is_executable_with_a_posix_shebang(self) -> None:
+        self.assertTrue(os.access(self.SCRIPT, os.X_OK), "not executable")
+        self.assertEqual(self.SCRIPT.read_text().splitlines()[0], "#!/bin/sh")
+
+    def test_fallback_execs_uv_with_every_passthrough_arg(self) -> None:
+        args = ["--url", "http://127.0.0.1:9999", "--help"]
+        result, lines = self._run(args, probe_rc=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(lines and lines[-1].startswith("uv run --project "), lines)
+        last = lines[-1]
+        self.assertIn("--extra web --extra tui", last)
+        self.assertIn(f"{PROJECT_ROOT}/bin/autofactory tui", last)
+        self.assertTrue(last.endswith(" ".join(args)), last)
+
+    def test_import_probe_fast_path_is_preferred_when_it_succeeds(self) -> None:
+        result, lines = self._run(["--help"], probe_rc=0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(lines), 2, lines)  # probe, then the exec'd interpreter
+        self.assertIn("python3 -B -c import textual; import autofactory", lines[0])
+        self.assertEqual(lines[1], "python3 -B -m autofactory.cli tui --help")
+        self.assertFalse(any(line.startswith("uv ") for line in lines), lines)
+
+    def test_fast_path_failure_names_the_uv_fallback_once(self) -> None:
+        result, lines = self._run(["--help"], probe_rc=0, tui_rc=1)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("retry with: uv run --project ", result.stderr)
+        self.assertIn("--extra web --extra tui", result.stderr)
+        self.assertEqual(result.stderr.count("retry with:"), 1, result.stderr)
+        self.assertFalse(any(line.startswith("uv ") for line in lines), lines)
 
 
 if __name__ == "__main__":
