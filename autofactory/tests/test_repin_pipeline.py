@@ -902,6 +902,36 @@ class LinkedGroupTests(unittest.TestCase):
             gate.details["repin"]["link_pin_mismatch"]["owner"], "item-ghost"
         )
 
+    def test_a_promoted_card_with_members_but_no_owner_measures_on_its_own_receipts(self) -> None:
+        item = self._card(
+            "item-promoted",
+            "repin-b.yaml",
+            group={"pin": PIN, "members": ["item-link-b"]},
+        )
+        self.assertIsNone(repin.group_of(item))
+        self.assertFalse(repin.is_linked(item))
+        executor = _LegExecutor()
+        res = self._measure(item, executor)
+        self.assertTrue(res.measured, res.detail)
+        self.assertEqual(len(executor.run_ids), 4)
+
+        gate = self.db.open_gate(
+            res.item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship",
+            details={"recommendation": "ship"},
+        )
+        block = gate.details["repin"]
+        self.assertNotIn("link_pin_mismatch", block)
+        self.assertEqual(block["boot_receipt"], res.receipt.id)
+        self.assertEqual(block["performance"]["candidate_receipt"], res.receipt.id)
+        report = resolve_owner_gates(
+            self.db,
+            {"post_fit": True, "ship_or_retire": True},
+            {"repin": True},
+        )
+        self.assertEqual([row["class"] for row in report["resolved"]], ["repin"])
+
     def test_a_linked_card_cannot_be_retired(self) -> None:
         self._owner()
         link = self._link("item-link-b", "repin-b.yaml")
