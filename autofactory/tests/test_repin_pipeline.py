@@ -851,6 +851,7 @@ class LinkedGroupTests(unittest.TestCase):
         block = gate.details["repin"]
         self.assertNotIn("link_pin_mismatch", block)
         self.assertEqual(block["boot_receipt"], res.receipt.id)
+        self.assertEqual(block["performance"]["candidate_receipt"], res.receipt.id)
 
     def test_a_linked_card_whose_owner_is_missing_is_refused_by_perf_and_by_the_gate(
         self,
