@@ -54,6 +54,7 @@ from autofactory.scheduler import (
     SchedulerNotReadyError,
     compute_item_weight,
     list_open_pull_requests,
+    merge_queue_states,
     reconcile_open_pull_requests,
     request_identity,
 )
@@ -2112,6 +2113,7 @@ class FactoryAPI:
         # ---- PRs & Export ----
         if method == "GET" and path == "/api/prs":
             items = self.db.list_items()
+            queue_states = merge_queue_states(self.db)
             merge_jobs: dict[int, dict[str, Any]] = {}
             for job in items:
                 if job.kind is not ItemKind.MERGE_PR:
@@ -2158,6 +2160,9 @@ class FactoryAPI:
                     else:
                         no_pr_reason = "no repository change; the receipt is the evidence"
                 number = int(_pr_number(it.pr_url) or 0)
+                queue = dict(queue_states.get(number) or {})
+                if queue and str(cached.get("pr_state") or "").upper() == "MERGED":
+                    queue["state"] = "merged"
                 prs.append(
                     {
                         "item_id": it.id,
@@ -2171,6 +2176,7 @@ class FactoryAPI:
                         "changed_files": changed_files,
                         "no_pr_reason": no_pr_reason,
                         "merge": merge_jobs.get(number, {}),
+                        "queue": queue,
                         # Cached by the inclusion stage's gh pr view; never fetched here.
                         "pr_title": str(cached.get("pr_title") or ""),
                         "pr_state": str(cached.get("pr_state") or ""),
@@ -2212,6 +2218,12 @@ class FactoryAPI:
                 repo_dir=self.repo_dir,
                 gh_bin=os.environ.get("AUTOFACTORY_GH_BIN", "gh"),
                 dry_run=dry_run,
+                merge_queue_fill=bool(
+                    getattr(self.scheduler, "_merge_queue_fill", True)
+                ),
+                merge_queue_depth=int(
+                    getattr(self.scheduler, "_merge_queue_depth", 20)
+                ),
             )
             return APIResponse(200, report)
 

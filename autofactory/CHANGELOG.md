@@ -9,6 +9,18 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The PR reconcile pass keeps GitHub's merge queue full instead of landing one PR per merge-lane
+  slot. Every open factory PR that is green, mergeable, non-draft and whose owner is done is
+  enqueued in the same pass with `gh pr merge --merge --auto`, bounded by the free slots of
+  `scheduler.merge_queue_depth` (default 20, the queue's configured depth) minus the entries and
+  pending arms GitHub shows. The queue still merges one merge group at a time, so this buys a
+  continuously fed queue and fewer rebase retries, not parallel merges. Per-PR queue state lives
+  in `pr.merge_queue_enqueued|entered|ejected|rearmed` events; an ejection records its reason and
+  is re-armed once only after the branch moved, and a second ejection goes to the merge-job lane.
+  `GET /api/prs/reconcile` reports `queued_before`, `armed_pending`, `free_slots`, `enqueued`,
+  `merge_group_seconds` and `drain_minutes`, the PR board shows each row's queue state, and
+  `scheduler.merge_queue_fill` (default on) switches the pass off. Fail-closed: no readable rules,
+  queue membership or required `gate` check means nothing is armed.
 - The `watch` worker decides. On an acting pass (`watch run --apply`, or the board's run-now with
   `apply`), each repairable finding gets one bounded `omp` turn that may pick the finding's one
   allowed repair or decline; the repair still checks its own precondition, a decline or a refused

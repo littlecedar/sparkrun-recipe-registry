@@ -1113,6 +1113,11 @@ def _arm_github_merge(
     return _defer_armed_poll(db, item, actor=actor, detail=detail)
 
 
+def arm_mode(rules: list[dict[str, Any]] | None) -> str:
+    """Public: 'queue', 'auto', or '' when the base does not require the gate check."""
+    return _arm_mode(rules)
+
+
 def _arm_mode(rules: list[dict[str, Any]] | None) -> str:
     """'queue', 'auto', or '': never an arm without a required ``gate`` check."""
     required_gate = False

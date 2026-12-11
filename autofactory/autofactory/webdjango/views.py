@@ -1800,6 +1800,7 @@ def _render_pull_requests(request, *, status: int = 200, api_error: str = ""):
                 "stale": _live_state(pr)[3],
                 "checked_ago": _checked_ago(_live_state(pr)[4]),
                 "merge": pr.get("merge") if isinstance(pr.get("merge"), dict) else {},
+                "queue": pr.get("queue") if isinstance(pr.get("queue"), dict) else {},
             }
             for pr in real_prs
         ],

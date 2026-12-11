@@ -577,6 +577,8 @@ class FactoryRuntime:
             support_dispatch=support_dispatch,
             support_max_attempts=getattr(scheduler_cfg, "support_max_attempts", 3),
             merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", 1),
+            merge_queue_fill=bool(getattr(scheduler_cfg, "merge_queue_fill", True)),
+            merge_queue_depth=int(getattr(scheduler_cfg, "merge_queue_depth", 20)),
             queue_starve_s=getattr(scheduler_cfg, "queue_starve_s", 900.0),
             deferral_cooldown_s=getattr(scheduler_cfg, "deferral_cooldown_s", 60.0),
             pr_list_fn=lambda: list_open_pull_requests(
