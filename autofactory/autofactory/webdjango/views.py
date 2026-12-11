@@ -27,7 +27,7 @@ from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpRe
 from django.shortcuts import redirect, render
 from django.views.decorators.csrf import csrf_exempt
 
-from autofactory import discovery_sources, estimates
+from autofactory import discovery_sources, estimates, rolepage
 from autofactory.api import FactoryAPI
 from autofactory.autonomy import DECISION_CLASSES, RISK_LEVELS
 from autofactory.cli import CLIError, FactoryClient
@@ -548,6 +548,7 @@ NAV_MENUS: tuple[tuple[str, tuple[dict[str, Any], ...]], ...] = (
     (
         "Spend",
         (
+            {"page": "roles", "label": "Model roles", "url": "board_roles"},
             {"page": "budget", "label": "Budget", "url": "board_budget"},
             {"page": "activity", "label": "Activity", "url": "board_activity"},
         ),
@@ -1060,10 +1061,67 @@ def _budget_context(report: dict[str, Any] | None = None, *, error: str = "") ->
         "pause_choices": [
             {"name": name, "on": name in chosen} for name in BUDGET_SENSITIVE_CLASSES
         ],
-        "budget_windows": list(BUDGET_WINDOWS),
         "autonomy_panel": _autonomy_panel(),
         "budget_error": error,
     }
+
+
+def _budget_notice(status: dict[str, Any]) -> dict[str, Any]:
+    if status.get("budgets_configured"):
+        return {"show": False, "text": ""}
+    return {
+        "show": True,
+        "text": (
+            "Steps run on the factory's shipped ceilings — finite, not unlimited. "
+            "To set your own, add [omp.stages.<step>] with max_cost_usd and "
+            "max_time_s in config.toml."
+        ),
+    }
+
+
+def _roles_context(*, api_error: str = "") -> dict[str, Any]:
+    roles_report = _call("GET", "/api/roles")
+    context = {
+        "roles_report": roles_report,
+        "sections": rolepage.sections(roles_report),
+        "options": rolepage.options(roles_report),
+        "file_error": roles_report.get("file_error"),
+        "catalog_error": (roles_report.get("catalog") or {}).get("error"),
+        "budget_notice": _budget_notice(_call("GET", "/api/status")),
+    }
+    if api_error:
+        context["api_error"] = api_error
+    return context
+
+
+def roles_page(request):
+    return _render(request, "roles.html", "roles", **_roles_context())
+
+
+def roles_save(request):
+    if request.method != "POST":
+        return redirect("board_roles")
+    try:
+        document = rolepage.document(
+            {key[5:]: value for key, value in request.POST.items() if key.startswith("role.")}
+        )
+        _call("PUT", "/api/roles", {"roles": document, "actor": "operator"})
+    except (BoardAPIError, ValueError) as exc:
+        detail = exc.detail if isinstance(exc, BoardAPIError) else str(exc)
+        return _render(
+            request, "roles.html", "roles", status=400, **_roles_context(api_error=detail)
+        )
+    return redirect("board_roles")
+
+
+def roles_refresh(request):
+    if request.method != "POST":
+        return redirect("board_roles")
+    try:
+        _call("POST", "/api/roles/refresh", {"actor": "operator"})
+    except BoardAPIError:
+        pass
+    return redirect("board_roles")
 
 
 def budget_page(request):
