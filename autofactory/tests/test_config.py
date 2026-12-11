@@ -937,5 +937,62 @@ class RolesAndWatchConfigTests(unittest.TestCase):
             )
 
 
+class SelfDeployConfigTests(unittest.TestCase):
+    """``[scheduler.self_deploy]`` ships on, bounded, and refuses unknown keys."""
+
+    def _load(self, body: str = ""):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        root = Path(self._td.name)
+        repo = root / "repo"
+        repo.mkdir()
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        cfg = _write_minimal_config(cfg_dir, repo, root / "state")
+        if body:
+            cfg.write_text(cfg.read_text() + body, encoding="utf-8")
+        return load_app_config(cfg, require_repo_exists=False)
+
+    def test_ships_enabled_with_the_bounded_defaults(self) -> None:
+        cfg = self._load().scheduler.self_deploy
+        self.assertTrue(cfg.enabled)
+        self.assertEqual(cfg.interval_s, 300.0)
+        self.assertEqual(cfg.retry_after_s, 900.0)
+        self.assertEqual(cfg.max_attempts_per_head, 3)
+        self.assertEqual(cfg.deploy_script, "bin/autofactory-deploy")
+
+    def test_parses_the_table(self) -> None:
+        cfg = self._load(
+            "[scheduler.self_deploy]\n"
+            "enabled = false\n"
+            "interval_s = 120\n"
+            "retry_after_s = 60\n"
+            "max_attempts_per_head = 5\n"
+            'deploy_script = "/opt/bin/autofactory-deploy"\n'
+        ).scheduler.self_deploy
+        self.assertFalse(cfg.enabled)
+        self.assertEqual(cfg.interval_s, 120.0)
+        self.assertEqual(cfg.retry_after_s, 60.0)
+        self.assertEqual(cfg.max_attempts_per_head, 5)
+        self.assertEqual(cfg.deploy_script, "/opt/bin/autofactory-deploy")
+
+    def test_an_unknown_key_refuses_with_its_name(self) -> None:
+        with self.assertRaisesRegex(
+            ConfigError, r"unknown key.*scheduler\.self_deploy: bogus"
+        ):
+            self._load("[scheduler.self_deploy]\nbogus = 1\n")
+
+    def test_bounds_name_the_offending_key(self) -> None:
+        for body in (
+            "[scheduler.self_deploy]\ninterval_s = 59\n",
+            "[scheduler.self_deploy]\nretry_after_s = -1\n",
+            "[scheduler.self_deploy]\nmax_attempts_per_head = 0\n",
+            '[scheduler.self_deploy]\ndeploy_script = ""\n',
+        ):
+            with self.subTest(body=body):
+                with self.assertRaisesRegex(ConfigError, "scheduler.self_deploy"):
+                    self._load(body)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -330,7 +330,12 @@ seeded rows are `deploy-check` (hourly), `discovery` (hourly, the sole Discovery
 clone to the configured branch with `git switch` — `restored-from:<name>` — and never touches an
 off-branch dirty clone, then fetches into `refs/autofactory/repo-sync/<branch>` and only ever
 `git merge --ff-only`s a clean, on-branch, strictly-behind clone; every other state is refused with
-a reason and no write).
+a reason and no write) and `self-deploy` (300 s, `[scheduler.self_deploy]`-seeded, on by default;
+while the scheduler is paused and `deploy-pending.json` is pending it runs the deployed
+`autofactory-deploy --apply` in a transient systemd scope, once per head per `retry_after_s`, at
+most `max_attempts_per_head`, then records a `self_deploy_failed` event naming the head and the
+deploy's last lines; the restart kills the task, so the next daemon start records
+`updated <old>-><new>`, and an owner pause stays because the script's own resume rule applies).
 A row
 in `scheduled_tasks` carries `interval_s` (≥60), `timeout_s`, `enabled`, `next_run_at` and the last
 outcome; `events` carries history. `ScheduledTaskRunner.pass_due` claims due rows in one transaction

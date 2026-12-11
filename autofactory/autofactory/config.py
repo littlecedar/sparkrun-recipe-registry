@@ -89,6 +89,9 @@ _WATCH_KEYS = frozenset(
 )
 _WATCH_DECISION_KEYS = frozenset({"timeout_s", "budget_usd", "pass_budget_usd"})
 _REPO_SYNC_KEYS = frozenset({"enabled", "path", "remote", "branch"})
+_SELF_DEPLOY_KEYS = frozenset(
+    {"enabled", "interval_s", "retry_after_s", "max_attempts_per_head", "deploy_script"}
+)
 _GC_KEYS = frozenset(
     {
         "enabled",
@@ -159,6 +162,7 @@ _SCHEDULER_KEYS = frozenset(
         "gate_stuck_s",
         "intake",
         "repin",
+        "self_deploy",
     }
 )
 _INTAKE_KEYS = frozenset(
@@ -273,6 +277,23 @@ class ResumeGrantConfig:
 
 
 @dataclass(frozen=True)
+class SelfDeployConfig:
+    """``[scheduler.self_deploy]``: update and restart while the queue is paused.
+
+    ``enabled`` defaults on because the owner asked for the behaviour: a paused
+    queue with a pending update must not need a person to deploy it. The script
+    is resolved against the running checkout's ``autofactory/`` project when
+    relative; the drain, backup, restart and pause rules stay in that script.
+    """
+
+    enabled: bool = True
+    interval_s: float = 300.0
+    retry_after_s: float = 900.0
+    max_attempts_per_head: int = 3
+    deploy_script: str = "bin/autofactory-deploy"
+
+
+@dataclass(frozen=True)
 class SchedulerConfig:
     poll_interval_s: float = 10.0
     fleet_probe_ttl_s: float = 20.0
@@ -327,6 +348,8 @@ class SchedulerConfig:
     # A grant is valid for longer than the 120 s click-through so an operator
     # can hand its token to an agent that runs after the pause is set.
     resume_grant: ResumeGrantConfig = field(default_factory=ResumeGrantConfig)
+    # The paused-queue self-deploy; the owner asked for it on by default.
+    self_deploy: SelfDeployConfig = field(default_factory=SelfDeployConfig)
 
 
 @dataclass(frozen=True)
@@ -796,6 +819,33 @@ def _parse_repin(table: dict[str, Any]) -> RepinLimits:
     return RepinLimits(**values, sources=sources)
 
 
+def _parse_self_deploy(table: dict[str, Any]) -> SelfDeployConfig:
+    """Validate ``[scheduler.self_deploy]``; unknown keys refuse with their name."""
+    _check_keys(table, _SELF_DEPLOY_KEYS, "scheduler.self_deploy")
+    return SelfDeployConfig(
+        enabled=_optional_bool(table, "enabled", True, "scheduler.self_deploy"),
+        interval_s=_optional_float(
+            table, "interval_s", 300.0, "scheduler.self_deploy", min_value=60.0
+        ),
+        retry_after_s=_optional_float(
+            table, "retry_after_s", 900.0, "scheduler.self_deploy", min_value=0.0
+        ),
+        max_attempts_per_head=_optional_int(
+            table,
+            "max_attempts_per_head",
+            3,
+            "scheduler.self_deploy",
+            min_value=1,
+        ),
+        deploy_script=_optional_str(
+            table,
+            "deploy_script",
+            "bin/autofactory-deploy",
+            "scheduler.self_deploy",
+        ),
+    )
+
+
 def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfig:
     """Load and strictly validate ``config.toml``."""
     resolved = path.expanduser().resolve(strict=False)
@@ -988,6 +1038,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
                 "scheduler.resume_grant",
                 strictly_positive=True,
             )
+        ),
+        self_deploy=_parse_self_deploy(
+            _optional_table(sched_tbl, "self_deploy", "scheduler.self_deploy")
         ),
     )
 
