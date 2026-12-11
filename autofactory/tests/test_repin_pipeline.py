@@ -842,6 +842,17 @@ class LinkedGroupTests(unittest.TestCase):
         res = self._measure(owner, _LegExecutor())
         self.assertTrue(res.measured, res.detail)
         self.assertIsNotNone(res.receipt)
+        self.assertEqual(
+            self.db.list_recent_events(
+                entity_type="item",
+                entity_id=owner.id,
+                event_type="item.repin_link_broken",
+            ),
+            [],
+        )
+        self.assertNotIn(
+            "link_pin_mismatch", repin.evidence(self.db, self.db.get_item(owner.id))
+        )
         gate = self.db.open_gate(
             res.item.id,
             GateType.SHIP_OR_RETIRE,
