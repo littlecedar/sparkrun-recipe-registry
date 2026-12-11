@@ -263,7 +263,7 @@ class PreprodPinTests(unittest.TestCase):
                         "severity": "error",
                         "code": "british-spelling",
                         "line": 24,
-                        "message": "non-American spelling 'licence' in recipes/qwen4/repin-arm.yaml",
+                        "message": "non-American spelling 'license' in recipes/qwen4/repin-arm.yaml",
                     }
                 ]
             },
@@ -812,6 +812,23 @@ class LinkedGroupTests(unittest.TestCase):
             )
         ]
         self.assertTrue(any(r.startswith(repin.LINK_PIN_MISMATCH) for r in reasons))
+
+    def test_an_ownerless_group_measures_instead_of_matching_a_missing_owner(self) -> None:
+        # repin_ingest stamps the measurement owner with a pin/members group but
+        # no "owner" key; only linked cards may ride another card's receipts.
+        owner = self._card(
+            "item-owner", "repin-arm.yaml", group={"pin": PIN, "members": []}
+        )
+        executor = _LegExecutor()
+        res = self._measure(owner, executor)
+        self.assertTrue(res.ok, res.detail)
+        self.assertTrue(res.measured, res.detail)
+        self.assertNotEqual(res.error, repin.LINK_PIN_MISMATCH)
+        self.assertEqual(len(executor.run_ids), 4)
+
+        block = repin.evidence(self.db, res.item)
+        self.assertNotIn("link_pin_mismatch", block)
+        self.assertEqual(block["boot_receipt"], res.receipt.id)
 
     def test_a_linked_card_cannot_be_retired(self) -> None:
         self._owner()
