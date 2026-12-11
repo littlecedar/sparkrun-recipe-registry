@@ -57,11 +57,13 @@ button:hover, .btn-link:hover { border-color: var(--accent); }
 .tabs {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 0.25rem;
   padding: 0.5rem 1.25rem 0;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
+.menu { position: relative; }
 .tab {
   display: inline-flex;
   align-items: center;
@@ -71,7 +73,10 @@ button:hover, .btn-link:hover { border-color: var(--accent); }
   color: var(--muted);
   font-weight: 500;
   text-decoration: none;
+  list-style: none;
+  cursor: pointer;
 }
+.tab::-webkit-details-marker { display: none; }
 .tab:hover { color: var(--text); background: var(--card); }
 .tab.active {
   background: var(--bg);
@@ -79,12 +84,56 @@ button:hover, .btn-link:hover { border-color: var(--accent); }
   color: var(--text);
   font-weight: 700;
 }
-.tab .pill {
+.menu-current { font-size: 0.75rem; font-weight: 400; color: var(--text); }
+.menu-current::before { content: "·"; margin: 0 0.35rem; color: var(--muted); }
+.caret { font-size: 0.75rem; transition: transform 0.1s ease; }
+details[open] > .tab .caret { transform: rotate(180deg); }
+.menu-list {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 13rem;
+  max-width: calc(100vw - 2.5rem);
+  padding: 0.25rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0 6px 6px 6px;
+  box-shadow: 0 8px 20px rgb(0 0 0 / 45%);
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 4px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.menu-item:hover { color: var(--text); background: var(--card); }
+.menu-item.active {
+  color: var(--text);
+  background: var(--bg);
+  box-shadow: inset 3px 0 0 var(--accent);
+  font-weight: 700;
+}
+.menu-item .pill {
   padding: 0.1rem 0.45rem;
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
-.tab.active .pill { color: var(--accent); border-color: var(--accent); }
+.menu-item.active .pill { color: var(--accent); border-color: var(--accent); }
+/* Narrow: let the open menu grow in flow so it can never run off the edge. */
+@media (max-width: 60rem) {
+  .menu-list {
+    position: static;
+    max-width: none;
+    margin: 0.25rem 0 0.25rem 0.85rem;
+    box-shadow: none;
+  }
+}
 main { padding: 1.25rem; }
 .panel { display: none; }
 .panel.active { display: block; }

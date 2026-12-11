@@ -37,19 +37,17 @@
 
   {% include "_spend_band.html" %}
 
-  <nav class="tabs">
-    <a class="tab{% if page == 'board' %} active{% endif %}"{% if page == 'board' %} aria-current="page"{% endif %} href="{% url 'board' %}">Work DAG</a>
-    <a class="tab{% if page == 'budget' %} active{% endif %}"{% if page == 'budget' %} aria-current="page"{% endif %} href="{% url 'board_budget' %}">Budget</a>
-    <a class="tab{% if page == 'activity' %} active{% endif %}"{% if page == 'activity' %} aria-current="page"{% endif %} href="{% url 'board_activity' %}">Activity</a>
-    <a class="tab{% if page == 'gates' %} active{% endif %}"{% if page == 'gates' %} aria-current="page"{% endif %} href="{% url 'board_gates' %}">Approval Inbox <span id="gate-count" class="pill" data-live role="status" aria-live="polite">{{ gate_count }}</span></a>
-    <a class="tab{% if page == 'discovery' %} active{% endif %}"{% if page == 'discovery' %} aria-current="page"{% endif %} href="{% url 'board_discovery' %}">Discovery <span id="discovery-count" class="pill" data-live title="discovered candidates awaiting a decision">{{ discovery_count }}</span></a>
-    <a class="tab{% if page == 'support' %} active{% endif %}"{% if page == 'support' %} aria-current="page"{% endif %} href="{% url 'board_support' %}">Technical Support <span id="support-count" class="pill" data-live>{{ support_count }}</span></a>
-    <a class="tab{% if page == 'shipped' %} active{% endif %}"{% if page == 'shipped' %} aria-current="page"{% endif %} href="{% url 'board_shipped' %}">Shipped</a>
-    <a class="tab{% if page == 'fleet' %} active{% endif %}"{% if page == 'fleet' %} aria-current="page"{% endif %} href="{% url 'board_fleet' %}">WOPR Fleet</a>
-    <a class="tab{% if page == 'receipts' %} active{% endif %}"{% if page == 'receipts' %} aria-current="page"{% endif %} href="{% url 'board_receipts' %}">Receipts</a>
-    <a class="tab{% if page == 'pull_requests' %} active{% endif %}"{% if page == 'pull_requests' %} aria-current="page"{% endif %} href="{% url 'board_pull_requests' %}">Pull Requests</a>
-    <a class="tab{% if page == 'scheduled' %} active{% endif %}"{% if page == 'scheduled' %} aria-current="page"{% endif %} href="{% url 'board_scheduled' %}">Scheduled</a>
-    <a class="tab{% if page == 'watch' %} active{% endif %}"{% if page == 'watch' %} aria-current="page"{% endif %} href="{% url 'board_watch' %}">Watch</a>
+  <nav class="tabs" aria-label="Pages">
+    {% for menu in nav_menus %}
+    <details class="menu">
+      <summary class="tab{% if menu.active %} active{% endif %}">{{ menu.label }}{% if menu.active %} <span class="menu-current">{{ menu.current }}</span>{% endif %}<span class="caret" aria-hidden="true">▾</span></summary>
+      <div class="menu-list">
+        {% for link in menu.links %}
+        <a class="menu-item{% if link.active %} active{% endif %}"{% if link.active %} aria-current="page"{% endif %} href="{% url link.url %}">{{ link.label }}{% if link.count_id %} <span id="{{ link.count_id }}" class="pill" data-live{% if link.count_title %} title="{{ link.count_title }}"{% endif %}{% if link.live %} role="status" aria-live="polite"{% endif %}>{{ link.count_value }}</span>{% endif %}</a>
+        {% endfor %}
+      </div>
+    </details>
+    {% endfor %}
   </nav>
 
   <main>
