@@ -314,9 +314,11 @@ class _LegExecutor:
     def __init__(self, fail_labels: tuple[str, ...] = ()) -> None:
         self.recipes: list[str] = []
         self.run_ids: list[str] = []
+        self.calls = 0
         self.fail_labels = fail_labels
 
     def execute(self, req: ExecutionRequest) -> ExecutionResult:
+        self.calls += 1
         label = req.run_id.rsplit("-", 1)[-1]
         self.recipes.append(req.recipe_rel_path)
         self.run_ids.append(req.run_id)
@@ -762,6 +764,7 @@ class LinkedGroupTests(unittest.TestCase):
         self.assertTrue(res.measured, res.detail)
         self.assertNotEqual(res.error, repin.LINK_PIN_MISMATCH)
         self.assertEqual(len(executor.run_ids), 4)
+        self.assertGreater(executor.calls, 0)
         gate = self.db.open_gate(
             res.item.id,
             GateType.SHIP_OR_RETIRE,
