@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from autofactory.api import FactoryAPI
@@ -23,13 +24,14 @@ from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.limits import LimitsStore
 from autofactory.models import GateType, ItemKind, ItemStatus, RunnerKind, Stage
+from autofactory.roles import RolesStore
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from tests.support import FactoryTestServer
 
 try:
     import textual  # noqa: F401
 
-    from textual.widgets import DataTable, RichLog
+    from textual.widgets import DataTable, RichLog, Select, Static
 
     HAVE_TEXTUAL = True
 except ImportError:  # the tui extra is optional
@@ -44,6 +46,7 @@ if HAVE_TEXTUAL:
         LimitsScreen,
         LogScreen,
         ReceiptScreen,
+        RolesScreen,
         age_text,
         cap_changes,
         clean,
@@ -152,7 +155,26 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             ),
             autonomy_store=AutonomyStore(self.root / "gate-autonomy.json"),
         )
-        self.api = FactoryAPI(self.db, scheduler=self.scheduler)
+        self.roles_path = self.root / "omp-roles.json"
+        self.roles_store = RolesStore(
+            self.roles_path,
+            omp=SimpleNamespace(
+                binary="omp",
+                default_model="",
+                stages={},
+                configured_models=frozenset(),
+            ),
+        )
+        self.roles_store._catalog = {
+            "slots": [
+                {"slot": "@plan", "model": "m/plan"},
+                {"slot": "@task", "model": "m/task"},
+            ],
+            "fetched_at": "2026-01-01T00:00:00Z",
+            "fetched_epoch": 1.0,
+            "error": None,
+        }
+        self.api = FactoryAPI(self.db, scheduler=self.scheduler, roles_store=self.roles_store)
         self.srv = FactoryTestServer(self.api).start(background=True)
 
     def tearDown(self) -> None:
@@ -322,6 +344,88 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         updated = self._events("gate.autonomy_updated")
         self.assertEqual([event.actor for event in updated], ["tui"])
         self.assertEqual(updated[-1].payload["decision_class"], "licence")
+
+    async def test_roles_screen_mounts_every_setting_and_saves_one_merged_put(self) -> None:
+        self.roles_path.write_text(json.dumps({"default": "@task"}), encoding="utf-8")
+        self._item("Work")
+        async with self._running(size=(140, 48)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count >= 1)
+            with mock.patch.object(
+                app.client, "request", wraps=app.client.request
+            ) as request:
+                await pilot.press("m")
+                await self.wait_for(pilot, lambda: isinstance(app.screen, RolesScreen))
+                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == 16)
+                screen = app.screen
+                authoring = screen.query_one("#role-stage-authoring", Select)
+                prompts = [prompt for prompt, _value in authoring._options]
+                self.assertEqual(prompts[0], "inherit")
+                self.assertIn("@task — m/task", prompts)
+                self.assertIn("@plan — m/plan", prompts)
+                self.assertEqual(screen.query_one("#role-default", Select).value, "@task")
+                authoring.value = "@plan"
+                await pilot.pause()
+                await pilot.press("ctrl+s")
+                await self.wait_for(
+                    pilot,
+                    lambda: any(
+                        call.args[:2] == ("PUT", "/api/roles")
+                        for call in request.call_args_list
+                    ),
+                )
+            puts = [
+                call
+                for call in request.call_args_list
+                if call.args[:2] == ("PUT", "/api/roles")
+            ]
+            self.assertEqual(len(puts), 1)
+            self.assertEqual(
+                puts[0].kwargs["body"]["roles"],
+                {"default": "@task", "stage": {"authoring": "@plan"}},
+            )
+        report = self.roles_store.report()
+        self.assertEqual(report["choices"]["default"], "@task")
+        self.assertEqual(report["choices"]["stage"]["authoring"], "@plan")
+
+    async def test_roles_refresh_issues_one_post(self) -> None:
+        self._item("Work")
+        self.roles_store.refresh_catalog = lambda: self.roles_store.catalog()
+        async with self._running(size=(140, 48)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count >= 1)
+            with mock.patch.object(
+                app.client, "request", wraps=app.client.request
+            ) as request:
+                await pilot.press("m")
+                await self.wait_for(pilot, lambda: isinstance(app.screen, RolesScreen))
+                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == 16)
+                await pilot.press("ctrl+r")
+                await self.wait_for(
+                    pilot,
+                    lambda: any(
+                        call.args[:2] == ("POST", "/api/roles/refresh")
+                        for call in request.call_args_list
+                    ),
+                )
+                await pilot.pause()
+            posts = [
+                call
+                for call in request.call_args_list
+                if call.args[:2] == ("POST", "/api/roles/refresh")
+            ]
+            self.assertEqual(len(posts), 1)
+
+    async def test_roles_screen_shows_file_and_catalog_errors(self) -> None:
+        self.roles_path.write_text("{not json", encoding="utf-8")
+        self.roles_store._catalog["slots"] = []
+        self.roles_store._catalog["error"] = "RuntimeError: boom"
+        self._item("Work")
+        async with self._running(size=(140, 48)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count >= 1)
+            await pilot.press("m")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, RolesScreen))
+            errors = app.screen.query_one("#roles-errors", Static).content.plain
+            self.assertIn("omp-roles.json", errors)
+            self.assertIn("RuntimeError: boom", errors)
 
     async def test_pending_decision_opens_with_what_why_and_the_action(self) -> None:
         item = self._item("t100 arm64 build")

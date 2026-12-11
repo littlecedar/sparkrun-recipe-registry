@@ -462,6 +462,7 @@ not exact dispatch order. Details and logs are read-only; a bare `q` quits, `esc
 | `r` | refresh every panel now |
 | `p` | pause or resume (asks first, after a fresh status read) |
 | `c` | show and edit the live caps |
+| `m` | show and set the per-worker model slots (one save writes the whole file) |
 | `+`/`-`, `enter`, `x`, `s` | adjust a cap, type an exact value, clear it, save (asks first, showing the diff) |
 
 Live scheduler caps: `[scheduler] pool_capacity` in `config.toml` (default 64) sizes the worker
