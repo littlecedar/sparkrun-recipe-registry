@@ -727,9 +727,101 @@ def _render_board(
     )
 
 
+_CARD_HOLDER_PREFIXES = frozenset({"item", "build", "perf", "support"})
+
+
+def _card_id_for(row: dict[str, Any]) -> str:
+    """The work-card id behind a lease, reservation, or fence row, if any."""
+    explicit = str(row.get("item_id") or row.get("holder_item_id") or "")
+    if explicit:
+        return explicit
+    prefix, sep, rest = str(row.get("holder") or "").partition(":")
+    return rest if sep and prefix in _CARD_HOLDER_PREFIXES else ""
+
+
+def _attach_card(
+    rows: list[dict[str, Any]], titles: dict[str, str]
+) -> list[dict[str, Any]]:
+    decorated = []
+    for row in rows:
+        card_id = _card_id_for(row)
+        decorated.append(
+            {
+                **row,
+                "card": (
+                    {
+                        "id": card_id,
+                        "title": titles.get(card_id, ""),
+                        "known": card_id in titles,
+                    }
+                    if card_id
+                    else None
+                ),
+            }
+        )
+    return decorated
+
+
+def _fleet_node_rows(fleet: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per inventory node, with a visible reason when it is taken."""
+    held: dict[str, str] = {}
+    for lease in fleet.get("leases") or []:
+        if lease.get("released_at"):
+            continue
+        kind = "fenced" if lease.get("permanent") else "held"
+        why = f"{kind} by {lease.get('id') or lease.get('holder') or 'lease'}"
+        if lease.get("reason"):
+            why += f": {lease['reason']}"
+        for node_id in lease.get("node_ids") or []:
+            held.setdefault(str(node_id), why)
+    for reservation in fleet.get("reservations") or []:
+        if reservation.get("released_at"):
+            continue
+        why = (
+            f"reserved by {reservation.get('id') or reservation.get('holder') or 'reservation'}"
+        )
+        if reservation.get("reason"):
+            why += f": {reservation['reason']}"
+        for node_id in reservation.get("node_ids") or []:
+            held.setdefault(str(node_id), why)
+    rows = []
+    for node in fleet.get("nodes") or []:
+        node_id = str(node.get("node_id") or "")
+        if not node_id:
+            continue
+        hints = []
+        if node_id in held:
+            hints.append(held[node_id])
+        health = str(node.get("health") or "")
+        if health not in {"", "healthy", "unknown"}:
+            hints.append(f"health: {health}")
+        if node.get("beegfs_ok") is False:
+            hints.append("BeeGFS unavailable")
+        label = f"{node_id} ({node.get('role') or 'node'})"
+        if hints:
+            label += " — " + "; ".join(hints)
+        rows.append({"node_id": node_id, "label": label})
+    return rows
+
+
+def _fleet_node_choices() -> list[tuple[str, str]]:
+    return [
+        (row["node_id"], row["label"])
+        for row in _fleet_node_rows(_call("GET", "/api/fleet"))
+    ]
+
+
 def _render_fleet(
     request: HttpRequest, *, status: int = 200, form=None, api_error: str = ""
 ) -> HttpResponse:
+    fleet = _call("GET", "/api/fleet")
+    titles = _item_titles(include_dismissed=True)
+    for key in ("leases", "reservations"):
+        fleet[key] = _attach_card(fleet.get(key) or [], titles)
+    submitted = set(request.POST.getlist("node_ids")) if request.method == "POST" else set()
+    node_rows = _fleet_node_rows(fleet)
+    for row in node_rows:
+        row["checked"] = row["node_id"] in submitted
     return _render(
         request,
         "fleet.html",
@@ -737,7 +829,8 @@ def _render_fleet(
         status=status,
         form=form,
         api_error=api_error,
-        fleet=_call("GET", "/api/fleet"),
+        fleet=fleet,
+        fleet_node_rows=node_rows,
     )
 
 
@@ -1911,7 +2004,7 @@ def board_gate_autonomy(request):
 def lease_create(request):
     if request.method != "POST":
         return redirect("board_fleet")
-    form = forms.LeaseReserveForm(request.POST)
+    form = forms.LeaseReserveForm(request.POST, nodes=_fleet_node_choices())
     if not form.is_valid():
         return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
     try:
@@ -1947,7 +2040,7 @@ def lease_release(request, lease_id: str):
 def fence_create(request):
     if request.method != "POST":
         return redirect("board_fleet")
-    form = forms.FenceForm(request.POST)
+    form = forms.FenceForm(request.POST, nodes=_fleet_node_choices())
     if not form.is_valid():
         return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
     try:

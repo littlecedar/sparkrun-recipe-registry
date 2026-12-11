@@ -491,6 +491,139 @@ class WebdjangoBoardTests(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, body)
 
+    def test_fleet_page_resolves_card_titles_and_unknown_marker(self) -> None:
+        self.store.create_reservation(
+            holder="item:item-t9",
+            reason="card title reservation",
+            expires_at=time.time() + 3600,
+            node_ids=["node-34"],
+            reservation_id="res-card-known",
+        )
+        self.store.create_lease(
+            holder="item:item-missing",
+            purpose="manual",
+            node_ids=["node-35"],
+            lease_id="lease-card-missing",
+            reason="missing card lease",
+            expires_at=time.time() + 3600,
+        )
+        try:
+            response = self.client.get("/board/fleet/")
+            self.assertEqual(response.status_code, 200)
+            body = response.content.decode("utf-8")
+            self.assertIn("t9 seeded item", body)
+            self.assertIn('href="/board/items/item-t9/detail/"', body)
+            self.assertIn("item-missing", body)
+            self.assertIn("unknown card", body)
+        finally:
+            self.store.release_lease("lease-card-missing", actor="test", reason="cleanup")
+            self.store.release_reservation("res-card-known", actor="test", reason="cleanup")
+
+    def test_fleet_page_card_lookup_is_one_batch(self) -> None:
+        from autofactory.webdjango import views
+
+        real_call = views._call
+        paths: list[str] = []
+
+        def counting(method, path, body=None, **kwargs):
+            paths.append(path)
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=counting):
+            response = self.client.get("/board/fleet/")
+        self.assertEqual(response.status_code, 200)
+        item_lookups = [path for path in paths if path.startswith("/api/items")]
+        self.assertEqual(item_lookups.count("/api/items?dismissed=1"), 1)
+        self.assertEqual([path for path in item_lookups if not path.startswith("/api/items?")], [])
+
+    def test_fleet_reservation_form_renders_one_checkbox_per_node(self) -> None:
+        body = self.client.get("/board/fleet/").content.decode("utf-8")
+        self.assertEqual(body.count('class="node-picks"'), 2)
+        self.assertNotIn('<input name="node_ids"', body)
+        section = body.split("Reserve Nodes (TTL Lease)", 1)[1].split(
+            "Permanent Production Fence", 1
+        )[0]
+        self.assertEqual(section.count('<input type="checkbox" name="node_ids"'), 6)
+        for node_id in ("node-30", "node-31", "node-32", "node-33", "node-34", "node-35"):
+            self.assertIn(f'value="{node_id}"', section)
+        self.assertIn("held by lease-t9: t9 seeded lease", section)
+
+        posted = self.client.post(
+            "/board/leases/create/",
+            {
+                "node_ids": ["node-34", "node-35"],
+                "holder": "operator",
+                "ttl_s": "3600",
+                "reason": "checkbox reservation",
+                "next": "/board/fleet/",
+            },
+        )
+        self.assertEqual(posted.status_code, 302)
+        reservations = [
+            reservation
+            for reservation in self.store.list_reservations()
+            if set(reservation.node_ids) == {"node-34", "node-35"}
+        ]
+        self.assertEqual(len(reservations), 1)
+        for lease_id in reservations[0].lease_ids:
+            self.store.release_lease(lease_id, actor="test", reason="cleanup")
+        self.store.release_reservation(
+            reservations[0].id, actor="test", reason="cleanup"
+        )
+
+        refused = self.client.post(
+            "/board/leases/create/",
+            {
+                "node_ids": "node-99",
+                "holder": "operator",
+                "ttl_s": "3600",
+                "reason": "unknown node",
+            },
+        )
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("not one of the available choices", refused.content.decode("utf-8"))
+
+    def test_fleet_fence_form_renders_one_checkbox_per_node(self) -> None:
+        body = self.client.get("/board/fleet/").content.decode("utf-8")
+        section = body.split("Permanent Production Fence", 1)[1].split(
+            "Active Reservations", 1
+        )[0]
+        self.assertEqual(section.count('<input type="checkbox" name="node_ids"'), 6)
+        self.assertIn("held by lease-t9: t9 seeded lease", section)
+
+        posted = self.client.post(
+            "/board/fences/create/",
+            {
+                "node_ids": ["node-35"],
+                "workload": "production-serve",
+                "reason": "checkbox fence",
+                "next": "/board/fleet/",
+            },
+        )
+        self.assertEqual(posted.status_code, 302)
+        fences = [
+            lease
+            for lease in self.store.list_leases(include_released=False)
+            if lease.permanent and lease.node_ids == ("node-35",)
+        ]
+        self.assertEqual(len(fences), 1)
+        self.client.post(f"/board/fences/{fences[0].id}/unfence/", {})
+
+        refused = self.client.post(
+            "/board/fences/create/",
+            {"node_ids": "node-99", "workload": "production-serve", "reason": "unknown"},
+        )
+        self.assertEqual(refused.status_code, 400)
+
+    def test_api_refuses_unknown_fence_node(self) -> None:
+        response = self.api.handle(
+            "POST",
+            "/api/fences",
+            {"node_ids": ["node-99"], "workload": "x", "reason": "unknown node"},
+        )
+        self.assertEqual(response.status, 404)
+        self.assertIn("unknown fleet node", response.body["detail"])
+
     def test_scheduled_page_shows_cards_and_controls(self) -> None:
         self.store.set_scheduled_task_enabled("deploy-check", enabled=True, actor="test")
         page = self.client.get("/board/scheduled/").content.decode("utf-8")
@@ -6122,7 +6255,9 @@ class BoardFenceInProcessTests(unittest.TestCase):
             {"node_ids": "node-99", "workload": "qa", "reason": "t"},
         )
         self.assertEqual(created.status_code, 400)
-        self.assertIn("unknown fleet node", created.content.decode("utf-8"))
+        self.assertIn(
+            "not one of the available choices", created.content.decode("utf-8")
+        )
         self.assertFalse([le for le in self.db.list_leases() if "node-99" in le.node_ids])
 
         missing = self.client.post("/board/fences/does-not-exist/unfence/", {})

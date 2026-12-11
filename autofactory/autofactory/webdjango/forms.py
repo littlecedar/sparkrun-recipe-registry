@@ -8,13 +8,24 @@ from autofactory import gates
 from autofactory.db import validate_lane_name
 
 
-def _split_node_ids(value: str) -> list[str]:
-    node_ids = [part.strip() for part in value.split(",") if part.strip()]
-    if not node_ids:
-        raise forms.ValidationError("at least one node id is required")
-    if len(set(node_ids)) != len(node_ids):
-        raise forms.ValidationError("node ids must not repeat")
-    return node_ids
+class _NodePicksForm(forms.Form):
+    """One checkbox per live fleet node; choices are supplied per request.
+
+    The JSON API still refuses unknown, duplicate, and held nodes on its own,
+    so this form stays a strict client of the same node list.
+    """
+
+    node_ids = forms.MultipleChoiceField(widget=forms.CheckboxSelectMultiple)
+
+    def __init__(self, *args, nodes=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["node_ids"].choices = list(nodes or [])
+
+    def clean_node_ids(self) -> list[str]:
+        node_ids = self.cleaned_data["node_ids"]
+        if len(set(node_ids)) != len(node_ids):
+            raise forms.ValidationError("node ids must not repeat")
+        return node_ids
 
 
 class SchedulerToggleForm(forms.Form):
@@ -73,27 +84,19 @@ class GateDecisionForm(forms.Form):
         return cleaned
 
 
-class LeaseReserveForm(forms.Form):
-    node_ids = forms.CharField(max_length=500)
+class LeaseReserveForm(_NodePicksForm):
     holder = forms.CharField(max_length=100, initial="operator")
     ttl_s = forms.IntegerField(min_value=60, initial=3600)
     reason = forms.CharField(max_length=500, initial="manual reservation")
-
-    def clean_node_ids(self) -> list[str]:
-        return _split_node_ids(self.cleaned_data["node_ids"])
 
 
 class ReleaseForm(forms.Form):
     reason = forms.CharField(max_length=500, required=False)
 
 
-class FenceForm(forms.Form):
-    node_ids = forms.CharField(max_length=500)
+class FenceForm(_NodePicksForm):
     workload = forms.CharField(max_length=200)
     reason = forms.CharField(max_length=500)
-
-    def clean_node_ids(self) -> list[str]:
-        return _split_node_ids(self.cleaned_data["node_ids"])
 
 
 class DiscoveryRunForm(forms.Form):
