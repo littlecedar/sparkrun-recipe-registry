@@ -3395,6 +3395,7 @@ def run_support_stage(
     logs_url: str = "",
     actor: str = "support",
     is_paused: Callable[[], bool] | None = None,
+    pause_identity: Callable[[], Mapping[str, Any]] | None = None,
     asset_build: Callable[[Item, dict[str, Any], Any], dict[str, Any]] | None = None,
 ) -> SupportStageResult:
     """Run one support stage turn and atomically apply its evidence and transition."""
@@ -3431,6 +3432,7 @@ def run_support_stage(
             transcript_dir=transcript_dir,
             actor=actor,
             is_paused=is_paused,
+            pause_identity=pause_identity,
         )
     # One read of the linked PR feeds the verifying input and the repair
     # effectiveness guard; the agent and the daemon never probe the same PR
