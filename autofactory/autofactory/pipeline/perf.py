@@ -362,7 +362,7 @@ def run_perf_stage(
         )
 
     group = repin.group_of(item)
-    if group:
+    if group and repin.is_linked(item):
         return _linked_measurement(db, item, group, receipts_root=receipts_root, actor=actor)
 
     effective_repo = Path(str(item.spec.get("workspace_path") or repo_dir))
