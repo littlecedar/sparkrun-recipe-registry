@@ -16,6 +16,7 @@ from autofactory.omp_runner import (
     TRUNCATION_MARKER,
     format_omp_progress,
     parse_omp_json_stream,
+    render_omp_event,
     truncate_support_payload,
     validate_stage_payload,
 )
@@ -576,7 +577,14 @@ class OmpRunnerTests(unittest.TestCase):
             self.assertEqual(res.tokens_in, 320)
             self.assertEqual(res.tokens_out, 110)
             self.assertTrue(Path(res.transcript_path).is_file())
-            self.assertEqual(streamed, [ev_line])
+            # The stream's own event, framed by the runner's stage boundaries.
+            self.assertEqual(streamed, [
+                streamed[0],
+                ev_line,
+                streamed[-1],
+            ])
+            self.assertIn("stage=discovery", streamed[0])
+            self.assertIn("exit=0", streamed[-1])
 
             argv = args_file.read_text(encoding="utf-8").splitlines()
             for required_flag in (
@@ -659,10 +667,14 @@ class OmpRunnerTests(unittest.TestCase):
 
         self.assertEqual(
             format_omp_progress(line({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "hello world"}]}})),
-            "hello world",
+            "assistant: hello world",
         )
-        self.assertEqual(format_omp_progress(line({"type": "assistant_message", "text": "assistant says hi"})), "assistant says hi")
-        self.assertEqual(format_omp_progress(line({"type": "message", "content": "plain content"})), "plain content")
+        self.assertEqual(format_omp_progress(line({"type": "assistant_message", "text": "assistant says hi"})), "assistant: assistant says hi")
+        self.assertEqual(format_omp_progress(line({"type": "message", "content": "plain content"})), "assistant: plain content")
+        self.assertEqual(
+            format_omp_progress(line({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "weigh it"}]}})),
+            "thinking: weigh it",
+        )
         self.assertEqual(
             format_omp_progress(line({"type": "tool_execution_start", "toolName": "read", "args": {"path": "/tmp/x"}})),
             "tool: read /tmp/x",
@@ -675,6 +687,13 @@ class OmpRunnerTests(unittest.TestCase):
             format_omp_progress(line({"type": "tool_execution_start", "toolName": "web_search", "intent": "find models"})),
             "tool: web_search find models",
         )
+        self.assertTrue(
+            (format_omp_progress(line({"type": "tool_execution_end", "toolName": "bash", "result": {"content": [{"type": "text", "text": "file-a"}]}})) or "").startswith("result: bash file-a")
+        )
+        self.assertIn(
+            "bad tool",
+            format_omp_progress(line({"type": "tool_execution_end", "toolName": "bash", "isError": True, "result": {"content": [{"type": "text", "text": "bad tool"}]}})) or "",
+        )
         # User messages are the stage prompt / tool results, never progress text.
         self.assertIsNone(
             format_omp_progress(
@@ -683,26 +702,195 @@ class OmpRunnerTests(unittest.TestCase):
         )
         self.assertIn("boom", format_omp_progress(line({"type": "error", "error": "boom"})) or "")
         self.assertIn("bad tool", format_omp_progress(line({"type": "tool_execution_error", "error": "bad tool"})) or "")
-        self.assertEqual(len(format_omp_progress(line({"type": "message", "text": "x" * 5000})) or ""), 1000)
+        capped = format_omp_progress(line({"type": "message", "text": "x" * 5000})) or ""
+        self.assertTrue(capped.startswith("assistant: "))
+        self.assertTrue(capped.endswith("[truncated 3800 bytes]"))
         self.assertEqual(
             format_omp_progress(line({"type": "message", "text": "safe \x1b[2J title \x07 here"})),
-            "safe [2J title here",
+            "assistant: safe [2J title here",
+        )
+        self.assertEqual(
+            format_omp_progress(line({"type": "turn_end", "message": {"usage": {"input": 7, "output": 9, "cost": {"total": 0.5}}}})),
+            "usage: tokens in=7 out=9 cost=$0.500000",
         )
 
-        # Noise: session headers, stream fragments, terminal results, usage-only, garbage.
+        # Structural events repeat the next event's payload and are not rendered.
         for ev in (
             {"type": "session", "id": "s1"},
             {"type": "message_start", "message": {"content": "hi"}},
             {"type": "message_update", "text": "partial"},
             {"type": "tool_execution_update", "toolName": "read"},
-            {"type": "tool_execution_end", "toolName": "read"},
+            {"type": "turn_start"},
+            {"type": "agent_start"},
             {"type": "result", "text": "final answer"},
             {"type": "final", "text": "final answer"},
-            {"type": "usage", "usage": {"input_tokens": 1, "output_tokens": 2, "cost_usd": 0.01}},
         ):
             self.assertIsNone(format_omp_progress(line(ev)), ev)
-        self.assertIsNone(format_omp_progress("not json at all"))
-        self.assertIsNone(format_omp_progress("[1, 2, 3]"))
+        # Anything else is rendered with its kind, stderr included, nothing dropped.
+        self.assertEqual(format_omp_progress("not json at all"), "stderr: not json at all")
+        self.assertEqual(format_omp_progress("[1, 2, 3]"), "stderr: [1, 2, 3]")
+        self.assertEqual(
+            format_omp_progress(line({"type": "mystery_event", "detail": "unlabelled"})),
+            'event:mystery_event: {"detail": "unlabelled", "type": "mystery_event"}',
+        )
+        self.assertEqual(
+            format_omp_progress("# factory start stage=fit run=r1"), "runner: factory start stage=fit run=r1"
+        )
+
+    def test_synthetic_stream_lands_every_kind_in_order(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            events = [
+                {"type": "session", "id": "s1"},
+                {
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "thinking": "weighing options"},
+                            {"type": "text", "text": "the assistant answer"},
+                            {"type": "toolCall", "toolCallId": "c1"},
+                        ],
+                    },
+                },
+                {
+                    "type": "tool_execution_start",
+                    "toolCallId": "c1",
+                    "toolName": "bash",
+                    "args": {"command": "ls"},
+                },
+                {
+                    "type": "tool_execution_end",
+                    "toolCallId": "c1",
+                    "toolName": "bash",
+                    "result": {"content": [{"type": "text", "text": "file-a file-b"}]},
+                },
+                {"type": "mystery_event", "detail": "unlabelled"},
+                {"type": "turn_end", "message": {"usage": {"input": 3, "output": 4, "cost": {"total": 0.25}}}},
+            ]
+            script = "\n".join(
+                f"printf '%s\\n' {shlex.quote(json.dumps(ev))}" for ev in events
+            )
+            script += "\nprintf '%s\\n' 'engine stderr line' >&2\n"
+            script += f"printf '%s\\n' {shlex.quote(json.dumps({'type': 'result', 'text': json.dumps({'candidates': []})}))}\n"
+            fake_omp = _write_fake_omp(root / "omp", script + "exit 0")
+            res = OmpRunner(omp_bin=str(fake_omp), model="m1").run_stage(
+                "discovery",
+                context_block="{}",
+                cwd=root,
+                transcript_dir=root / "t",
+                run_id="run-kinds",
+                item_id="item-kinds",
+            )
+            self.assertTrue(res.ok, res.error_detail)
+            transcript = Path(res.transcript_path).read_text(encoding="utf-8").splitlines()
+            rendered = [
+                pair
+                for raw_line in transcript
+                for pair in (render_omp_event(raw_line) or [])
+            ]
+            kinds = [kind for kind, _line in rendered]
+            # stderr is a separate fd: its position among the merged stdout lines is
+            # the OS's to choose, so only the stdout order is pinned.
+            self.assertEqual(
+                [kind for kind in kinds if kind != "stderr"],
+                [
+                    "runner",
+                    "thinking",
+                    "assistant",
+                    "tool",
+                    "result",
+                    "event:mystery_event",
+                    "usage",
+                    "runner",
+                ],
+            )
+            self.assertEqual(kinds.count("stderr"), 1)
+            lines = [line for _kind, line in rendered]
+            self.assertIn("thinking: weighing options", lines)
+            self.assertIn("assistant: the assistant answer", lines)
+            self.assertIn("tool: bash ls", lines)
+            self.assertIn("result: bash file-a file-b", lines)
+            self.assertIn("stderr: engine stderr line", lines)
+            unknown = [line for line in lines if line.startswith("event:mystery_event: ")]
+            self.assertIn('"detail": "unlabelled"', unknown[0])
+            self.assertIn("usage: tokens in=3 out=4 cost=$0.250000", lines)
+            self.assertIn("stage=discovery item=item-kinds run=run-kinds model=m1", lines[0])
+            self.assertIn("prompt_chars=", lines[0])
+            self.assertIn("exit=0", lines[-1])
+            self.assertIn("turns=1", lines[-1])
+            self.assertIn("cost=$0.250000", lines[-1])
+
+    def test_oversized_event_is_marked_and_full_bytes_stay_in_the_artifact(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            huge = "z" * 5000
+            events = [
+                {
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": huge}],
+                    },
+                },
+                {
+                    "type": "result",
+                    "text": json.dumps({"candidates": []}),
+                    "usage": {"input_tokens": 1, "output_tokens": 1, "cost_usd": 0.0},
+                },
+            ]
+            fake_omp = _write_fake_omp(
+                root / "omp",
+                "\n".join(
+                    f"printf '%s\\n' {shlex.quote(json.dumps(ev))}" for ev in events
+                )
+                + "\nexit 0",
+            )
+            res = OmpRunner(omp_bin=str(fake_omp)).run_stage(
+                "discovery", context_block="{}", cwd=root, transcript_dir=root / "t", run_id="huge"
+            )
+            self.assertTrue(res.ok, res.error_detail)
+            artifact = Path(res.transcript_path).read_text(encoding="utf-8")
+            self.assertIn(huge, artifact)  # the artifact keeps every byte
+            rendered = [
+                line
+                for raw_line in artifact.splitlines()
+                for _kind, line in (render_omp_event(raw_line) or [])
+            ]
+            marked = [line for line in rendered if line.startswith("assistant: ")]
+            self.assertEqual(len(marked), 1)
+            self.assertTrue(marked[0].endswith("[truncated 3800 bytes]"), marked[0][:80])
+
+    def test_stage_progress_events_are_capped_with_a_pointer(self) -> None:
+        from types import SimpleNamespace
+
+        from autofactory.models import Stage
+        from autofactory.pipeline import PROGRESS_BUDGET_CHARS, stage_run_progress
+
+        class Db:
+            def __init__(self) -> None:
+                self.lines: list[str] = []
+
+            def append_event(self, entity_type, entity_id, event_type, *, actor, payload):
+                self.lines.append(payload["line"])
+
+        run = SimpleNamespace(
+            id="run-cap",
+            stage=Stage.DISCOVERY,
+            item_id="item-cap",
+            log_path="/tmp/omp-discovery-run-cap.jsonl",
+        )
+        db = Db()
+        emit = stage_run_progress(db, run)
+        for index in range(PROGRESS_BUDGET_CHARS // 1200 + 5):
+            emit(json.dumps({"type": "message", "text": "y" * 1180 + str(index)}))
+        capped = db.lines[-1]
+        self.assertIn(f"progress capped at {PROGRESS_BUDGET_CHARS} chars", capped)
+        self.assertIn("/tmp/omp-discovery-run-cap.jsonl", capped)
+        kept = db.lines[:-1]
+        self.assertGreater(len(kept), 100)
+        self.assertLessEqual(sum(len(line) for line in kept), PROGRESS_BUDGET_CHARS)
+        self.assertTrue(all(len(line) < 2000 for line in kept))
 
     def test_trailing_second_object_does_not_poison_the_payload(self) -> None:
         with tempfile.TemporaryDirectory() as td:

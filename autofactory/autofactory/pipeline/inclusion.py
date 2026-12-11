@@ -175,6 +175,7 @@ def run_inclusion_assessment(
         cwd=repo_dir,
         transcript_dir=transcript_dir,
         run_id=run.id,
+        item_id=item.id,
         on_output=stage_run_progress(db, run),
     )
     if not omp_res.ok:

@@ -90,6 +90,79 @@ class ViewerTests(unittest.TestCase):
             [sys.executable, str(TOOL), *args], capture_output=True, text=True, timeout=30
         )
 
+    def test_omp_transcript_shows_every_kind_and_filters(self) -> None:
+        transcript = self.root / "omp.jsonl"
+        transcript.write_text(
+            "\n".join(
+                [
+                    json.dumps({"type": "session", "id": "s1"}),
+                    json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "answer text"}]}}),
+                    json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "private reasoning"}]}}),
+                    json.dumps({"type": "tool_execution_start", "toolName": "bash", "args": {"command": "ls"}}),
+                    json.dumps({"type": "tool_execution_end", "toolName": "bash", "result": {"content": [{"type": "text", "text": "tool output"}]}}),
+                    json.dumps({"type": "mystery_event", "detail": "raw payload"}),
+                    "plain stderr line",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        everything = self.view._strip_ansi(
+            self.run_tool("--log", str(transcript), "--dump", "160x20").stdout
+        )
+        for expected in (
+            "[assistant] answer text",
+            "[thinking] private reasoning",
+            "[tool] bash ls",
+            "[result] bash tool output",
+            "[event:mystery_event]",
+            "raw payload",
+            "[stderr] plain stderr line",
+        ):
+            self.assertIn(expected, everything)
+        self.assertNotIn("[session]", everything)  # structural, not dropped by accident
+        no_thinking = self.view._strip_ansi(
+            self.run_tool("--log", str(transcript), "--no-thinking", "--dump", "160x20").stdout
+        )
+        self.assertIn("answer text", no_thinking)
+        self.assertNotIn("private reasoning", no_thinking)
+        results = self.view._strip_ansi(
+            self.run_tool("--log", str(transcript), "--results", "--dump", "160x20").stdout
+        )
+        self.assertIn("bash ls", results)
+        self.assertIn("tool output", results)
+        self.assertNotIn("answer text", results)
+        self.assertNotIn("private reasoning", results)
+        only_thinking = self.view._strip_ansi(
+            self.run_tool("--log", str(transcript), "--kind", "thinking", "--dump", "160x20").stdout
+        )
+        self.assertIn("private reasoning", only_thinking)
+        self.assertNotIn("answer text", only_thinking)
+        self.assertNotIn("tool output", only_thinking)
+
+    def test_viewer_states_lines_left_out_and_the_full_artifact(self) -> None:
+        path = self.receipt("run-aaa")
+        reader = self.view.Reader(path / "run.log", limit=1)
+        self.assertEqual(len(reader.lines), 1)
+        self.assertIn("1 earlier lines elided", reader.note())
+        self.assertIn(str(path / "run.log"), reader.note())
+        frame = self.view.render(
+            {
+                "receipt": path,
+                "reader": reader,
+                "colours": {},
+                "verdict": "quiet",
+                "tail": "attached",
+                "node": "up",
+                "serve": "alive",
+                "header_age": "",
+            },
+            200,
+            12,
+        )
+        plain = [self.view._strip_ansi(line) for line in frame]
+        self.assertTrue(any("earlier lines elided" in line for line in plain))
+
     def test_index_reports_each_run_with_its_verdict(self) -> None:
         self.receipt("run-aaa")
         self.receipt("run-bbb", heartbeat=False)

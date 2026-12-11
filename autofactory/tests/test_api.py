@@ -1532,6 +1532,33 @@ class APIServerTests(unittest.TestCase):
         self.assertTrue(data["events"])  # started + finished, each bounded
         self.assertFalse(any(event["truncated"] for event in data["events"]))
 
+    def test_run_log_tail_read_states_its_window_and_artifact(self) -> None:
+        item = self._fit_item("Tail Window Run")
+        log_path = Path(self._td.name) / "run-tail.log"
+        log_path.write_text(
+            "\n".join(
+                json.dumps({"type": "message", "text": f"line {index} " + "x" * 80})
+                for index in range(1000)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind="omp",
+            log_path=str(log_path),
+        )
+        code, raw = self._req("GET", f"/api/runs/{run.id}/log?max_bytes=4096")
+        self.assertEqual(code, 200)
+        log = json.loads(raw)["log"]
+        first = log.splitlines()[0]
+        self.assertTrue(first.startswith("[log: last "), first)
+        self.assertIn(f" of {log_path.stat().st_size} bytes", first)
+        self.assertIn(str(log_path), first)
+        self.assertIn("line 999", log)
+
     def test_graph_carries_source_and_drain_sums(self) -> None:
         operator_item = self._fit_item("Operator Arm", estimate_h=2.0)
         discovery_item = self._fit_item(

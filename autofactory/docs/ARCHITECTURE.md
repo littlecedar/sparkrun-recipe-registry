@@ -57,7 +57,9 @@ tailer's ssh failure), container and serve-child state, the launcher rc and the 
 terminal frame carries `state`/`reason`. Reconnects resume with `tail -q -c +<off+1> -F`, rotation renames
 to `run.log.1`, and a live claim refuses a second tailer. The bash path's equivalent is
 `tools/run-log-tail.py`, the verdict reader is `tools/run-log-state.py`, and the terminal viewer (the
-sparkrun monitor has no arbitrary-file option) is `tools/run-log-view.py`.
+sparkrun monitor has no arbitrary-file option) is `tools/run-log-view.py` — a receipt's `run.log`, or
+any `omp` JSONL transcript with `--log`, rendered with each event's kind and filterable with
+`--kind`/`--no-thinking`/`--results`.
 
 ## System Topology
 
