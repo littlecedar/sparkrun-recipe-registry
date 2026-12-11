@@ -1195,6 +1195,126 @@ class PipelineStagesTests(unittest.TestCase):
                 "Ship recipes/qwen4/fast-arm.yaml to qwen4 README",
             )
 
+    def test_inclusion_linked_repin_card_cites_owner_receipts_only_on_identical_pin(self) -> None:
+        """A linked card borrows its pin-identical owner's receipts; a pin mismatch still fails closed."""
+        old_pin, new_pin = "b" * 40, "c" * 40
+        throughput = {
+            "ok": True,
+            "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 95.0, "decode_measurable": True}],
+        }
+        owner = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="Owner re-pin",
+            model_repo="org/fast-nvfp4",
+            model_revision=new_pin,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/fast-arm.yaml",
+            spec={
+                "updates": {
+                    "deterministic": {
+                        "proposed_change": {"field": "model_revision", "from": old_pin, "to": new_pin}
+                    }
+                }
+            },
+        )
+        for receipt_id, revision in (("rcpt-linked-old", old_pin), ("rcpt-linked-new", new_pin)):
+            self.db.create_receipt(
+                item_id=owner.id,
+                receipt_id=receipt_id,
+                recipe_path="recipes/qwen4/fast-arm.yaml",
+                hosts=("node-31",),
+                boot_verdict="healthy",
+                oom_verdict="clean",
+                measured=True,
+                model_revision=revision,
+                throughput=throughput,
+                receipt_dir=f"/tmp/{receipt_id}",
+            )
+        payload = {
+            "recommendation": "ship",
+            "target_lane": "qwen4",
+            "readme_row_md": "| `recipes/qwen4/fast-arm.yaml` | Fast Model | 95.0 t/s |",
+            "readme_flags": ["fast"],
+            "footnote_md": "- `fast-arm`: 95.0 t/s C1 decode.",
+            "attic_reason": "",
+            "summary": "Beats baseline by 15%.",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _bare, src = _init_bare_and_source(root)
+            omp_bin = _make_scripted_omp(root / "omp-linked", payload)
+            card = self.db.create_item(
+                kind=ItemKind.REPIN,
+                title="Linked re-pin",
+                model_repo="org/fast-nvfp4",
+                model_revision=new_pin,
+                target_lane="qwen4",
+                recipe_path="recipes/qwen4/fast-arm.yaml",
+                stage=Stage.INCLUSION_ASSESSMENT,
+                status=ItemStatus.RUNNING,
+                spec={
+                    "updates": {
+                        "deterministic": {
+                            "proposed_change": {"field": "model_revision", "from": old_pin, "to": new_pin}
+                        }
+                    },
+                    "repin": {
+                        "group": {
+                            "owner": owner.id,
+                            "pin": {"field": "model_revision", "from": old_pin, "to": new_pin},
+                        }
+                    },
+                },
+            )
+            self.assertEqual(self.db.list_receipts(item_id=card.id), [])
+            res = run_inclusion_assessment(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                card,
+                repo_dir=src,
+                transcript_dir=root / "t",
+            )
+            self.assertTrue(res.ok)
+            assert res.gate is not None
+            self.assertEqual(res.gate.gate_type, GateType.SHIP_OR_RETIRE)
+            self.assertEqual(res.gate.details["latest_receipt_id"], "rcpt-linked-new")
+
+            mismatched = self.db.create_item(
+                kind=ItemKind.REPIN,
+                title="Mismatched re-pin",
+                model_repo="org/fast-nvfp4",
+                model_revision=new_pin,
+                target_lane="qwen4",
+                recipe_path="recipes/qwen4/fast-arm.yaml",
+                stage=Stage.INCLUSION_ASSESSMENT,
+                status=ItemStatus.RUNNING,
+                spec={
+                    "updates": {
+                        "deterministic": {
+                            "proposed_change": {"field": "model_revision", "from": "d" * 40, "to": "e" * 40}
+                        }
+                    },
+                    "repin": {
+                        "group": {
+                            "owner": owner.id,
+                            "pin": {"field": "model_revision", "from": "d" * 40, "to": "e" * 40},
+                        }
+                    },
+                },
+            )
+            neg = run_inclusion_assessment(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                mismatched,
+                repo_dir=src,
+                transcript_dir=root / "t",
+            )
+            self.assertFalse(neg.ok)
+            assert neg.gate is not None
+            self.assertEqual(neg.gate.gate_type, GateType.FAILURE_TRIAGE)
+            self.assertEqual(neg.error, "no receipts")
+            self.assertIn("zero receipts", neg.gate.summary)
+
     def test_spent_retest_budget_opens_explicit_ship_or_retire_gate(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
