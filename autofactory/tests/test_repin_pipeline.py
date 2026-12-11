@@ -933,6 +933,31 @@ class LinkedGroupTests(unittest.TestCase):
         self.assertEqual(
             gate.details["repin"]["link_pin_mismatch"]["owner"], "item-ghost"
         )
+    def test_an_owner_card_with_an_empty_group_boots_once(self) -> None:
+        # Ingest's owner shape carries no "owner" key, so the card owns its boot.
+        owner = self._card(
+            "item-owner", "repin-arm.yaml", group={"pin": PIN, "members": []}
+        )
+        executor = _LegExecutor()
+        res = self._measure(owner, executor)
+        self.assertTrue(res.ok, res.error or res.detail)
+        self.assertTrue(res.measured, res.detail)
+        self.assertEqual(len(executor.run_ids), 4)
+        self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
+
+    def test_an_owner_card_with_members_boots_once_and_records_its_own_evidence(self) -> None:
+        owner = self._card(
+            "item-owner",
+            "repin-arm.yaml",
+            group={"pin": PIN, "members": ["item-link-b"]},
+        )
+        executor = _LegExecutor()
+        res = self._measure(owner, executor)
+        self.assertTrue(res.measured, res.detail)
+        self.assertEqual(len(executor.run_ids), 4)
+        block = repin.evidence(self.db, self.db.get_item(owner.id))
+        self.assertNotIn("link_pin_mismatch", block)
+        self.assertEqual(block["boot_receipt"], res.receipt.id)
 
     def test_a_promoted_card_with_members_but_no_owner_measures_on_its_own_receipts(self) -> None:
         item = self._card(
