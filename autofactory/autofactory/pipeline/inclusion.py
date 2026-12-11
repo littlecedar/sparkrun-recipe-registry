@@ -269,13 +269,14 @@ def apply_inclusion_decision(
         )
 
     approved = db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE, status=GateStatus.APPROVED)
-    if not approved and autonomy.auto_approved_decision(
-        db, item.id, GateType.SHIP_OR_RETIRE
-    ) is None:
-        raise WorkspaceError(
-            f"cannot apply inclusion decision for {item.id!r} without an approved "
-            "or auto-approved ship_or_retire decision"
-        )
+    auto = None
+    if not approved:
+        auto = autonomy.auto_approved_decision(db, item.id, GateType.SHIP_OR_RETIRE)
+        if auto is None:
+            raise WorkspaceError(
+                f"cannot apply inclusion decision for {item.id!r} without an approved "
+                "or auto-approved ship_or_retire decision"
+            )
 
     run = db.create_stage_run(
         item_id=item.id,
@@ -402,11 +403,20 @@ def apply_inclusion_decision(
         # Record what this re-pin replaced while the ship gate still carries the
         # resolved diff; the reclaim pass consumes these rows later.
         try:
-            reclaim_mod.record_ship_supersession(db, item, approved[-1])
+            if approved:
+                reclaim_mod.record_ship_supersession(db, item, approved[-1])
+            else:
+                reclaim_mod.record_ship_supersession(
+                    db,
+                    item,
+                    details=(auto or {}).get("payload", {}).get("evidence") or {},
+                    gate_id="auto:" + str(auto["event_id"]),
+                )
         except Exception as exc:  # bookkeeping must never sink a published PR
+            gate_id = approved[-1].id if approved else str((auto or {}).get("event_id") or "")
             db.append_event(
                 "item", item.id, "reclaim.record_failed", actor=actor,
-                payload={"gate_id": approved[-1].id, "error": str(exc)[:300]},
+                payload={"gate_id": gate_id, "error": str(exc)[:300]},
             )
 
     final_stage = Stage.DONE if decision == "ship" else Stage.RETIRED

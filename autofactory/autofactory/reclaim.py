@@ -84,9 +84,25 @@ def live_pins(repo_dir: Path) -> tuple[set[str], bool]:
     return pins, True
 
 
-def record_ship_supersession(db: Any, item: Any, gate: Any) -> Any | None:
-    """Persist what an approved re-pin ship replaced; idempotent per gate+value."""
-    details = gate.details if isinstance(gate.details, dict) else {}
+def record_ship_supersession(
+    db: Any,
+    item: Any,
+    gate: Any = None,
+    *,
+    details: dict[str, Any] | None = None,
+    gate_id: str | None = None,
+) -> Any | None:
+    """Persist what an approved re-pin ship replaced; idempotent per gate+value.
+
+    A creation-bypassed ship has no gate row; callers pass the bypass event's
+    ``evidence`` as ``details`` and ``auto:<event id>`` as ``gate_id``.
+    """
+    if details is None:
+        details = gate.details if gate is not None and isinstance(gate.details, dict) else {}
+    if gate_id is None:
+        gate_id = str(getattr(gate, "id", "") or "")
+    if not gate_id:
+        return None
     block = details.get("repin") if isinstance(details.get("repin"), dict) else {}
     pin = block.get("pin") if isinstance(block.get("pin"), dict) else {}
     field_name = str(pin.get("field") or "").strip().lower()
@@ -114,7 +130,7 @@ def record_ship_supersession(db: Any, item: Any, gate: Any) -> Any | None:
         return None
     record = db.create_reclaim(
         item_id=item.id,
-        gate_id=gate.id,
+        gate_id=gate_id,
         recipe_path=str(getattr(item, "recipe_path", "") or ""),
         kind=kind,
         old_value=old,
