@@ -84,7 +84,9 @@ _RESOLVER_KEYS = frozenset(
     }
 )
 _GATES_KEYS = frozenset({"auto_approve"})
-_WATCH_KEYS = frozenset({"shared_checkout_path", "boot_silence_s", "decisions"})
+_WATCH_KEYS = frozenset(
+    {"shared_checkout_path", "boot_silence_s", "decisions", "gap_drain_alert_s"}
+)
 _WATCH_DECISION_KEYS = frozenset({"timeout_s", "budget_usd", "pass_budget_usd"})
 _REPO_SYNC_KEYS = frozenset({"enabled", "path", "remote", "branch"})
 _GC_KEYS = frozenset(
@@ -425,6 +427,9 @@ class WatchConfig:
     # that reached healthy (2026-11-03, every watchdog receipt on the head).
     boot_silence_s: float = 150.0
     decisions: WatchDecisionsConfig = field(default_factory=WatchDecisionsConfig)
+    # A gap closing while a loaned job drains is informational; only past this
+    # generous bound (six hours) does the drain become a warning.
+    gap_drain_alert_s: float = 21600.0
 
 
 @dataclass(frozen=True)
@@ -1146,6 +1151,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
             watch_tbl, "boot_silence_s", 150.0, "watch", min_value=1.0
         ),
         decisions=watch_decisions,
+        gap_drain_alert_s=_optional_float(
+            watch_tbl, "gap_drain_alert_s", 21600.0, "watch", min_value=1.0
+        ),
     )
 
     repo_sync_tbl = _optional_table(data, "repo_sync", "repo_sync")

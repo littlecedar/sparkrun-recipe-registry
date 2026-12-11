@@ -2043,16 +2043,16 @@ def fence_create(request):
     form = forms.FenceForm(request.POST, nodes=_fleet_node_choices())
     if not form.is_valid():
         return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
+    body: dict[str, object] = {
+        "node_ids": form.cleaned_data["node_ids"],
+        "workload": form.cleaned_data["workload"],
+        "reason": form.cleaned_data["reason"],
+    }
+    spec = form.workload_spec()
+    if spec is not None:
+        body["workload_spec"] = spec
     try:
-        _call(
-            "POST",
-            "/api/fences",
-            {
-                "node_ids": form.cleaned_data["node_ids"],
-                "workload": form.cleaned_data["workload"],
-                "reason": form.cleaned_data["reason"],
-            },
-        )
+        _call("POST", "/api/fences", body)
     except BoardAPIError as exc:
         return _render_fleet(request, status=400, form=form, api_error=exc.detail)
     return redirect(_next_target(request, "board_fleet"))

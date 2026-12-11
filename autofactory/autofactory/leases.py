@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -946,9 +946,9 @@ class LeaseManager:
             purpose=LeasePurpose.MANUAL,
             fence=True,
             workload=clean_workload,
+            workload_spec=workload_spec,
             origin=clean_origin,
             actor=clean_actor,
-            workload_spec=workload_spec,
         )
         self.fulfill_reservations(actor=clean_actor)
         current = self._db.get_reservation(request.id) or request

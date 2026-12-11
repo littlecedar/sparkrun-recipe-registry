@@ -97,6 +97,38 @@ class ReleaseForm(forms.Form):
 class FenceForm(_NodePicksForm):
     workload = forms.CharField(max_length=200)
     reason = forms.CharField(max_length=500)
+    # Optional typed workload record: what a gap must stop and restart.
+    workload_kind = forms.ChoiceField(
+        choices=(("", "none"), ("sparkrun", "sparkrun"), ("systemd", "systemd"),
+                 ("container", "container")),
+        required=False,
+    )
+    workload_name = forms.CharField(max_length=200, required=False)
+    workload_stop = forms.CharField(max_length=500, required=False)
+    workload_gone_check = forms.CharField(max_length=500, required=False)
+    workload_start = forms.CharField(max_length=500, required=False)
+    workload_healthy_check = forms.CharField(max_length=500, required=False)
+    workload_port = forms.IntegerField(required=False, min_value=1, max_value=65535)
+
+    def workload_spec(self) -> dict[str, object] | None:
+        kind = str(self.cleaned_data.get("workload_kind") or "").strip()
+        if not kind:
+            return None
+        return {
+            "kind": kind,
+            "name": str(self.cleaned_data.get("workload_name") or "").strip(),
+            "stop": str(self.cleaned_data.get("workload_stop") or "").strip(),
+            "gone_check": str(self.cleaned_data.get("workload_gone_check") or "").strip(),
+            "start": str(self.cleaned_data.get("workload_start") or "").strip(),
+            "healthy_check": str(
+                self.cleaned_data.get("workload_healthy_check") or ""
+            ).strip(),
+            **(
+                {"port": self.cleaned_data["workload_port"]}
+                if self.cleaned_data.get("workload_port")
+                else {}
+            ),
+        }
 
 
 class DiscoveryRunForm(forms.Form):

@@ -218,6 +218,7 @@ ms	tests	kind	unit
 6005	2	module	tests.test_fd_budget
 796	13	module	tests.test_fleet
 700	7	module	tests.test_gaps
+1000	24	module	tests.test_gaprunner
 306	46	module	tests.test_gates
 11353	23	module	tests.test_gc
 759	1	class	tests.test_gc.AuditSurvivalTests

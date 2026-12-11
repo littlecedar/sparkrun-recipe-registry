@@ -47,6 +47,18 @@
     </fieldset>
     <input name="workload" placeholder="workload (e.g. production-serve)" required />
     <input name="reason" placeholder="reason" required />
+    <select name="workload_kind" title="typed workload a gap stops and restarts">
+      <option value="">no gap workload record</option>
+      <option value="sparkrun">sparkrun</option>
+      <option value="systemd">systemd</option>
+      <option value="container">container</option>
+    </select>
+    <input name="workload_name" placeholder="task id / unit / container name" />
+    <input name="workload_stop" placeholder="stop command" />
+    <input name="workload_gone_check" placeholder="command proving it is gone" />
+    <input name="workload_start" placeholder="start command" />
+    <input name="workload_healthy_check" placeholder="command proving it is healthy" />
+    <input name="workload_port" type="number" min="1" max="65535" placeholder="port (optional)" />
     <button type="submit">Fence Nodes</button>
   </form>
 </div>

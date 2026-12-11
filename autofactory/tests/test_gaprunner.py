@@ -1,0 +1,623 @@
+"""Gap lifecycle, unfence/cancel guards, and the watch detector.
+
+The fake transport answers the recorded workload commands, so every test drives
+the real state machine in ``gaprunner`` and the real SQLite store.
+"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+from autofactory.api import FactoryAPI
+from autofactory.db import FactoryDB
+from autofactory.gaprunner import MAX_START_ATTEMPTS, reconcile
+from autofactory.leases import LeaseManager
+from autofactory.models import (
+    ConflictError,
+    GapAuditAction,
+    GapState,
+    LeasePurpose,
+)
+from autofactory.ssh import SSHResult
+from autofactory.watch.detectors import gap_state
+from tests.support import FakeSSHTransport, make_test_fleet_config
+
+WORKLOAD: dict[str, Any] = {
+    "kind": "container",
+    "name": "spark-serve",
+    "stop": "docker stop spark-serve",
+    "gone_check": "docker ps -q -f name=spark-serve",
+    "start": "docker start spark-serve",
+    "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+}
+
+WINDOW = (1000.0, 1600.0)
+NODE = "node-30"
+OTHER = "node-31"
+HOST = "198.51.100.30"
+
+
+class WorkloadSim:
+    """Answers the recorded workload commands against one in-memory container."""
+
+    stop_cmd = WORKLOAD["stop"]
+    gone_cmd = WORKLOAD["gone_check"]
+    start_cmd = WORKLOAD["start"]
+    health_cmd = WORKLOAD["healthy_check"]
+
+    def __init__(self) -> None:
+        self.running: dict[str, bool] = {}
+        self.stops = 0
+        self.starts = 0
+        self.stop_fails = False
+        self.start_fails = False
+
+    def __call__(self, node, command: str, stdin_text: str | None):
+        if command == self.stop_cmd:
+            self.stops += 1
+            if self.stop_fails:
+                return SSHResult(node.host, command, 1, "", "cannot stop")
+            self.running[node.host] = False
+            return SSHResult(node.host, command, 0, "", "")
+        if command == self.gone_cmd:
+            held = self.running.get(node.host, False)
+            return SSHResult(node.host, command, 0, "abc123\n" if held else "", "")
+        if command == self.start_cmd:
+            self.starts += 1
+            if self.start_fails:
+                return SSHResult(node.host, command, 1, "", "cannot start")
+            self.running[node.host] = True
+            return SSHResult(node.host, command, 0, "", "")
+        if command == self.health_cmd:
+            healthy = self.running.get(node.host, False)
+            return SSHResult(node.host, command, 0 if healthy else 1, "", "" if healthy else "down")
+        if command.startswith("docker inspect"):
+            if self.running.get(node.host, False):
+                return SSHResult(node.host, command, 0, "true\n", "")
+            return SSHResult(
+                node.host, command, 1, "", f"Error: No such object: {WORKLOAD['name']}"
+            )
+        return None
+
+
+class GapRunnerTestBase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.transport = FakeSSHTransport(self.fleet)
+        self.sim = WorkloadSim()
+        self.transport.add_handler(self.sim)
+        self.leases = LeaseManager(self.db, self.fleet, transport=self.transport)
+        self.fence = self.db.create_lease(
+            lease_id="fence-30",
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=[NODE],
+            permanent=True,
+            workload="production-serve",
+            workload_spec=WORKLOAD,
+            reason="keeps the serve",
+            now=100.0,
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _gap(self, *, start: float = WINDOW[0], end: float = WINDOW[1]):
+        return self.db.create_gap(
+            fence_lease_id=self.fence.id,
+            start_at=start,
+            end_at=end,
+            reason="nightly window",
+            creator="operator",
+        )
+
+    def _snapshot(self, now: float) -> dict[str, Any]:
+        return {
+            "now": now,
+            "gaps": [gap.to_dict() for gap in self.db.list_gaps()],
+            "gap_audit_log": [entry.to_dict() for entry in self.db.list_gap_audit_log()],
+            "leases": [lease.to_dict() for lease in self.db.list_leases()],
+            "thresholds": {"gap_drain_alert_s": 21600.0},
+        }
+
+    def _loan(self, now: float, *, expires_at: float = 5000.0):
+        return self.db.create_lease(
+            holder="worker",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=[NODE],
+            expires_at=expires_at,
+            now=now,
+        )
+
+
+class OpeningTests(GapRunnerTestBase):
+    def test_a_failed_stop_keeps_the_fence_protecting(self) -> None:
+        self.sim.running[HOST] = True
+        self.sim.stop_fails = True
+        gap = self._gap()
+
+        report = reconcile(self.db, self.transport, WINDOW[0])
+
+        self.assertEqual(report.failed, (gap.id,))
+        failed = self.db.get_gap(gap.id)
+        assert failed is not None
+        self.assertIs(failed.state, GapState.FAILED)
+        self.assertIn(NODE, self.db.held_node_ids(WINDOW[0]))
+        with self.assertRaisesRegex(ConflictError, "already held by fence"):
+            self._loan(WINDOW[0] + 10)
+        actions = [e.action for e in self.db.list_gap_audit_log(gap_id=gap.id)]
+        self.assertIn(GapAuditAction.OPENING, actions)
+        self.assertIn(GapAuditAction.FAILED, actions)
+        self.assertNotIn(GapAuditAction.OPENED, actions)
+
+    def test_a_successful_open_allows_placement(self) -> None:
+        gap = self._gap()
+
+        report = reconcile(self.db, self.transport, WINDOW[0])
+
+        self.assertEqual(report.opened, (gap.id,))
+        opened = self.db.get_gap(gap.id)
+        assert opened is not None
+        self.assertIs(opened.state, GapState.OPEN)
+        self.assertFalse(self.sim.running[HOST], "the workload must be stopped before opening")
+        self.assertNotIn(NODE, self.db.held_node_ids(WINDOW[0]))
+        loan = self._loan(WINDOW[0] + 10)
+        self.assertEqual(loan.node_ids, (NODE,))
+        loans = [
+            entry
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action is GapAuditAction.LOAN
+        ]
+        self.assertEqual([entry.lease_id for entry in loans], [loan.id])
+
+    def test_opening_reconciles_to_open_while_inside_the_window(self) -> None:
+        gap = self._gap()
+        self.sim.running[HOST] = True
+        self.db.set_gap_state(
+            gap.id,
+            GapState.OPENING,
+            window_start_at=WINDOW[0],
+            window_end_at=WINDOW[1],
+        )
+
+        reconcile(self.db, self.transport, WINDOW[0] + 100)
+
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIs(updated.state, GapState.OPEN)
+        self.assertFalse(self.sim.running[HOST])
+
+    def test_opening_reconciles_to_idle_when_the_window_elapsed(self) -> None:
+        gap = self._gap()
+        self.sim.running[HOST] = True
+        self.db.set_gap_state(
+            gap.id,
+            GapState.OPENING,
+            window_start_at=WINDOW[0],
+            window_end_at=WINDOW[1],
+        )
+
+        reconcile(self.db, self.transport, WINDOW[1] + 100)
+
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIs(updated.state, GapState.IDLE)
+        self.assertTrue(self.sim.running[HOST], "an elapsed window must not stop the serve")
+        missed = [
+            entry
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action is GapAuditAction.MISSED
+        ]
+        self.assertEqual(len(missed), 1)
+        # A second look does not record the same elapsed window again.
+        reconcile(self.db, self.transport, WINDOW[1] + 200)
+        missed = [
+            entry
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action is GapAuditAction.MISSED
+        ]
+        self.assertEqual(len(missed), 1)
+
+
+class ClosingTests(GapRunnerTestBase):
+    def _open(self, gap) -> None:
+        reconcile(self.db, self.transport, WINDOW[0])
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIs(updated.state, GapState.OPEN)
+
+    def test_a_running_loan_keeps_it_closing_and_the_start_waits(self) -> None:
+        gap = self._gap()
+        self._open(gap)
+        loan = self._loan(WINDOW[0] + 10)
+
+        for tick in (WINDOW[1], WINDOW[1] + 60):
+            report = reconcile(self.db, self.transport, tick)
+            self.assertEqual(report.draining, (gap.id,))
+            closing = self.db.get_gap(gap.id)
+            assert closing is not None
+            self.assertIs(closing.state, GapState.CLOSING)
+        self.assertEqual(self.sim.starts, 0, "the start must wait for the loan")
+        with self.assertRaisesRegex(ConflictError, "already held by fence"):
+            self._loan(WINDOW[1] + 120)
+
+        drain_records = [
+            entry
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action is GapAuditAction.CLOSING and entry.scheduled_start is None
+        ]
+        self.assertEqual(len(drain_records), 1)
+        self.assertIn(f"draining 1 lease(s): {loan.id}", drain_records[0].detail)
+
+        findings = gap_state(self._snapshot(WINDOW[1] + 120))
+        self.assertEqual([f.severity for f in findings], ["info"])
+        self.assertEqual(findings[0].evidence["drain_wait_s"], 120)
+        self.assertEqual(findings[0].evidence["leases"], [loan.id])
+
+        self.db.release_lease(loan.id, actor="worker", reason="job done")
+        report = reconcile(self.db, self.transport, WINDOW[1] + 180)
+        self.assertEqual(report.closed, (gap.id,))
+        self.assertEqual(self.sim.starts, 1)
+        self.assertTrue(self.sim.running[HOST])
+        closed = self.db.get_gap(gap.id)
+        assert closed is not None
+        self.assertIs(closed.state, GapState.IDLE)
+
+    def test_a_start_failure_exhausts_five_attempts_and_is_the_one_critical(self) -> None:
+        gap = self._gap()
+        self._open(gap)
+        self.sim.start_fails = True
+
+        for tick in range(MAX_START_ATTEMPTS):
+            reconcile(self.db, self.transport, WINDOW[1] + tick)
+
+        failed = self.db.get_gap(gap.id)
+        assert failed is not None
+        self.assertIs(failed.state, GapState.FAILED)
+        self.assertEqual(failed.start_attempts, MAX_START_ATTEMPTS)
+        self.assertEqual(self.sim.starts, MAX_START_ATTEMPTS)
+
+        findings = gap_state(self._snapshot(WINDOW[1] + 60))
+        critical = [f for f in findings if f.severity == "critical"]
+        self.assertEqual(len(critical), 1)
+        self.assertEqual(critical[0].detector, "gap_state")
+        self.assertEqual(
+            [f.severity for f in findings if f is not critical[0]], []
+        )
+
+    def test_restart_mid_window_restores_the_serve(self) -> None:
+        gap = self._gap()
+        self._open(gap)
+        self.assertFalse(self.sim.running[HOST])
+
+        # The daemon was down across the deadline; durable state alone closes it.
+        report = reconcile(self.db, self.transport, WINDOW[1] + 3600)
+
+        self.assertEqual(report.closed, (gap.id,))
+        self.assertTrue(self.sim.running[HOST])
+        closed = self.db.get_gap(gap.id)
+        assert closed is not None
+        self.assertIs(closed.state, GapState.IDLE)
+        self.assertNotEqual(closed.window_closed_at, "")
+
+    def test_cancelling_an_open_gap_makes_the_sweep_start_the_workload(self) -> None:
+        gap = self._gap()
+        self._open(gap)
+        self.db.cancel_gap(gap.id, actor="operator", reason="urgent serve")
+
+        self.assertIn(NODE, self.db.held_node_ids(WINDOW[0] + 100))
+        report = reconcile(self.db, self.transport, WINDOW[0] + 100)
+
+        self.assertEqual(report.closed, (gap.id,))
+        self.assertTrue(self.sim.running[HOST])
+        closed = self.db.get_gap(gap.id)
+        assert closed is not None
+        self.assertIs(closed.state, GapState.IDLE)
+
+
+class GuardTests(GapRunnerTestBase):
+    def test_unfence_is_refused_while_a_gap_is_open_even_with_force(self) -> None:
+        gap = self._gap()
+        reconcile(self.db, self.transport, WINDOW[0])
+
+        with self.assertRaises(ConflictError) as caught:
+            self.leases.unfence(
+                lease_id=self.fence.id, actor="operator", reason="remove", force=True
+            )
+        message = str(caught.exception)
+        self.assertIn(gap.id, message)
+        self.assertIn("drain", message)
+        self.assertIn("open", message)
+        self.assertFalse(self.db.get_lease(self.fence.id).released_at)
+
+    def test_unfence_cancels_an_idle_gap_in_the_same_transaction(self) -> None:
+        gap = self._gap(start=5000.0, end=5600.0)
+
+        released = self.leases.unfence(
+            lease_id=self.fence.id, actor="operator", reason="remove", force=True
+        )
+
+        self.assertTrue(released.released_at)
+        cancelled = self.db.get_gap(gap.id)
+        assert cancelled is not None
+        self.assertTrue(cancelled.is_cancelled)
+        actions = [e.action for e in self.db.list_gap_audit_log(gap_id=gap.id)]
+        self.assertIn(GapAuditAction.CANCELLED, actions)
+
+    def test_a_completed_one_time_gap_does_not_block_the_next_booking(self) -> None:
+        gap = self._gap()
+        reconcile(self.db, self.transport, WINDOW[0])
+        report = reconcile(self.db, self.transport, WINDOW[1] + 1)
+        self.assertEqual(report.closed, (gap.id,))
+        finished = self.db.get_gap(gap.id)
+        assert finished is not None
+        self.assertIs(finished.state, GapState.IDLE)
+
+        replacement = self._gap(start=7000.0, end=7600.0)
+
+        self.assertNotEqual(replacement.id, gap.id)
+
+    def test_an_open_or_closing_gap_blocks_a_new_booking(self) -> None:
+        gap = self._gap()
+        reconcile(self.db, self.transport, WINDOW[0])
+
+        with self.assertRaisesRegex(ConflictError, "still has gap"):
+            self._gap(start=7000.0, end=7600.0)
+
+        self.db.set_gap_state(gap.id, GapState.CLOSING)
+        with self.assertRaisesRegex(ConflictError, "still has gap"):
+            self._gap(start=7000.0, end=7600.0)
+
+    def test_a_future_window_blocks_and_cancelling_releases_the_booking(self) -> None:
+        import time
+
+        soon = time.time() + 3600.0
+        first = self._gap(start=soon, end=soon + 600.0)
+
+        with self.assertRaisesRegex(ConflictError, "future window"):
+            self._gap(start=soon + 1200.0, end=soon + 1800.0)
+
+        self.db.cancel_gap(first.id, actor="operator", reason="changed plans")
+        replacement = self._gap(start=soon + 1200.0, end=soon + 1800.0)
+        self.assertNotEqual(replacement.id, first.id)
+
+    def test_a_recurring_gaps_next_window_blocks_while_idle(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        anchor = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
+            hour=9, minute=0, second=0, microsecond=0
+        )
+        recurring = self.db.create_gap(
+            fence_lease_id=self.fence.id,
+            start_at=anchor.timestamp(),
+            end_at=(anchor + timedelta(minutes=30)).timestamp(),
+            weekdays=[anchor.weekday()],
+            recur_start="09:00",
+            recur_end="09:30",
+            timezone="UTC",
+            reason="nightly window",
+            creator="operator",
+        )
+
+        with self.assertRaisesRegex(ConflictError, "future window"):
+            self._gap(start=7000.0, end=7600.0)
+
+        self.db.cancel_gap(recurring.id, actor="operator", reason="changed plans")
+        replacement = self._gap(start=7000.0, end=7600.0)
+        self.assertNotEqual(replacement.id, recurring.id)
+
+
+class WorkloadRecordTests(GapRunnerTestBase):
+    def test_fence_api_carries_the_validated_workload_record(self) -> None:
+        api = FactoryAPI(self.db, lease_manager=self.leases)
+
+        response = api.handle(
+            "POST",
+            "/api/fences",
+            {
+                "node_ids": [OTHER],
+                "workload": "production-serve",
+                "reason": "keeps it",
+                "workload_spec": WORKLOAD,
+            },
+        )
+
+        self.assertEqual(response.status, 201)
+        payload = response.body["fence"]
+        self.assertEqual(payload["workload_spec"], WORKLOAD)
+
+    def test_a_workload_record_with_an_unknown_key_is_refused(self) -> None:
+        api = FactoryAPI(self.db, lease_manager=self.leases)
+
+        bad = dict(WORKLOAD, surprise="no")
+        response = api.handle(
+            "POST",
+            "/api/fences",
+            {
+                "node_ids": [OTHER],
+                "workload": "production-serve",
+                "reason": "keeps it",
+                "workload_spec": bad,
+            },
+        )
+
+        self.assertEqual(response.status, 400)
+        self.assertIn("unknown-key:surprise", response.body["detail"])
+        self.assertEqual(
+            [
+                lease
+                for lease in self.db.list_leases()
+                if lease.purpose is LeasePurpose.FENCE and OTHER in lease.node_ids
+            ],
+            [],
+        )
+
+    def test_a_queued_fence_keeps_its_workload_record(self) -> None:
+        holder = self.db.create_lease(
+            holder="worker",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=[OTHER],
+            expires_at=5000.0,
+            now=100.0,
+        )
+        queued = self.leases.fence(
+            [OTHER],
+            workload="production-serve",
+            workload_spec=WORKLOAD,
+            reason="keeps it",
+            actor="operator",
+        )
+        from autofactory.models import Reservation
+
+        self.assertIsInstance(queued, Reservation)
+        self.assertEqual(queued.workload_spec, WORKLOAD)
+
+        self.leases.release(holder.id, actor="worker", reason="free")
+        fence = [lease for lease in self.leases.list_fences() if OTHER in lease.node_ids]
+        self.assertEqual(len(fence), 1)
+        self.assertEqual(fence[0].workload_spec, WORKLOAD)
+
+
+class DetectorTests(GapRunnerTestBase):
+    def _gap_dict(self, **overrides: Any) -> dict[str, Any]:
+        base = {
+            "id": "gap-1",
+            "fence_lease_id": "fence-30",
+            "start_at": 1000.0,
+            "end_at": 1600.0,
+            "state": "idle",
+            "cancelled_at": "",
+            "window_start_at": 1000.0,
+            "window_end_at": 1600.0,
+            "start_attempts": 0,
+            "last_error": "",
+        }
+        base.update(overrides)
+        return base
+
+    def _findings(self, gaps, *, now, audit=(), leases=(), bound=21600.0):
+        return gap_state(
+            {
+                "now": now,
+                "gaps": list(gaps),
+                "gap_audit_log": list(audit),
+                "leases": list(leases),
+                "thresholds": {"gap_drain_alert_s": bound},
+            }
+        )
+
+    def test_healthy_gaps_raise_nothing(self) -> None:
+        idle = self._gap_dict(window_start_at=None, window_end_at=None)
+        opening = self._gap_dict(id="gap-2", state="opening")
+        first = self._findings([idle, opening], now=1100.0)
+        self.assertEqual(first, [])
+        self.assertEqual(
+            self._findings([self._gap_dict(state="open")], now=1200.0), []
+        )
+
+    def test_stop_failure_warns_and_missed_window_informs(self) -> None:
+        failed = self._gap_dict(state="failed", last_error="survivor node-30")
+        missed = {
+            "gap_id": "gap-9",
+            "fence_lease_id": "fence-30",
+            "action": "missed",
+            "scheduled_start": 7000.0,
+            "scheduled_end": 7600.0,
+            "ts": "2026-12-11T05:00:00Z",
+            "observed_at": "2026-12-11T05:00:00Z",
+        }
+        findings = self._findings([failed], now=1200.0, audit=[missed])
+        by_severity = {f.severity for f in findings}
+        self.assertEqual(by_severity, {"warn", "info"})
+        self.assertEqual([f.detector for f in findings], ["gap_state", "gap_state"])
+
+    def test_opening_stuck_and_stuck_open_warn(self) -> None:
+        opening = self._gap_dict(state="opening")
+        stuck = self._gap_dict(state="open")
+        findings = self._findings([opening, stuck], now=2000.0)
+        self.assertEqual([f.severity for f in findings], ["warn", "warn"])
+        self.assertIn("opening-stuck", findings[0].signature)
+        self.assertIn("stuck-open", findings[1].signature)
+
+    def test_drain_info_becomes_a_warning_past_the_bound(self) -> None:
+        closing = self._gap_dict(state="closing")
+        loan = {"id": "lease-1", "released_at": ""}
+        audit = [
+            {
+                "gap_id": "gap-1",
+                "action": "loan",
+                "lease_id": "lease-1",
+                "scheduled_start": 1000.0,
+            }
+        ]
+        info = self._findings([closing], now=2000.0, audit=audit, leases=[loan])
+        self.assertEqual(len(info), 1)
+        self.assertEqual(info[0].severity, "info")
+        self.assertEqual(info[0].evidence["drain_wait_s"], 400)
+
+        warned = self._findings(
+            [closing], now=30000.0, audit=audit, leases=[loan], bound=21600.0
+        )
+        self.assertEqual(warned[0].severity, "warn")
+
+        released = self._findings(
+            [closing],
+            now=2000.0,
+            audit=audit,
+            leases=[{"id": "lease-1", "released_at": "2026-12-11T01:00:00Z"}],
+        )
+        self.assertEqual(released, [], "a released loan is no longer draining")
+
+
+class SweepRegistrationTests(unittest.TestCase):
+    def test_gap_sweep_is_a_minute_task_with_a_handler(self) -> None:
+        from autofactory.scheduled import TASK_SPECS, handler_registry, run_gap_sweep
+
+        spec = TASK_SPECS["gap-sweep"]
+        self.assertEqual(spec["interval_s"], 60)
+        self.assertIs(handler_registry()["gap-sweep"], run_gap_sweep)
+
+    def test_fleet_fence_accepts_the_workload_flags(self) -> None:
+        from autofactory.cli import build_parser
+
+        args = build_parser().parse_args(
+            [
+                "fleet",
+                "fence",
+                "node-30",
+                "--workload",
+                "production-serve",
+                "--reason",
+                "keeps it",
+                "--workload-kind",
+                "container",
+                "--workload-name",
+                "spark-serve",
+                "--workload-stop",
+                "docker stop spark-serve",
+                "--workload-gone-check",
+                "docker ps -q -f name=spark-serve",
+                "--workload-start",
+                "docker start spark-serve",
+                "--workload-healthy-check",
+                "curl -fsS http://127.0.0.1:8000/healthz",
+                "--workload-port",
+                "8000",
+            ]
+        )
+        self.assertEqual(args.workload_kind, "container")
+        self.assertEqual(args.workload_name, "spark-serve")
+        self.assertEqual(args.workload_port, 8000)
+
+
+if __name__ == "__main__":
+    unittest.main()

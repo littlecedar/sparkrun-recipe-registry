@@ -1,0 +1,544 @@
+"""The gap lifecycle: stop the protected workload, lift, drain, and start it back.
+
+One sweep per minute drives every booked window through the plan's state
+machine.  Opening is evidence-based: the recorded state changes to ``opening``,
+the workload is stopped through the sanctioned teardown path, the same evidence
+is re-asserted, and only then does the fence step aside (``open``).  A failed
+stop records ``failed`` and the fence keeps protecting.
+
+Closing is time-based: the deadline already blocks placement.  State becomes
+``closing``; a lease loaned under this gap keeps the workload stopped and the
+gap in ``closing`` with one informational audit record, because the serve
+staying down while the job drains is the expected outcome of the booking.  When
+the nodes clear the workload is started, verified healthy, and the gap returns
+to ``idle``.
+
+Every remote call is bounded, every stop names one task/unit/container, and the
+database is never written while a transport call is in flight.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import logging
+import shlex
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from autofactory.config import NodeConfig
+from autofactory.db import FactoryDB
+from autofactory.fleet import check_port_conflicts, reap_and_verify
+from autofactory.gaps import window_at, window_missed
+from autofactory.models import Gap, GapAuditAction, GapState, Lease
+from autofactory.ssh import SSHTransport
+
+LOGGER = logging.getLogger(__name__)
+
+# A failed start is retried on later sweeps, but never more than this per window.
+MAX_START_ATTEMPTS = 5
+STOP_TIMEOUT_S = 120.0
+CHECK_TIMEOUT_S = 30.0
+START_TIMEOUT_S = 180.0
+HEALTH_ATTEMPTS = 5
+HEALTH_RETRY_DELAY_S = 2.0
+DETAIL_LIMIT = 300
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+@dataclass(frozen=True)
+class StepResult:
+    """The outcome of one stop or start, with the evidence that decided it."""
+
+    ok: bool
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class SweepReport:
+    """What one reconcile pass did, in the shape a scheduled-task detail reads."""
+
+    opened: tuple[str, ...] = ()
+    closed: tuple[str, ...] = ()
+    failed: tuple[str, ...] = ()
+    draining: tuple[str, ...] = ()
+    missed: tuple[str, ...] = ()
+
+    def detail(self) -> str:
+        return (
+            f"opened {len(self.opened)}, closed {len(self.closed)}, "
+            f"failed {len(self.failed)}, draining {len(self.draining)}, "
+            f"missed {len(self.missed)}"
+        )
+
+
+def _fence_nodes(transport: SSHTransport, fence: Lease) -> list[NodeConfig] | None:
+    """The fence's nodes, or ``None`` when one is no longer in the fleet config."""
+    out: list[NodeConfig] = []
+    for node_id in fence.node_ids:
+        try:
+            out.append(transport.fleet_config.node_by_id(node_id))
+        except (KeyError, ValueError):
+            return None
+    return out
+
+
+def _fail(reason: str) -> StepResult:
+    return StepResult(False, reason[:DETAIL_LIMIT])
+
+
+def _container_running(transport: SSHTransport, node: NodeConfig, name: str) -> tuple[bool, str]:
+    """Exact-name docker probe: ``(running, detail)``; unreadable fails closed."""
+    res = transport.run(
+        node,
+        f"docker inspect --format '{{{{.State.Running}}}}' {shlex.quote(name)}",
+        timeout=CHECK_TIMEOUT_S,
+    )
+    if res.no_probe:
+        return True, f"{node.node_id}: docker probe unreadable ({res.transport_error or 'no probe'})"
+    if res.returncode == 0:
+        running = res.stdout.strip().lower() == "true"
+        return running, "" if not running else f"{node.node_id}: {name} still running"
+    if "no such object" in (res.stderr or "").lower():
+        return False, ""
+    return True, f"{node.node_id}: docker inspect rc={res.returncode}: {res.stderr.strip()[:120]}"
+
+
+def _unit_active(transport: SSHTransport, node: NodeConfig, unit: str) -> tuple[bool, str]:
+    """Exact-unit systemd probe; ``is-active`` rc 3/4 is the proven-gone answer."""
+    res = transport.run(
+        node,
+        f"systemctl is-active --quiet {shlex.quote(unit)}",
+        timeout=CHECK_TIMEOUT_S,
+    )
+    if res.no_probe:
+        return True, f"{node.node_id}: systemd probe unreadable ({res.transport_error or 'no probe'})"
+    if res.returncode == 0:
+        return True, f"{node.node_id}: unit {unit} is active"
+    if res.returncode in (3, 4):
+        return False, ""
+    return True, f"{node.node_id}: systemctl rc={res.returncode}: {res.stderr.strip()[:120]}"
+
+
+def _recorded_check_present(res: Any) -> bool:
+    """A gone-check that exits 0 *and* prints something still reports a holder."""
+    return bool(res.ok and res.stdout.strip())
+
+
+def stop_workload(
+    transport: SSHTransport,
+    fence: Lease,
+    spec: dict[str, Any],
+) -> StepResult:
+    """Stop the protected workload and prove it, or say why not.
+
+    ``sparkrun`` uses the task-level teardown (stop, reap exact-name survivors on
+    every rank, verify none and no task row).  ``container`` and ``systemd`` run
+    the recorded stop on each protected node and then verify with both the
+    recorded gone-check and an exact-name probe.  A port, when recorded, must be
+    free on every node.
+    """
+    nodes = _fence_nodes(transport, fence)
+    if nodes is None:
+        return _fail("fence names a node that is not in the fleet config")
+    kind = str(spec.get("kind") or "")
+    name = str(spec.get("name") or "")
+    port = spec.get("port")
+
+    if kind == "sparkrun":
+        head = transport.fleet_config.head_node
+        stop = transport.run(head, str(spec["stop"]), timeout=STOP_TIMEOUT_S)
+        if stop.no_probe:
+            return _fail(f"sparkrun stop unreadable: {stop.transport_error or 'no probe'}")
+        reaped = reap_and_verify(
+            nodes,
+            transport,
+            task_id=name,
+            reconcile_claims=False,
+            port=int(port) if port else None,
+            attempts=2,
+            timeout=CHECK_TIMEOUT_S,
+        )
+        status = reaped.task_status
+        if reaped.survivors:
+            return _fail(f"survivors {', '.join(f'{n}:{c}' for n, c in reaped.survivors)}")
+        if reaped.unprobeable_nodes:
+            return _fail(f"unprobeable nodes {', '.join(reaped.unprobeable_nodes)}")
+        if reaped.port_conflicts:
+            return _fail(
+                "port held by "
+                + ", ".join(f"{c.node_id}:{c.holder_kind}" for c in reaped.port_conflicts)
+            )
+        if status is None or not status.ok:
+            return _fail(
+                "sparkrun task state unreadable: "
+                + (status.detail if status is not None else "no probe")
+            )
+        if status.task_present:
+            return _fail(f"sparkrun task {name} is still present")
+        return StepResult(True, f"sparkrun task {name} stopped")
+
+    for node in nodes:
+        stop = transport.run(node, str(spec["stop"]), timeout=STOP_TIMEOUT_S)
+        if stop.no_probe:
+            return _fail(f"{node.node_id}: stop unreadable ({stop.transport_error or 'no probe'})")
+        if stop.returncode != 0:
+            return _fail(f"{node.node_id}: stop rc={stop.returncode}: {stop.stderr.strip()[:120]}")
+
+    for node in nodes:
+        check = transport.run(node, str(spec["gone_check"]), timeout=CHECK_TIMEOUT_S)
+        if check.no_probe:
+            return _fail(f"{node.node_id}: gone check unreadable")
+        if _recorded_check_present(check):
+            return _fail(f"{node.node_id}: gone check still reports a holder: {check.stdout.strip()[:120]}")
+        if kind == "container":
+            running, detail = _container_running(transport, node, name)
+        else:
+            running, detail = _unit_active(transport, node, name)
+        if running:
+            return _fail(detail)
+
+    if port:
+        conflicts = check_port_conflicts(nodes, int(port), transport, timeout=CHECK_TIMEOUT_S)
+        if conflicts:
+            return _fail(
+                "port held by "
+                + ", ".join(f"{c.node_id}:{c.holder_kind}" for c in conflicts)
+            )
+    return StepResult(True, f"{kind} {name} stopped on {len(nodes)} node(s)")
+
+
+def _healthy(
+    transport: SSHTransport,
+    nodes: list[NodeConfig],
+    command: str,
+    *,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> StepResult:
+    """Run the recorded healthy check on every target, bounded and retried."""
+    last = ""
+    for attempt in range(1, HEALTH_ATTEMPTS + 1):
+        bad: list[str] = []
+        for node in nodes:
+            res = transport.run(node, command, timeout=CHECK_TIMEOUT_S)
+            if res.no_probe or not res.ok:
+                bad.append(f"{node.node_id}: rc={res.returncode}")
+        if not bad:
+            return StepResult(True, f"healthy on {len(nodes)} node(s)")
+        last = "; ".join(bad)
+        if attempt < HEALTH_ATTEMPTS:
+            sleep_fn(HEALTH_RETRY_DELAY_S)
+    return _fail(f"health check failed after {HEALTH_ATTEMPTS} attempts: {last}")
+
+
+def start_workload(
+    transport: SSHTransport,
+    fence: Lease,
+    spec: dict[str, Any],
+    *,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> StepResult:
+    """Start the workload, then verify the recorded health evidence.
+
+    A sparkrun serve is launched from the head node; container and systemd
+    workloads start on every protected node.
+    """
+    nodes = _fence_nodes(transport, fence)
+    if nodes is None:
+        return _fail("fence names a node that is not in the fleet config")
+    kind = str(spec.get("kind") or "")
+    targets = [transport.fleet_config.head_node] if kind == "sparkrun" else nodes
+    for node in targets:
+        res = transport.run(node, str(spec["start"]), timeout=START_TIMEOUT_S)
+        if res.no_probe:
+            return _fail(f"{node.node_id}: start unreadable ({res.transport_error or 'no probe'})")
+        if res.returncode != 0:
+            return _fail(f"{node.node_id}: start rc={res.returncode}: {res.stderr.strip()[:120]}")
+    return _healthy(transport, targets, str(spec["healthy_check"]), sleep_fn=sleep_fn)
+
+
+def _active_loans(db: FactoryDB, gap: Gap, now: float) -> list[Lease]:
+    """Leases loaned under this gap's current window that are still unreleased."""
+    window_start = gap.window_start_at
+    out: list[Lease] = []
+    seen: set[str] = set()
+    for entry in db.list_gap_audit_log(gap_id=gap.id):
+        if entry.action is not GapAuditAction.LOAN or not entry.lease_id:
+            continue
+        if window_start is not None and entry.scheduled_start is not None:
+            if entry.scheduled_start < window_start - 1.0:
+                continue
+        if entry.lease_id in seen:
+            continue
+        seen.add(entry.lease_id)
+        lease = db.get_lease(entry.lease_id)
+        if lease is not None and not lease.released_at:
+            out.append(lease)
+    return out
+
+
+def _record_drain_once(db: FactoryDB, gap: Gap, loans: list[Lease], now: float) -> None:
+    """One informational record per window naming the leases being drained."""
+    for entry in db.list_gap_audit_log(gap_id=gap.id):
+        if (
+            entry.action is GapAuditAction.CLOSING
+            and entry.scheduled_start is None
+            and entry.detail.startswith("draining ")
+        ):
+            return
+    names = ", ".join(f"{lease.id}({lease.holder})" for lease in loans)
+    db.append_gap_audit(
+        gap.id,
+        GapAuditAction.CLOSING,
+        scheduled_start=None,
+        scheduled_end=gap.window_end_at,
+        observed_at=_iso(now),
+        detail=f"draining {len(loans)} lease(s): {names}"[:DETAIL_LIMIT],
+    )
+
+
+def _begin_open(
+    db: FactoryDB,
+    transport: SSHTransport,
+    gap: Gap,
+    fence: Lease,
+    window: tuple[float, float],
+    now: float,
+) -> str:
+    """Record opening, stop the workload, and open only on the same evidence."""
+    start_at, end_at = window
+    db.set_gap_state(
+        gap.id,
+        GapState.OPENING,
+        window_start_at=start_at,
+        window_end_at=end_at,
+        last_error="",
+        start_attempts=0,
+    )
+    db.append_gap_audit(
+        gap.id,
+        GapAuditAction.OPENING,
+        scheduled_start=start_at,
+        scheduled_end=end_at,
+        observed_at=_iso(now),
+    )
+    outcome = stop_workload(transport, fence, fence.workload_spec)
+    if outcome.ok:
+        db.set_gap_state(
+            gap.id,
+            GapState.OPEN,
+            window_opened_at=_iso(now),
+            last_error="",
+        )
+        db.append_gap_audit(
+            gap.id,
+            GapAuditAction.OPENED,
+            scheduled_start=start_at,
+            scheduled_end=end_at,
+            observed_at=_iso(now),
+            detail=outcome.detail,
+        )
+        return "opened"
+    db.set_gap_state(
+        gap.id,
+        GapState.FAILED,
+        window_start_at=start_at,
+        window_end_at=end_at,
+        window_opened_at="",
+        last_error=outcome.detail,
+        start_attempts=0,
+    )
+    db.append_gap_audit(
+        gap.id,
+        GapAuditAction.FAILED,
+        scheduled_start=start_at,
+        scheduled_end=end_at,
+        observed_at=_iso(now),
+        detail=outcome.detail,
+    )
+    return "failed"
+
+
+def _missed(
+    db: FactoryDB, gap: Gap, window: tuple[float, float], now: float
+) -> str:
+    """Record one elapsed window that was never opened, leaving the fence protecting."""
+    start_at, end_at = window
+    db.set_gap_state(
+        gap.id,
+        GapState.IDLE,
+        window_start_at=start_at,
+        window_end_at=end_at,
+        window_opened_at="",
+        last_error="",
+        start_attempts=0,
+    )
+    db.append_gap_audit(
+        gap.id,
+        GapAuditAction.MISSED,
+        scheduled_start=start_at,
+        scheduled_end=end_at,
+        observed_at=_iso(now),
+    )
+    return "missed"
+
+
+def _close(
+    db: FactoryDB,
+    transport: SSHTransport,
+    gap: Gap,
+    fence: Lease,
+    now: float,
+    *,
+    sleep_fn: Callable[[float], None],
+) -> str:
+    """Drain loans, then start the workload and verify it healthy."""
+    start_at = gap.window_start_at
+    end_at = gap.window_end_at if gap.window_end_at is not None else gap.end_at
+    if gap.state is not GapState.CLOSING:
+        db.set_gap_state(gap.id, GapState.CLOSING, last_error="")
+        db.append_gap_audit(
+            gap.id,
+            GapAuditAction.CLOSING,
+            scheduled_start=start_at,
+            scheduled_end=end_at,
+            observed_at=_iso(now),
+        )
+    loans = _active_loans(db, gap, now)
+    if loans:
+        _record_drain_once(db, gap, loans, now)
+        return "draining"
+
+    outcome = start_workload(transport, fence, fence.workload_spec, sleep_fn=sleep_fn)
+    if outcome.ok:
+        db.set_gap_state(
+            gap.id,
+            GapState.IDLE,
+            window_closed_at=_iso(now),
+            last_error="",
+            start_attempts=0,
+        )
+        db.append_gap_audit(
+            gap.id,
+            GapAuditAction.CLOSED,
+            scheduled_start=start_at,
+            scheduled_end=end_at,
+            observed_at=_iso(now),
+            detail=outcome.detail,
+        )
+        return "closed"
+
+    attempts = gap.start_attempts + 1
+    terminal = attempts >= MAX_START_ATTEMPTS
+    db.set_gap_state(
+        gap.id,
+        GapState.FAILED if terminal else GapState.CLOSING,
+        last_error=outcome.detail,
+        start_attempts=attempts,
+    )
+    db.append_gap_audit(
+        gap.id,
+        GapAuditAction.CLOSE_FAILED,
+        scheduled_start=start_at,
+        scheduled_end=end_at,
+        observed_at=_iso(now),
+        detail=f"attempt {attempts}/{MAX_START_ATTEMPTS}: {outcome.detail}"[:DETAIL_LIMIT],
+    )
+    return "failed"
+
+
+def _advance(
+    db: FactoryDB,
+    transport: SSHTransport,
+    gap: Gap,
+    now: float,
+    *,
+    sleep_fn: Callable[[float], None],
+) -> str | None:
+    fence = db.get_lease(gap.fence_lease_id)
+    if fence is None or fence.released_at:
+        return None
+
+    if gap.state in (GapState.IDLE, GapState.FAILED):
+        if gap.is_cancelled:
+            return None
+        window = window_at(gap, now)
+        if window is None:
+            elapsed = window_missed(gap, now)
+            return None if elapsed is None else _missed(db, gap, elapsed, now)
+        # A window already attempted and recorded is not retried while it lasts.
+        if (
+            gap.state is GapState.FAILED
+            and gap.window_end_at is not None
+            and now < gap.window_end_at
+        ):
+            return None
+        return _begin_open(db, transport, gap, fence, window, now)
+
+    if gap.state is GapState.OPENING:
+        start_at = gap.window_start_at
+        end_at = gap.window_end_at
+        window = window_at(gap, now)
+        if window is None or end_at is None or now >= end_at:
+            if start_at is None or end_at is None:
+                db.set_gap_state(gap.id, GapState.IDLE, last_error="")
+                return "idle"
+            return _missed(db, gap, (start_at, end_at), now)
+        return _begin_open(db, transport, gap, fence, window, now)
+
+    if gap.state is GapState.OPEN:
+        end_at = gap.window_end_at if gap.window_end_at is not None else gap.end_at
+        if gap.is_cancelled or now >= end_at:
+            return _close(db, transport, gap, fence, now, sleep_fn=sleep_fn)
+        return None
+
+    if gap.state is GapState.CLOSING:
+        return _close(db, transport, gap, fence, now, sleep_fn=sleep_fn)
+    return None
+
+
+def reconcile(
+    db: FactoryDB,
+    transport: SSHTransport,
+    now: float,
+    *,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> SweepReport:
+    """Drive every gap one step along its lifecycle at ``now``.
+
+    Also the restart path: durable state alone decides what a gap must do, so an
+    open window the daemon missed closes and restarts its serve, and a window
+    that elapsed untouched is recorded once as missed with the fence protecting.
+    """
+    opened: list[str] = []
+    closed: list[str] = []
+    failed: list[str] = []
+    draining: list[str] = []
+    missed: list[str] = []
+    for gap in db.list_gaps():
+        try:
+            outcome = _advance(db, transport, gap, now, sleep_fn=sleep_fn)
+        except Exception:  # noqa: BLE001 - one bad gap must not stop the sweep
+            LOGGER.exception("gap %s lifecycle step failed", gap.id)
+            failed.append(gap.id)
+            continue
+        if outcome == "opened":
+            opened.append(gap.id)
+        elif outcome == "closed":
+            closed.append(gap.id)
+        elif outcome == "failed":
+            failed.append(gap.id)
+        elif outcome == "draining":
+            draining.append(gap.id)
+        elif outcome == "missed":
+            missed.append(gap.id)
+    return SweepReport(
+        opened=tuple(opened),
+        closed=tuple(closed),
+        failed=tuple(failed),
+        draining=tuple(draining),
+        missed=tuple(missed),
+    )
