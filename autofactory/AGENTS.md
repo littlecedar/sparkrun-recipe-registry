@@ -423,13 +423,12 @@ tier-3 `failure_triage` card carrying a structured diagnosis (what failed, real 
 with exactly three answers: retry with an operator instruction, park, or retire. A resolver case
 (`spec.resolver_case`, `resolver.py`) is the one path that keeps iterating instead: a tier-3 gate, a
 stuck item, one repeated failure signature or one defect class failing several items opens a case, a
-resolver turn pre-commits a changeset and a fresh reviewer on a separately configured `resolver_review`
-model votes on it; any non-agree vote, insufficient evidence, apply failure or tampered patch starts
+resolver turn pre-commits a changeset and a fresh reviewer in its own agent session votes on it from
+the separate `resolver_review` role (a shared model is fine; a reused session is refused); any non-agree vote, insufficient evidence, apply failure or tampered patch starts
 another iteration with a 1.5x larger turn allowance (20 turns, then 30, 45, ... cap 200); each
 turn's money and time are fixed at $5.00 and 4 h, and only a turn that exhausts one of those
-ceilings opens the tier-3 card. The class `structural_change` (default off) can auto-apply only an agreeing review
-whose configured model differs from the resolver's, and enabling it without that separate model is
-refused at write time. A force-majeure
+ceilings opens the tier-3 card. The class `structural_change` (default off) can auto-apply only an agreeing review;
+the reviewer's independence is enforced at spawn, where its session id must differ from the resolver's. A force-majeure
 termination (daemon restart/SIGTERM 143, host OOM, pool outage) is an interruption, not an attempt: it
 is recorded under `support.interruptions`, never increments `retry_count`, never opens or escalates a
 card, and the item requeues free at the same stage; the card shows interruptions apart from real
@@ -503,9 +502,9 @@ Module map:
 | `models.py` | Pure domain layer: exception hierarchy, `str` enums, stage-transition table, frozen dataclasses (`Item`, `Gate`, `Lease`, `Receipt`, …) with `to_dict()` |
 | `config.py` | Fail-closed TOML loader for `config.toml` + untracked `fleet.toml`; strict key allowlists, path-containment and host validation |
 | `db.py` | `FactoryDB`: SQLite WAL schema + triggers, per-thread connections, `BEGIN IMMEDIATE` transactions/savepoints, CAS item updates, track-aware transitions and reassessment, gate/DAG/lease invariants, append-only `events` |
-| `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; owner-gate autonomy: per-type and per-decision-class switch file, fail-closed resolver, audit events; the resolver composes with the spend budget as a suppress-only layer; the `structural_change` class and its same-model refusal |
+| `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; owner-gate autonomy: per-type and per-decision-class switch file, fail-closed resolver, audit events; the resolver composes with the spend budget as a suppress-only layer; the `structural_change` class |
 | `resolver.py` | Iterating resolver for anomalies the triage loop cannot fix: daemon-computed anomaly keys, one support-track case item, resolver + independent reviewer turns, changeset validation and diff caps, apply through the PR/merge lane, deploy-gated closure, budget exhaustion as the only owner card |
-| `roles.py` | Live per-worker model slots: `<state_dir>/omp-roles.json` choices only (atomic write, mtime/size guard, last-good on a malformed file), the 13-worker roster with a guard test, strict validation, the six-layer resolution order, and a 12-hour `omp` slot catalog with refresh. `config.toml` stays the baseline; the reviewer never inherits the overlay global default |
+| `roles.py` | Live per-worker model slots: `<state_dir>/omp-roles.json` choices only (atomic write, mtime/size guard, last-good on a malformed file), the 13-worker roster with a guard test, strict validation, the six-layer resolution order, and a 12-hour `omp` slot catalog with refresh. `config.toml` stays the baseline; the reviewer resolves like any step, because independence is a separate session, not a separate model |
 | `spend.py` | Spend budget: `spend-budget.json` store, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
 | `watch/*` | Headless watch: the run evidence ladder (`quiet`/`unresolvable` first-class, plus `stalled` past the 150 s boot-silence band and `dead` from the node's own earlyoom SIGTERM), the log reader (`logs.py`), twenty pure detectors over a snapshot (sixteen board, four log; three inert configuration notices), four allowlisted repairs with refusals, one bounded `watch` decision turn per repairable finding (strict answer validation, per-decision and per-pass money/time bounds), and a pass handler that dedupes by key, closes stopped evidence, repairs or decides inside the list, and escalates one resolver pair per key; schema v16 `watch_findings`, `stage='watch'`/`run_kind='watch'` money rows, 300 s scheduled task, `autofactory watch run\|findings\|escalate`, `/api/watch`, the Watch page and `sessions/watch/latest.json` |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |

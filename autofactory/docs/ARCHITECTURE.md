@@ -514,15 +514,14 @@ re-read per command build, so a change needs no daemon restart, and runs highest
 The stream table is written by hand, and a guard test asserts its union equals the stage registry's
 key set exactly once each: production `discovery`, `fit`, `preprod`, `inclusion`; support `backlog`,
 `researching`, `authoring`, `verifying`; no stream `troubleshooting`, `updates`, `watch`,
-`resolver`, `resolver_review`. The reviewer never inherits the overlay's global default — reviewer
-independence must survive one global choice — so a single global slot cannot make the resolver and
-reviewer identical; a genuinely equal pair is still refused at write time, naming the pair.
+`resolver`, `resolver_review`. The reviewer's independence is a separate agent session, not a
+separate model, so any slot choice — including one shared with the resolver — saves and resolves.
 
 The dropdown list is `omp`'s own slot table (`omp config get modelRoles --json`), offered as
 `@name` and labelled with the concrete model, cached twelve hours with one refresh endpoint that
 the page, the command line, and the terminal screen share (a failed query is surfaced, and saving
-still works). A write refuses an unknown key, stream, or step by name, an empty value, a slot the
-catalog does not list, and the equal resolver/reviewer pair. `GET`/`PUT /api/roles` and
+still works). A write refuses an unknown key, stream, or step by name, an empty value, and a slot the
+catalog does not list. `GET`/`PUT /api/roles` and
 `POST /api/roles/refresh` back the page; `autofactory roles --set default=…|track.k=…|stage.k=…`
 is the command line, and `/api/status` carries `budgets_configured`.
 
@@ -712,7 +711,9 @@ bounded log tails and a read-only `db-snapshot.db`, and must return a diagnosis,
 with exit codes, `not_fixed`, rollback and a unified diff (≤200 KiB, ≤50 files, no binary, no path
 outside the repo, never `autofactory/state`), all keyed to the daemon's `base_sha` and anomaly key. A
 fresh process with only the patch, logs and verification runs the fixed rubric on the separate
-`resolver_review` model role; an agreeing vote opens the owner gate, and any non-agree vote,
+`resolver_review` model role and must report its own session id; a review that reuses the resolver's
+session is refused, while a shared model is allowed. An agreeing vote opens the owner gate with both
+session ids and the models the runs actually used, and any non-agree vote,
 insufficient evidence, apply failure or tampered patch starts iteration n+1 with the findings, the
 previous outcome and a nudge. Money and time are fixed per turn at $5.00 and 14400 s; the iteration
 variable is the turn allowance (`20 x 1.5^(n-1)`, cap 200). The prompt and `case.json` carry the
@@ -725,10 +726,10 @@ escalation is a turn that exhausts its own $5.00 or 4 h ceiling: that opens the 
 technical escalation with every iteration's verdicts and the turn ceilings. Approval applies through the normal branch -> PR -> merge-job lane (never a
 resolver merge); the case closes `verified` only on deploy evidence, otherwise `regressed` after 24 h.
 `structural_change` is a `high` risk decision class, default off; `gate_decision` refuses to
-auto-approve it unless the review agrees, the sha is 64-hex, `on_approval` is present and the
-configured reviewer model differs from the resolver's, and `AutonomyStore.update_class` refuses to
-enable it without that separate model. `parse_autonomy` accepts a top-level `"resolver"` kill switch
-(default on); `POST /api/gates/autonomy {"resolver": false}` flips it.
+auto-approve it unless the review agrees, the sha is 64-hex and `on_approval` is present; the
+reviewer's independence is enforced earlier, at spawn, as a separate agent session.
+`parse_autonomy` accepts a top-level `"resolver"` kill switch (default on);
+`POST /api/gates/autonomy {"resolver": false}` flips it.
 
 Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
 a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and

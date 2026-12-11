@@ -438,7 +438,6 @@ class AutonomyStore:
         *,
         defaults: Mapping[str, bool] | None = None,
         class_defaults: Mapping[str, bool] | None = None,
-        reviewer_model_distinct: bool = False,
     ) -> None:
         self._path = Path(path) if path is not None else None
         base = default_auto_approve()
@@ -459,7 +458,6 @@ class AutonomyStore:
         self._pr_merge_override: bool | None = None
         self._resolver_override: bool | None = None
         self._resolver_switch = True
-        self._reviewer_model_distinct = bool(reviewer_model_distinct)
         self._file_error: str | None = None
 
     @property
@@ -570,14 +568,6 @@ class AutonomyStore:
         if auto_approve and not meta["executable"]:
             raise AutonomyError(
                 f"decision class {resolved!r} cannot be auto-approved: {meta['enables']}"
-            )
-        if (
-            auto_approve
-            and resolved == "structural_change"
-            and not self._reviewer_model_distinct
-        ):
-            raise AutonomyError(
-                "structural_change cannot auto-apply without a separate reviewer model"
             )
         with self._lock:
             self._reload_locked()
@@ -948,14 +938,6 @@ def _structural_decision(
         return None, None, "structural change changeset_sha is not a 64-hex digest"
     if not str(details.get("on_approval") or "").strip():
         return None, None, "structural change carries no on_approval action"
-    resolver_model = str(details.get("resolver_model") or "").strip()
-    review_model = str(details.get("review_model") or "").strip()
-    if not resolver_model or not review_model or resolver_model == review_model:
-        return (
-            None,
-            None,
-            "structural change review did not come from a separate reviewer model",
-        )
     return GateStatus.APPROVED, None, ""
 
 

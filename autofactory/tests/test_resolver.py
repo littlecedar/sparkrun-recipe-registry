@@ -115,9 +115,20 @@ def _cfg(root: Path, *, gh: Path | None = None, **resolver_kwargs) -> SimpleName
 class FakeOmp:
     """Scripted resolver/reviewer turns; records every budget it was given."""
 
-    def __init__(self, resolvers: list[dict], reviews: list[dict]) -> None:
+    def __init__(
+        self,
+        resolvers: list[dict],
+        reviews: list[dict],
+        *,
+        resolver_model: str = "@run/resolver",
+        review_model: str = "@run/reviewer",
+        review_session: str | None = None,
+    ) -> None:
         self.resolvers = list(resolvers)
         self.reviews = list(reviews)
+        self.resolver_model = resolver_model
+        self.review_model = review_model
+        self.review_session = review_session
         self.resolver_calls: list[dict] = []
         self.review_calls: list[dict] = []
 
@@ -134,6 +145,12 @@ class FakeOmp:
                 "run_id": kwargs.get("run_id"),
             }
         )
+        run_id = str(kwargs.get("run_id") or "x")
+        session_id = (
+            self.review_session
+            if stage != "resolver" and self.review_session is not None
+            else run_id
+        )
         payload = queue.pop(0) if queue else {"insufficient_evidence": True, "reason": "no script"}
         if isinstance(payload, dict) and "_error" in payload:
             return OmpRunResult(
@@ -143,6 +160,7 @@ class FakeOmp:
                 error_class=str(payload["_error"]),
                 error_detail=str(payload.get("_detail") or payload["_error"]),
                 cost_usd=float(payload.get("_cost") or 0.0),
+                session_id=session_id,
                 transcript_path=str(self.transcript_path(stage, kwargs.get("run_id") or "x", Path(kwargs.get("transcript_dir") or "."))),
             )
         return OmpRunResult(
@@ -153,6 +171,8 @@ class FakeOmp:
             cost_usd=0.5,
             tokens_in=10,
             tokens_out=5,
+            model=self.resolver_model if stage == "resolver" else self.review_model,
+            session_id=session_id,
             transcript_path=str(self.transcript_path(stage, kwargs.get("run_id") or "x", Path(kwargs.get("transcript_dir") or "."))),
         )
 
@@ -769,6 +789,90 @@ class ResolverTests(unittest.TestCase):
         branch = f"autofactory/{case_item.id}"
         content = _git(self.bare, "show", f"{branch}:f.txt")
         self.assertEqual(content, "b")
+
+    def test_a_review_in_the_resolvers_session_is_refused(self) -> None:
+        _affected, case_item, patch = self._prepared_case(diff=DIFF)
+        case = resolver.case_spec(case_item)
+        case["resolver_session"] = "session-resolver"
+        omp = FakeOmp(
+            [], [review_payload(verdict="agree")], review_session="session-resolver"
+        )
+        verdict, turn = resolver._run_reviewer(
+            self.db,
+            self.cfg,
+            omp,
+            case_item,
+            case,
+            iteration=1,
+            patch_path=patch,
+            sha=SHA,
+            cost_usd=5.0,
+            max_time_s=600,
+            max_turns=20,
+            transcript_dir=self.transcripts,
+            actor="test",
+        )
+        self.assertEqual(verdict, {})
+        self.assertEqual(turn.error_class, "reviewer_session_not_independent")
+        self.assertIn("own agent session", turn.error)
+        self.assertEqual(turn.session_id, "session-resolver")
+
+    def test_a_normal_pair_records_two_sessions_and_the_models_that_ran(self) -> None:
+        _affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)],
+            [review_payload(verdict="agree")],
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["resolver_model"], "@run/resolver")
+        self.assertEqual(case["review_model"], "@run/reviewer")
+        self.assertTrue(case["resolver_session"])
+        self.assertTrue(case["review_session"])
+        self.assertNotEqual(case["resolver_session"], case["review_session"])
+        gate = self.db.list_gates(item_id=case_item.id)[0]
+        self.assertEqual(gate.details["resolver_session"], case["resolver_session"])
+        self.assertEqual(gate.details["review_session"], case["review_session"])
+        events = [
+            event
+            for event in self.db.list_events(
+                entity_type="item", entity_id=case_item.id
+            )
+            if event.event_type == "resolver.reviewed_agree"
+        ]
+        self.assertEqual(events[0].payload["review_session"], case["review_session"])
+
+    def test_resolver_model_is_stamped_from_the_run_not_config(self) -> None:
+        _affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)],
+            [review_payload(verdict="disagree")],
+            resolver_model="@run/actual",
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["resolver_model"], "@run/actual")
+        self.assertNotEqual(
+            case["resolver_model"], self.cfg.app.omp.stages["resolver"].model
+        )
 
     def test_tainted_review_is_insufficient_evidence(self) -> None:
         affected, case_item = self._case()

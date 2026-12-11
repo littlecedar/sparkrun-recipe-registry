@@ -118,9 +118,9 @@ def resolve_roles(choices: Mapping[str, Any], omp: Any = None) -> dict[str, Reso
         if track is not None and track in file_track:
             resolved[stage] = ResolvedRole(file_track[track], "track")
             continue
-        # The reviewer never inherits the overlay's global default: reviewer
-        # independence must survive a single global choice.
-        if file_default and stage != "resolver_review":
+        # Independence is a separate agent session, not a separate model, so
+        # the reviewer inherits the global default like every other step.
+        if file_default:
             resolved[stage] = ResolvedRole(file_default, "default")
             continue
         if stage in configured or stage in _STAGE_MODEL_DEFAULTS:
@@ -145,8 +145,8 @@ def _iso(epoch: float | None) -> str:
 class RolesStore:
     """One resolution point: live file choices over the config baseline.
 
-    A malformed or pair-violating file keeps the last good choices and is
-    surfaced in ``file_error``; it is never applied and never fatal.
+    A malformed file keeps the last good choices and is surfaced in
+    ``file_error``; it is never applied and never fatal.
     """
 
     def __init__(
@@ -253,17 +253,6 @@ class RolesStore:
             slots = {slot["slot"] for slot in self._catalog["slots"]}
         return slots or None
 
-    def _check_pair(self, choices: Mapping[str, Any]) -> None:
-        resolved = resolve_roles(choices, self._omp)
-        resolver = resolved["resolver"].model
-        reviewer = resolved["resolver_review"].model
-        if resolver and resolver == reviewer:
-            raise RolesError(
-                "resolver and resolver_review both resolve to "
-                f"{resolver}; the reviewer must stay independent, so pin "
-                "stage.resolver_review to a different slot"
-            )
-
     def report(self) -> dict[str, Any]:
         with self._lock:
             self._reload_locked()
@@ -291,7 +280,6 @@ class RolesStore:
         if self._path is None:
             raise RolesError("roles file is not configured")
         choices = parse_roles(payload, slots=self._catalog_slots())
-        self._check_pair(choices)
         text = json.dumps(choices, indent=2, sort_keys=True) + "\n"
         with self._lock:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -326,7 +314,6 @@ class RolesStore:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
             choices = parse_roles(data)
-            self._check_pair(choices)
         except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
             # Keep the last good choices and surface the error; never apply garbage.
             self._file_error = f"{self._path.name}: {exc}"

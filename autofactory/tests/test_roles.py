@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from autofactory.api import FactoryAPI
 from autofactory.db import FactoryDB
 from autofactory.omp_runner import DEFAULT_STAGE_SPECS
-from autofactory.resolver import models_are_distinct
 from autofactory.roles import (
     GLOBAL_ONLY,
     ROLE_TRACKS,
@@ -89,6 +88,11 @@ class ResolveRolesTests(unittest.TestCase):
         self.assertEqual(resolved["discovery"].model, "@task")
         self.assertEqual(resolved["discovery"].source, "config_default")
 
+    def test_the_reviewer_inherits_the_global_default(self) -> None:
+        resolved = resolve_roles({"default": "@tiny"}, _omp())
+        self.assertEqual(resolved["resolver_review"].model, "@tiny")
+        self.assertEqual(resolved["resolver_review"].source, "default")
+
     def test_every_layer_empty_means_no_model(self) -> None:
         resolved = resolve_roles({}, _omp(default_model="", stages={}))
         self.assertEqual(resolved["discovery"].model, "")
@@ -126,10 +130,11 @@ class RolesStoreTests(unittest.TestCase):
         self.assertEqual(report["choices"]["default"], "@tiny")
         self.assertIn("omp-roles.json", report["file_error"])
 
-    def test_equal_resolver_and_reviewer_pair_is_refused(self) -> None:
-        with self.assertRaisesRegex(RolesError, "resolver_review"):
-            self.store.write({"default": "@plan"})
-        self.assertFalse(self.path.exists())
+    def test_same_slot_pair_saves(self) -> None:
+        report = self.store.write({"default": "@plan"})
+        self.assertEqual(report["stages"]["resolver"]["slot"], "@plan")
+        self.assertEqual(report["stages"]["resolver_review"]["slot"], "@plan")
+        self.assertEqual(self.store.resolve_stage("resolver_review").model, "@plan")
 
     def test_refresh_catalog_reads_omp_slots(self) -> None:
         script = self.tmp / "omp"
@@ -164,7 +169,7 @@ class RolesStoreTests(unittest.TestCase):
 
 
 class ReviewerIndependenceTests(unittest.TestCase):
-    """The reviewer never inherits the overlay's global default."""
+    """Independence is a separate agent session, not a separate model."""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -178,32 +183,20 @@ class ReviewerIndependenceTests(unittest.TestCase):
         )
         self.store = RolesStore(self.path, omp=self.omp)
 
-    def _cfg(self):
-        return SimpleNamespace(app=SimpleNamespace(omp=self.omp))
-
-    def test_a_bare_config_default_saves_and_keeps_the_pair_distinct(self) -> None:
-        report = self.store.write({})
+    def test_the_same_slot_for_both_steps_saves_and_resolves(self) -> None:
+        report = self.store.write(
+            {"stage": {"resolver": "@task", "resolver_review": "@task"}}
+        )
         self.assertEqual(report["stages"]["resolver"]["slot"], "@task")
+        self.assertEqual(report["stages"]["resolver_review"]["slot"], "@task")
+        self.assertEqual(self.store.resolve_stage("resolver_review").model, "@task")
+
+    def test_a_global_default_equal_to_the_reviewer_saves(self) -> None:
+        report = self.store.write({"default": "@plan"})
+        self.assertEqual(report["stages"]["resolver"]["slot"], "@plan")
         self.assertEqual(report["stages"]["resolver_review"]["slot"], "@plan")
-        self.assertTrue(models_are_distinct(self._cfg()))
 
-    def test_both_stage_pins_to_one_slot_are_refused(self) -> None:
-        with self.assertRaisesRegex(
-            RolesError, r"resolver and resolver_review both resolve to @task"
-        ):
-            self.store.write(
-                {"stage": {"resolver": "@task", "resolver_review": "@task"}}
-            )
-        self.assertFalse(self.path.exists())
-
-    def test_a_global_default_equal_to_the_reviewer_is_refused(self) -> None:
-        with self.assertRaisesRegex(
-            RolesError, r"resolver and resolver_review both resolve to @plan"
-        ):
-            self.store.write({"default": "@plan"})
-        self.assertFalse(self.path.exists())
-
-    def test_a_global_default_plus_a_reviewer_pin_stays_distinct(self) -> None:
+    def test_a_global_default_plus_a_reviewer_pin_resolves_each(self) -> None:
         report = self.store.write(
             {"default": "@tiny", "stage": {"resolver_review": "@plan"}}
         )

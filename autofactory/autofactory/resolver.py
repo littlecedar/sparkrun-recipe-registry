@@ -114,11 +114,6 @@ def _models(cfg: FactoryConfig) -> tuple[str, str]:
     return resolver, reviewer
 
 
-def models_are_distinct(cfg: FactoryConfig) -> bool:
-    resolver, reviewer = _models(cfg)
-    return bool(resolver) and bool(reviewer) and resolver != reviewer
-
-
 def _live_model(omp: Any, stage: str) -> str:
     """The slot the runner resolves this stage to right now, if it can say."""
     resolver = getattr(omp, "model_for", None)
@@ -242,6 +237,7 @@ def _finish_iteration(
         "resolver_outcome": resolver_outcome,
         "verdict": str((review or {}).get("verdict") or ""),
         "model": str((review or {}).get("model") or ""),
+        "session_id": str((review or {}).get("session_id") or ""),
         "cost_usd": round(float(cost_usd), 6),
         "duration_s": round(float(duration_s), 1),
         "detail": str(detail)[:2000],
@@ -529,6 +525,8 @@ class _Turn:
     error_class: str = ""
     error: str = ""
     paused: bool = False
+    model: str = ""
+    session_id: str = ""
 
 
 def _clone(cfg: FactoryConfig, item_id: str, run_id: str) -> IsolatedWorkspace:
@@ -898,7 +896,19 @@ def _run_reviewer(
                 max_turns=max_turns,
             )
             turn.cost_usd += float(result.cost_usd or 0.0)
+            turn.duration_s = time.time() - started
+            turn.model = str(getattr(result, "model", "") or "")
+            turn.session_id = str(getattr(result, "session_id", "") or "")
             if result.ok:
+                resolver_session = str(case.get("resolver_session") or "")
+                if not turn.session_id or turn.session_id == resolver_session:
+                    turn.error_class = "reviewer_session_not_independent"
+                    turn.error = (
+                        "the reviewer must run in its own agent session; "
+                        f"session {turn.session_id or '(absent)'} "
+                        f"matches the resolver's {resolver_session or '(absent)'}"
+                    )[:2000]
+                    break
                 try:
                     verdict = _review_verdict(
                         result.payload, sha=sha, forbidden=forbidden
@@ -1029,11 +1039,12 @@ def _run_iteration(
         )
         turn.cost_usd = float(result.cost_usd or 0.0)
         turn.duration_s = time.time() - started
-        # The gate's safety check needs the model that actually wrote the fix;
-        # the stream reports it, and the live slot is the fallback.
-        case["resolver_model"] = (
-            str(getattr(result, "model", "") or "") or _live_model(omp, "resolver")
-        )
+        # Evidence of what actually ran: the stream's model and session, with
+        # the live slot only as a model fallback.
+        turn.model = str(getattr(result, "model", "") or "") or _live_model(omp, "resolver")
+        turn.session_id = str(getattr(result, "session_id", "") or "")
+        case["resolver_model"] = turn.model
+        case["resolver_session"] = turn.session_id
         if not result.ok:
             turn.error_class = result.error_class or "resolver_failed"
             turn.error = (result.error_detail or "resolver turn failed")[:2000]
@@ -1225,14 +1236,20 @@ def _run_iteration(
             error_class="paused",
             exec_status="paused",
         )
-    case["review"] = review
-    # The reviewer names the model that produced its answer; prefer that over
-    # the configured slot, and fall back to the live slot and then config.
+    case["review_session"] = review_turn.session_id
+    # The model that ran the review, from the stream; the agent's own report
+    # and the live slot are fallbacks, config last.
+    review_model = review_turn.model or str(review.get("model") or "")
     case["review_model"] = (
-        str(review.get("model") or "")
-        or _live_model(omp, "resolver_review")
-        or _models(cfg)[1]
+        review_model or _live_model(omp, "resolver_review") or _models(cfg)[1]
     )
+    if review:
+        review = {
+            **review,
+            "model": case["review_model"],
+            "session_id": review_turn.session_id,
+        }
+    case["review"] = review
     total_cost = turn.cost_usd + review_turn.cost_usd
     total_duration = turn.duration_s + review_turn.duration_s
     ceiling = _ceiling_error(review_turn)
@@ -1319,7 +1336,9 @@ def _reviewed_agree(
                 "files": list(changeset.get("files") or []),
                 "review": dict(review),
                 "review_model": case.get("review_model", ""),
+                "review_session": case.get("review_session", ""),
                 "resolver_model": resolver_model,
+                "resolver_session": case.get("resolver_session", ""),
                 "force_owner": bool(case.get("force_owner")),
                 "on_approval": f"apply the reviewed changeset {sha} and queue its PR",
                 "on_decline": "discard the changeset; the anomaly stays for you",
@@ -1362,7 +1381,12 @@ def _reviewed_agree(
         db,
         saved.id,
         "resolver.reviewed_agree",
-        {"gate_id": gate.id, "changeset_sha": sha, "review_model": case.get("review_model", "")},
+        {
+            "gate_id": gate.id,
+            "changeset_sha": sha,
+            "review_model": case.get("review_model", ""),
+            "review_session": case.get("review_session", ""),
+        },
         actor=actor,
     )
     return saved
