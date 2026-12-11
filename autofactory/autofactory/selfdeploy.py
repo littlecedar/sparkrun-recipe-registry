@@ -324,7 +324,9 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
     state.update(outcome=outcome, detail=phrase, last_lines=_last_lines(output))
     store.write(state)
     if outcome == "updated":
-        LOGGER.info("self-deploy: %s; deployed head %s", phrase, deployed[:12] or "unknown")
+        # The restart normally kills this process before it gets here; the
+        # canonical success record is the next daemon start's reconcile line.
+        LOGGER.info("self-deploy: %s", phrase)
     else:
         LOGGER.warning("self-deploy: %s (log %s)", phrase, log_path)
     return done(
