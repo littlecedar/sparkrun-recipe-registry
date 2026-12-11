@@ -180,10 +180,16 @@ input, select {
   gap: 0.75rem;
   margin-bottom: 1rem;
 }
-/* auto-fill keeps the empty tracks, so a candidate card keeps its width when a
-   neighbour is added or removed; auto-fit (above, shared with the fleet page)
-   would resize every card with the count. */
-#discovery-cards { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); align-items: start; }
+/* Three cards per row at desktop widths; two below 1100px, one below 720px so
+   the same cards stay readable in a narrow terminal-adjacent viewport. */
+#discovery-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+#discovery-cards .card { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 1100px) {
+  #discovery-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  #discovery-cards { grid-template-columns: minmax(0, 1fr); }
+}
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
 .node-picks { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
 .node-picks legend { padding: 0; font-size: 0.8rem; color: var(--muted); }
