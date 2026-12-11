@@ -815,28 +815,98 @@ def _fleet_node_choices() -> list[tuple[str, str]]:
 _GAP_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
-def _gap_ts(text: str, timezone_name: str) -> float:
-    """Absolute seconds; a naive input is read in the gap's own zone (UTC if none)."""
-    from datetime import datetime, timezone as _utc
+def _gap_defaults(fence_id: str) -> dict[str, Any]:
+    """A valid starting point: the next quarter-hour, one hour long."""
+    from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
-    parsed = datetime.fromisoformat(str(text).strip())
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=ZoneInfo(timezone_name) if timezone_name else _utc.utc)
-    return parsed.timestamp()
+    now = datetime.now(ZoneInfo(forms.GAP_DEFAULT_TZ))
+    start = now.replace(second=0, microsecond=0) + timedelta(minutes=15 - now.minute % 15)
+    end = start + timedelta(minutes=60)
+    return {
+        "fence_lease_id": fence_id,
+        "mode": "once",
+        "start": start.strftime("%Y-%m-%dT%H:%M"),
+        "end": end.strftime("%Y-%m-%dT%H:%M"),
+        "days": [str(now.weekday())],
+        "start_time": start.strftime("%H:%M"),
+        "end_time": end.strftime("%H:%M"),
+        "timezone": forms.GAP_DEFAULT_TZ,
+        "first_date": now.date().isoformat(),
+        "until": "",
+        "reason": "",
+    }
 
 
-def _gap_weekdays(text: str) -> list[int] | None:
-    text = (text or "").strip()
-    if not text:
-        return None
-    days: list[int] = []
-    for raw in text.split(","):
-        day = raw.strip().lower()[:3]
-        if day not in _GAP_DAYS:
-            raise ValueError(f"unknown weekday {raw.strip()!r}; use e.g. mon,tue")
-        days.append(_GAP_DAYS.index(day))
-    return days
+def _gap_form_state(form, *, submitted: bool) -> dict[str, Any]:
+    """Template-friendly values and per-field errors for one fence's form."""
+    data = form.data
+
+    def get(name: str) -> str:
+        return str(data.get(name) or "")
+
+    getlist = getattr(data, "getlist", None)
+    days = getlist("days") if getlist is not None else list(data.get("days") or [])
+    start_time = get("start_time")
+    end_time = get("end_time")
+    mode = get("mode") or "once"
+    selected_tz = (
+        (get("timezone") or forms.GAP_DEFAULT_TZ)
+        if mode == "weekly"
+        else forms.GAP_DEFAULT_TZ
+    )
+    return {
+        "mode": mode,
+        "start": get("start"),
+        "end": get("end"),
+        "days": [str(day) for day in days],
+        "start_time": start_time,
+        "end_time": end_time,
+        "timezone": selected_tz,
+        "first_date": get("first_date"),
+        "until": get("until"),
+        "reason": get("reason"),
+        "ends_next_day": forms.gap_hhmm(start_time) is not None
+        and forms.gap_hhmm(end_time) is not None
+        and forms.gap_hhmm(end_time) <= forms.gap_hhmm(start_time),
+        "preview": getattr(form, "preview_text", ""),
+        "errors": (
+            {field: [str(message) for message in messages] for field, messages in form.errors.items()}
+            if submitted
+            else {}
+        ),
+    }
+
+
+def _gap_attach_forms(
+    fences: list[dict[str, Any]], fleet: dict[str, Any], bound_form=None
+) -> None:
+    """Give every fence a form state: the submitted one when bound, else defaults."""
+    used: list[str] = []
+    for gap in fleet.get("gaps") or []:
+        name = str(gap.get("timezone") or "").strip()
+        if name and name not in used:
+            used.append(name)
+    bound_fence = str(bound_form.data.get("fence_lease_id") or "") if bound_form else ""
+    for fence in fences:
+        fence_id = str(fence["id"])
+        if bound_form is not None and bound_fence == fence_id:
+            state = _gap_form_state(bound_form, submitted=True)
+        else:
+            default_form = forms.GapForm(_gap_defaults(fence_id))
+            default_form.is_valid()
+            state = _gap_form_state(default_form, submitted=False)
+        selected = state["timezone"]
+        state["timezone_options"] = [
+            selected,
+            *[name for name in used if name != selected],
+            *[
+                name
+                for name in forms.GAP_TZ_COMMON
+                if name != selected and name not in used
+            ],
+        ]
+        fence["form"] = state
 
 
 def _gap_window(gap: dict[str, Any]) -> str:
@@ -908,7 +978,12 @@ def _gap_fences(fleet: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _render_fleet(
-    request: HttpRequest, *, status: int = 200, form=None, api_error: str = ""
+    request: HttpRequest,
+    *,
+    status: int = 200,
+    form=None,
+    api_error: str = "",
+    gap_form=None,
 ) -> HttpResponse:
     fleet = _call("GET", "/api/fleet")
     titles = _item_titles(include_dismissed=True)
@@ -919,6 +994,7 @@ def _render_fleet(
     for row in node_rows:
         row["checked"] = row["node_id"] in submitted
     gap_fences = _gap_fences(fleet)
+    _gap_attach_forms(gap_fences, fleet, gap_form)
     gap_rows = _gap_rows(fleet)
     return _render(
         request,
@@ -2238,30 +2314,22 @@ def gap_create(request):
     if request.method != "POST":
         return redirect("board_fleet")
     form = forms.GapForm(request.POST)
-    if not form.is_valid():
-        return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
-    c = form.cleaned_data
-    zone = (c.get("timezone") or "").strip()
+    preview = request.POST.get("action") == "preview"
+    # A preview re-renders the same values without writing, so the operator can
+    # confirm the plain-English line before scheduling.
+    valid = form.is_valid()
+    if not valid or preview:
+        return _render_fleet(
+            request, status=200 if preview and valid else 400, gap_form=form
+        )
     try:
-        body: dict[str, Any] = {
-            "fence_lease_id": c["fence_lease_id"].strip(),
-            "start_at": _gap_ts(c["start"], zone),
-            "end_at": _gap_ts(c["end"], zone),
-            "reason": c["reason"],
-            "creator": "web-ui",
-        }
-        days = _gap_weekdays(c.get("days") or "")
-        if days is not None:
-            body["weekdays"] = days
-            body["recur_start"] = (c.get("recur_start") or "").strip()
-            body["recur_end"] = (c.get("recur_end") or "").strip()
-            body["timezone"] = zone
-            if (c.get("until") or "").strip():
-                body["recur_until"] = _gap_ts(c["until"], zone)
-        _call("POST", "/api/gaps", body)
-    except (BoardAPIError, ValueError) as exc:
-        detail = exc.detail if isinstance(exc, BoardAPIError) else str(exc)
-        return _render_fleet(request, status=400, form=form, api_error=detail)
+        _call("POST", "/api/gaps", form.body)
+    except BoardAPIError as exc:
+        field = forms.GAP_API_ERROR_FIELDS.get(exc.detail)
+        if field:
+            form.add_error(field, f"the server refused this: {exc.detail}")
+            return _render_fleet(request, status=400, gap_form=form)
+        return _render_fleet(request, status=400, gap_form=form, api_error=exc.detail)
     return redirect(_next_target(request, "board_fleet"))
 
 

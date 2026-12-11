@@ -188,6 +188,29 @@ input, select {
 .node-picks { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
 .node-picks legend { padding: 0; font-size: 0.8rem; color: var(--muted); }
 .node-picks label { display: flex; gap: 0.4rem; align-items: baseline; font-size: 0.8rem; }
+.gap-form { display: flex; flex-direction: column; gap: 0.4rem; }
+.gap-form textarea {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.55rem;
+  border-radius: 5px;
+  font: inherit;
+  resize: vertical;
+}
+.gap-mode { border: 0; margin: 0; padding: 0; }
+.gap-mode legend, .gap-days legend { padding: 0; font-size: 0.8rem; color: var(--muted); }
+.gap-mode > label { margin-right: 0.9rem; }
+.gap-days { border: 0; margin: 0; padding: 0; }
+.gap-days label { margin-right: 0.7rem; }
+.gap-once, .gap-weekly { display: none; flex-direction: column; gap: 0.4rem; margin-top: 0.4rem; }
+/* Progressive disclosure without a script: the checked radio reveals its block. */
+.gap-mode input[value="once"]:checked ~ .gap-once { display: flex; }
+.gap-mode input[value="weekly"]:checked ~ .gap-weekly { display: flex; }
+.gap-preview { margin: 0.2rem 0; font-weight: 600; }
+.field-error { color: var(--err); font-size: 0.8rem; }
+.gap-actions { display: flex; gap: 0.4rem; }
+
 .stack { display: flex; flex-direction: column; gap: 0.5rem; }
 .graph-box {
   background: var(--panel);
