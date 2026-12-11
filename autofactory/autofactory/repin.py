@@ -189,13 +189,14 @@ def group_of(item: Any) -> dict[str, Any] | None:
     spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
     block = spec.get("repin") if isinstance(spec.get("repin"), Mapping) else {}
     group = block.get("group") if isinstance(block.get("group"), Mapping) else None
-    return dict(group) if group else None
+    if not group or not str(group.get("owner") or "").strip():
+        return None
+    return dict(group)
 
 
 def is_linked(item: Any) -> bool:
     """True when another card owns this pin's measurement."""
-    group = group_of(item)
-    return bool(group and str(group.get("owner") or "").strip())
+    return group_of(item) is not None
 
 
 def tolerance_pct(item: Any) -> float:
