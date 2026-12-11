@@ -9,6 +9,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- `autofactory deploy update` runs the pending activation from the CLI: it refuses when no
+  `deploy-pending.json` exists (exit 2, naming the path), `--dry-run` prints the target sha
+  and unit names without acting, and otherwise execs the deployed checkout's
+  `autofactory-deploy --apply` and propagates its exit code, so drain, backup, restart,
+  verification and pause handling stay in that one script.
+
 - A non-interactive actor may self-release the scheduler pause it wrote itself. `FactoryScheduler`
   now records the pause reason beside its actor and, on resume, lets the same actor with the same
   reason lift the pause without a minted intent; the deploy command keeps its actor-only path.
