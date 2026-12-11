@@ -45,6 +45,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from autofactory import gates
 from autofactory import repin_ingest
+from autofactory.config import RepairBatchConfig
 from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
 from autofactory.db import FactoryDB
 from autofactory.autonomy import (
@@ -57,7 +58,16 @@ from autofactory.deploy import DeployFence, read_deploy_pending
 from autofactory.leases import LeaseManager
 from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
 from autofactory.intake import IntakePolicy, IntakeReport, run_intake
-from autofactory.pipeline.merge import arm_mode, check_rollup_verdict, ensure_merge_fix_item
+from autofactory.pipeline.merge import (
+    arm_mode,
+    check_rollup_verdict,
+    ensure_merge_fix_item,
+    is_batch_repair,
+    repair_class,
+    repair_member,
+    repair_member_numbers,
+    set_repair_member_outcome,
+)
 from autofactory.spend import SpendBudgetStore, budget_state as read_budget_state
 from autofactory.models import (
     ORIGIN_AGENT,
@@ -229,6 +239,16 @@ def _item_pr_number(item: Item) -> int | None:
     return None
 
 
+def _item_pr_numbers(item: Item) -> list[int]:
+    """Every PR an item claims; a repair batch card claims each of its members."""
+    if is_merge_repair(item):
+        numbers = repair_member_numbers(item)
+        if numbers:
+            return numbers
+    number = _item_pr_number(item)
+    return [number] if number is not None else []
+
+
 def _content_final(item: Item, head_sha: str) -> tuple[bool, str]:
     """The live head is exactly the commit this item authored and validated.
 
@@ -303,8 +323,7 @@ def _pr_item_index(
     for item in items:
         if item.kind is ItemKind.MERGE_PR:
             continue
-        number = _item_pr_number(item)
-        if number is not None:
+        for number in _item_pr_numbers(item):
             by_pr.setdefault(number, []).append(item)
         if item.pr_branch:
             by_branch.setdefault(item.pr_branch, []).append(item)
@@ -609,6 +628,7 @@ def auto_retry_blocked_merges(
     views: Sequence[Mapping[str, Any]],
     actor: str = "policy",
     max_auto_retries: int = 2,
+    batch: RepairBatchConfig | None = None,
 ) -> dict[str, Any]:
     """Re-arm a blocked merge job only when its repair demonstrably landed.
 
@@ -680,8 +700,25 @@ def auto_retry_blocked_merges(
                     else f"Fix failing CI on PR #{number}"
                 )
                 created = ensure_merge_fix_item(
-                    db, job, merge, title=title, output=reason, actor=actor
+                    db,
+                    job,
+                    merge,
+                    title=title,
+                    output=reason,
+                    actor=actor,
+                    reason=reason,
+                    batch=batch,
                 )
+                try:
+                    # Pin the card to this job: a batch member that is not the
+                    # card's first PR has no per-PR id to fall back to.
+                    db.update_item(
+                        job.id,
+                        actor=actor,
+                        spec={**spec, "merge": {**merge, "fix_item_id": created}},
+                    )
+                except ConflictError:
+                    pass
                 skip(
                     number,
                     "retry_repair_created",
@@ -751,7 +788,7 @@ def auto_retry_blocked_merges(
             continue
         fix_spec = repair.spec if isinstance(repair.spec, dict) else {}
         fix = fix_spec.get("merge_fix") if isinstance(fix_spec.get("merge_fix"), dict) else {}
-        recorded_head = str(fix.get("head_sha") or "").strip()
+        recorded_head = str(repair_member(repair, number).get("head_sha") or fix.get("head_sha") or "").strip()
         live_head = str(view.get("headRefOid") or "")
         check_verdict, check_detail = check_rollup_verdict(view.get("statusCheckRollup"))
         if not recorded_head:
@@ -843,6 +880,22 @@ def _repair_pr_number(item: Item) -> int | None:
     return number or _pull_number(item.pr_url)
 
 
+def _repair_closed_state(item: Item, closed: Mapping[int, str]) -> str:
+    """The closed state only when every PR a repair card targets is gone.
+
+    A batch card keeps working its open members after one lands; only a card
+    whose whole batch closed or merged is refused dispatch.
+    """
+    numbers = repair_member_numbers(item)
+    if not numbers:
+        number = _repair_pr_number(item)
+        numbers = [number] if number else []
+    states = [str(closed.get(number) or "").upper() for number in numbers]
+    if not numbers or not all(state in {"CLOSED", "MERGED"} for state in states):
+        return ""
+    return "CLOSED" if "CLOSED" in states else "MERGED"
+
+
 def _merge_job_repair(db: FactoryDB, merge: Mapping[str, Any], number: int) -> Item | None:
     for fix_id in (str(merge.get("fix_item_id") or ""), f"item-merge-fix-pr-{number}"):
         if not fix_id:
@@ -900,7 +953,8 @@ def _retry_block_reason(
         return "wait", "retry_repair_before_block"
     fix_spec = repair.spec if isinstance(repair.spec, dict) else {}
     fix = fix_spec.get("merge_fix") if isinstance(fix_spec.get("merge_fix"), dict) else {}
-    recorded_head = str(fix.get("head_sha") or "").strip()
+    number = int(view.get("number") or merge.get("pr_number") or 0)
+    recorded_head = str(repair_member(repair, number).get("head_sha") or fix.get("head_sha") or "").strip()
     live_head = str(view.get("headRefOid") or "")
     if not recorded_head:
         return "wait", "retry_repair_head_unknown"
@@ -1908,6 +1962,100 @@ def _retire_held_item(
     )
 
 
+def _reconcile_batch_repairs(
+    db: FactoryDB,
+    open_numbers: set[int],
+    *,
+    repo_dir: Path | None,
+    gh_bin: str,
+    dry_run: bool,
+    actor: str,
+) -> dict[str, Any]:
+    """Record landed members of a batch repair; retire it only when all are gone."""
+    report: dict[str, Any] = {
+        "retired": [],
+        "updated": [],
+        "errors": [],
+        "states": {},
+    }
+    for item in db.list_items():
+        if not is_batch_repair(item) or item.status not in {
+            ItemStatus.QUEUED,
+            ItemStatus.BLOCKED,
+            ItemStatus.PARKED,
+            ItemStatus.AWAITING_APPROVAL,
+        }:
+            continue
+        missing = [n for n in repair_member_numbers(item) if n not in open_numbers]
+        if not missing:
+            continue
+        spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+        landed: dict[int, str] = {}
+        for number in missing:
+            try:
+                state, _commit = _fetch_pr_state(number, repo_dir=repo_dir, gh_bin=gh_bin)
+            except PullRequestListError as exc:
+                report["errors"].append(
+                    f"PR #{number} ({item.id}): {type(exc).__name__}: {exc}"
+                )
+                continue
+            report["states"][str(number)] = state
+            if state == "OPEN":
+                report["errors"].append(
+                    f"PR #{number} ({item.id}): live state OPEN but absent from the listing"
+                )
+                continue
+            landed[number] = state
+        if not landed:
+            continue
+        for number, state in landed.items():
+            spec = set_repair_member_outcome(
+                spec,
+                number,
+                "skipped",
+                reason=f"PR #{number} is {state.lower()} before the batch ran",
+            )
+        members = spec.get("merge_fix_batch", {}).get("members") or []
+        all_skipped = bool(members) and all(
+            str(member.get("outcome") or "") == "skipped" for member in members
+        )
+        entry = {"item_id": item.id, "pr_numbers": sorted(landed)}
+        if dry_run:
+            report["retired" if all_skipped else "updated"].append(
+                {**entry, "dry_run": True}
+            )
+            continue
+        for number, state in landed.items():
+            db.append_event(
+                "item",
+                item.id,
+                "item.repair_batch_member_skipped",
+                actor=actor,
+                payload={"pr_number": number, "pr_state": state.lower()},
+            )
+        try:
+            if all_skipped:
+                db.transition_item(
+                    item.id,
+                    to_stage=Stage.RETIRED,
+                    to_status=ItemStatus.RETIRED,
+                    expected_status=item.status,
+                    updates={"spec": spec},
+                    actor=actor,
+                    reason="every PR in the repair batch closed or merged"[:300],
+                    allow_pending_gates=True,
+                )
+                report["retired"].append(entry)
+            else:
+                db.update_item(
+                    item.id, expected_version=item.version, spec=spec, actor=actor
+                )
+                report["updated"].append(entry)
+        except Exception as exc:  # noqa: BLE001 - one card must not stop the pass
+            report["errors"].append(f"{item.id}: {type(exc).__name__}: {exc}")
+    return report
+
+
 def _reconcile_missing_prs(
     db: FactoryDB,
     open_numbers: set[int],
@@ -1922,9 +2070,22 @@ def _reconcile_missing_prs(
         "resolved_jobs": [],
         "retired_repairs": [],
         "retired_items": [],
+        "batch_repairs": [],
         "errors": [],
         "states": {},
     }
+    batch_report = _reconcile_batch_repairs(
+        db,
+        open_numbers,
+        repo_dir=repo_dir,
+        gh_bin=gh_bin,
+        dry_run=dry_run,
+        actor=actor,
+    )
+    report["retired_repairs"].extend(batch_report["retired"])
+    report["batch_repairs"] = batch_report["updated"]
+    report["errors"].extend(batch_report["errors"])
+    report["states"].update(batch_report["states"])
     jobs_by_number: dict[int, list[Item]] = {}
     repairs_by_number: dict[int, list[Item]] = {}
     held_by_number: dict[int, list[Item]] = {}
@@ -1949,6 +2110,10 @@ def _reconcile_missing_prs(
                 and item.status in {ItemStatus.BLOCKED, ItemStatus.PARKED}
             ):
                 held_by_number.setdefault(number, []).append(item)
+            continue
+        if is_batch_repair(item):
+            # The batch pass above records one landed member and keeps the card
+            # working the rest; retiring it here would strand them.
             continue
         number = _repair_pr_number(item)
         if (
@@ -2075,6 +2240,7 @@ def reconcile_open_pull_requests(
     merge_queue_fill: bool = True,
     merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
     gh_run: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
+    repair_batch: RepairBatchConfig | None = None,
 ) -> dict[str, Any]:
     """One pass that owns every open factory PR's lifecycle.
 
@@ -2100,6 +2266,7 @@ def reconcile_open_pull_requests(
         "resolved_jobs": [],
         "retired_repairs": [],
         "retired_items": [],
+        "batch_repairs": [],
         "errors": [],
         "closed_pr_states": {},
     }
@@ -2125,6 +2292,7 @@ def reconcile_open_pull_requests(
     report["resolved_jobs"] = missing["resolved_jobs"]
     report["retired_repairs"] = missing["retired_repairs"]
     report["retired_items"] = missing["retired_items"]
+    report["batch_repairs"] = missing.get("batch_repairs") or []
     report["errors"].extend(missing["errors"])
     report["closed_pr_states"] = missing["states"]
 
@@ -2260,7 +2428,10 @@ def reconcile_open_pull_requests(
             )
             report["queued"] = queue_report["queued"]
         retry_report = auto_retry_blocked_merges(
-            db, views=[view for _, view in ordered], actor=actor
+            db,
+            views=[view for _, view in ordered],
+            actor=actor,
+            batch=repair_batch,
         )
         report["retried"] = retry_report["retried"]
     return report
@@ -2669,6 +2840,7 @@ class FactoryScheduler:
         intake_repo_dir: Path | None = None,
         intake_usable_nodes: int | None = None,
         repin_limits: RepinLimits | None = None,
+        repair_batch: RepairBatchConfig | None = None,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
@@ -2701,6 +2873,7 @@ class FactoryScheduler:
         # Re-pin ceilings from [scheduler.repin] / env; the loader already
         # refused an invalid one, so nothing here clamps.
         self._repin_limits = repin_limits or DEFAULT_REPIN_LIMITS
+        self._repair_batch = repair_batch or RepairBatchConfig()
         self._last_intake: dict[str, Any] = {}
         if state_path is not None:
             persisted = self.persisted_state()
@@ -3117,6 +3290,7 @@ class FactoryScheduler:
                 gh_bin=self._pr_gh_bin,
                 merge_queue_fill=self._merge_queue_fill,
                 merge_queue_depth=self._merge_queue_depth,
+                repair_batch=self._repair_batch,
             )
             self._closed_pr_states = {
                 int(number): str(state)
@@ -3136,11 +3310,12 @@ class FactoryScheduler:
             or report["closed"]
             or report["resolved_jobs"]
             or report["retired_repairs"]
+            or report["batch_repairs"]
             or report["errors"]
         ):
             LOGGER.info(
                 "PR reconcile: rows=%d queue=%d repair=%d close=%d wait=%d "
-                "queued=%d retried=%d closed=%d jobs=%d repairs=%d errors=%d",
+                "queued=%d retried=%d closed=%d jobs=%d repairs=%d batches=%d errors=%d",
                 len(report["rows"]),
                 int(counts.get("queue") or 0),
                 int(counts.get("repair") or 0),
@@ -3151,6 +3326,7 @@ class FactoryScheduler:
                 len(report["closed"]),
                 len(report["resolved_jobs"]),
                 len(report["retired_repairs"]),
+                len(report["batch_repairs"]),
                 len(report["errors"]),
             )
         queue = report.get("merge_queue") or {}
@@ -3648,10 +3824,8 @@ class FactoryScheduler:
         ):
             if item.stage is not Stage.VERIFYING or self._support_block_reason(item):
                 continue
-            if is_merge_repair(item):
-                target = _repair_pr_number(item)
-                if target and self._closed_pr_states.get(target) in {"CLOSED", "MERGED"}:
-                    continue
+            if is_merge_repair(item) and _repair_closed_state(item, self._closed_pr_states):
+                continue
             self._exclusive_window(item)
 
     def _record_exclusive_wait(
@@ -3745,9 +3919,8 @@ class FactoryScheduler:
             # the fresh row so the queued -> running transition is not refused.
             item = self._db.get_item(item.id) or item
             if is_merge_repair(item):
-                target = _repair_pr_number(item)
-                state = self._closed_pr_states.get(target) if target else None
-                if state in {"CLOSED", "MERGED"}:
+                state = _repair_closed_state(item, self._closed_pr_states)
+                if state:
                     skipped[item.id] = f"repair_target_{state.lower()}"
                     return False
 

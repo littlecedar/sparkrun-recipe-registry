@@ -77,6 +77,30 @@ This is ordinary tier-2 work; do not escalate it to the owner.
    `"verification_recipe": "recipes/<lane>/<file>.yaml"` so the verifying stage
    leases nodes and records a receipt. Do not boot anything yourself.
 
+## Merge-repair batches (`item.spec.merge_fix_batch`)
+
+A batch card repairs several PRs of one mechanical failure class (`pr_body`,
+`stated_counts`, `lint`, `hygiene` or a `rebase_clean` conflict) in one turn.
+The stage input's `repair_batch` names the class and every member; each member
+is a separate branch.
+
+- Do the git work yourself for every member: fetch the branch, fix it, commit,
+  then `git push --force-with-lease=<head_branch>:<head_sha> origin HEAD:<head_branch>`.
+  One commit and one push per branch, each with its own evidence line.
+- A member that needs judgement (a semantic conflict, a failing test, a code
+  decision) is **dropped**, never forced: return it as `dropped` with the
+  concrete reason. The factory creates its own card.
+- A member whose PR already merged or closed is `skipped` with the reason.
+- Return `members` naming every member exactly once:
+  `{"pr_number": 12, "outcome": "fixed", "commit_sha": "<sha>",
+    "evidence": "pr_body: rewrote the six sections; head <sha>"}`,
+  `{"pr_number": 13, "outcome": "dropped", "reason": "conflict in the recipe
+    body needs a semantic choice"}`, or `{"pr_number": 14, "outcome": "skipped",
+    "reason": "already merged as <sha>"}`. `evidence` is required for `fixed`;
+  `reason` is required for `dropped` and `skipped`.
+- The card closes only when every member is fixed, dropped or skipped; a
+  partial batch is a success.
+
 ## Merge-repair items (`item.spec.merge_fix`)
 
 A merge-repair card is bound to an existing PR branch (`merge_fix.head_branch`),
@@ -107,6 +131,11 @@ not a fresh one.
      "tag": "<image tag>", "recipe_path": "recipes/<lane>/<file>.yaml",
      "build_args": {"<NAME>": "<value>"}, "summary": "what is built and why"},
     {"kind": "download" | "deploy" | "retry" | "verify", "summary": "the exact step and where it runs"}
+  ],
+  "members": [
+    {"pr_number": 12, "outcome": "fixed", "commit_sha": "<sha>",
+     "evidence": "what changed and the pushed head"},
+    {"pr_number": 13, "outcome": "dropped", "reason": "why this needs its own card"}
   ],
   "cost_usd": 0.0,
   "duration_h": 0.0

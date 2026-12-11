@@ -163,11 +163,13 @@ _SCHEDULER_KEYS = frozenset(
         "intake",
         "repin",
         "self_deploy",
+        "repair_batch",
     }
 )
 _INTAKE_KEYS = frozenset(
     {"enabled", "per_tick", "per_day", "kinds", "min_age_s", "max_in_flight"}
 )
+_REPAIR_BATCH_KEYS = frozenset({"enabled", "batch_size"})
 _SPARKRUN_KEYS = frozenset({"binary", "home_override"})
 _GITHUB_KEYS = frozenset({"remote", "base_branch", "branch_prefix", "gh_binary"})
 
@@ -294,6 +296,14 @@ class SelfDeployConfig:
 
 
 @dataclass(frozen=True)
+class RepairBatchConfig:
+    """One repair card per mechanical failure class instead of one per PR."""
+
+    enabled: bool = True
+    batch_size: int = 4
+
+
+@dataclass(frozen=True)
 class SchedulerConfig:
     poll_interval_s: float = 10.0
     fleet_probe_ttl_s: float = 20.0
@@ -350,6 +360,8 @@ class SchedulerConfig:
     resume_grant: ResumeGrantConfig = field(default_factory=ResumeGrantConfig)
     # The paused-queue self-deploy; the owner asked for it on by default.
     self_deploy: SelfDeployConfig = field(default_factory=SelfDeployConfig)
+    # Mechanical merge repairs share one card per failure class.
+    repair_batch: RepairBatchConfig = field(default_factory=RepairBatchConfig)
 
 
 @dataclass(frozen=True)
@@ -778,6 +790,17 @@ def _parse_intake(table: dict[str, Any]) -> IntakePolicy:
     )
 
 
+def _parse_repair_batch(table: dict[str, Any]) -> RepairBatchConfig:
+    """Validate ``[scheduler.repair_batch]``; enabled by default, capped at four."""
+    _check_keys(table, _REPAIR_BATCH_KEYS, "scheduler.repair_batch")
+    return RepairBatchConfig(
+        enabled=_optional_bool(table, "enabled", True, "scheduler.repair_batch"),
+        batch_size=_optional_int(
+            table, "batch_size", 4, "scheduler.repair_batch", min_value=1
+        ),
+    )
+
+
 def _parse_repin(table: dict[str, Any]) -> RepinLimits:
     """Validate ``[scheduler.repin]`` and its env overrides; never clamp a value.
 
@@ -1030,6 +1053,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
         intake=_parse_intake(_optional_table(sched_tbl, "intake", "scheduler.intake")),
         repin=_parse_repin(_optional_table(sched_tbl, "repin", "scheduler.repin")),
+        repair_batch=_parse_repair_batch(
+            _optional_table(sched_tbl, "repair_batch", "scheduler.repair_batch")
+        ),
         resume_grant=ResumeGrantConfig(
             ttl_s=_optional_float(
                 grant_tbl,

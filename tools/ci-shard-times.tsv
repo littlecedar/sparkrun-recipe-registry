@@ -271,6 +271,7 @@ ms	tests	kind	unit
 235	6	module	tests.test_receipts
 57	4	module	tests.test_recipe_index
 3642	8	module	tests.test_reclaim
+353	7	module	tests.test_repair_batch
 224	15	module	tests.test_repin_autonomy
 355	25	module	tests.test_repin_ingest
 970	25	module	tests.test_repin_pipeline

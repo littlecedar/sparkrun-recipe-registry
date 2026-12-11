@@ -47,6 +47,13 @@ input; when the payload marks that state stale or does not carry it, one
 allowed. A merged or closed PR cannot pass; the daemon retires a superseded
 repair before the turn.
 
+A batch repair (`item.spec.merge_fix_batch`) carries `repair_batch` in the
+input: the class and each member's recorded head, outcome and live state.
+`pass` requires every member to be one of: `fixed` with an OPEN PR, a head past
+its recorded one and green checks (or already MERGED); `dropped` with its own
+repair card; or `skipped` because its PR merged or closed. The daemon proves
+each member again after your verdict (`merge.py:repair_batch_effectiveness`).
+
 ## Do not poll CI
 
 Do not run `gh pr checks`, `gh run watch`, repeated `gh api`, or sleep loops.

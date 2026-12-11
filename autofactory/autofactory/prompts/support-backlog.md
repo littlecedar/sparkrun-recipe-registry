@@ -60,6 +60,13 @@ An `ask_owner` must carry:
 The card opens immediately and the item waits for the owner; do not plan another
 turn instead.
 
+## Merge-repair batches
+
+When the item carries `merge_fix_batch`, the card repairs every named PR of one
+mechanical failure class. Plan all members together: name the class, each PR's
+check, and the acceptance that every member ends fixed-and-pushed or dropped
+with a reason. The authoring turn does one commit and push per member branch.
+
 ## Rules
 
 - Read the item notes, dependencies, the delegation input and the repository

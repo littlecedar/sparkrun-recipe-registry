@@ -644,8 +644,75 @@ _SUPPORT_AUTHORING_KEYS = frozenset(
         "requires",
         "cost_usd",
         "duration_h",
+        "members",
     }
 )
+# One batch member's per-PR result; every one must be present or the card fails.
+_SUPPORT_MEMBER_KEYS = frozenset(
+    {"pr_number", "outcome", "reason", "evidence", "commit_sha"}
+)
+_SUPPORT_MEMBER_OUTCOMES = frozenset({"fixed", "dropped", "skipped"})
+
+
+def _support_members(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Validate the batch authoring payload's per-PR outcomes."""
+    raw = payload.get("members")
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not raw:
+        raise OmpSchemaError("authoring payload 'members' must be a non-empty list")
+    if len(raw) > 8:
+        raise OmpSchemaError("authoring payload 'members' exceeds 8 entries")
+    members: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for idx, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise OmpSchemaError(f"authoring members[{idx}] must be an object")
+        unknown = set(entry) - _SUPPORT_MEMBER_KEYS
+        if unknown:
+            raise OmpSchemaError(
+                f"authoring members[{idx}] has unknown key(s): {sorted(unknown)}"
+            )
+        number = entry.get("pr_number")
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            raise OmpSchemaError(f"authoring members[{idx}].pr_number must be positive")
+        if number in seen:
+            raise OmpSchemaError(f"authoring members[{idx}] repeats PR #{number}")
+        seen.add(number)
+        outcome = str(entry.get("outcome") or "")
+        if outcome not in _SUPPORT_MEMBER_OUTCOMES:
+            raise OmpSchemaError(
+                f"authoring members[{idx}].outcome must be fixed, dropped or skipped"
+            )
+        reason = entry.get("reason") or ""
+        if not isinstance(reason, str) or len(reason) > 500:
+            raise OmpSchemaError(f"authoring members[{idx}].reason must be <= 500 chars")
+        evidence = entry.get("evidence") or ""
+        if not isinstance(evidence, str) or len(evidence) > 2000:
+            raise OmpSchemaError(
+                f"authoring members[{idx}].evidence must be <= 2000 chars"
+            )
+        if outcome in {"dropped", "skipped"} and not reason.strip():
+            raise OmpSchemaError(
+                f"authoring members[{idx}].reason is required for {outcome} PR #{number}"
+            )
+        if outcome == "fixed" and not evidence.strip():
+            raise OmpSchemaError(
+                f"authoring members[{idx}].evidence is required for fixed PR #{number}"
+            )
+        commit_sha = str(entry.get("commit_sha") or "")
+        if len(commit_sha) > 40:
+            raise OmpSchemaError(f"authoring members[{idx}].commit_sha exceeds 40 chars")
+        members.append(
+            {
+                "pr_number": number,
+                "outcome": outcome,
+                "reason": reason.strip(),
+                "evidence": evidence.strip(),
+                "commit_sha": commit_sha.strip(),
+            }
+        )
+    return members
 # A ``kind: build`` requirement must be executable without guessing: the factory
 # runs exactly this build (see ``autofactory.containerbuild.BuildSpec``).
 _BUILD_REQUIREMENT_TEXT_KEYS = ("package", "image", "dockerfile", "tag", "recipe_path", "context")
@@ -1009,8 +1076,9 @@ def _validate_support_authoring(payload: dict[str, Any]) -> dict[str, Any]:
     unknown = set(payload) - _SUPPORT_AUTHORING_KEYS
     if unknown:
         raise OmpSchemaError(f"authoring payload has unknown key(s): {sorted(unknown)}")
+    members = _support_members(payload)
     paths_raw = payload.get("paths")
-    if not isinstance(paths_raw, list) or not paths_raw:
+    if not isinstance(paths_raw, list) or (not paths_raw and not members):
         raise OmpSchemaError("authoring payload requires a non-empty 'paths' list")
     paths = [_support_path(p, idx, key="paths") for idx, p in enumerate(paths_raw)]
     if len(paths) > 50:
@@ -1089,6 +1157,7 @@ def _validate_support_authoring(payload: dict[str, Any]) -> dict[str, Any]:
         "requires": requires,
         "cost_usd": _support_optional_number(payload, "cost_usd", maximum=100000.0),
         "duration_h": _support_optional_number(payload, "duration_h", maximum=8760.0),
+        "members": members,
     }
 
 
