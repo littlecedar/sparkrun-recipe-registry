@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:Q4_K_M
-model_revision: 4159d684ffdb09ba89dc2a58feb3e75c54eef036
+model_revision: 42f68c5f53975b7b88bd6dca61161ae88dc3c149
 runtime: llama-cpp
 # Pin both: the scitrera tier retags `latest` per build (458 tags), so the tag
 # names the build inside (llama.cpp 0.1.2-dev, commit b2e5e9b, CUDA 13.1.1,
@@ -33,7 +33,7 @@ defaults:
   # file, so the served id would be the cache path (-n hides this).
   served_model_name: JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF
   ctx_size: 131072
-  parallel: 8
+  parallel: 10
   n_gpu_layers: 999
   flash_attn: auto
   reasoning_format: deepseek
