@@ -109,6 +109,24 @@ def insert_root_index_row(content: str, *, lane: str, row_md: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _assessment_receipts(db: FactoryDB, item: Item) -> list[Any]:
+    """The receipts this assessment may cite.
+
+    A linked re-pin card owns no boots (its perf run deduped onto the owner),
+    so it cites the owner's receipts — but only when the two cards carry an
+    identical, resolvable pin. Every other case stays item-scoped.
+    """
+    group = repin.group_of(item)
+    if group:
+        owner_id = str(group.get("owner") or "").strip()
+        owner = db.get_item(owner_id) if owner_id else None
+        card_key = repin.pin_key(repin.pin_of(item))
+        owner_key = repin.pin_key(repin.pin_of(owner)) if owner is not None else None
+        if owner is not None and card_key is not None and card_key == owner_key:
+            return db.list_receipts(item_id=owner.id)
+    return db.list_receipts(item_id=item.id)
+
+
 def run_inclusion_assessment(
     db: FactoryDB,
     omp: OmpRunner,
@@ -120,7 +138,7 @@ def run_inclusion_assessment(
     retest_allowed: bool = True,
 ) -> InclusionStageResult:
     """Synthesize verified receipts vs lane READMEs and open the mandatory ``ship_or_retire`` gate."""
-    receipts = db.list_receipts(item_id=item.id)
+    receipts = _assessment_receipts(db, item)
     if not receipts:
         gate = gates.open_technical_gate(
             db,
