@@ -261,6 +261,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A re-pin card whose measurement group carries a pin but no `owner` — the shape promotion
+  writes — measures its own pin again instead of failing `link_pin_mismatch`. Performance
+  assessment and the ship gate's evidence block now treat a group as linked only when it names a
+  measurement owner, so a solo owner boots and measures normally while a genuinely linked card
+  still waits for its owner and still refuses a drifted pin by name.
 - Health no longer counts queued `discovery` holding-stage cards as starved or as waiting for
   capacity: the stage is never dispatched, so those items are listed separately as not yet admitted
   (`not_yet_admitted_items`, `queue.not_yet_admitted_depth`, and the `/api/status` health count).
