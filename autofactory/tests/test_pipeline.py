@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 import urllib.error
 
+from autofactory import autonomy
 from autofactory.db import FactoryDB
 from autofactory.executor import (
     ExecutionResult,
@@ -1194,6 +1195,64 @@ class PipelineStagesTests(unittest.TestCase):
                 ship_res.item.spec["pr_title"],
                 "Ship recipes/qwen4/fast-arm.yaml to qwen4 README",
             )
+
+    def test_inclusion_ship_without_approved_gate_records_reclaim(self) -> None:
+        old_pin = "ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-3c64a58-cu135"
+        new_pin = "ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-4d75b69-cu135"
+        item = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="Repin decision recipe",
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/fast-arm.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        event = self.db.append_event(
+            "item",
+            item.id,
+            autonomy.GATE_BYPASS_EVENT,
+            actor="autonomy",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "recommendation": "ship",
+                "evidence": {
+                    "repin": {
+                        "pin": {"field": "container", "from": old_pin, "to": new_pin}
+                    }
+                },
+            },
+        )
+        self.assertEqual(
+            self.db.list_gates(
+                item_id=item.id,
+                gate_type=GateType.SHIP_OR_RETIRE,
+                status=GateStatus.APPROVED,
+            ),
+            [],
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, _src = _init_bare_and_source(root)
+            fake_gh = _write_fake_gh(root / "fake-gh")
+            res = apply_inclusion_decision(
+                self.db,
+                self.db.get_item(item.id),
+                decision="ship",
+                source_repo=bare,
+                workspaces_root=root / "ws-inc",
+                gh_bin=str(fake_gh),
+                push_branch=True,
+                open_pr=True,
+            )
+        self.assertTrue(res.ok)
+        self.assertEqual(res.item.stage, Stage.DONE)
+        self.assertEqual(res.item.status, ItemStatus.DONE)
+        self.assertEqual(res.item.pr_url, "https://github.com/example/repo/pull/42")
+        reclaims = self.db.list_reclaims()
+        self.assertEqual(len(reclaims), 1)
+        self.assertEqual(reclaims[0].gate_id, "auto:" + str(event.id))
+        self.assertEqual(reclaims[0].old_value, old_pin)
+        self.assertEqual(reclaims[0].new_value, new_pin)
 
     def test_spent_retest_budget_opens_explicit_ship_or_retire_gate(self) -> None:
         item = self.db.create_item(
