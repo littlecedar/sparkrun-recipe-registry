@@ -20,8 +20,9 @@ Implements the owner's scheduling policy:
 6. Merge jobs and their repair cards are mechanical lanes of their own: the
    merge job is a serialized slot exempt from every cap; a merge-repair card
    (the merge code's maintenance item carrying ``spec.merge_fix``) runs under
-   ``merge_repair`` (default 1), exempt from the support track and stage caps
-   but subject to the overall cap, ordered after merges and before production.
+   ``merge_repair`` (absent or null = unlimited, the shipped default; 0 stops
+   starts), exempt from the support track and stage caps but subject to the
+   overall cap, ordered after merges and before production.
 7. Strict gate enforcement: items with any ``pending`` or ``deferred`` gate are
    never scheduled.
 8. Unhandled exception catch-all: any unexpected exception pauses the item cleanly
@@ -2832,6 +2833,7 @@ class FactoryScheduler:
             "file_limits": self._limits.file_overrides(),
             "max_parallel_runs": limits.global_total,
             "merge_repair": limits.merge_repair,
+            "repair_cap": "unlimited" if limits.merge_repair is None else "capped",
             "pool_ceiling": self._limits.max_cap,
             "tracks": dict(limits.tracks),
             "stages": dict(limits.stages),
@@ -3828,8 +3830,10 @@ class FactoryScheduler:
             return ""
         if is_merge_repair(item):
             # Repairs have their own live lever; they consume no support track or
-            # stage cap, and the overall cap is checked by the caller.
-            if repair_active >= limits.merge_repair:
+            # stage cap, and the overall cap is checked by the caller. A null cap
+            # is unlimited; 0 still stops starts.
+            cap = limits.merge_repair
+            if cap is not None and repair_active >= cap:
                 return "at_repair_limit"
             return ""
         if budget:

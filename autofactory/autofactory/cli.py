@@ -396,7 +396,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="stage.authoring=2 | track.support=2 | max_parallel=6 | merge_repair=1 (repeatable)",
+        help=(
+            "stage.authoring=2 | track.support=2 | max_parallel=6 | merge_repair=2 "
+            "(repeatable; merge repair is unlimited by default)"
+        ),
     )
     p_lim.add_argument(
         "--json",

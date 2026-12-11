@@ -400,9 +400,10 @@ its arm, the board shows an armed badge with its merge button disabled, and `gat
 reason (gh schema, clone, git) blocks without
 creating an agent item; only a genuine repair (conflict, red gate, red CI) creates one
 `item-merge-fix-pr-<n>`, which pushes its repair onto the PR's own branch. Repair cards run under
-the top-level `merge_repair` live cap (default 1, skip reason `at_repair_limit`): they consume no
-support track or stage cap, stay bounded by `max_parallel_runs`, rank after merges and before
-production, and `merge_repair=0` stops their starts (`support_dispatch=false` still stops their
+the optional top-level `merge_repair` live lever (absent or `null` = unlimited, the shipped
+default; a positive integer caps with skip reason `at_repair_limit`; `0` stops their starts): they
+consume no support track or stage cap, stay bounded by `max_parallel_runs`, rank after merges and
+before production (`support_dispatch=false` still stops their
 agent work). Requesting a blocked
 PR's merge again (the board's Retry merge button) re-queues that same job. A handler
 must transition its item or return `deferred`; a scheduler pause set mid-turn stops the support retry

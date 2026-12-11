@@ -185,16 +185,21 @@ def resolve_cap(
 ) -> int | None:
     """The effective cap a merged limits document produces for one row."""
     if section == "top":
+        if key in doc:
+            return doc[key]
         fallback = report.get(key)
-        return int(doc.get(key, fallback if fallback is not None else 1))
+        # merge_repair is optional: absent or null means unlimited.
+        return fallback if fallback is not None or key == "merge_repair" else 1
     if section == "tracks":
         fallback = (report.get("tracks") or {}).get(key, 0)
         return int((doc.get("tracks") or {}).get(key, fallback))
     return (doc.get("stages") or {}).get(key)
 
 
-def cap_text(value: int | None) -> str:
-    return "no cap" if value is None else str(value)
+def cap_text(value: int | None, key: str | None = None) -> str:
+    if value is None:
+        return "unlimited" if key == "merge_repair" else "no cap"
+    return str(value)
 
 
 def cap_changes(
@@ -206,7 +211,7 @@ def cap_changes(
         before = resolve_cap(report, before_doc, section, key)
         after = resolve_cap(report, after_doc, section, key)
         if before != after:
-            changes.append(f"{label}: {cap_text(before)} → {cap_text(after)}")
+            changes.append(f"{label}: {cap_text(before, key)} → {cap_text(after, key)}")
     return changes
 
 
@@ -1377,7 +1382,8 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         )
         text.append(
             "0 means stop new starts in that lane — never unlimited. Merges are exempt; "
-            "merge repairs have their own lever; a track cap of 0 stops that whole queue.",
+            "merge repairs are unlimited unless capped here (clear the row to restore "
+            "unlimited); a track cap of 0 stops that whole queue.",
             style="dim",
         )
         return text
@@ -1444,7 +1450,7 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         for section, key, label in self.rows:
             table.add_row(
                 Text(clean(label, 40)),
-                Text(cap_text(self._value(section, key)), justify="right"),
+                Text(cap_text(self._value(section, key), key), justify="right"),
                 Text(str(self._in_flight(section, key)), justify="right"),
                 Text(self._source(section, key)),
                 key=f"{section}:{key}",
@@ -1542,7 +1548,8 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         message = "Save caps?\n" + "\n".join(f" · {change}" for change in changes)
         message += (
             "\n\nThe new caps apply at the next scheduler tick. "
-            "0 stops new starts in that lane (never unlimited)."
+            "0 stops new starts in that lane (never unlimited); clearing the "
+            "merge-repair row makes it unlimited."
         )
         self.app.ask(message, self._send)
 

@@ -540,7 +540,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(table.row_count, 13)
             self.assertEqual(self._rows(table)[0][:2], ["Overall", "4"])
             self.assertEqual(self._rows(table)[0][3], "config default")
-            self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "1"])
+            self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "unlimited"])
             self.assertEqual(self._rows(table)[1][3], "config default")
             self.assertEqual(self._rows(table)[4][:2], ["Stage: fit check", "no cap"])
 
@@ -563,15 +563,19 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Saved", screen.query_one("#limits-status").content.plain)
             self.assertIs(app.screen, screen)
 
-            # The repair lever round-trips through the save path too.
+            # The repair lever round-trips through the save path too: unlimited
+            # first becomes 1, then 2, and the confirm speaks the words.
             table.move_cursor(row=1)
+            await pilot.press("plus")
+            await pilot.pause(0.1)
+            self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "1"])
             await pilot.press("plus")
             await pilot.pause(0.1)
             self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "2"])
             await pilot.press("s")
             await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
             confirm = app.screen.query_one("#confirm-box").children[0].content.plain
-            self.assertIn("Merge repairs: 1 → 2", confirm)
+            self.assertIn("Merge repairs: unlimited → 2", confirm)
             await pilot.press("y")
             await self.wait_for(
                 pilot,
