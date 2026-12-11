@@ -42,6 +42,18 @@ named in `AGENTS.md`; PATCH releases do not.
   name a fenced node only when a gap is scheduled for that fence. Creating a gap on a
   fence with no recorded workload is refused with `no-workload`.
 
+- Gaps now run themselves: a one-minute `gap-sweep` scheduled task opens a due window by
+  stopping the recorded workload and proving it gone before the fence steps aside, and at the
+  deadline it drains loans (one informational record, no alarm) and starts the workload back,
+  retrying a failed start at most five times. Durable state reconciles from a daemon restart,
+  unfencing is refused while a gap is opening, open or closing (even with force) and cancels an
+  idle or failed schedule in the same transaction, and a fence accepts a typed workload record
+  (kind, name, stop and start commands, gone and healthy evidence, optional port) through the
+  API, `fleet fence` flags and the board form. The watch pass gains a `gap_state` detector:
+  stop and opening problems warn, a draining close is informational until a configurable
+  `gap_drain_alert_s` (six hours by default), a missed window is informational, and a failed
+  workload start after five attempts is the only critical.
+
 - Reservations and permanent fences rank by origin first: an operator hold (CLI `fleet reserve` /
   `fleet fence`, or the board forms) outranks every agent hold (an item's own claim); inside a class
   the order stays requested node count descending, then request time ascending, then id. Both are

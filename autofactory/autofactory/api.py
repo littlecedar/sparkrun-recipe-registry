@@ -1639,6 +1639,8 @@ class FactoryAPI:
             workload = str(data["workload"])
             reason = str(data["reason"])
             actor = str(data.get("actor", "operator"))
+            raw_spec = data.get("workload_spec")
+            workload_spec = dict(raw_spec) if isinstance(raw_spec, dict) else None
             if self.leases is not None:
                 result = self.leases.fence(
                     node_ids,
@@ -1646,6 +1648,7 @@ class FactoryAPI:
                     reason=reason,
                     actor=actor,
                     origin=ORIGIN_OPERATOR,
+                    workload_spec=workload_spec,
                 )
                 if isinstance(result, Reservation):
                     # The nodes are busy: the fence waits, it never evicts.
@@ -1662,6 +1665,7 @@ class FactoryAPI:
                     node_ids=node_ids,
                     permanent=True,
                     workload=workload,
+                    workload_spec=workload_spec,
                     reason=reason,
                     actor=actor,
                     origin=ORIGIN_OPERATOR,

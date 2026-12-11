@@ -69,6 +69,13 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "interval_s": 600,
         "timeout_s": 120,
     },
+    # One minute: a gap opens about a minute late at worst, and the deadline
+    # blocks placement on the clock no matter when the sweep notices.
+    "gap-sweep": {
+        "title": "Gap lifecycle: open windows, drain loans, restart the workload",
+        "interval_s": 60,
+        "timeout_s": 600,
+    },
 }
 
 # Outcomes that mean the handler finished its job; everything else is a failure
@@ -178,6 +185,16 @@ def run_watch(ctx: ScheduledContext) -> HandlerResult:
     return HandlerResult("ok", result.detail[:500])
 
 
+def run_gap_sweep(ctx: ScheduledContext) -> HandlerResult:
+    """One gap lifecycle pass over every booked window."""
+    from autofactory.gaprunner import reconcile
+
+    if ctx.transport is None:
+        return HandlerResult("failed", "no fleet transport configured")
+    report = reconcile(ctx.db, ctx.transport, ctx.clock())
+    return HandlerResult("ok", report.detail())
+
+
 def handler_registry() -> dict[str, Handler]:
     """Registered handlers, imported late so a handler module can import these types."""
     from autofactory.deploycheck import HANDLERS
@@ -185,7 +202,8 @@ def handler_registry() -> dict[str, Handler]:
     from autofactory.reposync import HANDLERS as REPO_SYNC_HANDLERS
 
     return {**HANDLERS, **GC_HANDLERS, **REPO_SYNC_HANDLERS, "discovery": run_discovery,
-            "recipe-updates": run_recipe_updates, "watch": run_watch}
+            "recipe-updates": run_recipe_updates, "watch": run_watch,
+            "gap-sweep": run_gap_sweep}
 
 
 def backoff_s(failures: int, interval_s: int) -> float:

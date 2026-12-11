@@ -253,6 +253,11 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
         "open_runs": open_runs,
         "gates": [gate.to_dict() for gate in db.list_gates()],
         "leases": [lease.to_dict() for lease in db.list_leases()],
+        "gaps": [gap.to_dict() for gap in db.list_gaps()],
+        "gap_audit_log": [entry.to_dict() for entry in db.list_gap_audit_log()],
+        "thresholds": {
+            "gap_drain_alert_s": float(getattr(watch_cfg, "gap_drain_alert_s", 21600.0))
+        },
         "scheduled": [task.to_dict() for task in db.list_scheduled_tasks()],
         "nodes": [node.to_dict() for node in nodes],
         "scheduler": _scheduler_state(Path(ctx.state_dir)),

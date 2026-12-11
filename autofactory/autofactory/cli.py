@@ -471,6 +471,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_ff.add_argument("nodes", nargs="+")
     p_ff.add_argument("--workload", required=True)
     p_ff.add_argument("--reason", required=True)
+    p_ff.add_argument(
+        "--workload-kind",
+        choices=("sparkrun", "systemd", "container"),
+        default=None,
+        help="Record the workload a gap must stop and restart (with the flags below)",
+    )
+    p_ff.add_argument("--workload-name", default="", help="Task id, unit or container name")
+    p_ff.add_argument("--workload-stop", default="", help="Stop command")
+    p_ff.add_argument("--workload-gone-check", default="", help="Command proving it is gone")
+    p_ff.add_argument("--workload-start", default="", help="Start command")
+    p_ff.add_argument(
+        "--workload-healthy-check", default="", help="Command proving it is healthy"
+    )
+    p_ff.add_argument("--workload-port", type=int, default=None, help="Optional TCP port")
     p_fuf = f_sub.add_parser("unfence", help="Remove a permanent fence")
     p_fuf.add_argument("--lease-id", default=None)
     p_fuf.add_argument("--nodes", nargs="*", default=None)
@@ -1657,11 +1671,24 @@ def main(argv: list[str] | None = None) -> int:
                     body={"reason": args.reason},
                 )
             elif args.f_cmd == "fence":
-                data = client.request(
-                    "POST",
-                    "/api/fences",
-                    body={"node_ids": args.nodes, "workload": args.workload, "reason": args.reason},
-                )
+                fence_body: dict[str, Any] = {
+                    "node_ids": args.nodes,
+                    "workload": args.workload,
+                    "reason": args.reason,
+                }
+                if args.workload_kind is not None:
+                    spec: dict[str, Any] = {
+                        "kind": args.workload_kind,
+                        "name": args.workload_name,
+                        "stop": args.workload_stop,
+                        "gone_check": args.workload_gone_check,
+                        "start": args.workload_start,
+                        "healthy_check": args.workload_healthy_check,
+                    }
+                    if args.workload_port is not None:
+                        spec["port"] = args.workload_port
+                    fence_body["workload_spec"] = spec
+                data = client.request("POST", "/api/fences", body=fence_body)
             elif args.f_cmd == "unfence":
                 body: dict[str, Any] = {"reason": args.reason, "force": args.force}
                 if args.lease_id:

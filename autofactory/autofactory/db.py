@@ -439,7 +439,8 @@ CREATE TABLE IF NOT EXISTS fence_gaps (
   window_end_at REAL,
   window_opened_at TEXT NOT NULL DEFAULT '',
   window_closed_at TEXT NOT NULL DEFAULT '',
-  last_error TEXT NOT NULL DEFAULT ''
+  last_error TEXT NOT NULL DEFAULT '',
+  start_attempts INTEGER NOT NULL DEFAULT 0
 );
 
 -- One live schedule per fence: this also guarantees windows never overlap.
@@ -901,6 +902,7 @@ def _row_to_gap(row: sqlite3.Row) -> Gap:
         window_opened_at=row["window_opened_at"],
         window_closed_at=row["window_closed_at"],
         last_error=row["last_error"],
+        start_attempts=int(row["start_attempts"]),
     )
 
 
@@ -1497,6 +1499,13 @@ class FactoryDB:
             if "workload_json" not in reservation_cols:
                 c.execute(
                     "ALTER TABLE reservations ADD COLUMN workload_json TEXT NOT NULL DEFAULT ''"
+                )
+            gap_cols = {
+                str(r["name"]) for r in c.execute("PRAGMA table_info(fence_gaps)").fetchall()
+            }
+            if "start_attempts" not in gap_cols:
+                c.execute(
+                    "ALTER TABLE fence_gaps ADD COLUMN start_attempts INTEGER NOT NULL DEFAULT 0"
                 )
             item_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(items)").fetchall()
@@ -5408,6 +5417,48 @@ class FactoryDB:
             if lease.released_at:
                 raise ConflictError(f"lease {lease_id!r} is already released")
 
+            now = utc_now_iso()
+            if lease.purpose is LeasePurpose.FENCE:
+                # A gap owns the workload until it has drained and restarted it;
+                # unfencing mid-lifecycle would strand the serve stopped. Idle and
+                # failed schedules are cancelled in this same transaction.
+                gaps = [
+                    _row_to_gap(row)
+                    for row in conn.execute(
+                        "SELECT * FROM fence_gaps WHERE fence_lease_id = ?",
+                        (lease_id,),
+                    ).fetchall()
+                ]
+                live = [
+                    gap
+                    for gap in gaps
+                    if gap.state
+                    in (GapState.OPENING, GapState.OPEN, GapState.CLOSING)
+                ]
+                if live:
+                    raise ConflictError(
+                        f"fence {lease_id!r} has gap {live[0].id!r} in state "
+                        f"{live[0].state.value}; the gap must finish its drain and "
+                        "restart the protected workload before the fence can be removed"
+                    )
+                for gap in gaps:
+                    if gap.is_cancelled:
+                        continue
+                    conn.execute(
+                        "UPDATE fence_gaps SET cancelled_at = ?, cancel_reason = ? "
+                        "WHERE id = ?",
+                        (now, "unfenced", gap.id),
+                    )
+                    self._insert_gap_audit(
+                        conn,
+                        gap.id,
+                        lease_id,
+                        GapAuditAction.CANCELLED,
+                        observed_at=now,
+                        detail="unfenced",
+                        actor=clean_actor,
+                    )
+
             if (
                 lease.purpose is LeasePurpose.FENCE
                 and lease.workload.lower().startswith("production")
@@ -5418,7 +5469,6 @@ class FactoryDB:
                     "requires forced=True (--force)"
                 )
 
-            now = utc_now_iso()
             cur = conn.execute(
                 """
                 UPDATE leases
@@ -5584,8 +5634,8 @@ class FactoryDB:
                       id, holder, reason, node_ids_json, tp, node_cost, count,
                       memory_risky, window_name, purpose, item_id, holder_item_id,
                       lease_ids_json, requested_at, expires_at, released_at,
-                      release_reason, actor, origin, fence, workload,
-                      workload_json, blocked_reason
+                      release_reason, actor, origin, fence, workload, workload_json,
+                      blocked_reason
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, '', '', ?, ?, ?, ?, ?, '')
                     """,
                     (
@@ -5871,6 +5921,18 @@ class FactoryDB:
             fence=fence,
             workload_spec=None if fence is None else fence.workload_spec,
         )
+        # A replacement schedule waits until the previous one finished draining
+        # and the protected workload is running again.
+        busy = [
+            gap
+            for gap in self.list_gaps(fence_lease_id=fence_lease_id)
+            if gap.state in (GapState.OPENING, GapState.OPEN, GapState.CLOSING)
+        ]
+        if busy:
+            raise ConflictError(
+                f"fence {fence_lease_id!r} still has gap {busy[0].id!r} in state "
+                f"{busy[0].state.value}; wait for it to close before booking another"
+            )
         resolved_id = gap_id.strip() if gap_id is not None else _new_id("gap")
         created_at = utc_now_iso()
         with self.transaction() as conn:
@@ -5975,6 +6037,7 @@ class FactoryDB:
         window_opened_at: str | None = None,
         window_closed_at: str | None = None,
         last_error: str | None = None,
+        start_attempts: int | None = None,
     ) -> Gap:
         """Move a gap along its lifecycle and record the window it is acting on."""
         state_enum = GapState(state)
@@ -5986,6 +6049,7 @@ class FactoryDB:
             ("window_opened_at", window_opened_at),
             ("window_closed_at", window_closed_at),
             ("last_error", last_error),
+            ("start_attempts", start_attempts),
         ):
             if value is not None:
                 assignments.append(f"{column} = ?")

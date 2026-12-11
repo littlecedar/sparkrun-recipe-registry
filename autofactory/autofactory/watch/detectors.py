@@ -1093,6 +1093,179 @@ def stage_budgets_unconfigured(snapshot: dict[str, Any]) -> list[Finding]:
     ]
 
 
+GAP_OPENING_STUCK_S = 600.0
+GAP_DRAIN_ALERT_S = 21600.0
+GAP_MISSED_RETENTION_S = 86400.0
+
+
+def gap_state(snapshot: dict[str, Any]) -> list[Finding]:
+    """Gap lifecycle health: stop failures, stuck states, drains, and failed starts.
+
+    A gap closing while a loaned job drains is informational with its wait; only
+    past ``gap_drain_alert_s`` does it warn. A workload start that exhausted its
+    five attempts is the one critical: the protected serve did not come back.
+    """
+    from autofactory.gaprunner import MAX_START_ATTEMPTS
+
+    now = float(snapshot["now"])
+    drain_bound = _threshold(snapshot, "gap_drain_alert_s", GAP_DRAIN_ALERT_S)
+    active = {
+        str(lease.get("id")): lease
+        for lease in snapshot.get("leases") or []
+        if not lease.get("released_at")
+    }
+    loans: dict[str, list[str]] = {}
+    for entry in snapshot.get("gap_audit_log") or []:
+        if str(entry.get("action")) != "loan":
+            continue
+        lease_id = str(entry.get("lease_id") or "")
+        if lease_id and lease_id in active:
+            loans.setdefault(str(entry.get("gap_id") or ""), []).append(lease_id)
+    out: list[Finding] = []
+    for gap in snapshot.get("gaps") or []:
+        if gap.get("cancelled_at"):
+            continue
+        gap_id = str(gap.get("id") or "")
+        if not gap_id:
+            continue
+        state = str(gap.get("state") or "")
+        attempts = int(gap.get("start_attempts") or 0)
+        base = {
+            "gap_id": gap_id,
+            "fence_lease_id": str(gap.get("fence_lease_id") or ""),
+            "state": state,
+            "start_attempts": attempts,
+            "window_start_at": gap.get("window_start_at"),
+            "window_end_at": gap.get("window_end_at"),
+        }
+        signature_window = gap.get("window_start_at") or gap.get("start_at")
+        if state == "failed" and attempts:
+            out.append(
+                Finding(
+                    "gap_state",
+                    "critical",
+                    f"gap:{gap_id}",
+                    f"start-failed|{signature_window}",
+                    {
+                        **base,
+                        "reason": (
+                            f"workload start failed {attempts} time(s); the protected "
+                            f"serve did not come back: {str(gap.get('last_error') or '')[:200]}"
+                        ),
+                    },
+                )
+            )
+            continue
+        if state == "failed":
+            out.append(
+                Finding(
+                    "gap_state",
+                    "warn",
+                    f"gap:{gap_id}",
+                    f"failed|{signature_window}",
+                    {
+                        **base,
+                        "reason": (
+                            "workload stop did not prove it gone; the fence still "
+                            f"protects: {str(gap.get('last_error') or '')[:200]}"
+                        ),
+                    },
+                )
+            )
+            continue
+        if state == "opening":
+            started = gap.get("window_start_at")
+            age = now - float(started) if started is not None else 0.0
+            if age > GAP_OPENING_STUCK_S:
+                out.append(
+                    Finding(
+                        "gap_state",
+                        "warn",
+                        f"gap:{gap_id}",
+                        f"opening-stuck|{signature_window}",
+                        {
+                            **base,
+                            "age_s": int(age),
+                            "reason": f"gap has been opening for {int(age)}s",
+                        },
+                    )
+                )
+            continue
+        if state == "closing":
+            draining = sorted(set(loans.get(gap_id, [])))
+            if not draining:
+                continue
+            end = gap.get("window_end_at")
+            wait = max(0.0, now - float(end)) if end is not None else 0.0
+            out.append(
+                Finding(
+                    "gap_state",
+                    "warn" if wait > drain_bound else "info",
+                    f"gap:{gap_id}",
+                    f"draining|{signature_window}",
+                    {
+                        **base,
+                        "drain_wait_s": int(wait),
+                        "leases": draining,
+                        "reason": (
+                            f"gap closed its window {int(wait)}s ago; "
+                            f"{len(draining)} loaned lease(s) still drain"
+                        ),
+                    },
+                )
+            )
+            continue
+        if state == "open":
+            end = gap.get("window_end_at")
+            if end is None:
+                end = gap.get("end_at")
+            if end is not None and now >= float(end):
+                overdue = max(0.0, now - float(end))
+                out.append(
+                    Finding(
+                        "gap_state",
+                        "warn",
+                        f"gap:{gap_id}",
+                        f"stuck-open|{signature_window}",
+                        {
+                            **base,
+                            "overdue_s": int(overdue),
+                            "reason": (
+                                f"gap is still open {int(overdue)}s past its window; "
+                                "placement is already refused"
+                            ),
+                        },
+                    )
+                )
+    for entry in snapshot.get("gap_audit_log") or []:
+        if str(entry.get("action")) != "missed":
+            continue
+        ended = entry.get("scheduled_end")
+        stamped = _epoch(entry.get("ts"))
+        if ended is not None:
+            if now - float(ended) > GAP_MISSED_RETENTION_S:
+                continue
+        elif stamped and now - stamped > GAP_MISSED_RETENTION_S:
+            continue
+        out.append(
+            Finding(
+                "gap_state",
+                "info",
+                f"gap:{entry.get('gap_id')}",
+                f"missed|{entry.get('scheduled_start')}",
+                {
+                    "gap_id": str(entry.get("gap_id") or ""),
+                    "fence_lease_id": str(entry.get("fence_lease_id") or ""),
+                    "scheduled_start": entry.get("scheduled_start"),
+                    "scheduled_end": ended,
+                    "observed_at": entry.get("observed_at"),
+                    "reason": "a booked window elapsed without opening; the fence protected",
+                },
+            )
+        )
+    return out
+
+
 DETECTORS = (
     stalled_item,
     dead_run,
@@ -1114,6 +1287,7 @@ DETECTORS = (
     role_default_fallback,
     role_default_missing,
     stage_budgets_unconfigured,
+    gap_state,
 )
 
 
