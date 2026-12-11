@@ -2754,6 +2754,14 @@ class FactoryAPI:
             if it.id in leaves
         )
         nodes, edges, unreachable = dag.place(nodes, edges)
+        nodes.sort(key=lambda node: str(node.get("id") or ""))
+        edges.sort(
+            key=lambda edge: (
+                str(edge.get("blocker_id") or ""),
+                str(edge.get("blocked_id") or ""),
+                str(edge.get("kind") or ""),
+            )
+        )
         return {
             "machines": machines,
             "nodes": nodes,
