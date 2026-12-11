@@ -372,10 +372,8 @@ SUPPORT_TRANSIENT_ERRORS = frozenset(
 
 
 def count_free_nodes(db: FactoryDB) -> int:
-    """Nodes that are reachable and hold no active lease or fence."""
-    held: set[str] = set()
-    for lease in db.list_active_leases():
-        held.update(lease.node_ids)
+    """Nodes that are reachable and hold no unreleased lease (gaps excepted)."""
+    held = db.held_node_ids(time.time())
     return sum(
         1
         for node in db.list_nodes()

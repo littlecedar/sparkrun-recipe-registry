@@ -12,7 +12,9 @@ from pathlib import Path
 
 from autofactory.config import load_fleet_config
 from autofactory.db import GATE_PASS_CACHE_CAP, SCHEMA_VERSION, FactoryDB
+from autofactory.gaps import GapValidationError
 from autofactory.models import (
+    GapState,
     ConflictError,
     CycleError,
     FenceAction,
@@ -2192,7 +2194,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 22)
+            self.assertEqual(SCHEMA_VERSION, 23)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2415,7 +2417,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 22)
+        self.assertEqual(SCHEMA_VERSION, 23)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -2510,7 +2512,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 22)
+            self.assertEqual(SCHEMA_VERSION, 23)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
@@ -2589,7 +2591,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 22)
+            self.assertEqual(SCHEMA_VERSION, 23)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
@@ -2626,7 +2628,7 @@ class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 22)
+        self.assertEqual(SCHEMA_VERSION, 23)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -2681,7 +2683,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 22)
+            self.assertEqual(SCHEMA_VERSION, 23)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"
@@ -2705,6 +2707,207 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
             self.assertIn("holder_proc", columns)
         finally:
             migrated.close()
+
+
+class FenceGapSchemaTests(FactoryDBTestBase):
+    """Schema 23 adds fence gaps, their append-only audit, and the workload record."""
+
+    _WORKLOAD = {
+        "kind": "container",
+        "name": "spark-serve",
+        "stop": "docker stop spark-serve",
+        "gone_check": "docker ps -q -f name=spark-serve",
+        "start": "docker start spark-serve",
+        "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+    }
+
+    def _fence(self, *, workload_spec: dict[str, object] | None = None):
+        self._seed_nodes()
+        return self.db.create_lease(
+            lease_id="fence-30",
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=["node-30"],
+            permanent=True,
+            workload="production-serve",
+            workload_spec=self._WORKLOAD if workload_spec is None else workload_spec,
+            reason="keeps the serve",
+            now=100.0,
+        )
+
+    def _gap(self, *, start_at: float = 600.0, end_at: float = 1200.0):
+        return self.db.create_gap(
+            fence_lease_id="fence-30",
+            start_at=start_at,
+            end_at=end_at,
+            reason="nightly window",
+            creator="operator",
+        )
+
+    def test_a_fresh_schema_has_both_tables_the_column_and_the_triggers(self) -> None:
+        tables = {
+            str(row["name"])
+            for row in self.db._conn().execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        self.assertIn("fence_gaps", tables)
+        self.assertIn("fence_gap_audit", tables)
+        lease_columns = {
+            str(row["name"])
+            for row in self.db._conn().execute("PRAGMA table_info(leases)").fetchall()
+        }
+        self.assertIn("workload_json", lease_columns)
+        gap_columns = {
+            str(row["name"])
+            for row in self.db._conn().execute("PRAGMA table_info(fence_gaps)").fetchall()
+        }
+        for name in (
+            "fence_lease_id",
+            "start_at",
+            "end_at",
+            "weekdays_json",
+            "recur_start",
+            "recur_end",
+            "timezone",
+            "recur_until",
+            "cancelled_at",
+            "state",
+            "window_start_at",
+            "window_end_at",
+            "window_opened_at",
+            "window_closed_at",
+            "last_error",
+        ):
+            self.assertIn(name, gap_columns)
+        triggers = {
+            str(row["name"])
+            for row in self.db._conn().execute(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+            ).fetchall()
+        }
+        for name in (
+            "trg_fence_gap_audit_no_update",
+            "trg_fence_gap_audit_no_delete",
+        ):
+            self.assertIn(name, triggers)
+
+    def test_the_migration_row_is_written_once(self) -> None:
+        self.db.initialize()
+        rows = self.db._conn().execute(
+            "SELECT description FROM schema_migrations WHERE version = 23"
+        ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            rows[0][0], "add fence gaps and the fence workload record"
+        )
+
+    def test_a_v22_database_gains_the_column_and_the_tables(self) -> None:
+        seed_path = self.root / "v22.db"
+        seed = FactoryDB(seed_path)
+        seed.initialize()
+        seed.close()
+
+        raw = sqlite3.connect(str(seed_path))
+        try:
+            raw.execute("DROP TABLE fence_gap_audit")
+            raw.execute("DROP TABLE fence_gaps")
+            raw.execute("ALTER TABLE leases DROP COLUMN workload_json")
+            raw.execute("DELETE FROM schema_migrations WHERE version >= 23")
+            raw.commit()
+            columns = {
+                str(row[1]) for row in raw.execute("PRAGMA table_info(leases)")
+            }
+            self.assertNotIn("workload_json", columns, "the fixture must be true v22 shape")
+        finally:
+            raw.close()
+
+        migrated = FactoryDB(seed_path)
+        try:
+            migrated.initialize()
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
+            columns = {
+                str(row["name"])
+                for row in migrated._conn().execute("PRAGMA table_info(leases)").fetchall()
+            }
+            self.assertIn("workload_json", columns)
+            tables = {
+                str(row["name"])
+                for row in migrated._conn().execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            self.assertIn("fence_gaps", tables)
+            self.assertIn("fence_gap_audit", tables)
+            rows = migrated._conn().execute(
+                "SELECT description FROM schema_migrations WHERE version = 23"
+            ).fetchall()
+            self.assertEqual(len(rows), 1)
+        finally:
+            migrated.close()
+
+    def test_gap_audit_triggers_abort_update_and_delete(self) -> None:
+        self._fence()
+        self._gap()
+        raw_conn = sqlite3.connect(str(self.db_path))
+        try:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                raw_conn.execute("UPDATE fence_gap_audit SET detail = 'rewritten'")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                raw_conn.execute("DELETE FROM fence_gap_audit")
+        finally:
+            raw_conn.close()
+
+    def test_a_gap_is_refused_with_no_workload(self) -> None:
+        self._fence(workload_spec={})
+        with self.assertRaises(GapValidationError) as caught:
+            self._gap()
+        self.assertEqual(caught.exception.reason, "no-workload")
+
+    def test_creating_a_lease_under_an_open_gap_writes_the_loan_row(self) -> None:
+        self._fence()
+        gap = self._gap()
+        self.db.set_gap_state(
+            gap.id,
+            GapState.OPEN,
+            window_start_at=gap.start_at,
+            window_end_at=gap.end_at,
+        )
+        lease = self.db.create_lease(
+            lease_id="loan-1",
+            holder="worker",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-30"],
+            expires_at=1500.0,
+            now=700.0,
+            actor="executor",
+        )
+        audit = self.db.list_gap_audit_log(gap_id=gap.id)
+        loans = [entry for entry in audit if entry.action.value == "loan"]
+        self.assertEqual(len(loans), 1)
+        self.assertEqual(loans[0].lease_id, lease.id)
+        self.assertEqual(loans[0].node_ids, ("node-30",))
+        self.assertEqual(loans[0].scheduled_start, gap.start_at)
+        # A replayed sweep step is a no-op thanks to the partial unique index.
+        self.db.append_gap_audit(gap.id, "opening", scheduled_start=gap.start_at)
+        self.db.append_gap_audit(gap.id, "opening", scheduled_start=gap.start_at)
+        openings = [
+            entry
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action.value == "opening"
+        ]
+        self.assertEqual(len(openings), 1)
+
+    def test_a_lease_on_a_fenced_node_is_refused_without_an_open_gap(self) -> None:
+        self._fence()
+        with self.assertRaisesRegex(ConflictError, "already held by fence"):
+            self.db.create_lease(
+                holder="worker",
+                purpose=LeasePurpose.BENCHMARK,
+                node_ids=["node-30"],
+                expires_at=1500.0,
+                now=700.0,
+            )
 
 
 if __name__ == "__main__":

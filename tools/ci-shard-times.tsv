@@ -192,6 +192,7 @@ ms	tests	kind	unit
 26779	67	module	tests.test_db
 506	1	class	tests.test_db.DismissedColumnUpgradeTests
 184	3	class	tests.test_db.EventRetentionTests
+600	7	class	tests.test_db.FenceGapSchemaTests
 3394	5	class	tests.test_db.GatePassCacheTests
 566	1	class	tests.test_db.MergeLockSignatureMigrationTests
 9438	25	class	tests.test_db.NegativeControls
@@ -216,6 +217,7 @@ ms	tests	kind	unit
 1421	21	module	tests.test_executor
 6005	2	module	tests.test_fd_budget
 796	13	module	tests.test_fleet
+700	7	module	tests.test_gaps
 306	46	module	tests.test_gates
 11353	23	module	tests.test_gc
 759	1	class	tests.test_gc.AuditSurvivalTests

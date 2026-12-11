@@ -1,0 +1,349 @@
+"""Pure gap logic: window math, the lift rule, and fail-closed validation.
+
+A gap is a booked window in which one permanent fence's nodes may be handed to
+queued work.  This module owns everything that can be decided without the
+database: when a recurrence's windows fall, whether a gap lifts its fence at an
+instant, and whether a gap or a fence workload record is well-formed.
+
+DST policy.  Recurrence is evaluated in the gap's own timezone as local
+wall-clock intervals, and each endpoint is resolved with ``fold=0``.  A window
+that crosses a daylight-saving transition keeps its wall-clock endpoints, so
+its real duration differs by an hour on that date, and a nonexistent local
+time resolves to the instant the zone maps it to.  The stored anchor start/end
+are absolute seconds and must agree with this same resolution.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from datetime import date as _date
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .models import Gap, GapState, Lease, LeasePurpose
+
+# A window shorter than this is refused; the one-minute sweep may open a
+# window about a minute late, so shorter bookings cannot be honoured.
+GAP_MIN_WINDOW_S = 300.0
+
+GAP_KEYS: frozenset[str] = frozenset(
+    {
+        "start_at",
+        "end_at",
+        "weekdays",
+        "recur_start",
+        "recur_end",
+        "timezone",
+        "recur_until",
+        "reason",
+        "creator",
+    }
+)
+
+# Every stop and start names exactly one task, unit or container.
+WORKLOAD_KINDS: frozenset[str] = frozenset({"sparkrun", "systemd", "container"})
+WORKLOAD_KEYS: frozenset[str] = frozenset(
+    {"kind", "name", "stop", "gone_check", "start", "healthy_check", "port"}
+)
+WORKLOAD_COMMANDS: tuple[tuple[str, str], ...] = (
+    ("stop", "no-stop"),
+    ("gone_check", "no-gone-check"),
+    ("start", "no-start"),
+    ("healthy_check", "no-healthy-check"),
+)
+
+
+class GapValidationError(ValueError):
+    """A refused gap or workload record; ``reason`` is the stable refusal code."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _refuse(reason: str) -> None:
+    raise GapValidationError(reason)
+
+
+def _parse_hhmm(value: Any) -> int | None:
+    """Minutes after local midnight for ``HH:MM``, or ``None`` when malformed."""
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split(":")
+    if len(parts) != 2 or not all(part.isdigit() for part in parts):
+        return None
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23) or not (0 <= minute <= 59):
+        return None
+    return hour * 60 + minute
+
+
+def _local_datetime(day: _date, minutes: int, tz: ZoneInfo) -> datetime:
+    hour, minute = divmod(minutes, 60)
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz)
+
+
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise GapValidationError("bad-timezone") from exc
+
+
+def _occurrence(gap: Gap, day: _date, tz: ZoneInfo) -> tuple[float, float] | None:
+    """The window a recurrence schedules on local ``day``, if it is in range."""
+    if day.weekday() not in gap.weekdays:
+        return None
+    start_min = _parse_hhmm(gap.recur_start)
+    end_min = _parse_hhmm(gap.recur_end)
+    if start_min is None or end_min is None:
+        return None
+    start_dt = _local_datetime(day, start_min, tz)
+    end_day = day + timedelta(days=1) if end_min <= start_min else day
+    end_dt = _local_datetime(end_day, end_min, tz)
+    start_abs = start_dt.timestamp()
+    end_abs = end_dt.timestamp()
+    if end_abs <= start_abs:
+        return None
+    if start_abs < gap.start_at - 1.0:
+        return None
+    if gap.recur_until is not None and start_abs > gap.recur_until + 1.0:
+        return None
+    return (start_abs, end_abs)
+
+
+def window_at(gap: Gap, at: float) -> tuple[float, float] | None:
+    """The scheduled window containing ``at`` (start inclusive, end exclusive)."""
+    if gap.is_cancelled:
+        return None
+    if not gap.weekdays:
+        return (gap.start_at, gap.end_at) if gap.start_at <= at < gap.end_at else None
+    tz = _zone(gap.timezone)
+    local_day = datetime.fromtimestamp(at, tz).date()
+    for offset in (0, 1):
+        window = _occurrence(gap, local_day - timedelta(days=offset), tz)
+        if window is not None and window[0] <= at < window[1]:
+            return window
+    return None
+
+
+def next_window(gap: Gap, at: float) -> tuple[float, float] | None:
+    """The first window that starts after ``at``, or ``None`` when none remains."""
+    if gap.is_cancelled:
+        return None
+    if not gap.weekdays:
+        return (gap.start_at, gap.end_at) if gap.start_at > at else None
+    tz = _zone(gap.timezone)
+    local_day = datetime.fromtimestamp(at, tz).date()
+    for offset in range(8):
+        window = _occurrence(gap, local_day + timedelta(days=offset), tz)
+        if window is not None and window[0] > at:
+            return window
+    return None
+
+
+def _previous_window(gap: Gap, at: float) -> tuple[float, float] | None:
+    """The latest window that ended at or before ``at``."""
+    if not gap.weekdays:
+        return (gap.start_at, gap.end_at) if gap.end_at <= at else None
+    tz = _zone(gap.timezone)
+    local_day = datetime.fromtimestamp(at, tz).date()
+    for offset in range(8):
+        window = _occurrence(gap, local_day - timedelta(days=offset), tz)
+        if window is not None and window[1] <= at:
+            return window
+    return None
+
+
+def gap_lifts(gap: Gap, at: float) -> bool:
+    """Whether this gap lifts its fence at ``at``.
+
+    Exactly three conditions: not cancelled, recorded state ``open``, and ``at``
+    inside a scheduled window.  Opening requires the recorded state, so a
+    window on the clock alone never lifts; ``at`` past the end never lifts.
+    """
+    return (
+        not gap.is_cancelled
+        and gap.state is GapState.OPEN
+        and window_at(gap, at) is not None
+    )
+
+
+def gap_has_future_window(gap: Gap, at: float) -> bool:
+    """Whether a window is still scheduled at or after ``at`` (open or upcoming)."""
+    return window_at(gap, at) is not None or next_window(gap, at) is not None
+
+
+def window_missed(gap: Gap, at: float) -> tuple[float, float] | None:
+    """The latest window that elapsed before ``at`` without being recorded.
+
+    Only an idle or failed gap can miss a window: one that is opening, open or
+    closing is being handled.  The sweep records the window once, so a window
+    already noted on ``window_end_at`` is not reported again.
+    """
+    if gap.is_cancelled or gap.state not in (GapState.IDLE, GapState.FAILED):
+        return None
+    if window_at(gap, at) is not None:
+        return None
+    window = _previous_window(gap, at)
+    if window is None:
+        return None
+    if gap.window_end_at is not None and gap.window_end_at >= window[1] - 1.0:
+        return None
+    return window
+
+
+def validate_workload(spec: Any) -> dict[str, Any]:
+    """Validate a fence workload record, returning its normalized form.
+
+    One task, unit or exact container name; every command names that one thing.
+    """
+    if not spec or not isinstance(spec, Mapping):
+        _refuse("no-workload")
+    unknown = sorted(str(key) for key in spec if key not in WORKLOAD_KEYS)
+    if unknown:
+        _refuse(f"unknown-key:{unknown[0]}")
+    kind = str(spec.get("kind") or "").strip()
+    if kind not in WORKLOAD_KINDS:
+        _refuse("bad-kind")
+    name = str(spec.get("name") or "").strip()
+    if not name:
+        _refuse("no-name")
+    normalized: dict[str, Any] = {"kind": kind, "name": name}
+    for field_name, reason in WORKLOAD_COMMANDS:
+        command = str(spec.get(field_name) or "").strip()
+        if not command:
+            _refuse(reason)
+        normalized[field_name] = command
+    port = spec.get("port")
+    if port is not None:
+        if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+            _refuse("bad-port")
+        normalized["port"] = port
+    return normalized
+
+
+def validate_gap(
+    raw: Mapping[str, Any],
+    *,
+    fence: Lease | None,
+    workload_spec: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Validate a gap request fail-closed, returning its normalized fields."""
+    unknown = sorted(str(key) for key in raw if key not in GAP_KEYS)
+    if unknown:
+        _refuse(f"unknown-key:{unknown[0]}")
+    if fence is None:
+        _refuse("fence-missing")
+    if fence.purpose is not LeasePurpose.FENCE:
+        _refuse("fence-not-a-fence")
+    if fence.released_at:
+        _refuse("fence-released")
+    validate_workload(workload_spec)
+
+    reason = str(raw.get("reason") or "").strip()
+    if not reason:
+        _refuse("no-reason")
+    creator = str(raw.get("creator") or "").strip()
+    if not creator:
+        _refuse("no-creator")
+
+    start_raw = raw.get("start_at")
+    end_raw = raw.get("end_at")
+    if start_raw is None or end_raw is None:
+        _refuse("missing-window")
+    if (
+        isinstance(start_raw, bool)
+        or isinstance(end_raw, bool)
+        or not isinstance(start_raw, (int, float))
+        or not isinstance(end_raw, (int, float))
+        or not math.isfinite(float(start_raw))
+        or not math.isfinite(float(end_raw))
+    ):
+        _refuse("bad-window")
+    start_at = float(start_raw)
+    end_at = float(end_raw)
+    if end_at <= start_at:
+        _refuse("end-not-after-start")
+    if end_at - start_at < GAP_MIN_WINDOW_S:
+        _refuse("window-too-short")
+
+    weekdays_raw = raw.get("weekdays")
+    recur_start_raw = raw.get("recur_start")
+    recur_end_raw = raw.get("recur_end")
+    timezone_raw = raw.get("timezone")
+    recur_until_raw = raw.get("recur_until")
+    recurrence = (
+        weekdays_raw,
+        recur_start_raw,
+        recur_end_raw,
+        timezone_raw,
+    )
+    given = sum(1 for value in recurrence if value not in (None, "", [], ()))
+    weekdays: list[int] = []
+    recur_start = ""
+    recur_end = ""
+    timezone_name = ""
+    recur_until: float | None = None
+    if given:
+        if given != len(recurrence):
+            _refuse("incomplete-recurrence")
+        if not isinstance(weekdays_raw, (list, tuple)) or not weekdays_raw:
+            _refuse("bad-weekday")
+        for value in weekdays_raw:
+            if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= 6):
+                _refuse("bad-weekday")
+            if value in weekdays:
+                _refuse("bad-weekday")
+            weekdays.append(value)
+        recur_start = str(recur_start_raw or "").strip()
+        recur_end = str(recur_end_raw or "").strip()
+        if _parse_hhmm(recur_start) is None or _parse_hhmm(recur_end) is None:
+            _refuse("bad-time")
+        timezone_name = str(timezone_raw or "").strip()
+        tz = _zone(timezone_name)
+        if recur_until_raw is not None:
+            if (
+                isinstance(recur_until_raw, bool)
+                or not isinstance(recur_until_raw, (int, float))
+                or not math.isfinite(float(recur_until_raw))
+            ):
+                _refuse("bad-until")
+            recur_until = float(recur_until_raw)
+            if recur_until < start_at - 1.0:
+                _refuse("bad-until")
+        draft = Gap(
+            id="",
+            fence_lease_id=fence.id,
+            start_at=start_at,
+            end_at=end_at,
+            reason=reason,
+            creator=creator,
+            weekdays=tuple(weekdays),
+            recur_start=recur_start,
+            recur_end=recur_end,
+            timezone=timezone_name,
+            recur_until=recur_until,
+        )
+        anchor_day = datetime.fromtimestamp(start_at, tz).date()
+        anchor = _occurrence(draft, anchor_day, tz)
+        if (
+            anchor is None
+            or abs(anchor[0] - start_at) > 1.0
+            or abs(anchor[1] - end_at) > 1.0
+        ):
+            _refuse("anchor-mismatch")
+
+    return {
+        "start_at": start_at,
+        "end_at": end_at,
+        "weekdays": tuple(weekdays),
+        "recur_start": recur_start,
+        "recur_end": recur_end,
+        "timezone": timezone_name,
+        "recur_until": recur_until,
+        "reason": reason,
+        "creator": creator,
+    }

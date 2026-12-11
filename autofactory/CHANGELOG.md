@@ -9,6 +9,15 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Fences can book gaps. Schema 23 adds `fence_gaps`, an append-only `fence_gap_audit`
+  whose UPDATE and DELETE are blocked by triggers, and `leases.workload_json` for the
+  workload a fence protects; an existing database gains the column and both tables on
+  initialize. A gap lifts its fence only while it is open and inside its scheduled
+  window (one-time, or a weekday recurrence in a named timezone with cross-midnight
+  allowed), so every placement path now asks one store helper, and a reservation may
+  name a fenced node only when a gap is scheduled for that fence. Creating a gap on a
+  fence with no recorded workload is refused with `no-workload`.
+
 - Reservations and permanent fences rank by origin first: an operator hold (CLI `fleet reserve` /
   `fleet fence`, or the board forms) outranks every agent hold (an item's own claim); inside a class
   the order stays requested node count descending, then request time ascending, then id. Both are

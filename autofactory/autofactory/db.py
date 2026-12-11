@@ -27,6 +27,7 @@ from typing import Any, Iterator, Mapping
 
 from .config import FleetConfig
 from . import repin
+from .gaps import gap_lifts, validate_gap, validate_workload, window_at
 from .models import (
     ORIGINS,
     RESOLVED_GATE_STATUSES,
@@ -41,6 +42,10 @@ from .models import (
     Event,
     FenceAction,
     FenceAuditEntry,
+    Gap,
+    GapAuditAction,
+    GapAuditEntry,
+    GapState,
     Gate,
     GateStatus,
     GateType,
@@ -77,7 +82,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -342,6 +347,7 @@ CREATE TABLE IF NOT EXISTS leases (
   node_ids_json TEXT NOT NULL,
   permanent INTEGER NOT NULL DEFAULT 0 CHECK(permanent IN (0,1)),
   workload TEXT NOT NULL DEFAULT '',
+  workload_json TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL DEFAULT '',
   window_name TEXT NOT NULL DEFAULT '',
   guardrail_proof_json TEXT NOT NULL DEFAULT '[]',
@@ -409,6 +415,71 @@ BEFORE DELETE ON fence_audit_log
 BEGIN
   SELECT RAISE(ABORT, 'fence_audit_log is append-only');
 END;
+
+CREATE TABLE IF NOT EXISTS fence_gaps (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  fence_lease_id TEXT NOT NULL REFERENCES leases(id),
+  start_at REAL NOT NULL,
+  end_at REAL NOT NULL,
+  weekdays_json TEXT NOT NULL DEFAULT '[]',
+  recur_start TEXT NOT NULL DEFAULT '',
+  recur_end TEXT NOT NULL DEFAULT '',
+  timezone TEXT NOT NULL DEFAULT '',
+  recur_until REAL,
+  reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+  creator TEXT NOT NULL CHECK(length(trim(creator)) > 0),
+  created_at TEXT NOT NULL,
+  cancelled_at TEXT NOT NULL DEFAULT '',
+  cancel_reason TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'idle'
+    CHECK(state IN ('idle','opening','open','closing','failed')),
+  window_start_at REAL,
+  window_end_at REAL,
+  window_opened_at TEXT NOT NULL DEFAULT '',
+  window_closed_at TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT ''
+);
+
+-- One live schedule per fence: this also guarantees windows never overlap.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gaps_live_fence
+  ON fence_gaps(fence_lease_id) WHERE cancelled_at = '';
+CREATE INDEX IF NOT EXISTS idx_fence_gaps_state ON fence_gaps(state, cancelled_at);
+
+CREATE TABLE IF NOT EXISTS fence_gap_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  gap_id TEXT NOT NULL,
+  fence_lease_id TEXT NOT NULL,
+  action TEXT NOT NULL CHECK(
+    action IN ('created','cancelled','opening','opened','failed',
+               'closing','closed','close_failed','loan','missed')
+  ),
+  scheduled_start REAL,
+  scheduled_end REAL,
+  observed_at TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  actor TEXT NOT NULL DEFAULT '',
+  lease_id TEXT NOT NULL DEFAULT '',
+  node_ids_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_fence_gap_audit_no_update
+BEFORE UPDATE ON fence_gap_audit
+BEGIN
+  SELECT RAISE(ABORT, 'fence_gap_audit is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fence_gap_audit_no_delete
+BEFORE DELETE ON fence_gap_audit
+BEGIN
+  SELECT RAISE(ABORT, 'fence_gap_audit is append-only');
+END;
+
+-- One record per lifecycle step per window makes a retried sweep idempotent;
+-- loan rows are exempt because one window may lend the node to several jobs.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gap_audit_once
+  ON fence_gap_audit(gap_id, action, scheduled_start)
+  WHERE scheduled_start IS NOT NULL AND action != 'loan';
 
 """
     + _STAGE_RUNS_TABLE_DDL.replace("{table}", "stage_runs")
@@ -737,6 +808,7 @@ def _row_to_lease(row: sqlite3.Row) -> Lease:
         node_ids=tuple(str(n) for n in _load_json_list(row["node_ids_json"])),
         permanent=bool(row["permanent"]),
         workload=row["workload"],
+        workload_spec=_load_json_dict(row["workload_json"]),
         reason=row["reason"],
         window_name=row["window_name"],
         guardrail_proof=tuple(_load_json_list(row["guardrail_proof_json"])),
@@ -799,6 +871,52 @@ def _row_to_fence_audit(row: sqlite3.Row) -> FenceAuditEntry:
         workload=row["workload"],
         reason=row["reason"],
         forced=bool(row["forced"]),
+    )
+
+
+def _row_to_gap(row: sqlite3.Row) -> Gap:
+    return Gap(
+        id=row["id"],
+        fence_lease_id=row["fence_lease_id"],
+        start_at=float(row["start_at"]),
+        end_at=float(row["end_at"]),
+        reason=row["reason"],
+        creator=row["creator"],
+        created_at=row["created_at"],
+        weekdays=tuple(int(day) for day in _load_json_list(row["weekdays_json"])),
+        recur_start=row["recur_start"],
+        recur_end=row["recur_end"],
+        timezone=row["timezone"],
+        recur_until=None if row["recur_until"] is None else float(row["recur_until"]),
+        cancelled_at=row["cancelled_at"],
+        cancel_reason=row["cancel_reason"],
+        state=GapState(row["state"]),
+        window_start_at=None
+        if row["window_start_at"] is None
+        else float(row["window_start_at"]),
+        window_end_at=None if row["window_end_at"] is None else float(row["window_end_at"]),
+        window_opened_at=row["window_opened_at"],
+        window_closed_at=row["window_closed_at"],
+        last_error=row["last_error"],
+    )
+
+
+def _row_to_gap_audit(row: sqlite3.Row) -> GapAuditEntry:
+    return GapAuditEntry(
+        id=int(row["id"]),
+        gap_id=row["gap_id"],
+        fence_lease_id=row["fence_lease_id"],
+        ts=row["ts"],
+        action=GapAuditAction(row["action"]),
+        scheduled_start=None
+        if row["scheduled_start"] is None
+        else float(row["scheduled_start"]),
+        scheduled_end=None if row["scheduled_end"] is None else float(row["scheduled_end"]),
+        observed_at=row["observed_at"],
+        detail=row["detail"],
+        actor=row["actor"],
+        lease_id=row["lease_id"],
+        node_ids=tuple(str(n) for n in _load_json_list(row["node_ids_json"])),
     )
 
 
@@ -1316,6 +1434,10 @@ class FactoryDB:
                     "UPDATE leases SET origin = 'operator' "
                     "WHERE purpose = 'fence' AND holder = 'operator'"
                 )
+            if "workload_json" not in lease_cols:
+                c.execute(
+                    "ALTER TABLE leases ADD COLUMN workload_json TEXT NOT NULL DEFAULT ''"
+                )
             stage_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(stage_runs)").fetchall()
             }
@@ -1539,6 +1661,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (22, now_iso, "add origin to fleet holds and queued fence requests"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (23, now_iso, "add fence gaps and the fence workload record"),
             )
 
     def close_thread_connection(self) -> None:
@@ -4940,6 +5069,7 @@ class FactoryDB:
         lease_id: str | None = None,
         permanent: bool = False,
         workload: str = "",
+        workload_spec: Mapping[str, Any] | None = None,
         reason: str = "",
         window_name: str = "",
         guardrail_proof: list[dict[str, Any]] | None = None,
@@ -4985,39 +5115,36 @@ class FactoryDB:
                 if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
                     raise NotFoundError(f"cannot attach lease to unknown item: {item_id!r}")
 
-            # Fail closed: any unreleased lease (live, fenced, or expired-unreaped)
-            # holds its nodes until explicitly released or reaped and expired.
-            unreleased_rows = conn.execute(
-                "SELECT * FROM leases WHERE released_at = ''"
-            ).fetchall()
+            # Fail closed: one helper decides which nodes placement may not
+            # take, so every path agrees and an open gap is the only exception.
             requested_set = set(ordered_nodes)
-            for existing_row in unreleased_rows:
-                existing = _row_to_lease(existing_row)
-                overlap = sorted(requested_set.intersection(existing.node_ids))
-                if overlap:
-                    state_note = (
-                        "expired-unreaped"
-                        if (
-                            not existing.permanent
-                            and existing.expires_at is not None
-                            and existing.expires_at <= check_now
-                        )
-                        else existing.purpose.value
+            holds = self._blocked_holds(check_now, conn=conn)
+            overlap = sorted(requested_set.intersection(holds))
+            if overlap:
+                existing = holds[overlap[0]]
+                state_note = (
+                    "expired-unreaped"
+                    if (
+                        not existing.permanent
+                        and existing.expires_at is not None
+                        and existing.expires_at <= check_now
                     )
-                    raise ConflictError(
-                        f"node(s) {', '.join(overlap)} already held by {state_note} "
-                        f"lease {existing.id!r} (holder={existing.holder!r})"
-                    )
+                    else existing.purpose.value
+                )
+                raise ConflictError(
+                    f"node(s) {', '.join(overlap)} already held by {state_note} "
+                    f"lease {existing.id!r} (holder={existing.holder!r})"
+                )
 
             try:
                 conn.execute(
                     """
                     INSERT INTO leases (
                       id, item_id, holder, purpose, node_ids_json, permanent,
-                      workload, reason, window_name, guardrail_proof_json,
-                      launch_meta_json, acquired_at, expires_at, released_at,
-                      release_reason, origin
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?)
+                      workload, workload_json, reason, window_name,
+                      guardrail_proof_json, launch_meta_json, acquired_at,
+                      expires_at, released_at, release_reason, origin
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?)
                     """,
                     (
                         resolved_id,
@@ -5027,6 +5154,9 @@ class FactoryDB:
                         _dump_json(list(ordered_nodes)),
                         1 if permanent else 0,
                         workload,
+                        _dump_json(
+                            validate_workload(workload_spec) if workload_spec else {}
+                        ),
                         reason,
                         window_name,
                         _dump_json(guardrail_proof or []),
@@ -5075,6 +5205,14 @@ class FactoryDB:
                         "node_ids": list(ordered_nodes),
                         "expires_at": expires_at,
                     },
+                )
+                self._record_gap_loans(
+                    conn,
+                    lease_id=resolved_id,
+                    node_ids=ordered_nodes,
+                    at=check_now,
+                    observed_at=acquired_at,
+                    actor=event_actor,
                 )
 
             row = conn.execute("SELECT * FROM leases WHERE id = ?", (resolved_id,)).fetchone()
@@ -5588,6 +5726,360 @@ class FactoryDB:
             "SELECT * FROM fence_audit_log ORDER BY id ASC"
         ).fetchall()
         return [_row_to_fence_audit(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Fence gaps: booked windows that lift one fence
+    # ------------------------------------------------------------------
+
+    def _lifted_fence_ids(
+        self, at: float, *, conn: sqlite3.Connection | None = None
+    ) -> set[str]:
+        """Fences whose open gap covers ``at`` (cancelled and non-open never lift)."""
+        c = self._conn() if conn is None else conn
+        rows = c.execute(
+            "SELECT * FROM fence_gaps WHERE cancelled_at = '' AND state = 'open'"
+        ).fetchall()
+        return {
+            gap.fence_lease_id
+            for gap in (_row_to_gap(row) for row in rows)
+            if gap_lifts(gap, at)
+        }
+
+    def _blocked_holds(
+        self, at: float, *, conn: sqlite3.Connection | None = None
+    ) -> dict[str, Lease]:
+        """Every node a placement may not take at ``at``, mapped to its holding lease.
+
+        Fail closed: any unreleased lease holds its nodes (live, fenced, or
+        expired-unreaped) until explicitly released or reaped -- except a fence
+        whose gap is open at ``at``, which steps aside for the window.
+        """
+        c = self._conn() if conn is None else conn
+        lifted = self._lifted_fence_ids(at, conn=c)
+        holds: dict[str, Lease] = {}
+        rows = c.execute("SELECT * FROM leases WHERE released_at = ''").fetchall()
+        for row in rows:
+            lease = _row_to_lease(row)
+            if lease.purpose is LeasePurpose.FENCE and lease.id in lifted:
+                continue
+            for node_id in lease.node_ids:
+                holds[node_id] = lease
+        return holds
+
+    def held_node_ids(self, at: float) -> set[str]:
+        """Nodes no lease releases at ``at``; the one placement-blocking check."""
+        return set(self._blocked_holds(at))
+
+    def _record_gap_loans(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        lease_id: str,
+        node_ids: tuple[str, ...],
+        at: float,
+        observed_at: str,
+        actor: str,
+    ) -> None:
+        """Write one loan row per open gap whose fence lent this lease its nodes."""
+        requested = set(node_ids)
+        rows = conn.execute(
+            "SELECT * FROM fence_gaps WHERE cancelled_at = '' AND state = 'open'"
+        ).fetchall()
+        for row in rows:
+            gap = _row_to_gap(row)
+            if not gap_lifts(gap, at):
+                continue
+            fence_row = conn.execute(
+                "SELECT * FROM leases WHERE id = ?", (gap.fence_lease_id,)
+            ).fetchone()
+            if fence_row is None:
+                continue
+            loaned = requested.intersection(_row_to_lease(fence_row).node_ids)
+            if not loaned:
+                continue
+            window = window_at(gap, at)
+            self._insert_gap_audit(
+                conn,
+                gap.id,
+                gap.fence_lease_id,
+                GapAuditAction.LOAN,
+                scheduled_start=None if window is None else window[0],
+                scheduled_end=None if window is None else window[1],
+                observed_at=observed_at,
+                detail=f"lease {lease_id}",
+                actor=actor,
+                lease_id=lease_id,
+                node_ids=tuple(sorted(loaned)),
+            )
+
+    def fence_blockers(self, at: float) -> list[Lease]:
+        """Fences still protecting their nodes at ``at`` (their gaps are not open)."""
+        lifted = self._lifted_fence_ids(at)
+        return [
+            lease
+            for lease in self.list_leases(include_released=False)
+            if lease.purpose is LeasePurpose.FENCE and lease.id not in lifted
+        ]
+
+    def create_gap(
+        self,
+        *,
+        fence_lease_id: str,
+        start_at: float,
+        end_at: float,
+        reason: str,
+        creator: str,
+        weekdays: tuple[int, ...] | list[int] = (),
+        recur_start: str = "",
+        recur_end: str = "",
+        timezone: str = "",
+        recur_until: float | None = None,
+        gap_id: str | None = None,
+    ) -> Gap:
+        """Book a window on a fence; refuses without a valid, recorded workload."""
+        fence_row = self._conn().execute(
+            "SELECT * FROM leases WHERE id = ?", (fence_lease_id,)
+        ).fetchone()
+        fence = None if fence_row is None else _row_to_lease(fence_row)
+        fields = validate_gap(
+            {
+                "start_at": start_at,
+                "end_at": end_at,
+                "weekdays": list(weekdays),
+                "recur_start": recur_start,
+                "recur_end": recur_end,
+                "timezone": timezone,
+                "recur_until": recur_until,
+                "reason": reason,
+                "creator": creator,
+            },
+            fence=fence,
+            workload_spec=None if fence is None else fence.workload_spec,
+        )
+        resolved_id = gap_id.strip() if gap_id is not None else _new_id("gap")
+        created_at = utc_now_iso()
+        with self.transaction() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO fence_gaps (
+                      id, fence_lease_id, start_at, end_at, weekdays_json,
+                      recur_start, recur_end, timezone, recur_until, reason,
+                      creator, created_at, cancelled_at, cancel_reason, state,
+                      window_start_at, window_end_at, window_opened_at,
+                      window_closed_at, last_error
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 'idle',
+                              NULL, NULL, '', '', '')
+                    """,
+                    (
+                        resolved_id,
+                        fence_lease_id,
+                        fields["start_at"],
+                        fields["end_at"],
+                        _dump_json(list(fields["weekdays"])),
+                        fields["recur_start"],
+                        fields["recur_end"],
+                        fields["timezone"],
+                        fields["recur_until"],
+                        fields["reason"],
+                        fields["creator"],
+                        created_at,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(
+                    f"cannot create gap {resolved_id!r} on fence {fence_lease_id!r}: {exc}"
+                ) from exc
+            self._insert_gap_audit(
+                conn,
+                resolved_id,
+                fence_lease_id,
+                GapAuditAction.CREATED,
+                actor=fields["creator"],
+                detail=fields["reason"],
+            )
+            row = conn.execute("SELECT * FROM fence_gaps WHERE id = ?", (resolved_id,)).fetchone()
+            return _row_to_gap(row)
+
+    def get_gap(self, gap_id: str) -> Gap | None:
+        row = self._conn().execute("SELECT * FROM fence_gaps WHERE id = ?", (gap_id,)).fetchone()
+        return None if row is None else _row_to_gap(row)
+
+    def list_gaps(
+        self, *, fence_lease_id: str | None = None, include_cancelled: bool = True
+    ) -> list[Gap]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if fence_lease_id is not None:
+            clauses.append("fence_lease_id = ?")
+            params.append(fence_lease_id)
+        if not include_cancelled:
+            clauses.append("cancelled_at = ''")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn().execute(
+            f"SELECT * FROM fence_gaps {where} ORDER BY created_at ASC, id ASC",
+            params,
+        ).fetchall()
+        return [_row_to_gap(r) for r in rows]
+
+    def cancel_gap(self, gap_id: str, *, actor: str = "", reason: str = "") -> Gap:
+        """Mark a gap cancelled; the sweep closes an open window on its next tick."""
+        ts = utc_now_iso()
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM fence_gaps WHERE id = ?", (gap_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"gap not found: {gap_id!r}")
+            gap = _row_to_gap(row)
+            if gap.is_cancelled:
+                return gap
+            conn.execute(
+                "UPDATE fence_gaps SET cancelled_at = ?, cancel_reason = ? WHERE id = ?",
+                (ts, reason.strip(), gap_id),
+            )
+            self._insert_gap_audit(
+                conn,
+                gap_id,
+                gap.fence_lease_id,
+                GapAuditAction.CANCELLED,
+                observed_at=ts,
+                detail=reason.strip(),
+                actor=actor.strip() or gap.creator,
+            )
+            updated = conn.execute(
+                "SELECT * FROM fence_gaps WHERE id = ?", (gap_id,)
+            ).fetchone()
+            return _row_to_gap(updated)
+
+    def set_gap_state(
+        self,
+        gap_id: str,
+        state: GapState | str,
+        *,
+        window_start_at: float | None = None,
+        window_end_at: float | None = None,
+        window_opened_at: str | None = None,
+        window_closed_at: str | None = None,
+        last_error: str | None = None,
+    ) -> Gap:
+        """Move a gap along its lifecycle and record the window it is acting on."""
+        state_enum = GapState(state)
+        assignments = ["state = ?"]
+        params: list[Any] = [state_enum.value]
+        for column, value in (
+            ("window_start_at", window_start_at),
+            ("window_end_at", window_end_at),
+            ("window_opened_at", window_opened_at),
+            ("window_closed_at", window_closed_at),
+            ("last_error", last_error),
+        ):
+            if value is not None:
+                assignments.append(f"{column} = ?")
+                params.append(value)
+        params.append(gap_id)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE fence_gaps SET {', '.join(assignments)} WHERE id = ?", params
+            )
+            if cur.rowcount != 1:
+                raise NotFoundError(f"gap not found: {gap_id!r}")
+            row = conn.execute("SELECT * FROM fence_gaps WHERE id = ?", (gap_id,)).fetchone()
+            return _row_to_gap(row)
+
+    def _insert_gap_audit(
+        self,
+        conn: sqlite3.Connection,
+        gap_id: str,
+        fence_lease_id: str,
+        action: GapAuditAction,
+        *,
+        scheduled_start: float | None = None,
+        scheduled_end: float | None = None,
+        observed_at: str = "",
+        detail: str = "",
+        actor: str = "",
+        lease_id: str = "",
+        node_ids: tuple[str, ...] | list[str] = (),
+    ) -> None:
+        # The partial unique index makes a retried sweep step a no-op.
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO fence_gap_audit (
+              ts, gap_id, fence_lease_id, action, scheduled_start, scheduled_end,
+              observed_at, detail, actor, lease_id, node_ids_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                utc_now_iso(),
+                gap_id,
+                fence_lease_id,
+                action.value,
+                scheduled_start,
+                scheduled_end,
+                observed_at,
+                detail,
+                actor,
+                lease_id,
+                _dump_json(list(node_ids)),
+            ),
+        )
+
+    def append_gap_audit(
+        self,
+        gap_id: str,
+        action: GapAuditAction | str,
+        *,
+        scheduled_start: float | None = None,
+        scheduled_end: float | None = None,
+        observed_at: str = "",
+        detail: str = "",
+        actor: str = "",
+        lease_id: str = "",
+        node_ids: tuple[str, ...] | list[str] = (),
+    ) -> GapAuditEntry:
+        """Append one gap lifecycle or loan record, idempotent per window step."""
+        action_enum = GapAuditAction(action)
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM fence_gaps WHERE id = ?", (gap_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"gap not found: {gap_id!r}")
+            gap = _row_to_gap(row)
+            self._insert_gap_audit(
+                conn,
+                gap_id,
+                gap.fence_lease_id,
+                action_enum,
+                scheduled_start=scheduled_start,
+                scheduled_end=scheduled_end,
+                observed_at=observed_at,
+                detail=detail,
+                actor=actor,
+                lease_id=lease_id,
+                node_ids=node_ids,
+            )
+            audit_row = conn.execute(
+                """
+                SELECT * FROM fence_gap_audit
+                WHERE gap_id = ? AND action = ? AND scheduled_start IS ?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (gap_id, action_enum.value, scheduled_start),
+            ).fetchone()
+            return _row_to_gap_audit(audit_row)
+
+    def list_gap_audit_log(self, *, gap_id: str | None = None) -> list[GapAuditEntry]:
+        if gap_id is None:
+            rows = self._conn().execute(
+                "SELECT * FROM fence_gap_audit ORDER BY id ASC"
+            ).fetchall()
+        else:
+            rows = self._conn().execute(
+                "SELECT * FROM fence_gap_audit WHERE gap_id = ? ORDER BY id ASC",
+                (gap_id,),
+            ).fetchall()
+        return [_row_to_gap_audit(r) for r in rows]
+
 
     # ------------------------------------------------------------------
     # Stage Runs
