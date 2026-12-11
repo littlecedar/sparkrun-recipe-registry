@@ -21,11 +21,11 @@ from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
+from textual.widgets import DataTable, Footer, Header, Input, RichLog, Select, Static
 
-from autofactory import receiptlog
+from autofactory import receiptlog, rolepage
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.config import default_state_dir
 from autofactory.db import FactoryDB
@@ -240,11 +240,19 @@ class FactoryTui(App[None]):
     .box { border: round $accent; background: $surface; padding: 1 2; }
     ConfirmScreen { align: center middle; }
     LimitsScreen { align: center middle; }
+    RolesScreen { align: center middle; }
     AutonomyScreen { align: center middle; }
     DetailScreen { align: center middle; }
     #confirm-box { width: 72; max-width: 96%; height: auto; }
     #limits-box { width: 80; max-width: 98%; height: 90%; }
     #limits-table { height: 1fr; }
+    #roles-box { width: 96%; max-width: 140; height: 88%; }
+    #roles-rows { height: 1fr; }
+    #roles-head, #roles-errors, #roles-status { height: auto; }
+    .roles-section { text-style: bold; padding: 1 0 0 0; }
+    .roles-row { height: auto; }
+    .roles-label { width: 1fr; height: auto; }
+    RolesScreen Select { width: 42; }
     #autonomy-box { width: 96%; max-width: 140; height: 88%; }
     #autonomy-table { height: 1fr; }
     #detail-box { width: 90%; max-width: 120; height: 88%; }
@@ -617,6 +625,60 @@ class FactoryTui(App[None]):
         self._ui(self._apply_limits, report)
         self._ui(sink, report, None)
 
+    def open_roles(self) -> None:
+        self._fresh_roles_then_push()
+
+    @work(thread=True, exclusive=True, group="control")
+    def _fresh_roles_then_push(self) -> None:
+        try:
+            report = self.client.request("GET", "/api/roles")
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._push_roles, report)
+
+    def _push_roles(self, report: dict[str, Any]) -> None:
+        if not self.is_running:
+            return
+        screen = next(
+            (row for row in self.screen_stack if isinstance(row, RolesScreen)),
+            None,
+        )
+        if screen is not None:
+            screen.apply(report)
+        else:
+            self.push_screen(RolesScreen(report))
+
+    @work(thread=True, exclusive=True, group="roles-save")
+    def save_roles(
+        self,
+        document: dict[str, Any],
+        sink: Callable[[dict[str, Any] | None, CLIError | None], None],
+    ) -> None:
+        try:
+            report = self.client.request(
+                "PUT", "/api/roles", body={"actor": "tui", "roles": document}
+            )
+        except CLIError as exc:
+            self._ui(sink, None, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(sink, report, None)
+
+    @work(thread=True, exclusive=True, group="roles-refresh")
+    def refresh_roles(
+        self,
+        sink: Callable[[dict[str, Any] | None, CLIError | None], None],
+    ) -> None:
+        try:
+            report = self.client.request("POST", "/api/roles/refresh")
+        except CLIError as exc:
+            self._ui(sink, None, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(sink, report, None)
+
     # ---- confirmations ----
     def ask(self, message: str, on_yes: Callable[[], None]) -> None:
         self._confirm_action = on_yes
@@ -637,6 +699,7 @@ class QueueScreen(Screen[None]):
         Binding("r", "refresh", "Refresh"),
         Binding("p", "pause_toggle", "Pause/resume"),
         Binding("c", "limits", "Caps"),
+        Binding("m", "roles", "Roles"),
         Binding("a", "autonomy", "Autonomy"),
     ]
 
@@ -779,6 +842,10 @@ class QueueScreen(Screen[None]):
     def action_limits(self) -> None:
         self.note = ""
         self.app.open_limits()
+
+    def action_roles(self) -> None:
+        self.note = ""
+        self.app.open_roles()
 
     def action_autonomy(self) -> None:
         self.note = ""
@@ -1502,6 +1569,208 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
 
     def action_close(self) -> None:
         self.dismiss(deepcopy(self.doc))
+
+
+class RolesScreen(ModalScreen[None]):
+    """One dropdown per model slot, saved as one merged roles document.
+
+    Same store and endpoint as the web page: ``GET /api/roles`` for the values,
+    the effective slot and the ``@slot — model`` option list, a single ``PUT``
+    on save and a single ``POST /api/roles/refresh`` for the slot list.
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("ctrl+s", "save", "Save"),
+        Binding("ctrl+r", "refresh", "Refresh"),
+    ]
+
+    def __init__(self, report: dict[str, Any]) -> None:
+        super().__init__()
+        self.report = report
+        self.message = ""
+        self.error_text = ""
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="roles-box", classes="box"):
+            yield Static(self.head_text(), id="roles-head")
+            yield Static(self.error_rows(), id="roles-errors")
+            with VerticalScroll(id="roles-rows"):
+                yield from self.row_widgets()
+            yield Static(id="roles-status")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.update_status()
+
+    # ---- report helpers ----
+    @staticmethod
+    def select_id(field: str) -> str:
+        return "role-" + field.replace(".", "-")
+
+    @staticmethod
+    def label_id(field: str) -> str:
+        return "label-" + RolesScreen.select_id(field)
+
+    def all_rows(self) -> list[dict[str, str]]:
+        return [
+            row
+            for section in rolepage.sections(self.report)
+            for row in section["rows"]
+        ]
+
+    def select_options(self) -> list[tuple[str, str]]:
+        return [
+            (option["label"], option["value"])
+            for option in rolepage.options(self.report)
+        ]
+
+    def row_text(self, row: dict[str, str]) -> Text:
+        text = Text(clean(row["label"], 40))
+        if row["field"].startswith("stage."):
+            text.append(
+                f" → {clean(row['effective'] or 'no model', 60)}"
+                f" ({clean(row['source'], 20)})",
+                style="dim",
+            )
+        return text
+
+    def row_widgets(self) -> list[Any]:
+        widgets: list[Any] = []
+        options = self.select_options()
+        for section in rolepage.sections(self.report):
+            widgets.append(
+                Static(clean(section["label"], 60), classes="roles-section")
+            )
+            for row in section["rows"]:
+                widgets.append(
+                    Horizontal(
+                        Static(
+                            self.row_text(row),
+                            id=self.label_id(row["field"]),
+                            classes="roles-label",
+                        ),
+                        Select(
+                            options,
+                            value=row["value"],
+                            allow_blank=False,
+                            id=self.select_id(row["field"]),
+                        ),
+                        classes="roles-row",
+                    )
+                )
+        return widgets
+
+    def head_text(self) -> Text:
+        text = Text("Model roles — the screen overrides config.toml.", style="bold")
+        text.append(
+            " Each worker takes its step choice, then its stream default, then the "
+            "global default; the reviewer never inherits the global default.",
+            style="dim",
+        )
+        text.append(
+            f"\n{len(self.all_rows())} settings · enter opens a dropdown · "
+            "ctrl+s save (one PUT) · ctrl+r re-read omp's slots · esc close",
+            style="dim",
+        )
+        return text
+
+    def error_rows(self) -> Text:
+        report = self.report
+        text = Text()
+        file_error = clean(report.get("file_error") or "", 300)
+        catalog_error = clean((report.get("catalog") or {}).get("error") or "", 300)
+        if file_error:
+            text.append(f"roles file: {file_error}\n", style="bold red")
+        if catalog_error:
+            text.append(f"slot catalog: {catalog_error}", style="bold red")
+        return text
+
+    def update_status(self) -> None:
+        status = self.query_one("#roles-status", Static)
+        if self.error_text:
+            status.update(Text(clean(self.error_text, 300), style="bold red"))
+        elif self.message:
+            status.update(Text(clean(self.message, 200), style="green"))
+        else:
+            status.update(
+                Text(
+                    "enter opens a dropdown · ctrl+s save · ctrl+r refresh · esc close",
+                    style="dim",
+                )
+            )
+
+    def current_document(self) -> dict[str, Any]:
+        fields = {
+            row["field"]: self.query_one(
+                "#" + self.select_id(row["field"]), Select
+            ).value
+            for row in self.all_rows()
+        }
+        return rolepage.document(fields)
+
+    def apply(self, report: dict[str, Any]) -> None:
+        if not self.is_attached or not self.query("#roles-rows"):
+            return
+        self.report = report
+        options = self.select_options()
+        for row in self.all_rows():
+            widget = self.query_one("#" + self.select_id(row["field"]), Select)
+            widget.set_options(options)
+            widget.value = row["value"]
+            self.query_one("#" + self.label_id(row["field"]), Static).update(
+                self.row_text(row)
+            )
+        self.query_one("#roles-head", Static).update(self.head_text())
+        self.query_one("#roles-errors", Static).update(self.error_rows())
+
+    # ---- actions ----
+    def action_save(self) -> None:
+        document = self.current_document()
+        if document == (self.report.get("choices") or {}):
+            self.message = "No changes to save."
+            self.error_text = ""
+            self.update_status()
+            return
+        self.message = "Saving…"
+        self.error_text = ""
+        self.update_status()
+        self.app.save_roles(document, self._saved)
+
+    def _saved(
+        self, report: dict[str, Any] | None, exc: CLIError | None
+    ) -> None:
+        if exc is not None:
+            self.error_text = f"Error: {clean(exc.detail or str(exc), 300)}"
+            self.message = ""
+            self.update_status()
+            return
+        assert report is not None
+        self.apply(report)
+        self.message = "Saved — the next omp command uses these slots."
+        self.update_status()
+
+    def action_refresh(self) -> None:
+        self.message = "Refreshing omp's slot list…"
+        self.error_text = ""
+        self.update_status()
+        self.app.refresh_roles(self._refreshed)
+
+    def _refreshed(
+        self, report: dict[str, Any] | None, exc: CLIError | None
+    ) -> None:
+        if exc is not None:
+            self.error_text = f"Error: {clean(exc.detail or str(exc), 300)}"
+            self.message = ""
+            self.update_status()
+            return
+        assert report is not None
+        self.apply(report)
+        self.message = "Refreshed omp's slot list."
+        self.update_status()
+
+    def action_close(self) -> None:
+        self.dismiss()
 
 
 class AutonomyScreen(ModalScreen[None]):
