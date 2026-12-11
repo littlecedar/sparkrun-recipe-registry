@@ -1,9 +1,10 @@
 """Rows and option lists shared by the roles web page and the terminal screen.
 
 Both surfaces read one ``/api/roles`` report; only the widget differs. The page
-offers ``inherit`` first, then ``@slot`` options labelled with the concrete
-model, then any value already chosen but absent from the slot list (so a save
-still works on an unreadable list).
+offers the non-empty ``inherit`` sentinel first, then ``@slot`` options labelled
+with the concrete model, then any value already chosen but absent from the slot
+list (so a save still works on an unreadable list). ``document`` drops the
+sentinel, so the API still sees an absent key for an inherited row.
 """
 
 from __future__ import annotations
@@ -13,6 +14,9 @@ from typing import Any
 from autofactory.roles import GLOBAL_ONLY, ROLE_TRACKS
 
 TRACK_LABELS = {"production": "production", "support": "technical support"}
+
+# A non-empty value for the "inherit" choice: a required <select> rejects "".
+INHERIT = "inherit"
 
 
 def step_label(step: str) -> str:
@@ -29,10 +33,15 @@ def configured_values(report: dict[str, Any]) -> list[str]:
     return [value for value in values if value]
 
 
+def choice(value: Any) -> str:
+    """A stored choice, or the sentinel when the row inherits."""
+    return str(value or "") or INHERIT
+
+
 def options(report: dict[str, Any]) -> list[dict[str, str]]:
     catalog = (report.get("catalog") or {}).get("slots") or []
     known: set[str] = set()
-    out = [{"value": "", "label": "inherit"}]
+    out = [{"value": INHERIT, "label": "inherit"}]
     for slot in sorted(
         (str(raw.get("slot") or ""), str(raw.get("model") or ""))
         for raw in catalog
@@ -59,7 +68,7 @@ def sections(report: dict[str, Any]) -> list[dict[str, Any]]:
         return {
             "field": f"stage.{step}",
             "label": label or step_label(step),
-            "value": str(file_stage.get(step) or ""),
+            "value": choice(file_stage.get(step)),
             "effective": str(row.get("slot") or ""),
             "source": str(row.get("source") or ""),
         }
@@ -70,7 +79,7 @@ def sections(report: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "field": f"track.{name}",
                 "label": f"{TRACK_LABELS[name]} default",
-                "value": str(file_track.get(name) or ""),
+                "value": choice(file_track.get(name)),
                 "effective": "",
                 "source": "",
             }
@@ -81,7 +90,7 @@ def sections(report: dict[str, Any]) -> list[dict[str, Any]]:
         {
             "field": "default",
             "label": "Global default",
-            "value": str(choices.get("default") or ""),
+            "value": choice(choices.get("default")),
             "effective": "",
             "source": "",
         }
@@ -96,7 +105,7 @@ def document(fields: dict[str, Any]) -> dict[str, Any]:
     doc: dict[str, Any] = {}
     for field, raw in fields.items():
         value = str(raw or "").strip()
-        if not value:
+        if not value or value == INHERIT:
             continue
         if field == "default":
             doc["default"] = value

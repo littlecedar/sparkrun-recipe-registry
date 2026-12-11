@@ -6780,6 +6780,15 @@ class RolesPageTests(unittest.TestCase):
     def setUp(self) -> None:
         self.roles_path.unlink(missing_ok=True)
 
+    def _select(self, page: str, field: str) -> str:
+        match = re.search(
+            rf'<select name="role\.{re.escape(field)}" required>(.*?)</select>',
+            page,
+            re.S,
+        )
+        self.assertIsNotNone(match, field)
+        return match.group(1)
+
     def test_page_renders_three_sections_and_every_row_select(self) -> None:
         page = self.client.get("/board/roles/").content.decode("utf-8")
         self.assertEqual(page.count("<select"), 16, page)
@@ -6791,23 +6800,92 @@ class RolesPageTests(unittest.TestCase):
         self.assertIn(">inherit<", page)
         self.assertIn("This page overrides", page)
         self.assertIn("/board/roles/refresh/", page)
+        names = re.findall(r'<select name="([^"]+)" required>', page)
+        self.assertEqual(len(names), 16, page)
+        self.assertTrue(all(name.startswith("role.") for name in names), names)
+        # A required select rejects the empty placeholder a browser also needs.
+        self.assertNotIn('<option value=""', page)
+        self.assertIn('<option value="inherit"', page)
+        self.assertIn("Slot catalog checked 2026-01-01T00:00:00Z.", page)
 
-    def test_save_round_trips_through_put(self) -> None:
+    def test_inherit_option_posts_and_clears_the_row(self) -> None:
+        self.client.post("/board/roles/save/", {"role.default": "@task"})
+        response = self.client.post(
+            "/board/roles/save/", {"role.default": "inherit"}, follow=True
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("default", self.roles_store.report()["choices"])
+        self.assertIn(
+            '<option value="inherit" selected>',
+            self._select(response.content.decode("utf-8"), "default"),
+        )
+
+    def test_save_redirects_and_the_next_get_shows_the_saved_choice(self) -> None:
+        response = self.client.post("/board/roles/save/", {"role.default": "@task"})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response["Location"], "/board/roles/")
+        page = self.client.get("/board/roles/").content.decode("utf-8")
+        self.assertIn('<option value="@task" selected>', self._select(page, "default"))
+
+    def test_track_and_step_choices_round_trip(self) -> None:
         response = self.client.post(
             "/board/roles/save/",
-            {"role.default": "@task", "role.stage.resolver_review": "@plan"},
+            {
+                "role.track.production": "@plan",
+                "role.stage.authoring": "@task",
+            },
         )
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 303)
         report = self.roles_store.report()
-        self.assertEqual(report["choices"]["default"], "@task")
-        self.assertEqual(report["choices"]["stage"]["resolver_review"], "@plan")
+        self.assertEqual(report["choices"]["track"]["production"], "@plan")
+        self.assertEqual(report["choices"]["stage"]["authoring"], "@task")
+        page = self.client.get("/board/roles/").content.decode("utf-8")
+        self.assertIn(
+            '<option value="@plan" selected>', self._select(page, "track.production")
+        )
+        self.assertIn(
+            '<option value="@task" selected>', self._select(page, "stage.authoring")
+        )
+
+    def test_invalid_value_rerenders_with_the_input_and_a_row_error(self) -> None:
+        response = self.client.post(
+            "/board/roles/save/",
+            {"role.default": "inherit", "role.stage.authoring": "@bogus"},
+        )
+        self.assertEqual(response.status_code, 400)
+        page = response.content.decode("utf-8")
+        self.assertIn(
+            '<option value="@bogus" selected>',
+            self._select(page, "stage.authoring"),
+        )
+        self.assertIn("not a listed slot; pick one or inherit", page)
+        self.assertIn("unknown slot", page)
+        self.assertEqual(self.roles_store.report()["choices"], {})
 
     def test_refresh_posts_once(self) -> None:
         calls = []
         self.roles_store.refresh_catalog = lambda: calls.append(1) or self.catalog
         response = self.client.post("/board/roles/refresh/")
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 303)
         self.assertEqual(len(calls), 1)
+
+    def test_refresh_redirects_and_shows_the_new_catalog_stamp(self) -> None:
+        with (
+            mock.patch.dict(
+                self.roles_store._catalog,
+                {"fetched_at": "2026-02-02T00:00:00Z", "fetched_epoch": 2.0},
+            ),
+            mock.patch.object(
+                self.roles_store, "refresh_catalog", self.roles_store.catalog
+            ),
+        ):
+            response = self.client.post("/board/roles/refresh/", follow=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.redirect_chain[-1][1], 303)
+        self.assertIn(
+            "Slot catalog checked 2026-02-02T00:00:00Z.",
+            response.content.decode("utf-8"),
+        )
 
     def test_budget_banner_shows_when_unconfigured(self) -> None:
         page = self.client.get("/board/roles/").content.decode("utf-8")

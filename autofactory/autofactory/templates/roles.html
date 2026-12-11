@@ -11,6 +11,11 @@
   <h2>Model roles</h2>
 
   <p class="hint">This page overrides config.toml choices. Changes are saved immediately.</p>
+  {% if catalog_checked_at %}
+  <p class="hint">Slot catalog checked {{ catalog_checked_at }}.</p>
+  {% else %}
+  <p class="hint">Slot catalog not checked yet — press Refresh roles.</p>
+  {% endif %}
 
   {% if file_error %}
   <p class="status-err" role="alert">Roles file problem: {{ file_error }} The last good file is in force.</p>
@@ -18,6 +23,10 @@
 
   {% if catalog_error %}
   <p class="status-err" role="alert">Catalog error: {{ catalog_error }} Slot list unavailable.</p>
+  {% endif %}
+
+  {% if api_error %}
+  <p class="status-err" role="alert">{{ api_error }}</p>
   {% endif %}
 
   <form method="post" action="{% url 'board_roles_save' %}" aria-live="polite" role="form">
@@ -40,15 +49,16 @@
           <td class="label-cell">{{ row.label }}</td>
           <td class="value-cell">{{ row.effective|default:"(inherit)" }}</td>
           <td>
-            <select name="{{ row.field }}" required>
+            <select name="role.{{ row.field }}" required>
               {% for opt in options %}
-              {% if opt.value == row.value|default:"" %}
+              {% if opt.value == row.value %}
               <option value="{{ opt.value }}" selected>{{ opt.label }}</option>
               {% else %}
               <option value="{{ opt.value }}">{{ opt.label }}</option>
               {% endif %}
               {% endfor %}
             </select>
+            {% if row.error %}<span class="status-err" role="alert">{{ row.error }}</span>{% endif %}
           </td>
         </tr>
         {% endfor %}
