@@ -2,8 +2,11 @@
 
 The `repin` decision class is not only a ship switch. With it on, the factory
 pulls re-pin cards out of Discovery itself — no agent claim, no owner click, no
-LLM turn — oldest-stale pin first, bounded per tick and per day, and under the
-same in-flight cap and item budget the rest of the pipeline obeys.
+LLM turn — oldest-stale pin first, under the same in-flight cap and item budget
+the rest of the pipeline obeys. Promotion is budget-driven: it continues while
+the operator spend budget's remaining money covers each item's expected cost and
+stops when it does not (or when no budget total is set, so ``remaining`` is
+unknown). ``[scheduler.repin]`` ceilings still exist but ship at ``0`` = no cap.
 
 Cards that resolve to the same pin move (every field equal) are one measurement:
 the owner takes the boots, the others are linked into it (``spec.repin.group``)
@@ -24,6 +27,9 @@ code — never silently skipped and never parked at the ship gate later:
 - `duplicate_pin` — another open item already covers this pin;
 - `recipe_missing` — the recipe the card names is no longer in the tree;
 - `budget_exceeded` — the card's own allowance is already spent;
+- `budget_exhausted` — the operator spend budget's remaining money cannot cover
+  the item's expected cost (or no total is set, so remaining is unknown); the
+  refusal detail carries ``remaining_usd``;
 - `nodes_unavailable` — no free node can hold it (a doomed boot is not spent);
 - `cap_in_flight` — too many re-pin items are already being processed;
 - `validation_failed` — the tracked recipe fails the Pre-Production screen now
@@ -37,17 +43,17 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
-from . import estimates, repin
+from . import estimates, repin, spend
 from .models import Item, ItemKind, ItemStatus, Stage
 from .repin import DEFAULT_REPIN_LIMITS, RepinLimits
 
 LOGGER = logging.getLogger(__name__)
 
 #: Bounds come from ``repin.DEFAULT_REPIN_LIMITS`` / ``[scheduler.repin]`` / env;
-#: one measurement per tick, four per day, two in flight unless an operator says
-#: otherwise. Never clamped here: the config loader refuses an invalid ceiling.
+#: all ship at ``0`` = no ceiling, so the spend budget's remaining money is the
+#: binding limit. Never clamped here: the config loader refuses an invalid ceiling.
 _TERMINAL_STAGES = frozenset({Stage.DONE, Stage.RETIRED})
 _TERMINAL_STATUSES = frozenset(
     {ItemStatus.DONE, ItemStatus.RETIRED}
@@ -193,6 +199,7 @@ def promote_repin_discovery(
     available_nodes: Callable[[], int] | None = None,
     recipe_validator: Callable[[str], Sequence[Any]] | None = None,
     limits: RepinLimits | None = None,
+    budget: Mapping[str, Any] | None = None,
     now: float | None = None,
     actor: str = "repin-ingest",
 ) -> dict[str, Any]:
@@ -207,16 +214,26 @@ def promote_repin_discovery(
         return report
     stamp = float(now) if now is not None else datetime.now(timezone.utc).timestamp()
     ceilings = limits or DEFAULT_REPIN_LIMITS
-    report["limits"] = ceilings.effective()
+    remaining = spend.remaining_usd(budget or {})
+    report["limits"] = ceilings.effective(remaining)
 
-    headroom = {
-        "per_tick": ceilings.per_tick,
-        "per_day": max(0, ceilings.per_day - _promoted_today(db, stamp)),
-        "max_in_flight": max(0, ceilings.max_in_flight - _in_flight(db)),
+    def headroom(ceiling: int, used: int) -> int | None:
+        """Room left under one ceiling; ``None`` when it is unbounded (``0``)."""
+        return None if int(ceiling) <= 0 else max(0, int(ceiling) - used)
+
+    headroom_by = {
+        "per_tick": headroom(ceilings.per_tick, 0),
+        "per_day": headroom(
+            ceilings.per_day, _promoted_today(db, stamp) if ceilings.per_day > 0 else 0
+        ),
+        "max_in_flight": headroom(
+            ceilings.max_in_flight, _in_flight(db) if ceilings.max_in_flight > 0 else 0
+        ),
     }
-    slots = min(headroom.values())
-    # Whichever ceiling leaves the least room is the one that refused this tick.
-    ceiling = min(headroom, key=lambda name: headroom[name])
+    bounded = {name: room for name, room in headroom_by.items() if room is not None}
+    slots = min(bounded.values()) if bounded else None
+    # Whichever bounded ceiling leaves the least room is the one that refused this tick.
+    ceiling = min(bounded, key=lambda name: bounded[name]) if bounded else ""
     candidates = sorted(
         (
             item
@@ -225,7 +242,7 @@ def promote_repin_discovery(
         ),
         key=_sort_key,
     )
-    if slots <= 0:
+    if slots == 0:
         if candidates:
             value, source = ceilings.of(ceiling)
             detail = (
@@ -264,6 +281,7 @@ def promote_repin_discovery(
     free_nodes = available_nodes() if available_nodes is not None else None
     live_owners = _live_owners(db, {c.id for c in candidates})
     handled: set[str] = set()
+    spent_this_tick = 0.0
 
     def screen(
         item: Item, pin: dict[str, str], *, needs_nodes: bool
@@ -395,8 +413,52 @@ def promote_repin_discovery(
             LOGGER.info("repin ingest linked %s to live owner %s", item.id, owner_id)
             continue
 
-        if slots <= 0:
+        if slots is not None and slots <= 0:
             break
+        expected = estimates.budget_usd(item)
+        # Promotions earlier in this tick already commit their expected cost.
+        available = None if remaining is None else round(remaining - spent_this_tick, 6)
+        if available is None:
+            _record_refusal(
+                db,
+                item,
+                "budget_exhausted",
+                "the spend budget sets no total, so the remaining budget is unknown",
+                now=stamp,
+                actor=actor,
+                extra={"remaining_usd": None, "expected_usd": expected},
+            )
+            report["refused"].append(
+                {
+                    "item_id": item.id,
+                    "code": "budget_exhausted",
+                    "remaining_usd": None,
+                    "expected_usd": expected,
+                }
+            )
+            handled.add(item.id)
+            continue
+        if available <= 0 or available < expected:
+            _record_refusal(
+                db,
+                item,
+                "budget_exhausted",
+                f"remaining budget ${available:.2f} does not cover the item's "
+                f"expected ${expected:.2f}",
+                now=stamp,
+                actor=actor,
+                extra={"remaining_usd": available, "expected_usd": expected},
+            )
+            report["refused"].append(
+                {
+                    "item_id": item.id,
+                    "code": "budget_exhausted",
+                    "remaining_usd": available,
+                    "expected_usd": expected,
+                }
+            )
+            handled.add(item.id)
+            continue
         refusal = screen(item, pin, needs_nodes=True)
         if refusal is not None:
             code, detail, extra = refusal
@@ -441,7 +503,9 @@ def promote_repin_discovery(
         report["promoted"].append({"item_id": item.id, "pin": pin})
         open_pins[(item.recipe_path, pin["to"])] = item.id
         handled.add(item.id)
-        slots -= 1
+        if slots is not None:
+            slots -= 1
+        spent_this_tick += expected
         LOGGER.info(
             "repin ingest promoted %s (%s) with %d linked card(s)",
             item.id,

@@ -2474,12 +2474,13 @@ class FactoryScheduler:
             budget=live_budget,
         )
 
-    def _repin_ingest_pass(self) -> None:
+    def _repin_ingest_pass(self, budget: Mapping[str, Any] | None = None) -> None:
         """With the `repin` class on, promote executable re-pin cards from Discovery.
 
         Promotion is a stage transition, not a launch, so it runs even while
         dispatch is paused: the same card would be promoted by the resuming tick,
-        and every refusal is recorded on the card.
+        and every refusal is recorded on the card. The tick's one budget read is
+        passed through; promotion stops when it cannot cover the next item.
         """
         if self._autonomy is None or self._repo_dir is None:
             return
@@ -2498,6 +2499,7 @@ class FactoryScheduler:
                 available_nodes=self._available_nodes_fn,
                 recipe_validator=self._recipe_validator,
                 limits=self._repin_limits,
+                budget=budget,
                 now=self._clock(),
                 actor="repin-ingest",
             )
@@ -3261,7 +3263,7 @@ class FactoryScheduler:
         self._resolve_gates_pass(budget)
         # A re-pin card becomes executable work the same way a gate decision
         # does: no launch is spent, so it runs ahead of the pause fence below.
-        self._repin_ingest_pass()
+        self._repin_ingest_pass(budget)
         if self._paused:
             self._last_skipped = {}
             return SchedulerTickReport(paused=True)

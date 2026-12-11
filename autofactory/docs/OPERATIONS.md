@@ -325,6 +325,11 @@ Tiers are inclusive (`>=`): `warn` shows the band and records one `spend.budget_
 `pause` keeps the classes listed in `pause_classes` from auto-approving (their gates stay pending
 with one stable `gate.auto_resolve_skipped` reason; other classes still resolve); `stop` refuses new
 dispatch as `at_spend_budget`, while merge jobs, merge-repair cards and running work continue.
+The report also carries `remaining_usd` (`total_usd` minus measured spend, floored at zero; `null`
+when no total is set). Re-pin promotion is driven by it: a Discovery card is promoted while
+`remaining_usd` covers its expected cost, and refused with `budget_exhausted` when it does not, or
+when `remaining_usd` is unknown (`total_usd` null) — so leaving `total_usd` unset stops promotion
+entirely, while dispatch itself stays unlimited until the `stop` tier.
 Scheduled discovery refuses once per window (`discovery.scheduled_skipped`); an operator-triggered
 discovery still runs. Health names the stop in its banner and reports queued work as
 `spend_budget_reached`, never starved. Empty a threshold to disable that tier.

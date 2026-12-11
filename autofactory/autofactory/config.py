@@ -682,9 +682,10 @@ def _parse_repin(table: dict[str, Any]) -> RepinLimits:
     """Validate ``[scheduler.repin]`` and its env overrides; never clamp a value.
 
     The three ceilings are one measurement per tick, per UTC day and in flight.
-    A negative, a zero in-flight cap and a per-tick above per-day are refused with
-    the key named, because a silently corrected ceiling would be a lie in the
-    refusal and the status surface.
+    ``0`` is the explicit "no ceiling" sentinel: promotion is then budget-driven.
+    A negative, or a per-tick above a non-zero per-day, is refused with the key
+    named, because a silently corrected ceiling would be a lie in the refusal and
+    the status surface.
     """
     _check_keys(table, _REPIN_KEYS, "scheduler.repin")
     values: dict[str, int] = {}
@@ -692,7 +693,7 @@ def _parse_repin(table: dict[str, Any]) -> RepinLimits:
     for key in REPIN_LIMIT_KEYS:
         default = int(_REPIN_DEFAULTS[key])
         if key in table:
-            values[key] = _optional_int(table, key, default, "scheduler.repin", min_value=1)
+            values[key] = _optional_int(table, key, default, "scheduler.repin", min_value=0)
             sources[key] = "file"
         else:
             values[key] = default
@@ -705,11 +706,11 @@ def _parse_repin(table: dict[str, Any]) -> RepinLimits:
                 raise ConfigError(
                     f"{REPIN_LIMIT_ENV[key]} must be an integer, got {raw!r}"
                 ) from None
-            if value < 1:
-                raise ConfigError(f"{REPIN_LIMIT_ENV[key]} must be >= 1, got {value}")
+            if value < 0:
+                raise ConfigError(f"{REPIN_LIMIT_ENV[key]} must be >= 0, got {value}")
             values[key] = value
             sources[key] = "env"
-    if values["per_tick"] > values["per_day"]:
+    if 0 < values["per_day"] < values["per_tick"]:
         raise ConfigError(
             "scheduler.repin.per_tick "
             f"({values['per_tick']}, {sources['per_tick']}) exceeds per_day "

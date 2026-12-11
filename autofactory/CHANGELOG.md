@@ -20,13 +20,17 @@ named in `AGENTS.md`; PATCH releases do not.
   `scheduler.resume_refused` with `pause_reason`. A repeated pause no longer rewrites the
   existing attribution (it is audited with `changed: false` and keeps the original actor, source,
   reason and timestamp).
-- The re-pin promotion ceilings are configuration, not constants. `[scheduler.repin]`
-  (`per_tick` 1, `per_day` 4, `max_in_flight` 2) ships those defaults, with one env override
-  each (`AUTOFACTORY_REPIN_PER_TICK`, `AUTOFACTORY_REPIN_PER_DAY`,
-  `AUTOFACTORY_REPIN_MAX_IN_FLIGHT`) that wins over the file. The loader refuses a negative, a
-  zero in-flight cap, a per-tick above per-day and a non-integer env value instead of clamping;
-  a `cap_in_flight` refusal names the binding ceiling, its value and its source, and
-  `/api/status` carries `repin_limits` with each value and where it came from.
+- Re-pin promotion is budget-driven. `[scheduler.repin]` ceilings (`per_tick`, `per_day`,
+  `max_in_flight`) are configuration with one env override each (`AUTOFACTORY_REPIN_PER_TICK`,
+  `AUTOFACTORY_REPIN_PER_DAY`, `AUTOFACTORY_REPIN_MAX_IN_FLIGHT`) that wins over the file, but
+  they ship at `0` = no ceiling, so the operator spend budget is the only stop: a card is
+  promoted while the window's remaining money covers its expected cost, and refused with
+  `budget_exhausted` (detail carries `remaining_usd`) when it does not, or when no `total_usd`
+  is set so the remaining money is unknown. The loader refuses a negative, a per-tick above a
+  non-zero per-day and a non-integer env value instead of clamping; a `cap_in_flight` refusal
+  names the binding ceiling, its value and its source, and `/api/status` carries `repin_limits`
+  with `null` for each budget-driven ceiling, `budget_driven`, and the budget's `remaining_usd`.
+  The spend page shows the remaining budget beside measured spend.
 - Re-pin promotion groups cards by pin. Cards that resolve to the identical pin move (same
   field, old and new value) promote as one measurement: the owner takes the boots and the others
   are linked into it (`spec.repin.group.owner`), each still shipping its own recipe PR. A linked

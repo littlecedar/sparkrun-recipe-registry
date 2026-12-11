@@ -314,6 +314,18 @@ def _declared_gate_cost(gate: Any) -> float:
     return float(value) if _is_number(value) and value >= 0 else 0.0
 
 
+def remaining_usd(state: Mapping[str, Any]) -> float | None:
+    """Money left in the window, or ``None`` when no budget total is configured.
+
+    ``None`` is "unknown", never "unlimited": callers that gate work on it must
+    refuse rather than proceed.
+    """
+    total = state.get("total_usd")
+    if not _is_number(total):
+        return None
+    return round(max(0.0, float(total) - float(state.get("spent_usd") or 0.0)), 6)
+
+
 def budget_state(db: Any, document: Mapping[str, Any], now: datetime | float | None = None) -> dict[str, Any]:
     """The live spend surface for one window: measured, committed and per-scope limits.
 
@@ -421,6 +433,7 @@ def budget_state(db: Any, document: Mapping[str, Any], now: datetime | float | N
         "fleet_usd": fleet_usd,
         "node_hours": hours,
         "total_usd": total,
+        "remaining_usd": remaining_usd({"total_usd": total, "spent_usd": spent}),
         "pct": pct,
         "projected_usd": projected,
         "status": status,
