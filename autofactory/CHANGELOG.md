@@ -310,7 +310,8 @@ named in `AGENTS.md`; PATCH releases do not.
 - A grouped re-pin owner that carries `{"pin", "members"}` and no owner measures itself:
   `perf.run_perf_stage` and `repin.evidence` dispatch on `repin.is_linked` instead of a non-empty
   group block, so an owner card boots its own ABBA pair and its ship gate records that receipt
-  rather than refusing with `link_pin_mismatch` against an empty owner id.
+  rather than refusing with `link_pin_mismatch` against an empty owner id. The corrected reader
+  takes effect at the next daemon start.
 - Health no longer counts queued `discovery` holding-stage cards as starved or as waiting for
   capacity: the stage is never dispatched, so those items are listed separately as not yet admitted
   (`not_yet_admitted_items`, `queue.not_yet_admitted_depth`, and the `/api/status` health count).

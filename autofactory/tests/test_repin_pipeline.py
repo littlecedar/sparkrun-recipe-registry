@@ -773,6 +773,28 @@ class LinkedGroupTests(unittest.TestCase):
         self.assertEqual(block["boot_receipt"], res.receipt.id)
         self.assertEqual(block["performance"]["candidate_receipt"], res.receipt.id)
 
+    def test_a_solo_promoted_card_measures_its_own_pin(self) -> None:
+        # A promoted owner card carries {"pin", "members"} and no "owner": it owns
+        # its measurement and must boot, not read as a link with an empty owner.
+        solo = self._card(
+            "item-solo", "repin-arm.yaml", group={"pin": PIN, "members": []}
+        )
+        self.assertFalse(repin.is_linked(solo))
+        res = self._measure(solo, _LegExecutor())
+        self.assertTrue(res.ok, res.error)
+        self.assertTrue(res.measured, res.detail)
+        self.assertIsNotNone(res.receipt)
+        block = repin.evidence(self.db, res.item)
+        self.assertNotIn(repin.LINK_PIN_MISMATCH, block)
+        self.assertEqual(block["boot_receipt"], res.receipt.id)
+        gate = self.db.open_gate(
+            res.item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship",
+            details={"recommendation": "ship"},
+        )
+        self.assertEqual(gate.details["repin"]["boot_receipt"], res.receipt.id)
+
     def test_a_linked_card_waits_without_booting_until_the_owner_measured(self) -> None:
         self._owner()
         executor = _NoBootExecutor()
