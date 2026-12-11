@@ -1,19 +1,28 @@
-"""Is a run dead, quiet, or unresolvable?
+"""Is a run dead, quiet, stalled, or unresolvable?
 
 A stage run launched through ``sparkrun`` detaches, so log silence alone is not a
 liveness signal.  Evidence is read strongest first: the launcher process group,
 the run's own container on its rank node (never guessed from a pattern), the
-engine/serve probe, forward progress that is not log bytes, and the boot
-watchdog's own verdict where one was written.
+engine/serve probe, forward progress that is not log bytes, the boot watchdog's
+own verdict where one was written, and the node's own earlyoom syslog.
 
-Two answers are first-class, not failures: ``quiet`` means the evidence says the
-run is alive while its log is silent, and ``unresolvable`` means no rung could be
-read (a coverage gap the operator must know about).  Neither is ever ``dead``.
+Four answers are first-class, not failures: ``quiet`` means the evidence says the
+run is alive while its log is silent, ``stalled`` means a live child moved
+neither log nor io past the recorded 150 s boot-silence band, and
+``unresolvable`` means no rung could be read (a coverage gap the operator must
+know about).  Only ``dead``/``stalled`` are conclusions; ``quiet`` and
+``unresolvable`` never are.
+
+A keep-alive container stays ``Up (healthy)`` around a child that earlyoom
+SIGTERM'd, so the node's own earlyoom line for the boot window is what turns
+that shape into ``dead`` with ``oom_verdict=earlyoom`` instead of an endless
+``quiet``.  An unreadable syslog is ``earlyoom=unreadable``: it fails closed and
+never invents a kill.
 
 The live tailer writes ``run.heartbeat.jsonl`` beside ``run.log`` (one frame a
-minute with node, container, serve, tail and exit facts).  When a heartbeat
-exists its freshest frame is *the* evidence; when one does not, the ladder falls
-back to the container and launcher probes.
+minute with node, container, serve, io, tail and exit facts).  When a heartbeat
+exists its frames are *the* evidence; when one does not, the ladder falls back
+to the container and launcher probes.
 """
 
 from __future__ import annotations
@@ -31,7 +40,7 @@ from typing import Any
 
 from autofactory import health
 from autofactory.models import StageRun
-from autofactory.watchdog import RankTarget, probe_rank_serve
+from autofactory.watchdog import RankTarget, probe_earlyoom_syslog, probe_rank_serve
 
 # One frame a minute; a tailer silent for ten minutes is itself the evidence.
 HEARTBEAT_STALL_S = 600.0
@@ -39,6 +48,11 @@ HEARTBEAT_STALL_S = 600.0
 LOG_QUIET_S = 900.0
 # Forward progress this recent keeps a run alive even with a stale heartbeat.
 PROGRESS_ALIVE_S = 1200.0
+# The silence a healthy boot never crossed: 150 s was the longest silent stretch
+# across 46 boots that reached healthy (2026-11-03, every watchdog receipt on the
+# head — recorded in ``tools/boot-watchdog.py``'s ``group_stalled`` docstring and
+# AGENTS.md's watchdog paragraph). Configurable: ``watch.boot_silence_s``.
+BOOT_SILENCE_S = 150.0
 _HEARTBEAT_TAIL_BYTES = 64 * 1024
 
 
@@ -56,7 +70,7 @@ class RunEvidence:
 
     run_id: str
     item_id: str
-    verdict: str  # "alive" | "quiet" | "dead" | "unresolvable"
+    verdict: str  # "alive" | "quiet" | "dead" | "stalled" | "unresolvable"
     reason: str
     ladder: tuple[dict[str, Any], ...] = ()
     heartbeat_age_s: float | None = None
@@ -64,6 +78,11 @@ class RunEvidence:
     progress_age_s: float | None = None
     task_id: str = ""
     container: str = ""
+    receipt_id: str = ""
+    engine: str = ""
+    silence_band_s: float | None = None
+    oom_verdict: str = "unknown"  # "earlyoom" | "unknown"
+    earlyoom_line: str = ""
 
     @property
     def dead(self) -> bool:
@@ -85,6 +104,13 @@ class RunEvidence:
             else int(self.progress_age_s),
             "task_id": self.task_id,
             "container": self.container,
+            "receipt_id": self.receipt_id,
+            "engine": self.engine,
+            "silence_band_s": None
+            if self.silence_band_s is None
+            else int(self.silence_band_s),
+            "oom_verdict": self.oom_verdict,
+            "earlyoom_line": self.earlyoom_line,
         }
 
 
@@ -333,6 +359,72 @@ def _heartbeat_view(frames: list[dict[str, Any]], now: float) -> dict[str, Any] 
     }
 
 
+def _io_flat(frames: list[dict[str, Any]], silence_s: float) -> bool | None:
+    """True only when every rank's io counters stood still across the window.
+
+    Two heartbeat frames at least ``silence_s`` apart carry each rank's cumulative
+    ``/proc/<pid>/io`` read+write totals.  ``None`` (unmeasured) when the window is
+    too short, when any rank has no counter in either frame, or when a counter went
+    backwards (a restart is not stillness): the stall rule fails closed on it.
+    """
+    if len(frames) < 2:
+        return None
+    last = frames[-1]
+    last_t = epoch(last.get("t"))
+    base = next(
+        (f for f in frames if last_t - epoch(f.get("t")) >= silence_s), frames[0]
+    )
+    if last_t - epoch(base.get("t")) < silence_s:
+        return None
+
+    def totals(frame: dict[str, Any]) -> dict[str, int] | None:
+        nodes = frame.get("nodes")
+        if not isinstance(nodes, dict) or not nodes:
+            return None
+        out: dict[str, int] = {}
+        for node_id, info in nodes.items():
+            io = (info or {}).get("io") if isinstance(info, dict) else None
+            if not isinstance(io, (list, tuple)) or len(io) != 2:
+                return None
+            out[str(node_id)] = int(io[0]) + int(io[1])
+        return out
+
+    before, after = totals(base), totals(last)
+    if before is None or after is None or set(before) != set(after):
+        return None
+    return all(after[node_id] == before[node_id] for node_id in before)
+
+
+def _earlyoom_rung(
+    transport: Any, node_ids: list[str], since_epoch: float
+) -> tuple[dict[str, Any], tuple[str, str] | None]:
+    """The node's own earlyoom SIGTERM of this boot's engine, read per rank.
+
+    ``/var/log/syslog`` is where earlyoom writes on WOPR, so this reuses the boot
+    watchdog's probe.  A hit wins over any later unreadable rank; every rank
+    readable with no hit is ``none``; anything else is ``unreadable`` — never a
+    pass.
+    """
+    if transport is None or not node_ids or not since_epoch:
+        return _rung("earlyoom", "unknown", "no rank node or boot start to read"), None
+    status = ""
+    for node_id in node_ids:
+        try:
+            node = transport.resolve_node(node_id)
+        except Exception:  # noqa: BLE001 - an unknown node is an unreadable log
+            status = "unreadable"
+            continue
+        try:
+            state, hit = probe_earlyoom_syslog(node, since_epoch, transport)
+        except Exception:  # noqa: BLE001 - a probe failure is not a fact
+            state, hit = "unreadable", None
+        if hit is not None:
+            return _rung("earlyoom", "found", f"{hit[0]}: {hit[1]}"), hit
+        if state == "unreadable" or not status:
+            status = state
+    return _rung("earlyoom", status or "unreadable", "no earlyoom SIGTERM since the boot start"), None
+
+
 def collect_run_evidence(
     db: Any,
     run: StageRun,
@@ -341,6 +433,7 @@ def collect_run_evidence(
     now: float,
     transport: Any = None,
     head_node_id: str = "",
+    silence_s: float = BOOT_SILENCE_S,
 ) -> RunEvidence:
     """Run the ladder for one open stage run and classify it."""
     ladder: list[dict[str, Any]] = []
@@ -354,6 +447,7 @@ def collect_run_evidence(
     log_age = _mtime_age(Path(run.log_path) if run.log_path else None, now)
     if heart is not None and heart.get("log_age_s") is not None:
         log_age = heart["log_age_s"]
+    io_flat = _io_flat(frames, float(silence_s))
 
     task_id = (heart or {}).get("task") or str(getattr(receipt, "sparkrun_task_id", "") or "")
     node_ids = list((heart or {}).get("node_ids") or [])
@@ -418,7 +512,25 @@ def collect_run_evidence(
         log_age=log_age,
         task_id=task_id,
         node_ids=node_ids,
+        io_flat=io_flat,
+        silence_s=float(silence_s),
     )
+    # earlyoom is the one rung that outranks a keep-alive's "health": read it only
+    # when the run is not already clearly alive, so a healthy boot costs no probe.
+    earlyoom: tuple[str, str] | None = None
+    if verdict in {"quiet", "unresolvable"} and (
+        serve[1] is not True
+        or container.get("verdict") != "running"
+        or log_age is None
+        or log_age >= float(silence_s)
+    ):
+        rung, earlyoom = _earlyoom_rung(transport, node_ids, epoch(run.started_at))
+        ladder.append(rung)
+        if earlyoom is not None:
+            verdict = "dead"
+            reason = (
+                f"earlyoom SIGTERM'd {earlyoom[0]} during the boot: {earlyoom[1][:200]}"
+            )
     if receipt is not None:
         ladder.append(
             _rung("receipt", str(getattr(receipt, "boot_verdict", "") or "recorded"),
@@ -435,6 +547,11 @@ def collect_run_evidence(
         progress_age_s=progress_age,
         task_id=task_id,
         container=_container_name(task_id, 0) if task_id else "",
+        receipt_id=str(getattr(receipt, "id", "") or "") if receipt is not None else "",
+        engine=str(getattr(item, "runtime_name", "") or ""),
+        silence_band_s=float(silence_s),
+        oom_verdict="earlyoom" if earlyoom is not None else "unknown",
+        earlyoom_line=earlyoom[1] if earlyoom is not None else "",
     )
 
 
@@ -459,6 +576,8 @@ def _classify(
     log_age: float | None,
     task_id: str,
     node_ids: list[str],
+    io_flat: bool | None = None,
+    silence_s: float = BOOT_SILENCE_S,
 ) -> tuple[str, str]:
     """The verdict rules, in order: silence is never death on its own."""
     silence = "log silent"
@@ -493,6 +612,22 @@ def _classify(
             if progress_age is not None and progress_age <= PROGRESS_ALIVE_S:
                 return "quiet", f"tailer {tail or state} but the run progressed recently"
             return "dead", f"tailer {tail or state} with no forward progress ({silence})"
+        # A live child that moved neither log nor io past the recorded boot-silence
+        # band is frozen, not loading: no healthy boot was silent this long. The
+        # io half fails closed — an unmeasured counter never stalls a run.
+        if (
+            ctr == "up"
+            and serve == "alive"
+            and io_flat is True
+            and log_age is not None
+            and log_age >= float(silence_s)
+            and progress_age is not None
+            and progress_age >= float(silence_s)
+        ):
+            return "stalled", (
+                f"serve child alive but no log or io movement for {int(log_age)}s "
+                f"(boot silence band {int(silence_s)}s)"
+            )
         if ctr == "up" and serve in {"alive", ""}:
             return "quiet", f"container up, serve {serve or 'unprobed'}; {silence}"
         if str(heart.get("node") or "") == "down":

@@ -115,6 +115,15 @@ class DetectorFixtures(unittest.TestCase):
             run_evidence={"r1": {"run_id": "r1", "verdict": "dead", "reason": "gone"}},
         )
         self.assertEqual([f.severity for f in dead_run(dead)], ["critical"])
+        stalled = snapshot(
+            open_runs=[run("r1", finished=False)],
+            run_evidence={"r1": {"run_id": "r1", "verdict": "stalled", "reason": "no movement",
+                                 "silence_band_s": 150, "log_age_s": 1500,
+                                 "engine": "vllm", "receipt_id": "rcpt-1"}},
+        )
+        found = dead_run(stalled)
+        self.assertEqual((found[0].severity, found[0].signature), ("critical", "stalled|"))
+        self.assertEqual(found[0].evidence["log_age_s"], 1500)
         quiet = snapshot(
             open_runs=[run("r1", finished=False)],
             run_evidence={"r1": {"run_id": "r1", "verdict": "quiet", "reason": "silent"}},
@@ -423,6 +432,116 @@ class DeadRunEvidenceFixtures(unittest.TestCase):
         quiet = collect_run_evidence(self.db, run_row, self.db.item, now=NOW)
         self.assertEqual(quiet.verdict, "quiet")
 
+    def _live_frames(self, *, io_from, io_to):
+        def frame(at, io):
+            return {
+                "t": iso(at),
+                "task": "abc123",
+                "nodes": {"node-30": {"node": "up", "ctr": "up", "serve": "alive", "io": io}},
+                "ctr": "up",
+                "serve": "alive",
+                "tail": "attached",
+                "state": "running",
+                "sources": [{"src": "serve.log", "age_s": 1500}],
+            }
+
+        return [frame(NOW - 240, io_from), frame(NOW - 30, io_to)]
+
+    def test_live_child_flat_past_the_silence_band_is_stalled(self):
+        # Recorded shape: the serve child is alive, the heartbeat is fresh, and
+        # neither the log nor any rank's io moved for 1500 s — past the 150 s band.
+        run_row = self._run_with_heartbeat(self._live_frames(io_from=[10, 20], io_to=[10, 20]))
+        proof = collect_run_evidence(self.db, run_row, self.db.item, now=NOW)
+        self.assertEqual(proof.verdict, "stalled")
+        self.assertIn("no log or io movement for 1500s", proof.reason)
+        self.assertEqual(proof.silence_band_s, 150)
+        self.assertIn("band 150s", proof.reason)
+        # Negative control: io moved between the two frames, so the child is working.
+        moving = self._run_with_heartbeat(self._live_frames(io_from=[10, 20], io_to=[10, 60]))
+        self.assertEqual(
+            collect_run_evidence(self.db, moving, self.db.item, now=NOW).verdict, "quiet"
+        )
+
+    def test_stall_fails_closed_without_io_evidence(self):
+        # A pre-io heartbeat has no counters: unmoving log alone is never a stall.
+        legacy = self._run_with_heartbeat(
+            [
+                {"t": iso(NOW - 30), "task": "abc123", "nodes": {"node-30": {"node": "up"}},
+                 "ctr": "up", "serve": "alive", "tail": "attached", "state": "running",
+                 "sources": [{"src": "serve.log", "age_s": 1500}]},
+                {"t": iso(NOW - 240), "task": "abc123", "nodes": {"node-30": {"node": "up"}},
+                 "ctr": "up", "serve": "alive", "tail": "attached", "state": "running",
+                 "sources": [{"src": "serve.log", "age_s": 1500}]},
+            ]
+        )
+        self.assertEqual(
+            collect_run_evidence(self.db, legacy, self.db.item, now=NOW).verdict, "quiet"
+        )
+
+    def test_earlyoom_sigterm_of_the_engine_is_a_dead_run_with_a_line(self):
+        class _Transport:
+            """A running keep-alive whose serve child is gone, plus its syslog."""
+
+            def __init__(self, line):
+                self.line = line
+
+            def resolve_node(self, node_id):
+                return node_id
+
+            def run(self, node, command, *, timeout=30.0, stdin_text=None):
+                def result(stdout="", returncode=0):
+                    return types.SimpleNamespace(
+                        returncode=returncode, stdout=stdout, stderr="",
+                        no_probe=False, ok=returncode == 0,
+                    )
+
+                if command.startswith("docker ps -a"):
+                    return result("sparkrun_abc123_node_0|running|Up 10 minutes\n")
+                if command.startswith("docker exec -i"):
+                    return result("LOGSIZE 2048\nPID 42\nrchar: 10\nwchar: 20\n")
+                return result(self.line)
+
+        frames = [
+            {"t": iso(NOW - 30), "task": "abc123", "nodes": {"node-30": {"node": "up"}},
+             "ctr": "up", "serve": "gone", "tail": "attached", "state": "running",
+             "sources": [{"src": "serve.log", "age_s": 1500}]}
+        ]
+        run_row = self._run_with_heartbeat(frames)
+        line = (
+            f"{iso(NOW - 600)} node-30 earlyoom[412]: sending SIGTERM to process "
+            '1234 "VLLM::EngineCor"\n'
+        )
+        proof = collect_run_evidence(
+            self.db, run_row, self.db.item, now=NOW, transport=_Transport(line)
+        )
+        self.assertEqual(proof.verdict, "dead")
+        self.assertEqual(proof.oom_verdict, "earlyoom")
+        self.assertIn("sending SIGTERM", proof.earlyoom_line)
+        self.assertIn("VLLM::EngineCor", proof.reason)
+        # Negative control: a readable syslog with no earlyoom line leaves it quiet.
+        none = collect_run_evidence(
+            self.db, run_row, self.db.item, now=NOW, transport=_Transport("")
+        )
+        self.assertEqual(none.verdict, "quiet")
+        self.assertEqual(none.oom_verdict, "unknown")
+        # Fail closed: an unreadable log is a rung, never a kill.
+        unreadable = collect_run_evidence(
+            self.db, run_row, self.db.item, now=NOW,
+            transport=type("_X", (), {
+                "resolve_node": lambda self, node_id: node_id,
+                "run": lambda self, node, command, **kw: types.SimpleNamespace(
+                    returncode=1, stdout="", stderr="", transport_error="",
+                    no_probe=False, ok=False,
+                ),
+            })(),
+        )
+        self.assertEqual(unreadable.verdict, "quiet")
+        self.assertEqual(unreadable.oom_verdict, "unknown")
+        self.assertTrue(
+            any(rung["rung"] == "earlyoom" and rung["verdict"] == "unreadable"
+                for rung in unreadable.ladder)
+        )
+
 
 class _CFG:
     def __init__(self, root: Path):
@@ -558,6 +677,51 @@ class RepairTests(_DBTestCase):
         )
         self.assertTrue(repairs.fail_dead_run(self.db, dead, snap).applied)
         self.assertEqual(self.db.get_stage_run(run_row.id).status, "failed")
+
+    def test_fail_dead_run_releases_a_stalled_row_and_the_item(self):
+        item = self.db.create_item(
+            item_id="item-stall", kind=ItemKind.MODEL, title="Stalled boot",
+            stage=Stage.PERFORMANCE_ASSESSMENT, status=ItemStatus.RUNNING,
+        )
+        run_row = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        self.db.create_lease(
+            lease_id="lease-stall", item_id=item.id, holder="perf:item-stall",
+            purpose=LeasePurpose.BENCHMARK, node_ids=["node-31"],
+            workload="sparkrun task 9", expires_at=time.time() + 7200,
+        )
+        snap = self._snapshot()
+        snap["open_runs"] = [run_row.to_dict()]
+        stalled = self._finding(
+            "dead_run",
+            {"run_id": run_row.id, "verdict": "stalled", "oom_verdict": "unknown",
+             "reason": "serve child alive but no log or io movement for 1512s"},
+            severity="critical",
+        )
+        result = repairs.fail_dead_run(self.db, stalled, snap)
+        self.assertTrue(result.applied)
+        # The row leaves ``running``: no open run, item re-queued at its own stage.
+        self.assertEqual(self.db.get_stage_run(run_row.id).status, "failed")
+        self.assertEqual(self.db.get_stage_run(run_row.id).error_class, "watch_stalled_run")
+        reopened = [r for r in self.db.list_stage_runs(item_id=item.id) if not r.finished_at]
+        self.assertEqual(reopened, [])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        # An earlyoom verdict rides the row's detail so the cause is never "unknown".
+        early = self._finding(
+            "dead_run",
+            {"run_id": self.db.create_stage_run(
+                item_id=item.id, stage=item.stage, attempt=2, runner_kind="ssh_exec"
+            ).id, "verdict": "dead", "oom_verdict": "earlyoom",
+             "reason": "earlyoom SIGTERM'd VLLM::EngineCor"},
+            severity="critical",
+        )
+        snap["open_runs"] = [r.to_dict() for r in self.db.list_stage_runs(item_id=item.id)]
+        snap["runs"] = [r.to_dict() for r in self.db.list_stage_runs()]
+        self.assertTrue(repairs.fail_dead_run(self.db, early, snap).applied)
+        self.assertIn("oom_verdict=earlyoom", self.db.get_stage_run(
+            early.evidence["run_id"]
+        ).error_detail)
 
     def test_clear_orphan_lease_refuses_a_live_lease(self):
         item = self.db.create_item(

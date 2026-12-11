@@ -28,6 +28,7 @@ from autofactory.models import TERMINAL_STAGES
 from autofactory.watch import repairs, suppressions
 from autofactory.watch.detectors import Finding, detectors, suppression_reason
 from autofactory.watch.evidence import (
+    BOOT_SILENCE_S,
     collect_run_evidence,
     epoch,
     github_flakes,
@@ -152,6 +153,8 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     runs = [run for run in all_runs if str(run.get("started_at") or "") >= since]
     open_runs = [run for run in all_runs if not run.get("finished_at")]
     by_id = {str(item.get("id")): item for item in items}
+    watch_cfg = getattr(getattr(getattr(ctx, "cfg", None), "app", None), "watch", None)
+    silence_s = float(getattr(watch_cfg, "boot_silence_s", BOOT_SILENCE_S))
     evidence: dict[str, Any] = {}
     for run in open_runs:
         item = by_id.get(str(run.get("item_id")))
@@ -165,6 +168,7 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
                 now=ts,
                 transport=getattr(ctx, "transport", None),
                 head_node_id=_head_node_id(ctx),
+                silence_s=silence_s,
             )
         except Exception as exc:  # noqa: BLE001 - coverage gap, never a crash
             proof = None
@@ -248,6 +252,9 @@ class _ItemRow:
         self.id = str(row.get("id") or "")
         self.updated_at = str(row.get("updated_at") or "")
         self.spec = row.get("spec") if isinstance(row.get("spec"), dict) else {}
+        self.runtime_name = str(row.get("runtime_name") or "")
+        self.recipe_path = str(row.get("recipe_path") or "")
+        self.title = str(row.get("title") or "")
 
 
 def _counts(findings: list[Finding], extra: dict[str, int] | None = None) -> dict[str, int]:

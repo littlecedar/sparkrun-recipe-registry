@@ -152,7 +152,7 @@ def stalled_item(snapshot: dict[str, Any]) -> list[Finding]:
 
 
 def dead_run(snapshot: dict[str, Any]) -> list[Finding]:
-    """A run the evidence ladder concluded is dead; quiet and unresolvable differ."""
+    """A run the evidence ladder concluded is dead or stalled; quiet differs."""
     out: list[Finding] = []
     evidence = snapshot.get("run_evidence") or {}
     for run in _open_runs(snapshot):
@@ -161,13 +161,13 @@ def dead_run(snapshot: dict[str, Any]) -> list[Finding]:
             continue
         verdict = str(proof.get("verdict") or "")
         subject = f"run:{run.get('id')}"
-        if verdict == "dead":
+        if verdict in {"dead", "stalled"}:
             out.append(
                 Finding(
                     "dead_run",
                     "critical",
                     subject,
-                    f"dead|{proof.get('task_id') or ''}",
+                    f"{verdict}|{proof.get('task_id') or ''}",
                     dict(proof),
                 )
             )

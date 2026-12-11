@@ -138,9 +138,19 @@ named in `AGENTS.md`; PATCH releases do not.
   `<receipt>/run.log` (formerly `remote-stage/live-arm.log`) with `run.offsets.json`,
   `run.heartbeat.jsonl` and a `run.log.owner` claim. Each heartbeat carries per-source bytes/lines/
   offset/age, the fleet-probe node verdict (`sparkrun cluster status --json`, never a tailer's ssh
-  failure), container and serve-child state, the launcher rc and the rotation count; terminal frames
-  carry `state`/`reason`. Reconnects resume at the persisted byte, rotation renames to `run.log.1`
-  instead of truncating, and a live claim refuses a second tailer.
+  failure), container and serve-child state, the serve child's cumulative `io` counters, the
+  launcher rc and the rotation count; terminal frames carry `state`/`reason`. Reconnects resume at
+  the persisted byte, rotation renames to `run.log.1` instead of truncating, and a live claim
+  refuses a second tailer.
+- The watch ladder now ends two boot shapes that used to sit `quiet` until a human noticed. A live
+  serve child that moved neither its log nor any rank's `io` past the recorded boot-silence band
+  (150 s worst case across the 46 boots that reached healthy, `[watch] boot_silence_s`) is
+  `stalled`, and the node's own `earlyoom` SIGTERM of the engine for the boot window is `dead`
+  with `oom_verdict: earlyoom` and the matched syslog line — the keep-alive container reading
+  `Up (healthy)` no longer hides it. Both are critical `dead_run` findings; the allowlisted
+  `fail_dead_run` repair fails the run (`watch_stalled_run`/`watch_dead_run`) and re-queues the
+  item, so the row leaves `running` instead of holding the queue. An unreadable syslog or a
+  missing io counter fails closed and never invents a verdict.
 - The queue viewer reads those receipts itself: `L` opens an index of every `<receipts>/<item>/<run>`
   with its `tools/run-log-state.py` verdict, the run's persisted log with follow/page/top/re-read, and
   the last heartbeat's container, serve, node and probe age on the state line beside it. The verdict is
