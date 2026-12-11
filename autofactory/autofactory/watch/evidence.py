@@ -19,6 +19,13 @@ that shape into ``dead`` with ``oom_verdict=earlyoom`` instead of an endless
 ``quiet``.  An unreadable syslog is ``earlyoom=unreadable``: it fails closed and
 never invents a kill.
 
+A vanished container outranks the heartbeat: two consecutive scans that find the
+run's container on none of its reserved nodes are ``dead`` whatever the
+heartbeat says and whichever way the scheduler is paused.  Each scan is
+``found``/``absent``/``unknown``; ``unknown`` (an ssh or exec failure) is not a
+scan and neither counts nor resets the run of absences, and only ``found``
+resets it.
+
 The live tailer writes ``run.heartbeat.jsonl`` beside ``run.log`` (one frame a
 minute with node, container, serve, io, tail and exit facts).  When a heartbeat
 exists its frames are *the* evidence; when one does not, the ladder falls back
@@ -31,6 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import shlex
 import subprocess
 
@@ -53,6 +61,15 @@ PROGRESS_ALIVE_S = 1200.0
 # head — recorded in ``tools/boot-watchdog.py``'s ``group_stalled`` docstring and
 # AGENTS.md's watchdog paragraph). Configurable: ``watch.boot_silence_s``.
 BOOT_SILENCE_S = 150.0
+# Two consecutive scans that find the run's container on none of its reserved
+# nodes are death, whatever the heartbeat says and whatever the scheduler is
+# doing.  A scan that could not run (``unknown``) never counts and never resets
+# the run of absences; only a ``found`` scan resets it.
+CONTAINER_ABSENT_SCANS = 2
+CONTAINER_SCAN_EVENT = "watch.container_scan"
+SCAN_FOUND = "found"
+SCAN_ABSENT = "absent"
+SCAN_UNKNOWN = "unknown"
 _HEARTBEAT_TAIL_BYTES = 64 * 1024
 
 
@@ -78,6 +95,11 @@ class RunEvidence:
     progress_age_s: float | None = None
     task_id: str = ""
     container: str = ""
+    node_ids: tuple[str, ...] = ()
+    scan_state: str = ""  # "found" | "absent" | "unknown"
+    absent_scans: int = 0  # the run of consecutive absent scans, this one included
+    prior_scan_state: str = ""
+    prior_absent_scans: int = 0
     receipt_id: str = ""
     engine: str = ""
     silence_band_s: float | None = None
@@ -104,6 +126,11 @@ class RunEvidence:
             else int(self.progress_age_s),
             "task_id": self.task_id,
             "container": self.container,
+            "node_ids": list(self.node_ids),
+            "scan_state": self.scan_state,
+            "absent_scans": self.absent_scans,
+            "prior_scan_state": self.prior_scan_state,
+            "prior_absent_scans": self.prior_absent_scans,
             "receipt_id": self.receipt_id,
             "engine": self.engine,
             "silence_band_s": None
@@ -187,6 +214,60 @@ def _container_name(task_id: str, rank: int) -> str:
     return f"sparkrun_{task_id}_node_{rank}"
 
 
+def _container_names(task_id: str, rank: int, node_count: int) -> tuple[str, ...]:
+    """Exact container names this rank can carry: ``_solo`` or ``_node_<rank>``.
+
+    sparkrun names a one-node launch ``sparkrun_<task>_solo`` and a multi-rank
+    launch ``sparkrun_<task>_node_<rank>`` (see ``watchdog.pick_container`` and
+    ``fleet.CONTAINER_NAME_RE``); a one-node run may still hold either shape, so
+    both count as present.
+    """
+    name = _container_name(task_id, rank)
+    if node_count == 1 and rank == 0:
+        return (f"sparkrun_{task_id}_solo", name)
+    return (name,)
+
+
+def container_scan_state(verdict: str) -> str:
+    """One scan outcome from ``probe_container_states``' verdict.
+
+    ``found`` means the container exists on at least one reserved node (running,
+    exited, or partial); only ``absent`` — the scan ran and found nothing on any
+    node — may feed the absence rule. Everything else is ``unknown``.
+    """
+    if verdict == "absent":
+        return SCAN_ABSENT
+    if verdict in {"running", "partial", "exited"}:
+        return SCAN_FOUND
+    return SCAN_UNKNOWN
+
+
+def next_absent_scans(prior: int, state: str) -> int:
+    """The consecutive-absence run: ``absent`` increments, ``found`` resets, ``unknown`` holds."""
+    prior = max(0, int(prior))
+    if state == SCAN_ABSENT:
+        return prior + 1
+    if state == SCAN_FOUND:
+        return 0
+    return prior
+
+
+def container_scan_text(state: str, absent_scans: int, node_ids: tuple[str, ...] | list[str]) -> str:
+    """The one human-readable line a scan event and the ladder rung both carry."""
+    where = ", ".join(str(node) for node in node_ids) or "no recorded node"
+    if state == SCAN_ABSENT:
+        return (
+            f"no container on any reserved node ({where}); "
+            f"scan {absent_scans}/{CONTAINER_ABSENT_SCANS} absent"
+        )
+    if state == SCAN_FOUND:
+        return f"container present on {where}; absence run reset"
+    return (
+        f"container scan unknown ({where}); "
+        f"absence run {absent_scans}/{CONTAINER_ABSENT_SCANS} unchanged"
+    )
+
+
 def probe_container_states(
     transport: Any, node_ids: list[str], task_id: str
 ) -> dict[str, Any]:
@@ -198,9 +279,10 @@ def probe_container_states(
     running = 0
     absent = 0
     for rank, node_id in enumerate(node_ids):
-        name = _container_name(task_id, rank)
+        names = _container_names(task_id, rank, len(node_ids))
+        pattern = "^(" + "|".join(re.escape(name) for name in names) + ")$"
         command = (
-            f"docker ps -a --filter {shlex.quote('name=^' + name + '$')} "
+            f"docker ps -a --filter {shlex.quote('name=' + pattern)} "
             "--format '{{.Names}}|{{.State}}|{{.Status}}'"
         )
         try:
@@ -219,7 +301,7 @@ def probe_container_states(
         status = ""
         for line in res.stdout.splitlines():
             parts = line.strip().split("|")
-            if len(parts) >= 2 and parts[0] == name:
+            if len(parts) >= 2 and parts[0] in names:
                 match = parts[0]
                 state = parts[1]
                 status = parts[2] if len(parts) > 2 else ""
@@ -230,6 +312,7 @@ def probe_container_states(
         else:
             ranks[str(rank)] = {
                 "node_id": node_id,
+                "name": match,
                 "state": state or "unknown",
                 "status": status[:120],
             }
@@ -434,8 +517,15 @@ def collect_run_evidence(
     transport: Any = None,
     head_node_id: str = "",
     silence_s: float = BOOT_SILENCE_S,
+    prior_absent: int = 0,
+    prior_scan_state: str = "",
 ) -> RunEvidence:
-    """Run the ladder for one open stage run and classify it."""
+    """Run the ladder for one open stage run and classify it.
+
+    ``prior_absent`` is the run of consecutive absent scans the last recorded
+    ``watch.container_scan`` event carries for this run; the caller reads it so
+    the rule survives across passes.
+    """
     ladder: list[dict[str, Any]] = []
     receipt = _receipt_for_run(db, run)
     receipt_dir = Path(run.log_path).parent if run.log_path else None
@@ -477,6 +567,15 @@ def collect_run_evidence(
     ladder.append(
         _rung("container", str(container["verdict"]), str(container["detail"]))
     )
+    scan_state = container_scan_state(str(container.get("verdict") or ""))
+    absent_scans = next_absent_scans(prior_absent, scan_state)
+    ladder.append(
+        _rung(
+            "container_scan",
+            scan_state,
+            container_scan_text(scan_state, absent_scans, node_ids),
+        )
+    )
     serve = _serve_probe_rung(transport, node_ids, task_id, container)
     ladder.append(serve[0])
     launcher_candidates = _launcher_rung(
@@ -514,6 +613,8 @@ def collect_run_evidence(
         node_ids=node_ids,
         io_flat=io_flat,
         silence_s=float(silence_s),
+        scan_state=scan_state,
+        absent_scans=absent_scans,
     )
     # earlyoom is the one rung that outranks a keep-alive's "health": read it only
     # when the run is not already clearly alive, so a healthy boot costs no probe.
@@ -547,6 +648,11 @@ def collect_run_evidence(
         progress_age_s=progress_age,
         task_id=task_id,
         container=_container_name(task_id, 0) if task_id else "",
+        node_ids=tuple(str(node) for node in node_ids),
+        scan_state=scan_state,
+        absent_scans=absent_scans,
+        prior_scan_state=prior_scan_state,
+        prior_absent_scans=max(0, int(prior_absent)),
         receipt_id=str(getattr(receipt, "id", "") or "") if receipt is not None else "",
         engine=str(getattr(item, "runtime_name", "") or ""),
         silence_band_s=float(silence_s),
@@ -578,11 +684,23 @@ def _classify(
     node_ids: list[str],
     io_flat: bool | None = None,
     silence_s: float = BOOT_SILENCE_S,
+    scan_state: str = "",
+    absent_scans: int = 0,
 ) -> tuple[str, str]:
     """The verdict rules, in order: silence is never death on its own."""
     silence = "log silent"
     if log_age is not None:
         silence = f"log silent {int(log_age)}s"
+
+    # Two successful scans with no container on any reserved node are death on
+    # their own: the heartbeat may be stale, fresh, or absent, and a paused
+    # scheduler changes nothing here (this rule never reads the pause).
+    if absent_scans >= CONTAINER_ABSENT_SCANS:
+        where = ", ".join(str(node) for node in node_ids) or "no recorded node"
+        return "dead", (
+            f"no container on any reserved node ({where}) for {absent_scans} "
+            f"consecutive scans"
+        )
 
     if heart is not None:
         age = float(heart.get("age_s") or 0.0)

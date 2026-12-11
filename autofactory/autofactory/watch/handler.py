@@ -33,7 +33,9 @@ from autofactory.watch import decisions, repairs, suppressions
 from autofactory.watch.detectors import Finding, detectors, suppression_reason
 from autofactory.watch.evidence import (
     BOOT_SILENCE_S,
+    CONTAINER_SCAN_EVENT,
     collect_run_evidence,
+    container_scan_text,
     epoch,
     github_flakes,
     shared_checkout_state,
@@ -208,6 +210,68 @@ def _settings_snapshot(ctx: Any) -> dict[str, Any]:
     }
 
 
+def prior_container_scan(db: Any, run_id: str) -> tuple[str, int]:
+    """The last recorded container scan for a run: ``(state, absent_scans)``.
+
+    History is best-effort: an unreadable event log returns ``("", 0)``, which
+    starts a fresh absence run rather than inventing one.
+    """
+    try:
+        rows = db.list_recent_events(
+            entity_type="stage_run",
+            entity_id=run_id,
+            event_type=CONTAINER_SCAN_EVENT,
+            limit=1,
+        )
+    except Exception:  # noqa: BLE001 - history is best-effort, never a crash
+        return "", 0
+    if not rows:
+        return "", 0
+    payload = rows[-1].payload if isinstance(rows[-1].payload, dict) else {}
+    try:
+        return str(payload.get("state") or ""), max(0, int(payload.get("absent_scans") or 0))
+    except (TypeError, ValueError):
+        return str(payload.get("state") or ""), 0
+
+
+def record_container_scans(db: Any, snapshot: dict[str, Any]) -> None:
+    """Persist each open run's scan when its state or absence run changed.
+
+    One event per change, not per pass: a healthy run records ``found``/0 once.
+    The next pass reads the event back, so two consecutive ``absent`` scans are
+    visible even though each pass scans independently.
+    """
+    for run_id, proof in (snapshot.get("run_evidence") or {}).items():
+        if not isinstance(proof, dict):
+            continue
+        state = str(proof.get("scan_state") or "")
+        if not state:
+            continue
+        streak = max(0, int(proof.get("absent_scans") or 0))
+        if (
+            state == str(proof.get("prior_scan_state") or "")
+            and streak == max(0, int(proof.get("prior_absent_scans") or 0))
+        ):
+            continue
+        nodes = tuple(str(node) for node in (proof.get("node_ids") or ()))
+        try:
+            db.append_event(
+                "stage_run",
+                str(run_id),
+                CONTAINER_SCAN_EVENT,
+                actor=REPORT_ACTOR,
+                payload={
+                    "state": state,
+                    "absent_scans": streak,
+                    "task_id": str(proof.get("task_id") or ""),
+                    "nodes": list(nodes),
+                    "detail": container_scan_text(state, streak, nodes),
+                },
+            )
+        except Exception:  # noqa: BLE001 - a lost scan record is not a lost pass
+            LOGGER.exception("watch: could not record the container scan for %s", run_id)
+
+
 def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     """Read the DB, the state files and the run ladder into one plain dict."""
     db = ctx.db
@@ -225,6 +289,7 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
         item = by_id.get(str(run.get("item_id")))
         if item is None:
             continue
+        prior_state, prior_absent = prior_container_scan(db, str(run.get("id")))
         try:
             proof = collect_run_evidence(
                 db,
@@ -234,6 +299,8 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
                 transport=getattr(ctx, "transport", None),
                 head_node_id=_head_node_id(ctx),
                 silence_s=silence_s,
+                prior_absent=prior_absent,
+                prior_scan_state=prior_state,
             )
         except Exception as exc:  # noqa: BLE001 - coverage gap, never a crash
             proof = None
@@ -481,6 +548,10 @@ def run_watch(
     started = float(ctx.clock())
     run_id = "watch-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(started))
     snapshot = build_snapshot(ctx, now=started)
+    if not dry_run:
+        # The scan happened on this pass even if the scheduler is paused: record
+        # it so the next pass can count a second consecutive absence.
+        record_container_scans(ctx.db, snapshot)
     entries = suppressions.load(suppressions.suppressions_path(ctx.state_dir))
     suppressions.prune(suppressions.suppressions_path(ctx.state_dir), entries, started)
     snapshot["suppressed_keys"] = sorted(suppressions.active(entries, started))
