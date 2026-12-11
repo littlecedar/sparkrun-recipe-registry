@@ -1178,14 +1178,40 @@ def _budget_notice(status: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _roles_context(*, api_error: str = "") -> dict[str, Any]:
+def _see_other(name: str) -> HttpResponse:
+    """303 after a POST, so the browser re-fetches the page it just wrote."""
+    response = redirect(name)
+    response.status_code = 303
+    return response
+
+
+def _roles_context(
+    *, api_error: str = "", submitted: dict[str, str] | None = None
+) -> dict[str, Any]:
     roles_report = _call("GET", "/api/roles")
+    sections = rolepage.sections(roles_report)
+    options = rolepage.options(roles_report)
+    if submitted:
+        known = {option["value"] for option in options}
+        for section in sections:
+            for row in section["rows"]:
+                if row["field"] not in submitted:
+                    continue
+                row["value"] = submitted[row["field"]] or rolepage.INHERIT
+                if row["value"] not in known:
+                    row["error"] = "not a listed slot; pick one or inherit"
+                    options.append(
+                        {"value": row["value"], "label": f"{row['value']} — entered"}
+                    )
+                    known.add(row["value"])
+    catalog = roles_report.get("catalog") or {}
     context = {
         "roles_report": roles_report,
-        "sections": rolepage.sections(roles_report),
-        "options": rolepage.options(roles_report),
+        "sections": sections,
+        "options": options,
         "file_error": roles_report.get("file_error"),
-        "catalog_error": (roles_report.get("catalog") or {}).get("error"),
+        "catalog_error": catalog.get("error"),
+        "catalog_checked_at": str(catalog.get("fetched_at") or ""),
         "budget_notice": _budget_notice(_call("GET", "/api/status")),
     }
     if api_error:
@@ -1199,28 +1225,33 @@ def roles_page(request):
 
 def roles_save(request):
     if request.method != "POST":
-        return redirect("board_roles")
+        return _see_other("board_roles")
+    fields = {
+        key[5:]: value for key, value in request.POST.items() if key.startswith("role.")
+    }
     try:
-        document = rolepage.document(
-            {key[5:]: value for key, value in request.POST.items() if key.startswith("role.")}
-        )
+        document = rolepage.document(fields)
         _call("PUT", "/api/roles", {"roles": document, "actor": "operator"})
     except (BoardAPIError, ValueError) as exc:
         detail = exc.detail if isinstance(exc, BoardAPIError) else str(exc)
         return _render(
-            request, "roles.html", "roles", status=400, **_roles_context(api_error=detail)
+            request,
+            "roles.html",
+            "roles",
+            status=400,
+            **_roles_context(api_error=detail, submitted=fields),
         )
-    return redirect("board_roles")
+    return _see_other("board_roles")
 
 
 def roles_refresh(request):
     if request.method != "POST":
-        return redirect("board_roles")
+        return _see_other("board_roles")
     try:
         _call("POST", "/api/roles/refresh", {"actor": "operator"})
     except BoardAPIError:
         pass
-    return redirect("board_roles")
+    return _see_other("board_roles")
 
 
 def budget_page(request):
