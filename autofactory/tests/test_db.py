@@ -2930,12 +2930,17 @@ class FenceGapSchemaTests(FactoryDBTestBase):
             raw.execute("DROP TABLE fence_gap_audit")
             raw.execute("DROP TABLE fence_gaps")
             raw.execute("ALTER TABLE leases DROP COLUMN workload_json")
+            raw.execute("ALTER TABLE reservations DROP COLUMN workload_json")
             raw.execute("DELETE FROM schema_migrations WHERE version >= 23")
             raw.commit()
             columns = {
                 str(row[1]) for row in raw.execute("PRAGMA table_info(leases)")
             }
             self.assertNotIn("workload_json", columns, "the fixture must be true v22 shape")
+            reservation_columns = {
+                str(row[1]) for row in raw.execute("PRAGMA table_info(reservations)")
+            }
+            self.assertNotIn("workload_json", reservation_columns)
         finally:
             raw.close()
 
@@ -2948,6 +2953,13 @@ class FenceGapSchemaTests(FactoryDBTestBase):
                 for row in migrated._conn().execute("PRAGMA table_info(leases)").fetchall()
             }
             self.assertIn("workload_json", columns)
+            reservation_columns = {
+                str(row["name"])
+                for row in migrated._conn().execute(
+                    "PRAGMA table_info(reservations)"
+                ).fetchall()
+            }
+            self.assertIn("workload_json", reservation_columns)
             tables = {
                 str(row["name"])
                 for row in migrated._conn().execute(
