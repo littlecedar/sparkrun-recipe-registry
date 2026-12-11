@@ -7,6 +7,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -457,6 +458,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_dep_check.add_argument("--config-dir", default=None, help="Override config directory")
+    p_dep_update = dep_sub.add_parser(
+        "update",
+        help="Deploy the pending update through autofactory-deploy --apply",
+    )
+    p_dep_update.add_argument("--config-dir", default=None, help="Override config directory")
+    p_dep_update.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the pending target and what would be applied; change nothing",
+    )
 
     # budget
     p_budget = sub.add_parser(
@@ -956,6 +967,41 @@ def _run_budget_backfill(args: Any) -> int:
     return 0
 
 
+def _run_deploy_update(args: Any) -> int:
+    """Deploy the pending update by running the existing ``autofactory-deploy --apply``.
+
+    The drain, backup, restart, verification and pause handling stay in that one
+    script; this command only checks that an update is pending and propagates
+    the script's exit code.
+    """
+    from autofactory.config import load_factory_config
+    from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, read_deploy_pending
+
+    cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+    pending_path = Path(cfg.app.paths.state_dir) / DEPLOY_PENDING_FILE_NAME
+    fence = read_deploy_pending(pending_path)
+    if not fence.pending:
+        print(f"deploy update: no pending deploy at {pending_path}")
+        return 2
+    if fence.error or not fence.main_head:
+        print(f"deploy update: unreadable pending deploy at {pending_path}: {fence.error}")
+        return 2
+    script = Path(cfg.app.paths.repo_dir) / "autofactory" / "bin" / "autofactory-deploy"
+    units = os.environ.get(
+        "AUTOFACTORY_DEPLOY_UNITS", "autofactory-logs.service autofactory.service"
+    )
+    if args.dry_run:
+        print(f"deploy update: pending at {pending_path}")
+        print(f"deploy update: target {fence.main_head} (deployed {fence.deployed_head})")
+        print(f"deploy update: would run {script} --apply, restarting {units}")
+        return 0
+    if not script.is_file():
+        print(f"deploy update: deploy tool not found at {script}")
+        return 2
+    print(f"deploy update: applying {fence.main_head} via {script} --apply")
+    return subprocess.run([str(script), "--apply"]).returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1005,6 +1051,8 @@ def main(argv: list[str] | None = None) -> int:
         return _watch_cli(args)
 
     if args.cmd == "deploy":
+        if args.dep_cmd == "update":
+            return _run_deploy_update(args)
         from autofactory.config import load_factory_config
         from autofactory.deploy import DeployCheckError, check_deploy_pending
 
