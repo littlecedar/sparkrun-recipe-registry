@@ -43,7 +43,7 @@ from autofactory.containerbuild import (
     ContainerBuildError,
     ContainerImageBuilder,
 )
-from autofactory.db import FactoryDB
+from autofactory.db import FactoryDB, parent_run_id
 from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, update_pending
 from autofactory.executor import ArmExecutor
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
@@ -875,8 +875,8 @@ class FactoryRuntime:
             return
         current = self.db.get_item(item.id)
         execution = getattr(result, "execution", None)
-        origin_run_id = str(
-            getattr(result, "origin_run_id", "") or getattr(execution, "run_id", "") or ""
+        origin_run_id = parent_run_id(
+            str(getattr(result, "origin_run_id", "") or getattr(execution, "run_id", "") or "")
         )
         if current is None or current.status is not ItemStatus.RUNNING:
             if (
@@ -995,7 +995,7 @@ class FactoryRuntime:
             ItemStatus.TROUBLESHOOTING,
         ):
             return False
-        return self.db.latest_stage_run_id(item_id) == origin_run_id
+        return self.db.latest_stage_run_id(item_id) == parent_run_id(origin_run_id)
 
     def _note_stale_origin(self, item_id: str, origin_run_id: str, *, where: str) -> None:
         self.db.append_event(
@@ -1281,6 +1281,7 @@ class FactoryRuntime:
         self, item: Item, result: Any, *, origin_run_id: str = ""
     ) -> None:
         """One bounded triage turn in the worker slot; always leaves ``troubleshooting``."""
+        origin_run_id = parent_run_id(origin_run_id)
         if self._stopping.is_set():
             self._reclaim_interrupted_turn(item)
             return
@@ -1926,6 +1927,7 @@ class FactoryRuntime:
             repo_dir=self.cfg.app.paths.repo_dir,
             receipts_root=self.cfg.app.paths.receipts_dir,
             lease_ttl_s=max(self.cfg.app.scheduler.lease_ttl_s, 7200.0),
+            max_retries=self.cfg.app.scheduler.max_retries,
             logs_url=_logs_url(self.cfg),
         )
 
