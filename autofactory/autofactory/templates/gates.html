@@ -15,6 +15,18 @@
 
 {% include "_autonomy_panel.html" %}
 
+<section class="gate-section gate-section-auto-approved" aria-labelledby="auto-approved-heading">
+  <h3 id="auto-approved-heading">Recently auto-approved</h3>
+  <p class="meta">Gates the autonomy policy resolved without you; the last 20 are shown.</p>
+  <div id="auto-approved-list" class="stack">
+    {% for row in auto_approved %}
+    <p class="meta">{{ row.at }} · {{ row.class_label }} · {{ row.gate_label }} · <a href="/board/items/{{ row.item_id }}/detail/">{{ row.item_id }}</a> · {{ row.decision }}</p>
+    {% empty %}
+    <p class="meta">none today</p>
+    {% endfor %}
+  </div>
+</section>
+
 <section class="gate-section gate-section-owner" aria-labelledby="owner-gates-heading">
   <h3 id="owner-gates-heading">Waiting on you <span id="owner-gate-count" class="pill" data-live>{{ owner_gates|length }}</span></h3>
   <p class="meta">Each card states what it is asking; approving, declining, or delegating is the only thing you do here.</p>

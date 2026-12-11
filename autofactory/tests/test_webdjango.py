@@ -690,6 +690,48 @@ class WebdjangoBoardTests(unittest.TestCase):
                 self.store.cancel_gap(row.id, actor="test", reason="cleanup")
             self.client.post(f"/board/fences/{fence.id}/unfence/", {})
 
+    def test_gates_page_lists_recently_auto_approved(self) -> None:
+        from autofactory.health import stuck_gates
+
+        item = self.store.create_item(
+            kind="model",
+            title="auto-approved card",
+            stage="inclusion_assessment",
+            status="queued",
+        )
+        now = time.time()
+        before = stuck_gates(self.store, now=now)
+        self.store.append_event(
+            "item",
+            item.id,
+            "autonomy.auto_approved",
+            actor="policy",
+            payload={
+                "gate_type": "asset_acquisition",
+                "class": "model_download",
+                "decision": "approved",
+                "recommendation": "download",
+                "from_stage": "inclusion_assessment",
+                "to_stage": "asset_acquisition",
+                "to_status": "queued",
+            },
+        )
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        block = body.split('id="auto-approved-heading"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Model download", block)
+        self.assertIn("Build or download", block)
+        self.assertIn(f'href="/board/items/{item.id}/detail/"', block)
+        self.assertIn("approved (download)", block)
+        self.assertEqual(stuck_gates(self.store, now=now), before)
+
+    def test_gates_page_says_none_today_without_auto_approvals(self) -> None:
+        from autofactory.webdjango import views
+
+        with mock.patch.object(views, "_recent_auto_approved", return_value=[]):
+            body = self.client.get("/board/gates/").content.decode("utf-8")
+        block = body.split('id="auto-approved-heading"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("none today", block)
+
     def _gap_fence(self, *, workload_spec: dict | None = None):
         return self.store.create_lease(
             holder="operator",
@@ -873,7 +915,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         fence = self._gap_fence()
         try:
             page = self.client.get("/board/fleet/").content.decode("utf-8")
-            self.assertIn("Times are read in America/Detroit, the server zone.", page)
+            self.assertIn("Times are read in America/Detroit, the default zone.", page)
             self.assertIn("One window,", page)
             self.assertIn('class="gap-weekly"', page)
             preview = self.client.post(

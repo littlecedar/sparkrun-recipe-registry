@@ -29,7 +29,12 @@ from django.views.decorators.csrf import csrf_exempt
 
 from autofactory import discovery_sources, estimates, rolepage
 from autofactory.api import FactoryAPI
-from autofactory.autonomy import DECISION_CLASSES, RISK_LEVELS
+from autofactory.autonomy import (
+    DECISION_CLASSES,
+    GATE_BYPASS_EVENT,
+    GATE_TYPE_ROWS,
+    RISK_LEVELS,
+)
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
 from autofactory.gates import classify_gate, gate_tier
@@ -867,6 +872,7 @@ def _gap_form_state(form, *, submitted: bool) -> dict[str, Any]:
         "start_time": start_time,
         "end_time": end_time,
         "timezone": selected_tz,
+        "once_timezone": forms.GAP_DEFAULT_TZ,
         "first_date": get("first_date"),
         "until": get("until"),
         "reason": get("reason"),
@@ -1161,6 +1167,37 @@ def _inbox_pointers(buckets: dict[str, list[dict[str, Any]]]) -> list[dict[str, 
     return pointers
 
 
+def _recent_auto_approved(limit: int = 20) -> list[dict[str, Any]]:
+    """The last bypasses the policy wrote; the audit block never fails the page."""
+    try:
+        events = get_factory_api().db.list_recent_events(
+            limit=limit, event_type=GATE_BYPASS_EVENT
+        )
+    except Exception:  # noqa: BLE001 - a missing store shows the empty state
+        return []
+    rows = []
+    for event in reversed(events):
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        gate_type = str(payload.get("gate_type") or "")
+        cls = str(payload.get("class") or "")
+        decision = str(payload.get("decision") or "approved")
+        recommendation = str(payload.get("recommendation") or "")
+        if recommendation:
+            decision = f"{decision} ({recommendation})"
+        rows.append(
+            {
+                "at": _fmt_ts(event.ts),
+                "class_label": DECISION_CLASSES.get(cls, {}).get("label") or cls or "-",
+                "gate_label": GATE_TYPE_ROWS.get(gate_type, {}).get("label")
+                or gate_type
+                or "-",
+                "item_id": event.entity_id,
+                "decision": decision,
+            }
+        )
+    return rows
+
+
 def _gates_context(
     buckets: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
@@ -1181,6 +1218,7 @@ def _gates_context(
         "inbox_pointers": _inbox_pointers(buckets),
         "gate_summary": summary,
         "autonomy_panel": _autonomy_panel(),
+        "auto_approved": _recent_auto_approved(),
     }
 
 
