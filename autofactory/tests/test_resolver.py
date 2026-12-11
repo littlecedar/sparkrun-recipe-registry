@@ -575,6 +575,33 @@ class ResolverTests(unittest.TestCase):
         branches = _git(self.bare, "branch", "--list")
         self.assertNotIn("autofactory/", branches)
 
+    def test_apply_composes_a_six_section_pr_body(self) -> None:
+        affected, case_item, _patch = self._prepared_case()
+        published = SimpleNamespace(
+            branch=f"autofactory/{case_item.id}",
+            commit_sha="0" * 40,
+            pr_url="https://github.com/example/repo/pull/7",
+            created=True,
+            title="Resolver",
+        )
+        with mock.patch(
+            "autofactory.workspace.IsolatedWorkspace.open_or_update_pr",
+            return_value=published,
+        ) as opener:
+            saved = resolver.apply_case(self.db, self.cfg, case_item, actor="test")
+        self.assertEqual(resolver.case_spec(saved)["state"], "applied")
+        body = opener.call_args.kwargs["body"]
+        for heading in (
+            "## What and why",
+            "## Mechanism",
+            "## Verification",
+            "## Risk and rollback",
+            "## Not covered",
+            "## Checklist",
+        ):
+            self.assertIn(heading, body)
+        self.assertIn("- [x]", body)
+
     # 4. A tampered patch after review starts a new iteration; never applied.
     def test_tampered_patch_starts_a_new_iteration(self) -> None:
         affected, case_item, patch = self._prepared_case()
