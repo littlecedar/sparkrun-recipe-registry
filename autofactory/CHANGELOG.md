@@ -45,7 +45,9 @@ named in `AGENTS.md`; PATCH releases do not.
 - Gaps now run themselves: a one-minute `gap-sweep` scheduled task opens a due window by
   stopping the recorded workload and proving it gone before the fence steps aside, and at the
   deadline it drains loans (one informational record, no alarm) and starts the workload back,
-  retrying a failed start at most five times. Durable state reconciles from a daemon restart,
+  retrying a failed start at most five times. A finished (idle) or cancelled gap no longer blocks
+  the next booking on the same fence; a gap still opening, open or closing, or holding an
+  uncancelled future window, does. Durable state reconciles from a daemon restart,
   unfencing is refused while a gap is opening, open or closing (even with force) and cancels an
   idle or failed schedule in the same transaction, and a fence accepts a typed workload record
   (kind, name, stop and start commands, gone and healthy evidence, optional port) through the

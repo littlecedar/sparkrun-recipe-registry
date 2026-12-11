@@ -27,7 +27,13 @@ from typing import Any, Iterator, Mapping
 
 from .config import FleetConfig
 from . import repin
-from .gaps import gap_lifts, validate_gap, validate_workload, window_at
+from .gaps import (
+    gap_has_future_window,
+    gap_lifts,
+    validate_gap,
+    validate_workload,
+    window_at,
+)
 from .models import (
     ORIGINS,
     RESOLVED_GATE_STATUSES,
@@ -443,9 +449,12 @@ CREATE TABLE IF NOT EXISTS fence_gaps (
   start_attempts INTEGER NOT NULL DEFAULT 0
 );
 
--- One live schedule per fence: this also guarantees windows never overlap.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gaps_live_fence
-  ON fence_gaps(fence_lease_id) WHERE cancelled_at = '';
+-- At most one in-flight window per fence. A finished or cancelled gap is
+-- history and must not block the next booking; create_gap also refuses a
+-- second uncancelled future window (which a static index cannot express).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gaps_active_fence
+  ON fence_gaps(fence_lease_id)
+  WHERE state IN ('opening','open','closing');
 CREATE INDEX IF NOT EXISTS idx_fence_gaps_state ON fence_gaps(state, cancelled_at);
 
 CREATE TABLE IF NOT EXISTS fence_gap_audit (
@@ -1507,6 +1516,14 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE fence_gaps ADD COLUMN start_attempts INTEGER NOT NULL DEFAULT 0"
                 )
+            # A database created by the first schema-23 definition still carries
+            # the "one non-cancelled gap" index; replace it with the in-flight one.
+            c.execute("DROP INDEX IF EXISTS idx_fence_gaps_live_fence")
+            c.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gaps_active_fence "
+                "ON fence_gaps(fence_lease_id) "
+                "WHERE state IN ('opening','open','closing')"
+            )
             item_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(items)").fetchall()
             }
@@ -5921,17 +5938,22 @@ class FactoryDB:
             fence=fence,
             workload_spec=None if fence is None else fence.workload_spec,
         )
-        # A replacement schedule waits until the previous one finished draining
-        # and the protected workload is running again.
-        busy = [
+        # Two windows must never run at once. One in flight blocks; so does an
+        # uncancelled schedule with a future window. A finished (idle) or
+        # cancelled gap is history and does not block the next booking.
+        booked_at = time.time()
+        blocking = [
             gap
             for gap in self.list_gaps(fence_lease_id=fence_lease_id)
             if gap.state in (GapState.OPENING, GapState.OPEN, GapState.CLOSING)
+            or (not gap.is_cancelled and gap_has_future_window(gap, booked_at))
         ]
-        if busy:
+        if blocking:
+            first = blocking[0]
             raise ConflictError(
-                f"fence {fence_lease_id!r} still has gap {busy[0].id!r} in state "
-                f"{busy[0].state.value}; wait for it to close before booking another"
+                f"fence {fence_lease_id!r} still has gap {first.id!r} in state "
+                f"{first.state.value} or with a future window; wait for it to "
+                "finish or cancel it before booking another"
             )
         resolved_id = gap_id.strip() if gap_id is not None else _new_id("gap")
         created_at = utc_now_iso()

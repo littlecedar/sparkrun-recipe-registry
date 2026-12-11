@@ -353,22 +353,67 @@ class GuardTests(GapRunnerTestBase):
         actions = [e.action for e in self.db.list_gap_audit_log(gap_id=gap.id)]
         self.assertIn(GapAuditAction.CANCELLED, actions)
 
-    def test_a_new_gap_waits_until_the_previous_one_is_closed_and_cancelled(self) -> None:
+    def test_a_completed_one_time_gap_does_not_block_the_next_booking(self) -> None:
         gap = self._gap()
-        self.db.set_gap_state(
-            gap.id,
-            GapState.OPENING,
-            window_start_at=WINDOW[0],
-            window_end_at=WINDOW[1],
-        )
+        reconcile(self.db, self.transport, WINDOW[0])
+        report = reconcile(self.db, self.transport, WINDOW[1] + 1)
+        self.assertEqual(report.closed, (gap.id,))
+        finished = self.db.get_gap(gap.id)
+        assert finished is not None
+        self.assertIs(finished.state, GapState.IDLE)
+
+        replacement = self._gap(start=7000.0, end=7600.0)
+
+        self.assertNotEqual(replacement.id, gap.id)
+
+    def test_an_open_or_closing_gap_blocks_a_new_booking(self) -> None:
+        gap = self._gap()
+        reconcile(self.db, self.transport, WINDOW[0])
 
         with self.assertRaisesRegex(ConflictError, "still has gap"):
-            self._gap()
+            self._gap(start=7000.0, end=7600.0)
 
-        self.db.set_gap_state(gap.id, GapState.IDLE)
-        self.db.cancel_gap(gap.id, actor="operator", reason="done")
+        self.db.set_gap_state(gap.id, GapState.CLOSING)
+        with self.assertRaisesRegex(ConflictError, "still has gap"):
+            self._gap(start=7000.0, end=7600.0)
+
+    def test_a_future_window_blocks_and_cancelling_releases_the_booking(self) -> None:
+        import time
+
+        soon = time.time() + 3600.0
+        first = self._gap(start=soon, end=soon + 600.0)
+
+        with self.assertRaisesRegex(ConflictError, "future window"):
+            self._gap(start=soon + 1200.0, end=soon + 1800.0)
+
+        self.db.cancel_gap(first.id, actor="operator", reason="changed plans")
+        replacement = self._gap(start=soon + 1200.0, end=soon + 1800.0)
+        self.assertNotEqual(replacement.id, first.id)
+
+    def test_a_recurring_gaps_next_window_blocks_while_idle(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        anchor = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
+            hour=9, minute=0, second=0, microsecond=0
+        )
+        recurring = self.db.create_gap(
+            fence_lease_id=self.fence.id,
+            start_at=anchor.timestamp(),
+            end_at=(anchor + timedelta(minutes=30)).timestamp(),
+            weekdays=[anchor.weekday()],
+            recur_start="09:00",
+            recur_end="09:30",
+            timezone="UTC",
+            reason="nightly window",
+            creator="operator",
+        )
+
+        with self.assertRaisesRegex(ConflictError, "future window"):
+            self._gap(start=7000.0, end=7600.0)
+
+        self.db.cancel_gap(recurring.id, actor="operator", reason="changed plans")
         replacement = self._gap(start=7000.0, end=7600.0)
-        self.assertNotEqual(replacement.id, gap.id)
+        self.assertNotEqual(replacement.id, recurring.id)
 
 
 class WorkloadRecordTests(GapRunnerTestBase):
