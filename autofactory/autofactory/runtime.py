@@ -1929,6 +1929,7 @@ class FactoryRuntime:
             logs_url=_logs_url(self.cfg),
             actor="support",
             is_paused=lambda: self.scheduler.paused,
+            pause_identity=lambda: self.scheduler.pause_identity,
             asset_build=self.support_asset_build,
         )
 

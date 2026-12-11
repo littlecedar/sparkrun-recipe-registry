@@ -162,6 +162,20 @@ class FakeOmp:
         return self._answer(self.reviews, self.review_calls, stage, **kwargs)
 
 
+class _PausingOmp(FakeOmp):
+    """Flips a shared pause flag once the resolver turn has returned."""
+
+    def __init__(self, resolvers: list[dict], reviews: list[dict], state: dict) -> None:
+        super().__init__(resolvers, reviews)
+        self.state = state
+
+    def run_stage(self, stage: str, **kwargs):
+        result = super().run_stage(stage, **kwargs)
+        if stage == "resolver":
+            self.state["paused"] = True
+        return result
+
+
 def resolver_payload(base_sha: str, key: str, *, diff: str = DIFF, verification=None) -> dict:
     return {
         "insufficient_evidence": False,
@@ -534,6 +548,113 @@ class ResolverTests(unittest.TestCase):
         case = resolver.case_spec(saved)
         self.assertEqual(case["state"], "resolved")
         self.assertEqual(case["outcome"], "anomaly_cleared")
+        self.assertFalse(self.db.list_gates(item_id=affected.id))
+
+    def test_pause_refuses_the_review_run_and_requeues_the_case(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        state = {"paused": False}
+        identity = {
+            "actor": "deploy-281-r2",
+            "reason": "deploy to 51a4c6cb",
+            "at": "2026-01-01T00:00:00Z",
+            "source": "deploy",
+        }
+        omp = _PausingOmp([resolver_payload(self.base, key)], [review_payload()], state)
+        # Dispatch has already claimed the item; only _finish_iteration can
+        # put it back on the queue, so this proves the requeue.
+        self.db.transition_item(
+            case_item.id, to_status=ItemStatus.RUNNING, actor="test"
+        )
+        result = resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+            is_paused=lambda: state["paused"],
+            pause_identity=lambda: dict(identity),
+        )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.exec_status, "paused")
+        self.assertEqual(len(omp.resolver_calls), 1)
+        self.assertEqual(omp.review_calls, [])
+        run = self.db.get_stage_run(f"{case_item.id}-review-i1")
+        self.assertIsNotNone(run)
+        self.assertEqual(run.status, "paused")
+        self.assertTrue(run.output["refused"])
+        self.assertEqual(run.output["pause"], identity)
+        saved = self.db.get_item(case_item.id)
+        self.assertEqual(saved.status, ItemStatus.QUEUED)
+        case = resolver.case_spec(saved)
+        self.assertEqual(case["state"], "iterating")
+        self.assertEqual(len(case["iterations"]), 1)
+        self.assertEqual(case["iterations"][0]["resolver_outcome"], "paused")
+        self.assertFalse(self.db.list_gates(item_id=case_item.id))
+        self.assertFalse(self.db.list_gates(item_id=affected.id))
+        with self.db.transaction() as conn:
+            live = conn.execute(
+                "select count(*) from stage_runs where started_at is not null "
+                "and julianday(started_at) > julianday(?) "
+                "and status in ('running', 'triage', 'interrupted')",
+                (identity["at"],),
+            ).fetchone()[0]
+        self.assertEqual(live, 0)
+
+    def test_resume_after_a_refused_review_dispatches_fresh_run_ids(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        state = {"paused": False}
+        identity = {
+            "actor": "deploy-281-r2",
+            "reason": "deploy to 51a4c6cb",
+            "at": "2026-01-01T00:00:00Z",
+            "source": "deploy",
+        }
+        omp = _PausingOmp([resolver_payload(self.base, key)], [], state)
+        first = resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+            is_paused=lambda: state["paused"],
+            pause_identity=lambda: dict(identity),
+        )
+        self.assertEqual(first.exec_status, "paused")
+        self.assertEqual(omp.review_calls, [])
+
+        state["paused"] = False
+        resumed = FakeOmp(
+            [resolver_payload(self.base, key)], [review_payload(verdict="disagree")]
+        )
+        self.db.transition_item(
+            case_item.id, to_status=ItemStatus.RUNNING, actor="test"
+        )
+        second = resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            resumed,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+            is_paused=lambda: state["paused"],
+            pause_identity=lambda: dict(identity),
+        )
+        self.assertTrue(second.ok)
+        self.assertIsNotNone(self.db.get_stage_run(f"{case_item.id}-i2"))
+        self.assertIsNotNone(self.db.get_stage_run(f"{case_item.id}-review-i2"))
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(len(case["iterations"]), 2)
+        self.assertEqual(case["iterations"][1]["n"], 2)
+        # Negative control: an unpaused dispatch still spawns the reviewer.
+        self.assertEqual(len(resumed.review_calls), 1)
+        self.assertEqual(resumed.review_calls[0]["run_id"], f"{case_item.id}-review-2-a1")
         self.assertFalse(self.db.list_gates(item_id=affected.id))
 
     def _prepared_case(self, *, verification=None, diff: str = DIFF):

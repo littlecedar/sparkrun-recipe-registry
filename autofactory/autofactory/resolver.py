@@ -528,6 +528,7 @@ class _Turn:
     duration_s: float = 0.0
     error_class: str = ""
     error: str = ""
+    paused: bool = False
 
 
 def _clone(cfg: FactoryConfig, item_id: str, run_id: str) -> IsolatedWorkspace:
@@ -804,8 +805,34 @@ def _run_reviewer(
     max_turns: int,
     transcript_dir: Path,
     actor: str,
+    is_paused: Callable[[], bool] | None = None,
+    pause_identity: Callable[[], dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], _Turn]:
     turn = _Turn()
+    if is_paused is not None and is_paused():
+        at = pause_identity() if pause_identity is not None else {}
+        run = db.create_stage_run(
+            item_id=case_item.id,
+            stage=Stage.BACKLOG,
+            attempt=iteration,
+            runner_kind=RunnerKind.OMP,
+            status="paused",
+            run_id=f"{case_item.id}-review-i{iteration}",
+            log_path=str(omp.transcript_path("resolver_review", f"{case_item.id}-review-i{iteration}", transcript_dir)),
+            actor=actor,
+        )
+        db.finish_stage_run(
+            run.id,
+            status="paused",
+            output={"iteration": iteration, "refused": True, "pause": dict(at)},
+            error_class="paused",
+            error_detail="scheduler paused before the resolver review",
+            actor=actor,
+        )
+        turn.error_class = "paused"
+        turn.error = "paused before the resolver review"
+        turn.paused = True
+        return {}, turn
     try:
         workspace = _clone(cfg, case_item.id, f"resolve-review-{iteration}")
     except WorkspaceError as exc:
@@ -934,6 +961,7 @@ def _run_iteration(
     transcript_dir: Path,
     actor: str,
     is_paused: Callable[[], bool] | None,
+    pause_identity: Callable[[], dict[str, Any]] | None = None,
 ) -> Any:
     from autofactory.pipeline.support import SupportStageResult
 
@@ -1175,7 +1203,28 @@ def _run_iteration(
         max_turns=allowance,
         transcript_dir=transcript_dir,
         actor=actor,
+        is_paused=is_paused,
+        pause_identity=pause_identity,
     )
+    if getattr(review_turn, "paused", False):
+        saved = _finish_iteration(
+            db,
+            item,
+            case,
+            actor=actor,
+            resolver_outcome="paused",
+            detail=review_turn.error,
+            cost_usd=turn.cost_usd,
+            duration_s=turn.duration_s,
+            allowance=allowance,
+        )
+        return SupportStageResult(
+            ok=False,
+            item=saved,
+            error="paused before the resolver review",
+            error_class="paused",
+            exec_status="paused",
+        )
     case["review"] = review
     # The reviewer names the model that produced its answer; prefer that over
     # the configured slot, and fall back to the live slot and then config.
@@ -1309,6 +1358,7 @@ def run_case_turn(
     transcript_dir: Path,
     actor: str = "support",
     is_paused: Callable[[], bool] | None = None,
+    pause_identity: Callable[[], dict[str, Any]] | None = None,
 ) -> Any:
     """One dispatch of a resolver case item: either an iteration or a park."""
     from autofactory.pipeline.support import SupportStageResult
@@ -1336,6 +1386,7 @@ def run_case_turn(
             transcript_dir=transcript_dir,
             actor=actor,
             is_paused=is_paused,
+            pause_identity=pause_identity,
         )
     saved = item
     if item.status is ItemStatus.RUNNING:

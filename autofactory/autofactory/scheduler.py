@@ -3210,6 +3210,16 @@ class FactoryScheduler:
         return self._paused
 
     @property
+    def pause_identity(self) -> dict[str, Any]:
+        """The persisted pause, as recorded when the pause was set."""
+        return {
+            "actor": self._pause_actor,
+            "reason": self._pause_reason,
+            "at": self._paused_at,
+            "source": self._pause_source,
+        }
+
+    @property
     def paused_at(self) -> str:
         return self._paused_at
 
