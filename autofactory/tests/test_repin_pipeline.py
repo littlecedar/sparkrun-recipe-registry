@@ -263,7 +263,7 @@ class PreprodPinTests(unittest.TestCase):
                         "severity": "error",
                         "code": "british-spelling",
                         "line": 24,
-                        "message": "non-American spelling 'licence' in recipes/qwen4/repin-arm.yaml",
+                        "message": "non-American spelling 'license' in recipes/qwen4/repin-arm.yaml",
                     }
                 ]
             },
@@ -673,7 +673,11 @@ class LinkedGroupTests(unittest.TestCase):
         )
 
     def _owner(self):
-        return self._card("item-owner", "repin-arm.yaml")
+        # repin_ingest promotes the measurement owner with its member list and no
+        # "owner" key: the owner measures itself, its links ride its receipts.
+        return self._card(
+            "item-owner", "repin-arm.yaml", group={"pin": PIN, "members": []}
+        )
 
     def _link(self, item_id: str, recipe: str, owner: str = "item-owner", **kwargs):
         return self._card(item_id, recipe, group={"owner": owner, "pin": PIN}, **kwargs)
@@ -749,6 +753,24 @@ class LinkedGroupTests(unittest.TestCase):
             {"repin": True},
         )
         self.assertEqual([row["class"] for row in report["resolved"]], ["repin"] * 3)
+
+    def test_an_owner_side_group_self_measures(self) -> None:
+        owner = self._owner()
+        group = owner.spec["repin"]["group"]
+        self.assertEqual(group["pin"], PIN)
+        self.assertEqual(group["members"], [])
+        self.assertNotIn("owner", group)
+
+        executor = _LegExecutor()
+        res = self._measure(owner, executor)
+        self.assertTrue(res.measured, res.detail)
+        self.assertEqual(res.error, "")
+        self.assertGreater(len(executor.run_ids), 0)
+        self.assertIsNotNone(res.receipt)
+        self.assertTrue(self.db.list_receipts(item_id=owner.id))
+        self.assertNotIn(
+            "link_pin_mismatch", repin.evidence(self.db, self.db.get_item(owner.id))
+        )
 
     def test_a_linked_card_waits_without_booting_until_the_owner_measured(self) -> None:
         self._owner()
