@@ -1,0 +1,1 @@
+{% if card.known %}<a href="{% url 'board_item_detail' card.id %}" title="{{ card.title }} ({{ card.id }})">{{ card.title|truncatechars:60 }}</a> <span class="meta">{{ card.id }}</span>{% else %}<code>{{ card.id }}</code> <span class="badge warn">unknown card</span>{% endif %}

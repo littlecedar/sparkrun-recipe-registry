@@ -20,7 +20,14 @@
     {% csrf_token %}
     <input type="hidden" name="next" value="{{ request.path }}" />
     <h3>Reserve Nodes (TTL Lease)</h3>
-    <input name="node_ids" placeholder="node-31,node-32" required />
+    <fieldset class="node-picks">
+      <legend>Nodes</legend>
+      {% for node in fleet_node_rows %}
+      <label><input type="checkbox" name="node_ids" value="{{ node.node_id }}"{% if node.checked %} checked{% endif %} /> {{ node.label }}</label>
+      {% empty %}
+      <p class="meta">No fleet nodes recorded; probe the fleet first.</p>
+      {% endfor %}
+    </fieldset>
     <input name="holder" placeholder="holder (e.g. operator)" value="operator" required />
     <input name="ttl_s" type="number" value="3600" min="60" required />
     <input name="reason" placeholder="reason" value="manual reservation" required />
@@ -30,11 +37,30 @@
     {% csrf_token %}
     <input type="hidden" name="next" value="{{ request.path }}" />
     <h3>Permanent Production Fence</h3>
-    <input name="node_ids" placeholder="node-30,node-35" required />
+    <fieldset class="node-picks">
+      <legend>Nodes</legend>
+      {% for node in fleet_node_rows %}
+      <label><input type="checkbox" name="node_ids" value="{{ node.node_id }}"{% if node.checked %} checked{% endif %} /> {{ node.label }}</label>
+      {% empty %}
+      <p class="meta">No fleet nodes recorded; probe the fleet first.</p>
+      {% endfor %}
+    </fieldset>
     <input name="workload" placeholder="workload (e.g. production-serve)" required />
     <input name="reason" placeholder="reason" required />
     <button type="submit">Fence Nodes</button>
   </form>
+</div>
+
+<h3>Active Reservations</h3>
+<div id="reservations-list" class="stack" data-live>
+  {% for reservation in fleet.reservations %}
+  <div class="card">
+    <strong>RESERVATION {{ reservation.id }} · {{ reservation.node_ids|join:", " }}</strong>
+    <div class="meta">holder={% if reservation.card %}{% include "_card_ref.html" with card=reservation.card %}{% else %}{{ reservation.holder }}{% endif %} · purpose={{ reservation.purpose }} · tp={{ reservation.tp }} · {{ reservation.reason }}</div>
+  </div>
+  {% empty %}
+  <div class="meta">No active reservations.</div>
+  {% endfor %}
 </div>
 
 <h3>Active Leases &amp; Fences</h3>
@@ -42,7 +68,7 @@
   {% for lease in fleet.leases %}
   <div class="card">
     <strong>{% if lease.permanent %}FENCE{% else %}LEASE{% endif %} {{ lease.id }} · {{ lease.node_ids|join:", " }}</strong>
-    <div class="meta">holder={{ lease.holder }} · purpose={{ lease.purpose }} · workload={{ lease.workload|default:"-" }} · {{ lease.reason }}</div>
+    <div class="meta">holder={% if lease.card %}{% include "_card_ref.html" with card=lease.card %}{% else %}{{ lease.holder }}{% endif %} · purpose={{ lease.purpose }} · workload={{ lease.workload|default:"-" }} · {{ lease.reason }}</div>
     <form method="post" action="{% if lease.permanent %}{% url 'board_fence_unfence' lease.id %}{% else %}{% url 'board_lease_release' lease.id %}{% endif %}">
       {% csrf_token %}
       <input type="hidden" name="next" value="{{ request.path }}" />
