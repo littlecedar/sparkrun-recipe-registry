@@ -3953,6 +3953,7 @@ def run_support_stage(
             transcript_dir=transcript_dir,
             run_id=attempt_run_id,
             prompt_vars={"factory.api_url": factory_api_url},
+            item_id=item.id,
             on_output=stage_run_progress(db, run),
         )
         cost_usd += float(omp_res.cost_usd)

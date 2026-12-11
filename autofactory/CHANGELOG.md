@@ -296,6 +296,17 @@ named in `AGENTS.md`; PATCH releases do not.
   retired) by default and states the count with an include link
   (`?include_drained=1`). `GET /api/receipts` gained an optional
   `include_drained`; with the param absent its payload is unchanged.
+- An agent stage run's live log shows the whole conversation, not just tool calls. Each `omp`
+  event is rendered with its kind — `assistant:`, `thinking:` (marked as thinking), `tool:`,
+  `result:` (bounded with an explicit `[truncated N bytes]` marker), `error:`, `notice:`,
+  `usage:` (per-turn tokens and cost), the child's `stderr:`, and any unknown event type as
+  `event:<type>:` with its payload — and a stage run is framed by a `runner: factory start`
+  line (stage, item, run id, model, prompt size, limits) and a `runner: factory end` line (exit
+  code, duration, turns, tokens, cost). The transcript keeps every byte, so the truncation
+  markers never lose evidence. A stage run's DB progress events stop at 512 KiB with one event
+  naming the transcript, and the log panel states when it shows only a file's tail. `tools/
+  run-log-view.py --log <transcript>` renders the same kinds with `--kind`, `--no-thinking`
+  and `--results` filters; a plain `run.log` view is unchanged.
 
 ### Fixed
 

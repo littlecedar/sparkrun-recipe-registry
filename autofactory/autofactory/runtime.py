@@ -1668,17 +1668,20 @@ class FactoryRuntime:
         def _emit(raw_line: str) -> None:
             from autofactory.omp_runner import format_omp_progress
 
-            line = format_omp_progress(raw_line)
-            if not line:
+            rendered = format_omp_progress(raw_line)
+            if not rendered:
                 return
             try:
-                self.db.append_event(
-                    "item",
-                    item.id,
-                    "troubleshooting.progress",
-                    actor=self.cfg.app.troubleshooting.actor,
-                    payload={"line": line[:1000], "triage_run_id": run_id},
-                )
+                for line in rendered.splitlines():
+                    if not line:
+                        continue
+                    self.db.append_event(
+                        "item",
+                        item.id,
+                        "troubleshooting.progress",
+                        actor=self.cfg.app.troubleshooting.actor,
+                        payload={"line": line, "triage_run_id": run_id},
+                    )
             except Exception:  # noqa: BLE001 - progress must never break the turn
                 pass
 

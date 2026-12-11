@@ -1872,6 +1872,12 @@ class FactoryAPI:
                     if line
                 ]
                 log_text = "\n".join(rendered) + ("\n" if rendered else "")
+            if raw_offset is None and offset_value > 0:
+                # A fresh read shows only the file's tail; say the numbers and the artifact.
+                log_text = (
+                    f"[log: last {size - offset_value} of {size} bytes; "
+                    f"full artifact: {path_obj}]\n" + log_text
+                )
             events = _run_events(self.db, run)
             # Preserve insertion order: a reader opening this URL must see the
             # verdict before any event or log body (the generic encoder sorts).
