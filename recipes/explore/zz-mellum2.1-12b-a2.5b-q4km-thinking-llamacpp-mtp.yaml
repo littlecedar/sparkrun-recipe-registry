@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:Q4_K_M
-model_revision: 4159d684ffdb09ba89dc2a58feb3e75c54eef036
+model_revision: 42f68c5f53975b7b88bd6dca61161ae88dc3c149
 runtime: llama-cpp
 # PROBE (not shippable) — the Mellum llama-cpp arm plus the checkpoint's own MTP
 # draft head, on the stock-upstream `a37cc4610` build (the digest is fixed below).
@@ -21,10 +21,11 @@ description: >-
   the unpublished `d854d98bae` build: the Q8_0 draft
   reaches fork-parity decode at n=1 (120.37 ± 1.92 control-cache route, 105-110 pool-snapshot route
   — window-dependent, same-window pair proved the routes equivalent) but never beats the shipped
-  fork's 121.27 class, and the drafter-alternatives search is verified null) which exists only at
-  revision 4159d684 and is served straight from the pool snapshot (the dedup-era hand-staged
-  `/cache/huggingface/hub/mellum-mtp-head/` path is gone). `--spec-draft-n-max` is the draft-length
-  knob under test. Apache-2.0.
+  fork's 121.27 class, and the drafter-alternatives search is verified null) which is unchanged
+  between revisions 4159d684 and 42f68c5f and is served straight from the pool snapshot (the
+  dedup-era hand-staged `/cache/huggingface/hub/mellum-mtp-head/` path is gone).
+  `--spec-draft-n-max` is the draft-length knob under test. Apache-2.0. RE-PINNED 2026-12-11 to
+  42f68c5f, whose only change since 4159d684 is README.md.
 metadata:
   model_url: https://huggingface.co/JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
@@ -45,7 +46,7 @@ defaults:
   # file, so the served id would be the cache path (-n hides this).
   served_model_name: JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF
   ctx_size: 131072
-  parallel: 8
+  parallel: 10
   n_gpu_layers: 999
   flash_attn: auto
   reasoning_format: deepseek
@@ -75,7 +76,7 @@ command: >
   --flash-attn {flash_attn}
   --reasoning-format {reasoning_format}
   --jinja
-  -md /cache/huggingface/hub/models--JetBrains--Mellum2.1-12B-A2.5B-Thinking-GGUF/snapshots/4159d684ffdb09ba89dc2a58feb3e75c54eef036/mtp/Mellum2.1-12B-A2.5B-Thinking-MTP-Q8_0.gguf
+  -md /cache/huggingface/hub/models--JetBrains--Mellum2.1-12B-A2.5B-Thinking-GGUF/snapshots/42f68c5f53975b7b88bd6dca61161ae88dc3c149/mtp/Mellum2.1-12B-A2.5B-Thinking-MTP-Q8_0.gguf
   --spec-type draft-mtp
   --spec-draft-n-max {spec_draft_n_max}
   --no-webui
