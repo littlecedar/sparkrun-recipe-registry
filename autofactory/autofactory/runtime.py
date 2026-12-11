@@ -26,6 +26,8 @@ from autofactory import gates, health
 from autofactory.autonomy import (
     GATE_AUTONOMY_FILE_NAME,
     AutonomyStore,
+    GatePolicySnapshot,
+    auto_approved_decision,
     default_auto_approve,
 )
 from autofactory.config import FactoryConfig, GcConfig, RepoSyncConfig, TroubleshootingConfig
@@ -616,6 +618,9 @@ class FactoryRuntime:
                 1 for node in self.cfg.fleet.nodes if not node.memory_risky_exclude
             ),
         )
+        # The stage handlers hold only the DB: read the live switch document and
+        # spend budget here so an enabled class resolves a gate at creation.
+        self.db.gate_creation_policy = self._creation_policy
         repo_dir = Path(self.cfg.app.paths.repo_dir)
         state_dir = Path(self.cfg.app.paths.state_dir)
         remote = str(getattr(github_cfg, "remote", "origin") or "origin")
@@ -1970,15 +1975,23 @@ class FactoryRuntime:
             key=lambda g: g.requested_at,
         )
         latest = gates[-1] if gates else None
-        if latest is None or latest.status is not GateStatus.APPROVED:
-            return run_inclusion_assessment(
-                self.db,
-                self.omp,
-                item,
-                repo_dir=self.cfg.app.paths.repo_dir,
-                transcript_dir=self._sessions("inclusion"),
+        if latest is not None and latest.status is GateStatus.APPROVED:
+            decision = str(latest.details.get("recommendation", ""))
+        else:
+            # A creation-time approval leaves no gate row; the item event is
+            # the decision record the next dispatch applies.
+            auto = auto_approved_decision(
+                self.db, item.id, GateType.SHIP_OR_RETIRE
             )
-        decision = str(latest.details.get("recommendation", ""))
+            if auto is None:
+                return run_inclusion_assessment(
+                    self.db,
+                    self.omp,
+                    item,
+                    repo_dir=self.cfg.app.paths.repo_dir,
+                    transcript_dir=self._sessions("inclusion"),
+                )
+            decision = str(auto["payload"].get("recommendation") or "")
         if decision == "retest":
             if retests_consumed(self.db, item.id) >= RETEST_CAP:
                 # The one-retest budget is spent: reassess on the fresh receipt and
@@ -2444,6 +2457,14 @@ class FactoryRuntime:
     def resolve_policy_gates(self) -> dict[str, Any]:
         """Auto-resolve switched-on owner gates with the live type, class and budget policy."""
         return self.scheduler.resolve_policy_gates()
+
+    def _creation_policy(self) -> GatePolicySnapshot:
+        """The live snapshot a gate is decided from before it is written."""
+        return GatePolicySnapshot(
+            auto_approve=self._autonomy_store.resolve(),
+            decision_classes=self._autonomy_store.resolve_classes(),
+            budget=self.scheduler.budget_state(),
+        )
 
     def _apply_startup_pause_policy(self, gates_before: set[str]) -> None:
         logger = logging.getLogger(__name__)

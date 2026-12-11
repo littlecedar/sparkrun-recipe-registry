@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 import threading
 from typing import Any, Mapping
@@ -46,11 +47,19 @@ from .gates import (
     rejection_transition,
 )
 from . import repin
-from .models import ConflictError, Gate, GateStatus, GateType
+from .models import (
+    ConflictError,
+    Gate,
+    GateStatus,
+    GateType,
+    utc_now_iso,
+)
 
 LOGGER = logging.getLogger(__name__)
 
 GATE_AUTONOMY_FILE_NAME = "gate-autonomy.json"
+# The one item event a gate resolved before it was written leaves behind.
+GATE_BYPASS_EVENT = "autonomy.auto_approved"
 PR_MERGE_SWITCH = "pr_merge"
 PR_MERGE_DEFAULT = True
 AUTONOMY_ACTOR = "policy"
@@ -193,6 +202,35 @@ RISK_LEVELS: tuple[tuple[str, str], ...] = (
     ("medium", "Medium risk"),
     ("high", "High risk"),
 )
+
+
+@dataclass(frozen=True)
+class GatePolicySnapshot:
+    """The live autonomy policy, read once when a gate is about to be written."""
+
+    auto_approve: Mapping[str, bool]
+    decision_classes: Mapping[str, bool]
+    budget: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class CreationDecision:
+    """Creation-time autonomy: bypass the gate, or record why the evidence refused.
+
+    ``enabled`` means the type and class switches are both on. ``bypass`` means
+    the decision was reached, so the gate is never written. When ``enabled`` is
+    true and ``bypass`` false, ``reason`` is the stable refusal the pending gate
+    carries (the same text the next resolver pass would record).
+    """
+
+    enabled: bool = False
+    bypass: bool = False
+    decision: GateStatus | None = None
+    details: dict[str, Any] | None = None
+    subject: str = ""
+    reason: str = ""
+    next_stage: str = ""
+    next_status: str = ""
 
 # The one label/enablement registry every autonomy surface renders: gate-type
 # master switches, the non-gate switches, then the decision classes. Keys in
@@ -703,6 +741,32 @@ def _holdings(titles: list[str] | None) -> dict[str, Any]:
     }
 
 
+def _bypass_counts_today(db: Any) -> tuple[dict[str, int], dict[str, int], int]:
+    """Gates an enabled class approved before writing them, counted per surface row."""
+    by_type: dict[str, int] = {}
+    by_class: dict[str, int] = {}
+    today = utc_now_iso()[:10]
+    total = 0
+    if db is None:
+        return by_type, by_class, total
+    try:
+        events = db.list_recent_events(event_type=GATE_BYPASS_EVENT, limit=1000)
+    except Exception:  # noqa: BLE001 - the view must render even without a DB read
+        return by_type, by_class, total
+    for event in events:
+        if not str(event.ts or "").startswith(today):
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        gate_type = str(payload.get("gate_type") or "")
+        subject = str(payload.get("class") or "")
+        if gate_type:
+            by_type[gate_type] = by_type.get(gate_type, 0) + 1
+        if subject:
+            by_class[subject] = by_class.get(subject, 0) + 1
+        total += 1
+    return by_type, by_class, total
+
+
 def overview(
     store: AutonomyStore | None,
     db: Any,
@@ -724,10 +788,12 @@ def overview(
             "file": None,
             "file_error": "",
             "ignored_keys": [],
+            "bypasses_today": 0,
             "rows": [],
         }
     report = store.report()
     by_type, by_class = _unresolved_titles(db)
+    bypass_type, bypass_class, bypass_total = _bypass_counts_today(db)
     budget = budget or {}
     paused: set[str] = set()
     if budget.get("pause_approvals"):
@@ -753,6 +819,7 @@ def overview(
                 "off_text": _OFF_TEXT,
                 "budget_paused": False,
                 "budget_status": budget_status,
+                "bypassed_today": bypass_type.get(gate_type, 0),
                 **_holdings(by_type.get(gate_type)),
             }
         )
@@ -774,6 +841,7 @@ def overview(
                 "off_text": meta["off_text"],
                 "budget_paused": False,
                 "budget_status": budget_status,
+                "bypassed_today": 0,
                 **_holdings(None),
             }
         )
@@ -796,6 +864,7 @@ def overview(
                 "off_text": "",
                 "budget_paused": name in paused,
                 "budget_status": budget_status,
+                "bypassed_today": bypass_class.get(name, 0),
                 **_holdings(by_class.get(name)),
             }
         )
@@ -804,6 +873,7 @@ def overview(
         "file": report.get("file"),
         "file_error": str(report.get("file_error") or ""),
         "ignored_keys": list(report.get("ignored_keys") or []),
+        "bypasses_today": bypass_total,
         "rows": rows,
     }
 
@@ -982,6 +1052,169 @@ def _budget_skip_reason(
     return ""
 
 
+def _provisional_gate(
+    gate_type: GateType, summary: str, details: Mapping[str, Any]
+) -> Gate:
+    """The gate shape the decision functions read, before any row exists."""
+    return Gate(
+        id="",
+        item_id="",
+        gate_type=gate_type,
+        status=GateStatus.PENDING,
+        summary=summary,
+        details=dict(details),
+    )
+
+
+def creation_decision(
+    db: Any,
+    gate_type: GateType | str,
+    summary: str,
+    details: Mapping[str, Any],
+    *,
+    policy: GatePolicySnapshot,
+) -> CreationDecision | None:
+    """Decide an owner gate before it is written, from the live policy.
+
+    Returns ``None`` when the gate is not an owner decision, or its type or
+    class switch is off: the caller writes it exactly as before. A decision
+    with ``bypass`` is the approval the item takes in the same transaction; one
+    without it is the named refusal the written gate must carry instead.
+    """
+    try:
+        gtype = GateType(gate_type)
+    except (TypeError, ValueError):
+        return None
+    gate_type_value = gtype.value
+    if gate_type_value not in POLICY_GATE_TYPES:
+        return None
+    shape = {"gate_type": gate_type_value, "details": dict(details)}
+    if classify_gate(shape) != "owner":
+        return None
+    if not policy.auto_approve.get(gate_type_value, False):
+        return None
+    subject = decision_class(shape)
+    if not policy.decision_classes.get(subject, False):
+        return None
+    gate = _provisional_gate(gtype, summary, details)
+    if policy.budget:
+        suppressed = _budget_skip_reason(subject, _declared_cost(gate), policy.budget)
+        if suppressed:
+            return CreationDecision(enabled=True, subject=subject, reason=suppressed)
+    decision, extra, reason = (
+        repin.decide(db, gate) if subject == repin.REPIN_CLASS else gate_decision(gate)
+    )
+    if decision is None:
+        return CreationDecision(enabled=True, subject=subject, reason=reason)
+    if decision is GateStatus.REJECTED:
+        next_stage, next_status = rejection_transition(db, gate)
+    else:
+        next_stage, next_status = default_transition(gtype, decision)
+    return CreationDecision(
+        enabled=True,
+        bypass=True,
+        decision=decision,
+        details=extra,
+        subject=subject,
+        next_stage=next_stage.value if next_stage is not None else "",
+        next_status=next_status.value if next_status is not None else "",
+    )
+
+
+def auto_approved_decision(
+    db: Any, item_id: str, gate_type: GateType | str | None = None
+) -> dict[str, Any] | None:
+    """The newest creation-time approval recorded on the item, if any.
+
+    The replacement for an approved gate row on a bypassed decision: the
+    inclusion and resolver readers ask this when no gate carries the decision.
+    """
+    wanted = None
+    if gate_type is not None:
+        try:
+            wanted = GateType(gate_type).value
+        except (TypeError, ValueError):
+            return None
+    events = db.list_recent_events(
+        entity_type="item",
+        entity_id=item_id,
+        event_type=GATE_BYPASS_EVENT,
+        limit=50,
+    )
+    for event in reversed(events):
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if wanted is not None and str(payload.get("gate_type") or "") != wanted:
+            continue
+        return {"event_id": event.id, "ts": event.ts, "payload": payload}
+    return None
+
+
+def apply_deferred_auto_approvals(
+    db: Any,
+    *,
+    item_ids: set[str] | None = None,
+    actor: str = AUTONOMY_ACTOR,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Finish a creation-time approval another gate still held at that moment.
+
+    A bypassed gate records its decision and target at creation. When another
+    pending owner gate holds the item, the move waits; this pass takes it the
+    moment the last gate clears. It only touches an item still parked
+    ``awaiting_approval`` at the event's own stage with no gate left, so a
+    reworked card that returned to the stage is never moved by a stale record.
+    """
+    newest: dict[tuple[str, str], dict[str, Any]] = {}
+    for event in reversed(
+        db.list_recent_events(event_type=GATE_BYPASS_EVENT, limit=limit)
+    ):
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        item_id = str(event.entity_id or "")
+        key = (item_id, str(payload.get("gate_type") or ""))
+        if not item_id or key in newest:
+            continue
+        newest[key] = payload
+    applied: list[dict[str, Any]] = []
+    for (item_id, _gate_type), payload in newest.items():
+        if item_ids is not None and item_id not in item_ids:
+            continue
+        item = db.get_item(item_id)
+        if item is None or item.status.value != "awaiting_approval":
+            continue
+        if db.list_gates(item_id=item_id, status=GateStatus.PENDING) or db.list_gates(
+            item_id=item_id, status=GateStatus.DEFERRED
+        ):
+            continue
+        if str(payload.get("from_stage") or "") != item.stage.value:
+            continue
+        stage = str(payload.get("to_stage") or "")
+        status = str(payload.get("to_status") or "")
+        if not status or (stage == item.stage.value and status == item.status.value):
+            continue
+        try:
+            db.transition_item(
+                item_id,
+                to_stage=stage or None,
+                to_status=status,
+                actor=actor,
+                reason=(
+                    f"auto-approved {payload.get('class')} gate applied after "
+                    "the holding gate cleared"
+                )[:300],
+            )
+        except Exception:  # noqa: BLE001 - one stuck row must not stop the pass
+            LOGGER.exception("deferred auto-approval could not move item %s", item_id)
+            continue
+        applied.append(
+            {
+                "item_id": item_id,
+                "class": str(payload.get("class") or ""),
+                "gate_type": str(payload.get("gate_type") or ""),
+            }
+        )
+    return applied
+
+
 def _record_skip(db: Any, gate: Gate, reason: str, *, actor: str) -> None:
     """Warn once per gate and reason; a stuck gate must not flood the event log."""
     existing = db.list_recent_events(
@@ -1026,6 +1259,7 @@ def resolve_owner_gates(
     resolve CAS makes a second pass and a concurrent operator decision safe: a
     raced gate is reported, never resolved twice.
     """
+    apply_deferred_auto_approvals(db, actor=actor)
     report: dict[str, Any] = {"resolved": [], "skipped": [], "raced": []}
     for gate in db.list_gates(status=GateStatus.PENDING):
         gate_type = gate.gate_type.value

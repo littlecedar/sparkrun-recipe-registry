@@ -24,7 +24,7 @@ import subprocess
 import time
 from typing import Any, Callable, Iterable, Mapping
 
-from autofactory import health, identity
+from autofactory import autonomy, health, identity
 from autofactory import gates as gates_mod
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
@@ -1334,6 +1334,26 @@ def _reviewed_agree(
             actor=actor,
             pause_item=True,
         )
+    if gate is None:
+        # The structural_change class is on: creation-time autonomy approved
+        # the changeset, so the item event is the decision record and the case
+        # is ready to apply.
+        case = case_spec(db.get_item(saved.id) or saved)
+        case["gate_id"] = ""
+        case["state"] = "approved"
+        saved = _save(db, db.get_item(saved.id) or saved, case, actor=actor)
+        _record(
+            db,
+            saved.id,
+            "resolver.reviewed_agree",
+            {
+                "auto_approved": "structural_change",
+                "changeset_sha": sha,
+                "review_model": case.get("review_model", ""),
+            },
+            actor=actor,
+        )
+        return saved
     case = case_spec(db.get_item(saved.id) or saved)
     case["gate_id"] = gate.id
     case["state"] = "awaiting_approval"
@@ -1848,6 +1868,16 @@ def _advance_case(
             case["state"] = "approved"
             _save(db, item, case, actor=actor)
             saved = apply_case(db, cfg, db.get_item(item.id) or item, actor=actor)
+            report["applied"].append(item.id)
+            return saved, case_spec(saved)
+        if (
+            gate is None
+            and state == "approved"
+            and autonomy.auto_approved_decision(db, item.id, GateType.FAILURE_TRIAGE)
+            is not None
+        ):
+            # A bypassed structural_change gate: apply the reviewed changeset.
+            saved = apply_case(db, cfg, item, actor=actor)
             report["applied"].append(item.id)
             return saved, case_spec(saved)
         if state == "reviewed_agree":

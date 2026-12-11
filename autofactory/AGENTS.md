@@ -38,10 +38,14 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   carried by a support item returns the item to `queued` at its stage with a reason naming that
   item, and `health.production_waiting_on_delegation` reports it as “waiting on delegated
   support item X”, never as unhealthy.
-- Owner-gate autonomy: routine owner gates do not wait for the operator. A `policy` resolver runs at
-  startup recovery and before every scheduler tick and resolves each pending owner gate whose type
-  and decision class are switched on, using `FactoryDB.resolve_gate` + `gates.default_transition` exactly as the manual
-  approve route does (actor `policy`; audit `gate.resolved` + `gate.auto_resolved`). Decisions are
+- Owner-gate autonomy: routine owner gates do not wait for the operator. When the gate type and its
+  decision class are both switched on, the decision is taken **at creation**: `FactoryDB.open_gate`
+  consults the live policy and, when it can decide, writes no gate row — one
+  `autonomy.auto_approved` item event records the class, decision and evidence, and the item takes
+  `gates.default_transition` in the same transaction. If another gate holds the item, the event is
+  recorded and the target is applied when the last gate clears. A switched-off class keeps the
+  pending-gate path, which a `policy` resolver still drains at startup recovery and before every
+  scheduler tick (actor `policy`; audit `gate.resolved` + `gate.auto_resolved`). Decisions are
   fail-closed: `post_fit`, `license_unlock`, owner-stamped `asset_acquisition` whose requirements
   are downloadable or buildable, and an owner-boundary `failure_triage` with an explicit
   `details.on_approval` approve; an `asset_acquisition` gate carrying external access, credentials
@@ -49,7 +53,9 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   boundary is `access`/`credential`/`licence`;
   `ship_or_retire` approves only its own `details.recommendation` when it is ship/retire (a
   `retest`/absent recommendation stays pending with one deduplicated `gate.auto_resolve_skipped`
-  event, as does a boundary triage with no explicit action). The live switch is one boolean per
+  event, as does a boundary triage with no explicit action). An enabled class whose evidence
+  refuses (a re-pin without a boot receipt) writes the pending gate with that refusal. The live
+  switch is one boolean per
   gate type in `<state_dir>/gate-autonomy.json`
   (`gate-autonomy.json` wins over `[gates.auto_approve]` defaults, missing entry = true, atomic write,
   malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`

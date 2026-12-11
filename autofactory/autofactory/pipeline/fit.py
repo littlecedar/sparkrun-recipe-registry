@@ -380,7 +380,8 @@ def run_fit_stage(
             actor=actor,
             pause_item=True,
         )
-        gates.append(g_lic)
+        if g_lic is not None:
+            gates.append(g_lic)
 
     g_fit = db.open_gate(
         item.id,
@@ -404,7 +405,8 @@ def run_fit_stage(
         actor=actor,
         pause_item=True,
     )
-    gates.append(g_fit)
+    if g_fit is not None:
+        gates.append(g_fit)
 
     refreshed = db.get_item(item.id) or updated
     return FitStageResult(ok=True, item=refreshed, fit_verdict=fit_verdict, opened_gates=tuple(gates))

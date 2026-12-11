@@ -9,7 +9,7 @@ import re
 import shutil
 from typing import Any
 
-from autofactory import gates, reclaim as reclaim_mod, repin
+from autofactory import autonomy, gates, reclaim as reclaim_mod, repin
 from autofactory.commit_message import inclusion_commit, inclusion_pr_body
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
@@ -268,8 +268,13 @@ def apply_inclusion_decision(
         )
 
     approved = db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE, status=GateStatus.APPROVED)
-    if not approved:
-        raise WorkspaceError(f"cannot apply inclusion decision for {item.id!r} without approved ship_or_retire gate")
+    if not approved and autonomy.auto_approved_decision(
+        db, item.id, GateType.SHIP_OR_RETIRE
+    ) is None:
+        raise WorkspaceError(
+            f"cannot apply inclusion decision for {item.id!r} without an approved "
+            "or auto-approved ship_or_retire decision"
+        )
 
     run = db.create_stage_run(
         item_id=item.id,

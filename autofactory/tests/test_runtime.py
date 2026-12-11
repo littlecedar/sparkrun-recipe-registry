@@ -1738,6 +1738,11 @@ class RuntimeTests(unittest.TestCase):
 
     def test_inclusion_applies_only_an_approved_ship_or_retire_gate(self) -> None:
         self.rt.scheduler.resume(actor="operator", reason="test")
+        # The operator's decision path: the ship class is off, so a real gate
+        # exists to approve (an enabled class resolves at creation instead).
+        self.rt.scheduler.update_autonomy_class(
+            "ship_or_retire", False, actor="tester"
+        )
         item = self.db.create_item(
             kind=ItemKind.MODEL, title="t", stage=Stage.INCLUSION_ASSESSMENT, status=ItemStatus.QUEUED
         )
