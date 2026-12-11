@@ -690,6 +690,8 @@ class Reservation:
     # True for a queued "Permanent Production Fence"; expires_at is then unused.
     fence: bool = False
     workload: str = ""
+    # A queued fence request carries the workload its eventual lease must keep.
+    workload_spec: dict[str, Any] = field(default_factory=dict)
     blocked_reason: str = ""
 
     @property
@@ -731,6 +733,7 @@ class Reservation:
             "priority_class": self.priority_class,
             "fence": self.fence,
             "workload": self.workload,
+            "workload_spec": dict(self.workload_spec),
             "blocked_reason": self.blocked_reason,
         }
 

@@ -8,6 +8,7 @@ import unittest
 from autofactory.config import ClusterConfig, FleetConfig, NodeConfig
 from autofactory.db import SCHEMA_VERSION, FactoryDB
 from autofactory.fleet import ReapResult
+from autofactory.gaps import GapValidationError
 from autofactory.guardrails import CRITICAL_UNITS, GuardrailError
 from autofactory.leases import LeaseManager, LeasePolicyError, reservation_priority
 from autofactory.models import (
@@ -20,6 +21,7 @@ from autofactory.models import (
     GateType,
     ItemKind,
     ItemStatus,
+    Lease,
     LeasePurpose,
     NodeRole,
     NotFoundError,
@@ -1264,6 +1266,93 @@ class GapLiftPlacementTests(unittest.TestCase):
         reservation = self.mgr.reserve(["node-30"], holder="booked", ttl_s=600.0)
         self.assertEqual(self._held(reservation), [])
         self.assertEqual(self.db.get_gap(upcoming.id).cancelled_at, "")
+
+
+class FenceWorkloadCarryTests(unittest.TestCase):
+    """A workload recorded at request time survives the queue and lands on the lease."""
+
+    _WORKLOAD = {
+        "kind": "container",
+        "name": "spark-serve",
+        "stop": "docker stop spark-serve",
+        "gone_check": "docker ps -q -f name=spark-serve",
+        "start": "docker start spark-serve",
+        "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+    }
+
+    def setUp(self) -> None:
+        self.fleet = make_test_fleet_config()
+        self.clock = FakeClock(wall=1000.0)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.mgr = LeaseManager(self.db, self.fleet, clock=self.clock.time)
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _hold(self, node_id: str) -> Lease:
+        return self.mgr.acquire_nodes(
+            [node_id], holder="other", purpose=LeasePurpose.MANUAL, ttl_s=6000.0
+        )
+
+    def test_a_queued_manager_fence_keeps_its_workload(self) -> None:
+        held = {node_id: self._hold(node_id) for node_id in self.fleet.node_ids}
+        pending = self.mgr.fence(
+            ["node-30", "node-31"],
+            workload="production-x",
+            reason="keep the production serve",
+            actor="operator",
+            origin=ORIGIN_OPERATOR,
+            workload_spec=self._WORKLOAD,
+        )
+        self.assertIsInstance(pending, Reservation)
+        self.assertEqual(pending.workload_spec, self._WORKLOAD)
+
+        self.mgr.release(held["node-30"].id, actor="test", reason="free one")
+        self.mgr.release(held["node-31"].id, actor="test", reason="free one")
+        fences = self.mgr.list_fences()
+        self.assertEqual(len(fences), 1)
+        self.assertEqual(fences[0].node_ids, ("node-30", "node-31"))
+        self.assertEqual(fences[0].workload_spec, self._WORKLOAD)
+
+    def test_a_reservation_with_a_workload_keeps_it_after_fulfilment(self) -> None:
+        held = {node_id: self._hold(node_id) for node_id in self.fleet.node_ids}
+        reservation = self.mgr.reserve(
+            holder="alice",
+            reason="booked",
+            ttl_s=600.0,
+            node_cost=2,
+            workload_spec=self._WORKLOAD,
+        )
+        self.assertEqual(reservation.workload_spec, self._WORKLOAD)
+        for node_id in ("node-30", "node-31"):
+            self.mgr.release(held[node_id].id, actor="test", reason="free one")
+
+        done = self.db.get_reservation(reservation.id)
+        self.assertEqual(done.workload_spec, self._WORKLOAD)
+        self.assertEqual(len(done.lease_ids), 1)
+        lease = self.db.get_lease(done.lease_ids[0])
+        self.assertEqual(lease.workload_spec, self._WORKLOAD)
+
+    def test_a_manager_fence_with_no_workload_still_refuses_a_gap(self) -> None:
+        fence = self.mgr.fence(
+            ["node-30"],
+            workload="production-y",
+            reason="keep the serve",
+            actor="operator",
+        )
+        self.assertIsInstance(fence, Lease)
+        self.assertEqual(fence.workload_spec, {})
+        with self.assertRaises(GapValidationError) as caught:
+            self.db.create_gap(
+                fence_lease_id=fence.id,
+                start_at=2000.0,
+                end_at=3000.0,
+                reason="nightly window",
+                creator="operator",
+            )
+        self.assertEqual(caught.exception.reason, "no-workload")
 
 
 if __name__ == "__main__":

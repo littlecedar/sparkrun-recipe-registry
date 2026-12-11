@@ -387,6 +387,7 @@ CREATE TABLE IF NOT EXISTS reservations (
   origin TEXT NOT NULL DEFAULT 'agent' CHECK(origin IN ('operator','agent')),
   fence INTEGER NOT NULL DEFAULT 0 CHECK(fence IN (0,1)),
   workload TEXT NOT NULL DEFAULT '',
+  workload_json TEXT NOT NULL DEFAULT '',
   blocked_reason TEXT NOT NULL DEFAULT ''
 );
 
@@ -857,6 +858,7 @@ def _row_to_reservation(row: sqlite3.Row) -> Reservation:
         origin=row["origin"],
         fence=bool(row["fence"]),
         workload=row["workload"],
+        workload_spec=_load_json_dict(row["workload_json"]),
         blocked_reason=row["blocked_reason"],
     )
 
@@ -1487,6 +1489,10 @@ class FactoryDB:
             if "blocked_reason" not in reservation_cols:
                 c.execute(
                     "ALTER TABLE reservations ADD COLUMN blocked_reason TEXT NOT NULL DEFAULT ''"
+                )
+            if "workload_json" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN workload_json TEXT NOT NULL DEFAULT ''"
                 )
             item_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(items)").fetchall()
@@ -5520,6 +5526,7 @@ class FactoryDB:
         origin: str = "agent",
         fence: bool = False,
         workload: str = "",
+        workload_spec: Mapping[str, Any] | None = None,
     ) -> Reservation:
         """Insert a pending reservation; it holds nothing until a lease is attached."""
         clean_holder = holder.strip()
@@ -5573,8 +5580,9 @@ class FactoryDB:
                       id, holder, reason, node_ids_json, tp, node_cost, count,
                       memory_risky, window_name, purpose, item_id, holder_item_id,
                       lease_ids_json, requested_at, expires_at, released_at,
-                      release_reason, actor, origin, fence, workload, blocked_reason
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, '', '', ?, ?, ?, ?, '')
+                      release_reason, actor, origin, fence, workload,
+                      workload_json, blocked_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, '', '', ?, ?, ?, ?, ?, '')
                     """,
                     (
                         resolved_id,
@@ -5595,6 +5603,9 @@ class FactoryDB:
                         clean_origin,
                         1 if fence else 0,
                         workload,
+                        _dump_json(
+                            validate_workload(workload_spec) if workload_spec else {}
+                        ),
                     ),
                 )
             except sqlite3.IntegrityError as exc:

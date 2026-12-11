@@ -12,7 +12,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Mapping
 
 from .config import FleetConfig, NodeConfig
 from .db import FactoryDB
@@ -632,6 +632,7 @@ class LeaseManager:
         holder_item_id: str | None = None,
         actor: str | None = None,
         origin: str = ORIGIN_AGENT,
+        workload_spec: Mapping[str, Any] | None = None,
     ) -> Reservation:
         """Queue a reservation; it takes its full node set or nothing, never preempts.
 
@@ -707,6 +708,7 @@ class LeaseManager:
             now=now,
             actor=actor or holder,
             origin=clean_origin,
+            workload_spec=workload_spec,
         )
         self.fulfill_reservations(now=now, actor=actor or holder)
         return self._db.get_reservation(reservation.id) or reservation
@@ -772,6 +774,7 @@ class LeaseManager:
                             node_ids=chosen,
                             permanent=True,
                             workload=reservation.workload,
+                            workload_spec=reservation.workload_spec or None,
                             reason=reservation.reason,
                             expires_at=None,
                             now=ts,
@@ -789,6 +792,7 @@ class LeaseManager:
                             if reservation.reason
                             else f"reservation {reservation.id}",
                             window_name=reservation.window_name,
+                            workload_spec=reservation.workload_spec or None,
                             expires_at=max(ts + 1.0, reservation.expires_at),
                             now=ts,
                             actor=actor,
@@ -913,6 +917,7 @@ class LeaseManager:
         reason: str,
         actor: str,
         origin: str = ORIGIN_AGENT,
+        workload_spec: Mapping[str, Any] | None = None,
     ) -> Lease | Reservation:
         """Queue a permanent production fence and apply it as soon as its nodes are free.
 
@@ -943,6 +948,7 @@ class LeaseManager:
             workload=clean_workload,
             origin=clean_origin,
             actor=clean_actor,
+            workload_spec=workload_spec,
         )
         self.fulfill_reservations(actor=clean_actor)
         current = self._db.get_reservation(request.id) or request
