@@ -366,6 +366,29 @@ class FenceAction(str, Enum):
     UNFENCE = "unfence"
 
 
+class GapState(str, Enum):
+    """The gap lifecycle; only ``open`` lifts a fence, and only inside a window."""
+
+    IDLE = "idle"
+    OPENING = "opening"
+    OPEN = "open"
+    CLOSING = "closing"
+    FAILED = "failed"
+
+
+class GapAuditAction(str, Enum):
+    CREATED = "created"
+    CANCELLED = "cancelled"
+    OPENING = "opening"
+    OPENED = "opened"
+    FAILED = "failed"
+    CLOSING = "closing"
+    CLOSED = "closed"
+    CLOSE_FAILED = "close_failed"
+    LOAN = "loan"
+    MISSED = "missed"
+
+
 class RunnerKind(str, Enum):
     OMP = "omp"
     SSH_EXEC = "ssh_exec"
@@ -598,6 +621,8 @@ class Lease:
     node_ids: tuple[str, ...]
     permanent: bool = False
     workload: str = ""
+    # The fence's typed workload record (kind, stop/start commands, evidence).
+    workload_spec: dict[str, Any] = field(default_factory=dict)
     reason: str = ""
     window_name: str = ""
     guardrail_proof: tuple[dict[str, Any], ...] = ()
@@ -629,6 +654,7 @@ class Lease:
             "node_ids": list(self.node_ids),
             "permanent": self.permanent,
             "workload": self.workload,
+            "workload_spec": dict(self.workload_spec),
             "reason": self.reason,
             "window_name": self.window_name,
             "guardrail_proof": list(self.guardrail_proof),
@@ -765,6 +791,104 @@ class FenceAuditEntry:
             "reason": self.reason,
             "forced": self.forced,
         }
+
+
+@dataclass(frozen=True)
+class Gap:
+    """A booked window in which one fence's nodes are handed to queued work.
+
+    ``start_at``/``end_at`` are the absolute anchor window.  With a recurrence
+    the anchor must be one occurrence; ``weekdays`` are local weekdays (Monday
+    is 0) and ``recur_start``/``recur_end`` are local ``HH:MM`` in ``timezone``.
+    """
+
+    id: str
+    fence_lease_id: str
+    start_at: float
+    end_at: float
+    reason: str
+    creator: str
+    created_at: str = ""
+    weekdays: tuple[int, ...] = ()
+    recur_start: str = ""
+    recur_end: str = ""
+    timezone: str = ""
+    recur_until: float | None = None
+    cancelled_at: str = ""
+    cancel_reason: str = ""
+    state: GapState = GapState.IDLE
+    window_start_at: float | None = None
+    window_end_at: float | None = None
+    window_opened_at: str = ""
+    window_closed_at: str = ""
+    last_error: str = ""
+
+    @property
+    def is_cancelled(self) -> bool:
+        return bool(self.cancelled_at)
+
+    @property
+    def recurring(self) -> bool:
+        return bool(self.weekdays)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "fence_lease_id": self.fence_lease_id,
+            "start_at": self.start_at,
+            "end_at": self.end_at,
+            "reason": self.reason,
+            "creator": self.creator,
+            "created_at": self.created_at,
+            "weekdays": list(self.weekdays),
+            "recur_start": self.recur_start,
+            "recur_end": self.recur_end,
+            "timezone": self.timezone,
+            "recur_until": self.recur_until,
+            "cancelled_at": self.cancelled_at,
+            "cancel_reason": self.cancel_reason,
+            "state": self.state.value,
+            "window_start_at": self.window_start_at,
+            "window_end_at": self.window_end_at,
+            "window_opened_at": self.window_opened_at,
+            "window_closed_at": self.window_closed_at,
+            "last_error": self.last_error,
+        }
+
+
+@dataclass(frozen=True)
+class GapAuditEntry:
+    """One append-only gap record: a lifecycle step, a loan, or a missed window."""
+
+    id: int
+    gap_id: str
+    fence_lease_id: str
+    ts: str
+    action: GapAuditAction
+    scheduled_start: float | None = None
+    scheduled_end: float | None = None
+    observed_at: str = ""
+    detail: str = ""
+    actor: str = ""
+    lease_id: str = ""
+    node_ids: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "gap_id": self.gap_id,
+            "fence_lease_id": self.fence_lease_id,
+            "ts": self.ts,
+            "action": self.action.value,
+            "scheduled_start": self.scheduled_start,
+            "scheduled_end": self.scheduled_end,
+            "observed_at": self.observed_at,
+            "detail": self.detail,
+            "actor": self.actor,
+            "lease_id": self.lease_id,
+            "node_ids": list(self.node_ids),
+        }
+
 
 
 @dataclass(frozen=True)

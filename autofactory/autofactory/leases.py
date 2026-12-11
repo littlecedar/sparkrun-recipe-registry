@@ -23,6 +23,7 @@ from .fleet import (
     reap_and_verify,
     stop_detached_launcher,
 )
+from .gaps import gap_has_future_window
 from .guardrails import GuardrailError, GuardrailProof, prove_waiver
 from .models import (
     ORIGIN_AGENT,
@@ -229,11 +230,9 @@ class LeaseManager:
                 )
 
         # Reject fenced nodes immediately before running SSH guardrail probes.
-        fenced_nodes: dict[str, Lease] = {}
-        for existing in self._db.list_leases(include_released=False):
-            if existing.purpose is LeasePurpose.FENCE:
-                for nid in existing.node_ids:
-                    fenced_nodes[nid] = existing
+        fenced_nodes = {
+            nid: lease for lease in self._db.fence_blockers(now) for nid in lease.node_ids
+        }
         hit_fences = [
             f"{n.node_id} (fence {fenced_nodes[n.node_id].id}, workload={fenced_nodes[n.node_id].workload!r})"
             for n in nodes
@@ -328,9 +327,7 @@ class LeaseManager:
         # Pre-select candidates to determine whether any waived excluded node needs live proof
         # before opening the SQLite write transaction (never hold a DB lock across SSH).
         def _eligible_candidates(blocked_ids: set[str]) -> list[NodeConfig]:
-            held_ids: set[str] = set()
-            for existing in self._db.list_leases(include_released=False):
-                held_ids.update(existing.node_ids)
+            held_ids = self._db.held_node_ids(now)
             eligible: list[NodeConfig] = []
             for node in self._fleet_config.nodes:
                 if pinned_set and node.node_id not in pinned_set:
@@ -442,12 +439,8 @@ class LeaseManager:
     # ---- reservations: a total-order queue above ordinary dispatch ----
 
     def _held_nodes(self) -> set[str]:
-        """Nodes any unreleased lease holds, including fences and expired-unreaped holds."""
-        return {
-            nid
-            for lease in self._db.list_leases(include_released=False)
-            for nid in lease.node_ids
-        }
+        """Nodes no lease releases now, including fences and expired-unreaped holds."""
+        return self._db.held_node_ids(self._clock())
 
     def _reservation_leases(self, reservation: Reservation) -> list[Lease]:
         leases: list[Lease] = []
@@ -655,19 +648,33 @@ class LeaseManager:
             raise LeasePolicyError("use fence() to create a permanent production fence")
         if ttl_s <= 0.0:
             raise ValueError("ttl_s must be > 0")
+        now = self._clock()
         explicit = list(dict.fromkeys(node_ids))
         if explicit:
             nodes = self._resolve_nodes(explicit)
+            # A fenced node may be reserved only while a gap is scheduled for
+            # its fence; that booking is how the job gets to run at open.
+            scheduled_fences = {
+                gap.fence_lease_id
+                for gap in self._db.list_gaps(include_cancelled=False)
+                if gap_has_future_window(gap, now)
+            }
+            blockers = {
+                nid: lease
+                for lease in self._db.fence_blockers(now)
+                if lease.id not in scheduled_fences
+                for nid in lease.node_ids
+            }
             fenced = [
-                f"{node.node_id} (fence {lease.id}, workload={lease.workload!r})"
+                f"{node.node_id} (fence {blockers[node.node_id].id}, "
+                f"workload={blockers[node.node_id].workload!r})"
                 for node in nodes
-                for lease in self._db.list_leases(include_released=False)
-                if lease.purpose is LeasePurpose.FENCE and node.node_id in lease.node_ids
+                if node.node_id in blockers
             ]
             if fenced:
                 raise ConflictError(
-                    "cannot reserve permanently fenced node(s) "
-                    "(takeover is impossible; unfence first): " + "; ".join(fenced)
+                    "cannot reserve permanently fenced node(s) without a scheduled "
+                    "gap (takeover is impossible; unfence first): " + "; ".join(fenced)
                 )
             if len(nodes) >= 4 or memory_risky:
                 protected = [n.node_id for n in nodes if n.memory_risky_exclude]
@@ -684,7 +691,6 @@ class LeaseManager:
         elif int(node_cost) < 1 or int(count) < 1:
             raise ValueError("reservation node_cost and count must be >= 1")
 
-        now = self._clock()
         reservation = self._db.create_reservation(
             holder=holder,
             reason=reason,
