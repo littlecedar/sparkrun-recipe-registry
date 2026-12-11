@@ -13,6 +13,7 @@ from autofactory.leases import LeaseManager, LeasePolicyError, reservation_prior
 from autofactory.models import (
     ORIGIN_AGENT,
     ORIGIN_OPERATOR,
+    GapState,
     ConflictError,
     FenceAction,
     GateStatus,
@@ -754,7 +755,7 @@ class ReservationQueueTests(unittest.TestCase):
             db.close()
 
     def test_the_reservations_table_and_schema_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 22)
+        self.assertEqual(SCHEMA_VERSION, 23)
         row = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 18"
         ).fetchone()
@@ -1095,6 +1096,174 @@ class ReservationQueueTests(unittest.TestCase):
             sorted([tie_b, operator_fence, operator_tie], key=reservation_priority),
             [operator_tie, operator_fence, tie_b],
         )
+
+
+class GapLiftPlacementTests(unittest.TestCase):
+    """A gap lifts exactly one fence for exactly its window; placement follows it."""
+
+    _WORKLOAD = {
+        "kind": "container",
+        "name": "spark-serve",
+        "stop": "docker stop spark-serve",
+        "gone_check": "docker ps -q -f name=spark-serve",
+        "start": "docker start spark-serve",
+        "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+    }
+
+    def setUp(self) -> None:
+        self.fleet = make_test_fleet_config()
+        self.clock = FakeClock(wall=1000.0)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.ssh = FakeSSHTransport(self.fleet)
+        self.ssh.add_handler(valid_guardrail_handler())
+        self.mgr = LeaseManager(
+            self.db, self.fleet, transport=self.ssh, clock=self.clock.time
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _fence(self) -> None:
+        self.db.create_lease(
+            lease_id="fence-30",
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=["node-30"],
+            permanent=True,
+            workload="production-serve",
+            workload_spec=self._WORKLOAD,
+            reason="keeps the serve",
+            now=100.0,
+        )
+
+    def _gap(self, *, start_at: float = 900.0, end_at: float = 1600.0):
+        return self.db.create_gap(
+            fence_lease_id="fence-30",
+            start_at=start_at,
+            end_at=end_at,
+            reason="nightly window",
+            creator="operator",
+        )
+
+    def _open(self, gap) -> None:
+        self.db.set_gap_state(
+            gap.id,
+            GapState.OPEN,
+            window_start_at=gap.start_at,
+            window_end_at=gap.end_at,
+        )
+
+    def _held(self, reservation: Reservation) -> list[str]:
+        nodes: list[str] = []
+        for lease_id in reservation.lease_ids:
+            lease = self.db.get_lease(lease_id)
+            if lease is not None and not lease.released_at:
+                nodes.extend(lease.node_ids)
+        return nodes
+
+    def test_fenced_refuses_both_acquisition_paths_and_an_open_gap_accepts(self) -> None:
+        self._fence()
+        with self.assertRaisesRegex(ConflictError, "fenced"):
+            self.mgr.acquire_nodes(
+                ["node-30"],
+                holder="worker",
+                purpose=LeasePurpose.MANUAL,
+                ttl_s=600.0,
+            )
+        with self.assertRaisesRegex(ConflictError, "insufficient free nodes"):
+            self.mgr.acquire_for_shape(
+                6, holder="worker", purpose=LeasePurpose.BENCHMARK, ttl_s=600.0
+            )
+
+        gap = self._gap()
+        self._open(gap)
+        lease = self.mgr.acquire_nodes(
+            ["node-30"], holder="worker", purpose=LeasePurpose.MANUAL, ttl_s=600.0
+        )
+        self.assertEqual(lease.node_ids, ("node-30",))
+
+    def test_idle_failed_and_past_deadline_gaps_keep_the_fence(self) -> None:
+        self._fence()
+        gap = self._gap(start_at=600.0, end_at=1000.0)
+        for state in (GapState.IDLE, GapState.FAILED):
+            self.db.set_gap_state(
+                gap.id, state, window_start_at=gap.start_at, window_end_at=gap.end_at
+            )
+            with self.assertRaisesRegex(ConflictError, "fenced"):
+                self.mgr.acquire_nodes(
+                    ["node-30"],
+                    holder="worker",
+                    purpose=LeasePurpose.MANUAL,
+                    ttl_s=600.0,
+                )
+        # Open, but the window ended exactly at the clock: end is exclusive.
+        self._open(gap)
+        with self.assertRaisesRegex(ConflictError, "fenced"):
+            self.mgr.acquire_nodes(
+                ["node-30"],
+                holder="worker",
+                purpose=LeasePurpose.MANUAL,
+                ttl_s=600.0,
+            )
+
+    def test_the_direct_create_lease_path_also_honours_the_lift(self) -> None:
+        self._fence()
+        with self.assertRaisesRegex(ConflictError, "already held by fence"):
+            self.db.create_lease(
+                holder="worker",
+                purpose=LeasePurpose.BENCHMARK,
+                node_ids=["node-30"],
+                expires_at=2000.0,
+                now=1000.0,
+            )
+        gap = self._gap()
+        self._open(gap)
+        lease = self.db.create_lease(
+            holder="worker",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-30"],
+            expires_at=2000.0,
+            now=1000.0,
+        )
+        self.assertEqual(lease.node_ids, ("node-30",))
+
+    def test_a_reservation_booked_on_the_fence_takes_the_node_at_open(self) -> None:
+        self._fence()
+        gap = self._gap()
+        reservation = self.mgr.reserve(
+            ["node-30"], holder="booked", reason="runs in the window", ttl_s=600.0
+        )
+        self.assertEqual(self._held(reservation), [])
+        with self.assertRaisesRegex(ConflictError, "fenced"):
+            self.mgr.acquire_nodes(
+                ["node-30"], holder="ordinary", purpose=LeasePurpose.MANUAL, ttl_s=60.0
+            )
+
+        self._open(gap)
+        # The ordinary item's own acquire pass fulfils the queued reservation
+        # first, so the node is already taken when its lease is attempted.
+        with self.assertRaises(ConflictError):
+            self.mgr.acquire_nodes(
+                ["node-30"], holder="ordinary", purpose=LeasePurpose.MANUAL, ttl_s=60.0
+            )
+        self.assertEqual(self._held(self.db.get_reservation(reservation.id)), ["node-30"])
+
+    def test_a_reservation_needs_a_scheduled_gap_for_a_fenced_node(self) -> None:
+        self._fence()
+        with self.assertRaisesRegex(ConflictError, "scheduled gap"):
+            self.mgr.reserve(["node-30"], holder="early", ttl_s=600.0)
+
+        past = self._gap(start_at=600.0, end_at=1000.0)
+        with self.assertRaisesRegex(ConflictError, "scheduled gap"):
+            self.mgr.reserve(["node-30"], holder="early", ttl_s=600.0)
+
+        self.db.cancel_gap(past.id, actor="operator", reason="moved")
+        upcoming = self._gap(start_at=1200.0, end_at=1600.0)
+        reservation = self.mgr.reserve(["node-30"], holder="booked", ttl_s=600.0)
+        self.assertEqual(self._held(reservation), [])
+        self.assertEqual(self.db.get_gap(upcoming.id).cancelled_at, "")
 
 
 if __name__ == "__main__":
