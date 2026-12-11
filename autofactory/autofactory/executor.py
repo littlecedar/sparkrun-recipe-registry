@@ -1243,7 +1243,6 @@ class ArmExecutor:
                 dead,
                 seen_alive=seen_alive,
                 fatal=fatal,
-                container_up=alive,
             )
             if verdict != "dead" and not should_stop(verdict, 0.0, 0.0):
                 return False
