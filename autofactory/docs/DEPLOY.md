@@ -83,6 +83,12 @@ When the checkout is already at `origin/main`, a dry run prints `PASS: already a
 changes nothing. `--apply` there records the deployed head, clears any pending marker, and prints
 `PASS: already at origin/main (<sha>); deploy state recorded`.
 
+`autofactory deploy update` is the same `--apply` path from the CLI: it refuses with exit 2
+and one line naming `<state_dir>/deploy-pending.json` when no update is pending, and
+`--dry-run` prints the target sha, marker path and unit names without changing anything.
+Otherwise it runs the deployed checkout's `autofactory-deploy --apply` and returns its exit
+code.
+
 ## The deploy-pending fence
 
 A deploy restart is not the only way the deployed checkout and `origin/main` can disagree: when a

@@ -514,3 +514,91 @@ class NewLoggingCliParserTests(unittest.TestCase):
         self.assertEqual(both.url, "http://sub:1")
         default = parser.parse_args(["tui"])
         self.assertEqual(default.url, os.environ.get("AUTOFACTORY_URL", DEFAULT_API_URL))
+
+
+class DeployUpdateCLITests(unittest.TestCase):
+    """`deploy update` gates on the pending marker and shells out to the deploy script."""
+
+    def _config(self, root: Path) -> Path:
+        repo = root / "repo"
+        (repo / "autofactory" / "bin").mkdir(parents=True)
+        state = root / "state"
+        state.mkdir()
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        (cfg_dir / "config.toml").write_text(
+            f'[paths]\nrepo_dir = "{repo.as_posix()}"\nstate_dir = "{state.as_posix()}"\n',
+            encoding="utf-8",
+        )
+        (cfg_dir / "fleet.toml").write_text(
+            "[cluster]\nname = \"WOPR\"\nssh_user = \"operator\"\n"
+            "head_node_id = \"node-30\"\nbeegfs_mount = \"/mnt/beegfs\"\n\n"
+            "[[nodes]]\nnode_id = \"node-30\"\nhost = \"198.51.100.30\"\nrole = \"head\"\n",
+            encoding="utf-8",
+        )
+        return cfg_dir
+
+    def _pending(self, root: Path, *, main_head: str = "b" * 40) -> Path:
+        pending = root / "state" / "deploy-pending.json"
+        pending.write_text(
+            json.dumps(
+                {
+                    "deployed_head": "a" * 40,
+                    "main_head": main_head,
+                    "detected_at": "2026-12-11T00:00:00.000000Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        return pending
+
+    def _stub(self, root: Path, record: Path, exit_code: int) -> Path:
+        stub = root / "repo" / "autofactory" / "bin" / "autofactory-deploy"
+        stub.write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" > "{record.as_posix()}"\nexit {exit_code}\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        return stub
+
+    def test_no_pending_file_exits_nonzero_and_names_the_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = cli_main(["deploy", "update", "--config-dir", str(cfg_dir)])
+            self.assertNotEqual(code, 0)
+            self.assertIn("deploy-pending.json", out.getvalue())
+            self.assertIn(str(root / "state"), out.getvalue())
+
+    def test_dry_run_prints_target_and_does_not_invoke_the_script(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            pending = self._pending(root, main_head="c" * 40)
+            record = root / "argv.txt"
+            self._stub(root, record, 0)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = cli_main(
+                    ["deploy", "update", "--dry-run", "--config-dir", str(cfg_dir)]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("c" * 40, out.getvalue())
+            self.assertIn(str(pending), out.getvalue())
+            self.assertIn("autofactory.service", out.getvalue())
+            self.assertFalse(record.exists(), "dry-run invoked the deploy script")
+
+    def test_happy_path_invokes_apply_and_propagates_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            self._pending(root)
+            record = root / "argv.txt"
+            self._stub(root, record, 7)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = cli_main(["deploy", "update", "--config-dir", str(cfg_dir)])
+            self.assertEqual(code, 7)
+            self.assertEqual(record.read_text(encoding="utf-8").split(), ["--apply"])
