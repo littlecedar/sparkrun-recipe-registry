@@ -476,7 +476,7 @@ operator, with exit codes 0 up to date, 1 pending, 2 cannot prove.
 
 The `watch` scheduled task (300 s, 300 s timeout, due at startup) runs one deterministic pass; it
 is not gated on the dispatch pause. `watch/handler.py` builds a plain snapshot from the store, the
-state files, the run ladder and the log reader, then `watch/detectors.py` evaluates sixteen pure
+state files, the run ladder and the log reader, then `watch/detectors.py` evaluates seventeen pure
 rules over it:
 `stalled_item` (active, no open run, no gate, 20 min), `dead_run` (evidence verdicts only),
 `repeat_failure` (stage + error class + first-line hash, 3 in 6 h), `loop` (one stage 3 times in
@@ -490,7 +490,10 @@ only), `capacity` (queue depth against online runners, informational) and
 `git -C` calls and never written). Being behind origin is carried as evidence (`behind_by`) and is
 never a trigger: a clean checkout on main is not a finding at any distance behind. Dirt means
 tracked changes only (staged, unstaged, deletions, renames); untracked scratch is counted as
-`untracked` evidence and never changes a severity. The discovery stage is the operator's holding queue and is
+`untracked` evidence and never changes a severity. `dirty_teardown` reads each boot's recorded
+before/after (`output.teardown`: survivors, port holders, unverified ranks) and the node probes'
+`running_containers`, naming the exact containers and ages: informational inside the 5 min stop
+window, critical past it. The discovery stage is the operator's holding queue and is
 never a stall. A deliberate state is not a defect: an `actor=operator` pause raises nothing, and
 every `stalled_item` candidate is withheld while the scheduler is paused; both appear as
 `suppressed` counts (`operator_pause`, `scheduler_paused`) in `last_detail`, `watch run` output
@@ -745,13 +748,13 @@ is not gated on the dispatch pause (it deletes nothing live).
 | `db.py` | 1 | SQLite WAL schema, migrations, transactions, CAS, track-aware transitions and reassessment, item `source`/`shipped_at`, 7-day Shipped retention queries, DAG queries, gate/lease/audit invariants | Scheduling policy or remote execution |
 | `gates.py`, `autonomy.py` | 1 | Gate classification/delegation lifecycle; per-type and per-decision-class owner-gate autonomy (switch file, fail-closed resolver, audited switches; the resolver composes with the spend budget as a suppress-only layer) | Scheduling policy or remote execution |
 | `spend.py` | 4 | Spend ledger windows: `spend-budget.json` store, measured/committed state, scope limits, node-hours, projection, SVG geometry, explicit transcript backfill | Pricing guesses, LLM calls, or direct dispatch |
-| `watch/*` | 7 | Evidence ladder, the log reader, sixteen pure detectors (twelve board, four log), the four allowlisted repairs, the pass handler (dedupe/close/repair/escalate), per-run reports and `latest.json` | Dispatch, resume, retirement, budgets, gates, repository edits, deploy, arming |
+| `watch/*` | 7 | Evidence ladder, the log reader, seventeen pure detectors (thirteen board, four log), the four allowlisted repairs, the pass handler (dedupe/close/repair/escalate), per-run reports and `latest.json` | Dispatch, resume, retirement, budgets, gates, repository edits, deploy, arming |
 | `containerbuild.py` | 1 | Executable container builds: anonymous registry discovery/reuse, one leased free node, arm64 `docker build`/push from the item branch, public visibility + missing-scope diagnosis, anonymous pull probe, digest pin and build receipt | Build recipes or mutate the registry's contents beyond visibility |
 | `ssh.py` | 2 | Non-interactive batch SSH execution (`no_probe` isolation) and `tar`-over-SSH bundle/receipt transfers | Cluster scheduling decisions |
 | `fleet.py`, `guardrails.py` | 2 | Live Docker occupancy, `ss` port checks, BeeGFS residency, `sparkrun daemon status/resources` dead-owner claim reconciliation, `.30` waiver proof | Writing leases or launching jobs |
 | `leases.py` | 2 | Fleet placement policy over `db.py` leases and the reservation priority queue: incremental reservation fulfilment, `.30` exclusion/waiver enforcement, heartbeat renewal, crash-recovery reap ordering | Running benchmarks |
 | `watchdog.py` | 2 | Native Python boot watchdog (`loading`/`dead`/`no_probe`/`stalled`/`earlyoom`), `--require-inference`, pre-stop serve-log harvest | Launching or scheduling items |
-| `executor.py` | 2 | Per-run SSH bundle staging, preflight, `sparkrun run`, exit/OOM capture, watchdog loop, guaranteed all-rank teardown/reap + remote stage cleanup | Stage-machine transitions |
+| `executor.py` | 2 | Per-run SSH bundle staging, preflight, `sparkrun run`, exit/OOM capture, watchdog loop, verified all-rank teardown (bounded re-assert of task containers, API port, run-dir holders) + remote stage cleanup | Stage-machine transitions |
 | `benchmarks/*` | 3 | Greenfield throughput (`is_context_prefill_phase == False`), eval (`contract`, `house`, `needle`, `bfcl`, `hard`), pooling, decision, media, and field-verified `receipts.py` | Container lifecycle |
 | `omp_runner.py`, `prompts/*.md` | 4 | Stage-scoped `omp -p --mode=json` invocation with allowlists, cost/time caps, incremental transcript writes, strict JSON schema validation | Git or SSH |
 | `workspace.py` | 4 | Disposable `git clone --no-hardlinks` workspaces, local `sparkrun recipe validate --json` + `run -n` + hygiene checks, branch push, `gh` PR management | Pipeline orchestration |

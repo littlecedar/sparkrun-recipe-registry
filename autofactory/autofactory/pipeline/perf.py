@@ -554,6 +554,7 @@ def run_perf_stage(
         db.finish_stage_run(
             run.id,
             status="failed",
+            output={"teardown": exec_res.teardown_record()},
             error_class="teardown_dirty",
             error_detail="; ".join(exec_res.teardown_errors) or "survivor container remained after reap",
             actor=actor,
@@ -778,7 +779,11 @@ def run_perf_stage(
         db.finish_stage_run(
             run.id,
             status="succeeded",
-            output={"receipt_id": receipt.id, "measured": True},
+            output={
+                "receipt_id": receipt.id,
+                "measured": True,
+                "teardown": exec_res.teardown_record(),
+            },
             log_path=str(receipt_dir / "receipt.json"),
             actor=actor,
         )
@@ -808,7 +813,12 @@ def run_perf_stage(
     db.finish_stage_run(
         run.id,
         status="failed",
-        output={"receipt_id": receipt.id, "measured": False, "reasons": list(verdict.reasons)},
+        output={
+            "receipt_id": receipt.id,
+            "measured": False,
+            "reasons": list(verdict.reasons),
+            "teardown": exec_res.teardown_record(),
+        },
         log_path=str(receipt_dir / "receipt.json"),
         error_class=exec_res.status,
         error_detail=tail_capped(detail),

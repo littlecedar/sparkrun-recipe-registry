@@ -132,6 +132,8 @@ class ExecutorStagingAndSafetyTests(unittest.TestCase):
             if "registry update" in cmd:
                 registry_updates.append(cmd)
                 return SSHResult(node.host, cmd, 0, "updated\n", "")
+            if "__DIR_PROBE_DONE__" in cmd:
+                return SSHResult(node.host, cmd, 0, "__DIR_PROBE_DONE__\n", "")
             if cmd.startswith("rm -rf -- "):
                 removed_stage_dirs.append(shlex.split(cmd)[-1])
                 return SSHResult(node.host, cmd, 0, "", "")
@@ -379,6 +381,8 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
                     tup for tup in state["containers"].get(node.node_id, []) if tup[1] != target
                 ]
                 return SSHResult(node.host, cmd, 0, target + "\n", "")
+            if "__DIR_PROBE_DONE__" in cmd:
+                return SSHResult(node.host, cmd, 0, "__DIR_PROBE_DONE__\n", "")
             if cmd.startswith("rm -rf -- "):
                 target = shlex.split(cmd)[-1]
                 state["stage_removed"].append(target)

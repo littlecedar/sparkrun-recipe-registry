@@ -464,7 +464,7 @@ Module map:
 | `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; owner-gate autonomy: per-type and per-decision-class switch file, fail-closed resolver, audit events; the resolver composes with the spend budget as a suppress-only layer; the `structural_change` class and its same-model refusal |
 | `resolver.py` | Iterating resolver for anomalies the triage loop cannot fix: daemon-computed anomaly keys, one support-track case item, resolver + independent reviewer turns, changeset validation and diff caps, apply through the PR/merge lane, deploy-gated closure, budget exhaustion as the only owner card |
 | `spend.py` | Spend budget: `spend-budget.json` store, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
-| `watch/*` | Headless watch: the run evidence ladder (`quiet`/`unresolvable` first-class, plus `stalled` past the 150 s boot-silence band and `dead` from the node's own earlyoom SIGTERM), the log reader (`logs.py`), sixteen pure detectors over a snapshot (twelve board, four log), four allowlisted repairs with refusals, and a pass handler that dedupes by key, closes stopped evidence, repairs inside the list and escalates one resolver pair per key; schema v16 `watch_findings`, 300 s scheduled task, `autofactory watch run\|findings\|escalate`, `/api/watch`, the Watch page and `sessions/watch/latest.json` |
+| `watch/*` | Headless watch: the run evidence ladder (`quiet`/`unresolvable` first-class, plus `stalled` past the 150 s boot-silence band and `dead` from the node's own earlyoom SIGTERM), the log reader (`logs.py`), seventeen pure detectors over a snapshot (thirteen board, four log), four allowlisted repairs with refusals, and a pass handler that dedupes by key, closes stopped evidence, repairs inside the list and escalates one resolver pair per key; schema v16 `watch_findings`, 300 s scheduled task, `autofactory watch run\|findings\|escalate`, `/api/watch`, the Watch page and `sessions/watch/latest.json` |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
 | `recipe_index.py` | Discovery dedupe against the tracked tree: scans `recipes/**` and `attic/**` into model/served/family identities and ranks candidate matches (shipped before archived) |
 | `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
@@ -476,7 +476,7 @@ Module map:
 | `tui.py` | Optional Textual queue viewer (`autofactory tui`, `tui` extra): one grouped queue table plus modal detail, log-tail, live-cap and receipt-log screens. A log tail follows only while its view sits at the end (one `f` press re-follows), and a re-rendered table keeps the cursor row |
 | `receiptlog.py` | Receipt artifacts for the viewer: the receipt index (newest heartbeat first) and a byte-offset reader for `<receipt>/run.log`; the verdict is `tools/run-log-state.py`'s own rule, loaded as a module (the index shows `?` in a checkout without the tool) |
 | `logs.py` | Daemon log file setup (rotating `<state_dir>/logs/autofactoryd.log` + stderr), bounded tail, incremental follower for the SSE log stream |
-| `executor.py` | Arm execution: recipe metadata parse, shared-mod rewrite, tar bundle staging, preflight, detached `setsid sparkrun run`, watchdog readiness, log harvest, guaranteed teardown/reap |
+| `executor.py` | Arm execution: recipe metadata parse, shared-mod rewrite, tar bundle staging, preflight, detached `setsid sparkrun run`, watchdog readiness, log harvest, verified teardown (bounded re-assert of task containers, API port, run-dir holders) |
 | `fleet.py`, `ssh.py`, `watchdog.py`, `leases.py`, `guardrails.py` | SSH transport with `no_probe` isolation; fleet probes, claims, BeeGFS checks; boot watchdog; lease placement/fences and the reservation priority queue; `.30` waiver proof |
 | `workspace.py` | Disposable clone, `sparkrun recipe validate --json` + `run -n`, hygiene scan, commit/push, `gh` PR management |
 | `omp_runner.py` | Stage-scoped `omp -p --mode=json` invocation with tool allowlists, cost/time caps, incremental transcript writes, schema validation |
@@ -526,7 +526,8 @@ Key invariants and traps:
 - SQLite: thread-local connections (`check_same_thread=True`), `BEGIN IMMEDIATE` writer
   serialization, `busy_timeout=5000`, WAL mandatory. Never hold a transaction across long stage work.
 - Leases fail closed: an expired lease stays held until `reap_and_expire_stale_leases` proves a clean
-  reap on every node; `perf` releases only on `teardown_clean`.
+  reap on every node; `perf` releases only on `teardown_clean`, which is a bounded re-assert of the
+  task's containers, the API port and the run-dir holders (survivors are named in the run detail).
 - `no_probe` (SSH/exec failure) is a third state — never evidence of death or cleanliness.
 - Lane runners are selected by what the boot can actually be measured on, and a surface
   mismatch is reported on the first request: `benchmarks/decision.py` speaks

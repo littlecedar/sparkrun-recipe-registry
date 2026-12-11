@@ -29,6 +29,7 @@ from autofactory.watch.detectors import (
     dead_run,
     deploy_drift,
     detectors,
+    dirty_teardown,
     loop,
     orphan_lease,
     repeat_failure,
@@ -222,6 +223,51 @@ class DetectorFixtures(unittest.TestCase):
                                           "origin_head": "a" * 40})),
             [],
         )
+
+    def test_dirty_teardown(self):
+        def dirty(age_s=60.0, **record):
+            row = run("r1", stage="performance_assessment", age_s=age_s)
+            row["output"] = {"teardown": record}
+            return snapshot(runs=[row], nodes=[])
+
+        record = {"clean": True, "task_id": "t1", "survivors": [],
+                  "port_conflicts": [], "unprobeable_nodes": []}
+        self.assertEqual(dirty_teardown(dirty(**record)), [], "a clean record is not a finding")
+        # Negative control: a peer task with no ended run of ours never fires.
+        peer = snapshot(
+            nodes=[{"node_id": "node-31", "running_containers": ["sparkrun_foreign_node_0"]}]
+        )
+        self.assertEqual(dirty_teardown(peer), [])
+
+        survivor = dirty(clean=False, task_id="t1",
+                         survivors=[["node-32", "sparkrun_t1_node_1"]])
+        fired = dirty_teardown(survivor)
+        self.assertEqual([f.detector for f in fired], ["dirty_teardown"])
+        self.assertEqual(fired[0].severity, "info")
+        self.assertEqual(fired[0].evidence["survivors"], ["node-32:sparkrun_t1_node_1"])
+        # Mutation: past the normal stop window the same record is critical.
+        aged = dirty_teardown(dirty(age_s=3600.0, clean=False, task_id="t1",
+                                    survivors=[["node-32", "sparkrun_t1_node_1"]]))
+        self.assertEqual(aged[0].severity, "critical")
+
+    def test_dirty_teardown_node_cross_reference(self):
+        ended = run("r1", stage="performance_assessment", age_s=60.0)
+        ended["output"] = {"teardown": {"clean": True, "task_id": "t2",
+                                        "survivors": [], "port_conflicts": [],
+                                        "unprobeable_nodes": []}}
+        held = snapshot(
+            runs=[ended],
+            nodes=[{"node_id": "node-32", "running_containers": ["sparkrun_t2_node_1"]}],
+        )
+        found = dirty_teardown(held)
+        self.assertEqual([f.subject for f in found], ["node:node-32"])
+        self.assertIn("sparkrun_t2_node_1", found[0].evidence["container"])
+        # Mutation: the same container with no ended run of that task is silent.
+        orphan = snapshot(
+            runs=[],
+            nodes=[{"node_id": "node-32", "running_containers": ["sparkrun_t2_node_1"]}],
+        )
+        self.assertEqual(dirty_teardown(orphan), [])
 
     def test_cadence_broken(self):
         task = {"name": "watch", "enabled": True, "interval_s": 300,

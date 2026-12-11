@@ -1390,6 +1390,57 @@ class PerfStageTests(unittest.TestCase):
             self.assertFalse(res.ok)
             self.assertIn("preflight_failed", res.exec_status)
             self.assertIn("sparkrun daemon is down", res.detail)
+            # Verified clean teardown is what returns the nodes to the pool.
+            lease_manager.release.assert_called_once()
+
+    def test_dirty_teardown_holds_the_lease_and_names_the_survivor(self) -> None:
+        """Negative control: a dirty teardown keeps the lease and records the exact survivor."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            recipe_rel = "recipes/qwen4/arm.yaml"
+            (root / recipe_rel).parent.mkdir(parents=True)
+            (root / recipe_rel).write_text("model: org/arm\n", encoding="utf-8")
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="perf dirty teardown item",
+                stage=Stage.PERFORMANCE_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+                recipe_path=recipe_rel,
+            )
+            item = self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
+            lease_manager = mock.Mock()
+            lease_manager.acquire_for_shape.return_value = SimpleNamespace(
+                id="lease-1", node_ids=("node-31",)
+            )
+            executor = mock.Mock()
+            executor.execute.return_value = ExecutionResult(
+                run_id="r-dirty",
+                status="healthy",
+                teardown_clean=False,
+                teardown_errors=("survivor(node-32): sparkrun_boot9_node_1",),
+            )
+            res = run_perf_stage(
+                self.db,
+                make_test_fleet_config(),
+                lease_manager,
+                executor,
+                mock.Mock(),
+                item,
+                repo_dir=root,
+                receipts_root=root / "receipts",
+                benchmark_runner=mock.Mock(side_effect=AssertionError("benchmark must not run")),
+                port_prober=lambda _nodes, _port: [],
+            )
+            self.assertFalse(res.ok)
+            self.assertEqual(res.error, "teardown_dirty")
+            lease_manager.release.assert_not_called()
+            run_row = self.db.get_stage_run(self.db.latest_stage_run_id(item.id))
+            assert run_row is not None
+            self.assertEqual(run_row.error_class, "teardown_dirty")
+            self.assertIn("sparkrun_boot9_node_1", run_row.error_detail)
+            self.assertFalse(run_row.output["teardown"]["clean"])
 
     def test_on_ready_dispatch_reaches_the_throughput_slot_cap_signature(self) -> None:
         """Mutation proof: run_throughput_benchmark without ``slot_cap`` raises TypeError here.

@@ -3101,6 +3101,7 @@ def _run_support_boot_leg(
         db.finish_stage_run(
             run.id,
             status="failed",
+            output={"teardown": exec_res.teardown_record()},
             error_class="teardown_dirty",
             error_detail=detail[:2000],
             actor=actor,
@@ -3213,6 +3214,7 @@ def _run_support_boot_leg(
             run_id=run.id,
         )
     healthy = boot_verdict == "healthy" and exec_res.oom_verdict == "clean"
+    evidence["teardown"] = exec_res.teardown_record()
     db.finish_stage_run(
         run.id,
         status="succeeded" if healthy else "failed",

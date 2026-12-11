@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -170,6 +172,15 @@ class LauncherStopResult:
 
 
 @dataclass(frozen=True)
+class TaskStatusProbe:
+    """Answer to ``sparkrun status --json`` for one task id on head ``.30``."""
+
+    ok: bool
+    task_present: bool
+    detail: str = ""
+
+
+@dataclass(frozen=True)
 class ReapResult:
     """Outcome of stopping, reaping, and verifying zero container survivors across all ranks."""
 
@@ -180,16 +191,55 @@ class ReapResult:
     unprobeable_nodes: tuple[str, ...]
     claim_reconciliation: ClaimReconciliationResult | None = None
     stop_results: tuple[StopTaskResult, ...] = ()
+    task_id: str = ""
+    port_conflicts: tuple[PortConflict, ...] = ()
+    task_status: TaskStatusProbe | None = None
+    attempts: int = 1
 
     @property
     def clean(self) -> bool:
-        return not self.survivors and not self.unprobeable_nodes
+        return (
+            not self.survivors
+            and not self.unprobeable_nodes
+            and not self.port_conflicts
+        )
 
     @property
     def has_stop_or_claim_issues(self) -> bool:
         if self.claim_reconciliation is not None and not self.claim_reconciliation.ok:
             return True
         return any(not sr.ok for sr in self.stop_results)
+
+    def to_dict(self) -> dict[str, Any]:
+        """The before/after record a stage run keeps for the watch pass."""
+        return {
+            "clean": self.clean,
+            "task_id": self.task_id,
+            "attempts": self.attempts,
+            "found": [list(pair) for pair in self.found],
+            "stopped_tasks": list(self.stopped_tasks),
+            "removed": [list(pair) for pair in self.removed],
+            "survivors": [list(pair) for pair in self.survivors],
+            "unprobeable_nodes": list(self.unprobeable_nodes),
+            "port_conflicts": [
+                {
+                    "node_id": c.node_id,
+                    "port": c.port,
+                    "holder_kind": c.holder_kind,
+                    "detail": c.detail,
+                }
+                for c in self.port_conflicts
+            ],
+            "task_status": (
+                {
+                    "probed": self.task_status.ok,
+                    "task_present": self.task_status.task_present,
+                    "detail": self.task_status.detail,
+                }
+                if self.task_status is not None
+                else None
+            ),
+        }
 
 
 def is_arm_container(name: str) -> bool:
@@ -1428,6 +1478,75 @@ def stop_sparkrun_task(
     return transport.run_head(cmd, timeout=timeout)
 
 
+def probe_sparkrun_task_present(
+    task_id: str,
+    transport: SSHTransport,
+    *,
+    sparkrun_bin: str = "sparkrun",
+    timeout: float = 30.0,
+) -> TaskStatusProbe:
+    """Ask ``sparkrun status --json`` on head ``.30`` whether the bare task still exists.
+
+    The sanctioned task probe: its answer is authoritative for task bookkeeping
+    (a stale task row with no container), while container survivors are named by
+    :func:`find_arm_containers`.  An unreadable answer is ``ok=False`` so the
+    caller falls back to the docker name probe instead of guessing.
+    """
+    bare_tid = normalize_bare_task_id(task_id)
+    cluster = transport.fleet_config.cluster.name
+    env_prefix = pinned_sparkrun_env_prefix(transport.fleet_config)
+    cmd = (
+        f"{env_prefix}; {shlex.quote(sparkrun_bin)} status --json "
+        f"--cluster {shlex.quote(cluster)}"
+    )
+    res = transport.run_head(cmd, timeout=timeout)
+    if res.no_probe or res.returncode != 0:
+        detail = res.transport_error or (res.stderr or res.stdout).strip()[:200]
+        return TaskStatusProbe(False, False, f"rc={res.returncode}: {detail}")
+    try:
+        payload = json.loads(res.stdout)
+    except ValueError as exc:
+        return TaskStatusProbe(False, False, f"unparseable status json: {exc}")
+    if not isinstance(payload, dict):
+        return TaskStatusProbe(False, False, "status json is not an object")
+    ids = {str(cid) for cid in (payload.get("groups") or {})}
+    for entry in payload.get("solo_entries") or []:
+        if isinstance(entry, dict):
+            ids.add(str(entry.get("workload_id") or ""))
+    bare_ids = {i.removeprefix("sparkrun_") for i in ids if i}
+    return TaskStatusProbe(True, bare_tid in bare_ids, "")
+
+
+def probe_dir_holders(
+    remote_dir: str,
+    transport: SSHTransport,
+    *,
+    timeout: float = 15.0,
+) -> list[str] | None:
+    """Head-side processes whose cwd is ``remote_dir``; ``None`` when unprobeable.
+
+    shortcut: cwd only, same-user only; upgrade to open-fd scanning if a
+    launcher ever escapes its verified process group.
+    """
+    d = shlex.quote(remote_dir)
+    script = (
+        f"DIR={d}\n"
+        'for p in /proc/[0-9]*; do\n'
+        '  c=$(readlink "$p/cwd" 2>/dev/null) || continue\n'
+        '  case "$c" in "$DIR"|"$DIR"/*|"$DIR "*) printf "HOLDER %s %s\\n" "${p##*/}" "$c" ;; esac\n'
+        "done\n"
+        "echo '__DIR_PROBE_DONE__'\n"
+    )
+    res = transport.run_head(script, timeout=timeout)
+    if res.no_probe or res.returncode != 0 or "__DIR_PROBE_DONE__" not in res.stdout:
+        return None
+    return [
+        line.strip()[len("HOLDER ") :]
+        for line in res.stdout.splitlines()
+        if line.strip().startswith("HOLDER ")
+    ]
+
+
 def reap_and_verify(
     nodes: list[NodeConfig] | tuple[NodeConfig, ...],
     transport: SSHTransport,
@@ -1436,16 +1555,22 @@ def reap_and_verify(
     task_id: str | None = None,
     sparkrun_bin: str = "sparkrun",
     reconcile_claims: bool = True,
+    port: int | None = None,
+    attempts: int = 3,
+    retry_delay_s: float = 2.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
     timeout: float = 30.0,
 ) -> ReapResult:
-    """Stop, reap by exact name across ALL ranks, and re-probe to verify zero survivors.
+    """Stop, reap by exact name across ALL ranks, and verify zero survivors.
 
     Strictly requires ``recipe_label`` or ``task_id`` so an unscoped call can
     NEVER touch foreign or operator containers.  Never uses list expansion
     (``docker rm -f $(docker ps -aq)``), ``xargs``, or ``docker container prune``.
-    Preserves both ``claim_reconciliation`` and every ``sparkrun stop`` outcome
-    in :class:`ReapResult`.  ``ReapResult.clean`` is True ONLY when zero
-    matching containers survive AND every target node was successfully verified.
+    Removal is always by the exact container name.  The survivors / port probe
+    is re-asserted ``attempts`` times (bounded, ``retry_delay_s`` apart) before
+    the result is declared dirty.  ``ReapResult.clean`` is True ONLY when zero
+    matching containers survive, every target node was verified, and — when
+    ``port`` is given — no holder listens on it.
     """
     clean_label = (recipe_label or "").strip() or None
     clean_tid = normalize_bare_task_id(task_id) if task_id else None
@@ -1500,34 +1625,47 @@ def reap_and_verify(
         if stop_res.ok:
             stopped_tasks.append(tid)
 
-    # Re-probe across ALL ranks before falling back to explicit per-container docker rm -f.
-    after_stop, _ = find_arm_containers(
-        nodes,
-        transport,
-        recipe_label=clean_label,
-        task_id=clean_tid,
-        timeout=timeout,
-    )
+    # Re-assert across ALL ranks, removing only exact surviving names, bounded.
+    # A dirty probe re-asserts (never one sample): docker rm -f is synchronous,
+    # but a container in removal or a leftover task row needs the second look.
     removed: list[tuple[str, str]] = []
-    for node_id, container_name in after_stop:
-        if not is_arm_container(container_name):
-            continue
-        node_cfg = node_map[node_id]
-        rm_res = transport.run(
-            node_cfg,
-            f"docker rm -f {shlex.quote(container_name)}",
+    survivors: list[tuple[str, str]] = []
+    unprobeable_after: list[str] = []
+    task_status: TaskStatusProbe | None = None
+    rounds = max(1, int(attempts))
+    attempt = 0
+    for attempt in range(1, rounds + 1):
+        survivors, unprobeable_after = find_arm_containers(
+            nodes,
+            transport,
+            recipe_label=clean_label,
+            task_id=clean_tid,
             timeout=timeout,
         )
-        if rm_res.ok:
-            removed.append((node_id, container_name))
+        task_status = (
+            probe_sparkrun_task_present(clean_tid, transport, sparkrun_bin=sparkrun_bin)
+            if clean_tid
+            else None
+        )
+        if not survivors and not unprobeable_after:
+            break
+        for node_id, container_name in survivors:
+            if not is_arm_container(container_name):
+                continue
+            rm_res = transport.run(
+                node_map[node_id],
+                f"docker rm -f {shlex.quote(container_name)}",
+                timeout=timeout,
+            )
+            if rm_res.ok:
+                removed.append((node_id, container_name))
+        if attempt < rounds:
+            sleep_fn(retry_delay_s)
 
-    # Final verifying re-probe across EVERY rank.
-    survivors, unprobeable_after = find_arm_containers(
-        nodes,
-        transport,
-        recipe_label=clean_label,
-        task_id=clean_tid,
-        timeout=timeout,
+    port_conflicts = (
+        tuple(check_port_conflicts(nodes, port, transport, timeout=timeout))
+        if port is not None
+        else ()
     )
     return ReapResult(
         found=tuple(found),
@@ -1537,4 +1675,8 @@ def reap_and_verify(
         unprobeable_nodes=tuple(unprobeable_after),
         claim_reconciliation=claim_res,
         stop_results=tuple(stop_results),
+        task_id=clean_tid or "",
+        port_conflicts=port_conflicts,
+        task_status=task_status,
+        attempts=attempt,
     )

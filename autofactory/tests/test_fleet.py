@@ -529,6 +529,124 @@ class FleetProbeAndClaimTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reap_and_verify(nodes, ssh)
 
+    def test_verified_teardown_clean_probe_records_before_after(self) -> None:
+        """A clean probe releases with the task status probe as the instrument, not docker alone."""
+        ssh = FakeSSHTransport(self.fleet)
+        containers = {"node-31": ["sparkrun_t77_node_0"], "node-32": ["sparkrun_t77_node_1"]}
+        status_commands: list[str] = []
+
+        def _handle(node: NodeConfig, cmd: str, _stdin: str | None) -> SSHResult | None:
+            if "daemon resources list" in cmd:
+                return SSHResult(node.host, cmd, 0, "[]", "")
+            if "sparkrun status --json" in cmd:
+                status_commands.append(cmd)
+                return SSHResult(node.host, cmd, 0, '{"groups": {}, "solo_entries": []}', "")
+            if "sparkrun stop" in cmd:
+                containers.clear()
+                return SSHResult(node.host, cmd, 0, "stopped\n", "")
+            if cmd == "sh -s" and _stdin and "__PORT_PROBE_DONE__" in _stdin:
+                return SSHResult(node.host, cmd, 0, "__PORT_PROBE_DONE__\n", "")
+            return None
+
+        ssh.add_handler(_handle)
+        nodes = (self.fleet.node_by_id("node-31"), self.fleet.node_by_id("node-32"))
+        reap = reap_and_verify(nodes, ssh, task_id="t77", port=8000, sleep_fn=lambda _s: None)
+        self.assertTrue(reap.clean)
+        self.assertEqual(reap.attempts, 1)
+        self.assertTrue(status_commands, "sparkrun status --json must be the task probe")
+        self.assertIsNotNone(reap.task_status)
+        assert reap.task_status is not None
+        self.assertTrue(reap.task_status.ok)
+        self.assertFalse(reap.task_status.task_present)
+        record = reap.to_dict()
+        self.assertTrue(record["clean"])
+        self.assertEqual(record["stopped_tasks"], ["t77"])
+        self.assertEqual(record["survivors"], [])
+        self.assertEqual(record["task_id"], "t77")
+
+    def test_verified_teardown_reasserts_until_the_named_container_is_gone(self) -> None:
+        """A survivor that dies on the third removal attempt is reported clean with attempts=3."""
+        ssh = FakeSSHTransport(self.fleet)
+        remaining = 2
+        rm_commands: list[str] = []
+
+        def _handle(node: NodeConfig, cmd: str, _stdin: str | None) -> SSHResult | None:
+            nonlocal remaining
+            if "daemon resources list" in cmd:
+                return SSHResult(node.host, cmd, 0, "[]", "")
+            if "sparkrun status --json" in cmd:
+                return SSHResult(node.host, cmd, 0, '{"groups": {}, "solo_entries": []}', "")
+            if "sparkrun stop" in cmd:
+                return SSHResult(node.host, cmd, 0, "stopped\n", "")
+            if cmd.startswith("docker ps -a "):
+                alive = "sparkrun_t78_node_0\n" if remaining > 0 and node.node_id == "node-31" else ""
+                return SSHResult(node.host, cmd, 0, alive, "")
+            if cmd.startswith("docker rm -f "):
+                rm_commands.append(cmd)
+                remaining -= 1
+                return SSHResult(node.host, cmd, 0, "removed\n", "")
+            if cmd == "sh -s" and _stdin and "__PORT_PROBE_DONE__" in _stdin:
+                return SSHResult(node.host, cmd, 0, "__PORT_PROBE_DONE__\n", "")
+            return None
+
+        ssh.add_handler(_handle)
+        nodes = (self.fleet.node_by_id("node-31"),)
+        reap = reap_and_verify(
+            nodes, ssh, task_id="t78", attempts=3, retry_delay_s=0.0, sleep_fn=lambda _s: None
+        )
+        self.assertTrue(reap.clean, reap.to_dict())
+        self.assertEqual(reap.attempts, 3)
+        self.assertEqual(len(rm_commands), 2)
+        self.assertEqual(rm_commands[0], "docker rm -f sparkrun_t78_node_0")
+
+    def test_verified_teardown_after_the_bound_names_survivor_and_port_holder(self) -> None:
+        """Negative control: a survivor and a port holder past the bound keep the lease and are named."""
+        ssh = FakeSSHTransport(self.fleet)
+
+        def _handle(node: NodeConfig, cmd: str, _stdin: str | None) -> SSHResult | None:
+            if "daemon resources list" in cmd:
+                return SSHResult(node.host, cmd, 0, "[]", "")
+            if "sparkrun status --json" in cmd:
+                return SSHResult(
+                    node.host, cmd, 0, '{"groups": {"sparkrun_t79": {"meta": {}, "containers": []}}}', ""
+                )
+            if "sparkrun stop" in cmd:
+                return SSHResult(node.host, cmd, 0, "stopped\n", "")
+            if cmd.startswith("docker ps -a "):
+                alive = "sparkrun_t79_node_1\n" if node.node_id == "node-31" else ""
+                return SSHResult(node.host, cmd, 0, alive, "")
+            if cmd.startswith("docker rm -f "):
+                return SSHResult(node.host, cmd, 1, "", "device or resource busy")
+            if cmd == "sh -s" and _stdin and "__PORT_PROBE_DONE__" in _stdin:
+                return SSHResult(
+                    node.host,
+                    cmd,
+                    0,
+                    'SOCKET LISTEN 0 128 *:8010 *:* users:(("leftover",pid=7))\n__PORT_PROBE_DONE__\n',
+                    "",
+                )
+            return None
+
+        ssh.add_handler(_handle)
+        nodes = (self.fleet.node_by_id("node-31"), self.fleet.node_by_id("node-32"))
+        reap = reap_and_verify(
+            nodes,
+            ssh,
+            task_id="t79",
+            port=8010,
+            attempts=2,
+            retry_delay_s=0.0,
+            sleep_fn=lambda _s: None,
+        )
+        self.assertFalse(reap.clean)
+        self.assertEqual(reap.survivors, (("node-31", "sparkrun_t79_node_1"),))
+        self.assertEqual(reap.attempts, 2)
+        self.assertEqual(len(reap.port_conflicts), 2)
+        self.assertTrue(all(c.holder_kind == "host_socket" for c in reap.port_conflicts))
+        self.assertIsNotNone(reap.task_status)
+        assert reap.task_status is not None
+        self.assertTrue(reap.task_status.task_present)
+
     def test_setsid_launch_and_pgid_stop_kills_child_process_group(self) -> None:
         """Negative control: setsid launcher + build_stop_pgid_script kills inner child process cleanly."""
         with tempfile.TemporaryDirectory() as td:
