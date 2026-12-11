@@ -870,6 +870,7 @@ class LinkedGroupTests(unittest.TestCase):
         block = gate.details["repin"]
         self.assertNotIn("link_pin_mismatch", block)
         self.assertEqual(block["boot_receipt"], res.receipt.id)
+        self.assertEqual(block["performance"]["candidate_receipt"], res.receipt.id)
 
         # The member named by the owner's group block rides that receipt
         # without booting a second measurement.
