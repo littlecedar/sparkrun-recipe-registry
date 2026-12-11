@@ -361,9 +361,10 @@ def run_perf_stage(
             detail="Performance Assessment missing recipe_path",
         )
 
-    group = repin.group_of(item)
-    if group and repin.is_linked(item):
-        return _linked_measurement(db, item, group, receipts_root=receipts_root, actor=actor)
+    if repin.is_linked(item):
+        return _linked_measurement(
+            db, item, repin.group_of(item) or {}, receipts_root=receipts_root, actor=actor
+        )
 
     effective_repo = Path(str(item.spec.get("workspace_path") or repo_dir))
     recipe_file = effective_repo / item.recipe_path

@@ -237,7 +237,7 @@ class IngestTests(unittest.TestCase):
             code="british-spelling",
             path="recipes/qwen4/a.yaml",
             line=24,
-            summary="non-American spelling 'licence' in recipes/qwen4/a.yaml:24",
+            summary="non-American spelling 'license' in recipes/qwen4/a.yaml:24",
         )
         report = self._promote(validator=lambda rel: [finding])
         self.assertEqual(report["promoted"], [])
@@ -257,7 +257,10 @@ class IngestTests(unittest.TestCase):
         self._card("item-valid")
         report = self._promote(validator=lambda rel: [])
         self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-valid"])
-        self.assertEqual(self.db.get_item("item-valid").stage, Stage.FIT_ASSESSMENT)
+        promoted = self.db.get_item("item-valid")
+        self.assertEqual(promoted.stage, Stage.FIT_ASSESSMENT)
+        # A solo card is measured on its own, so it carries no group block.
+        self.assertNotIn("group", promoted.spec["repin"])
 
     def test_a_refused_card_does_not_consume_the_promotion_slot(self) -> None:
         self._card("item-old-invalid", as_of="2026-11-01T00:00:00Z")
@@ -267,7 +270,7 @@ class IngestTests(unittest.TestCase):
             code="british-spelling",
             path="recipes/qwen4/a.yaml",
             line=24,
-            summary="non-American spelling 'licence'",
+            summary="non-American spelling 'license'",
         )
         report = self._promote(
             validator=lambda rel: [finding] if rel == "recipes/qwen4/a.yaml" else []

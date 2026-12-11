@@ -486,7 +486,17 @@ def promote_repin_discovery(
                 continue
             links.append(other)
 
-        promote(item, block, pin, group={"pin": pin, "members": [link.id for link in links]})
+        if links:
+            promote(
+                item,
+                block,
+                pin,
+                group={"pin": pin, "members": [link.id for link in links]},
+            )
+        else:
+            # A solo card owns no measurement group; stamping an owner-less
+            # group here is what routed the owner into the linked path.
+            promote(item, block, pin)
         db.append_event(
             "item",
             item.id,
