@@ -820,6 +820,14 @@ class QueueScreen(Screen[None]):
         banner = clean((app.health or {}).get("banner") or "", 200)
         if banner:
             text.append(f" · {banner}", style="yellow")
+        update = status.get("update_pending") or {}
+        if update.get("pending"):
+            line = (
+                f"update pending: {str(update.get('deployed') or '')[:12]}"
+                f" → {str(update.get('target') or '')[:12]}"
+            )
+            if line not in banner:
+                text.append(f" · {line}", style="yellow")
         if self.note:
             text.append(f" · {self.note}", style="yellow")
         return text

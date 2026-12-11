@@ -373,6 +373,14 @@ class FactoryAPI:
         state_dir = self.state_dir or self.db.db_path.parent
         return read_deploy_pending(Path(state_dir) / DEPLOY_PENDING_FILE_NAME)
 
+    def _update_pending(self) -> Any:
+        """Is the deployed revision behind origin/main? The cached read; no network."""
+        from autofactory.deploy import update_pending
+
+        state_dir = self.state_dir or self.db.db_path.parent
+        repo_dir = Path(self.repo_dir) if self.repo_dir is not None else None
+        return update_pending(Path(state_dir), repo_dir, refresh=False)
+
     def _lane_names(self) -> set[str]:
         names = set(self.db.list_lanes())
         if self.repo_dir is not None:
@@ -2331,6 +2339,9 @@ class FactoryAPI:
                 ),
             },
             "deploy": health_snap.get("deploy"),
+            "update_pending": (
+                health_snap.get("update_pending") or self._update_pending().to_dict()
+            ),
             "pipeline_ready": self.scheduler.pipeline_ready if self.scheduler is not None else False,
             "missing_stage_handlers": (
                 list(self.scheduler.missing_stage_handlers) if self.scheduler is not None else [
@@ -2429,6 +2440,7 @@ class FactoryAPI:
                 deploy_fence=(
                     self.scheduler.deploy_fence() if self.scheduler is not None else None
                 ),
+                update_pending=self._update_pending().to_dict(),
                 skip_reasons=(
                     self.scheduler.skip_reasons if self.scheduler is not None else None
                 ),

@@ -1038,31 +1038,47 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(on.status_code, 302)
         self.assertTrue(self.store.get_scheduled_task("deploy-check").enabled)
 
-    def test_board_shows_the_deploy_pending_badge(self) -> None:
+    def test_board_shows_the_update_pending_badge(self) -> None:
         from django.template.loader import render_to_string
 
         pending = {
-            "deployed_head": "a" * 40,
-            "main_head": "b" * 40,
-            "detected_at": "2026-12-08T00:00:00Z",
-            "error": "",
+            "pending": True,
+            "deployed": "a" * 40,
+            "target": "b" * 40,
+            "source": "revision",
+            "checked_at": "2026-12-08T00:00:00Z",
+            "reason": "",
         }
         html = render_to_string(
             "base.html",
-            {"page": "board", "scheduler_paused": False, "deploy": pending},
+            {
+                "page": "board",
+                "scheduler_paused": False,
+                "update_pending": pending,
+                "status": {"deploy": None},
+            },
         )
-        self.assertIn("update pending: deployed aaaaaaaaaaaa, main bbbbbbbbbbbb", html)
+        self.assertIn("update pending: aaaaaaaaaaaa → bbbbbbbbbbbb", html)
         self.assertIn("badge warn", html)
 
         control = render_to_string(
-            "base.html", {"page": "board", "deploy": None}
+            "base.html",
+            {
+                "page": "board",
+                "update_pending": dict(pending, pending=False),
+                "status": {"deploy": None},
+            },
         )
         self.assertIn("hidden", control)
         self.assertNotIn("update pending", control)
 
-        broken = dict(pending, deployed_head="", main_head="", error="deploy-pending.json: broken")
         error_html = render_to_string(
-            "base.html", {"page": "board", "deploy": broken}
+            "base.html",
+            {
+                "page": "board",
+                "update_pending": None,
+                "status": {"deploy": {"error": "deploy-pending.json: broken"}},
+            },
         )
         self.assertIn("deploy fence error: deploy-pending.json: broken", error_html)
         self.assertIn("badge err", error_html)
@@ -5684,6 +5700,10 @@ class RouteParityTests(unittest.TestCase):
                         for key in ("open_fds", "fd_soft_limit"):
                             actual.pop(key, None)
                             expected.pop(key, None)
+                        for payload in (actual, expected):
+                            update = payload.get("update_pending")
+                            if isinstance(update, dict):
+                                update.pop("checked_at", None)
                         self.assertEqual(actual, expected)
                     else:
                         self.assertEqual(response.content, direct.encode())
@@ -5891,10 +5911,17 @@ class HealthzTests(unittest.TestCase):
         status = self.api.get_status()
         self.assertEqual(set(health), set(status))
         volatile = {"generated_at", "open_fds", "fd_soft_limit"}
-        self.assertEqual(
-            {key: value for key, value in health.items() if key not in volatile},
-            {key: value for key, value in status.items() if key not in volatile},
-        )
+
+        def stable(payload: dict) -> dict:
+            out = {key: value for key, value in payload.items() if key not in volatile}
+            update = out.get("update_pending")
+            if isinstance(update, dict):
+                out["update_pending"] = {
+                    key: value for key, value in update.items() if key != "checked_at"
+                }
+            return out
+
+        self.assertEqual(stable(health), stable(status))
         self.assertTrue(health["pipeline_ready"])
         self.assertEqual(health["missing_stage_handlers"], [])
         self.assertTrue(health["support_dispatch"])

@@ -110,6 +110,7 @@ only writer that clears it.
 |---|---|---|
 | `<state_dir>/deploy-state.json` | `autofactory-deploy --apply` after a proven activation | `deployed_head`, `recorded_at` |
 | `<state_dir>/deploy-pending.json` | the daemon's `deploy-check` task (or the manual command below) | `deployed_head`, `main_head`, `detected_at` |
+| `<state_dir>/deploy-remote-main.json` | `deploy check`/`deploy update`/the `deploy-check` task | `main_head`, `checked_at` |
 
 **What runs it:** the seeded `deploy-check` scheduled task, in the daemon, hourly
 (`interval_s=3600`, `timeout_s=120`, due at startup). It compares the daemon's pinned code identity
@@ -134,12 +135,31 @@ It compares the recorded `deploy-state.json` head with the remote and prints one
 error marker before exiting 2, so the fence fails closed rather than open; a remote-lookup failure
 leaves any existing marker untouched and invents none, so a GitHub blip cannot fence the factory.
 
+`autofactory deploy update` uses the same comparison, so it no longer needs the hourly marker to
+exist: `--dry-run` prints `deploy update: pending (deployed <sha>, main <sha>)` and exits 0; a
+refusal prints `deploy update: no pending deploy (deployed <sha>, main <sha>)` and exits 2. The
+marker is only a secondary hint when the revision comparison cannot run — the command says so and
+deploys the marker's pair.
+
 The daemon reads only the marker, on every scheduler tick. While it exists, stage, support and merge
 dispatch is refused with the stable reason `deploy_pending`; the owner-gate resolver still runs,
 in-flight runs finish, and queued items report `deploy_pending` rather than starvation. Health and
-the board show `update pending: deployed <sha> is not origin/main <sha>`; a malformed marker fails
+the board show `update pending: <deployed> → <main>` from `update_pending`; a malformed marker fails
 closed and its read error is named in health. A deploy that a new daemon process proves clears it;
 no worker may resume or clear it by hand.
+
+### One answer to "is an update pending"
+
+`autofactory.deploy.update_pending(state_dir, repo_dir, refresh=...)` is the only comparison:
+`deploy check`, `deploy update`, `GET /api/status` (`update_pending`), the health banner, the web
+badge and the queue viewer all read it. Its result is `{pending, deployed, target, source,
+checked_at, reason}` where `source` is `revision` (the recorded head against `origin/main`),
+`marker` (the revision check failed, the marker says pending), or `none` (with a reason).
+
+`refresh=True` runs a bounded `git ls-remote` (`REMOTE_TIMEOUT_S`, 15 s) and updates
+`deploy-remote-main.json`; `refresh=False` reads only that cache, so a request path never shells
+out to git or stalls on the network. The cache is filled by the hourly `deploy-check` task and the
+CLI commands; a missing cache is `source: "none"` with a reason, never a crash.
 
 ### Marker schema and importable API (stable)
 
@@ -150,14 +170,17 @@ Any scheduled deploy-check handler binds to `autofactory/deploy.py`; do not writ
 | `<state_dir>/deploy-state.json` | `{"deployed_head": "<git sha>", "recorded_at": "<UTC ISO-8601>"}` |
 | `<state_dir>/deploy-pending.json` (pending) | `{"deployed_head": "<git sha>", "main_head": "<git sha>", "detected_at": "<UTC ISO-8601>"}` |
 | `<state_dir>/deploy-pending.json` (fail-closed) | `{"error": "<sentence naming the unreadable state/marker>", "detected_at": "<UTC ISO-8601>"}` |
+| `<state_dir>/deploy-remote-main.json` | `{"main_head": "<git sha>", "checked_at": "<UTC ISO-8601>"}` |
 
 Git shas are full lowercase hex (`[0-9a-f]{7,64}` is accepted on read). The importable API is
-`autofactory.deploy`: `check_deploy_pending(state_dir, repo_dir)` performs the compare and the
+`autofactory.deploy`: `update_pending(state_dir, repo_dir, refresh=...)` is the one comparison
+(never raises; see above); `check_deploy_pending(state_dir, repo_dir)` performs the compare and the
 write/clear, returning a `DeployFence` and raising `DeployCheckError` when it cannot prove the
 comparison; `read_deploy_pending(path)` parses for the daemon without raising (a malformed file is
 `pending=True` with `error`); `clear_deploy_pending(path)` removes the marker; `write_deploy_pending(path,
 deployed_head, main_head, detected_at)` is the single atomic writer; `read_deploy_state(path)`
-returns the recorded head and raises on missing/malformed state.
+returns the recorded head and raises on missing/malformed state; `read_remote_main(state_dir)` and
+`write_remote_main(state_dir, head, checked_at)` own the cached remote tip.
 
 ## When verification fails
 

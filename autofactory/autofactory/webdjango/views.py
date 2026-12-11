@@ -590,7 +590,7 @@ def _base_context(
     context = {
         "page": page,
         "status": status,
-        "deploy": status.get("deploy") or None,
+        "update_pending": status.get("update_pending") or None,
         "scheduler_paused": bool(status.get("scheduler_paused")),
         "scheduler_badge_title": _scheduler_badge_title(status),
         "gate_count": (

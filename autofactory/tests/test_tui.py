@@ -261,6 +261,26 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertNotIn("Zeta done", json.dumps(rows))
 
+    async def test_update_pending_renders_one_line_from_the_status_key(self) -> None:
+        deployed, target = "a" * 40, "b" * 40
+        (self.root / "deploy-state.json").write_text(
+            json.dumps({"deployed_head": deployed, "recorded_at": "2026-12-11T00:00:00Z"}),
+            encoding="utf-8",
+        )
+        (self.root / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": target, "checked_at": "2026-12-11T00:00:00Z"}),
+            encoding="utf-8",
+        )
+        self._item("Work")
+        line = f"update pending: {deployed[:12]} → {target[:12]}"
+        async with self._running() as (app, pilot):
+            await self.wait_for(
+                pilot, lambda: line in app.screen.query_one("#health").content.plain
+            )
+            self.assertEqual(
+                app.screen.query_one("#health").content.plain.count(line), 1
+            )
+
     async def test_navigation_moves_the_cursor_and_enter_opens_detail(self) -> None:
         self._item("First item")
         self._item("Second item")

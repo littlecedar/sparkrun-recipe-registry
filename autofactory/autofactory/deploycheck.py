@@ -31,6 +31,7 @@ from autofactory.deploy import (
     clear_deploy_pending,
     read_deploy_pending,
     write_deploy_pending,
+    write_remote_main,
 )
 from autofactory.identity import OriginUnreachable
 from autofactory.models import utc_now_iso
@@ -196,6 +197,7 @@ def _deploy_verdict(ctx: ScheduledContext) -> HandlerResult:
         return HandlerResult("unknown", f"origin unreachable: {exc}")
     if not origin:
         return HandlerResult("unknown", "origin unreachable: the branch tip is empty")
+    write_remote_main(ctx.state_dir, origin, utc_now_iso())
     worktree = ctx.worktree()
     state = str((worktree or {}).get("state") or "unknown")
     if state == "unknown":

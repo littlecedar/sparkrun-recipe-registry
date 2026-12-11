@@ -494,8 +494,8 @@ There are no systemd timers for them and no shell command strings. The first one
 `origin/main` and the serving worktree; when the checkout is dirty, or the running head is not the
 branch tip, it writes `<state_dir>/deploy-pending.json` and the scheduler refuses stage, support and
 merge dispatch with the stable reason `deploy_pending` (the scheduler is not paused; in-flight runs
-finish). Health and `/api/status` carry `deploy`; the Scheduled page shows both short heads, the
-outcome word and Run now / Disable-Enable.
+finish). Health and `/api/status` carry `deploy` (the marker) and `update_pending` (the revision
+comparison); the Scheduled page shows both short heads, the outcome word and Run now / Disable-Enable.
 
 Restarting from a clean checkout at `origin/main` is the deploy that clears the fence. The deploy
 command clears the marker after a verified restart; a daemon process that started after the raise is
