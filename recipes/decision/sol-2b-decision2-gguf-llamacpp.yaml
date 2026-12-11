@@ -6,7 +6,7 @@ runtime: llama-cpp
 # Xunzhuo/llama.cpp@c9f597487. Stock llama.cpp cannot load this pack
 # ("wrong number of tensors; expected 330, got 320"). Build: Dockerfile.llama-cpp-decision2;
 # the pin is its 2026-12-08 CUDA 13.5.0 rebuild at the branch tip, 3c64a581.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-3c64a58-cu135@sha256:8a7da41983a9bd4df381c2c691b69a8d481313596b489fe9d62825d152a82ea2
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-3c64a58-cu135@sha256:495eac68096d8004f76bdfb1dadf446d9f2a01eff76505ab6e2a7488bdeceedc
 min_nodes: 1
 max_nodes: 1
 
