@@ -1187,7 +1187,8 @@ class WebdjangoBoardTests(unittest.TestCase):
                 self.assertEqual(run.status_code, 302)
                 self.assertEqual(run["Location"], "/board/discovery/")
 
-    def test_discovery_cards_keep_one_size_whatever_the_count(self) -> None:
+    def test_discovery_cards_use_a_three_column_grid_that_wraps(self) -> None:
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
         css = b"".join(
             self.client.get("/static/app.css", streaming=True).streaming_content
         ).decode("utf-8")
@@ -1196,13 +1197,69 @@ class WebdjangoBoardTests(unittest.TestCase):
             start = css.index(selector + " {")
             return css[start : css.index("}", start)]
 
-        # auto-fill keeps the empty tracks, so one card and three cards draw the
-        # same width; heights stay independent of the tallest neighbour.
-        discovery = rule("#discovery-cards")
-        self.assertIn("repeat(auto-fill", discovery)
-        self.assertIn("align-items: start", discovery)
+        def media(condition: str) -> str:
+            start = css.index("@media (" + condition)
+            depth = 0
+            for index in range(start, len(css)):
+                if css[index] == "{":
+                    depth += 1
+                elif css[index] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return css[start : index + 1]
+            raise AssertionError(f"unterminated media block {condition!r}")
+
+        # The page loads the stylesheet that carries the grid.
+        self.assertIn("/static/app.css", page)
+        # Three fixed tracks at desktop widths, with no pixel floor to cap them.
+        self.assertIn(
+            "#discovery-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }",
+            css,
+        )
+        # Cards fill their track and long ids/paths wrap instead of widening it.
+        self.assertIn(
+            "#discovery-cards .card { min-width: 0; overflow-wrap: anywhere; }", css
+        )
+        # Two tracks below 1100px, one below 720px.
+        self.assertIn(
+            "#discovery-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
+            media("max-width: 1100px"),
+        )
+        self.assertIn(
+            "#discovery-cards { grid-template-columns: minmax(0, 1fr); }",
+            media("max-width: 720px"),
+        )
         # The shared grid is untouched: the fleet page still collapses its tracks.
         self.assertIn("repeat(auto-fit", rule(".node-grid"))
+
+        # Every card sits inside the grid container.
+        container = page.index('<div id="discovery-cards"')
+        first_card = page.index('class="card card-discovery', container)
+        self.assertLess(first_card, page.index("</section>", container))
+
+        # The layout change filters nothing: seven candidates render seven cards.
+        seeded = []
+        try:
+            for index in range(6):
+                item_id = f"item-disc-grid-{index}"
+                self.store.create_item(
+                    kind="model",
+                    title=f"t9 grid candidate {index}",
+                    item_id=item_id,
+                    stage="discovery",
+                    status="queued",
+                    model_repo=f"org/t9-grid-{index}",
+                )
+                seeded.append(item_id)
+            page = self.client.get("/board/discovery/").content.decode("utf-8")
+            waiting = self.store.list_items(stage="discovery")
+            self.assertGreaterEqual(len(waiting), 7)
+            self.assertEqual(page.count('class="card card-discovery'), len(waiting))
+            for item_id in seeded:
+                self.assertIn(item_id, page)
+        finally:
+            for item_id in seeded:
+                self.store.delete_item(item_id)
 
     def test_discovery_sources_panel_adds_and_removes_leads(self) -> None:
         page = self.client.get("/board/discovery/").content.decode("utf-8")
