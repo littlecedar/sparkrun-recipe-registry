@@ -3053,6 +3053,14 @@ def _run_support_boot_leg(
             logs_url=logs_url,
         )
         exec_res = executor.execute(req)
+        if exec_res.log_channel_error:
+            db.append_event(
+                "stage_run",
+                run.id,
+                "stage_run.log_channel_missing",
+                actor=actor,
+                payload={"run_id": exec_res.run_id, "error": exec_res.log_channel_error},
+            )
     except Exception as exc:
         tb = traceback.format_exc()
         db.finish_stage_run(

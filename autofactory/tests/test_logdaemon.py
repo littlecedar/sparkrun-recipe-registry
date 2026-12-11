@@ -235,6 +235,19 @@ class LogDaemonTests(unittest.TestCase):
             self.assertTrue(source_seen)
         self.assertTrue((self.root / "logs" / "arm.log").is_file())
 
+    def test_leg_suffixed_run_id_is_accepted(self) -> None:
+        # The executor namespaces an ABBA leg channel as f"{stage_run_id}-{label}".
+        info = self._post(
+            "/channels",
+            {
+                "run_id": "run-b254c4b57c33-a1",
+                "remote_stage_dir": f"{self.fleet.cluster.remote_stage_dir.rstrip('/')}/run-b254c4b57c33",
+                "node_ids": ["node-31"],
+            },
+        )
+        self.assertTrue(info["key"])
+        self.assertEqual(self.daemon.channels[info["channel"]].run_id, "run-b254c4b57c33-a1")
+
     def test_wrong_key_and_query_key_are_refused(self) -> None:
         info = self._post("/channels", {"job_id": "abc123"})
         with self.assertRaises(PermissionError):
