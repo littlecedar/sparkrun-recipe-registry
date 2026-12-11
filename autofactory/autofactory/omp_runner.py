@@ -534,7 +534,67 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
     if stage == "troubleshooting":
         return _validate_troubleshooting_payload(payload)
 
+    if stage == "watch":
+        return _validate_watch_payload(payload)
+
     raise OmpSchemaError(f"unsupported stage for schema validation: {stage!r}")
+
+
+_WATCH_KEYS = frozenset(
+    {"finding_key", "action", "reason", "evidence_keys", "confidence"}
+)
+_WATCH_CONFIDENCE = frozenset({"low", "medium", "high"})
+_WATCH_KEY_RE = re.compile(r"[0-9a-f]{12}")
+
+
+def _validate_watch_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """One decision over one finding: a closed repair, a decline, or refusal.
+
+    The row-specific checks (the key names this finding; the action is the one
+    its detector allows) live in ``watch/decisions.py``, where the row is known.
+    """
+    from autofactory.watch.repairs import REPAIRS
+
+    unknown = sorted(set(payload) - _WATCH_KEYS)
+    if unknown:
+        raise OmpSchemaError(
+            f"watch answer has unknown key(s) {unknown}; allowed keys are "
+            f"{', '.join(sorted(_WATCH_KEYS))}"
+        )
+    key = payload.get("finding_key")
+    if not isinstance(key, str) or _WATCH_KEY_RE.fullmatch(key.strip()) is None:
+        raise OmpSchemaError(
+            f"watch answer 'finding_key' must be the 12-character finding key, got {key!r}"
+        )
+    action = payload.get("action")
+    allowed = (*REPAIRS, "decline")
+    if action not in allowed:
+        raise OmpSchemaError(
+            f"watch answer 'action' must be one of {list(allowed)}, got {action!r}"
+        )
+    reason = payload.get("reason")
+    if (
+        not isinstance(reason, str)
+        or not reason.strip()
+        or len(reason) > 500
+    ):
+        raise OmpSchemaError("watch answer 'reason' must be a non-empty string of at most 500 characters")
+    evidence_keys = payload.get("evidence_keys")
+    if not isinstance(evidence_keys, list) or len(evidence_keys) > 20:
+        raise OmpSchemaError(
+            "watch answer 'evidence_keys' must be a list of at most 20 keys"
+        )
+    for idx, item in enumerate(evidence_keys):
+        if not isinstance(item, str) or not item.strip() or len(item) > 64:
+            raise OmpSchemaError(
+                f"watch answer evidence_keys[{idx}] must be a non-empty string of at most 64 characters"
+            )
+    confidence = payload.get("confidence")
+    if confidence not in _WATCH_CONFIDENCE:
+        raise OmpSchemaError(
+            f"watch answer 'confidence' must be one of {sorted(_WATCH_CONFIDENCE)}, got {confidence!r}"
+        )
+    return payload
 
 
 _TROUBLESHOOTING_KEYS = frozenset(

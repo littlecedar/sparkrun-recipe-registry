@@ -14,6 +14,8 @@ import hashlib
 import re
 from typing import Any
 
+from autofactory.roles import GLOBAL_ONLY, ROLE_TRACKS
+
 TERMINAL_STAGES = frozenset({"done", "retired"})
 ACTIVE_STATUSES = frozenset({"queued", "running", "troubleshooting", "blocked"})
 # Thresholds live here as defaults and may be overridden per snapshot.
@@ -963,6 +965,134 @@ def dirty_teardown(snapshot: dict[str, Any]) -> list[Finding]:
     return out
 
 
+def _roles_settings(snapshot: dict[str, Any]) -> dict[str, Any]:
+    settings = snapshot.get("settings")
+    return settings if isinstance(settings, dict) else {}
+
+
+def _role_choices(snapshot: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    choices = _roles_settings(snapshot).get("choices")
+    choices = choices if isinstance(choices, dict) else {}
+    tracks = choices.get("track") if isinstance(choices.get("track"), dict) else {}
+    stages = choices.get("stage") if isinstance(choices.get("stage"), dict) else {}
+    return tracks, stages
+
+
+def role_default_fallback(snapshot: dict[str, Any]) -> list[Finding]:
+    """One warning per role setting still falling through to the generic default.
+
+    A stream row fires while any of its steps has no per-step choice; a step
+    that inherits a configured stream default raises nothing. The five streamless
+    steps get one row each. A worker with no explicit choice is a warning even
+    on a shipped ceiling, because it has no budget tuned for its own work.
+    """
+    settings = _roles_settings(snapshot)
+    generic = str(settings.get("default_model") or "")
+    if not generic:
+        # No generic default at all: ``role_default_missing`` reports that absence.
+        return []
+    track_choices, stage_choices = _role_choices(snapshot)
+    out: list[Finding] = []
+    for track, steps in ROLE_TRACKS.items():
+        if track in track_choices:
+            continue
+        missing = [step for step in steps if step not in stage_choices]
+        if not missing:
+            continue
+        out.append(
+            Finding(
+                "role_default_fallback",
+                "warn",
+                f"track:{track}",
+                f"track.{track}",
+                {
+                    "setting": f"track.{track}",
+                    "inherits": generic,
+                    "steps": missing,
+                    "reason": (
+                        f"{len(missing)} {track} step(s) fall through to the generic "
+                        f"default {generic}: {', '.join(missing)}"
+                    ),
+                },
+            )
+        )
+    for stage in GLOBAL_ONLY:
+        if stage in stage_choices:
+            continue
+        out.append(
+            Finding(
+                "role_default_fallback",
+                "warn",
+                f"stage:{stage}",
+                f"stage.{stage}",
+                {
+                    "setting": f"stage.{stage}",
+                    "inherits": generic,
+                    "reason": (
+                        f"{stage} is still on the generic default {generic}; "
+                        f"add stage.{stage} to choose its slot"
+                    ),
+                },
+            )
+        )
+    return out
+
+
+def role_default_missing(snapshot: dict[str, Any]) -> list[Finding]:
+    """Informational: a worker resolves to no model slot at all."""
+    resolved = _roles_settings(snapshot).get("resolved")
+    resolved = resolved if isinstance(resolved, dict) else {}
+    out: list[Finding] = []
+    for stage, row in sorted(resolved.items()):
+        row = row if isinstance(row, dict) else {}
+        if str(row.get("source") or "") != "none":
+            continue
+        out.append(
+            Finding(
+                "role_default_missing",
+                "info",
+                f"stage:{stage}",
+                f"stage.{stage}|none",
+                {
+                    "setting": "default",
+                    "slot": "",
+                    "reason": (
+                        f"{stage} resolves to no model slot; omp's own default "
+                        "applies. Set roles.default or a per-worker choice."
+                    ),
+                },
+            )
+        )
+    return out
+
+
+def stage_budgets_unconfigured(snapshot: dict[str, Any]) -> list[Finding]:
+    """Informational: no step budget is written, so every step runs on its ceiling."""
+    settings = _roles_settings(snapshot)
+    if "configured_budgets" not in settings:
+        return []
+    configured = settings.get("configured_budgets")
+    configured = [str(name) for name in configured or ()]
+    if configured:
+        return []
+    return [
+        Finding(
+            "stage_budgets_unconfigured",
+            "info",
+            "config:omp.stages",
+            "empty",
+            {
+                "configured_budgets": [],
+                "reason": (
+                    "no [omp.stages.<name>] budget is written; every step runs on "
+                    "its shipped cost and time ceiling. Add a budget for the steps "
+                    "you care about."
+                ),
+            },
+        )
+    ]
+
+
 DETECTORS = (
     stalled_item,
     dead_run,
@@ -981,6 +1111,9 @@ DETECTORS = (
     log_daemon_signature,
     log_source_stale,
     dirty_teardown,
+    role_default_fallback,
+    role_default_missing,
+    stage_budgets_unconfigured,
 )
 
 
