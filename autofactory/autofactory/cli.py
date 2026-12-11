@@ -553,7 +553,17 @@ def build_parser() -> argparse.ArgumentParser:
     f_sub = p_f.add_subparsers(dest="f_cmd", required=True)
     f_sub.add_parser("status", help="Show nodes, active leases, and fences")
     f_sub.add_parser("probe", help="Trigger an immediate SSH fleet probe")
-    p_fr = f_sub.add_parser("reserve", help="Queue a reservation that fills as nodes free")
+    p_fr = f_sub.add_parser(
+        "reserve",
+        help="Queue a reservation that fills as nodes free",
+        description=(
+            "Queue a reservation that fills as nodes free. On an interactive "
+            "terminal it is operator-class and outranks every agent hold; a "
+            "piped or agent session is agent-class. Operator-class records "
+            "intent, not authority: any same-UID process can post to the "
+            "loopback API, so it is not a security boundary."
+        ),
+    )
     p_fr.add_argument("nodes", nargs="*", help="Explicit nodes (omit for a shape reservation)")
     p_fr.add_argument("--holder", default="operator")
     p_fr.add_argument("--ttl", type=float, default=3600.0)
@@ -565,7 +575,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_frel = f_sub.add_parser("release", help="Release a lease by ID")
     p_frel.add_argument("lease_id")
     p_frel.add_argument("--reason", default="operator release")
-    p_ff = f_sub.add_parser("fence", help="Permanently fence nodes")
+    p_ff = f_sub.add_parser(
+        "fence",
+        help="Permanently fence nodes",
+        description=(
+            "Permanently fence nodes; the fence never evicts, it queues until "
+            "its node set is free. On an interactive terminal it is "
+            "operator-class and outranks agent holds while queued; a piped or "
+            "agent session is agent-class. Operator-class records intent, not "
+            "authority: any same-UID process can post to the loopback API, so "
+            "it is not a security boundary."
+        ),
+    )
     p_ff.add_argument("nodes", nargs="+")
     p_ff.add_argument("--workload", required=True)
     p_ff.add_argument("--reason", required=True)

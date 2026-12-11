@@ -5331,6 +5331,12 @@ class WebdjangoBoardTests(unittest.TestCase):
             if not lease.permanent and "node-33" in lease.node_ids
         ]
         self.assertEqual(len(leases), 1)
+        self.assertEqual(leases[0].origin, "operator")
+        reservation = next(
+            row for row in self.store.list_reservations()
+            if "node-33" in row.node_ids
+        )
+        self.assertEqual(reservation.origin, "operator")
         release = self.client.post(
             f"/board/leases/{leases[0].id}/release/", {"reason": "t9 release"}
         )
@@ -5353,6 +5359,14 @@ class WebdjangoBoardTests(unittest.TestCase):
             if lease.permanent and "node-32" in lease.node_ids
         ]
         self.assertEqual(len(fenced), 1)
+        self.assertEqual(fenced[0].origin, "operator")
+        self.assertEqual(
+            self.store._conn().execute(
+                "SELECT COUNT(*) FROM operator_tokens WHERE used_at = ''"
+            ).fetchone()[0],
+            0,
+            "every web-minted operator token was consumed",
+        )
 
         denied = self.client.post(
             "/board/leases/create/",

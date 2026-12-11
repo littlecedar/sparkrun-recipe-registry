@@ -294,9 +294,12 @@ source, the refused actor string and `intent_state` (the 2026-12-10 05:53Z resum
 Lease priority follows the same rule: `POST /api/leases` (and `/api/fences`) never infers operator
 priority from the loopback transport. The request must carry `X-Autofactory-Operator: <token>`, a
 single-use 120 s row in `operator_tokens` that only a human surface mints (`autofactory fleet
-reserve|fence` on a terminal, or the board's reserve/fence forms). Anything else — including a
-forged body `"origin": "operator"` — becomes an agent hold, with a `lease.operator_refused` event
-naming the claimed origin and the token state (`missing`/`unknown`/`expired`/`used`). A non-interactive actor may self-release only the pause it wrote itself, with the same
+reserve|fence` on a terminal, `tools/fleet-fence.py fence` on a terminal against a loopback daemon,
+or the board's reserve/fence forms). Anything else — including a forged body
+`"origin": "operator"` — becomes an agent hold, with a `lease.operator_refused` event naming the
+claimed origin and the token state (`missing`/`unknown`/`expired`/`used`). Operator-class records
+intent, not authority: any same-UID process on the daemon host can write the token row, so it is not
+a security boundary. A non-interactive actor may self-release only the pause it wrote itself, with the same
 actor and reason: `autofactory-deploy` lifts its own pause by actor alone (its resume reason may
 differ), while any other worker must match the recorded actor and reason exactly, and the release is
 audited with `self_release: true` plus the pause actor and reason. Human-surface actors (`operator`,

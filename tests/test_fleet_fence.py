@@ -12,6 +12,8 @@ What is pinned:
 
 * `fence` refuses an unknown node and a missing workload/reason before any write, then
   `POST /api/fences` with the daemon's own node ids, workload, reason and actor;
+* `fence` sends the minted `X-Autofactory-Operator` token from a human terminal and no token
+  from a piped session, so the daemon records operator-class or agent-class intent;
 * `release` refuses a subset of a multi-host fence and a `production` fence without `--force`,
   then `DELETE /api/fences` with the exact node set; the audit reason and `force` travel;
 * a daemon that answers non-2xx, is unreachable, or is not configured at all is a refusal (2) —
@@ -71,6 +73,7 @@ class FakeFactory:
     def __init__(self, state: dict):
         self.state = state
         self.calls: list[tuple[str, str, dict | None]] = []
+        self.operator_headers: list[str | None] = []
         self.fail = 0
         outer = self
 
@@ -95,6 +98,7 @@ class FakeFactory:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.calls.append(("POST", self.path, body))
+                outer.operator_headers.append(self.headers.get("X-Autofactory-Operator"))
                 if outer.fail:
                     return self._reply(outer.fail, {"detail": "daemon down"})
                 record = fence_record(body["node_ids"], body["workload"], body["reason"],
@@ -181,6 +185,21 @@ class Fence(unittest.TestCase):
         self.assertIn("fenced node-30,node-31", out)
         self.assertEqual(list(self.dir.rglob("*.json")), [],
                          "the tool writes no local state file")
+
+    def test_fence_on_a_terminal_spends_an_operator_token(self):
+        """A human terminal mints the same token the CLI spends, and sends it once."""
+        with mock.patch.object(src, "mint_operator_token", return_value="tok-1"):
+            rc, out, err = self.tool("fence", "node-30", "--for", "x", "--reason", "y")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.factory.operator_headers, ["tok-1"])
+        self.assertIn("operator-class", out)
+
+    def test_fence_without_a_terminal_sends_no_token(self):
+        """An agent session is agent-class: no token, and the body claims nothing."""
+        rc, out, err = self.tool("fence", "node-30", "--for", "x", "--reason", "y")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.factory.operator_headers, [None])
+        self.assertIn("agent-class", out)
 
     def test_fence_refuses_an_unknown_node_before_any_write(self):
         """Negative control: nothing is attempted for a host no fleet source names."""
