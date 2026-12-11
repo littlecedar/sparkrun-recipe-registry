@@ -1539,7 +1539,12 @@ class FactoryAPI:
 
         # ---- Fleet, Leases & Fences ----
         if method == "GET" and path == "/api/fleet":
-            return APIResponse(200, self.get_fleet())
+            fleet = self.get_fleet()
+            fleet["gaps"] = [gap.to_dict() for gap in self.db.list_gaps()]
+            fleet["gap_audit_log"] = [
+                entry.to_dict() for entry in self.db.list_gap_audit_log()
+            ]
+            return APIResponse(200, fleet)
 
         if method == "POST" and path == "/api/fleet/probe":
             if self._fleet_prober is not None:
@@ -1700,6 +1705,31 @@ class FactoryAPI:
                     str(lease_id), actor=actor, reason=reason, forced=force
                 )
             return APIResponse(200, {"fence": lease.to_dict()})
+
+        if method == "POST" and path == "/api/gaps":
+            # create_gap refuses fail-closed; handle() maps GapValidationError to a
+            # 400 whose detail is the stable reason (e.g. "no-workload").
+            gap = self.db.create_gap(
+                fence_lease_id=str(data.get("fence_lease_id") or ""),
+                start_at=data.get("start_at"),
+                end_at=data.get("end_at"),
+                reason=str(data.get("reason") or ""),
+                creator=str(data.get("creator") or "operator"),
+                weekdays=data.get("weekdays") or (),
+                recur_start=str(data.get("recur_start") or ""),
+                recur_end=str(data.get("recur_end") or ""),
+                timezone=str(data.get("timezone") or ""),
+                recur_until=data.get("recur_until"),
+            )
+            return APIResponse(201, {"gap": gap.to_dict()})
+
+        if method == "DELETE" and len(parts) == 3 and parts[:2] == ["api", "gaps"]:
+            gap = self.db.cancel_gap(
+                parts[2],
+                actor=str(data.get("actor") or "operator"),
+                reason=str(data.get("reason") or "operator cancelled"),
+            )
+            return APIResponse(200, {"gap": gap.to_dict()})
 
         # ---- Receipts & Logs ----
         if method == "GET" and path == "/api/receipts":

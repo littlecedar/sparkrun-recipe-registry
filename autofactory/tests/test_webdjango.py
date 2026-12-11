@@ -615,6 +615,80 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         self.assertEqual(refused.status_code, 400)
 
+    def test_fleet_page_schedules_gap_and_shows_table_and_audit(self) -> None:
+        workload = {
+            "kind": "sparkrun",
+            "name": "prod-serve",
+            "stop": "stop-serve",
+            "gone_check": "pgrep -f serve || true",
+            "start": "start-serve",
+            "healthy_check": "curl -sf localhost:8000/health",
+        }
+        fence = self.store.create_lease(
+            holder="operator",
+            purpose="fence",
+            node_ids=["node-33"],
+            permanent=True,
+            workload="production-serve",
+            workload_spec=workload,
+            reason="prod fence for gaps",
+        )
+        start = time.time() + 3600
+        gap = self.store.create_gap(
+            fence_lease_id=fence.id,
+            start_at=start,
+            end_at=start + 3600,
+            reason="nightly maintenance",
+            creator="operator",
+        )
+        body = self.client.get("/board/fleet/").content.decode("utf-8")
+        self.assertIn("Gap schedule for fence", body)
+        self.assertIn(f'value="{fence.id}"', body)
+        self.assertIn("Booked Gaps", body)
+        self.assertIn("nightly maintenance", body)
+        self.assertIn("Gap Audit", body)
+        self.assertIn(f"board/gaps/{gap.id}/cancel/", body)
+
+        lease_section_end = body.rindex("Active Leases &amp; Fences")
+        self.assertLess(
+            lease_section_end, body.index("Scheduled Gaps"), "gap blocks follow the lease list"
+        )
+        try:
+            cancelled = self.client.post(
+                f"/board/gaps/{gap.id}/cancel/", {"reason": "storm", "next": "/board/fleet/"}
+            )
+            self.assertEqual(cancelled.status_code, 302)
+            self.assertEqual(self.store.get_gap(gap.id).cancel_reason, "storm")
+
+            posted = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "start": "2030-01-01T22:00",
+                    "end": "2030-01-02T06:00",
+                    "reason": "form gap",
+                    "next": "/board/fleet/",
+                },
+            )
+            self.assertEqual(posted.status_code, 302)
+            self.assertIn("form gap", [g.reason for g in self.store.list_gaps()])
+
+            refused = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "start": "2030-01-01T22:00",
+                    "end": "2030-01-02T06:00",
+                    "reason": "second live gap",
+                    "next": "/board/fleet/",
+                },
+            )
+            self.assertEqual(refused.status_code, 400, "one live gap per fence")
+        finally:
+            for row in self.store.list_gaps(fence_lease_id=fence.id, include_cancelled=False):
+                self.store.cancel_gap(row.id, actor="test", reason="cleanup")
+            self.client.post(f"/board/fences/{fence.id}/unfence/", {})
+
     def test_api_refuses_unknown_fence_node(self) -> None:
         response = self.api.handle(
             "POST",

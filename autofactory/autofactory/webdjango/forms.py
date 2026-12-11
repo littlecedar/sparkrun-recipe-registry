@@ -131,6 +131,24 @@ class FenceForm(_NodePicksForm):
         }
 
 
+class GapForm(forms.Form):
+    """Schedule a window on one fence; the API re-validates everything fail-closed."""
+
+    fence_lease_id = forms.CharField(max_length=200)
+    start = forms.CharField(max_length=40)
+    end = forms.CharField(max_length=40)
+    days = forms.CharField(max_length=40, required=False)
+    recur_start = forms.CharField(max_length=5, required=False)
+    recur_end = forms.CharField(max_length=5, required=False)
+    timezone = forms.CharField(max_length=64, required=False)
+    until = forms.CharField(max_length=40, required=False)
+    reason = forms.CharField(max_length=500)
+
+
+class GapCancelForm(forms.Form):
+    reason = forms.CharField(max_length=500)
+
+
 class DiscoveryRunForm(forms.Form):
     focus_hint = forms.CharField(max_length=200, required=False)
 

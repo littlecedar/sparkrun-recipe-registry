@@ -56,6 +56,15 @@ named in `AGENTS.md`; PATCH releases do not.
   `gap_drain_alert_s` (six hours by default), a missed window is informational, and a failed
   workload start after five attempts is the only critical.
 
+- Gap booking gets its operator surfaces. `fleet gap add --fence <id> --start ISO --end ISO
+  [--days mon,tue --from HH:MM --to HH:MM --tz ZONE --until ISO] --reason …` sends the same body the
+  API takes, `fleet gap list` prints every booked gap with the audit tail, and `fleet gap cancel
+  <id> --reason …` cancels one; `POST /api/gaps` answers a refusal as a 400 whose `detail` is the
+  stable reason (`no-workload`, `end-not-after-start`, `incomplete-recurrence`, …),
+  `DELETE /api/gaps/<id>` cancels, and `GET /api/fleet` now carries `gaps` and `gap_audit_log`.
+  Each permanent fence's card on the board gets a compact schedule form and its booked state, an
+  appended gaps table cancels a window, and a gap audit tail sits beside the lease list.
+
 - Reservations and permanent fences rank by origin first: an operator hold (CLI `fleet reserve` /
   `fleet fence`, or the board forms) outranks every agent hold (an item's own claim); inside a class
   the order stays requested node count descending, then request time ascending, then id. Both are

@@ -811,6 +811,101 @@ def _fleet_node_choices() -> list[tuple[str, str]]:
     ]
 
 
+_GAP_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def _gap_ts(text: str, timezone_name: str) -> float:
+    """Absolute seconds; a naive input is read in the gap's own zone (UTC if none)."""
+    from datetime import datetime, timezone as _utc
+    from zoneinfo import ZoneInfo
+
+    parsed = datetime.fromisoformat(str(text).strip())
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo(timezone_name) if timezone_name else _utc.utc)
+    return parsed.timestamp()
+
+
+def _gap_weekdays(text: str) -> list[int] | None:
+    text = (text or "").strip()
+    if not text:
+        return None
+    days: list[int] = []
+    for raw in text.split(","):
+        day = raw.strip().lower()[:3]
+        if day not in _GAP_DAYS:
+            raise ValueError(f"unknown weekday {raw.strip()!r}; use e.g. mon,tue")
+        days.append(_GAP_DAYS.index(day))
+    return days
+
+
+def _gap_window(gap: dict[str, Any]) -> str:
+    from datetime import datetime, timezone as _utc
+
+    def stamp(value: Any) -> str:
+        return datetime.fromtimestamp(float(value), _utc.utc).strftime("%Y-%m-%d %H:%M")
+
+    return f"{stamp(gap['start_at'])}–{stamp(gap['end_at'])} UTC"
+
+
+def _gap_recurrence(gap: dict[str, Any]) -> str:
+    if not gap.get("weekdays"):
+        return ""
+    days = ",".join(_GAP_DAYS[day] for day in gap["weekdays"])
+    text = f"{days} {gap.get('recur_start') or '?'}-{gap.get('recur_end') or '?'} {gap.get('timezone') or ''}".strip()
+    if gap.get("recur_until"):
+        text += f" until {_gap_window({'start_at': gap['recur_until'], 'end_at': gap['recur_until']})}"
+    return text
+
+
+def _gap_rows(fleet: dict[str, Any]) -> list[dict[str, Any]]:
+    """Gaps joined to their fence, with display strings the template can print."""
+    fences = {str(lease.get("id")): lease for lease in fleet.get("leases") or []}
+    rows: list[dict[str, Any]] = []
+    for gap in fleet.get("gaps") or []:
+        fence = fences.get(str(gap.get("fence_lease_id"))) or {}
+        rows.append(
+            {
+                **gap,
+                "fence": gap.get("fence_lease_id"),
+                "fence_nodes": ", ".join(fence.get("node_ids") or []),
+                "window": _gap_window(gap),
+                "recurrence": _gap_recurrence(gap),
+                "state": "cancelled" if gap.get("cancelled_at") else gap.get("state") or "idle",
+                "cancellable": not gap.get("cancelled_at"),
+            }
+        )
+    return rows
+
+
+def _gap_fences(fleet: dict[str, Any]) -> list[dict[str, Any]]:
+    """One entry per live permanent fence, carrying its booked gaps' short state."""
+    by_fence: dict[str, list[dict[str, Any]]] = {}
+    for gap in fleet.get("gaps") or []:
+        by_fence.setdefault(str(gap.get("fence_lease_id")), []).append(gap)
+    fences = []
+    for lease in fleet.get("leases") or []:
+        if not lease.get("permanent") or lease.get("released_at"):
+            continue
+        booked = by_fence.get(str(lease.get("id")), [])
+        fences.append(
+            {
+                "id": lease.get("id"),
+                "node_ids": lease.get("node_ids") or [],
+                "workload": lease.get("workload") or "",
+                "bookings": [
+                    {
+                        "window": _gap_window(gap),
+                        "state": "cancelled"
+                        if gap.get("cancelled_at")
+                        else gap.get("state") or "idle",
+                    }
+                    for gap in booked
+                ],
+            }
+        )
+    return fences
+
+
 def _render_fleet(
     request: HttpRequest, *, status: int = 200, form=None, api_error: str = ""
 ) -> HttpResponse:
@@ -822,6 +917,8 @@ def _render_fleet(
     node_rows = _fleet_node_rows(fleet)
     for row in node_rows:
         row["checked"] = row["node_id"] in submitted
+    gap_fences = _gap_fences(fleet)
+    gap_rows = _gap_rows(fleet)
     return _render(
         request,
         "fleet.html",
@@ -831,6 +928,8 @@ def _render_fleet(
         api_error=api_error,
         fleet=fleet,
         fleet_node_rows=node_rows,
+        gap_fences=gap_fences,
+        gap_rows=gap_rows,
     )
 
 
@@ -2070,6 +2169,54 @@ def fence_unfence(request, lease_id: str):
             "DELETE",
             "/api/fences",
             {"lease_id": lease_id, "reason": reason, "force": True},
+        )
+    except BoardAPIError as exc:
+        return _render_fleet(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_fleet"))
+
+
+def gap_create(request):
+    if request.method != "POST":
+        return redirect("board_fleet")
+    form = forms.GapForm(request.POST)
+    if not form.is_valid():
+        return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
+    c = form.cleaned_data
+    zone = (c.get("timezone") or "").strip()
+    try:
+        body: dict[str, Any] = {
+            "fence_lease_id": c["fence_lease_id"].strip(),
+            "start_at": _gap_ts(c["start"], zone),
+            "end_at": _gap_ts(c["end"], zone),
+            "reason": c["reason"],
+            "creator": "web-ui",
+        }
+        days = _gap_weekdays(c.get("days") or "")
+        if days is not None:
+            body["weekdays"] = days
+            body["recur_start"] = (c.get("recur_start") or "").strip()
+            body["recur_end"] = (c.get("recur_end") or "").strip()
+            body["timezone"] = zone
+            if (c.get("until") or "").strip():
+                body["recur_until"] = _gap_ts(c["until"], zone)
+        _call("POST", "/api/gaps", body)
+    except (BoardAPIError, ValueError) as exc:
+        detail = exc.detail if isinstance(exc, BoardAPIError) else str(exc)
+        return _render_fleet(request, status=400, form=form, api_error=detail)
+    return redirect(_next_target(request, "board_fleet"))
+
+
+def gap_cancel(request, gap_id: str):
+    if request.method != "POST":
+        return redirect("board_fleet")
+    form = forms.GapCancelForm(request.POST)
+    if not form.is_valid():
+        return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
+    try:
+        _call(
+            "DELETE",
+            f"/api/gaps/{quote(gap_id)}",
+            {"reason": form.cleaned_data["reason"], "actor": "web-ui"},
         )
     except BoardAPIError as exc:
         return _render_fleet(request, status=400, form=form, api_error=exc.detail)

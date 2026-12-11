@@ -91,4 +91,67 @@
   <div class="meta">No active leases or fences.</div>
   {% endfor %}
 </div>
+
+<h3>Scheduled Gaps</h3>
+{% for fence in gap_fences %}
+<div class="card">
+  <strong>Gap schedule for fence {{ fence.id }} · {{ fence.node_ids|join:", " }}</strong>
+  <div class="meta">workload={{ fence.workload|default:"-" }}{% if fence.bookings %} · booked: {% for gap in fence.bookings %}{{ gap.window }} — {{ gap.state }}{% if not forloop.last %}; {% endif %}{% endfor %}{% else %} · no gap booked{% endif %}</div>
+  <form method="post" action="{% url 'board_gap_create' %}">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.path }}" />
+    <input type="hidden" name="fence_lease_id" value="{{ fence.id }}" />
+    <label>start <input name="start" placeholder="2026-12-12T22:00" required /></label>
+    <label>end <input name="end" placeholder="2026-12-13T06:00" required /></label>
+    <label>days <input name="days" placeholder="mon,tue (optional)" /></label>
+    <label>from <input name="recur_start" placeholder="22:00" /></label>
+    <label>to <input name="recur_end" placeholder="06:00" /></label>
+    <label>tz <input name="timezone" placeholder="Europe/Berlin (optional)" /></label>
+    <label>until <input name="until" placeholder="2026-12-31 (optional)" /></label>
+    <input name="reason" placeholder="reason" required />
+    <button type="submit">Schedule gap</button>
+  </form>
+</div>
+{% empty %}
+<div class="meta">No permanent fence to schedule a gap on.</div>
+{% endfor %}
+
+<h3>Booked Gaps</h3>
+<table>
+  <thead>
+    <tr><th>Fence</th><th>Window</th><th>Recurrence</th><th>State</th><th>Reason</th><th></th></tr>
+  </thead>
+  <tbody>
+  {% for gap in gap_rows %}
+  <tr>
+    <td>{{ gap.fence }}<br /><span class="meta">{{ gap.fence_nodes }}</span></td>
+    <td>{{ gap.window }}</td>
+    <td>{{ gap.recurrence|default:"one-time" }}</td>
+    <td>{{ gap.state }}</td>
+    <td>{{ gap.reason }}</td>
+    <td>
+      {% if gap.cancellable %}
+      <form method="post" action="{% url 'board_gap_cancel' gap.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <input name="reason" placeholder="reason" required />
+        <button type="submit">Cancel</button>
+      </form>
+      {% else %}—{% endif %}
+    </td>
+  </tr>
+  {% empty %}
+  <tr><td colspan="6" class="meta">No gaps booked.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h3>Gap Audit</h3>
+<ul class="stack">
+  {% for entry in fleet.gap_audit_log %}
+  <li class="meta">{{ entry.ts }} · {{ entry.action }} · {{ entry.gap_id }} · {{ entry.actor }}{% if entry.detail %} · {{ entry.detail }}{% endif %}</li>
+  {% empty %}
+  <li class="meta">No gap audit entries.</li>
+  {% endfor %}
+</ul>
 {% endblock %}
