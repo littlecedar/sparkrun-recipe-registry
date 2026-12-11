@@ -1505,7 +1505,7 @@ class WebdjangoBoardTests(unittest.TestCase):
 
     def test_dropdown_menu_is_styled(self) -> None:
         nav = self._nav_html("/board/gates/")
-        self.assertEqual(len(re.findall(r"<a\b", nav)), 12, nav)
+        self.assertEqual(len(re.findall(r"<a\b", nav)), 13, nav)
 
         css = b"".join(
             self.client.get("/static/app.css", streaming=True).streaming_content
@@ -6630,6 +6630,118 @@ class SchedulerWebAuditWiredTests(unittest.TestCase):
         self.assertIn("audit-test-agent/1.0", page)
         self.assertIn("user audit-web", page)
         self.assertRegex(page, r"at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
+
+
+class RolesPageTests(unittest.TestCase):
+    """``/board/roles/``: three sections, one select per row, save and refresh."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        _ensure_django()
+        from django.test import Client, override_settings
+
+        from autofactory import roles as roles_mod
+        from autofactory.webdjango import services
+
+        cls._td = tempfile.TemporaryDirectory()
+        cls.db_path = Path(cls._td.name) / "factory.db"
+        cls.db = FactoryDB(cls.db_path)
+        cls.db.initialize()
+        cls.roles_path = Path(cls._td.name) / "omp-roles.json"
+        cls.catalog = {
+            "slots": [
+                {"slot": "@plan", "model": "m/plan"},
+                {"slot": "@task", "model": "m/task"},
+            ],
+            "stale": False,
+            "error": None,
+            "fetched_at": "2026-01-01T00:00:00Z",
+        }
+        omp = SimpleNamespace(
+            binary="omp",
+            default_model="@task",
+            stages={"resolver_review": SimpleNamespace(model="@plan")},
+            configured_models=frozenset(),
+            configured_budgets=frozenset(),
+        )
+        cls.roles_store = roles_mod.RolesStore(cls.roles_path, omp=omp)
+        cls.roles_store._catalog = {
+            "slots": cls.catalog["slots"],
+            "fetched_at": cls.catalog["fetched_at"],
+            "fetched_epoch": 1.0,
+            "error": None,
+        }
+        cls.api = FactoryAPI(cls.db, roles_store=cls.roles_store)
+        services.configure(cls.api)
+        cls._override = override_settings(
+            ALLOWED_HOSTS=["testserver"], FACTORY_DB_PATH=str(cls.db_path)
+        )
+        cls._override.enable()
+        cls._old_board_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
+        os.environ["AUTOFACTORY_BOARD_API_URL"] = ""
+        cls.client = Client()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import services
+
+        services.reset()
+        cls._override.disable()
+        if cls._old_board_url is None:
+            os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+        else:
+            os.environ["AUTOFACTORY_BOARD_API_URL"] = cls._old_board_url
+        cls.db.close()
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def setUp(self) -> None:
+        self.roles_path.unlink(missing_ok=True)
+
+    def test_page_renders_three_sections_and_every_row_select(self) -> None:
+        page = self.client.get("/board/roles/").content.decode("utf-8")
+        self.assertEqual(page.count("<select"), 16, page)
+        self.assertIn("production stream", page)
+        self.assertIn("technical support stream", page)
+        self.assertIn("Shared, no stream", page)
+        self.assertIn("@task — m/task", page)
+        self.assertIn("@plan — m/plan", page)
+        self.assertIn(">inherit<", page)
+        self.assertIn("This page overrides", page)
+        self.assertIn("/board/roles/refresh/", page)
+
+    def test_save_round_trips_through_put(self) -> None:
+        response = self.client.post(
+            "/board/roles/save/",
+            {"role.default": "@task", "role.stage.resolver_review": "@plan"},
+        )
+        self.assertEqual(response.status_code, 302)
+        report = self.roles_store.report()
+        self.assertEqual(report["choices"]["default"], "@task")
+        self.assertEqual(report["choices"]["stage"]["resolver_review"], "@plan")
+
+    def test_refresh_posts_once(self) -> None:
+        calls = []
+        self.roles_store.refresh_catalog = lambda: calls.append(1) or self.catalog
+        response = self.client.post("/board/roles/refresh/")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(len(calls), 1)
+
+    def test_budget_banner_shows_when_unconfigured(self) -> None:
+        page = self.client.get("/board/roles/").content.decode("utf-8")
+        self.assertIn("shipped ceilings", page)
+        self.assertIn("not unlimited", page)
+
+    def test_budget_banner_hides_when_configured(self) -> None:
+        from autofactory.webdjango import services
+
+        api = FactoryAPI(self.db, roles_store=self.roles_store, budgets_configured=True)
+        services.configure(api)
+        try:
+            page = self.client.get("/board/roles/").content.decode("utf-8")
+        finally:
+            services.configure(self.api)
+        self.assertNotIn("shipped ceilings", page)
 
 
 if __name__ == "__main__":

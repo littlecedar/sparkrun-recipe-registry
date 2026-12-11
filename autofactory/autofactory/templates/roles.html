@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="roles-page">
+
+  {% if budget_notice.show %}
+  <div class="notice-panel" role="status" aria-live="polite">
+    {{ budget_notice.text }}
+  </div>
+  {% endif %}
+
+  <h2>Model roles</h2>
+
+  <p class="hint">This page overrides config.toml choices. Changes are saved immediately.</p>
+
+  {% if file_error %}
+  <p class="status-err" role="alert">Roles file problem: {{ file_error }} The last good file is in force.</p>
+  {% endif %}
+
+  {% if catalog_error %}
+  <p class="status-err" role="alert">Catalog error: {{ catalog_error }} Slot list unavailable.</p>
+  {% endif %}
+
+  <form method="post" action="{% url 'board_roles_save' %}" aria-live="polite" role="form">
+    {% csrf_token %}
+
+    {% for section in sections %}
+    <fieldset>
+      <legend>{{ section.label }}</legend>
+      <table>
+        <thead>
+        <tr>
+          <th>Worker / step</th>
+          <th>Current</th>
+          <th>Choose</th>
+        </tr>
+        </thead>
+        <tbody>
+        {% for row in section.rows %}
+        <tr>
+          <td class="label-cell">{{ row.label }}</td>
+          <td class="value-cell">{{ row.effective|default:"(inherit)" }}</td>
+          <td>
+            <select name="{{ row.field }}" required>
+              {% for opt in options %}
+              {% if opt.value == row.value|default:"" %}
+              <option value="{{ opt.value }}" selected>{{ opt.label }}</option>
+              {% else %}
+              <option value="{{ opt.value }}">{{ opt.label }}</option>
+              {% endif %}
+              {% endfor %}
+            </select>
+          </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </fieldset>
+    {% endfor %}
+
+    <div class="form-actions">
+      <button type="submit" class="primary">Save roles</button>
+    </div>
+
+    <p class="small-note">This page overrides <code>config.toml</code> choices. The live file
+    <code>omp-roles.json</code> is written atomically; the page reloads immediately.</p>
+  </form>
+
+  <form method="post" action="{% url 'board_roles_refresh' %}" class="form-actions">
+    {% csrf_token %}
+    <button type="submit" class="secondary">Refresh roles</button>
+  </form>
+
+</div>
+{% endblock %}
