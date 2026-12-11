@@ -104,70 +104,70 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 
 | Method | Path | Handler | Writes |
 |---|---|---|---|
-| DELETE | `/api/dependencies` | autofactory/api.py:1265 | yes |
-| DELETE | `/api/discovery/sources` | autofactory/api.py:1885 | yes |
-| DELETE | `/api/fences` | autofactory/api.py:1681 | yes |
-| DELETE | `/api/gaps/{id}` | autofactory/api.py:1727 | yes |
-| DELETE | `/api/leases/{id}` | autofactory/api.py:1633 | yes |
-| GET | `/api/discovery/sources` | autofactory/api.py:1885 | no |
-| GET | `/api/events/recent` | autofactory/api.py:818 | no |
-| GET | `/api/export` | autofactory/api.py:2302 | no |
-| GET | `/api/fleet` | autofactory/api.py:1542 | no |
-| GET | `/api/gates/autonomy` | autofactory/api.py:1339 | no |
-| GET | `/api/gates/{id}` | autofactory/api.py:1416 | no |
-| GET | `/api/gates` | autofactory/api.py:1375 | no |
-| GET | `/api/gc/state` | autofactory/api.py:2022 | no |
-| GET | `/api/graph` | autofactory/api.py:1254 | no |
-| GET | `/api/health` | autofactory/api.py:815 | no |
-| GET | `/api/items/{id}` | autofactory/api.py:970 | no |
-| GET | `/api/items` | autofactory/api.py:863 | no |
-| GET | `/api/lanes` | autofactory/api.py:958 | no |
-| GET | `/api/logs` | autofactory/api.py:2092 | no |
-| GET | `/api/prs/live` | autofactory/api.py:2230 | no |
-| GET | `/api/prs/reconcile` | autofactory/api.py:2200 | no |
-| GET | `/api/prs` | autofactory/api.py:2114 | no |
-| GET | `/api/receipts/{id}/file` | autofactory/api.py:1754 | no |
-| GET | `/api/receipts/{id}/files` | autofactory/api.py:1754 | no |
-| GET | `/api/receipts/{id}` | autofactory/api.py:1754 | no |
-| GET | `/api/receipts` | autofactory/api.py:1736 | no |
-| GET | `/api/roles` | autofactory/api.py:1309 | no |
-| GET | `/api/runs/{id}/log` | autofactory/api.py:1806 | no |
-| GET | `/api/scheduled-tasks` | autofactory/api.py:1987 | no |
-| GET | `/api/scheduler/limits` | autofactory/api.py:1971 | no |
-| GET | `/api/shipped` | autofactory/api.py:856 | no |
-| GET | `/api/spend` | autofactory/api.py:1276 | no |
-| GET | `/api/status` | autofactory/api.py:812 | no |
-| GET | `/api/watch` | autofactory/api.py:2044 | no |
-| PATCH | `/api/items/{id}` | autofactory/api.py:970 | yes |
-| POST | `/api/dependencies` | autofactory/api.py:1257 | yes |
-| POST | `/api/discovery/run` | autofactory/api.py:1904 | yes |
-| POST | `/api/discovery/sources` | autofactory/api.py:1885 | yes |
-| POST | `/api/events/prune` | autofactory/api.py:832 | yes |
-| POST | `/api/fences` | autofactory/api.py:1643 | yes |
-| POST | `/api/fleet/probe` | autofactory/api.py:1550 | yes |
-| POST | `/api/gaps` | autofactory/api.py:1710 | yes |
-| POST | `/api/gates/autonomy` | autofactory/api.py:1339 | yes |
-| POST | `/api/gates/reclassify` | autofactory/api.py:1403 | yes |
-| POST | `/api/gates/{id}/support/{action}` | autofactory/api.py:1416 | yes |
-| POST | `/api/gates/{id}/{action}` | autofactory/api.py:1416 | yes |
-| POST | `/api/gc/sweep` | autofactory/api.py:2083 | yes |
-| POST | `/api/items/{id}/{action}` | autofactory/api.py:970 | yes |
-| POST | `/api/items` | autofactory/api.py:904 | yes |
-| POST | `/api/lanes` | autofactory/api.py:961 | yes |
-| POST | `/api/leases` | autofactory/api.py:1555 | yes |
-| POST | `/api/prs/(\d+)/merge` | autofactory/api.py:2189 | yes |
-| POST | `/api/prs/reconcile` | autofactory/api.py:2200 | yes |
-| POST | `/api/roles/refresh` | autofactory/api.py:1332 | yes |
-| POST | `/api/scheduled-tasks/run` | autofactory/api.py:1997 | yes |
-| POST | `/api/scheduled-tasks/update` | autofactory/api.py:2011 | yes |
-| POST | `/api/scheduler/pause` | autofactory/api.py:1914 | yes |
-| POST | `/api/scheduler/resume` | autofactory/api.py:1914 | yes |
-| POST | `/api/spend/backfill` | autofactory/api.py:1294 | yes |
-| POST | `/api/spend/budget` | autofactory/api.py:1279 | yes |
-| POST | `/api/watch/escalate` | autofactory/api.py:2070 | yes |
-| POST | `/api/watch/run` | autofactory/api.py:2058 | yes |
-| PUT | `/api/roles` | autofactory/api.py:1314 | yes |
-| PUT | `/api/scheduler/limits` | autofactory/api.py:1976 | yes |
+| DELETE | `/api/dependencies` | autofactory/api.py:1273 | yes |
+| DELETE | `/api/discovery/sources` | autofactory/api.py:1899 | yes |
+| DELETE | `/api/fences` | autofactory/api.py:1689 | yes |
+| DELETE | `/api/gaps/{id}` | autofactory/api.py:1735 | yes |
+| DELETE | `/api/leases/{id}` | autofactory/api.py:1641 | yes |
+| GET | `/api/discovery/sources` | autofactory/api.py:1899 | no |
+| GET | `/api/events/recent` | autofactory/api.py:826 | no |
+| GET | `/api/export` | autofactory/api.py:2316 | no |
+| GET | `/api/fleet` | autofactory/api.py:1550 | no |
+| GET | `/api/gates/autonomy` | autofactory/api.py:1347 | no |
+| GET | `/api/gates/{id}` | autofactory/api.py:1424 | no |
+| GET | `/api/gates` | autofactory/api.py:1383 | no |
+| GET | `/api/gc/state` | autofactory/api.py:2036 | no |
+| GET | `/api/graph` | autofactory/api.py:1262 | no |
+| GET | `/api/health` | autofactory/api.py:823 | no |
+| GET | `/api/items/{id}` | autofactory/api.py:978 | no |
+| GET | `/api/items` | autofactory/api.py:871 | no |
+| GET | `/api/lanes` | autofactory/api.py:966 | no |
+| GET | `/api/logs` | autofactory/api.py:2106 | no |
+| GET | `/api/prs/live` | autofactory/api.py:2244 | no |
+| GET | `/api/prs/reconcile` | autofactory/api.py:2214 | no |
+| GET | `/api/prs` | autofactory/api.py:2128 | no |
+| GET | `/api/receipts/{id}/file` | autofactory/api.py:1762 | no |
+| GET | `/api/receipts/{id}/files` | autofactory/api.py:1762 | no |
+| GET | `/api/receipts/{id}` | autofactory/api.py:1762 | no |
+| GET | `/api/receipts` | autofactory/api.py:1744 | no |
+| GET | `/api/roles` | autofactory/api.py:1317 | no |
+| GET | `/api/runs/{id}/log` | autofactory/api.py:1814 | no |
+| GET | `/api/scheduled-tasks` | autofactory/api.py:2001 | no |
+| GET | `/api/scheduler/limits` | autofactory/api.py:1985 | no |
+| GET | `/api/shipped` | autofactory/api.py:864 | no |
+| GET | `/api/spend` | autofactory/api.py:1284 | no |
+| GET | `/api/status` | autofactory/api.py:820 | no |
+| GET | `/api/watch` | autofactory/api.py:2058 | no |
+| PATCH | `/api/items/{id}` | autofactory/api.py:978 | yes |
+| POST | `/api/dependencies` | autofactory/api.py:1265 | yes |
+| POST | `/api/discovery/run` | autofactory/api.py:1918 | yes |
+| POST | `/api/discovery/sources` | autofactory/api.py:1899 | yes |
+| POST | `/api/events/prune` | autofactory/api.py:840 | yes |
+| POST | `/api/fences` | autofactory/api.py:1651 | yes |
+| POST | `/api/fleet/probe` | autofactory/api.py:1558 | yes |
+| POST | `/api/gaps` | autofactory/api.py:1718 | yes |
+| POST | `/api/gates/autonomy` | autofactory/api.py:1347 | yes |
+| POST | `/api/gates/reclassify` | autofactory/api.py:1411 | yes |
+| POST | `/api/gates/{id}/support/{action}` | autofactory/api.py:1424 | yes |
+| POST | `/api/gates/{id}/{action}` | autofactory/api.py:1424 | yes |
+| POST | `/api/gc/sweep` | autofactory/api.py:2097 | yes |
+| POST | `/api/items/{id}/{action}` | autofactory/api.py:978 | yes |
+| POST | `/api/items` | autofactory/api.py:912 | yes |
+| POST | `/api/lanes` | autofactory/api.py:969 | yes |
+| POST | `/api/leases` | autofactory/api.py:1563 | yes |
+| POST | `/api/prs/(\d+)/merge` | autofactory/api.py:2203 | yes |
+| POST | `/api/prs/reconcile` | autofactory/api.py:2214 | yes |
+| POST | `/api/roles/refresh` | autofactory/api.py:1340 | yes |
+| POST | `/api/scheduled-tasks/run` | autofactory/api.py:2011 | yes |
+| POST | `/api/scheduled-tasks/update` | autofactory/api.py:2025 | yes |
+| POST | `/api/scheduler/pause` | autofactory/api.py:1928 | yes |
+| POST | `/api/scheduler/resume` | autofactory/api.py:1928 | yes |
+| POST | `/api/spend/backfill` | autofactory/api.py:1302 | yes |
+| POST | `/api/spend/budget` | autofactory/api.py:1287 | yes |
+| POST | `/api/watch/escalate` | autofactory/api.py:2084 | yes |
+| POST | `/api/watch/run` | autofactory/api.py:2072 | yes |
+| PUT | `/api/roles` | autofactory/api.py:1322 | yes |
+| PUT | `/api/scheduler/limits` | autofactory/api.py:1990 | yes |
 <!-- appmap:end api -->
 
 <!-- appmap:begin urlconf -->
@@ -249,10 +249,10 @@ Production stages advance an item; support stages repair one.
 | `researching` | `prompts/support-researching.md` | `read` `web_search` `grep` `find` | $0.75 / 1800s | `run_support_stage` autofactory/pipeline/support.py:3578 | none (read-only web) | research findings |
 | `resolver` | `prompts/resolver.md` | `read` `grep` `find` `bash` `edit` `write` | $2.00 / 2400s | `run_case_turn` autofactory/resolver.py:1395 | ambiguity, failure_triage | resolver turn, patch, test |
 | `resolver_review` | `prompts/resolver-review.md` | `read` `grep` `find` `bash` | $2.00 / 2400s | `run_case_turn` autofactory/resolver.py:1395 | none (reviewer turn) | review verdict |
-| `troubleshooting` | `prompts/troubleshooting.md` | `read` `grep` `find` | $0.50 / 1800s | `_begin_troubleshooting` autofactory/runtime.py:1280 | failure_triage | triage verdict and a retry or escalation |
+| `troubleshooting` | `prompts/troubleshooting.md` | `read` `grep` `find` | $0.50 / 1800s | `_begin_troubleshooting` autofactory/runtime.py:1281 | failure_triage | triage verdict and a retry or escalation |
 | `updates` | `prompts/updates.md` | `read` `web_search` | $0.50 / 600s | `run_updates_sweep` autofactory/pipeline/updates.py:275 | none (records findings) | updates cards for human review |
 | `verifying` | `prompts/support-verifying.md` | `read` `grep` `find` `bash` | $0.75 / 1800s | `run_support_stage` autofactory/pipeline/support.py:3578 | spend | verification evidence and receipt |
-| `watch` | `prompts/watch.md` | `read` `grep` `find` | $0.50 / 600s | `run_watch` autofactory/watch/handler.py:466 | none (report only) | watch findings rows |
+| `watch` | `prompts/watch.md` | `read` `grep` `find` | $0.50 / 600s | `run_watch` autofactory/watch/handler.py:533 | none (report only) | watch findings rows |
 <!-- appmap:end stages -->
 
 ## 4. Execution paths
@@ -264,11 +264,11 @@ the head plus `sparkrun run`. Every attempt lands in `stage_runs`; receipts hold
 
 | Path | Command built at | Runs at | Ledger |
 |---|---|---|---|
-| omp stage turn | `build_command` autofactory/omp_runner.py:1525 | `run_stage` autofactory/omp_runner.py:1668 | `create_stage_run` autofactory/db.py:6428 |
-| ssh_exec | `build_ssh_argv` autofactory/ssh.py:510 | `run` autofactory/ssh.py:543 | `create_stage_run` autofactory/db.py:6428 |
+| omp stage turn | `build_command` autofactory/omp_runner.py:1657 | `run_stage` autofactory/omp_runner.py:1800 | `create_stage_run` autofactory/db.py:6447 |
+| ssh_exec | `build_ssh_argv` autofactory/ssh.py:510 | `run` autofactory/ssh.py:543 | `create_stage_run` autofactory/db.py:6447 |
 | sparkrun boot | `_build_launch_command` autofactory/executor.py:1116 | `execute` autofactory/executor.py:1276 | `write_receipt_json` autofactory/benchmarks/receipts.py:288 |
-| git branch + PR | `commit_and_push` autofactory/workspace.py:803 | `commit_and_push` autofactory/workspace.py:803 | `append_event` autofactory/db.py:1887 |
-| scheduled sweep | `handler_registry` autofactory/scheduled.py:211 | `pass_due` autofactory/scheduled.py:299 | `append_event` autofactory/db.py:1887 |
+| git branch + PR | `commit_and_push` autofactory/workspace.py:803 | `commit_and_push` autofactory/workspace.py:803 | `append_event` autofactory/db.py:1906 |
+| scheduled sweep | `handler_registry` autofactory/scheduled.py:211 | `pass_due` autofactory/scheduled.py:299 | `append_event` autofactory/db.py:1906 |
 <!-- appmap:end exec -->
 
 ## 5. Scheduled tasks
@@ -280,7 +280,7 @@ into one run, and failures back off 60 s doubling up to the interval.
 
 | Task | Interval | Handler | Calls | Spend | Nodes |
 |---|---|---|---|---|---|
-| `deploy-check` | 3600s | `run_deploy_check` autofactory/deploycheck.py:181 | deploycheck.run_deploy_check: compare HEAD with origin/main | no | no |
+| `deploy-check` | 3600s | `run_deploy_check` autofactory/deploycheck.py:182 | deploycheck.run_deploy_check: compare HEAD with origin/main | no | no |
 | `discovery` | 3600s | `run_discovery` autofactory/scheduled.py:141 | runtime discovery sweep: omp discovery turn + screening | yes | no |
 | `gap-sweep` | 60s | `run_gap_sweep` autofactory/scheduled.py:201 | gaprunner.reconcile: open/close fence windows, restart workloads | no | yes |
 | `gc-sweep` | 3600s | `run_gc_sweep` autofactory/gc.py:1093 | gc.run_gc_sweep: dismiss cards, expire receipts | no | no |
@@ -355,15 +355,15 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 
 | Screen | Cite | Keys | Purpose |
 |---|---|---|---|
-| `FactoryTui` | autofactory/tui.py:232 | `q` Quit | Application shell; owns the daemon client and screen stack |
-| `QueueScreen` | autofactory/tui.py:698 | `j` Down, `k` Up, `l` Log, `L` Receipts, `r` Refresh, `p` Pause/resume, `c` Caps, `m` Roles, `a` Autonomy | Live queue table with per-item actions |
-| `DetailScreen` | autofactory/tui.py:874 | `escape` Close | One item's gates, runs, receipts and blockers |
-| `LogScreen` | autofactory/tui.py:1005 | `escape` Back, `f` Follow, `j` Down, `k` Up | Live stage-run log, follow/scroll |
-| `ReceiptScreen` | autofactory/tui.py:1138 | `j` Next, `k` Prev, `f` Follow, `space` Page, `b` Page, `g` Top, `G` Bottom, `r` Re-read, `escape` Back | Receipt browser with the persisted run log verdict |
-| `LimitsScreen` | autofactory/tui.py:1330 | `escape` Close, `plus` +1, `minus` -1, `x` Clear, `enter` Exact, `s` Save | Per-stage/track/global concurrency caps |
-| `RolesScreen` | autofactory/tui.py:1581 | `escape` Close, `ctrl+s` Save, `ctrl+r` Refresh | Per-worker model slot dropdowns |
-| `AutonomyScreen` | autofactory/tui.py:1783 | `escape` Close, `r` Refresh | Every autonomy switch and class from one view model |
-| `ConfirmScreen` | autofactory/tui.py:1916 | `y` Yes, `n` No, `escape` Cancel | Yes/no modal for destructive actions |
+| `FactoryTui` | autofactory/tui.py:236 | `q` Quit | Application shell; owns the daemon client and screen stack |
+| `QueueScreen` | autofactory/tui.py:702 | `j` Down, `k` Up, `l` Log, `L` Receipts, `r` Refresh, `p` Pause/resume, `c` Caps, `m` Roles, `a` Autonomy | Live queue table with per-item actions |
+| `DetailScreen` | autofactory/tui.py:886 | `escape` Close | One item's gates, runs, receipts and blockers |
+| `LogScreen` | autofactory/tui.py:1017 | `escape` Back, `f` Follow, `j` Down, `k` Up | Live stage-run log, follow/scroll |
+| `ReceiptScreen` | autofactory/tui.py:1150 | `j` Next, `k` Prev, `f` Follow, `space` Page, `b` Page, `g` Top, `G` Bottom, `r` Re-read, `escape` Back | Receipt browser with the persisted run log verdict |
+| `LimitsScreen` | autofactory/tui.py:1342 | `escape` Close, `plus` +1, `minus` -1, `x` Clear, `enter` Exact, `s` Save | Per-stage/track/global concurrency caps |
+| `RolesScreen` | autofactory/tui.py:1594 | `escape` Close, `ctrl+s` Save, `ctrl+r` Refresh | Per-worker model slot dropdowns |
+| `AutonomyScreen` | autofactory/tui.py:1796 | `escape` Close, `r` Refresh | Every autonomy switch and class from one view model |
+| `ConfirmScreen` | autofactory/tui.py:1929 | `y` Yes, `n` No, `escape` Cancel | Yes/no modal for destructive actions |
 <!-- appmap:end tui -->
 
 ## 9. Repo tools
@@ -464,7 +464,7 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[scheduler]` | `discovery_interval_s` | `21600.0` | Accepted but ignored; the hourly task drives discovery |
 | `[scheduler]` | `max_parallel_runs` | `4` | Production stage runs in flight |
 | `[scheduler]` | `pool_capacity` | `64` | Worker pool size and live-cap ceiling |
-| `[scheduler]` | `merge_lane_cap` | `1` | PRs preparing/merging at once |
+| `[scheduler]` | `merge_lane_cap` | — | PRs preparing/merging at once |
 | `[scheduler]` | `merge_queue_fill` | `True` | Feed GitHub's merge queue instead of one PR per slot |
 | `[scheduler]` | `merge_queue_depth` | `20` | Queue depth to keep filled |
 | `[scheduler]` | `max_retries` | `3` | Stage retries before a failure card |
@@ -583,14 +583,14 @@ The rules that break the factory when ignored; each cite is the symbol that enfo
 
 | Rule | Cite |
 |---|---|
-| Resume is human-only: a minted, single-use intent must exist; no agent may lift a pause it did not own. | `resume` autofactory/scheduler.py:3579 |
+| Resume is human-only: a minted, single-use intent must exist; no agent may lift a pause it did not own. | `resume` autofactory/scheduler.py:3585 |
 | A reservation takes its whole node set or nothing and never preempts a live lease. | `reserve` autofactory/leases.py:618 |
 | The spend budget is the brake: over-budget pauses approvals and stops new work. | `budget_state` autofactory/spend.py:329 |
-| Every gate decision goes through one write choke point with CAS. | `resolve_gate` autofactory/db.py:4993 |
+| Every gate decision goes through one write choke point with CAS. | `resolve_gate` autofactory/db.py:5012 |
 | Only POLICY_GATE_TYPES auto-resolve; everything else waits for the operator. | `gate_decision` autofactory/autonomy.py:954 |
-| A dispatcher admits then settles: no item stays running after its handler returns. | `_settle` autofactory/runtime.py:847 |
-| A stale handler result is dropped by item version, never applied over a newer dispatch. | `_settle` autofactory/runtime.py:847 |
+| A dispatcher admits then settles: no item stays running after its handler returns. | `_settle` autofactory/runtime.py:848 |
+| A stale handler result is dropped by item version, never applied over a newer dispatch. | `_settle` autofactory/runtime.py:848 |
 | Mods run as root in the container: only staged, syntax-checked mods reach a boot. | `stage_run_bundle` autofactory/executor.py:799 |
-| Events and the fence audit logs are append-only by trigger; pruning is one audited exception. | `prune_events` autofactory/db.py:2057 |
+| Events and the fence audit logs are append-only by trigger; pruning is one audited exception. | `prune_events` autofactory/db.py:2076 |
 | Reads through the board sidecar never answer for a live daemon; the daemon API is the writer. | `get_factory_api` autofactory/webdjango/views.py:51 |
 <!-- appmap:end invariants -->
