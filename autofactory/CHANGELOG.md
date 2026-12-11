@@ -50,6 +50,19 @@ named in `AGENTS.md`; PATCH releases do not.
   nodes free. A partial free set takes nothing and records a bounded
   `blocked-by:<node>:<holder>` reason. `GET /api/fleet` and `fleet status` show each pending hold's
   `priority_class`, `position`, blocking nodes and that reason. Internal leases are unchanged.
+- A seeded `repo_sync` scheduled task (600 s) keeps a long-lived working clone on its remote
+  branch: agent sessions sometimes leave the operator's copy checked out on their own branch, and
+  this task returns it. A clone on another branch with no tracked modifications is `git switch`ed
+  back (untracked peer scratch never blocks) and the detail records `restored-from:<name>`; an
+  off-branch clone that is also dirty is left alone with `off-branch:<name> dirty:<n> paths`, and a
+  switch git refuses is `switch-refused:<stderr>`. It is opted in per host by a new `[repo_sync]`
+  config table (`enabled`, `path`, `remote`, `branch`; no clone path in tracked code) and disabled
+  by default; `enabled` is re-applied to the row at every daemon start. After the restore it
+  fetches the branch into `refs/autofactory/repo-sync/<branch>` and fast-forwards with
+  `git merge --ff-only` only when HEAD is on that branch, no tracked path is modified and HEAD is
+  an ancestor of the fetched tip; every other state is refused with its reason (`dirty:<n> paths`,
+  `diverged`, `fetch-failed:<rc>`, `merge-failed:<rc>`) in the task row, and the clone is never
+  force-checked-out, reset, stashed, cleaned or rewound.
 
 - `autofactory deploy update` runs the pending activation from the CLI: it refuses when no
   `deploy-pending.json` exists (exit 2, naming the path), `--dry-run` prints the target sha

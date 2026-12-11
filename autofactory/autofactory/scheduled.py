@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from autofactory.config import GcConfig
+from autofactory.config import GcConfig, RepoSyncConfig
 from autofactory.db import FactoryDB
 
 LOGGER = logging.getLogger(__name__)
@@ -62,11 +62,19 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "interval_s": 300,
         "timeout_s": 300,
     },
+    # Ten minutes: cheap, and a fast-forward settled within the cadence keeps the
+    # shared clone close to main. Off until a host sets ``[repo_sync] enabled``.
+    "repo_sync": {
+        "title": "Fast-forward the shared working clone",
+        "interval_s": 600,
+        "timeout_s": 120,
+    },
 }
 
 # Outcomes that mean the handler finished its job; everything else is a failure
-# that consumes one retry step (unknown included: it proved nothing).
-SUCCESS_OUTCOMES = frozenset({"ok", "in_sync", "behind"})
+# that consumes one retry step (unknown included: it proved nothing). ``refused``
+# is a deliberate safe no-op (a dirty or diverged clone), never a failure.
+SUCCESS_OUTCOMES = frozenset({"ok", "in_sync", "behind", "refused"})
 
 
 @dataclass(frozen=True)
@@ -94,6 +102,8 @@ class ScheduledContext:
     clock: Callable[[], float] = time.time
     started_at: float = 0.0
     gc: GcConfig = GcConfig()
+    # The operator clone the ``repo_sync`` task fast-forwards; disabled by default.
+    repo_sync: RepoSyncConfig = RepoSyncConfig()
     gh_bin: str = "gh"
     # Test seam: replace the gc handler's real legs with these callables.
     gc_legs: dict[str, Callable[[], None]] | None = None
@@ -172,8 +182,9 @@ def handler_registry() -> dict[str, Handler]:
     """Registered handlers, imported late so a handler module can import these types."""
     from autofactory.deploycheck import HANDLERS
     from autofactory.gc import HANDLERS as GC_HANDLERS
+    from autofactory.reposync import HANDLERS as REPO_SYNC_HANDLERS
 
-    return {**HANDLERS, **GC_HANDLERS, "discovery": run_discovery,
+    return {**HANDLERS, **GC_HANDLERS, **REPO_SYNC_HANDLERS, "discovery": run_discovery,
             "recipe-updates": run_recipe_updates, "watch": run_watch}
 
 
@@ -210,9 +221,14 @@ class ScheduledTaskRunner:
         )
 
     def ensure_seeded(self) -> list[str]:
-        """Insert the seed rows whose handlers exist; never overwrites operator edits."""
+        """Insert the seed rows whose handlers exist.
+
+        Operator edits stick, with one exception: ``repo_sync``'s enabled flag is
+        re-applied from ``[repo_sync]``, because that key is the host opt-in.
+        """
         created: list[str] = []
         available = self._registry()
+        repo_sync_cfg = getattr(self._ctx, "repo_sync", None) or RepoSyncConfig()
         for name, spec in TASK_SPECS.items():
             if name not in available:
                 continue
@@ -222,14 +238,24 @@ class ScheduledTaskRunner:
                 # ``[gc]`` owns the first seed; the row is the operator's afterwards.
                 interval_s = max(MIN_INTERVAL_S, int(self._ctx.gc.interval_s))
                 enabled = self._ctx.gc.enabled
-            if self._db.ensure_scheduled_task(
+            if name == "repo_sync":
+                # ``[repo_sync] enabled`` is the host opt-in, so it stays
+                # authoritative: re-applied each start, a config flip takes
+                # effect without a hand edit to the row.
+                enabled = repo_sync_cfg.enabled
+            created_row = self._db.ensure_scheduled_task(
                 name,
                 str(spec["title"]),
                 interval_s=interval_s,
                 timeout_s=int(spec["timeout_s"]),
                 enabled=enabled,
-            ):
+            )
+            if created_row:
                 created.append(name)
+            elif name == "repo_sync":
+                row = self._db.get_scheduled_task(name)
+                if row is not None and bool(row.enabled) != enabled:
+                    self._db.set_scheduled_task_enabled(name, enabled=enabled, actor="config")
         return created
 
     def pass_due(self) -> list[str]:

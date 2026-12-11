@@ -575,6 +575,68 @@ existing two-agent escalation applies.
   start to accept the `watch` stage and run kind; rows are preserved, and no step budget value
   changes, so no config retune is needed.
 
+## 6e. Returning and fast-forwarding the shared working clone (`repo_sync`)
+
+`repo_sync` is a seeded scheduled task (600 s interval, 120 s timeout) that keeps one long-lived
+working clone on its remote branch. It exists because agent sessions sometimes leave that clone
+checked out on their own branch; returning it to the configured branch is the task's first job, and
+fast-forwarding it is the second. It ships **disabled**; a host opts in in its untracked
+`config.toml`:
+
+```toml
+[repo_sync]
+enabled = true
+path = "/home/op/src/sparkrun-recipe-registry"  # required once enabled
+remote = "origin"
+branch = "main"
+```
+
+`[repo_sync] enabled` is authoritative: it is re-applied to the task row at every daemon start, so
+flipping the key takes effect (or stops the task) without editing the row by hand. There is no
+hardcoded clone path in tracked code; `enabled = true` without a `path` is a config error.
+
+Each pass first reads `git rev-parse --abbrev-ref HEAD` and returns the clone to the branch:
+
+- **Clean on another branch** (including a detached HEAD): `git switch <branch>` and the detail
+  starts `restored-from:<name>`. Untracked peer scratch never blocks a switch, because it does not
+  block a plain `git switch` either.
+- **Dirty on another branch**: nothing is touched — a session may be mid-work there — and the detail
+  is `off-branch:<name> dirty:<n> paths (…)`.
+- **A switch git itself refuses** (an untracked file in the way of the branch): nothing changes and
+  the detail is `switch-refused:<first stderr line>`. No forced checkout, no stash.
+
+Then it fetches `branch` from `remote` into `refs/autofactory/repo-sync/<branch>` — a private ref, so
+a concurrent agent's fetch in the same clone cannot swap the tip between our fetch and our merge —
+and fast-forwards with `git merge --ff-only` only when **all** of these hold:
+
+- HEAD is on the configured `branch` (restored above, or already there),
+- `git status --porcelain --untracked-files=no` is empty (untracked peer scratch is allowed),
+- HEAD is an ancestor of the fetched tip.
+
+Anything else is refused with the reason in the task's `last_detail` (shown on the Scheduled page
+and in `GET /api/scheduled-tasks`) and nothing is written:
+
+| detail | meaning |
+| --- | --- |
+| `dirty:<n> paths (a, b, c …)` | `<n>` tracked paths modified; the first five are named |
+| `off-branch:<name> dirty:<n> paths (…)` | on another branch with tracked dirt; left alone |
+| `switch-refused:<stderr line>` | git refused the return to the branch; HEAD and worktree untouched |
+| `diverged (… not behind …)` | HEAD is not strictly behind: a local commit or a rewritten remote |
+| `fetch-failed:<rc> (<stderr line>)` | the fetch itself failed; the ref and worktree are untouched |
+| `merge-failed:<rc> (<stderr line>)` | HEAD or the index moved between the checks and the merge |
+| `status-failed:<rc>` / `head-failed: …` | git could not answer the precondition questions |
+| `no-path: …` | no `[repo_sync] path` configured |
+
+Any refusal that comes after a successful restore carries a `restored-from:<name>; ` prefix, so the
+row still records the heal. A whole pass that finished something is outcome `ok` (including a
+restore with nothing to fetch); an already-current clone is `in_sync`. There is no reset, stash,
+clean or delete in this task, and a dirty clone is never fast-forwarded even when the incoming diff
+looks harmless. Refusals record outcome `refused` and run again at the normal interval (no
+backoff): they are the safe outcome, not a failure. Nothing is added to the watch detectors — the
+existing `shared_checkout_off_main` finding already reports a clone left on another branch or
+carrying tracked modifications, and being merely behind is the state this task corrects rather
+than an alarm.
+
 ## 7. Versioning & Releases
 
 - Check the running build with `./autofactory/bin/autofactory --version`; the

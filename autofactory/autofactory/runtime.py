@@ -28,7 +28,7 @@ from autofactory.autonomy import (
     AutonomyStore,
     default_auto_approve,
 )
-from autofactory.config import FactoryConfig, GcConfig, TroubleshootingConfig
+from autofactory.config import FactoryConfig, GcConfig, RepoSyncConfig, TroubleshootingConfig
 from autofactory.containerbuild import (
     DEFAULT_ORG,
     BuildSpec,
@@ -632,6 +632,7 @@ class FactoryRuntime:
             clock=time.time,
             started_at=self._started_at,
             gc=getattr(self.cfg.app, "gc", GcConfig()),
+            repo_sync=getattr(self.cfg.app, "repo_sync", RepoSyncConfig()),
             gh_bin=str(getattr(github_cfg, "gh_binary", "gh") or "gh"),
             cfg=self.cfg,
             transport=self.transport,

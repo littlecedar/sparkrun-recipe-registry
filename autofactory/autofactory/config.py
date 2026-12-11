@@ -67,6 +67,7 @@ _APP_TOP_KEYS = frozenset(
         "budget",
         "gc",
         "watch",
+        "repo_sync",
     }
 )
 _BUDGET_KEYS = frozenset({"item_allowed_h", "item_allowed_usd"})
@@ -85,6 +86,7 @@ _RESOLVER_KEYS = frozenset(
 _GATES_KEYS = frozenset({"auto_approve"})
 _WATCH_KEYS = frozenset({"shared_checkout_path", "boot_silence_s", "decisions"})
 _WATCH_DECISION_KEYS = frozenset({"timeout_s", "budget_usd", "pass_budget_usd"})
+_REPO_SYNC_KEYS = frozenset({"enabled", "path", "remote", "branch"})
 _GC_KEYS = frozenset(
     {
         "enabled",
@@ -426,6 +428,21 @@ class WatchConfig:
 
 
 @dataclass(frozen=True)
+class RepoSyncConfig:
+    """Fast-forwarding the operator's long-lived working clone (``repo_sync``).
+
+    ``path`` has no default: the clone is per-host, so tracked code never names
+    a home directory. ``enabled`` is the host opt-in and is re-applied to the
+    task row at every daemon start.
+    """
+
+    path: Path | None = None
+    enabled: bool = False
+    remote: str = "origin"
+    branch: str = "main"
+
+
+@dataclass(frozen=True)
 class AppConfig:
     server: ServerConfig
     paths: PathsConfig
@@ -441,6 +458,7 @@ class AppConfig:
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     gc: GcConfig = field(default_factory=GcConfig)
     watch: WatchConfig = field(default_factory=WatchConfig)
+    repo_sync: RepoSyncConfig = field(default_factory=RepoSyncConfig)
 
 
 @dataclass(frozen=True)
@@ -646,6 +664,14 @@ def _is_within(child: Path, parent: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _validate_git_name(value: str, context: str) -> str:
+    """A remote or branch name git will read as an argument, never an option."""
+    clean = value.strip()
+    if not clean or any(ch.isspace() for ch in clean) or clean.startswith("-"):
+        raise ConfigError(f"{context} is not a usable git name: {value!r}")
+    return clean
 
 
 def _validate_host_string(value: str, context: str) -> str:
@@ -1122,6 +1148,31 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         decisions=watch_decisions,
     )
 
+    repo_sync_tbl = _optional_table(data, "repo_sync", "repo_sync")
+    _check_keys(repo_sync_tbl, _REPO_SYNC_KEYS, "repo_sync")
+    repo_sync_path_raw = repo_sync_tbl.get("path")
+    repo_sync_path: Path | None = None
+    if repo_sync_path_raw is not None:
+        if not isinstance(repo_sync_path_raw, str) or not repo_sync_path_raw.strip():
+            raise ConfigError("repo_sync.path must be a non-empty path string")
+        repo_sync_path = Path(repo_sync_path_raw.strip()).expanduser().resolve(strict=False)
+        if not repo_sync_path.is_dir():
+            raise ConfigError(
+                f"repo_sync.path does not exist or is not a directory: {repo_sync_path}"
+            )
+    repo_sync_config = RepoSyncConfig(
+        path=repo_sync_path,
+        enabled=_optional_bool(repo_sync_tbl, "enabled", False, "repo_sync"),
+        remote=_validate_git_name(
+            _optional_str(repo_sync_tbl, "remote", "origin", "repo_sync"), "repo_sync.remote"
+        ),
+        branch=_validate_git_name(
+            _optional_str(repo_sync_tbl, "branch", "main", "repo_sync"), "repo_sync.branch"
+        ),
+    )
+    if repo_sync_config.enabled and repo_sync_path is None:
+        raise ConfigError("repo_sync.enabled requires repo_sync.path")
+
     return AppConfig(
         server=server,
         paths=paths,
@@ -1137,6 +1188,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         budget=budget_config,
         gc=gc_config,
         watch=watch_config,
+        repo_sync=repo_sync_config,
     )
 
 
