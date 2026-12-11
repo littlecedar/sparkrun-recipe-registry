@@ -21,6 +21,15 @@ named in `AGENTS.md`; PATCH releases do not.
   `merge_group_seconds` and `drain_minutes`, the PR board shows each row's queue state, and
   `scheduler.merge_queue_fill` (default on) switches the pass off. Fail-closed: no readable rules,
   queue membership or required `gate` check means nothing is armed.
+- An operator can delegate a scheduler resume. `autofactory scheduler resume --grant --instruction
+  "<text>"` mints a single-use grant (default 12 h, `[scheduler.resume_grant] ttl_s`), prints the
+  token once and leaves the queue paused; an agent spends it with
+  `POST /api/scheduler/resume {"intent": "<token>"}` or `scheduler resume --intent "<token>"`. The
+  grant records the operator, instruction, `grant_id` and expiry; `scheduler.resumed` names the
+  consuming actor plus the operator and instruction, never the raw token. Expired and reused grants
+  are refused as `scheduler.resume_refused_intent_expired` and
+  `scheduler.resume_refused_intent_used`; missing or unknown tokens keep
+  `scheduler.resume_refused_missing_intent`.
 - The `watch` worker decides. On an acting pass (`watch run --apply`, or the board's run-now with
   `apply`), each repairable finding gets one bounded `omp` turn that may pick the finding's one
   allowed repair or decline; the repair still checks its own precondition, a decline or a refused

@@ -145,6 +145,7 @@ _SCHEDULER_KEYS = frozenset(
         "lease_ttl_s",
         "priority_models",
         "support_dispatch",
+        "resume_grant",
         "support_max_runs",
         "support_overflow_runs",
         "support_max_stage_runs",
@@ -266,6 +267,12 @@ class OmpConfig:
 
 
 @dataclass(frozen=True)
+class ResumeGrantConfig:
+    # A delegated resume an operator mints once for an agent to spend later.
+    ttl_s: float = 43200.0
+
+
+@dataclass(frozen=True)
 class SchedulerConfig:
     poll_interval_s: float = 10.0
     fleet_probe_ttl_s: float = 20.0
@@ -317,6 +324,9 @@ class SchedulerConfig:
     # Re-pin promotion ceilings; each value carries where it came from
     # (``default``, ``file`` or ``env``) for the refusal and status surfaces.
     repin: RepinLimits = field(default_factory=lambda: DEFAULT_REPIN_LIMITS)
+    # A grant is valid for longer than the 120 s click-through so an operator
+    # can hand its token to an agent that runs after the pause is set.
+    resume_grant: ResumeGrantConfig = field(default_factory=ResumeGrantConfig)
 
 
 @dataclass(frozen=True)
@@ -903,6 +913,8 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
             f"scheduler.max_parallel_runs ({max_parallel_runs})"
         )
 
+    grant_tbl = _optional_table(sched_tbl, "resume_grant", "scheduler.resume_grant")
+    _check_keys(grant_tbl, {"ttl_s"}, "scheduler.resume_grant")
     scheduler = SchedulerConfig(
         poll_interval_s=_optional_float(
             sched_tbl, "poll_interval_s", 10.0, "scheduler", strictly_positive=True
@@ -968,6 +980,15 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
         intake=_parse_intake(_optional_table(sched_tbl, "intake", "scheduler.intake")),
         repin=_parse_repin(_optional_table(sched_tbl, "repin", "scheduler.repin")),
+        resume_grant=ResumeGrantConfig(
+            ttl_s=_optional_float(
+                grant_tbl,
+                "ttl_s",
+                43200.0,
+                "scheduler.resume_grant",
+                strictly_positive=True,
+            )
+        ),
     )
 
     sr_tbl = _optional_table(data, "sparkrun", "sparkrun")

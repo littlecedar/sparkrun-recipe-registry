@@ -88,10 +88,12 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
+# A delegation grant an operator mints for a later agent consume (12 h default).
+RESUME_GRANT_TTL_S = 43200.0
 MAX_GATE_TIER = 3
 # A live merge renews the queue lock once a minute, so a ten-minute lease is
 # ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
@@ -630,7 +632,9 @@ CREATE TABLE IF NOT EXISTS resume_intents (
   source TEXT NOT NULL DEFAULT '',
   minted_at TEXT NOT NULL,
   expires_at REAL NOT NULL,
-  used_at TEXT NOT NULL DEFAULT ''
+  used_at TEXT NOT NULL DEFAULT '',
+  grant_id TEXT NOT NULL DEFAULT '',
+  instruction TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_resume_intents_expiry ON resume_intents(expires_at);
@@ -1543,6 +1547,18 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE receipts ADD COLUMN overrides_json TEXT NOT NULL DEFAULT '[]'"
                 )
+            resume_cols = {
+                str(r["name"])
+                for r in c.execute("PRAGMA table_info(resume_intents)").fetchall()
+            }
+            if "grant_id" not in resume_cols:
+                c.execute(
+                    "ALTER TABLE resume_intents ADD COLUMN grant_id TEXT NOT NULL DEFAULT ''"
+                )
+            if "instruction" not in resume_cols:
+                c.execute(
+                    "ALTER TABLE resume_intents ADD COLUMN instruction TEXT NOT NULL DEFAULT ''"
+                )
             now_iso = utc_now_iso()
             c.execute(
                 """
@@ -1704,6 +1720,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (23, now_iso, "add fence gaps and the fence workload record"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (24, now_iso, "add grant id and instruction to resume intents"),
             )
 
     def close_thread_connection(self) -> None:
@@ -1937,6 +1960,7 @@ class FactoryDB:
         actor: str,
         source: str = "",
         ttl_s: float = RESUME_INTENT_TTL_S,
+        instruction: str = "",
     ) -> dict[str, Any]:
         """Store a single-use resume token; the caller is an interactive surface.
 
@@ -1948,7 +1972,9 @@ class FactoryDB:
         if not name:
             raise DatabaseError("a resume intent needs the minting surface's actor")
         token = secrets.token_urlsafe(32)
+        grant_id = secrets.token_hex(8)
         origin = str(source or "").strip()
+        note = str(instruction or "").strip()
         now = utc_now_iso()
         moment = time.time()
         expires = moment + float(ttl_s)
@@ -1958,9 +1984,9 @@ class FactoryDB:
             )
             conn.execute(
                 "INSERT INTO resume_intents "
-                "(token, actor, source, minted_at, expires_at, used_at) "
-                "VALUES (?, ?, ?, ?, ?, '')",
-                (token, name, origin, now, expires),
+                "(token, actor, source, minted_at, expires_at, used_at, grant_id, instruction) "
+                "VALUES (?, ?, ?, ?, ?, '', ?, ?)",
+                (token, name, origin, now, expires, grant_id, note),
             )
         return {
             "token": token,
@@ -1968,6 +1994,8 @@ class FactoryDB:
             "source": origin,
             "minted_at": now,
             "expires_at": expires,
+            "grant_id": grant_id,
+            "instruction": note,
         }
 
     def consume_resume_intent(
@@ -1985,8 +2013,8 @@ class FactoryDB:
         moment = time.time() if now is None else float(now)
         with self.transaction() as conn:
             row = conn.execute(
-                "SELECT token, actor, source, minted_at, expires_at, used_at "
-                "FROM resume_intents WHERE token = ?",
+                "SELECT token, actor, source, minted_at, expires_at, used_at, "
+                "grant_id, instruction FROM resume_intents WHERE token = ?",
                 (clean,),
             ).fetchone()
             if row is None:

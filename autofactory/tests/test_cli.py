@@ -125,6 +125,38 @@ class CLIParityTests(unittest.TestCase):
         self.assertEqual((rows[0]["actor"], rows[0]["source"]), ("operator", "cli"))
         self.assertTrue(rows[0]["used_at"])
 
+    def test_scheduler_resume_grant_mints_for_an_agent_without_resuming(self) -> None:
+        import json
+        import time
+
+        self.assertEqual(self._run_cli("scheduler", "pause")[0], 0)
+        with mock.patch("autofactory.cli._interactive_terminal", return_value=True):
+            rc, out = self._run_cli(
+                "scheduler",
+                "resume",
+                "--grant",
+                "--instruction",
+                "resume after the roles/fleet batch",
+            )
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.sched.paused)
+        grant = json.loads(out)
+        self.assertTrue(grant["grant_id"])
+        self.assertEqual(grant["instruction"], "resume after the roles/fleet batch")
+        self.assertEqual((grant["actor"], grant["source"]), ("operator", "cli"))
+        self.assertGreater(grant["expires_at"] - time.time(), 11 * 3600)
+        row = self.db._conn().execute(
+            "SELECT actor, source, used_at, grant_id, instruction FROM resume_intents"
+        ).fetchone()
+        self.assertEqual((row["actor"], row["source"]), ("operator", "cli"))
+        self.assertEqual(row["used_at"], "")
+        self.assertEqual(row["grant_id"], grant["grant_id"])
+        self.assertEqual(row["instruction"], "resume after the roles/fleet batch")
+        with mock.patch("autofactory.cli._interactive_terminal", return_value=False):
+            rc, out = self._run_cli("scheduler", "resume", "--intent", grant["token"])
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(self.sched.paused)
+
     def test_cli_error_carries_status_and_plain_detail(self) -> None:
         from autofactory.cli import CLIError, FactoryClient
 

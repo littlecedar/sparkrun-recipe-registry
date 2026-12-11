@@ -110,7 +110,11 @@ class APIServerTests(unittest.TestCase):
     def test_resume_consumes_the_minted_intent_and_records_its_actor(self) -> None:
         sched = self._wired_scheduler(paused=False)
         sched.pause(actor="agent-session", reason="worker asked", source="api")
-        intent = sched.mint_resume_intent(actor="operator", source="web")["token"]
+        intent = sched.mint_resume_intent(
+            actor="operator",
+            source="web",
+            instruction="resume after the roles/fleet batch",
+        )["token"]
         status, body = self._req(
             "POST",
             "/api/scheduler/resume",
@@ -131,6 +135,12 @@ class APIServerTests(unittest.TestCase):
             limit=10,
         )
         self.assertEqual([e.actor for e in resumed], ["operator"])
+        self.assertEqual(resumed[-1].payload["consuming_actor"], "agent-session")
+        self.assertEqual(resumed[-1].payload["grant_actor"], "operator")
+        self.assertEqual(
+            resumed[-1].payload["instruction"],
+            "resume after the roles/fleet batch",
+        )
         status, body = self._req(
             "POST",
             "/api/scheduler/resume",
@@ -171,7 +181,7 @@ class APIServerTests(unittest.TestCase):
         status, body = self._req("POST", "/api/scheduler/resume", {"intent": intent})
         self.assertEqual(status, 403)
         self.assertEqual(
-            json.loads(body)["error"], "scheduler.resume_refused_missing_intent"
+            json.loads(body)["error"], "scheduler.resume_refused_intent_used"
         )
         refused = self.db.list_recent_events(
             entity_type="scheduler",
@@ -193,7 +203,7 @@ class APIServerTests(unittest.TestCase):
         )
         self.assertEqual(status, 403)
         self.assertEqual(
-            json.loads(body)["error"], "scheduler.resume_refused_missing_intent"
+            json.loads(body)["error"], "scheduler.resume_refused_intent_expired"
         )
         refused = self.db.list_recent_events(
             entity_type="scheduler",

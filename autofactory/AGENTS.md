@@ -266,16 +266,24 @@ dispatch, not decisions: the tick still runs owner-gate resolution (the same dec
 cannot resolve anything a resumed tick would refuse), while the merge/repair queueing pass,
 `_dispatch_one` and every pooled stage handler stay fenced — the handler re-checks admission before
 it creates a stage run and requeues the item with a `dispatch.refused_paused` event; runs already in
-flight finish untouched. Lifting a pause consumes a one-time resume intent
-(`resume_intents`, 120 s, single use) that a human mints in an interactive surface only: the TUI
-pause screen, the board's resume button (the authenticated local user), or `autofactory scheduler
-resume` on a terminal. Those surfaces write the row straight into `factory.db`; no API route mints
-one. `POST /api/scheduler/resume` takes `{"intent": "<token>"}` and records the intent's actor, never
-the body's, so a worker cannot be recorded as a human: a missing, unknown, expired or reused token is
-refused `403 scheduler.resume_refused_missing_intent` and audited as
-`scheduler.resume_refused` with the calling source and the refused actor string (the 2026-12-10
-05:53Z resume recorded `actor=operator` from a worker session; this contract makes that
-impossible). A non-interactive actor may self-release only the pause it wrote itself, with the same
+flight finish untouched. Lifting a pause consumes a one-time resume token
+(`resume_intents`, single use) that a human mints in an interactive surface only: the TUI pause
+screen, the board's resume button (the authenticated local user), or `autofactory scheduler resume`
+on a terminal. Those surfaces write the row straight into `factory.db`; no API route mints one. A
+bare `scheduler resume` keeps the 120 s click-through intent. `autofactory scheduler resume --grant
+--instruction "<text>"` instead mints a bounded delegation grant (default 12 h,
+`[scheduler.resume_grant] ttl_s`), prints its token once and leaves the scheduler paused; an agent
+spends it with `POST /api/scheduler/resume {"intent": "<token>"}` or `autofactory scheduler resume
+--intent "<token>"`. A grant records the operator's instruction, granting actor, mint time, expiry
+and a non-secret `grant_id`; it is consumed exactly once and the resume event names the consuming
+actor plus `grant_actor`, `grant_id` and `instruction`, never the raw token. `POST
+/api/scheduler/resume` records the intent's actor, never the body's, so a worker cannot be recorded
+as a human. A missing or unknown token is refused `403
+scheduler.resume_refused_missing_intent`; an expired grant is
+`scheduler.resume_refused_intent_expired` and a reused one
+`scheduler.resume_refused_intent_used`, each audited as `scheduler.resume_refused` with the calling
+source, the refused actor string and `intent_state` (the 2026-12-10 05:53Z resume recorded
+`actor=operator` from a worker session; this contract makes that impossible). A non-interactive actor may self-release only the pause it wrote itself, with the same
 actor and reason: `autofactory-deploy` lifts its own pause by actor alone (its resume reason may
 differ), while any other worker must match the recorded actor and reason exactly, and the release is
 audited with `self_release: true` plus the pause actor and reason. Human-surface actors (`operator`,
