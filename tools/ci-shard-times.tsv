@@ -272,6 +272,7 @@ ms	tests	kind	unit
 4620	12	module	tests.test_reservation_priority
 10620	18	module	tests.test_resolver
 10156	18	class	tests.test_resolver.ResolverTests
+46	19	module	tests.test_roles
 2202	67	module	tests.test_runtime
 8278	34	module	tests.test_scheduled
 472	9	class	tests.test_scheduled.DeployCheckTests
