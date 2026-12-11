@@ -2872,6 +2872,37 @@ def _board_json_scope(request: HttpRequest) -> bool:
     return request.path.startswith(("/board/", "/api/"))
 
 
+class BoardControlUrlGuardMiddleware:
+    """Refuse a request whose URL a DOM element leaked into, e.g. ``[object RadioNodeList]``.
+
+    ``form.action`` resolves a control named "action" before the form's own IDL
+    action, so a card button named "action" once posted the whole button group to
+    ``/board/discovery/[object RadioNodeList]``. Naming the button turns the next
+    regression into a legible 400 instead of a bare 404.
+    """
+
+    def __init__(self, get_response: Any) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        if "[object " not in request.path:
+            return self.get_response(request)
+        control = ""
+        if request.method == "POST":
+            control = str(request.POST.get("action") or "").strip()
+        detail = (
+            f"refused {request.method} {request.path}: the URL was built from a DOM "
+            "element, not a string, so the browser stringified it"
+        )
+        if control:
+            detail += f'. The "{control}" button sent it; read the endpoint from a server-rendered attribute.'
+        else:
+            detail += ". A control sent it; read the endpoint from a server-rendered attribute."
+        return JsonResponse(
+            {"error": "control_url_not_a_string", "detail": detail}, status=400
+        )
+
+
 def board_route_not_found(request: HttpRequest, exception: Any = None) -> HttpResponse:
     """A JSON 404 for board/API paths; Django's own page everywhere else."""
     if not _board_json_scope(request):

@@ -316,6 +316,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- The Discovery card's Reject button posts to its own item endpoint again. The buttons are named
+  `action`, so `form.action` resolved to a `RadioNodeList` and the board received
+  `POST /board/discovery/[object RadioNodeList]`; the card's script now reads a server-rendered
+  `data-action` attribute and the plain form action stays the no-JS fallback. A board request whose
+  path carries `[object ` is refused with a 400 naming the button that sent it.
 - One answer to "is an update pending". `deploy.update_pending()` is the comparison `deploy check`
   already made, now also used by `deploy update` (which no longer refuses while `origin/main` is
   ahead of the recorded head just because the hourly marker is absent; `--dry-run` prints the
