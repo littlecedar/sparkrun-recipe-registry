@@ -779,6 +779,38 @@ class LinkedGroupTests(unittest.TestCase):
         self.assertEqual(executor.calls, 0)
         self.assertEqual(res.item.stage, Stage.PERFORMANCE_ASSESSMENT)
 
+    def test_an_owner_card_measures_itself_and_evidences_its_own_receipt(self) -> None:
+        owner = self._card(
+            "item-owner",
+            "repin-arm.yaml",
+            group={"pin": PIN, "members": ["item-link-b"]},
+        )
+        executor = _LegExecutor()
+        res = self._measure(owner, executor)
+        self.assertTrue(res.ok, res.detail)
+        self.assertTrue(res.measured, res.detail)
+        self.assertTrue(executor.recipes)
+        self.assertEqual(res.receipt.item_id, "item-owner")
+        self.assertFalse(
+            [
+                event
+                for event in self.db.list_recent_events(event_type="item.repin_link_broken")
+                if event.entity_id == "item-owner"
+            ]
+        )
+        block = repin.evidence(self.db, self.db.get_item("item-owner"))
+        self.assertNotIn("link_pin_mismatch", block)
+        self.assertEqual(block["boot_receipt"], res.receipt.id)
+        self.assertEqual(block["performance"]["candidate_receipt"], res.receipt.id)
+
+        link_executor = _NoBootExecutor()
+        link_res = self._measure(
+            self._link("item-link-b", "repin-b.yaml"), link_executor
+        )
+        self.assertTrue(link_res.measured, link_res.detail)
+        self.assertEqual(link_executor.calls, 0)
+        self.assertEqual(link_res.receipt.id, res.receipt.id)
+
     def test_a_linked_card_whose_owner_left_unmeasured_fails_loudly(self) -> None:
         owner = self._owner()
         self.db.transition_item(
