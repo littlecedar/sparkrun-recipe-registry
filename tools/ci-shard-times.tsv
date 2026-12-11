@@ -295,6 +295,7 @@ ms	tests	kind	unit
 9863	25	class	tests.test_scheduler_limits.SchedulerLimitEnforcementTests
 1088	2	class	tests.test_scheduler_limits.SchedulerLimitsAPITests
 2183	2	class	tests.test_scheduler_limits.SchedulerLimitsCLITests
+205	14	module	tests.test_selfdeploy
 895	21	module	tests.test_spend
 1103	5	module	tests.test_ssh
 668	34	module	tests.test_stall
