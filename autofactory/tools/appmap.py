@@ -9,7 +9,11 @@ a command, route, stage, page, screen, task, table, tool or config key that
 exists in the code is missing from the document (or the reverse).
 
     python3 tools/appmap.py --check     # exit 1 unless the doc matches the tree
+    python3 tools/appmap.py --check --check-lines  # also compare cite line numbers
     python3 tools/appmap.py --write     # regenerate the tables between markers
+
+The default check compares a cite as its path only: line numbers drift whenever
+anything above the target moves, and a drifted map is still accurate to navigate.
 
 Run from ``autofactory/``. Stdlib only; imports only the project's stdlib
 modules. Curated columns live in the maps below and every entry is verified
@@ -1030,18 +1034,31 @@ def _row_label(row: tuple[str, ...]) -> str:
     return row[0]
 
 
-def check_doc(text: str, model: dict[str, list[tuple[str, ...]]]) -> list[str]:
+# A cite is a repo-relative ``path:line``; the line drifts on any edit above it.
+_CITE_LINE = re.compile(r"(\b[\w.-]+/[\w./-]+\.[A-Za-z0-9]+):([0-9]+)\b")
+
+
+def _strip_cite_lines(text: str) -> str:
+    return _CITE_LINE.sub(r"\1", text)
+
+
+def check_doc(text: str, model: dict[str, list[tuple[str, ...]]],
+              *, strict_lines: bool = False) -> list[str]:
+    strip = (lambda line: line) if strict_lines else _strip_cite_lines
     errors = []
     for sid, title, headers, _ in SECTIONS:
-        expected = _table(headers, model[sid])
+        expected = [strip(line) for line in _table(headers, model[sid])]
         begin, end = BEGIN.format(id=sid), END.format(id=sid)
         if begin not in text or end not in text:
             errors.append(f"{title}: no markers in the document")
             continue
-        actual_block = text.split(begin, 1)[1].split(end, 1)[0].strip().splitlines()
+        actual_block = [
+            strip(line)
+            for line in text.split(begin, 1)[1].split(end, 1)[0].strip().splitlines()
+        ]
         if actual_block[:len(expected)] != expected or len(actual_block) != len(expected):
-            got = doc_rows(text, sid)
-            want_rows = [tuple(c.strip() for c in r) for r in model[sid]]
+            got = [tuple(strip(c) for c in row) for row in doc_rows(text, sid)]
+            want_rows = [tuple(strip(c.strip()) for c in r) for r in model[sid]]
             missing = [_row_label(r) for r in want_rows if r not in got]
             extra = [_row_label(r) for r in got if r not in want_rows]
             detail = []
@@ -1081,8 +1098,12 @@ def main(argv: list[str] | None = None) -> int:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", action="store_true", help="exit 1 unless the doc matches the tree")
     group.add_argument("--write", action="store_true", help="regenerate the tables between markers")
+    parser.add_argument("--check-lines", action="store_true",
+                        help="with --check, compare cite line numbers exactly")
     parser.add_argument("--doc", default=str(DOC), help="document to read or write")
     args = parser.parse_args(argv)
+    if args.check_lines and not args.check:
+        parser.error("--check-lines requires --check")
 
     doc = Path(args.doc)
     if args.write:
@@ -1093,7 +1114,8 @@ def main(argv: list[str] | None = None) -> int:
     if not doc.is_file():
         print(f"appmap: missing {doc}", file=sys.stderr)
         return 1
-    errors = check_doc(doc.read_text(encoding="utf-8"), collect_model())
+    errors = check_doc(doc.read_text(encoding="utf-8"), collect_model(),
+                       strict_lines=args.check_lines)
     if errors:
         for error in errors:
             print(f"appmap: {error}", file=sys.stderr)
