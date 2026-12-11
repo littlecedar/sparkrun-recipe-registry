@@ -151,6 +151,7 @@ TABLE_INFO = {
     "watch_findings": ("Persisted watch findings", "watch/"),
     "reclaims": ("Pins a shipped re-pin superseded", "reclaim.py"),
     "resume_intents": ("One-time human resume tokens", "db.py, scheduler.py"),
+    "operator_tokens": ("One-time operator-intent tokens for lease priority", "db.py, api.py"),
     "item_deferrals": ("Repeated-dispatch dedupe counters", "db.py"),
     "lanes": ("Known recipe lanes", "db.py"),
     "merge_lock": ("Single-row serialized merge lane", "db.py, pipeline/merge.py"),

@@ -65,14 +65,9 @@ def _mint_resume_grant(
             "scheduler resume needs an interactive terminal: only a human at the "
             "daemon host can mint a resume grant."
         )
-    from autofactory.config import default_config_dir, load_app_config
     from autofactory.db import FactoryDB
 
-    config_path = default_config_dir() / "config.toml"
-    try:
-        cfg = load_app_config(config_path, require_repo_exists=False)
-    except Exception as exc:  # noqa: BLE001 - a missing config is an operator error
-        raise CLIError(f"cannot read {config_path} to mint a resume grant: {exc}") from exc
+    cfg = _daemon_config()
     ttl = cfg.scheduler.resume_grant.ttl_s if ttl_s is None else float(ttl_s)
     if ttl <= 0.0:
         raise CLIError("--ttl-s must be positive")
@@ -86,6 +81,36 @@ def _mint_resume_grant(
         )
     finally:
         db.close()
+
+
+def _mint_operator_token(*, actor: str = "operator", source: str = "cli") -> str:
+    """Mint the one-time token `fleet reserve` spends on operator priority.
+
+    A human's terminal only: the row is written straight to the daemon's
+    database, so an agent process has nothing that grants it priority.
+    """
+    from autofactory.db import OPERATOR_TOKEN_TTL_S, FactoryDB
+
+    db = FactoryDB(_daemon_config().paths.db_path)
+    try:
+        return str(
+            db.mint_operator_token(
+                actor=actor, source=source, ttl_s=OPERATOR_TOKEN_TTL_S
+            )["token"]
+        )
+    finally:
+        db.close()
+
+
+def _daemon_config() -> Any:
+    """The daemon host's config, so a terminal can mint straight into its DB."""
+    from autofactory.config import default_config_dir, load_app_config
+
+    config_path = default_config_dir() / "config.toml"
+    try:
+        return load_app_config(config_path, require_repo_exists=False)
+    except Exception as exc:  # noqa: BLE001 - a missing config is an operator error
+        raise CLIError(f"cannot read {config_path} to mint a token: {exc}") from exc
 
 
 def _mint_resume_intent(*, actor: str = "operator", source: str = "cli") -> str:
@@ -113,14 +138,15 @@ class FactoryClient:
         *,
         body: dict[str, Any] | None = None,
         expect_text: bool = False,
+        headers: dict[str, str] | None = None,
     ) -> Any:
         url = f"{self.base_url}{path}"
-        headers = {"Accept": "text/markdown, application/json"}
+        sent = {"Accept": "text/markdown, application/json", **(headers or {})}
         data: bytes | None = None
         if body is not None:
-            headers["Content-Type"] = "application/json"
+            sent["Content-Type"] = "application/json"
             data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+        req = urllib.request.Request(url, data=data, headers=sent, method=method.upper())
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
@@ -1757,19 +1783,24 @@ def main(argv: list[str] | None = None) -> int:
             elif args.f_cmd == "reserve":
                 if not args.nodes and args.node_cost is None:
                     parser.error("fleet reserve needs node ids or --node-cost")
+                body: dict[str, Any] = {
+                    "node_ids": args.nodes,
+                    "holder": args.holder,
+                    "ttl_s": args.ttl,
+                    "reason": args.reason,
+                    "node_cost": args.node_cost,
+                    "tp": args.tp,
+                    "count": args.count,
+                    "holder_item_id": args.for_item,
+                }
+                # Operator priority is minted here, not inferred by the API from
+                # the loopback transport; a piped (agent) session gets an agent hold.
+                headers: dict[str, str] = {}
+                if _interactive_terminal():
+                    body["origin"] = "operator"
+                    headers["X-Autofactory-Operator"] = _mint_operator_token()
                 data = client.request(
-                    "POST",
-                    "/api/leases",
-                    body={
-                        "node_ids": args.nodes,
-                        "holder": args.holder,
-                        "ttl_s": args.ttl,
-                        "reason": args.reason,
-                        "node_cost": args.node_cost,
-                        "tp": args.tp,
-                        "count": args.count,
-                        "holder_item_id": args.for_item,
-                    },
+                    "POST", "/api/leases", body=body, headers=headers
                 )
             elif args.f_cmd == "release":
                 data = client.request(
@@ -1795,7 +1826,13 @@ def main(argv: list[str] | None = None) -> int:
                     if args.workload_port is not None:
                         spec["port"] = args.workload_port
                     fence_body["workload_spec"] = spec
-                data = client.request("POST", "/api/fences", body=fence_body)
+                fence_headers: dict[str, str] = {}
+                if _interactive_terminal():
+                    fence_body["origin"] = "operator"
+                    fence_headers["X-Autofactory-Operator"] = _mint_operator_token()
+                data = client.request(
+                    "POST", "/api/fences", body=fence_body, headers=fence_headers
+                )
             elif args.f_cmd == "unfence":
                 body: dict[str, Any] = {"reason": args.reason, "force": args.force}
                 if args.lease_id:

@@ -546,7 +546,7 @@ class FactoryTestServer:
                     ).encode("utf-8")
                     self._send_bytes(400, "application/json; charset=utf-8", payload)
                     return
-                resp = api.handle(method, self.path, body)
+                resp = api.handle(method, self.path, body, dict(self.headers))
                 self._send_bytes(resp.status, resp.content_type, resp.encode())
 
             def do_GET(self) -> None:  # noqa: N802

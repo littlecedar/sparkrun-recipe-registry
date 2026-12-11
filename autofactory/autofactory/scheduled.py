@@ -122,8 +122,9 @@ class ScheduledContext:
     # The scheduler's live pause state, for the paused-queue self-deploy.
     paused: Callable[[], bool] = lambda: False
     self_deploy: SelfDeployConfig = SelfDeployConfig()
-    # Test seam: the deploy child; omitted, it runs under a systemd scope.
-    deploy_runner: Callable[[list[str], Path, float], Any] | None = None
+    # Test seam: starts the deploy child's transient unit; omitted, it runs
+    # under ``systemd-run --user`` and is refused without a user manager.
+    deploy_runner: Callable[[list[str], str], Any] | None = None
     gh_bin: str = "gh"
     # Test seam: replace the gc handler's real legs with these callables.
     gc_legs: dict[str, Callable[[], None]] | None = None

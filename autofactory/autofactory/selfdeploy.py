@@ -7,11 +7,13 @@ intervention. The drain, fast-forward, restart, verification and pause rule all
 stay in that script; this task only decides when, how often, and records the
 outcome on its row.
 
-The child runs in a transient systemd scope when the user manager is available:
+The child runs as a transient systemd unit when the user manager is available:
 the deploy restarts ``autofactory.service``, and a child inside that unit's
-cgroup would be killed by the restart it is performing. Its output goes to
-``<state_dir>/logs/self-deploy/`` rather than a pipe, because the daemon reading
-a pipe dies at that restart while the script is still finishing.
+cgroup would be killed by the restart it is performing. The unit is started
+without waiting for it — the deploy window outlives this daemon — and its
+output goes to the journal. With no user manager there is no detached unit to
+run, so the task refuses with ``self_deploy_no_user_manager`` rather than
+running the script in-process, where the restart would kill it mid-window.
 
 One attempt per head per ``retry_after_s`` and at most
 ``max_attempts_per_head`` attempts, after which the row records a
@@ -22,6 +24,7 @@ target head running and records ``updated``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import logging
@@ -42,18 +45,27 @@ from autofactory.scheduled import HandlerResult
 LOGGER = logging.getLogger(__name__)
 
 STATE_FILE_NAME = "self-deploy.json"
-LOG_DIR_NAME = "self-deploy"
 EVENT_TYPE_FAILED = "self_deploy_failed"
 ACTOR = "scheduled_task"
-# Above the script's 2700 s drain bound plus restart and verification.
-DEPLOY_TIMEOUT_S = 3000.0
+UNIT_PREFIX = "autofactory-selfdeploy-"
+NO_MANAGER_REASON = "self_deploy_no_user_manager"
 # A pending head without its pid or fence time older than this is a dead window.
 STALE_MARKER_GRACE_S = 600.0
 # ``bin/autofactory-deploy`` relative paths resolve here: the project dir of the
 # running checkout, so the script is the one the daemon was started from.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-Runner = Callable[[list[str], Path, float], subprocess.CompletedProcess]
+
+@dataclass(frozen=True)
+class DeployLaunch:
+    """A transient unit started for the deploy child, or the reason none was."""
+
+    unit: str
+    started: bool
+    reason: str = ""
+
+
+Launcher = Callable[[list[str], str], DeployLaunch]
 
 
 def _iso(epoch: float) -> str:
@@ -86,29 +98,6 @@ class SelfDeployStore:
         tmp = self.path.with_name(self.path.name + ".tmp")
         tmp.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.replace(tmp, self.path)
-
-
-def _tail_text(path: Path, limit: int = 64 * 1024) -> str:
-    try:
-        with path.open("rb") as handle:
-            handle.seek(0, 2)
-            size = handle.tell()
-            handle.seek(max(0, size - limit))
-            return handle.read().decode("utf-8", errors="replace")
-    except OSError:
-        return ""
-
-
-def _last_line(text: str) -> str:
-    line = next(
-        (ln.strip() for ln in reversed((text or "").splitlines()) if ln.strip()), ""
-    )
-    return line[:200]
-
-
-def _last_lines(text: str, limit: int = 15) -> str:
-    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()][-limit:]
-    return " | ".join(lines)[:800]
 
 
 def _pid_alive(pid: int) -> bool:
@@ -156,25 +145,37 @@ def _script(cfg: SelfDeployConfig) -> Path:
     return script if script.is_absolute() else PROJECT_ROOT / script
 
 
-def _default_runner(
-    argv: list[str], log_path: Path, timeout_s: float
-) -> subprocess.CompletedProcess:
-    """Run the deploy detached from the daemon's cgroup, capture it to a file."""
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = list(argv)
-    if shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR"):
-        cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", *cmd]
-    with log_path.open("wb") as out:
-        proc = subprocess.run(
+def _default_runner(argv: list[str], unit: str) -> DeployLaunch:
+    """Start the deploy as a transient unit and return without waiting for it.
+
+    ``systemd-run`` on a transient service returns once the job is enqueued, so
+    this daemon dying at the restart the unit performs is harmless: the unit
+    keeps running and its output reaches the journal. Without ``systemd-run``
+    and a user manager there is no detached unit, and running the script here
+    would die with this process, so the caller refuses instead.
+    """
+    if not shutil.which("systemd-run") or not os.environ.get("XDG_RUNTIME_DIR"):
+        return DeployLaunch(unit="", started=False, reason=NO_MANAGER_REASON)
+    cmd = [
+        "systemd-run",
+        "--user",
+        f"--unit={unit}",
+        "--collect",
+        "--quiet",
+        "--",
+        *argv,
+    ]
+    try:
+        subprocess.Popen(
             cmd,
-            stdout=out,
-            stderr=subprocess.STDOUT,
-            timeout=timeout_s,
-            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
         )
-    return subprocess.CompletedProcess(
-        args=cmd, returncode=proc.returncode, stdout=_tail_text(log_path), stderr=""
-    )
+    except OSError as exc:
+        return DeployLaunch(unit=unit, started=False, reason=f"systemd-run failed: {exc}")
+    return DeployLaunch(unit=unit, started=True)
 
 
 def _detail(now: float, attempt_at: str, phrase: str, deployed: str) -> str:
@@ -245,7 +246,7 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
                     "attempts": attempts,
                     "last_outcome": str(state.get("outcome") or ""),
                     "detail": str(state.get("detail") or "")[:500],
-                    "last_lines": str(state.get("last_lines") or "")[:800],
+                    "unit": str(state.get("unit") or ""),
                 },
             )
             state["failed_notified"] = True
@@ -254,7 +255,7 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
                 "self-deploy: giving up on %s after %d attempt(s): %s",
                 target[:12],
                 attempts,
-                state.get("last_lines") or state.get("detail") or "",
+                state.get("detail") or "",
             )
         return done(
             "refused",
@@ -262,7 +263,10 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
             f"{target[:12]}; last: {state.get('detail') or 'none'}",
             retry=False,
         )
-    if state.get("outcome") in {"failed", "refused"}:
+    # ``attempting`` also backs off: the unit is detached and its outcome is
+    # unknown to this process, so a restart that did not land the head must not
+    # start a second window on the next tick.
+    if state.get("outcome") in {"failed", "refused", "attempting"}:
         retry_at = float(state.get("attempt_epoch") or 0.0) + float(cfg.retry_after_s)
         if now < retry_at:
             return done(
@@ -280,58 +284,35 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
     old = str(fence.deployed_head or deployed or state.get("old_head") or "")
     attempt = attempts + 1
     stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    log_path = state_dir / "logs" / LOG_DIR_NAME / f"{stamp}-{target[:12]}.log"
+    unit = f"{UNIT_PREFIX}{stamp}"
+    argv = [str(script), "--apply"]
+    launcher: Launcher = getattr(ctx, "deploy_runner", None) or _default_runner
+    launch = launcher(argv, unit)
+    if not launch.started:
+        state.update(outcome="refused", detail=f"refused: {launch.reason}")
+        store.write(state)
+        LOGGER.warning("self-deploy: refused: %s", launch.reason)
+        return done("refused", f"refused: {launch.reason}", retry=False)
+    attempt_at = _iso(now)
+    phrase = (
+        f"attempt {attempt}/{cfg.max_attempts_per_head}: started {launch.unit} "
+        f"({old[:12]}->{target[:12]})"
+    )
     state.update(
         head=target,
         old_head=old,
         attempts=attempt,
-        attempt_at=_iso(now),
+        attempt_at=attempt_at,
         attempt_epoch=now,
+        unit=launch.unit,
         outcome="attempting",
-        detail=f"attempt {attempt}/{cfg.max_attempts_per_head}: {old[:12]}->{target[:12]}",
+        detail=phrase,
     )
     store.write(state)
-    attempt_at = _iso(now)
-    argv = [str(script), "--apply"]
-    LOGGER.info(
-        "self-deploy: attempt %d/%d for %s: %s",
-        attempt,
-        cfg.max_attempts_per_head,
-        target[:12],
-        " ".join(argv),
-    )
-    runner: Runner = getattr(ctx, "deploy_runner", None) or _default_runner
-    try:
-        proc = runner(argv, log_path, DEPLOY_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        output = _tail_text(log_path)
-        outcome, phrase = "failed", f"failed: timed out after {int(DEPLOY_TIMEOUT_S)}s"
-    except OSError as exc:
-        output, outcome, phrase = "", "failed", f"failed: {type(exc).__name__}: {exc}"
-    else:
-        stdout = getattr(proc, "stdout", "") or ""
-        stderr = getattr(proc, "stderr", "") or ""
-        output = f"{stdout}\n{stderr}" if stderr else stdout
-        if proc.returncode == 0:
-            outcome = "updated"
-            phrase = f"updated {old[:12]}->{target[:12]}"
-        elif proc.returncode == 2:
-            outcome = "refused"
-            phrase = f"refused: {_last_line(output) or 'deploy precondition'}"
-        else:
-            outcome = "failed"
-            phrase = f"failed: {_last_line(output) or f'rc {proc.returncode}'}"
-    state.update(outcome=outcome, detail=phrase, last_lines=_last_lines(output))
-    store.write(state)
-    if outcome == "updated":
-        # The restart normally kills this process before it gets here; the
-        # canonical success record is the next daemon start's reconcile line.
-        LOGGER.info("self-deploy: %s", phrase)
-    else:
-        LOGGER.warning("self-deploy: %s (log %s)", phrase, log_path)
-    return done(
-        "ok" if outcome == "updated" else outcome, phrase, retry=outcome == "failed"
-    )
+    # Success is recorded by the next daemon start (the restart kills this
+    # process), so a started unit is the whole record this attempt can leave.
+    LOGGER.info("self-deploy: %s", phrase)
+    return done("ok", phrase)
 
 
 HANDLERS = {"self-deploy": run_self_deploy}

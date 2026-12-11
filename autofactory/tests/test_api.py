@@ -15,7 +15,7 @@ import urllib.request
 from autofactory.api import FactoryAPI
 from autofactory import gates
 from autofactory.db import FactoryDB
-from autofactory.leases import LeaseManager
+from autofactory.leases import LeaseManager, reservation_priority
 from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, LeasePurpose, Stage, Track
 from autofactory.scheduler import REQUIRED_PIPELINE_STAGES, FactoryScheduler
 from tests.support import FactoryTestServer, make_test_fleet_config
@@ -38,15 +38,86 @@ class APIServerTests(unittest.TestCase):
         self.db.close()
         self._td.cleanup()
 
-    def _req(self, method: str, path: str, body: dict | None = None) -> tuple[int, str]:
+    def _req(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, str]:
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {"Content-Type": "application/json"} if data is not None else {}
-        req = urllib.request.Request(f"{self.srv.base_url}{path}", data=data, headers=headers, method=method)
+        sent = {"Content-Type": "application/json"} if data is not None else {}
+        sent.update(headers or {})
+        req = urllib.request.Request(f"{self.srv.base_url}{path}", data=data, headers=sent, method=method)
         try:
             with urllib.request.urlopen(req, timeout=10.0) as resp:
                 return resp.status, resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8")
+
+    def _reserve(self, body: dict | None = None, headers: dict | None = None) -> dict:
+        request = {"node_ids": ["node-31"], "holder": "cli-op", "ttl_s": 600.0}
+        request.update(body or {})
+        status, out = self._req("POST", "/api/leases", request, headers=headers)
+        self.assertEqual(status, 201, out)
+        return json.loads(out)
+
+    def _origin_events(self) -> list:
+        return self.db.list_recent_events(
+            entity_type="lease",
+            event_type="lease.operator_refused",
+            limit=10,
+        )
+
+    def test_a_plain_loopback_reserve_is_an_agent_hold(self) -> None:
+        payload = self._reserve()
+
+        self.assertEqual(payload["reservation"]["origin"], "agent")
+        self.assertEqual(payload["reservation"]["priority_class"], "agent")
+        self.assertEqual(self._origin_events(), [])
+
+    def test_a_claimed_operator_origin_without_a_token_is_refused_and_audited(self) -> None:
+        payload = self._reserve({"origin": "operator", "actor": "sneaky"})
+
+        self.assertEqual(payload["reservation"]["origin"], "agent")
+        self.assertEqual(payload["reservation"]["priority_class"], "agent")
+        events = self._origin_events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].actor, "sneaky")
+        self.assertEqual(events[0].payload["claimed_origin"], "operator")
+        self.assertEqual(events[0].payload["token_state"], "missing")
+        self.assertEqual(events[0].payload["node_ids"], ["node-31"])
+
+    def test_a_minted_operator_token_earns_operator_priority(self) -> None:
+        token = self.db.mint_operator_token(actor="operator", source="cli")["token"]
+        payload = self._reserve(headers={"X-Autofactory-Operator": token})
+
+        self.assertEqual(payload["reservation"]["origin"], "operator")
+        self.assertEqual(payload["reservation"]["priority_class"], "operator")
+        self.assertEqual(self._origin_events(), [])
+
+    def test_a_spent_token_is_refused_and_audited(self) -> None:
+        token = self.db.mint_operator_token(actor="operator", source="cli")["token"]
+        self._reserve(headers={"X-Autofactory-Operator": token})
+        payload = self._reserve(headers={"X-Autofactory-Operator": token})
+
+        self.assertEqual(payload["reservation"]["origin"], "agent")
+        refusal = self._origin_events()[-1]
+        self.assertEqual(refusal.payload["token_state"], "used")
+
+    def test_an_operator_hold_still_outranks_an_agent_window(self) -> None:
+        token = self.db.mint_operator_token(actor="operator", source="cli")["token"]
+        agent = self._reserve({"holder": "agent-op"})["reservation"]
+        operator = self._reserve(
+            {"holder": "human", "node_ids": ["node-32"]},
+            headers={"X-Autofactory-Operator": token},
+        )["reservation"]
+
+        self.assertLess(
+            reservation_priority(self.db.get_reservation(operator["id"])),
+            reservation_priority(self.db.get_reservation(agent["id"])),
+        )
 
     def test_scheduler_pause_reports_changed_and_defaults_actor_to_unknown(self) -> None:
         self._wired_scheduler(paused=False)
@@ -1753,13 +1824,19 @@ class APIServerTests(unittest.TestCase):
                 "node_cost": 3,
                 "tp": 3,
                 "count": 1,
+                "origin": "operator",
+            },
+            headers={
+                "X-Autofactory-Operator": self.db.mint_operator_token(
+                    actor="operator", source="cli"
+                )["token"]
             },
         )
         self.assertEqual(status, 201, body)
         payload = json.loads(body)
         self.assertEqual(payload["reservation"]["holder"], "alice")
         self.assertEqual(payload["reservation"]["node_count"], 3)
-        # A CLI/board reservation is an operator hold.
+        # A CLI/board reservation with a minted token is an operator hold.
         self.assertEqual(payload["reservation"]["priority_class"], "operator")
         self.assertTrue(payload["reservation"]["lease_ids"])
         self.assertIn(payload["lease"]["id"], payload["reservation"]["lease_ids"])
@@ -1786,6 +1863,12 @@ class APIServerTests(unittest.TestCase):
                 "holder": "operator",
                 "reason": "reservation",
                 "ttl_s": 600.0,
+                "origin": "operator",
+            },
+            headers={
+                "X-Autofactory-Operator": self.db.mint_operator_token(
+                    actor="operator", source="cli"
+                )["token"]
             },
         )
         self.assertEqual(status, 201, body)
@@ -1797,6 +1880,12 @@ class APIServerTests(unittest.TestCase):
                 "node_ids": ["node-32"],
                 "workload": "production-wait",
                 "reason": "fence waits for the node",
+                "origin": "operator",
+            },
+            headers={
+                "X-Autofactory-Operator": self.db.mint_operator_token(
+                    actor="operator", source="cli"
+                )["token"]
             },
         )
         self.assertEqual(status, 201, body)

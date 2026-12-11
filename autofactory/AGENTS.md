@@ -289,7 +289,14 @@ scheduler.resume_refused_missing_intent`; an expired grant is
 `scheduler.resume_refused_intent_expired` and a reused one
 `scheduler.resume_refused_intent_used`, each audited as `scheduler.resume_refused` with the calling
 source, the refused actor string and `intent_state` (the 2026-12-10 05:53Z resume recorded
-`actor=operator` from a worker session; this contract makes that impossible). A non-interactive actor may self-release only the pause it wrote itself, with the same
+`actor=operator` from a worker session; this contract makes that impossible).
+
+Lease priority follows the same rule: `POST /api/leases` (and `/api/fences`) never infers operator
+priority from the loopback transport. The request must carry `X-Autofactory-Operator: <token>`, a
+single-use 120 s row in `operator_tokens` that only a human surface mints (`autofactory fleet
+reserve|fence` on a terminal, or the board's reserve/fence forms). Anything else — including a
+forged body `"origin": "operator"` — becomes an agent hold, with a `lease.operator_refused` event
+naming the claimed origin and the token state (`missing`/`unknown`/`expired`/`used`). A non-interactive actor may self-release only the pause it wrote itself, with the same
 actor and reason: `autofactory-deploy` lifts its own pause by actor alone (its resume reason may
 differ), while any other worker must match the recorded actor and reason exactly, and the release is
 audited with `self_release: true` plus the pause actor and reason. Human-surface actors (`operator`,
