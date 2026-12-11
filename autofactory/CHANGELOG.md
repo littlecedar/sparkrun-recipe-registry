@@ -263,6 +263,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Changed
 
+- The merge-repair cap is optional and no longer shipped. `scheduler-limits.json` may omit
+  `merge_repair` or set it to `null` for unlimited (the fresh-install default), a positive integer
+  still caps repair starts with skip reason `at_repair_limit`, and `0` still stops them so an older
+  daemon reading the file keeps its meaning. Negative values are refused naming the key.
+  `GET /api/scheduler/limits` reports `merge_repair: null` plus an explicit `repair_cap:
+  "unlimited"`, and the caps screen says "unlimited" in words. Budgets and the other caps remain
+  the only limits on repair work.
 - The board receipts page hides receipts whose item is drained (dismissed or
   retired) by default and states the count with an include link
   (`?include_drained=1`). `GET /api/receipts` gained an optional

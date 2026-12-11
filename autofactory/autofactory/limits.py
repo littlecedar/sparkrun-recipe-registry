@@ -5,7 +5,9 @@ in the state dir overrides them (mtime/size guarded, re-read once per dispatch
 tick) so an operator can change concurrency without a daemon restart. A malformed
 file keeps the last good overlay and is surfaced in health, never applied and
 never fatal. A cap of ``0`` is valid and fails closed: it refuses dispatch rather
-than meaning unlimited.
+than meaning unlimited. The one exception is ``merge_repair``: absent or ``null``
+means unlimited (the shipped default), a positive integer caps repair starts, and
+``0`` still stops them.
 """
 
 from __future__ import annotations
@@ -104,8 +106,9 @@ def parse_limits(payload: Any, *, max_cap: int = MAX_LIMIT) -> dict[str, Any]:
             payload["max_parallel_runs"], "max_parallel_runs", max_cap
         )
     if "merge_repair" in payload:
-        overrides["merge_repair"] = _cap(
-            payload["merge_repair"], "merge_repair", max_cap
+        raw = payload["merge_repair"]
+        overrides["merge_repair"] = (
+            None if raw is None else _cap(raw, "merge_repair", max_cap)
         )
     stages = _section(
         payload.get("stages"), STAGE_LIMIT_KEYS, _STAGE_ALIASES, "stage", max_cap
@@ -128,13 +131,14 @@ class SchedulerLimits:
     start is gated by exactly one track lever. ``stages`` carries only the
     explicitly capped stages; a missing stage is unlimited within its track.
     ``merge_repair`` bounds merge-repair cards, whose work is exempt from the
-    track and stage caps but not from ``global_total``.
+    track and stage caps but not from ``global_total``: ``None`` is unlimited
+    (the shipped default), ``0`` stops repair starts, a positive integer caps.
     """
 
     global_total: int
     tracks: Mapping[str, int]
     stages: Mapping[str, int] = field(default_factory=dict)
-    merge_repair: int = 1
+    merge_repair: int | None = None
 
     def track_cap(self, track: Track | str) -> int:
         return int(self.tracks[Track(track).value])
@@ -146,6 +150,7 @@ class SchedulerLimits:
         return {
             "max_parallel_runs": self.global_total,
             "merge_repair": self.merge_repair,
+            "repair_cap": "unlimited" if self.merge_repair is None else "capped",
             "tracks": dict(self.tracks),
             "stages": dict(self.stages),
         }
@@ -195,7 +200,7 @@ class LimitsStore:
                 "production": self._default_global_total,
                 "support": self._default_support_cap,
             },
-            merge_repair=1,
+            merge_repair=None,
         )
 
     def file_overrides(self) -> dict[str, Any]:
@@ -232,7 +237,7 @@ class LimitsStore:
                 ),
             },
             stages=dict(self._overrides.get("stages", {})),
-            merge_repair=int(self._overrides.get("merge_repair", 1)),
+            merge_repair=self._overrides.get("merge_repair"),
         )
 
     def _reload_locked(self) -> None:

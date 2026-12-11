@@ -201,8 +201,9 @@ of its own — at most `scheduler.merge_lane_cap` merge jobs are active (default
 skipped `at_merge_lane_limit`; it never consumes the support track or a support stage cap, it ranks
 ahead of agent work, and it is exempt from `max_parallel_runs` because it runs no `omp` turn. The
 second exception is its repair cards: a maintenance item on the support track whose spec carries the
-merge code's `merge_fix` block is a merge repair, runs under the top-level `merge_repair` lever
-(`scheduler-limits.json`, default 1, skip reason `at_repair_limit`), consumes no support track or
+merge code's `merge_fix` block is a merge repair, runs under the optional top-level `merge_repair`
+lever (`scheduler-limits.json`; absent or null = unlimited, the shipped default; a positive integer
+caps with skip reason `at_repair_limit`; 0 stops starts), consumes no support track or
 stage cap, stays bounded by `max_parallel_runs`, and ranks after merges and before production;
 `support_dispatch=false` still stops its agent work.
 Beside that lane, one reconcile pass keeps GitHub's merge queue full instead of landing one PR per
