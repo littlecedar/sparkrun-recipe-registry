@@ -14,6 +14,7 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `safe_text.py` | every lane's log/template handling | guard: `tests/test_safe_text.py`; run before any DeepSeek log or 400 dump is read |
 | `agent-worktree.py` | every session that needs a scratch checkout (session start) | **a worker starts with `tools/agent-worktree.py new <slug>`** — it creates `agent/<slug>` in a per-session worktree under `${XDG_CACHE_HOME:-~/.cache}/omp/worktrees/<slug>` from a bare mirror of this repo, prints the `cd`, and never opens the shared clone's `.git/config`/index for write; `list`, `path <slug>`, `rm <slug> [--force]`; **landing a change pushes `agent/<slug>` from that worktree, never from this clone**; guarded by `tests/test_agent_worktree.py` |
 | `shared-clone-guard.py` | the session-start check on the operator's shared clone | exits non-zero with a one-line reason when the clone is off `main`/`master` or its worktree is dirty, so a worker's branch switch is caught before it strands peer edits; `git status` runs with `GIT_OPTIONAL_LOCKS=0` so the check never rewrites the shared index; guarded by the same test |
+| `install-shared-hooks.py` | a session that writes in the operator's shared clone (opt-in per clone) | installs `pre-commit` and `pre-push` hooks that run `shared-clone-guard.py`'s policy at the write: a commit or push is refused off `main`/`master` (`off-branch:<name>`) or with tracked edits left in the worktree (`dirty:<n> tracked paths`), naming the branch and the remedy (`git switch main`, or `tools/agent-worktree.py new <slug>`); inert in a linked worktree, never overwrites a foreign hook, `--check` states, `--remove` removes only its own; guarded by `tests/test_install_shared_hooks.py` |
 | `check-pr-body.py` | every PR description (`.github/pull_request_template.md`), run by `pr-body.yml` on open/synchronize/reopen/edit | requires the six `##` sections, a substantive `Verification` and at least one ticked checklist item; reads `--body-file` or stdin; guarded by `tests/test_check_pr_body.py` |
 | `skill-cites.py` | every skill that points at this tree (repo-scope `.omp/skills/*`, managed `~/.omp/agent/managed-skills/*` on demand) | resolves each `path:line`/`path:line-line` against `--repo` then `--extra-root` (repeatable), first root containing the path, and checks the anchor named beside it, YAML `name`/`description`, `autofactory`/`sparkrun` verbs in `--help`, and `skill://` self-names; exit 0 clean / 1 drift / 2 cannot run; `--json` for machines; `--fix` rewrites only a shifted line whose anchor is unique within +/-40 and prints each rewrite. `push-gate.py` runs it for **repo-scope skills only** (CI without `$HOME` skills passes); managed skills are checked with `tools/skill-cites.py --repo . --include-managed` on demand and by whoever changes the factory. Guarded by `tests/test_skill_cites.py` |
 | `pooling-bench.py` | `recipes/embed/` + `recipes/rerank/` | imports `synthetic_png.py` by sibling path; guarded by `tests/test_qwen3_vl_embeddings.py` |
@@ -121,6 +122,7 @@ kills the launcher pid as well as the task, so a launch abandoned there cannot o
 - [enable-io-uring.py / enable-io-uring.sh](#enable-io-uringpy--enable-io-uringsh)
 - [upgrade-picom.sh](#upgrade-picomsh)
 - [fleet-fence.py](#fleet-fencepy)
+- [Shared-clone hooks](#shared-clone-hooks)
 
 ## head-boot.sh
 
@@ -1947,3 +1949,13 @@ its write and prints each released node's new state, so "what will now be schedu
 answered from the daemon, not from the tool's optimism. Guarded by `tests/test_fleet_fence.py`,
 whose fake daemon pins every request and a failed-write control proves nothing local is touched.
 
+## Shared-clone hooks
+
+`tools/install-shared-hooks.py` is opt-in per clone (`--check` reports, `--remove` undoes). Its
+`pre-commit` and `pre-push` hooks refuse a write in the operator's shared clone when it is off
+`main`/`master` or tracked edits are left in the worktree, naming the branch, the reason
+(`off-branch:<name>`, `dirty:<n> tracked paths`) and the remedy: `git switch main`, or move the
+work to `tools/agent-worktree.py new <slug>`. `pre-commit` counts edits outside the index because
+the staged index is the commit being written; `pre-push` asks the guard, so it also refuses
+staged-but-uncommitted work. A linked worktree is untouched, a foreign hook is never overwritten or
+removed, and `--no-verify` is the owner's deliberate override.

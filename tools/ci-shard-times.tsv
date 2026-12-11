@@ -66,6 +66,7 @@ ms	tests	kind	unit
 103	10	module	tests.test_head_boot
 82	11	module	tests.test_humanizer_measure
 51	29	module	tests.test_ifm_recipes
+1100	11	module	tests.test_install_shared_hooks
 70	61	module	tests.test_k2_7b_recipes
 49	5	module	tests.test_labquant_ple_mod_classify
 177	17	module	tests.test_llamacpp_offload
