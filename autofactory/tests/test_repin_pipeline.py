@@ -839,8 +839,11 @@ class LinkedGroupTests(unittest.TestCase):
             "repin-arm.yaml",
             group={"pin": PIN, "members": ["item-link-b"]},
         )
-        res = self._measure(owner, _LegExecutor())
+        executor = _LegExecutor()
+        res = self._measure(owner, executor)
         self.assertTrue(res.measured, res.detail)
+        self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
+        self.assertEqual(len(executor.run_ids), 4)
         self.assertIsNotNone(res.receipt)
         gate = self.db.open_gate(
             res.item.id,
@@ -851,6 +854,16 @@ class LinkedGroupTests(unittest.TestCase):
         block = gate.details["repin"]
         self.assertNotIn("link_pin_mismatch", block)
         self.assertEqual(block["boot_receipt"], res.receipt.id)
+
+        # The member named by the owner's group block rides that receipt
+        # without booting a second measurement.
+        link_executor = _NoBootExecutor()
+        link_res = self._measure(
+            self._link("item-link-b", "repin-b.yaml"), link_executor
+        )
+        self.assertTrue(link_res.measured, link_res.detail)
+        self.assertEqual(link_executor.calls, 0)
+        self.assertEqual(link_res.receipt.id, res.receipt.id)
 
     def test_a_linked_card_whose_owner_is_missing_is_refused_by_perf_and_by_the_gate(
         self,
