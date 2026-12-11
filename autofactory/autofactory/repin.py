@@ -420,7 +420,9 @@ def evidence(db: Any, item: Any) -> dict[str, Any]:
 
     A linked card owns no boots: its block is the measurement owner's receipts,
     and only once the two pins are asserted equal in every field. A mismatch is
-    recorded in the block so the gate refuses by name instead of guessing.
+    recorded in the block so the gate refuses by name instead of guessing. A
+    card that carries a group but owns it (``is_linked`` false) is the
+    measurement owner and reports its own receipts.
     """
     spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
     block: dict[str, Any] = {}
@@ -428,7 +430,7 @@ def evidence(db: Any, item: Any) -> dict[str, Any]:
     if pin:
         block["pin"] = pin
     group = group_of(item)
-    if group:
+    if group and is_linked(item):
         owner_id = str(group.get("owner") or "").strip()
         owner = db.get_item(owner_id) if owner_id else None
         owner_pin = pin_of(owner) if owner is not None else None

@@ -263,7 +263,7 @@ class PreprodPinTests(unittest.TestCase):
                         "severity": "error",
                         "code": "british-spelling",
                         "line": 24,
-                        "message": "non-American spelling 'licence' in recipes/qwen4/repin-arm.yaml",
+                        "message": "non-American spelling 'license' in recipes/qwen4/repin-arm.yaml",
                     }
                 ]
             },
@@ -849,3 +849,38 @@ class LinkedGroupTests(unittest.TestCase):
         self.assertTrue(other_res.measured, other_res.detail)
         self.assertEqual(len(separate.run_ids), 4)
         self.assertEqual(len(shared.run_ids) + len(separate.run_ids), 8)
+
+    def test_the_promoted_owner_carrying_a_group_boots_like_any_owner(self) -> None:
+        # repin_ingest promotes the owner with pin+members and deliberately no
+        # "owner" key; that card must not be treated as a link.
+        owner = self._card("item-owner", "repin-arm.yaml", group={"pin": PIN, "members": []})
+        executor = _LegExecutor()
+        res = self._measure(owner, executor)
+        self.assertTrue(res.measured, res.detail)
+        self.assertEqual(len(executor.run_ids), 4)  # one same-window pair, like any owner
+        broken = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=owner.id)
+            if e.event_type == "item.repin_link_broken"
+        ]
+        self.assertEqual(broken, [])
+
+    def test_the_promoted_owners_ship_gate_carries_its_own_receipts(self) -> None:
+        owner = self._card("item-owner", "repin-arm.yaml", group={"pin": PIN, "members": []})
+        res = self._measure(owner, _LegExecutor())
+        self.assertTrue(res.measured, res.detail)
+        gate = self.db.open_gate(
+            owner.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship",
+            details={"recommendation": "ship"},
+        )
+        block = gate.details["repin"]
+        self.assertNotIn("link_pin_mismatch", block)
+        self.assertEqual(block["boot_receipt"], res.receipt.id)
+        report = resolve_owner_gates(
+            self.db,
+            {"post_fit": True, "ship_or_retire": True},
+            {"repin": True},
+        )
+        self.assertEqual([row["class"] for row in report["resolved"]], ["repin"])
