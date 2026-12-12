@@ -128,6 +128,7 @@ ms	tests	kind	unit
 325	14	module	tests.test_recipe_updates
 280	62	module	tests.test_refresh_sweep
 237	5	module	tests.test_reown_runtime_cache_mod
+700	12	module	tests.test_rightnow_drafter_prep_mod
 51359	224	module	tests.test_run_arm_tool
 166	9	class	tests.test_run_arm_tool.CacheInspectGate
 206	8	class	tests.test_run_arm_tool.ChatBenchInvocation
