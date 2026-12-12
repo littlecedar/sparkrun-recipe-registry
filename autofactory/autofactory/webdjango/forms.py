@@ -158,10 +158,14 @@ class LeaseReserveForm(_NodePicksForm):
 
 class ReleaseForm(forms.Form):
     reason = forms.CharField(max_length=500, required=False)
+    # The daemon decides whether removal needs it; the board only renders it.
+    confirm = forms.BooleanField(required=False)
 
 
 class FenceForm(_NodePicksForm):
-    workload = forms.CharField(max_length=200)
+    workload = forms.CharField(max_length=200, required=False)
+    # A shipped recipe from sparkrun's catalog; the daemon derives the record.
+    recipe = forms.CharField(max_length=300, required=False)
     reason = forms.CharField(max_length=500)
     # Optional typed workload record: what a gap must stop and restart.
     workload_kind = forms.ChoiceField(
@@ -175,6 +179,14 @@ class FenceForm(_NodePicksForm):
     workload_start = forms.CharField(max_length=500, required=False)
     workload_healthy_check = forms.CharField(max_length=500, required=False)
     workload_port = forms.IntegerField(required=False, min_value=1, max_value=65535)
+
+    def clean(self):
+        cleaned = super().clean()
+        if not str(cleaned.get("workload") or "").strip() and not str(
+            cleaned.get("recipe") or ""
+        ).strip():
+            self.add_error("workload", "name the workload or pick a shipped recipe")
+        return cleaned
 
     def workload_spec(self) -> dict[str, object] | None:
         kind = str(self.cleaned_data.get("workload_kind") or "").strip()
@@ -195,6 +207,14 @@ class FenceForm(_NodePicksForm):
                 else {}
             ),
         }
+
+
+class FenceCutoverForm(forms.Form):
+    """Record a shipped recipe replacement, then apply it now or at the next gap."""
+
+    recipe = forms.CharField(max_length=300)
+    apply = forms.ChoiceField(choices=(("next_gap", "Next Gap"), ("now", "Now")))
+    reason = forms.CharField(max_length=500, initial="record a recipe replacement")
 
 
 class FenceEditForm(forms.Form):

@@ -17,8 +17,10 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 from autofactory import __version__, budgets, dag, discovery_sources, escalation, estimates, gates, gc, roles, spend
+from autofactory import fenceworkload
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
+from autofactory.gaps import fence_removal_needs_confirmation, recipe_ref
 from autofactory.leases import LeaseManager, LeasePolicyError, reservation_priority
 from autofactory.omp_runner import TRUNCATION_MARKER, format_omp_progress
 from autofactory.logs import MAX_LINES, read_tail, read_tail_bytes
@@ -422,6 +424,7 @@ class FactoryAPI:
         roles_store: roles.RolesStore | None = None,
         budgets_configured: bool = False,
         gc_runner: Callable[[bool], dict[str, Any]] | None = None,
+        gap_cutover: Callable[[str], dict[str, Any]] | None = None,
         watch_runner: Callable[..., Any] | None = None,
         watch_escalator: Callable[[Any], dict[str, Any]] | None = None,
     ) -> None:
@@ -433,6 +436,7 @@ class FactoryAPI:
         self._review_trigger = review_trigger
         self._health_provider = health_provider
         self._gc_runner = gc_runner
+        self._gap_cutover = gap_cutover
         self._watch_runner = watch_runner
         self._watch_escalator = watch_escalator
         self.repo_dir = repo_dir
@@ -540,6 +544,41 @@ class FactoryAPI:
                 },
             )
         return ORIGIN_AGENT
+
+    def _recipe_spec(self, name: str) -> dict[str, Any]:
+        """The stored workload record for one listed recipe, resolved now.
+
+        The listing is re-run at submit, so a recipe that vanished from
+        sparkrun's catalog between the page load and the write is refused, and
+        the file's sha256 is computed from the tree this daemon serves.
+        """
+        clean = name.strip()
+        try:
+            entries = fenceworkload.sparkrun_catalog(self.repo_dir, refresh=True)
+        except fenceworkload.CatalogError as exc:
+            raise ValueError(f"catalog-unavailable: {exc}") from exc
+        entry = next((item for item in entries if item.name == clean), None)
+        if entry is None:
+            raise ValueError(f"recipe-not-listed: sparkrun no longer lists {clean}")
+        try:
+            revision = fenceworkload.recipe_sha256(self.repo_dir, entry.path)
+        except fenceworkload.RecipeGate as exc:
+            raise ValueError(f"recipe-not-in-tree: {exc.detail}") from exc
+        return {
+            "kind": "sparkrun",
+            "name": entry.name,
+            "recipe": entry.path,
+            "recipe_revision": revision,
+        }
+
+    def _fence_row(self, lease: Any, gaps: list[Any]) -> dict[str, Any]:
+        """One fence with the derived facts the board and the menu render."""
+        row = lease.to_dict()
+        row["recipe_status"] = fenceworkload.recipe_status_view(
+            self.repo_dir, lease.workload_spec
+        )
+        row["removal_needs_confirmation"] = fence_removal_needs_confirmation(lease, gaps)
+        return row
 
     def handle(
         self,
@@ -1731,12 +1770,22 @@ class FactoryAPI:
             ]
             return APIResponse(200, fleet)
 
+        if method == "GET" and path == "/api/recipes":
+            try:
+                entries = fenceworkload.sparkrun_catalog(self.repo_dir)
+            except fenceworkload.CatalogError as exc:
+                return APIResponse(
+                    400, {"error": "catalog-unavailable", "detail": str(exc)}
+                )
+            return APIResponse(200, {"recipes": [entry.to_dict() for entry in entries]})
+
         if method == "GET" and path == "/api/fences":
+            gaps = self.db.list_gaps()
             return APIResponse(
                 200,
                 {
                     "fences": [
-                        lease.to_dict()
+                        self._fence_row(lease, gaps)
                         for lease in self.db.list_leases(include_released=False)
                         if lease.purpose is LeasePurpose.FENCE
                     ]
@@ -1749,7 +1798,9 @@ class FactoryAPI:
                 raise NotFoundError(f"fence not found: {parts[2]!r}")
             if lease.purpose is not LeasePurpose.FENCE:
                 raise LeasePolicyError(f"lease {parts[2]!r} is not a fence")
-            return APIResponse(200, {"fence": lease.to_dict()})
+            return APIResponse(
+                200, {"fence": self._fence_row(lease, self.db.list_gaps())}
+            )
 
         if method == "POST" and path == "/api/fleet/probe":
             if self._fleet_prober is not None:
@@ -1847,11 +1898,18 @@ class FactoryAPI:
 
         if method == "POST" and path == "/api/fences":
             node_ids = [str(n) for n in data.get("node_ids", [])]
-            workload = str(data["workload"])
             reason = str(data["reason"])
             actor = str(data.get("actor", "operator"))
+            recipe = str(data.get("recipe") or "").strip()
             raw_spec = data.get("workload_spec")
             workload_spec = dict(raw_spec) if isinstance(raw_spec, dict) else None
+            if recipe:
+                if workload_spec is not None:
+                    raise ValueError("recipe-mixed: send a recipe or a workload_spec, not both")
+                workload_spec = self._recipe_spec(recipe)
+                workload = workload_spec["name"]
+            else:
+                workload = str(data["workload"])
             origin = self._lease_origin(data, headers, holder=actor, node_ids=node_ids)
             if self.leases is not None:
                 result = self.leases.fence(
@@ -1915,8 +1973,12 @@ class FactoryAPI:
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "fences" and method == "PATCH":
             fence_id = parts[2]
+            if "node_ids" in data:
+                raise ValueError(
+                    "nodes-changed: a fence edit never moves nodes; release and re-fence"
+                )
             # Nodes, kind, the workload label and the hold are not here and can
-            # never be changed by an edit.
+            # never be changed by an edit.  A recipe moves through the cutover.
             editable = (
                 "name",
                 "start_command",
@@ -1924,18 +1986,51 @@ class FactoryAPI:
                 "gone_check",
                 "healthy_check",
             )
-            allowed = set(editable) | {"reason", "actor"}
+            allowed = set(editable) | {"reason", "actor", "recipe", "apply"}
             refused = sorted(set(data) - allowed)
             if refused:
                 raise ValueError(
                     "a fence edit changes only its workload name and recorded "
-                    "checks/commands; "
+                    "checks/commands, or records a recipe replacement; "
                     f"refusing {', '.join(refused)} (nodes, workload kind/label and "
                     "the hold never change)"
                 )
             reason = str(data.get("reason") or "").strip()
             if not reason:
                 raise ValueError("a fence edit requires a non-empty reason")
+            actor = str(data.get("actor") or "operator")
+            recipe = str(data.get("recipe") or "").strip()
+            apply_mode = str(data.get("apply") or "").strip()
+            if recipe or apply_mode:
+                if apply_mode and apply_mode not in ("now", "next_gap"):
+                    raise ValueError(f"apply must be now or next_gap: {apply_mode!r}")
+                if recipe:
+                    spec = self._recipe_spec(recipe)
+                    cutover = fenceworkload.pending_cutover(
+                        spec["recipe"],
+                        spec["recipe_revision"],
+                        apply=apply_mode or "next_gap",
+                    )
+                else:
+                    cutover = dict(self.db.get_pending_cutover(fence_id))
+                    if not cutover:
+                        raise ValueError(
+                            "replacement-required: record a recipe before applying it"
+                        )
+                    cutover["apply"] = apply_mode
+                if apply_mode == "now" and self._gap_cutover is None:
+                    raise ValueError(
+                        "cutover-unavailable: this daemon has no gap runner wired"
+                    )
+                # The pending row is durable before anything stops, so a crash
+                # resumes on the next sweep or a retried Now.
+                lease = self.db.set_pending_cutover(
+                    fence_id, cutover, actor=actor, reason=reason
+                )
+                result: dict[str, Any] = {"fence": self._fence_row(lease, self.db.list_gaps())}
+                if apply_mode == "now":
+                    result["cutover"] = self._gap_cutover(fence_id)  # type: ignore[misc]
+                return APIResponse(200, result)
             edits = {field: data.get(field) for field in editable if field in data}
             if not edits:
                 raise ValueError(
@@ -1945,10 +2040,10 @@ class FactoryAPI:
             lease = self.db.update_fence_commands(
                 fence_id,
                 reason=reason,
-                actor=str(data.get("actor") or "operator"),
+                actor=actor,
                 **edits,
             )
-            return APIResponse(200, {"fence": lease.to_dict()})
+            return APIResponse(200, {"fence": self._fence_row(lease, self.db.list_gaps())})
 
         if method == "POST" and path == "/api/gaps":
             # create_gap refuses fail-closed; handle() maps GapValidationError to a
@@ -2727,7 +2822,11 @@ class FactoryAPI:
 
     def get_fleet(self) -> dict[str, Any]:
         nodes = [n.to_dict() for n in self.db.list_nodes()]
-        leases = [le.to_dict() for le in self.db.list_active_leases()]
+        gaps = self.db.list_gaps()
+        leases = [
+            self._fence_row(le, gaps) if le.purpose is LeasePurpose.FENCE else le.to_dict()
+            for le in self.db.list_active_leases()
+        ]
         now = time.time()
         if self.leases is not None:
             pending = self.leases.pending_reservations(now=now)

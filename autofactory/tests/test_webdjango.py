@@ -7067,6 +7067,10 @@ class BoardFenceInProcessTests(unittest.TestCase):
         page = self.client.get("/board/fleet/").content.decode("utf-8")
         self.assertIn(fence.id, page)
         self.assertIn("qa-test", page)
+        # No repo_dir on this bare API, so the catalog cannot answer: the menu
+        # reports it and the create submit is disabled rather than guessed.
+        self.assertIn("Recipe catalog unavailable", page)
+        self.assertIn("disabled", page)
         self.assertEqual(self.db.list_fence_audit_log()[-1].action, FenceAction.FENCE)
 
         released = self.client.post(f"/board/fences/{fence.id}/unfence/", {})
@@ -7075,10 +7079,10 @@ class BoardFenceInProcessTests(unittest.TestCase):
         entry = self.db.list_fence_audit_log()[-1]
         self.assertEqual(entry.action, FenceAction.UNFENCE)
         self.assertEqual(entry.node_ids, ("node-33",))
-        self.assertTrue(entry.forced)
+        self.assertFalse(entry.forced, "a plain command fence needs no confirmation")
         self.assertNotIn(fence.id, self.client.get("/board/fleet/").content.decode("utf-8"))
 
-    def test_production_fence_unfenced_by_force_button(self) -> None:
+    def test_a_command_fence_unfences_without_force(self) -> None:
         created = self.client.post(
             "/board/fences/create/",
             {"node_ids": "node-32", "workload": "production-serve", "reason": "prod"},
@@ -7089,7 +7093,7 @@ class BoardFenceInProcessTests(unittest.TestCase):
         self.assertEqual(released.status_code, 302)
         entry = self.db.list_fence_audit_log()[-1]
         self.assertEqual(entry.action, FenceAction.UNFENCE)
-        self.assertTrue(entry.forced)
+        self.assertFalse(entry.forced, "the label alone is never evidence")
 
     def test_unknown_node_and_fence_refusals(self) -> None:
         created = self.client.post(

@@ -41,8 +41,8 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `events prune` | `--progress-days PROGRESS_DAYS` `--include-evidence` `--keep-days KEEP_DAYS` `--dry-run` `--yes` | write |
 | `events recent` | `--limit LIMIT` `--entity-type ENTITY_TYPE` `--entity-id ENTITY_ID` `--event-type EVENT_TYPE` `--search SEARCH` | read |
 | `export` | `--format FMT` `--output OUTPUT` | read |
-| `fleet fence-edit` | `lease_id` `--name NAME` `--start-command START_COMMAND` `--stop-command STOP_COMMAND` `--gone-check GONE_CHECK` `--healthy-check HEALTHY_CHECK` `--reason REASON!` | write |
-| `fleet fence` | `nodes` `--workload WORKLOAD!` `--reason REASON!` `--workload-kind WORKLOAD_KIND` `--workload-name WORKLOAD_NAME` `--workload-stop WORKLOAD_STOP` `--workload-gone-check WORKLOAD_GONE_CHECK` `--workload-start WORKLOAD_START` `--workload-healthy-check WORKLOAD_HEALTHY_CHECK` `--workload-port WORKLOAD_PORT` | write |
+| `fleet fence-edit` | `lease_id` `--name NAME` `--start-command START_COMMAND` `--stop-command STOP_COMMAND` `--gone-check GONE_CHECK` `--healthy-check HEALTHY_CHECK` `--recipe RECIPE` `--apply APPLY` `--reason REASON!` | write |
+| `fleet fence` | `nodes` `--workload WORKLOAD` `--recipe RECIPE` `--reason REASON!` `--workload-kind WORKLOAD_KIND` `--workload-name WORKLOAD_NAME` `--workload-stop WORKLOAD_STOP` `--workload-gone-check WORKLOAD_GONE_CHECK` `--workload-start WORKLOAD_START` `--workload-healthy-check WORKLOAD_HEALTHY_CHECK` `--workload-port WORKLOAD_PORT` | write |
 | `fleet gap add` | `--fence FENCE!` `--start START!` `--end END!` `--reason REASON!` `--creator CREATOR` `--days DAYS` `--from RECUR_START` `--to RECUR_END` `--tz TIMEZONE` `--until RECUR_UNTIL` | write |
 | `fleet gap cancel` | `gap_id` `--reason REASON` | write |
 | `fleet gap list` | — | read |
@@ -140,6 +140,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | GET | `/api/receipts/{id}/files` | autofactory/api.py::_dispatch[receipts] | no |
 | GET | `/api/receipts/{id}` | autofactory/api.py::_dispatch[receipts] | no |
 | GET | `/api/receipts` | autofactory/api.py::_dispatch | no |
+| GET | `/api/recipes` | autofactory/api.py::_dispatch | no |
 | GET | `/api/roles` | autofactory/api.py::_dispatch | no |
 | GET | `/api/runs/{id}/log` | autofactory/api.py::_dispatch[runs] | no |
 | GET | `/api/scheduled-tasks` | autofactory/api.py::_dispatch | no |
@@ -203,6 +204,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/discovery/sources/add/` | `board_discovery_source_add` | `discovery_source_add` autofactory/webdjango/views.py::discovery_source_add | required | write |
 | `/board/events/` | `board_events` | `board_events` autofactory/webdjango/views.py::board_events | — | read |
 | `/board/export/` | `board_export` | `export_view` autofactory/webdjango/views.py::export_view | — | read |
+| `/board/fences/<str:lease_id>/cutover/` | `board_fence_cutover` | `fence_cutover` autofactory/webdjango/views.py::fence_cutover | required | write |
 | `/board/fences/<str:lease_id>/edit/` | `board_fence_edit` | `fence_edit` autofactory/webdjango/views.py::fence_edit | required | write |
 | `/board/fences/<str:lease_id>/unfence/` | `board_fence_unfence` | `fence_unfence` autofactory/webdjango/views.py::fence_unfence | required | write |
 | `/board/fences/create/` | `board_fence_create` | `fence_create` autofactory/webdjango/views.py::fence_create | required | write |
@@ -354,7 +356,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | `support` | `/board/support/` | `technical_page` autofactory/webdjango/views.py::technical_page | Technical support queue and its episodes | Work: Technical Support | `GET /api/items?track=support` | read |
 | `shipped` | `/board/shipped/` | `shipped_page` autofactory/webdjango/views.py::shipped_page | Recently shipped and retired items | Ship: Shipped | `GET /api/items?track=support`, `GET /api/shipped` | read |
 | `pull_requests` | `/board/pull-requests/` | `pull_requests_page` autofactory/webdjango/views.py::pull_requests_page | Open factory PRs, CI state and merge readiness | Ship: Pull Requests | `GET /api/prs`, `GET /api/prs/live?persist=1` | read |
-| `fleet` | `/board/fleet/` | `fleet_page` autofactory/webdjango/views.py::fleet_page | Node inventory, leases, reservations, fences and gaps | Operate: WOPR Fleet | `GET /api/fleet` | read |
+| `fleet` | `/board/fleet/` | `fleet_page` autofactory/webdjango/views.py::fleet_page | Node inventory, leases, reservations, fences and gaps | Operate: WOPR Fleet | `GET /api/fleet`, `GET /api/recipes` | read |
 | `scheduled` | `/board/scheduled/` | `scheduled_page` autofactory/webdjango/views.py::scheduled_page | Scheduled task rows: cadence, last outcome, controls | Operate: Scheduled | `GET /api/scheduled-tasks` | read |
 | `watch` | `/board/watch/` | `watch_page` autofactory/webdjango/views.py::watch_page | Persisted watch findings, suppressions and escalations | Operate: Watch | `GET /api/watch?state=…` | read |
 | `receipts` | `/board/receipts/` | `receipts_page` autofactory/webdjango/views.py::receipts_page | Performance receipts and their log tails | Operate: Receipts | `GET /api/receipts?include_drained=…` | read |
@@ -419,7 +421,7 @@ repository root unless the docstring says otherwise.
 | `tools/engine-exit-capture.sh` | engine-exit-capture.sh <capture-dir> <max-seconds> [label-filter] |
 | `tools/ensure-sparkrun-plugins.py` | Keep the registry's plugin distribution in the sparkrun tool venv. |
 | `tools/eval-suite.py` | The standard evaluation suite for a live sparkrun serve (SOP). |
-| `tools/fleet-fence.py` | Declare which fleet nodes may be used and which are reserved for production. |
+| `tools/fleet-fence.py` | Declare which fleet nodes may be used and which are reserved for a shipped serve. |
 | `tools/forecast-bench.py` | Scorer for probabilistic forecasts -- the instrument the Timestral arm is gated on. |
 | `tools/forecast-fixtures.py` | Committed forecast fixtures for the Timestral probe (tools/forecast-bench.py). |
 | `tools/gate-37111-design.md` | `gate-37111.py` — design memo (W4 / `recipes/qwen4`) |

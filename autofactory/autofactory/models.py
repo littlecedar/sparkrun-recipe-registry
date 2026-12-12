@@ -624,6 +624,8 @@ class Lease:
     workload: str = ""
     # The fence's typed workload record (kind, stop/start commands, evidence).
     workload_spec: dict[str, Any] = field(default_factory=dict)
+    # A recorded recipe replacement awaiting its next gap (or an immediate apply).
+    pending_cutover: dict[str, Any] = field(default_factory=dict)
     reason: str = ""
     window_name: str = ""
     guardrail_proof: tuple[dict[str, Any], ...] = ()
@@ -656,6 +658,7 @@ class Lease:
             "permanent": self.permanent,
             "workload": self.workload,
             "workload_spec": dict(self.workload_spec),
+            "pending_cutover": dict(self.pending_cutover),
             "reason": self.reason,
             "window_name": self.window_name,
             "guardrail_proof": list(self.guardrail_proof),

@@ -37,6 +37,7 @@ from autofactory.autonomy import (
 )
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
+from autofactory.fenceworkload import CUTOVER_GATE_TEXT
 from autofactory.gates import classify_gate, gate_tier
 from autofactory.spend import (
     HISTORY_RANGES,
@@ -986,6 +987,12 @@ def _gap_fences(fleet: dict[str, Any]) -> list[dict[str, Any]]:
                 "id": lease.get("id"),
                 "node_ids": lease.get("node_ids") or [],
                 "workload": lease.get("workload") or "",
+                "recipe": (lease.get("workload_spec") or {}).get("recipe", ""),
+                "recipe_status": lease.get("recipe_status"),
+                "pending_cutover": lease.get("pending_cutover") or {},
+                "removal_needs_confirmation": bool(
+                    lease.get("removal_needs_confirmation")
+                ),
                 "bookings": [
                     {
                         "window": _gap_window(gap),
@@ -1020,6 +1027,14 @@ def _render_fleet(
     gap_fences = _gap_fences(fleet)
     _gap_attach_forms(gap_fences, fleet, gap_form)
     gap_rows = _gap_rows(fleet)
+    # The menu is sparkrun's own catalog, read through the daemon's API; a
+    # catalog that cannot answer leaves the form disabled rather than guessing.
+    recipe_menu: list[dict[str, Any]] = []
+    catalog_error = ""
+    try:
+        recipe_menu = _call("GET", "/api/recipes").get("recipes") or []
+    except BoardAPIError as exc:
+        catalog_error = exc.detail
     return _render(
         request,
         "fleet.html",
@@ -1032,6 +1047,9 @@ def _render_fleet(
         gap_fences=gap_fences,
         gap_rows=gap_rows,
         message=message,
+        recipe_menu=recipe_menu,
+        catalog_error=catalog_error,
+        cutover_gate_text=CUTOVER_GATE_TEXT,
     )
 
 
@@ -2434,14 +2452,25 @@ def fence_create(request):
     form = forms.FenceForm(request.POST, nodes=_fleet_node_choices())
     if not form.is_valid():
         return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
+    recipe = str(form.cleaned_data.get("recipe") or "").strip()
     body: dict[str, object] = {
         "node_ids": form.cleaned_data["node_ids"],
-        "workload": form.cleaned_data["workload"],
         "reason": form.cleaned_data["reason"],
     }
-    spec = form.workload_spec()
-    if spec is not None:
-        body["workload_spec"] = spec
+    if recipe:
+        if form.workload_spec() is not None:
+            return _render_fleet(
+                request,
+                status=400,
+                form=form,
+                api_error="a recipe fence derives its workload; drop the typed record",
+            )
+        body["recipe"] = recipe
+    else:
+        body["workload"] = form.cleaned_data["workload"]
+        spec = form.workload_spec()
+        if spec is not None:
+            body["workload_spec"] = spec
     body["origin"] = "operator"
     try:
         token = get_factory_api().db.mint_operator_token(
@@ -2469,7 +2498,34 @@ def fence_unfence(request, lease_id: str):
         _call(
             "DELETE",
             "/api/fences",
-            {"lease_id": lease_id, "reason": reason, "force": True},
+            {
+                "lease_id": lease_id,
+                "reason": reason,
+                "force": bool(form.cleaned_data.get("confirm")),
+            },
+        )
+    except BoardAPIError as exc:
+        return _render_fleet(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_fleet"))
+
+
+def fence_cutover(request, lease_id: str):
+    """Record a shipped recipe replacement, then apply it now or at the next gap."""
+    if request.method != "POST":
+        return redirect("board_fleet")
+    form = forms.FenceCutoverForm(request.POST)
+    if not form.is_valid():
+        return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
+    try:
+        _call(
+            "PATCH",
+            f"/api/fences/{quote(lease_id)}",
+            {
+                "recipe": form.cleaned_data["recipe"],
+                "apply": form.cleaned_data["apply"],
+                "reason": form.cleaned_data["reason"],
+                "actor": "operator",
+            },
         )
     except BoardAPIError as exc:
         return _render_fleet(request, status=400, form=form, api_error=exc.detail)

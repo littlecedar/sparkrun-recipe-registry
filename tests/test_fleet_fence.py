@@ -75,6 +75,7 @@ class FakeFactory:
         self.calls: list[tuple[str, str, dict | None]] = []
         self.operator_headers: list[str | None] = []
         self.fail = 0
+        self.fail_delete = 0
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -101,8 +102,9 @@ class FakeFactory:
                 outer.operator_headers.append(self.headers.get("X-Autofactory-Operator"))
                 if outer.fail:
                     return self._reply(outer.fail, {"detail": "daemon down"})
-                record = fence_record(body["node_ids"], body["workload"], body["reason"],
-                                      body["actor"])
+                record = fence_record(body["node_ids"],
+                                      body.get("workload") or body.get("recipe", ""),
+                                      body["reason"], body["actor"])
                 outer.state["leases"].append(record)
                 outer.state["fence_audit_log"].append({"action": "fence", **record})
                 self._reply(201, {"fence": record})
@@ -110,8 +112,9 @@ class FakeFactory:
             def do_DELETE(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.calls.append(("DELETE", self.path, body))
-                if outer.fail:
-                    return self._reply(outer.fail, {"detail": "daemon down"})
+                if outer.fail or outer.fail_delete:
+                    return self._reply(outer.fail or outer.fail_delete,
+                                       {"detail": "daemon down"})
                 wanted = sorted(body["node_ids"])
                 gone = [lease for lease in outer.state["leases"]
                         if lease.get("purpose") == "fence"
@@ -119,6 +122,13 @@ class FakeFactory:
                 outer.state["leases"] = [lease for lease in outer.state["leases"]
                                          if lease not in gone]
                 self._reply(200, {"fence": gone[0] if gone else {}})
+
+            def do_PATCH(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.calls.append(("PATCH", self.path, body))
+                if outer.fail:
+                    return self._reply(outer.fail, {"detail": "daemon down"})
+                self._reply(200, {"fence": {"pending_cutover": body}})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -281,14 +291,31 @@ class Fence(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("nothing is fenced", err)
 
-    def test_release_refuses_a_production_fence_without_force(self):
+    def test_release_surfaces_the_daemons_forced_refusal_verbatim(self):
         self.factory.state["leases"] = [fence_record(["node-30"], "production Aneda serve",
                                                      "serve online")]
+        self.factory.fail_delete = 409
         rc, _, err = self.tool("release", "node-30")
         self.assertEqual(rc, 2)
-        self.assertEqual([call for call in self.factory.calls if call[0] != "GET"], [])
-        self.assertIn("production", err)
-        self.assertIn("--force", err)
+        self.assertIn("daemon down", err)
+        deletes = [body for method, _, body in self.factory.calls if method == "DELETE"]
+        self.assertFalse(deletes[0]["force"], "no local rule invents --force")
+
+    def test_fence_with_recipe_posts_the_name_and_no_workload(self):
+        rc, _, err = self.tool("fence", "node-30", "--recipe",
+                               "@littlecedar/arm", "--reason", "shipped serve")
+        self.assertEqual(rc, 0, err)
+        posts = [body for method, _, body in self.factory.calls if method == "POST"]
+        self.assertEqual(posts[0]["recipe"], "@littlecedar/arm")
+        self.assertNotIn("workload", posts[0])
+
+    def test_cutover_patches_the_recipe_and_the_apply_mode(self):
+        rc, _, err = self.tool("cutover", "lease-node-30", "--recipe",
+                               "@littlecedar/arm2", "--now", "--reason", "repinned")
+        self.assertEqual(rc, 0, err)
+        patches = [body for method, _, body in self.factory.calls if method == "PATCH"]
+        self.assertEqual(patches[0]["recipe"], "@littlecedar/arm2")
+        self.assertEqual(patches[0]["apply"], "now")
 
     def test_release_passes_force_through(self):
         self.factory.state["leases"] = [fence_record(["node-30"], "production Aneda serve",

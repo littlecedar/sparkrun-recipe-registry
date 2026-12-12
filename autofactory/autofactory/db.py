@@ -28,8 +28,10 @@ from typing import Any, Callable, Iterator, Mapping
 from .config import FleetConfig
 from . import repin
 from .gaps import (
+    fence_removal_needs_confirmation,
     gap_has_future_window,
     gap_lifts,
+    recipe_ref,
     validate_gap,
     validate_workload,
     window_at,
@@ -88,7 +90,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -361,6 +363,7 @@ CREATE TABLE IF NOT EXISTS leases (
   permanent INTEGER NOT NULL DEFAULT 0 CHECK(permanent IN (0,1)),
   workload TEXT NOT NULL DEFAULT '',
   workload_json TEXT NOT NULL DEFAULT '',
+  pending_cutover_json TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL DEFAULT '',
   window_name TEXT NOT NULL DEFAULT '',
   guardrail_proof_json TEXT NOT NULL DEFAULT '[]',
@@ -888,6 +891,11 @@ def _row_to_lease(row: sqlite3.Row) -> Lease:
         permanent=bool(row["permanent"]),
         workload=row["workload"],
         workload_spec=_load_json_dict(row["workload_json"]),
+        pending_cutover=(
+            _load_json_dict(row["pending_cutover_json"])
+            if "pending_cutover_json" in row.keys()
+            else {}
+        ),
         reason=row["reason"],
         window_name=row["window_name"],
         guardrail_proof=tuple(_load_json_list(row["guardrail_proof_json"])),
@@ -1600,6 +1608,10 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE leases ADD COLUMN workload_json TEXT NOT NULL DEFAULT ''"
                 )
+            if "pending_cutover_json" not in lease_cols:
+                c.execute(
+                    "ALTER TABLE leases ADD COLUMN pending_cutover_json TEXT NOT NULL DEFAULT ''"
+                )
             stage_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(stage_runs)").fetchall()
             }
@@ -1947,6 +1959,13 @@ class FactoryDB:
                         f"{backfilled} transport-interrupted failed gap(s)",
                     ),
                 )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (30, now_iso, "add leases.pending_cutover_json for fence recipe cutovers"),
+            )
 
     def close_thread_connection(self) -> None:
         """Close only the current thread's cached connection (request threads)."""
@@ -6142,6 +6161,168 @@ class FactoryDB:
             updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
             return _row_to_lease(updated)
 
+    def get_pending_cutover(self, lease_id: str) -> dict[str, Any]:
+        """The recorded recipe replacement on one fence, or ``{}``."""
+        lease = self.get_lease(lease_id)
+        if lease is None:
+            raise NotFoundError(f"lease not found: {lease_id!r}")
+        return dict(lease.pending_cutover)
+
+    def set_pending_cutover(
+        self,
+        lease_id: str,
+        cutover: Mapping[str, Any] | None,
+        *,
+        actor: str = "operator",
+        reason: str = "",
+    ) -> Lease:
+        """Record (or clear, with ``None``) the replacement a fence will cut over to.
+
+        A recipe change never restarts a serve inline: this row is the whole
+        write, and ``apply_fence_cutover`` (or the next gap's stop) consumes it.
+        """
+        clean_actor = actor.strip()
+        if not clean_actor:
+            raise ValueError("a cutover requires a non-empty actor")
+        payload: dict[str, Any] = {}
+        if cutover is not None:
+            recipe = str(cutover.get("recipe") or "").strip()
+            revision = str(cutover.get("recipe_revision") or "").strip()
+            apply = str(cutover.get("apply") or "next_gap").strip()
+            if apply not in ("now", "next_gap"):
+                raise ValueError(f"cutover apply must be now or next_gap: {apply!r}")
+            spec = validate_workload(
+                {
+                    "kind": "sparkrun",
+                    "name": recipe_ref(recipe),
+                    "recipe": recipe,
+                    "recipe_revision": revision,
+                }
+            )
+            payload = {
+                "recipe": spec["recipe"],
+                "recipe_revision": spec["recipe_revision"],
+                "apply": apply,
+            }
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"lease not found: {lease_id!r}")
+            lease = _row_to_lease(row)
+            if lease.purpose is not LeasePurpose.FENCE:
+                raise ConflictError(f"lease {lease_id!r} is not a fence")
+            if lease.released_at:
+                raise ConflictError(f"fence {lease_id!r} is already released")
+            cur = conn.execute(
+                "UPDATE leases SET pending_cutover_json = ? "
+                "WHERE id = ? AND released_at = ''",
+                (_dump_json(payload), lease_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent cutover on fence {lease_id!r}")
+            self._insert_event(
+                conn,
+                "fence",
+                lease_id,
+                "fence.cutover_pending" if payload else "fence.cutover_cleared",
+                clean_actor,
+                {"pending_cutover": payload, "reason": reason.strip()},
+            )
+            updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            return _row_to_lease(updated)
+
+    def apply_fence_cutover(
+        self,
+        lease_id: str,
+        *,
+        actor: str,
+        reason: str,
+    ) -> Lease:
+        """Rewrite a fence onto its recorded replacement in one transaction.
+
+        The stored recipe, its approval revision, the derived name and the
+        display workload all move together; the pending row is cleared and the
+        before/after pair lands in the append-only fence audit log.
+        """
+        clean_actor = actor.strip()
+        clean_reason = reason.strip()
+        if not clean_actor:
+            raise ValueError("a cutover requires a non-empty actor")
+        if not clean_reason:
+            raise ValueError("a cutover requires a non-empty reason")
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"lease not found: {lease_id!r}")
+            lease = _row_to_lease(row)
+            if lease.purpose is not LeasePurpose.FENCE:
+                raise ConflictError(f"lease {lease_id!r} is not a fence")
+            if lease.released_at:
+                raise ConflictError(f"fence {lease_id!r} is already released")
+            pending = dict(lease.pending_cutover)
+            if not pending:
+                raise ConflictError(
+                    f"fence {lease_id!r} has no recorded replacement to apply"
+                )
+            recipe = str(pending.get("recipe") or "").strip()
+            revision = str(pending.get("recipe_revision") or "").strip()
+            new_spec = validate_workload(
+                {
+                    "kind": "sparkrun",
+                    "name": recipe_ref(recipe),
+                    "recipe": recipe,
+                    "recipe_revision": revision,
+                }
+            )
+            if lease.workload_spec.get("port") is not None:
+                new_spec["port"] = lease.workload_spec["port"]
+            before = {
+                "recipe": lease.workload_spec.get("recipe", ""),
+                "recipe_revision": lease.workload_spec.get("recipe_revision", ""),
+                "name": lease.workload_spec.get("name", ""),
+                "workload": lease.workload,
+            }
+            after = {
+                "recipe": new_spec["recipe"],
+                "recipe_revision": new_spec["recipe_revision"],
+                "name": new_spec["name"],
+                "workload": new_spec["name"],
+            }
+            cur = conn.execute(
+                "UPDATE leases SET workload_json = ?, workload = ?, pending_cutover_json = '' "
+                "WHERE id = ? AND released_at = ''",
+                (_dump_json(new_spec), new_spec["name"], lease_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent cutover on fence {lease_id!r}")
+            conn.execute(
+                """
+                INSERT INTO fence_audit_log (
+                  ts, action, actor, node_ids_json, workload, reason, forced,
+                  lease_id, detail_json
+                ) VALUES (?, 'edit', ?, ?, ?, ?, 0, ?, ?)
+                """,
+                (
+                    utc_now_iso(),
+                    clean_actor,
+                    _dump_json(list(lease.node_ids)),
+                    new_spec["name"],
+                    clean_reason,
+                    lease_id,
+                    _dump_json({"fields": ["recipe"], "before": before, "after": after}),
+                ),
+            )
+            self._insert_event(
+                conn,
+                "fence",
+                lease_id,
+                "fence.cutover_applied",
+                clean_actor,
+                {"before": before, "after": after, "reason": clean_reason},
+            )
+            updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            return _row_to_lease(updated)
+
     def release_lease(
         self,
         lease_id: str,
@@ -6189,6 +6370,11 @@ class FactoryDB:
                         f"{live[0].state.value}; the gap must finish its drain and "
                         "restart the protected workload before the fence can be removed"
                     )
+                if not forced and fence_removal_needs_confirmation(lease, gaps):
+                    raise ConflictError(
+                        f"removing fence {lease_id!r} requires forced=True (--force): it "
+                        "holds a shipped-recipe serve or a booked gap window"
+                    )
                 for gap in gaps:
                     if gap.is_cancelled:
                         continue
@@ -6206,16 +6392,6 @@ class FactoryDB:
                         detail="unfenced",
                         actor=clean_actor,
                     )
-
-            if (
-                lease.purpose is LeasePurpose.FENCE
-                and lease.workload.lower().startswith("production")
-                and not forced
-            ):
-                raise ConflictError(
-                    f"removing production fence {lease_id!r} (workload={lease.workload!r}) "
-                    "requires forced=True (--force)"
-                )
 
             cur = conn.execute(
                 """

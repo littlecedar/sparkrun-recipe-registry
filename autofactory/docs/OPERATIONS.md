@@ -693,6 +693,36 @@ matches the recorded target, the row reads `updated <old>-><new>`, and the log l
 `max_attempts_per_head` the task records one `self_deploy_failed` event naming the head and the
 deploy's last lines and refuses further attempts for that head until a new head is pending.
 
+## 6g. Fence recipes and the cutover gate
+
+A fence may select a shipped arm instead of free-text commands: `autofactory fleet fence <node>...
+--recipe @littlecedar/<name> --reason "<why>"` (or `tools/fleet-fence.py fence ... --recipe`).
+The stored workload record is `{"kind":"sparkrun","name":"@littlecedar/<name>",
+"recipe":"recipes/<lane>/<file>.yaml","recipe_revision":"<sha256 of the file bytes>"}`; it
+carries **no commands** — stop, start and the health/gone checks are derived from the recipe at
+every use, on the fence's own hosts. `recipe-mixed` refuses a record that also carries commands.
+
+The menu is sparkrun's own catalog: the daemon runs `sparkrun recipe list --registry littlecedar
+--json` (its own `$HOME`), keeps `@littlecedar/` names whose `file` does not start `zz-`, and maps
+each clone path onto `recipes/...` in `paths.repo_dir`. A non-zero exit, unparsable JSON, or an
+empty menu is `400 catalog-unavailable` with sparkrun's stderr tail; there is no filesystem
+fallback, and the board disables the form while the catalog cannot answer.
+
+The stored revision is the approval watermark. Any drift — the file missing, archived, or its
+sha256 changed (a container digest or model pin moved) — raises the gate whose exact text is
+`RECIPE IN FENCE WILL BE REPLACED`. Drift never stops a running serve; the next start refuses with
+`cutover-pending` and the gap fails with the gate open. The operator records a replacement from
+the menu; **an edit is a cutover, never an inline restart**: it writes
+`leases.pending_cutover_json` (`apply: next_gap`, or `now`). `Next Gap` applies after the gap's
+stop has been proven, and `Now` stops, rewrites, restarts and health-checks immediately. One
+transaction (`apply_fence_cutover`) rewrites recipe/revision/name/display, audits before/after in
+`fence_audit_log`, and clears the pending row; the successful start's `closed` gap audit detail
+names the booted `recipe=<path>@<sha>`.
+
+Removing a fence needs `--force` when it holds a recipe serve or any non-cancelled gap. The rule
+is derived from the daemon's own rows (not a display label): `release --force` /
+`autofactory fleet unfence --force`, and the board's confirmation checkbox.
+
 ## 7. Versioning & Releases
 
 - Check the running build with `./autofactory/bin/autofactory --version`; the
