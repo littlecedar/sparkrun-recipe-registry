@@ -42,10 +42,10 @@ rope); the 7B was measured serving a **176,045-token** prompt at the 512K config
 Dense 0.9B (body 0.98B + 98.7M lm_head, `model_params: 1.08B`), single node, **TP=1**,
 131072-token context (the model's hard YaRN ceiling), no mods.
 
-- **repo id** `IFM/K2-Horizon-0.9B`, SHA-pinned at `383cb66347be…`.
+- **repo id** `IFM/K2-Horizon-0.9B`, SHA-pinned at `6b4f28e81b8a…`.
 - **flags** `--attention-backend flashinfer`, `--dtype bfloat16` (spelled, not `auto` —
   the config declares `float32`), `--kv-cache-dtype auto`, `--chunked-prefill-size 4096`.
-- **memory** weights 2.16 GB; `gpu_memory_utilization: 0.85`, `max_num_seqs: 64`
+- **memory** weights 2.16 GB; `gpu_memory_utilization: 0.78`, `max_num_seqs: 64`
   (a CPU/scheduler limit, not a memory one — a full 131k sequence is ~7.0 GiB and the
   pool spans ~14 of them).
 - **tuning** `gpu_memory_utilization` is overridable (`-o gpu_memory_utilization=0.30`): the

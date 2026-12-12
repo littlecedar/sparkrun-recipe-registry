@@ -88,11 +88,16 @@ ENGINE_PLACEHOLDERS = {"model", "model_path", "host", "port"}
 # older than this does not know what K2HorizonForCausalLM is.
 MIN_SGLANG = (0, 5, 20)
 
-# VERIFIED from the HF API 2026-10-14.  The re-pin moved only the card and the
-# two chat templates; the weight shard, tokenizer and config.json are
-# byte-identical to the previous pin.  A recipe drifting from this value would be
-# a different checkpoint than the one the lane re-measured against.
-MODEL_REVISION = "383cb66347be4d361138e8157c2f8779b7440752"
+# VERIFIED from the HF API.  The arms are pinned separately: each recipe must
+# serve the checkpoint its own evidence was measured against, so one shared SHA
+# would be wrong.  The base arm was re-pinned 2026-12-12; that delta touches only
+# non-weight files (LICENSE, LICENSE.txt, README.md), so the weights are
+# byte-identical and its 2026-10-15 ladder still applies.  The UNO arm keeps its
+# 2026-10-14 pin (card and two chat templates only; weight shard, tokenizer and
+# config.json byte-identical) -- the weights its mod adapter was trained against.
+MODEL_REVISION = "6b4f28e81b8a77c8b44465a93a452eea198d4ceb"          # base, 2026-12-12
+UNO_MODEL_REVISION = "383cb66347be4d361138e8157c2f8779b7440752"      # UNO, 2026-10-14
+EXPECTED_PINS = {BASE_09B: MODEL_REVISION, UNO_09B: UNO_MODEL_REVISION}
 
 
 # ---------------------------------------------------------------------------
@@ -447,8 +452,9 @@ class RevisionReachesEngine(unittest.TestCase):
     def test_pin_matches_the_remeasured_checkpoint(self):
         for path in ALL:
             self.assertEqual(
-                parse(path)["top"].get("model_revision"), MODEL_REVISION,
-                f"{path.name} drifts from the re-pinned checkpoint",
+                parse(path)["top"].get("model_revision"), EXPECTED_PINS[path],
+                f"{path.name} drifts from the checkpoint its evidence was "
+                "measured against",
             )
 
     def test_no_foreign_revision_copied_from_card(self):
@@ -563,7 +569,10 @@ class NegativeControls(unittest.TestCase):
     """A guard that cannot fail proves nothing (AGENTS.md §5)."""
 
     def test_drifted_revision_would_be_detected(self):
-        mutated = BASE_09B.read_text(encoding="utf-8").replace(
-            MODEL_REVISION, "9fa6faa55fe1c9eb008bb241cc6fb7e4536d0e91")
+        """Swapping in the other arm's checkpoint must fail the per-arm map."""
+        original = BASE_09B.read_text(encoding="utf-8")
+        mutated = original.replace(EXPECTED_PINS[BASE_09B],
+                                   EXPECTED_PINS[UNO_09B])
+        self.assertNotEqual(mutated, original, "base recipe lost its pin")
         pin = re.search(r"^model_revision:\s*(\S+)", mutated, re.M).group(1)
-        self.assertNotEqual(pin, MODEL_REVISION)
+        self.assertNotEqual(pin, EXPECTED_PINS[BASE_09B])
