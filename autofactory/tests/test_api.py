@@ -1630,6 +1630,39 @@ class APIServerTests(unittest.TestCase):
         self.assertIn(str(log_path), first)
         self.assertIn("line 999", log)
 
+    def test_run_log_tail_opens_the_boot_log_of_a_booted_stage(self) -> None:
+        item = self._fit_item("Boot Log Run")
+        receipt = Path(self._td.name) / "receipts" / item.id / "run-boot"
+        (receipt / "legs" / "a1").mkdir(parents=True)
+        (receipt / "legs" / "a1" / "run.log").write_text(
+            "serve line\n", encoding="utf-8"
+        )
+        (receipt / "run.log").write_text("", encoding="utf-8")
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind="ssh_exec",
+            log_path=str(receipt / "run.log"),
+        )
+        code, raw = self._req("GET", f"/api/runs/{run.id}/log")
+        self.assertEqual(code, 200)
+        data = json.loads(raw)
+        # The stage transcript is empty; the live stream is the leg's boot log.
+        self.assertEqual(data["source"], "boot:a1")
+        self.assertIn("serve line", data["log"])
+        self.assertEqual(
+            [row["key"] for row in data["sources"]],
+            ["transcript", "boot:a1", "launch:a1", "watchdog:a1"],
+        )
+        self.assertEqual(
+            [row["present"] for row in data["sources"]], [False, True, False, False]
+        )
+        code, raw = self._req("GET", f"/api/runs/{run.id}/log?source=transcript")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(raw)["source"], "transcript")
+        self.assertEqual(self._req("GET", f"/api/runs/{run.id}/log?source=nope")[0], 404)
+
     def test_graph_carries_source_and_drain_sums(self) -> None:
         operator_item = self._fit_item("Operator Arm", estimate_h=2.0)
         discovery_item = self._fit_item(

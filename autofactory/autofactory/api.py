@@ -225,6 +225,86 @@ def _run_view(run: Any) -> dict[str, Any]:
     return view
 
 
+def _run_log_sources(run: Any) -> list[dict[str, Any]]:
+    """Candidate log artifacts under a run's receipt dir, present or not.
+
+    A booted stage (perf, verification) persists the live launch+serve stream into
+    ``legs/<label>/run.log`` -- the file its watchdog reads -- while the stage
+    run's own ``run.log`` stays empty. Listing both lets the viewer open the boot
+    log instead of an empty transcript; absent files are listed too, so the screen
+    can say which source is missing rather than show a blank pane.
+    """
+    raw = str(run.log_path or "").strip()
+    if not raw:
+        return []
+    log_path = Path(raw)
+    root = log_path.parent
+    sources: list[dict[str, Any]] = []
+
+    def add(key: str, label: str, kind: str, path: Path | None) -> None:
+        text = str(path) if path is not None else ""
+        if text and any(entry["path"] == text for entry in sources):
+            return
+        if any(entry["key"] == key for entry in sources):
+            return
+        try:
+            size = path.stat().st_size if path is not None and path.is_file() else 0
+        except OSError:
+            size = 0
+        sources.append(
+            {
+                "key": key,
+                "label": label,
+                "kind": kind,
+                "path": text,
+                "present": size > 0,
+                "size": size,
+            }
+        )
+
+    transcript = root / "run.log" if log_path.name == "receipt.json" else log_path
+    add("transcript", "stage transcript", "transcript", transcript)
+    leg_root = root / "legs"
+    legs = (
+        sorted(entry for entry in leg_root.glob("*") if entry.is_dir())
+        if leg_root.is_dir()
+        else []
+    )
+    for leg in legs:
+        add(f"boot:{leg.name}", f"boot log {leg.name}", "boot", leg / "run.log")
+        for extra in sorted(leg.glob("serve-live-*.log")):
+            rank = extra.stem.removeprefix("serve-live-")
+            add(f"serve:{leg.name}:{rank}", f"serve log {leg.name} {rank}", "serve", extra)
+        add(
+            f"launch:{leg.name}",
+            f"launch {leg.name}",
+            "launch",
+            leg / "remote-stage" / "launch.log",
+        )
+        # The verdict log is written at boot end under the task id, so before that
+        # only the kind is known; list it absent rather than hide the source.
+        watchdog = next(iter(sorted(leg.glob("watchdog-*.log"))), None)
+        add(f"watchdog:{leg.name}", f"watchdog {leg.name}", "watchdog", watchdog)
+    if not legs:
+        add("boot", "boot log", "boot", root / "run.log")
+        for extra in sorted(root.glob("serve-live-*.log")):
+            rank = extra.stem.removeprefix("serve-live-")
+            add(f"serve:{rank}", f"serve log {rank}", "serve", extra)
+        add("launch", "launch log", "launch", root / "remote-stage" / "launch.log")
+        watchdog = next(iter(sorted(root.glob("watchdog-*.log"))), None)
+        add("watchdog", "watchdog log", "watchdog", watchdog)
+    return sources
+
+
+def _run_nodes(db: Any, run: Any) -> str:
+    """Active lease nodes for the run's item, for the viewer's waiting line."""
+    ids: list[str] = []
+    for lease in db.list_active_leases():
+        if lease.item_id == run.item_id:
+            ids.extend(lease.node_ids)
+    return ", ".join(dict.fromkeys(ids))
+
+
 def _receipt_files(root: Path) -> dict[str, Path]:
     """Resolved regular files under ``root``, keyed by their on-disk relative path.
 
@@ -1874,7 +1954,32 @@ class FactoryAPI:
             next_offset = 0
             size = 0
             reset = False
-            path_obj = Path(run.log_path) if run.log_path else None
+            sources = _run_log_sources(run)
+            requested = str(qs.get("source", [""])[0] or "")
+            chosen: dict[str, Any] | None = None
+            if requested:
+                chosen = next((s for s in sources if s["key"] == requested), None)
+                if chosen is None:
+                    raise NotFoundError(f"log source not found: {requested!r}")
+            elif sources:
+                # A live boot's transcript is usually empty; open its boot log.
+                chosen = (
+                    next(
+                        (s for s in sources if s["present"] and s["kind"] == "boot"),
+                        None,
+                    )
+                    or next(
+                        (s for s in sources if s["present"] and s["kind"] == "transcript"),
+                        None,
+                    )
+                    or next((s for s in sources if s["present"]), None)
+                    or sources[0]
+                )
+            if chosen is not None:
+                chosen_path = str(chosen.get("path") or "")
+                path_obj = Path(chosen_path) if chosen_path else None
+            else:
+                path_obj = Path(run.log_path) if run.log_path else None
             try:
                 size = path_obj.stat().st_size if path_obj is not None and path_obj.is_file() else 0
             except OSError:
@@ -1944,6 +2049,14 @@ class FactoryAPI:
                 "next_offset": next_offset,
                 "size": size,
                 "reset": reset,
+                "source": str(chosen["key"]) if chosen is not None else "",
+                "sources": [
+                    {field: entry[field] for field in ("key", "label", "kind", "present", "size")}
+                    for entry in sources
+                ],
+                "node": _run_nodes(self.db, run),
+                "truncated": bool(raw_offset is None and offset_value > 0),
+                "artifact": str(path_obj) if path_obj is not None else "",
             }
             return APIResponse(
                 200, json.dumps(payload, indent=2, ensure_ascii=False) + "\n"

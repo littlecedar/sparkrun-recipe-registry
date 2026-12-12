@@ -533,6 +533,7 @@ class FactoryTui(App[None]):
         run_id: str,
         offset: int | None,
         progress: bool,
+        source: str,
         sink: Callable[[dict[str, Any] | None, CLIError | None, int], None],
         generation: int,
     ) -> None:
@@ -540,6 +541,8 @@ class FactoryTui(App[None]):
         params: list[str] = []
         if offset is not None:
             params.append(f"offset={int(offset)}")
+        if source:
+            params.append(f"source={quote(source, safe='')}")
         if progress:
             params.append("format=progress")
         if params:
@@ -1018,6 +1021,7 @@ class LogScreen(Screen[None]):
     BINDINGS = [
         Binding("escape", "close", "Back"),
         Binding("f", "toggle_follow", "Follow"),
+        Binding("t", "cycle_source", "Source"),
         Binding("j", "scroll_down", "Down", show=False),
         Binding("k", "scroll_up", "Up", show=False),
     ]
@@ -1028,6 +1032,13 @@ class LogScreen(Screen[None]):
         self.run = run
         self.log_offset: int | None = None
         self.follow = True
+        self.source = ""
+        self.sources: list[dict[str, Any]] = []
+        self.node = ""
+        self.truncated = False
+        self.artifact = ""
+        self._waiting = ""
+        self._pinned_by_user = False
         self._generation = 0
         self._pending = False
         self._timer: Any = None
@@ -1064,6 +1075,16 @@ class LogScreen(Screen[None]):
             style="dim",
         )
         text.append(" · follow " + ("on" if self._following() else "off"), style="dim")
+        selected = next((s for s in self.sources if s.get("key") == self.source), None)
+        if selected is not None:
+            text.append(" · source " + clean(str(selected.get("label") or ""), 60), style="dim")
+            if not selected.get("present"):
+                text.append(" (absent)", style="yellow")
+        if self.truncated:
+            text.append(
+                " · tail truncated, full artifact: " + clean(self.artifact, 160),
+                style="yellow",
+            )
         if self._error:
             text.append(" · " + self._error, style="bold red")
         return text
@@ -1095,6 +1116,7 @@ class LogScreen(Screen[None]):
             run_id,
             self.log_offset,
             str(self.run.get("runner_kind")) == "omp",
+            self.source,
             self.apply,
             self._generation,
         )
@@ -1115,6 +1137,30 @@ class LogScreen(Screen[None]):
             return
         assert payload is not None
         self._error = ""
+        incoming = str(payload.get("source") or "")
+        if incoming != self.source:
+            self.source = incoming
+            self.log_offset = None
+            self.truncated = False
+        self.sources = [dict(row) for row in payload.get("sources") or []]
+        switched = False
+        if not self._pinned_by_user:
+            # Waiting on a source that does not exist yet: adopt the first present
+            # one (prefer the boot log) instead of leaving the pane empty forever.
+            current = next((s for s in self.sources if s.get("key") == self.source), None)
+            if self.source and current is not None and not current.get("present"):
+                present = next(
+                    (s for s in self.sources if s.get("present") and s.get("kind") == "boot"),
+                    None,
+                ) or next((s for s in self.sources if s.get("present")), None)
+                if present is not None:
+                    self.source = str(present["key"])
+                    self.log_offset = None
+                    self.truncated = False
+                    switched = True
+        self.node = clean(payload.get("node"), 80)
+        self.truncated = self.truncated or bool(payload.get("truncated"))
+        self.artifact = str(payload.get("artifact") or "")
         following = self._following()
         reset = bool(payload.get("reset"))
         if reset:
@@ -1126,8 +1172,54 @@ class LogScreen(Screen[None]):
         for line in text.splitlines():
             if line.strip():
                 log.write(Text(clean(line, 2000)), scroll_end=following)
-        self.log_offset = int(payload.get("next_offset") or 0)
+        if not switched:
+            self.log_offset = int(payload.get("next_offset") or 0)
+        if not text.strip() and self.log_offset in (None, 0):
+            self._show_waiting(log, following)
         self._update_head()
+
+    def _waiting_text(self) -> Text:
+        """What the pane says before a source has produced any bytes."""
+        present = [row for row in self.sources if row.get("present")]
+        selected = next((row for row in self.sources if row.get("key") == self.source), None)
+        label = (
+            "boot log"
+            if not present
+            else str((selected or {}).get("label") or "log")
+        )
+        text = Text("waiting for " + clean(label, 60), style="dim")
+        run_id = clean(str(self.run.get("id") or ""), 60)
+        if run_id:
+            text.append(f" · run {run_id}", style="dim")
+        if self.node:
+            text.append(f" · node {self.node}", style="dim")
+        return text
+
+    def _show_waiting(self, log: RichLog, following: bool) -> None:
+        plain = self._waiting_text().plain
+        if plain == self._waiting and len(log.lines) == 1:
+            return
+        log.clear()
+        log.write(Text(plain, style="dim"), scroll_end=following)
+        self._waiting = plain
+
+    def action_cycle_source(self) -> None:
+        keys = [str(row.get("key") or "") for row in self.sources]
+        if not keys:
+            return
+        index = keys.index(self.source) if self.source in keys else -1
+        self.source = keys[(index + 1) % len(keys)]
+        self._pinned_by_user = True
+        self.log_offset = None
+        self.truncated = False
+        self._waiting = ""
+        # Abandon any in-flight read of the previous source; its reply is stale.
+        self._generation += 1
+        self._pending = False
+        if self.is_attached:
+            self.query_one(RichLog).clear()
+            self._update_head()
+            self.poll()
 
     def action_toggle_follow(self) -> None:
         # Toggle what the reader sees, not the raw intent: while the view is scrolled
