@@ -1404,12 +1404,14 @@ BF16 attempt that booted and produced no measurement.
 [recipe index](https://recipes.vllm.ai/ricursiveAI/Ripple-65B-Preview) serves as
 `vLLM >= 0.33.0 (unreleased — nightly wheel, cu130 only)`, including the `ripple` reasoning/tool
 parsers and a native `dflash` speculative method. The fleet's release pin
-(`vllm-openai:v0.32.0`) predates the PR and cannot load this architecture at all. All three probes
-target one engine build. The two TP=1 cells pin the registry digest
-`vllm/vllm-openai:nightly@sha256:390a656b…` (manifest list resolved 2026-11-08, linux/arm64 child
-`sha256:0d69205f…`). The BF16 cell that actually booted pins the fleet-local relayed copy of that
-same child instead, with the trade stated below — the engine bytes are identical, so a C1 on one
-cell is still comparable with a C5 on another.
+(`vllm-openai:v0.32.0`) predates the PR and cannot load this architecture at all. The no-drafter
+TP=1 cell keeps the registry digest `vllm/vllm-openai:nightly@sha256:390a656b…` (manifest list
+resolved 2026-11-08, linux/arm64 child `sha256:0d69205f…`). The DFlash2 cell now pins
+`vllm/vllm-openai:nightly@sha256:61491ab1…`, the newer nightly it was parity-checked on
+(2026-12-12 A/B, receipt `rcpt-f3b51e44e59f`, footnote below). The BF16 cell that actually booted
+pins the fleet-local relayed copy of the `390a656b` arm64 child instead, with the trade stated
+below — its engine bytes match the no-drafter cell, so a C1 on one is still comparable with a C5
+on the other.
 
 **Local-only image pin: a deliberate trade (2026-11-08).** No node holds the registry form
 (`docker images --digests` on `.30`–`.35`: no `390a656b`, no `0d69205f`), so the only bootable copy

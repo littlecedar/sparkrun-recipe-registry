@@ -65,9 +65,10 @@ GGUF_ARMS = ("kolibri-1-apex-24bpw-llamacpp.yaml",)
 GGUF_QUANT = "APEX-2.4bpw"
 LAGUNA_M1 = "poolside-laguna-m1-nvfp4-vllm-tp2.yaml"
 
-# The 2026-11-08 Ripple probes (authored, not booted). An architecture newer
-# than every release in the fleet needs one engine pin shared by all three
-# cells, or a C1 on one build cannot be compared with a C5 on another.
+# The 2026-11-08 Ripple probes (authored, not booted). The two NVFP4 cells
+# diverged on engine digest after the 2026-12-12 parity A/B: the DFlash2 cell
+# needs the newer nightly. Each cell's pin is declared here so a silent drift
+# fails the guard; the BF16 cell keeps the relayed copy of the older child.
 RIPPLE_ARMS = (
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
     "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
@@ -76,14 +77,22 @@ RIPPLE_ARMS = (
 RIPPLE_DFLASH = "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml"
 RIPPLE_BF16 = "zz-ripple-65b-preview-bf16-tp2-vllm.yaml"
 RIPPLE_DRAFT = "ricursiveAI/Ripple-65B-Preview-DFlash2"
-RIPPLE_ENGINE = "sha256:390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7"
-# The BF16 cell booted the fleet-local relayed copy of the same arm64 child
+# The BF16 cell booted the fleet-local relayed copy of the older arm64 child
 # (image id == that child's config digest), pinned by its full relay tag with
 # distribution disabled: deliberate, not an unpinned pull (lane README trade).
 RIPPLE_LOCAL_TAG = (
     "oci-relay/pinned:"
     "4856ba8c07d52fa0df316413a70d8a14ea8e75a9e9590962bd80a71c4cc7d16f"
 )
+RIPPLE_ENGINES = {
+    "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml":
+        "vllm/vllm-openai:nightly@sha256:"
+        "390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7",
+    RIPPLE_DFLASH:
+        "vllm/vllm-openai:nightly@sha256:"
+        "61491ab159c9dfb39994afc38e6994804bd849a2def3430406f630ba375559dc",
+    RIPPLE_BF16: RIPPLE_LOCAL_TAG,
+}
 
 # The arms allowed to declare two nodes (min/max 2, TP=2).
 TWO_NODE = (LAGUNA_M1, "zz-ripple-65b-preview-bf16-tp2-vllm.yaml")
@@ -236,6 +245,23 @@ def node_violations(name: str, r: dict) -> list[str]:
     return bad
 
 
+def ripple_engine_violations(name: str, r: dict) -> list[str]:
+    """Each Ripple cell pins the engine build its parity record names."""
+    want = RIPPLE_ENGINES[name]
+    got = r["top"].get("container", "")
+    if got != want:
+        return [f"container {got!r} is not the declared pin {want!r}"]
+    bad: list[str] = []
+    if name == RIPPLE_BF16:
+        if not re.search(r":[0-9a-f]{64}$", want):
+            bad.append(f"relayed pin {want!r} lacks its full 64-hex suffix")
+        if not LOCAL_ONLY.search(r.get("stripped", "")):
+            bad.append("relayed local pin without distribution disabled")
+    elif not re.fullmatch(r"vllm/vllm-openai:nightly@sha256:[0-9a-f]{64}", want):
+        bad.append(f"registry pin {want!r} is not a full @sha256 digest")
+    return bad
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -301,20 +327,15 @@ class GgufArm(unittest.TestCase):
 
 
 class RippleArms(unittest.TestCase):
-    """The 2026-11-08 Ripple probes stay comparable to each other."""
+    """The 2026-11-08 Ripple probes stay pinned to their measured engines."""
 
-    def test_engine_pin_is_shared_by_all_three_cells(self):
-        # The two TP=1 cells pin the registry digest; the BF16 cell that booted
-        # pins the relayed copy of that digest's arm64 child, distribution off.
-        registry = {arm(n)["top"]["container"]
-                    for n in RIPPLE_ARMS if n != RIPPLE_BF16}
-        self.assertEqual(registry, {"vllm/vllm-openai:nightly@" + RIPPLE_ENGINE})
-        bf16 = arm(RIPPLE_BF16)
-        self.assertEqual(bf16["top"]["container"], RIPPLE_LOCAL_TAG)
-        self.assertTrue(LOCAL_ONLY.search(bf16["stripped"]))
-        # The relay tag's suffix is its full 64-hex name; a short form does not
-        # resolve, so a "tidy" `:4856ba8c` tag would be a phantom pin.
-        self.assertRegex(RIPPLE_LOCAL_TAG, r":[0-9a-f]{64}$")
+    def test_each_cell_pins_its_declared_engine(self):
+        # The two NVFP4 cells diverged on engine digest after the 2026-12-12
+        # parity A/B; the BF16 cell that booted pins the relayed copy of the
+        # older digest's arm64 child, distribution off.
+        for name in RIPPLE_ARMS:
+            with self.subTest(arm=name):
+                self.assertEqual(ripple_engine_violations(name, arm(name)), [])
 
     def test_the_drafter_cell_pins_the_draft(self):
         self.assertEqual(dflash_violations(arm(RIPPLE_DFLASH)), [])
@@ -417,6 +438,15 @@ class NegativeControls(unittest.TestCase):
         raw = mutate(raw, LLAMACPP_DIGEST, "0" * 8)
         self.assertIn("container does not pin the fork image digest",
                       gguf_violations(parse_text(raw)))
+
+    def test_stale_engine_digest_on_the_dflash_cell_fails(self):
+        raw = (EXPLORE / RIPPLE_DFLASH).read_text(encoding="utf-8")
+        raw = mutate(
+            raw,
+            "sha256:61491ab159c9dfb39994afc38e6994804bd849a2def3430406f630ba375559dc",
+            "sha256:390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7",
+        )
+        self.assertTrue(ripple_engine_violations(RIPPLE_DFLASH, parse_text(raw)))
 
     def test_quant_less_model_on_a_gguf_arm_fails(self):
         name = GGUF_ARMS[0]
