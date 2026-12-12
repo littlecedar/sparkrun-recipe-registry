@@ -346,16 +346,26 @@ def remaining_usd(state: Mapping[str, Any]) -> float | None:
     return round(max(0.0, float(total) - float(state.get("spent_usd") or 0.0)), 6)
 
 
-def budget_state(db: Any, document: Mapping[str, Any], now: datetime | float | None = None) -> dict[str, Any]:
+def budget_state(
+    db: Any,
+    document: Mapping[str, Any],
+    now: datetime | float | None = None,
+    *,
+    window: str | None = None,
+) -> dict[str, Any]:
     """The live spend surface for one window: measured, committed and per-scope limits.
 
     Measured spend is ``stage_runs.cost_usd`` started inside the window plus
     priced node-hours; approved owner gates' declared cost is reported beside it
     as ``class_committed`` and is never added to it.
+
+    ``window`` reads another window through the same function; the daily report
+    passes ``"daily"`` so its day total is this one computation, not a second.
     """
     doc = parse_budget(document)
     current = _as_utc(now)
-    start_iso, end_iso = window_bounds(doc["window"], current)
+    window_name = window or doc["window"]
+    start_iso, end_iso = window_bounds(window_name, current)
     start = _epoch(start_iso) or 0.0
     end = _epoch(end_iso) or 0.0
     elapsed = min(max(current.timestamp(), start), end)
@@ -445,7 +455,7 @@ def budget_state(db: Any, document: Mapping[str, Any], now: datetime | float | N
 
     return {
         "configured": total is not None,
-        "window": doc["window"],
+        "window": window_name,
         "window_start": start_iso,
         "window_end": end_iso,
         "spent_usd": spent,

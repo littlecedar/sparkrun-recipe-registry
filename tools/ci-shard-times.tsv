@@ -197,6 +197,7 @@ ms	tests	kind	unit
 242	36	module	tests.test_config
 583	31	module	tests.test_container_build
 138	1	module	tests.test_dagr_board
+1098	31	module	tests.test_daily_report
 953	79	module	tests.test_db
 259	1	class	tests.test_db.DelegatedSupportLookupTests
 270	1	class	tests.test_db.DismissedColumnUpgradeTests

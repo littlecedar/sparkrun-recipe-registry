@@ -28,7 +28,7 @@ from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import csrf_exempt
 
-from autofactory import budgetpage, discovery_sources, estimates, rolepage
+from autofactory import budgetpage, daily, discovery_sources, estimates, rolepage
 from autofactory.api import FactoryAPI
 from autofactory.autonomy import (
     DECISION_CLASSES,
@@ -561,6 +561,7 @@ NAV_MENUS: tuple[tuple[str, tuple[dict[str, Any], ...]], ...] = (
     (
         "Spend",
         (
+            {"page": "daily", "label": "Daily report", "url": "board_daily"},
             {"page": "roles", "label": "Model roles", "url": "board_roles"},
             {"page": "budget", "label": "Budget", "url": "board_budget"},
             {"page": "activity", "label": "Activity", "url": "board_activity"},
@@ -1480,6 +1481,19 @@ def budget_page(request):
     return _render(
         request, "budget.html", "budget", **_budget_context(range_name=range_name)
     )
+
+
+def daily_page(request):
+    """One UTC day of factory work; a bad or future date is a 400, not a guess."""
+    try:
+        day = daily.parse_day(request.GET.get("date"))
+    except ValueError as exc:
+        return _render(request, "daily.html", "daily", status=400, api_error=str(exc))
+    try:
+        report = _call("GET", f"/api/report/daily?date={day.isoformat()}")
+    except BoardAPIError as exc:
+        return _render(request, "daily.html", "daily", status=exc.status, api_error=exc.detail)
+    return _render(request, "daily.html", "daily", report=report)
 
 
 def _budget_fields(request: HttpRequest, report: dict[str, Any]) -> dict[str, Any]:

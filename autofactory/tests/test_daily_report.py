@@ -1,0 +1,670 @@
+"""The daily report: one UTC day of money, ships, re-pins, failures, gates, boots.
+
+Fixtures use the accessors the factory writes with, then stamp the timestamps a
+historical day needs (the accessors always stamp "now"). The page tests drive the
+real Django view through the in-process API, so the 400s and the nav entry are
+exercised where the operator sees them.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+import importlib.util
+import os
+from pathlib import Path
+import re
+import tempfile
+import unittest
+from unittest import mock
+
+from autofactory import autonomy, daily, spend
+from autofactory.api import FactoryAPI
+from autofactory.budgets import BudgetStore
+from autofactory.db import FactoryDB
+from autofactory.models import GateStatus, GateType, RunnerKind, Stage
+
+HAVE_DJANGO = importlib.util.find_spec("django") is not None
+
+DAY = date(2026, 12, 7)
+NOW = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
+DAY_START = "2026-12-07T00:00:00.000000Z"
+OLD_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "54" * 32
+NEW_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "e0" * 32
+
+_SETTINGS_READY = False
+
+
+def _django_ready() -> None:
+    """Configure Django once; the sidecar's own DB is never used (services is configured)."""
+    global _SETTINGS_READY
+    if _SETTINGS_READY:
+        return
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "autofactory.webdjango.settings")
+    from django.conf import settings as django_settings
+
+    if not django_settings.configured:
+        root = Path(tempfile.mkdtemp(prefix="autofactory-daily-"))
+        os.environ["AUTOFACTORY_FACTORY_DB"] = str(root / "factory.db")
+        os.environ["AUTOFACTORY_ADMIN_DB"] = str(root / "admin.db")
+        db = FactoryDB(Path(os.environ["AUTOFACTORY_FACTORY_DB"]))
+        db.initialize()
+        db.close()
+    import django
+
+    django.setup()
+    _SETTINGS_READY = True
+
+
+class DailyFixture(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.store = BudgetStore(self.root / "budget.json")
+        self.store.update({"window": "monthly", "total_usd": 100.0, "node_hour_usd": 0.0}, actor="test")
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    # -- fixtures ---------------------------------------------------------
+
+    def _stamp(self, table: str, row_id: str, **fields: object) -> None:
+        assignments = ", ".join(f"{name} = ?" for name in fields)
+        with self.db.transaction() as conn:
+            conn.execute(
+                f"UPDATE {table} SET {assignments} WHERE id = ?",
+                (*fields.values(), row_id),
+            )
+
+    def _item(
+        self,
+        *,
+        kind: str = "model",
+        title: str = "daily fixture",
+        item_id: str | None = None,
+        spec: dict | None = None,
+        recipe_path: str = "",
+        pr_url: str = "",
+    ):
+        if kind == "merge_pr":
+            track, stage, status = "support", "done", "done"
+        elif kind == "repin":
+            track, stage, status = "production", "inclusion_assessment", "running"
+        else:
+            track, stage, status = "production", "fit_assessment", "queued"
+        return self.db.create_item(
+            kind=kind,
+            title=title,
+            item_id=item_id,
+            track=track,
+            stage=stage,
+            status=status,
+            spec=spec or {},
+            recipe_path=recipe_path,
+            pr_url=pr_url,
+        )
+
+    def _run(
+        self,
+        item,
+        *,
+        stage: str = "fit_assessment",
+        status: str = "ok",
+        cost: float = 0.0,
+        model: str = "",
+        error_class: str = "",
+        error_detail: str = "",
+        started_at: str = f"{DAY.isoformat()}T12:00:00.000000Z",
+    ):
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=stage,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            status="running",
+        )
+        self.db.finish_stage_run(
+            run.id,
+            status=status,
+            cost_usd=cost,
+            model=model,
+            error_class=error_class,
+            error_detail=error_detail,
+        )
+        self._stamp("stage_runs", run.id, started_at=started_at)
+        return run
+
+    def _merge_job(self, source, *, number: int = 399, state: str = "merged"):
+        job = self.db.create_item(
+            kind="merge_pr",
+            title=f"Merge PR #{number} — {source.title}",
+            item_id=f"item-merge-pr-{number}",
+            track="support",
+            source="maintenance",
+            stage="done",
+            status="done",
+            pr_url=f"https://github.com/o/r/pull/{number}",
+            spec={
+                "merge": {
+                    "state": state,
+                    "source_item_id": source.id,
+                    "pr_number": number,
+                    "merge_commit": "abc123def4567890",
+                    "pr_url": f"https://github.com/o/r/pull/{number}",
+                }
+            },
+        )
+        self._stamp("items", job.id, shipped_at=f"{DAY.isoformat()}T19:45:00.000000Z")
+        return job
+
+    def _receipt(self, item, receipt_id: str = "rcpt-daily", **kwargs):
+        base = {
+            "item_id": item.id,
+            "recipe_path": "recipes/3d/arm.yaml",
+            "hosts": ["node-31"],
+            "boot_verdict": "healthy",
+            "receipt_dir": ".scratch/daily",
+            "receipt_id": receipt_id,
+            "measured": True,
+            "ttr_s": 123.0,
+        }
+        base.update(kwargs)
+        receipt = self.db.create_receipt(**base)
+        self._stamp("receipts", receipt.id, created_at=f"{DAY.isoformat()}T10:00:00.000000Z")
+        return receipt
+
+    def _bypass(self, item, *, boot: str = "rcpt-boot", number: int = 399):
+        # The events table is append-only, so the ts comes from the clock at insert.
+        with mock.patch(
+            "autofactory.db.utc_now_iso",
+            return_value=f"{DAY.isoformat()}T19:37:00.000000Z",
+        ):
+            event = self.db.append_event(
+                "item",
+                item.id,
+                autonomy.GATE_BYPASS_EVENT,
+                actor="autonomy",
+                payload={
+                    "gate_type": GateType.SHIP_OR_RETIRE.value,
+                    "class": "repin",
+                    "decision": "approved",
+                    "details": {
+                        "repin": {
+                            "pin": {"field": "container", "from": OLD_REF, "to": NEW_REF},
+                            "boot_receipt": boot,
+                            "performance": {
+                                "candidate_receipt": "rcpt-cand",
+                                "baseline_receipt": "rcpt-base",
+                            },
+                        }
+                    },
+                    "evidence": {},
+                },
+            )
+        return event
+
+    def _repin_item(self, *, title: str = "container pin drift"):
+        return self._item(
+            kind="repin",
+            title=title,
+            recipe_path="recipes/3d/arm.yaml",
+            spec={
+                "updates": {
+                    "deterministic": {
+                        "proposed_change": {
+                            "field": "container",
+                            "from": OLD_REF,
+                            "to": NEW_REF,
+                        }
+                    }
+                }
+            },
+        )
+
+    def _finding(self, key: str, detector: str, severity: str, first_seen: str, last_seen: str | None = None):
+        self.db.upsert_watch_finding(
+            key=key,
+            detector=detector,
+            severity=severity,
+            subject="item-x",
+            evidence={},
+            state="open",
+            now_iso=first_seen,
+        )
+        if last_seen is not None:
+            self.db.upsert_watch_finding(
+                key=key,
+                detector=detector,
+                severity=severity,
+                subject="item-x",
+                evidence={},
+                state="open",
+                now_iso=last_seen,
+            )
+
+    def _report(self, day: date = DAY, *, now: datetime = NOW) -> dict:
+        return daily.report(self.db, self.store, day, now=now)
+
+
+class DailyReportTests(DailyFixture):
+    def test_empty_day_is_sentences_not_zeros(self) -> None:
+        report = self._report()
+        self.assertEqual(report["money"]["run_count"], 0)
+        self.assertEqual(report["money"]["spent_usd"], 0.0)
+        self.assertFalse(report["money"]["before_ledger"])
+        self.assertEqual(report["ships"], [])
+        self.assertEqual(report["repins"]["rows"], [])
+        self.assertEqual(report["failures"]["runs"], [])
+        self.assertEqual(report["failures"]["findings"], [])
+        self.assertEqual(report["gates"]["decisions"], [])
+        self.assertEqual(report["gates"]["waiting"], 0)
+        self.assertEqual(report["boots"]["rows"], [])
+        self.assertEqual(report["date"], DAY.isoformat())
+        self.assertFalse(report["in_progress"])
+
+    def test_day_before_the_ledger_names_the_ledger_start(self) -> None:
+        item = self._item()
+        self._run(item)
+        report = self._report(date(2026, 12, 1))
+        self.assertTrue(report["money"]["before_ledger"])
+        self.assertEqual(report["money"]["ledger_start"], f"{DAY.isoformat()}T12:00:00.000000Z")
+        self.assertEqual(report["money"]["run_count"], 0)
+
+    def test_closed_day_money_equals_budget_state_and_utc_boundary(self) -> None:
+        item = self._item()
+        self._run(item, cost=0.25, started_at=f"{DAY.isoformat()}T00:00:00.000000Z")
+        self._run(item, cost=0.5, started_at=f"{DAY.isoformat()}T23:59:59.999999Z")
+        self._run(item, cost=9.0, started_at="2026-12-08T00:00:00.000000Z")
+        state = spend.budget_state(
+            self.db,
+            self.store.document(),
+            datetime(2026, 12, 7, 23, 59, 59, 999999, tzinfo=timezone.utc),
+            window="daily",
+        )
+        self.assertEqual(state["window"], "daily")
+        self.assertEqual(state["spent_usd"], 0.75)
+        report = self._report()
+        self.assertEqual(report["money"]["spent_usd"], state["spent_usd"])
+        self.assertEqual(report["money"]["run_count"], 2)
+        self.assertEqual(report["money"]["billed_count"], 2)
+        self.assertEqual(report["money"]["window_start"], DAY_START)
+
+    def test_unreconciled_split_reports_unattributed(self) -> None:
+        item = self._item()
+        self._run(item, cost=0.5, model="model-a")
+        self._run(item, cost=0.25)
+        report = self._report()
+        self.assertEqual(report["money"]["agent_spend_usd"], 0.75)
+        self.assertEqual(report["money"]["by_model"], [])
+        self.assertEqual(report["money"]["unattributed_usd"], 0.25)
+
+    def test_merge_job_is_a_ship(self) -> None:
+        source = self._item(title="shipped card")
+        job = self._merge_job(source)
+        report = self._report()
+        self.assertEqual(len(report["ships"]), 1)
+        ship = report["ships"][0]
+        self.assertEqual(ship["item_id"], source.id)
+        self.assertEqual(ship["job_id"], job.id)
+        self.assertEqual(ship["pr_number"], 399)
+        self.assertEqual(ship["merge_commit"], "abc123def4567890")
+        self.assertEqual(ship["kind"], "model")
+        self.assertFalse(ship["cached"])
+        self.assertEqual(ship["shipped_at"], f"{DAY.isoformat()}T19:45:00.000000Z")
+
+    def test_merge_job_outside_the_day_is_not_a_ship(self) -> None:
+        source = self._item()
+        job = self._merge_job(source)
+        self._stamp("items", job.id, shipped_at="2026-12-06T19:45:00.000000Z")
+        self.assertEqual(self._report()["ships"], [])
+
+    def test_cached_pr_merge_is_the_labelled_fallback(self) -> None:
+        item = self._item(
+            title="cached card",
+            pr_url="https://github.com/o/r/pull/12",
+            spec={"pr_merged_at": f"{DAY.isoformat()}T08:00:00.000000Z"},
+        )
+        report = self._report()
+        self.assertEqual(len(report["ships"]), 1)
+        ship = report["ships"][0]
+        self.assertEqual(ship["item_id"], item.id)
+        self.assertTrue(ship["cached"])
+        self.assertEqual(ship["pr_number"], 12)
+        self.assertEqual(ship["merge_commit"], "")
+
+    def test_merge_job_wins_the_dedupe_over_the_cache(self) -> None:
+        source = self._item(
+            spec={"pr_merged_at": f"{DAY.isoformat()}T08:00:00.000000Z"},
+        )
+        self._merge_job(source)
+        report = self._report()
+        self.assertEqual(len(report["ships"]), 1)
+        self.assertFalse(report["ships"][0]["cached"])
+
+    def test_repin_with_bypass_shows_pin_boot_and_pr(self) -> None:
+        item = self._repin_item()
+        self._bypass(item)
+        self._merge_job(item)
+        report = self._report()
+        self.assertEqual(len(report["repins"]["rows"]), 1)
+        row = report["repins"]["rows"][0]
+        self.assertEqual(row["decision"], "auto")
+        self.assertEqual(row["pin"], {"field": "container", "from": OLD_REF, "to": NEW_REF})
+        self.assertEqual(row["boot_receipt"], "rcpt-boot")
+        self.assertEqual(row["pr_number"], 399)
+        self.assertEqual(row["resolved_at"], f"{DAY.isoformat()}T19:37:00.000000Z")
+
+    def test_repin_with_approved_gate_shows_resolved_by(self) -> None:
+        item = self._repin_item()
+        gate = self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "Ship the re-pin",
+            details={"recommendation": "ship"},
+            actor="operator",
+        )
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator", note="checked")
+        self._stamp("gates", gate.id, resolved_at=f"{DAY.isoformat()}T19:30:00.000000Z")
+        self._merge_job(item)
+        row = self._report()["repins"]["rows"][0]
+        self.assertEqual(row["decision"], "gate")
+        self.assertEqual(row["resolved_by"], "operator")
+        self.assertEqual(row["decision_note"], "checked")
+        self.assertEqual(row["pin"], {"field": "container", "from": OLD_REF, "to": NEW_REF})
+
+    def test_repin_without_a_decision_is_the_gap(self) -> None:
+        item = self._repin_item()
+        self._merge_job(item)
+        row = self._report()["repins"]["rows"][0]
+        self.assertEqual(row["decision"], "")
+        self.assertEqual(row["pin"], {"field": "container", "from": OLD_REF, "to": NEW_REF})
+        self.assertEqual(row["pr_number"], 399)
+
+    def test_repin_whose_bypass_is_not_the_ship_class_is_not_approved(self) -> None:
+        item = self._repin_item()
+        with mock.patch(
+            "autofactory.db.utc_now_iso",
+            return_value=f"{DAY.isoformat()}T19:37:00.000000Z",
+        ):
+            self.db.append_event(
+                "item",
+                item.id,
+                autonomy.GATE_BYPASS_EVENT,
+                actor="autonomy",
+                payload={"gate_type": "ship_or_retire", "class": "model_download"},
+            )
+        self._merge_job(item)
+        self.assertEqual(self._report()["repins"]["rows"][0]["decision"], "")
+
+    def test_failed_runs_group_by_stage_and_class_and_cap(self) -> None:
+        item = self._item()
+        self._run(item, stage="fit_assessment", status="failed", error_class="timeout",
+                  error_detail="first line\nsecond line",
+                  started_at=f"{DAY.isoformat()}T09:00:00.000000Z")
+        self._run(item, stage="fit_assessment", status="failed", error_class="timeout",
+                  error_detail="another",
+                  started_at=f"{DAY.isoformat()}T10:00:00.000000Z")
+        other = self._item(title="other")
+        self._run(other, stage="authoring", status="failed", error_class="ssh")
+        self._run(item, stage="fit_assessment", status="ok", error_class="timeout")
+        report = self._report()
+        rows = report["failures"]["runs"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["stage"], "fit_assessment")
+        self.assertEqual(rows[0]["error_class"], "timeout")
+        self.assertEqual(rows[0]["count"], 2)
+        self.assertEqual(rows[0]["items"], [item.id])
+        self.assertEqual(rows[0]["detail"], "first line")
+        self.assertEqual(rows[1]["stage"], "authoring")
+        self.assertEqual(report["failures"]["run_more"], 0)
+
+    def test_failed_run_groups_are_capped_at_ten(self) -> None:
+        item = self._item()
+        stages = [stage.value for stage in Stage if stage.value not in {"watch"}]
+        for index, stage in enumerate(stages[:11]):
+            self._run(item, stage=stage, status="failed", error_class=f"class-{index}")
+        report = self._report()
+        self.assertEqual(len(report["failures"]["runs"]), 10)
+        self.assertEqual(report["failures"]["run_more"], 1)
+
+    def test_finding_raised_and_still_firing(self) -> None:
+        self._finding("k1", "stall", "warn", first_seen=f"{DAY.isoformat()}T09:00:00.000000Z")
+        self._finding(
+            "k2",
+            "stall",
+            "warn",
+            first_seen="2026-12-05T09:00:00.000000Z",
+            last_seen=f"{DAY.isoformat()}T10:00:00.000000Z",
+        )
+        self._finding("k3", "disk", "info", first_seen="2026-12-01T09:00:00.000000Z")
+        rows = self._report()["failures"]["findings"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["detector"], "stall")
+        self.assertEqual(rows[0]["severity"], "warn")
+        self.assertEqual(rows[0]["raised"], 1)
+        self.assertEqual(rows[0]["firing"], 1)
+
+    def test_resolved_gate_and_pending_owner_count(self) -> None:
+        item = self._item()
+        gate = self.db.open_gate(
+            item.id, GateType.POST_FIT, "Fit verdict", gate_id="gate-daily", actor="operator"
+        )
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator", note="ok")
+        self._stamp("gates", gate.id, resolved_at=f"{DAY.isoformat()}T11:00:00.000000Z")
+        other = self._item(title="pending card")
+        self.db.open_gate(
+            other.id, GateType.SHIP_OR_RETIRE, "Ship or retire?", gate_id="gate-pending", actor="operator"
+        )
+        report = self._report()
+        self.assertEqual(report["gates"]["decisions"], [{"class": "owner", "gate_type": "post_fit", "count": 1}])
+        self.assertEqual(len(report["gates"]["owner_gates"]), 1)
+        self.assertEqual(report["gates"]["owner_gates"][0]["resolved_by"], "operator")
+        self.assertEqual(report["gates"]["waiting"], 1)
+
+    def test_receipt_on_the_day(self) -> None:
+        item = self._item()
+        self._receipt(item)
+        self._receipt(item, receipt_id="rcpt-old")
+        self._stamp("receipts", "rcpt-old", created_at="2026-12-01T10:00:00.000000Z")
+        report = self._report()
+        self.assertEqual(report["boots"]["total"], 1)
+        row = report["boots"]["rows"][0]
+        self.assertEqual(row["id"], "rcpt-daily")
+        self.assertEqual(row["item_id"], item.id)
+        self.assertEqual(row["boot_verdict"], "healthy")
+        self.assertTrue(row["measured"])
+        self.assertEqual(row["ttr_s"], 123.0)
+
+    def test_api_rejects_bad_and_future_dates(self) -> None:
+        api = FactoryAPI(self.db, budget_store=self.store)
+        good = api.handle("GET", f"/api/report/daily?date={DAY.isoformat()}")
+        self.assertEqual(good.status, 200)
+        self.assertEqual(good.body["date"], DAY.isoformat())
+        bad = api.handle("GET", "/api/report/daily?date=2026-13-40")
+        self.assertEqual(bad.status, 400)
+        future = api.handle("GET", "/api/report/daily?date=2999-01-01")
+        self.assertEqual(future.status, 400)
+
+    def test_bare_date_is_the_last_complete_utc_day(self) -> None:
+        self.assertEqual(daily.parse_day(None, now=NOW), date(2026, 12, 7))
+        self.assertEqual(daily.parse_day("", now=NOW), date(2026, 12, 7))
+        self.assertEqual(daily.parse_day("2026-12-08", now=NOW), date(2026, 12, 8))
+        with self.assertRaises(ValueError):
+            daily.parse_day("2026-12-09", now=NOW)
+        with self.assertRaises(ValueError):
+            daily.parse_day("yesterday", now=NOW)
+        api = FactoryAPI(self.db, budget_store=self.store)
+        with mock.patch("autofactory.daily._utc", return_value=NOW):
+            response = api.handle("GET", "/api/report/daily")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.body["date"], "2026-12-07")
+
+    def test_today_is_in_progress(self) -> None:
+        report = self._report(now=datetime(2026, 12, 7, 18, tzinfo=timezone.utc))
+        self.assertTrue(report["in_progress"])
+        self.assertEqual(report["next_date"], "")
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class DailyPageTests(DailyFixture):
+    def _get(self, query: str = ""):
+        _django_ready()
+        from django.test import Client, override_settings
+
+        from autofactory.webdjango import services
+
+        api = FactoryAPI(self.db, budget_store=self.store)
+        old = os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+        services.configure(api)
+        try:
+            with override_settings(ALLOWED_HOSTS=["testserver"]):
+                return Client().get(f"/board/spend/daily/{query}")
+        finally:
+            services.reset()
+            if old is not None:
+                os.environ["AUTOFACTORY_BOARD_API_URL"] = old
+
+    def _page(self, query: str = "") -> str:
+        response = self._get(query)
+        self.assertEqual(response.status_code, 200, response.content[:2000])
+        return response.content.decode("utf-8")
+
+    def test_empty_day_renders_sentences(self) -> None:
+        html = self._page(f"?date={DAY.isoformat()}")
+        for sentence in (
+            "No stage run was recorded on this UTC day.",
+            "No PR was merged on this day.",
+            "No re-pin shipped on this day.",
+            "No failed run and no watch finding was recorded.",
+            "The factory recorded no decision on this day.",
+            "Nothing is waiting on you now.",
+            "No boot receipt was recorded.",
+        ):
+            self.assertIn(sentence, html)
+        self.assertNotIn("Measured spend</span>", html)
+        self.assertIn("All times UTC.", html)
+
+    def test_day_before_the_ledger_names_it(self) -> None:
+        item = self._item()
+        self._run(item)
+        html = self._page("?date=2026-12-01")
+        self.assertIn("No stage run was recorded on this UTC day.", html)
+        self.assertIn("The run ledger starts at", html)
+
+    def test_unattributed_split_is_printed(self) -> None:
+        item = self._item()
+        self._run(item, cost=0.5, model="model-a")
+        self._run(item, cost=0.25)
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("unattributed $0.25", html)
+
+    def test_ship_repin_and_decision_render(self) -> None:
+        item = self._repin_item(title="container pin drift")
+        self._bypass(item, boot="rcpt-boot")
+        self._merge_job(item)
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("container pin drift", html)
+        self.assertIn(f"/board/items/{item.id}/detail/", html)
+        self.assertIn("PR #399", html)
+        self.assertIn("Approved by autonomy", html)
+        self.assertIn("rcpt-boot", html)
+        self.assertIn(f"container: {OLD_REF}", html)
+
+    def test_attended_repin_names_the_resolver(self) -> None:
+        item = self._repin_item(title="attended repin")
+        gate = self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "Ship the re-pin",
+            details={"recommendation": "ship"},
+            actor="operator",
+        )
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator", note="looks right")
+        self._merge_job(item)
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("Approved by operator", html)
+        self.assertIn("looks right", html)
+
+    def test_repin_gap_line_renders(self) -> None:
+        item = self._repin_item()
+        self._merge_job(item)
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("no ship decision is recorded for this item", html)
+
+    def test_failures_and_gates_and_boots_render(self) -> None:
+        item = self._item(title="failing card")
+        self._run(item, status="failed", error_class="timeout", error_detail="boom")
+        self._finding("k1", "stall", "warn", first_seen=f"{DAY.isoformat()}T09:00:00.000000Z")
+        gate = self.db.open_gate(
+            item.id, GateType.POST_FIT, "Fit verdict", gate_id="gate-render", actor="operator"
+        )
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator")
+        self._stamp("gates", gate.id, resolved_at=f"{DAY.isoformat()}T11:00:00.000000Z")
+        self._receipt(item)
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("timeout", html)
+        self.assertIn("boom", html)
+        self.assertIn("stall", html)
+        self.assertIn("Fit verdict", html)
+        self.assertIn("recipes/3d/arm.yaml", html)
+        self.assertIn(f"/board/items/{item.id}/detail/", html)
+        self.assertIn("123 s", html)
+        self.assertIn("/board/receipts/", html)
+
+    def test_bad_and_future_dates_are_400(self) -> None:
+        for query in ("?date=2026-13-40", "?date=2999-01-01", "?date=nonsense"):
+            with self.subTest(query=query):
+                response = self._get(query)
+                self.assertEqual(response.status_code, 400, query)
+
+    def test_bare_url_defaults_to_yesterday(self) -> None:
+        yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+        html = self._page()
+        self.assertIn(f"UTC day {yesterday.isoformat()}", html)
+
+    def test_nav_entry_points_at_the_page(self) -> None:
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn('href="/board/spend/daily/"', html)
+        self.assertIn("Daily report", html)
+
+    def test_daily_money_matches_the_budget_page_for_the_same_window(self) -> None:
+        item = self._item()
+        self._run(item, cost=0.4, model="model-a")
+        self._run(item, cost=0.35, model="model-a")
+        self.store.update({"window": "daily"}, actor="test")
+        anchor = datetime(2026, 12, 7, 18, 0, 0, tzinfo=timezone.utc)
+        _django_ready()
+        from django.test import Client, override_settings
+
+        from autofactory.webdjango import services
+
+        api = FactoryAPI(self.db, budget_store=self.store)
+        old = os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+        services.configure(api)
+        try:
+            with mock.patch("autofactory.spend._as_utc", return_value=anchor):
+                with override_settings(ALLOWED_HOSTS=["testserver"]):
+                    budget_html = Client().get("/board/budget/").content.decode("utf-8")
+                    daily_html = Client().get(
+                        f"/board/spend/daily/?date={DAY.isoformat()}"
+                    ).content.decode("utf-8")
+        finally:
+            services.reset()
+            if old is not None:
+                os.environ["AUTOFACTORY_BOARD_API_URL"] = old
+        budget_spend = re.search(
+            r"Measured spend</span><span class=\"field-value\">\$([0-9.]+)", budget_html
+        )
+        daily_spend = re.search(
+            r"Measured spend</span><span class=\"field-value\"><a[^>]*>\$([0-9.]+)", daily_html
+        )
+        self.assertIsNotNone(budget_spend, budget_html[:4000])
+        self.assertIsNotNone(daily_spend, daily_html[:4000])
+        self.assertEqual(budget_spend.group(1), "0.75")
+        self.assertEqual(daily_spend.group(1), budget_spend.group(1))
+
+
+if __name__ == "__main__":
+    unittest.main()
