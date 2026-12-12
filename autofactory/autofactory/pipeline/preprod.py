@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import posixpath
 import re
 import time
 from typing import Any, Callable
@@ -157,6 +158,35 @@ def _recipe_mod_paths(recipe_text: str, recipe_path: str) -> tuple[str, ...]:
         if line.strip() and not line.startswith((" ", "\t")):
             in_mods = False
     return tuple(dict.fromkeys(found))
+
+
+def _split_payload_mods(
+    payload_paths: tuple[str, ...],
+    declared_mods: tuple[str, ...],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Map payload mod entries onto declared mod directories.
+
+    A payload may name a declared directory or any file beneath it; both
+    normalize to the directory sparkrun mounts and ``validate_artifacts``
+    expects. Absolute paths and ``..`` traversal never land in a declared mod
+    and stay phantom.
+    """
+    accepted: list[str] = []
+    phantom: list[str] = []
+    for raw in payload_paths:
+        normalized = posixpath.normpath(str(raw or "").strip())
+        if normalized in {"", "."} or normalized == ".." or normalized.startswith(("/", "../")):
+            phantom.append(normalized)
+            continue
+        owner = next(
+            (d for d in declared_mods if normalized == d or normalized.startswith(d + "/")),
+            None,
+        )
+        if owner is None:
+            phantom.append(normalized)
+        else:
+            accepted.append(owner)
+    return tuple(dict.fromkeys(accepted)), tuple(dict.fromkeys(phantom))
 
 
 def _asset_failure_reason(item: Item, exc: AssetAcquisitionError, verdict: Any) -> str:
@@ -486,20 +516,37 @@ def run_preprod_stage(
         if updated != original:
             recipe_abs.write_text(updated, encoding="utf-8")
     # The recipe is the source of truth for the mods that ship: a recipe that
-    # declares `mods/name` must have that directory, and a payload entry the
-    # recipe never references is an authoring inconsistency, not a file to guess.
+    # declares `mods/name` must have that directory. A payload may name the
+    # declared directory or any file beneath it; both normalize to the
+    # directory sparkrun mounts and `validate_artifacts` expects. Anything else
+    # is an authoring inconsistency, not a file to guess.
     declared_mods: tuple[str, ...] = ()
+    normalized_mods: tuple[str, ...] = mod_paths
     if recipe_abs is not None and recipe_abs.is_file():
         declared_mods = _recipe_mod_paths(
             recipe_abs.read_text(encoding="utf-8"), recipe_path
         )
-        phantom = [path for path in mod_paths if path not in declared_mods]
+        normalized_mods, phantom = _split_payload_mods(mod_paths, declared_mods)
         if phantom:
             err_sig = "mod-not-referenced:" + "|".join(phantom)[:80]
             detail = (
                 "[mod-not-referenced] the payload declares mod path(s) the recipe never "
                 f"references: {', '.join(phantom)}; write the mod under the recipe's "
                 "`mods:` key or return mod_paths: []"
+            )
+            db.finish_stage_run(
+                run.id,
+                status="failed",
+                cost_usd=omp_res.cost_usd,
+                tokens_in=omp_res.tokens_in,
+                tokens_out=omp_res.tokens_out,
+                model=omp_res.model,
+                provider=omp_res.provider,
+                output={"omp": payload},
+                log_path=omp_res.transcript_path,
+                error_class="validation_failed",
+                error_detail=detail[:400],
+                actor=actor,
             )
             return _handle_preprod_failure(
                 db,
@@ -511,7 +558,7 @@ def run_preprod_stage(
                 clock=clock,
                 actor=actor,
             )
-    mod_paths = tuple(dict.fromkeys((*declared_mods, *mod_paths)))
+    mod_paths = tuple(dict.fromkeys((*declared_mods, *normalized_mods)))
     val = ws.validate_artifacts(
         recipe_rel_path=recipe_path,
         expected_model_repo=item.model_repo,

@@ -47,7 +47,7 @@ from autofactory.pipeline.inclusion import (
     run_inclusion_assessment,
 )
 from autofactory.pipeline.perf import run_perf_stage
-from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
+from autofactory.pipeline.preprod import AssetCheckResult, _split_payload_mods, run_preprod_stage
 from autofactory.ssh import SSHResult
 from autofactory.workspace import WorkspaceError, ensure_model_revision
 from tests.support import FakeSSHTransport, make_test_fleet_config
@@ -66,12 +66,17 @@ def _beegfs_snapshot_handler(status: str, *, detail: str = ""):
     return _handle
 
 
-def _make_scripted_omp(path: Path, response_obj: dict, *, write_recipe: tuple[str, str] | None = None) -> Path:
+def _make_scripted_omp(
+    path: Path,
+    response_obj: dict,
+    *,
+    write_recipe: tuple[str, str] | None = None,
+    write_files: tuple[tuple[str, str], ...] = (),
+) -> Path:
     ev = json.dumps({"type": "result", "text": json.dumps(response_obj), "usage": {"input_tokens": 50, "output_tokens": 25, "cost_usd": 0.01}})
     write_snippet = ""
-    if write_recipe is not None:
-        rel, body = write_recipe
-        write_snippet = (
+    for rel, body in (*((write_recipe,) if write_recipe else ()), *write_files):
+        write_snippet += (
             f'mkdir -p "$(dirname "{rel}")"\n'
             f"cat <<'EOF' > \"{rel}\"\n{body}\nEOF\n"
         )
@@ -83,6 +88,48 @@ def _make_scripted_omp(path: Path, response_obj: dict, *, write_recipe: tuple[st
     )
     path.chmod(0o755)
     return path
+
+
+class PreprodSplitPayloadModsTests(unittest.TestCase):
+    """A payload mod entry maps onto the declared directory sparkrun mounts."""
+
+    DECLARED = ("recipes/qwen4/mods/patch",)
+
+    def test_preprod_payload_mod_exact_directory_is_accepted(self) -> None:
+        self.assertEqual(
+            _split_payload_mods(self.DECLARED, self.DECLARED),
+            (self.DECLARED, ()),
+        )
+
+    def test_preprod_payload_mod_file_beneath_declared_directory(self) -> None:
+        accepted, phantom = _split_payload_mods(
+            (
+                "recipes/qwen4/mods/patch/run.sh",
+                "recipes/qwen4/mods/patch/serve.py",
+                "recipes/qwen4/mods/patch",
+            ),
+            self.DECLARED,
+        )
+        self.assertEqual(accepted, self.DECLARED)
+        self.assertEqual(phantom, ())
+
+    def test_preprod_payload_mod_unrelated_file_is_phantom(self) -> None:
+        accepted, phantom = _split_payload_mods(
+            ("recipes/qwen4/mods/ghost/run.sh",), self.DECLARED
+        )
+        self.assertEqual(accepted, ())
+        self.assertEqual(phantom, ("recipes/qwen4/mods/ghost/run.sh",))
+
+    def test_preprod_payload_mod_traversal_is_phantom(self) -> None:
+        for raw in (
+            "recipes/qwen4/mods/patch/../../other/run.sh",
+            "../recipes/qwen4/mods/patch/run.sh",
+            "/recipes/qwen4/mods/patch",
+        ):
+            with self.subTest(raw=raw):
+                accepted, phantom = _split_payload_mods((raw,), self.DECLARED)
+                self.assertEqual(accepted, ())
+                self.assertEqual(len(phantom), 1)
 
 
 class EnsureModelRevisionTests(unittest.TestCase):
@@ -958,6 +1005,68 @@ class PipelineStagesTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("[mod-not-referenced]", result.error)
         self.assertIn("recipes/qwen4/mods/ghost", result.error)
+        runs = self.db.list_stage_runs(item_id=item.id, stage=Stage.PRE_PRODUCTION)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0].status, "failed")
+        self.assertEqual(runs[0].error_class, "validation_failed")
+        self.assertIn("mod-not-referenced", runs[0].error_detail)
+
+    def test_preprod_accepts_a_payload_file_under_a_declared_mod(self) -> None:
+        """run-94a3982ccfa7: files under the declared mod are that mod, not phantoms."""
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Mod File Payload",
+            model_repo="org/expected-model",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            rel = "recipes/qwen4/mod-arm.yaml"
+            omp_bin = _make_scripted_omp(
+                root / "omp-mod-file",
+                {
+                    "recipe_path": rel,
+                    "mod_paths": [
+                        "recipes/qwen4/mods/patch/run.sh",
+                        "recipes/qwen4/mods/patch/serve.py",
+                    ],
+                    "model_repo": "org/expected-model",
+                    "model_revision": "a" * 40,
+                    "notes": "named the files beneath the declared mod",
+                },
+                write_recipe=(
+                    rel,
+                    "model: org/expected-model\n"
+                    "model_revision: " + "a" * 40 + "\n"
+                    "runtime: sglang\n"
+                    'mods:\n  - "mods/patch"\n',
+                ),
+                write_files=(
+                    ("recipes/qwen4/mods/patch/run.sh", "set -euo pipefail\ntrue\n"),
+                    ("recipes/qwen4/mods/patch/serve.py", "print('ok')\n"),
+                ),
+            )
+            result = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+            )
+            current = self.db.get_item(item.id)
+            assert current is not None
+        self.assertNotIn("[mod-not-referenced]", result.error or "")
+        self.assertTrue(result.ok, result.detail or result.error)
+        self.assertEqual(current.spec.get("mod_paths"), ["recipes/qwen4/mods/patch"])
 
     def test_preprod_head_probe_missing_checkpoint_opens_download_gate(self) -> None:
         """fit.needs_download=False must not be trusted when the head snapshot is absent."""
