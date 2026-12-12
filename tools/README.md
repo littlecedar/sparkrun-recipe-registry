@@ -1057,6 +1057,12 @@ load-bearing, and the tool got both wrong in its first cut (`VERIFIED`
   llama-cpp arm hit this at the suite's 256-token needle default (a thinking
   template spent it inside the think block).
 
+A `--context-length` above the served window is **REFUSED**, never clamped:
+the depth record carries `status: REFUSED` and a note naming the requested
+depth and the served `max_model_len`, no request is spent, and the verdict is
+`REFUSED` (exit 3).  Clamping is what let a shallow cell answer and read as a
+pass at a depth the model never served.
+
 The first cut's failure mode was quiet until you watched the server logs: on a
 too-long error it shrank the *chars-per-token ratio* and rebuilt an equally-long
 prompt, so a 1M request kept arriving as ~892k tokens — still over the window —

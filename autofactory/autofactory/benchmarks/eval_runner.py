@@ -37,6 +37,27 @@ QUALITY_TIMEOUT_SAFETY = 2.0
 # safety factor this covers a 4096-token budget down to ~5 tok/s.
 QUALITY_ASSUMED_MIN_DECODE_TPS = 10.0
 
+#: The factory's default needle ladder, in prompt tokens.  Frozen: a card that
+#: requests no depth keeps the request bytes of the first cut.  It is a quality
+#: sanity check, not a context-window probe -- a deep cell is a per-run request
+#: (``item.spec["needle_depths"]``), and the real window instrument is
+#: ``tools/needle-haystack.py`` (which measures its own chars/token).
+DEFAULT_NEEDLE_DEPTHS: tuple[int, ...] = (2048, 8192)
+
+#: A needle cell is one prefill, and a deep one takes minutes.  The deadline
+#: scales from the stage's base timeout at this conservative prefill floor: the
+#: fleet's 1M prefill measured ~2750 tok/s (tools/README.md), so 100 tok/s is
+#: below any healthy node and still bounds a 524k cell to ~87 min.
+NEEDLE_PREFILL_FLOOR_TPS = 100.0
+
+#: The perf stage runs under a 7200 s lease; a deeper cell cannot outlive it.
+NEEDLE_TIMEOUT_CEILING_S = 7200.0
+
+#: Mirrors tools/needle-haystack.py REACHED_FRACTION: a cell whose reported
+#: prompt_tokens falls this far short of its requested depth did not test the
+#: context it claims to, and the case detail must say so.
+NEEDLE_REACHED_FRACTION = 0.95
+
 
 def quality_request_timeout(
     max_tokens: int = DEFAULT_MAX_TOKENS,
@@ -135,6 +156,7 @@ class AxisResult:
     truncated_count: int = 0
     empty_count: int = 0
     error_count: int = 0
+    refused_count: int = 0
     cases: tuple[AxisCaseResult, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -152,6 +174,7 @@ class AxisResult:
             "truncated_count": self.truncated_count,
             "empty_count": self.empty_count,
             "error_count": self.error_count,
+            "refused_count": self.refused_count,
             "cases": [c.to_dict() for c in self.cases],
             "metadata": dict(self.metadata),
         }
@@ -219,6 +242,93 @@ def fetch_served_models(endpoint: str, *, api_key: str = "", timeout: float = 30
     if not models:
         return False, [], "empty /v1/models data list"
     return True, models, ""
+
+
+def fetch_served_window(
+    endpoint: str, *, model_id: str = "", api_key: str = "", timeout: float = 30.0
+) -> int | None:
+    """Served context window in tokens, or ``None`` when the server omits it.
+
+    Reads vLLM's ``max_model_len`` (and the other OpenAI-compatible spellings),
+    else llama.cpp's nested ``meta.n_ctx`` -- the same key order as
+    ``tools/needle-haystack.py``.  ``None`` means the window cannot be checked
+    against a requested depth; the request is still sent, and the returned
+    ``prompt_tokens`` is the only evidence of what was served.
+    """
+    status, data, _err = _http_json(
+        f"{endpoint.rstrip('/')}/v1/models", None, api_key=api_key, timeout=timeout
+    )
+    if status != 200 or not isinstance(data, dict):
+        return None
+    entries = data.get("data")
+    if not isinstance(entries, list):
+        return None
+    chosen: dict[str, Any] | None = None
+    for entry in entries:
+        if isinstance(entry, dict) and model_id and entry.get("id") == model_id:
+            chosen = entry
+            break
+    if chosen is None:
+        chosen = next((e for e in entries if isinstance(e, dict)), None)
+    if chosen is None:
+        return None
+    for key in ("max_model_len", "max_context_length", "context_length"):
+        value = chosen.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    meta = chosen.get("meta")
+    if isinstance(meta, dict):
+        value = meta.get("n_ctx")
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
+
+
+def needle_request_timeout(depth: int, base_timeout: float) -> float:
+    """Per-request deadline for one needle cell.
+
+    Scales from the stage's base deadline by the cell's depth at
+    ``NEEDLE_PREFILL_FLOOR_TPS``, capped at the perf lease.  The default
+    ladder's cells stay under a 180 s base (8192 tokens is 82 s at the floor),
+    so their requests are unchanged.
+    """
+    return min(
+        NEEDLE_TIMEOUT_CEILING_S,
+        max(float(base_timeout), float(depth) / NEEDLE_PREFILL_FLOOR_TPS),
+    )
+
+
+def parse_needle_depths(value: Any) -> tuple[int, ...] | None:
+    """Per-run ``needle_depths`` request -> a ladder, or ``None`` for the default.
+
+    Accepts a list/tuple of positive ints, or a comma/space separated string.
+    Raises ``ValueError`` naming the bad entry: this is operator input, and a
+    typo must fail the stage, not silently fall back to the shallow default.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        raw: list[Any] = [part for part in re.split(r"[,\s]+", value.strip()) if part]
+    elif isinstance(value, (list, tuple)):
+        raw = list(value)
+    else:
+        raise ValueError(
+            f"needle_depths must be a list or a comma-separated string, got {type(value).__name__}"
+        )
+    if not raw:
+        return None
+    depths: list[int] = []
+    for entry in raw:
+        if isinstance(entry, int) and not isinstance(entry, bool):
+            depth = entry
+        elif isinstance(entry, str) and entry.strip().isdigit():
+            depth = int(entry.strip())
+        else:
+            raise ValueError(f"needle_depths entries must be positive integers, got {entry!r}")
+        if depth < 1:
+            raise ValueError(f"needle_depths entries must be positive integers, got {entry!r}")
+        depths.append(depth)
+    return tuple(depths)
 
 
 def chat_completion(
@@ -466,15 +576,38 @@ def run_needle_axis(
     model_id: str,
     *,
     api_key: str = "",
-    depths: tuple[int, ...] = (2048, 8192),
+    depths: tuple[int, ...] = DEFAULT_NEEDLE_DEPTHS,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     timeout: float = 180.0,
+    max_model_len: int | None = None,
 ) -> AxisResult:
-    """Multi-depth needle-in-haystack preserving raw replies and prompt_tokens."""
+    """Multi-depth needle-in-haystack preserving raw replies and prompt_tokens.
+
+    ``depths`` are prompt-token targets, so a deep cell is a per-run request
+    (``item.spec["needle_depths"]``), not a code change.  A depth above the
+    served ``max_model_len`` is refused with that reason and never sent: the
+    server would clamp or reject it, and a clamped prompt that still answers
+    the needle would otherwise read as a pass at a depth never served.
+    """
+    if max_model_len is None:
+        max_model_len = fetch_served_window(
+            endpoint, model_id=model_id, api_key=api_key, timeout=min(30.0, timeout)
+        )
     filler_sentence = "The quick brown fox monitors distributed telemetry across six cluster racks. "
     results: list[AxisCaseResult] = []
     for idx, depth in enumerate(depths):
         passkey = f"CEDAR-{4100 + idx * 137}"
+        if max_model_len is not None and depth > max_model_len:
+            results.append(
+                AxisCaseResult(
+                    case_id=f"needle_{depth}",
+                    passed=False,
+                    outcome="refused",
+                    expected=passkey,
+                    detail=f"depth {depth} > served max_model_len {max_model_len}",
+                )
+            )
+            continue
         # ~12 tokens per filler sentence.
         repeats = max(4, int(depth // 16))
         half = repeats // 2
@@ -491,10 +624,16 @@ def run_needle_axis(
             api_key=api_key,
             max_tokens=max_tokens,
             enable_thinking=False,
-            timeout=timeout,
+            timeout=needle_request_timeout(depth, timeout),
         )
         matched = resp.ok and passkey.lower() in resp.content.lower()
         outcome = _classify_response(resp, matched)
+        detail = resp.error or f"target_depth={depth}"
+        if resp.ok and 0 < resp.prompt_tokens < depth * NEEDLE_REACHED_FRACTION:
+            detail += (
+                f"; server counted {resp.prompt_tokens} prompt tokens for a "
+                f"{depth}-token request"
+            )
         results.append(
             AxisCaseResult(
                 case_id=f"needle_{depth}",
@@ -505,20 +644,23 @@ def run_needle_axis(
                 finish_reason=resp.finish_reason,
                 prompt_tokens=resp.prompt_tokens,
                 completion_tokens=resp.completion_tokens,
-                detail=resp.error or f"target_depth={depth}",
+                detail=detail,
             )
         )
     passed = sum(1 for c in results if c.passed)
+    refused = sum(1 for c in results if c.outcome == "refused")
     return AxisResult(
         axis="needle",
-        ok=len(results) > 0 and sum(1 for c in results if c.outcome == "error") == 0,
+        ok=len(results) > 0 and refused == 0
+        and sum(1 for c in results if c.outcome == "error") == 0,
         passed=passed,
         total=len(results),
         truncated_count=sum(1 for c in results if c.outcome == "truncated"),
         empty_count=sum(1 for c in results if c.outcome == "empty"),
         error_count=sum(1 for c in results if c.outcome == "error"),
+        refused_count=refused,
         cases=tuple(results),
-        metadata={"depths": list(depths)},
+        metadata={"depths": list(depths), "max_model_len": max_model_len},
     )
 
 
@@ -746,7 +888,7 @@ def run_eval_suite(
     axes: tuple[str, ...] = ("contract", "house", "needle", "bfcl", "hard"),
     max_tokens: int = DEFAULT_MAX_TOKENS,
     enable_thinking: bool = False,
-    needle_depths: tuple[int, ...] = (2048, 8192),
+    needle_depths: tuple[int, ...] | None = None,
     timeout: float = 120.0,
 ) -> EvalSuiteResult:
     """Execute the requested evaluation axes and return a structured :class:`EvalSuiteResult`."""
@@ -788,7 +930,7 @@ def run_eval_suite(
             endpoint,
             resolved_model,
             api_key=api_key,
-            depths=needle_depths,
+            depths=needle_depths or DEFAULT_NEEDLE_DEPTHS,
             max_tokens=max_tokens,
             timeout=timeout,
         )

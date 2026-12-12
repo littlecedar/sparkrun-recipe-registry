@@ -677,6 +677,28 @@ def run_depth(
     if max_model_len:
         headroom = min(max(1024, int(max_model_len * HEADROOM_FRACTION)),
                        max_model_len // 2)
+        if context_length > max_model_len:
+            # Refuse, do not clamp: a clamped prompt can still answer the needle
+            # and would read as a pass at a depth the model never served.  The
+            # named reason is the evidence; no request is spent.
+            return {
+                "depth": depth,
+                "target_tokens": context_length,
+                "paced_target": None,
+                "estimated_tokens": None,
+                "chars_per_token": None,
+                "prompt_tokens": None,
+                "status": "REFUSED",
+                "hits": 0,
+                "of": needle_count,
+                "latency_s": None,
+                "answers": [],
+                "error": None,
+                "attempts": 0,
+                "note": (f"requested {context_length} tokens > served max_model_len "
+                         f"{max_model_len}; refused instead of sending a prompt the "
+                         "model cannot serve"),
+            }
         target = min(context_length, max_model_len - headroom)
     else:
         target = context_length
@@ -901,6 +923,10 @@ def classify(results: dict) -> tuple[str, int]:
         return "ERROR", 1
     if any(d["status"] == "ERROR" for d in depths):
         return "PARTIAL-ERROR", 1
+    if any(d["status"] == "REFUSED" for d in depths):
+        # The model cannot serve a requested depth; that is an instrument-level
+        # failure, not a retrieval result.  Exit 3 (same class as TRUNCATED).
+        return "REFUSED", 3
     if any(d["status"] == "TRUNCATED" for d in depths):
         return "TRUNCATED", 3
     if any(d["status"] == "FAIL" for d in depths):
