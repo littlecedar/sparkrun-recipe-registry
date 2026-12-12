@@ -156,7 +156,17 @@ class Packing(unittest.TestCase):
                 if not live:
                     self.skipTest(f"{module}: the {suite} interpreter is absent here")
                 self.assertEqual(sorted(live), sorted(expected),
-                                 f"{module}: class list drifted from the table; re-measure")
+                                 self._drift_message(suite, module, live, expected))
+
+    @staticmethod
+    def _drift_message(suite: str, module: str, live: list[str], expected: set[str]) -> str:
+        missing = sorted(set(live) - expected)
+        stale = sorted(expected - set(live))
+        return (f"{module}: class list drifted from the table. "
+                f"Missing rows: {', '.join(missing) or 'none'}. "
+                f"Stale rows: {', '.join(stale) or 'none'}. "
+                f"Regenerate with: python3 tools/ci-shards.py measure "
+                f"--suite {suite} --only {module}")
 
     def test_validate_covers_only_lane_recipes(self):
         # A git pathspec's `*` matches `/`, so `recipes/*/*.yaml` also returns a mod's
