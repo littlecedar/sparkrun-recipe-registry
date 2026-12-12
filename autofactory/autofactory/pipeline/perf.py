@@ -18,6 +18,7 @@ from typing import Any, Callable, Mapping
 from autofactory.benchmarks.decision import run_decision_ladder
 from autofactory.benchmarks.eval_runner import (
     DEFAULT_MAX_TOKENS,
+    parse_needle_depths,
     quality_request_timeout,
     run_eval_suite,
 )
@@ -217,7 +218,13 @@ def _default_benchmark_runner(
         return tp_payload, {}
     decode_tps = measured_decode_tps(tp_payload) or prior_decode_tps
     ev = run_eval_suite(
-        ctx.endpoint, timeout=quality_request_timeout(DEFAULT_MAX_TOKENS, decode_tps)
+        ctx.endpoint,
+        timeout=quality_request_timeout(DEFAULT_MAX_TOKENS, decode_tps),
+        # A deep-context cell is a per-run request (`spec.needle_depths`), never
+        # a code change; absent, the frozen (2048, 8192) ladder is sent.
+        needle_depths=parse_needle_depths(
+            item.spec.get("needle_depths") if isinstance(item.spec, dict) else None
+        ),
     )
     return tp_payload, ev.to_dict()
 

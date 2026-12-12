@@ -117,6 +117,10 @@ def _valid_chat_quality(quality: dict[str, Any], *, require_quality: bool) -> tu
             scored_total += total
         if ax.get("error_count", 0):
             reasons.append(f"quality.axes.{name} had {ax['error_count']} transport/HTTP error(s)")
+        if ax.get("refused_count", 0):
+            reasons.append(
+                f"quality.axes.{name} refused {ax['refused_count']} depth(s) above the served window"
+            )
     if scored_total == 0:
         reasons.append("quality.axes scored 0 total cases")
     return len(reasons) == 0, reasons
