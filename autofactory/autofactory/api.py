@@ -1416,6 +1416,10 @@ class FactoryAPI:
         if method == "GET" and path == "/api/spend":
             return APIResponse(200, self.get_spend())
 
+        if method == "GET" and path == "/api/spend/history":
+            range_name = str((qs.get("range") or ["day"])[0])
+            return APIResponse(200, spend.history(self.db, range_name))
+
         if method == "POST" and path == "/api/spend/budget":
             actor = str(data.get("actor") or "operator")
             payload = {key: value for key, value in data.items() if key != "actor"}

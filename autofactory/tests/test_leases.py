@@ -757,7 +757,7 @@ class ReservationQueueTests(unittest.TestCase):
             db.close()
 
     def test_the_reservations_table_and_schema_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 25)
+        self.assertEqual(SCHEMA_VERSION, 26)
         row = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 18"
         ).fetchone()

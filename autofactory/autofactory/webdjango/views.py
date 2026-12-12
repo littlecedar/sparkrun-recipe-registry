@@ -38,7 +38,12 @@ from autofactory.autonomy import (
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
 from autofactory.gates import classify_gate, gate_tier
-from autofactory.spend import BUDGET_SENSITIVE_CLASSES, BUDGET_WINDOWS
+from autofactory.spend import (
+    BUDGET_SENSITIVE_CLASSES,
+    BUDGET_WINDOWS,
+    HISTORY_RANGES,
+    history_plot,
+)
 from autofactory.logs import MAX_LINES, LogFollower
 from autofactory.models import http_urls, model_card_url
 from autofactory.watch.detectors import WATCH_DETECTORS
@@ -1260,7 +1265,9 @@ SPEND_STATUS_WORDS = {
 }
 
 
-def _budget_context(report: dict[str, Any] | None = None, *, error: str = "") -> dict[str, Any]:
+def _budget_context(
+    report: dict[str, Any] | None = None, *, error: str = "", range_name: str = "day"
+) -> dict[str, Any]:
     if report is None:
         report = _call("GET", "/api/spend")
     document = report.get("document") or {}
@@ -1278,6 +1285,13 @@ def _budget_context(report: dict[str, Any] | None = None, *, error: str = "") ->
         + [f"provider:{name}" for name in (observed.get("providers") or {})]
     )
     chosen = set(document.get("pause_classes") or ())
+    if range_name not in HISTORY_RANGES:
+        range_name = "day"
+    try:
+        history = _call("GET", f"/api/spend/history?range={range_name}")
+    except BoardAPIError:
+        history = None
+    points = (history or {}).get("points") or []
     return {
         "spend": report,
         "spend_status_word": SPEND_STATUS_WORDS.get(
@@ -1289,6 +1303,15 @@ def _budget_context(report: dict[str, Any] | None = None, *, error: str = "") ->
             {"name": name, "on": name in chosen} for name in BUDGET_SENSITIVE_CLASSES
         ],
         "autonomy_panel": _autonomy_panel(),
+        "history": history,
+        "history_graph": history_plot(points) if history else None,
+        "history_range": range_name,
+        "history_ranges": [
+            {"name": name, "label": spec["label"], "on": name == range_name}
+            for name, spec in HISTORY_RANGES.items()
+        ],
+        "history_empty": bool(history)
+        and not any(float(point.get("spend_usd") or 0.0) for point in points),
         "budget_error": error,
     }
 
@@ -1383,7 +1406,10 @@ def roles_refresh(request):
 
 
 def budget_page(request):
-    return _render(request, "budget.html", "budget", **_budget_context())
+    range_name = str(request.GET.get("range") or "day")
+    return _render(
+        request, "budget.html", "budget", **_budget_context(range_name=range_name)
+    )
 
 
 def _optional_float(raw: Any) -> float | None:

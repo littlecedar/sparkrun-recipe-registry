@@ -181,7 +181,17 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `GET /api/spend` is the read surface (always 200; `configured: false` when unset) and
   `POST /api/spend/budget` validates, writes and audits `spend.budget_updated` before/after;
   `POST /api/spend/backfill` / `autofactory spend backfill` is explicit, idempotent transcript
-  backfill and never automatic. Enforcement composes with gate autonomy as a suppress-only layer:
+  backfill and never automatic. Schema v26 adds derived spend history: `spend_rollups` holds one
+  absolute row per day/week/month bucket (agent spend, approved owner-gate reserved cost, turns,
+  distinct items) recomputed from `stage_runs` and gates, never authoritative. The migration
+  backfills it (bounded to the last 400 days / 60 weeks / 60 months), the seeded `spend-rollups`
+  task (300 s) refreshes the open bucket and any closed bucket a missed tick left, and absolute
+  upserts inside one `BEGIN IMMEDIATE` transaction make a retry or a racing pair converge.
+  `GET /api/spend/history?range=hour|day|week|month|quarter|year` returns a dense series (fixed
+  24/30/12/12/8/5 points, totals included): closed buckets from one indexed rollup read, the open
+  bucket and the hour range from bounded raw reads, with one grouped raw pass as the fallback for
+  a missing closed bucket. Raw `stage_runs` rows are kept for audit. Enforcement composes with gate
+  autonomy as a suppress-only layer:
   pause keeps the configured classes pending with one stable skip reason, a `class:<c>` limit keeps
   a gate pending when its declared cost would cross the limit, and a hard stop refuses new dispatch
   as `at_spend_budget` (a track limit as `at_spend_limit:<track>`) after the merge/repair early
@@ -190,7 +200,8 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `spend_budget_reached`, never starved, and names the stop in its banner. The scheduler reads the
   budget once per tick and hands the same snapshot to the gate pass and dispatch; tier events
   dedupe per `(window_start, tier)`. The board shows a plain-value band with an inline SVG (solid
-  spend, dashed budget, dotted projection) on every page and a Budget page at `/board/budget/`.
+  spend, dashed budget, dotted projection) on every page; the Budget page at `/board/budget/`
+  instead draws the spend-over-time history series with a range selector.
 - Discovery candidates are keyed by `model_repo`, or by the first `source_urls` http(s) URL when a
   runtime has no repo (its identity); the sweep adds the same fallback identity for existing items,
   so an hourly run does not re-land a runtime. A deterministic `schema_error` is recorded `failed`

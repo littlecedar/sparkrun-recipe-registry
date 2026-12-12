@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -483,6 +484,197 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual((done.model, done.provider), ("m", "p"))
         self.assertEqual(db.get_stage_run(run.id).to_dict()["model"], "m")
         db.close()
+
+
+class SpendRollupTests(unittest.TestCase):
+    """Derived daily/weekly/monthly history: backfill, tick, and the range API."""
+
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        # initialize() rolls up at wall-clock now; drop those rows for a fixed clock.
+        self.db._conn().execute("DELETE FROM spend_rollups")
+        self.item = _item(self.db, "rollup")
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _rollups(self, bucket: str) -> dict[str, dict]:
+        return {
+            row["bucket_start"]: row
+            for row in self.db.list_spend_rollups(bucket)
+        }
+
+    def _approved_gate(self, gate_id: str, *, kind: str, cost: float, resolved: str) -> None:
+        self.db._conn().execute(
+            "INSERT INTO gates (id, item_id, gate_type, status, summary, details_json, "
+            "requested_at, resolved_at, resolved_by) "
+            "VALUES (?, ?, ?, 'approved', 'seeded', ?, ?, ?, 'operator')",
+            (
+                gate_id,
+                self.item.id,
+                kind,
+                json.dumps({"support_class": "owner" if kind == "asset_acquisition" else "technical",
+                            "cost_usd": cost}),
+                resolved,
+                resolved,
+            ),
+        )
+
+    def test_backfill_recomputes_every_bucket_and_is_idempotent(self) -> None:
+        _run(self.db, self.item, started="2026-12-07T03:00:00.000000Z",
+             finished="2026-12-07T04:00:00.000000Z", cost=1.5)
+        _run(self.db, self.item, started="2026-12-07T05:00:00.000000Z",
+             finished="2026-12-07T06:00:00.000000Z", cost=0.5)
+        _run(self.db, self.item, started="2026-12-08T09:00:00.000000Z",
+             finished="2026-12-08T09:05:00.000000Z", cost=0.25)
+        self._approved_gate("g-owner", kind="asset_acquisition", cost=4.0,
+                            resolved="2026-12-07T12:00:00.000000Z")
+        self._approved_gate("g-technical", kind="failure_triage", cost=9.0,
+                            resolved="2026-12-07T13:00:00.000000Z")
+
+        spend.backfill_rollups(self.db, now="2026-12-08T12:00:00Z")
+
+        day = self._rollups("day")
+        self.assertEqual(day["2026-12-07T00:00:00.000000Z"]["spend_usd"], 2.0)
+        self.assertEqual(day["2026-12-07T00:00:00.000000Z"]["reserved_usd"], 4.0)
+        self.assertEqual(day["2026-12-07T00:00:00.000000Z"]["turn_count"], 2)
+        self.assertEqual(day["2026-12-07T00:00:00.000000Z"]["item_count"], 1)
+        self.assertEqual(day["2026-12-08T00:00:00.000000Z"]["spend_usd"], 0.25)
+        week = self._rollups("week")
+        self.assertEqual(week["2026-12-07T00:00:00.000000Z"]["spend_usd"], 2.25)
+        self.assertEqual(week["2026-12-07T00:00:00.000000Z"]["turn_count"], 3)
+        month = self._rollups("month")
+        self.assertEqual(month["2026-12-01T00:00:00.000000Z"]["spend_usd"], 2.25)
+
+        def values(bucket: str) -> dict[str, tuple]:
+            return {
+                start: (row["spend_usd"], row["reserved_usd"],
+                        row["turn_count"], row["item_count"])
+                for start, row in self._rollups(bucket).items()
+            }
+
+        before = {bucket: values(bucket) for bucket in spend.ROLLUP_BUCKETS}
+        spend.backfill_rollups(self.db, now="2026-12-08T12:00:00Z")
+        after = {bucket: values(bucket) for bucket in spend.ROLLUP_BUCKETS}
+        self.assertEqual(before, after, "a second backfill must converge on the same rows")
+
+    def test_a_tick_refreshes_the_open_bucket(self) -> None:
+        _run(self.db, self.item, started="2026-12-08T09:00:00.000000Z",
+             finished="2026-12-08T09:05:00.000000Z", cost=0.25)
+        spend.backfill_rollups(self.db, now="2026-12-08T09:10:00Z")
+        open_row = self._rollups("day")["2026-12-08T00:00:00.000000Z"]
+        self.assertEqual(open_row["spend_usd"], 0.25)
+        _run(self.db, self.item, started="2026-12-08T11:00:00.000000Z",
+             finished="2026-12-08T11:05:00.000000Z", cost=0.5)
+        spend.rollup_tick(self.db, now="2026-12-08T12:00:00Z")
+        open_row = self._rollups("day")["2026-12-08T00:00:00.000000Z"]
+        self.assertEqual((open_row["spend_usd"], open_row["turn_count"]), (0.75, 2))
+
+    def test_two_racing_rollup_passes_converge(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = FactoryDB(Path(td) / "factory.db")
+            db.initialize()
+            db._conn().execute("DELETE FROM spend_rollups")
+            try:
+                item = _item(db, "race")
+                _run(db, item, started="2026-12-07T03:00:00.000000Z",
+                     finished="2026-12-07T04:00:00.000000Z", cost=1.0)
+                barrier = threading.Barrier(2)
+                errors: list[BaseException] = []
+
+                def pass_once() -> None:
+                    try:
+                        barrier.wait(timeout=5)
+                        spend.backfill_rollups(db, now="2026-12-08T12:00:00Z")
+                    except BaseException as exc:  # noqa: BLE001 - surfaced below
+                        errors.append(exc)
+
+                threads = [threading.Thread(target=pass_once) for _ in range(2)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=10)
+                self.assertEqual(errors, [])
+                rows = {
+                    row["bucket_start"]: row for row in db.list_spend_rollups("day")
+                }
+                self.assertEqual(rows["2026-12-07T00:00:00.000000Z"]["spend_usd"], 1.0)
+            finally:
+                db.close()
+
+    def test_history_ranges_are_dense_with_the_right_points_and_total(self) -> None:
+        _run(self.db, self.item, started="2026-12-08T09:30:00.000000Z",
+             finished="2026-12-08T09:35:00.000000Z", cost=0.25)
+        _run(self.db, self.item, started="2026-11-20T10:00:00.000000Z",
+             finished="2026-11-20T10:05:00.000000Z", cost=1.0)
+        _run(self.db, self.item, started="2026-10-05T10:00:00.000000Z",
+             finished="2026-10-05T10:05:00.000000Z", cost=4.0)
+        spend.backfill_rollups(self.db, now="2026-12-08T12:00:00Z")
+        now = "2026-12-08T12:00:00Z"
+        expected = {
+            "hour": (24, 0.25),
+            "day": (30, 1.25),
+            "week": (12, 5.25),
+            "month": (12, 5.25),
+            "quarter": (8, 5.25),
+            "year": (5, 5.25),
+        }
+        for range_name, (points, total) in expected.items():
+            with self.subTest(range=range_name):
+                body = spend.history(self.db, range_name, now=now)
+                self.assertEqual(len(body["points"]), points)
+                self.assertEqual(body["bucket"], range_name)
+                self.assertAlmostEqual(body["total_usd"], total, places=6)
+                self.assertEqual(
+                    round(sum(point["spend_usd"] for point in body["points"]), 6), total
+                )
+                self.assertLess(body["start"], body["end"])
+        with self.assertRaises(spend.SpendBudgetError):
+            spend.history(self.db, "decade", now=now)
+
+    def test_history_plot_draws_dollar_bars(self) -> None:
+        _run(self.db, self.item, started="2026-12-08T09:30:00.000000Z",
+             finished="2026-12-08T09:35:00.000000Z", cost=0.25)
+        body = spend.history(self.db, "day", now="2026-12-08T12:00:00Z")
+        plot = spend.history_plot(body["points"])
+        self.assertEqual(len(plot["bars"]), 30)
+        self.assertGreater(max(bar["height"] for bar in plot["bars"]), 0.0)
+        self.assertEqual(plot["labels"][0]["text"], "$0.25")
+        self.assertEqual(plot["labels"][1]["text"], "$0")
+
+    def test_history_falls_back_to_raw_when_a_closed_bucket_is_missing(self) -> None:
+        _run(self.db, self.item, started="2026-12-07T03:00:00.000000Z",
+             finished="2026-12-07T04:00:00.000000Z", cost=2.0)
+        spend.backfill_rollups(self.db, now="2026-12-08T12:00:00Z")
+        self.db._conn().execute(
+            "DELETE FROM spend_rollups WHERE bucket = 'day' "
+            "AND bucket_start = '2026-12-07T00:00:00.000000Z'"
+        )
+        body = spend.history(self.db, "day", now="2026-12-08T12:00:00Z")
+        self.assertAlmostEqual(body["total_usd"], 2.0, places=6)
+
+    def test_an_empty_range_is_all_zeros(self) -> None:
+        body = spend.history(self.db, "day", now="2026-12-08T12:00:00Z")
+        self.assertEqual(body["total_usd"], 0.0)
+        self.assertEqual(len(body["points"]), 30)
+        self.assertTrue(all(point["spend_usd"] == 0.0 for point in body["points"]))
+        plot = spend.history_plot(body["points"])
+        self.assertTrue(all(bar["height"] == 0.0 for bar in plot["bars"]))
+
+    def test_history_api_returns_the_payload_and_rejects_unknown_ranges(self) -> None:
+        _run(self.db, self.item, started="2026-12-09T09:30:00.000000Z",
+             finished="2026-12-09T09:35:00.000000Z", cost=0.25)
+        api = FactoryAPI(self.db)
+        body = api.handle("GET", "/api/spend/history?range=quarter").body
+        self.assertEqual(body["bucket"], "quarter")
+        self.assertEqual(len(body["points"]), 8)
+        self.assertEqual(body["source_bucket"], "month")
+        default = api.handle("GET", "/api/spend/history").body
+        self.assertEqual(default["range"], "day")
+        self.assertEqual(len(default["points"]), 30)
+        bad = api.handle("GET", "/api/spend/history?range=decade")
+        self.assertEqual(bad.status, 400)
 
 
 if __name__ == "__main__":
