@@ -596,6 +596,23 @@ Key invariants and traps:
   within the 12-tool budget, look beyond only if budget remains. A malformed file fails the sweep
   before any `omp` turn and is never overwritten by an add; an empty list leaves the stage input
   unchanged.
+- A queued Discovery card can request one bounded agent review from the card button or
+  `autofactory review <item-id>` (`POST /api/items/<id>/review`, optional context up to 2000 chars;
+  `GET /api/status` carries `review_ready`, false when the daemon has no runner). The turn is the
+  `discovery_review` stage — a stage no item ever holds and the scheduler never dispatches — capped
+  at $0.50 / 600 s on model role `@task` with `read`/`grep`/`find`/`web_search` only; it cannot
+  write. The click stamps a claim on `spec.review_request` by CAS before the turn starts, and while
+  that claim says `running` and is younger than the stage's time cap plus five minutes a second
+  click is refused: one click is one turn, and a killed daemon cannot wedge a card forever.
+- A review verdict is `rejected` (the card retires in the same step, with a cited reason) or
+  `accepted` (rewrites exactly `rationale`, `existing_recipe` and `why_not_duplicate` under guards:
+  non-empty rationale, the prose hygiene scan on each field, `existing_recipe` must be a scanned
+  live arm, and the two fields are non-empty together; one CAS write keeps every other key and lands
+  `before`/`after` plus the cited evidence on the item's `discovery.review_applied` event). A failed
+  turn or a refused guard leaves the card untouched, records `discovery.review_failed` and counts;
+  at three failures the error says decide manually and the card stays where it is. The orphan sweep
+  skips Discovery runs because a review runs while its card stays queued, and the claim TTL frees
+  the card. Manual only: nothing schedules a review, and editing a card never re-runs one.
 - `source` is set at creation (`discovery`/`operator`/`maintenance`) and changed only by
   `reassess_item`, which may correct it and records an `item.reassessed` event.
 - Reaching `done` stamps `shipped_at` and moves the card to the Shipped page (7-day retention;

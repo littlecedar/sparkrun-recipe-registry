@@ -193,6 +193,18 @@ reads each URL and runs each search term within its 12-call budget before lookin
 malformed file fails the sweep before any `omp` turn and is never overwritten, and an empty list
 leaves the stage input unchanged.
 
+A queued card can also ask for one bounded agent review (`POST /api/items/<id>/review`,
+`autofactory review <item-id>`, or the button on the card). The request claims the card under CAS
+with a TTL of the stage's time cap plus five minutes, so a second click is refused while the first
+turn is live and a dead daemon cannot wedge the card; the `discovery_review` turn ($0.50 / 600 s,
+`@task`) runs read-only (`read`/`grep`/`find`/`web_search`) over the card and the operator's context,
+and its verdict either retires the card in the same step with a cited reason or rewrites only
+`rationale`, `existing_recipe` and `why_not_duplicate` through guards in one CAS write that audits
+before and after on the item's event stream. A failed turn or a refused guard leaves the card
+untouched and counts, at three it says decide manually, and the orphan sweep skips Discovery runs
+because the card stays queued while its review runs. Reviews are manual only: nothing schedules one
+and an edit never re-runs it.
+
 The scheduler dispatches production-track items and support-track items at `backlog`,
 `researching`, `authoring`, or `verifying`; with `[scheduler] support_dispatch` false the support
 track is still ranked but only merge jobs stay eligible, so a dormant switch can never disable the
