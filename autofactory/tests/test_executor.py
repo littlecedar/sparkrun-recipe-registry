@@ -883,9 +883,8 @@ class FailFastTests(unittest.TestCase):
         confirmed.stop()
 
 class LogSubscriptionHttpTests(unittest.TestCase):
-    def test_http_400_is_logged_with_its_body_and_retried(self) -> None:
+    def test_http_400_records_the_failure_and_stops_the_subscription(self) -> None:
         import http.server
-        import logging
         import threading
         import time
 
@@ -895,7 +894,7 @@ class LogSubscriptionHttpTests(unittest.TestCase):
             def do_POST(self) -> None:  # noqa: N802
                 length = int(self.headers.get("Content-Length") or 0)
                 self.rfile.read(length)
-                body = b'{"error":"bad_remote_stage_dir","detail":"outside base"}'
+                body = b'{"error":"bad_request","detail":"invalid run_id"}'
                 self.send_response(400)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -907,35 +906,60 @@ class LogSubscriptionHttpTests(unittest.TestCase):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        records: list[str] = []
-
-        class Capture(logging.Handler):
-            def emit(self, record: logging.LogRecord) -> None:
-                records.append(record.getMessage())
-
-        handler = Capture()
-        logger = logging.getLogger("autofactory.executor")
-        logger.addHandler(handler)
         subscription = LogSubscription(
-            f"http://127.0.0.1:{server.server_address[1]}", {"run_id": "run-log"}
+            f"http://127.0.0.1:{server.server_address[1]}", {"run_id": "run-log-a1"}
         )
         try:
             subscription.start()
             deadline = time.monotonic() + 4.0
-            while time.monotonic() < deadline and not any("HTTP 400" in r for r in records):
+            while time.monotonic() < deadline and not subscription.failure:
                 time.sleep(0.05)
-            self.assertTrue(
-                any("HTTP 400" in r and "outside base" in r for r in records),
-                records,
-            )
-            self.assertIsNotNone(subscription._thread)
-            self.assertTrue(subscription._thread.is_alive())
+            subscription._thread.join(timeout=4.0)
+            self.assertIn("HTTP 400", subscription.failure)
+            self.assertIn("invalid run_id", subscription.failure)
+            self.assertFalse(subscription._thread.is_alive())
         finally:
             subscription.stop()
-            logger.removeHandler(handler)
             server.shutdown()
             server.server_close()
 
+    def test_http_429_records_the_failure_and_keeps_retrying(self) -> None:
+        import http.server
+        import threading
+        import time
+
+        from autofactory.executor import LogSubscription
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                body = b'{"error":"rate_limited"}'
+                self.send_response(429)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        subscription = LogSubscription(
+            f"http://127.0.0.1:{server.server_address[1]}", {"run_id": "run-log-a2"}
+        )
+        try:
+            subscription.start()
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline and not subscription.failure:
+                time.sleep(0.05)
+            self.assertIn("HTTP 429", subscription.failure)
+            self.assertTrue(subscription._thread.is_alive())
+        finally:
+            subscription.stop()
+            server.shutdown()
+            server.server_close()
 
     def test_stop_revokes_the_channel_it_created(self) -> None:
         import http.server
@@ -998,10 +1022,10 @@ class LogChannelCreateBoundTests(unittest.TestCase):
             posts.append(url)
             raise urllib.error.HTTPError(
                 url,
-                400,
-                "Bad Request",
+                500,
+                "Internal Server Error",
                 {},
-                io.BytesIO(b'{"error":"bad_request","detail":"invalid run_id"}'),
+                io.BytesIO(b'{"error":"internal","detail":"invalid run_id"}'),
             )
 
         original = executor_mod._post_json
