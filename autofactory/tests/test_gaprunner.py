@@ -1140,6 +1140,114 @@ class RecipeCutoverTests(GapRunnerTestBase):
             self.starts, [f"sparkrun run {ARM2_REF} -H 198.51.100.30 --cluster WOPR"]
         )
 
+    def _command_fence(self) -> Any:
+        legacy = {
+            "kind": "sparkrun",
+            "name": "@littlecedar/legacy",
+            "stop": "sparkrun stop @littlecedar/legacy -H 198.51.100.30 --cluster WOPR",
+            "start": "sparkrun run @littlecedar/legacy -H 198.51.100.30 --cluster WOPR",
+            "gone_check": "sparkrun status | grep -qF -- /legacy.yaml",
+            "healthy_check": "sparkrun status | grep -qF -- /legacy.yaml",
+        }
+        return self.db.create_lease(
+            lease_id="fence-recipe",
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=[NODE],
+            permanent=True,
+            workload="@littlecedar/legacy",
+            workload_spec=legacy,
+            reason="legacy command record",
+            now=100.0,
+        )
+
+    def test_a_pin_recorded_while_the_gap_is_open_boots_at_the_close(self) -> None:
+        fence = self._command_fence()
+        gap = self._gap(fence)
+        reconcile(self.db, self.transport, WINDOW[0], repo_dir=self.root)
+        self.db.set_pending_cutover(
+            fence.id,
+            {
+                "recipe": ARM,
+                "recipe_revision": self.rev1,
+                "cluster": "WOPR",
+                "apply": "next_gap",
+            },
+            actor="operator",
+            reason="pin while open",
+        )
+        # A drain (or a restart) leaves the gap CLOSING when the pin is already
+        # recorded; the close itself must apply it before the start.
+        self.db.set_gap_state(gap.id, GapState.CLOSING)
+
+        report = reconcile(self.db, self.transport, WINDOW[1], repo_dir=self.root)
+
+        self.assertEqual(report.closed, (gap.id,))
+        updated = self.db.get_lease(fence.id)
+        assert updated is not None
+        self.assertEqual(updated.workload_spec["recipe"], ARM)
+        self.assertEqual(updated.workload_spec["recipe_revision"], self.rev1)
+        self.assertEqual(self.starts, [f"sparkrun run {ARM_REF} -H 198.51.100.30 --cluster WOPR"])
+        detail = [
+            entry.detail
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action is GapAuditAction.CLOSED
+        ][0]
+        self.assertIn(f"recipe={ARM}@{self.rev1}", detail)
+        self.assertIn(f"cut over to {ARM}", detail)
+
+    def test_a_close_applies_a_replacement_recorded_while_the_gap_is_open(self) -> None:
+        fence = self._fence(recipe_spec(ARM, self.rev1))
+        gap = self._gap(fence)
+        reconcile(self.db, self.transport, WINDOW[0], repo_dir=self.root)
+        self.db.set_pending_cutover(
+            fence.id,
+            {
+                "recipe": ARM2,
+                "recipe_revision": self.rev2,
+                "cluster": "WOPR",
+                "apply": "next_gap",
+            },
+            actor="operator",
+            reason="replacement while open",
+        )
+        self.db.set_gap_state(gap.id, GapState.CLOSING)
+
+        report = reconcile(self.db, self.transport, WINDOW[1], repo_dir=self.root)
+
+        self.assertEqual(report.closed, (gap.id,))
+        updated = self.db.get_lease(fence.id)
+        assert updated is not None
+        self.assertEqual(updated.workload_spec["recipe"], ARM2)
+        self.assertEqual(
+            self.starts, [f"sparkrun run {ARM2_REF} -H 198.51.100.30 --cluster WOPR"]
+        )
+        detail = [
+            entry.detail
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action is GapAuditAction.CLOSED
+        ][0]
+        self.assertIn(f"recipe={ARM2}@{self.rev2}", detail)
+
+    def test_a_close_without_a_pending_keeps_the_current_spec(self) -> None:
+        fence = self._fence(recipe_spec(ARM, self.rev1))
+        gap = self._gap(fence)
+        reconcile(self.db, self.transport, WINDOW[0], repo_dir=self.root)
+
+        report = reconcile(self.db, self.transport, WINDOW[1], repo_dir=self.root)
+
+        self.assertEqual(report.closed, (gap.id,))
+        updated = self.db.get_lease(fence.id)
+        assert updated is not None
+        self.assertEqual(updated.workload_spec["recipe"], ARM)
+        self.assertEqual(self.starts, [f"sparkrun run {ARM_REF} -H 198.51.100.30 --cluster WOPR"])
+        detail = [
+            entry.detail
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action is GapAuditAction.CLOSED
+        ][0]
+        self.assertIn(f"recipe={ARM}@{self.rev1}", detail)
+
     def test_the_pending_row_survives_a_database_reopen(self) -> None:
         fence = self._fence(recipe_spec(ARM, self.rev1))
         self.db.set_pending_cutover(
