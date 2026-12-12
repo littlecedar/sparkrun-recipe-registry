@@ -9,6 +9,15 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- A Discovery card can request one bounded agent review. The card's button, `autofactory review
+  <item-id>` or `POST /api/items/<id>/review` claims the card and spends one `discovery_review` turn
+  ($0.50 / 600 s, `@task`) that may read, grep, find and search the web but never write. The verdict
+  either retires the card in the same step with a cited reason or rewrites exactly `rationale`,
+  `existing_recipe` and `why_not_duplicate` under guards (non-empty rationale, prose hygiene scan, at
+  most one scanned live arm, the two fields consistent) in one CAS write that audits before and after
+  on the item's event stream. A failure leaves the card untouched and counts, and at three it says
+  decide manually. A claim TTL of the time cap plus five minutes makes one click one turn, and the
+  orphan sweep skips review runs. Manual only: no schedule, and no re-review on edit.
 - A Discovery card can supersede the recipe it replaces. The card may carry `spec.supersedes`
   (`recipe_path`, `served_model_name`, `why`); `discovery_screen.validate_supersede` validates it at
   creation against nine refusal codes (`malformed`, `missing_reason`, `wrong_card_kind`, `same_path`,
