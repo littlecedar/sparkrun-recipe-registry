@@ -3898,3 +3898,38 @@ class AnedaForkSplitNegativeControls(unittest.TestCase):
             aneda, amod, picom, pmod = self._tree(Path(d))
             picom[0].write_text('env:\n  PICOM_AUTH: "0"\n  ANEDA_AUTH: "0"\n')
             self.assertTrue(aneda_fork_violations(aneda, amod, picom, pmod))
+
+
+def _assert_cache_realpath(tc, text: str, label: str) -> None:
+    tc.assertEqual(Recipe(text, label).cluster_config.get("remote_cache_dir"),
+                   "/mnt/beegfs/huggingface",
+                   f"{label}: cluster_config.remote_cache_dir must name the cache realpath")
+
+
+class BareHostCacheRealpath(unittest.TestCase):
+    """Every arm a bare `-H` launch boots must name the HF cache's realpath.
+
+    An anonymous cluster keeps model distribution on, and that path mounts the
+    configured cache string while comparing it against the realpath'd prepared
+    binding — so a symlinked cache is refused as not visible in the mounts.
+    """
+
+    ARMS = (
+        "deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
+        "deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml",
+        "deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
+        "deepseek-v4.1-flash-tensorfold-tp2-1m-sglang.yaml",
+        "deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml",
+    )
+
+    def test_arms_name_the_cache_realpath(self):
+        for name in self.ARMS:
+            with self.subTest(recipe=name):
+                _assert_cache_realpath(self, (RECIPE_DIR / name).read_text(), name)
+
+    def test_control_dropped_cache_realpath_is_caught(self):
+        text = (RECIPE_DIR / self.ARMS[0]).read_text()
+        block = "cluster_config:\n  remote_cache_dir: /mnt/beegfs/huggingface\n"
+        self.assertIn(block, text, "control anchor for the cache realpath vanished")
+        with self.assertRaises(AssertionError):
+            _assert_cache_realpath(self, text.replace(block, "", 1), "control")

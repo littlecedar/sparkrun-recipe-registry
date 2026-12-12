@@ -26,6 +26,11 @@ runtime: aneda
 # chat_template.jinja, which no engine here reads, but a steering vector is
 # checkpoint-bound and this arm must not be the test of that.
 model_revision: 1bae0e1088993b9b82de08f59de5be5a34e42170
+# The HF cache's realpath: a bare `-H` launch (anonymous cluster, model
+# distribution on) mounts this string but realpaths the prepared binding, so
+# the symlinked cache would otherwise be refused as not visible in the mounts.
+cluster_config:
+  remote_cache_dir: /mnt/beegfs/huggingface
 # Built from Dockerfile.aneda-ds41f at the Aneda fork's aneda-v2.0 tip
 # (littlecedar/aneda 9c474a0), which carries PR #7, the steering series
 # (weightless + stats + the steered-rows fix), structured logging and the

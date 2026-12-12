@@ -1,6 +1,11 @@
 recipe_version: "2"
 model: LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw
 model_revision: 0be63c3337efbb2a0061d5b8bb4006fa186d433f
+# The HF cache's realpath: a bare `-H` launch (anonymous cluster, model
+# distribution on) mounts this string but realpaths the prepared binding, so
+# the symlinked cache would otherwise be refused as not visible in the mounts.
+cluster_config:
+  remote_cache_dir: /mnt/beegfs/huggingface
 runtime: sglang
 container: ghcr.io/littlecedar/dgx-spark-dsv41@sha256:1e7a01659f10dcc6c4e002161585dfa5728b169bce4c39871e819b1f4554315a
 builder: docker-pull
