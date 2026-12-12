@@ -192,12 +192,14 @@ ms	tests	kind	unit
 583	31	module	tests.test_container_build
 138	1	module	tests.test_dagr_board
 26779	67	module	tests.test_db
+193	1	class	tests.test_db.DelegatedSupportLookupTests
 506	1	class	tests.test_db.DismissedColumnUpgradeTests
 184	3	class	tests.test_db.EventRetentionTests
 600	7	class	tests.test_db.FenceGapSchemaTests
 3394	5	class	tests.test_db.GatePassCacheTests
 566	1	class	tests.test_db.MergeLockSignatureMigrationTests
 9438	25	class	tests.test_db.NegativeControls
+191	1	class	tests.test_db.ParentRunIdTests
 558	1	class	tests.test_db.ScheduledTaskSchemaTests
 644	1	class	tests.test_db.ScheduledTaskV13PredecessorTests
 2461	5	class	tests.test_db.SourceAndShippedTests
@@ -206,6 +208,7 @@ ms	tests	kind	unit
 1265	3	class	tests.test_db.SupportTitleTests
 975	2	class	tests.test_db.TerminalItemGateSweepTests
 584	1	class	tests.test_db.TroubleshootingStatusMigrationTests
+210	3	class	tests.test_db.WatchStageRunTests
 365	6	module	tests.test_deferral_dedupe
 425	21	module	tests.test_deploy_fence
 26185	16	module	tests.test_deploy_script
