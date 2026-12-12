@@ -26,6 +26,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from autofactory import autonomy, health, identity
 from autofactory import gates as gates_mod
+from autofactory.commit_message import checklist, pr_body
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
 from autofactory.models import (
@@ -1526,20 +1527,26 @@ def apply_case(db: FactoryDB, cfg: FactoryConfig, item: Item, *, actor: str = "r
         message = f"resolver: {str(case.get('symptom') or case.get('key') or 'fix anomaly')}"[:72]
         commit_sha = workspace.commit_and_push(paths=files, message=message)
         title = f"Resolver: {str(case.get('symptom') or case.get('key') or 'fix anomaly')}"[:120]
-        body = "\n".join(
-            [
-                f"Resolver case `{item.id}` (anomaly `{case.get('key', '')}`).",
-                "",
-                f"Diagnosis: {case.get('root_cause', '')}",
-                f"Why earlier paths failed: {case.get('existing_paths_failed', '')}",
-                f"Blast radius: {case.get('blast_radius', '')}",
-                f"Rollback: {case.get('rollback', '')}",
-                "Not fixed: " + ("; ".join(case.get("not_fixed") or []) or "nothing"),
-                "",
-                f"Reviewer verdict: {str((case.get('review') or {}).get('verdict') or '')}",
-                f"Reviewer model: {case.get('review_model', '')}",
-                f"Iteration: {iteration}",
-            ]
+        review = case.get("review") if isinstance(case.get("review"), dict) else {}
+        checks = [
+            f"`{check.get('command', '')}` exited {check.get('exit_code', '')}"
+            for check in case.get("verification") or []
+        ]
+        checks.append(
+            f"reviewer verdict {review.get('verdict') or 'none'} "
+            f"({case.get('review_model', '')}, iteration {iteration})"
+        )
+        body = pr_body(
+            what_why=f"Resolver case `{item.id}` (anomaly `{case.get('key', '')}`): "
+            f"{case.get('symptom') or case.get('key') or 'fix anomaly'}. "
+            f"Root cause: {case.get('root_cause', '')}",
+            mechanism="Changed " + ", ".join(f"`{path}`" for path in files) + ". "
+            f"Earlier paths failed: {case.get('existing_paths_failed', '')}",
+            verification="; ".join(checks) + ".",
+            risk=f"Blast radius: {case.get('blast_radius', '')}. "
+            f"Rollback: {case.get('rollback', '')}",
+            not_covered="; ".join(case.get("not_fixed") or []) or "nothing",
+            checklist=checklist(tests=True, push_gate=False, docs=False),
         )
         published = workspace.open_or_update_pr(title=title, body=body, commit_sha=commit_sha)
     except (WorkspaceError, OSError) as exc:

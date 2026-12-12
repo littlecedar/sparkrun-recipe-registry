@@ -22,6 +22,7 @@ from autofactory import repin
 from autofactory.commit_message import authoring_commit
 from autofactory.escalation import clean_line
 from autofactory.pipeline import stage_run_progress
+from autofactory.pipeline.fit import HFCheckpointInfo, default_hf_inspector
 from autofactory.db import FactoryDB
 from autofactory.models import (
     AssetAcquisitionError,
@@ -44,6 +45,7 @@ from autofactory.workspace import (
     WorkspaceValidationResult,
     ensure_engine_tool_choice_flags,
     ensure_model_revision,
+    recipe_serves_vllm,
 )
 
 
@@ -190,6 +192,7 @@ def run_preprod_stage(
     sparkrun_home: Path | None = None,
     asset_checker: Callable[[Item], AssetCheckResult] | None = None,
     asset_acquirer: Callable[[Item, AssetCheckResult], None] | None = None,
+    hf_inspector: Callable[[str, str], HFCheckpointInfo] = default_hf_inspector,
     max_retries: int = 3,
     push_branch: bool = False,
     clock: Callable[[], float] = time.time,
@@ -471,6 +474,29 @@ def run_preprod_stage(
                     "preprod.model_revision_normalized",
                     actor=actor,
                     payload={"recipe_path": recipe_path, "expected": item.model_revision},
+                )
+        if (
+            not tool_call_parser
+            and "--tool-call-parser" not in updated
+            and recipe_serves_vllm(updated)
+        ):
+            # A fit record written before the parser detector learned this
+            # checkpoint's markup must not suppress the engine flags forever:
+            # refresh the fact from the Hub, exactly as the fit stage does.
+            inspected = hf_inspector(item.model_repo, item.model_revision)
+            tool_call_parser = inspected.tool_call_parser.strip()
+            if tool_call_parser:
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.tool_call_parser_refreshed",
+                    actor=actor,
+                    payload={
+                        "parser": tool_call_parser,
+                        "model_repo": item.model_repo,
+                        "model_revision": item.model_revision,
+                        "recipe_path": recipe_path,
+                    },
                 )
         if tool_call_parser:
             with_flags = ensure_engine_tool_choice_flags(updated, tool_call_parser)

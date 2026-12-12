@@ -77,6 +77,11 @@ def ensure_engine_tool_choice_flags(recipe_text: str, parser: str) -> str:
     return "\n".join(lines) + ("\n" if recipe_text.endswith("\n") else "")
 
 
+def recipe_serves_vllm(recipe_text: str) -> bool:
+    """True when the folded ``command:`` block launches ``vllm serve``."""
+    return bool(_VLLM_SERVE_RE.search(recipe_text))
+
+
 def ensure_model_revision(recipe_text: str, expected: str) -> str:
     """Write the item's authoritative revision into the top-level ``model_revision:``.
 
