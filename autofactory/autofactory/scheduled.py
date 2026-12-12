@@ -212,7 +212,7 @@ def run_gap_sweep(ctx: ScheduledContext) -> HandlerResult:
 
     if ctx.transport is None:
         return HandlerResult("failed", "no fleet transport configured")
-    report = reconcile(ctx.db, ctx.transport, ctx.clock())
+    report = reconcile(ctx.db, ctx.transport, ctx.clock(), repo_dir=ctx.repo_dir)
     return HandlerResult("ok", report.detail())
 
 

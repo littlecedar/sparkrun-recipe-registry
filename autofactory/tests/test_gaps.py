@@ -13,6 +13,7 @@ from autofactory.gaps import (
     GAP_MIN_WINDOW_S,
     GapValidationError,
     gap_has_future_window,
+    fence_removal_needs_confirmation,
     gap_lifts,
     next_window,
     sparkrun_checks,
@@ -416,6 +417,91 @@ class GapValidationTests(unittest.TestCase):
         for reason, (raw, fence) in cases.items():
             with self.subTest(reason=reason):
                 self.assertEqual(self._reason(raw, fence), reason)
+
+
+
+class RecipeWorkloadTests(unittest.TestCase):
+    """A recipe record names the file and its sha256; commands are derived, not stored."""
+
+    REVISION = "a" * 64
+
+    def _spec(self, **overrides):
+        return {
+            "kind": "sparkrun",
+            "name": "@littlecedar/arm",
+            "recipe": "recipes/lane/arm.yaml",
+            "recipe_revision": self.REVISION,
+            **overrides,
+        }
+
+    def test_a_recipe_record_normalizes_to_path_and_revision_only(self) -> None:
+        self.assertEqual(validate_workload(self._spec()), self._spec())
+
+    def test_legacy_command_records_stay_byte_identical(self) -> None:
+        legacy = dict(WORKLOAD)
+        self.assertEqual(validate_workload(dict(legacy)), legacy)
+
+    def test_recipe_refusals_are_stable_codes(self) -> None:
+        cases = {
+            "recipe-kind": self._spec(kind="container"),
+            "recipe-mixed": self._spec(stop="sparkrun stop @littlecedar/arm"),
+            "recipe-path": self._spec(recipe="../escape/arm.yaml"),
+            "recipe-archived": self._spec(recipe="recipes/attic/arm.yaml"),
+        }
+        for reason, spec in cases.items():
+            with self.assertRaises(GapValidationError) as caught:
+                validate_workload(spec)
+            self.assertEqual(caught.exception.reason, reason)
+        with self.assertRaises(GapValidationError) as caught:
+            validate_workload(self._spec(recipe_revision="not-a-digest"))
+        self.assertEqual(caught.exception.reason, "recipe-path")
+        with self.assertRaises(GapValidationError) as caught:
+            validate_workload({"kind": "sparkrun", "name": "x", "recipe": "recipes/l/x.yaml"})
+        self.assertEqual(caught.exception.reason, "recipe-path")
+
+    def test_removal_needs_confirmation_from_owned_rows(self) -> None:
+        recipe_fence = Lease(
+            id="f1",
+            item_id=None,
+            holder="op",
+            purpose=LeasePurpose.FENCE,
+            node_ids=("node-30",),
+            permanent=True,
+            workload="@littlecedar/arm",
+            workload_spec=self._spec(),
+        )
+        self.assertTrue(fence_removal_needs_confirmation(recipe_fence, []))
+
+        plain = Lease(
+            id="f2",
+            item_id=None,
+            holder="op",
+            purpose=LeasePurpose.FENCE,
+            node_ids=("node-30",),
+            permanent=True,
+            workload="production-serve",
+            workload_spec=dict(WORKLOAD),
+        )
+        self.assertFalse(fence_removal_needs_confirmation(plain, []))
+        gap = Gap(
+            id="g1",
+            fence_lease_id="f2",
+            start_at=1000.0,
+            end_at=1600.0,
+            reason="window",
+            creator="op",
+        )
+        self.assertTrue(fence_removal_needs_confirmation(plain, [gap]))
+        cancelled = Gap(
+            id="g2",
+            fence_lease_id="f2",
+            start_at=1000.0,
+            end_at=1600.0,
+            reason="window",
+            creator="op",
+            cancelled_at="2026-12-12T00:00:00Z",
+        )
+        self.assertFalse(fence_removal_needs_confirmation(plain, [cancelled]))
 
 
 if __name__ == "__main__":

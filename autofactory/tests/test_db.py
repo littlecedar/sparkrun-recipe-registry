@@ -1791,7 +1791,7 @@ class NegativeControls(FactoryDBTestBase):
             [l.id for l in self.db.list_expired_unreleased_leases(now=600.0)], ["stale-1"]
         )
 
-        # Fence node-30 for production; non-forced removal must fail.
+        # A fence with a booked gap window; non-forced removal must fail.
         fence = self.db.create_lease(
             lease_id="prod-fence",
             holder="operator",
@@ -1799,8 +1799,23 @@ class NegativeControls(FactoryDBTestBase):
             node_ids=["node-30"],
             permanent=True,
             workload="production-gateway",
+            workload_spec={
+                "kind": "container",
+                "name": "gateway",
+                "stop": "docker stop gateway",
+                "gone_check": "docker ps -q -f name=gateway",
+                "start": "docker start gateway",
+                "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+            },
             reason="Serving live traffic",
             now=600.0,
+        )
+        self.db.create_gap(
+            fence_lease_id=fence.id,
+            start_at=4102444800.0,
+            end_at=4102448400.0,
+            reason="nightly window",
+            creator="operator",
         )
         with self.assertRaisesRegex(ConflictError, "already held by fence"):
             self.db.create_lease(
@@ -2244,7 +2259,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 29)
+            self.assertEqual(SCHEMA_VERSION, 30)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2606,7 +2621,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 29)
+        self.assertEqual(SCHEMA_VERSION, 30)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -2701,7 +2716,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 29)
+            self.assertEqual(SCHEMA_VERSION, 30)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
@@ -2780,7 +2795,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 29)
+            self.assertEqual(SCHEMA_VERSION, 30)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
@@ -2817,7 +2832,7 @@ class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 29)
+        self.assertEqual(SCHEMA_VERSION, 30)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -2872,7 +2887,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 29)
+            self.assertEqual(SCHEMA_VERSION, 30)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"

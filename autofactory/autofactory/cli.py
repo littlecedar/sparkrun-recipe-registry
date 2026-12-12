@@ -605,7 +605,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_ff.add_argument("nodes", nargs="+")
-    p_ff.add_argument("--workload", required=True)
+    p_ff.add_argument(
+        "--workload",
+        default="",
+        help="What the reservation is for (free text); required without --recipe",
+    )
+    p_ff.add_argument(
+        "--recipe",
+        default="",
+        help="Shipped recipe name from sparkrun's catalog (@littlecedar/...); "
+        "the daemon derives the workload record",
+    )
     p_ff.add_argument("--reason", required=True)
     p_ff.add_argument(
         "--workload-kind",
@@ -637,6 +647,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_fe.add_argument("--stop-command", default=None, help="New recorded stop command")
     p_fe.add_argument("--gone-check", default=None, help="New recorded gone check")
     p_fe.add_argument("--healthy-check", default=None, help="New recorded healthy check")
+    p_fe.add_argument(
+        "--recipe",
+        default=None,
+        help="Record a shipped recipe replacement from sparkrun's catalog",
+    )
+    p_fe.add_argument(
+        "--apply",
+        default=None,
+        choices=("now", "next_gap"),
+        help="Apply the recorded replacement now, or at the next gap (default)",
+    )
     p_fe.add_argument("--reason", required=True)
     p_fuf = f_sub.add_parser("unfence", help="Remove a permanent fence")
     p_fuf.add_argument("--lease-id", default=None)
@@ -1551,7 +1572,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd == "serve":
-            from autofactory import gc
+            from autofactory import gaprunner, gc
             from autofactory.api import FactoryAPI
             from autofactory.config import load_factory_config
             from autofactory.db import FactoryDB
@@ -1638,6 +1659,12 @@ def main(argv: list[str] | None = None) -> int:
                     gh_bin=cfg.app.github.gh_binary,
                     dry_run=dry,
                     reclaim=runtime.run_reclaim_pass,
+                ),
+                gap_cutover=lambda lease_id: gaprunner.cutover_now(
+                    db,
+                    runtime.transport,
+                    lease_id,
+                    repo_dir=Path(cfg.app.paths.repo_dir),
                 ),
                 watch_runner=runtime.run_watch_pass,
                 watch_escalator=runtime.escalate_watch_finding,
@@ -2110,9 +2137,21 @@ def main(argv: list[str] | None = None) -> int:
             elif args.f_cmd == "fence":
                 fence_body: dict[str, Any] = {
                     "node_ids": args.nodes,
-                    "workload": args.workload,
                     "reason": args.reason,
                 }
+                if args.recipe:
+                    if args.workload_kind is not None:
+                        raise CLIError(
+                            "fleet fence: --recipe derives the workload record; "
+                            "do not also pass --workload-kind"
+                        )
+                    fence_body["recipe"] = args.recipe
+                else:
+                    if not args.workload.strip():
+                        raise CLIError(
+                            "fleet fence: pass --workload or --recipe"
+                        )
+                    fence_body["workload"] = args.workload
                 if args.workload_kind is not None:
                     spec: dict[str, Any] = {
                         "kind": args.workload_kind,
@@ -2139,6 +2178,10 @@ def main(argv: list[str] | None = None) -> int:
                     value = getattr(args, field)
                     if value is not None:
                         edit_body[field] = value
+                if args.recipe is not None:
+                    edit_body["recipe"] = args.recipe
+                if args.apply is not None:
+                    edit_body["apply"] = args.apply
                 data = client.request(
                     "PATCH",
                     f"/api/fences/{urllib.parse.quote(args.lease_id, safe='')}",

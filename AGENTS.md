@@ -556,7 +556,17 @@ remove what the session created** — a leftover is anything undocumented, unkno
   serve is fenced, not merely leased**: a permanent fence in autofactoryd names its ranks, workload
   and reason, holds them until the fence is removed, and is refused by name by every placement path
   and even by `--takeover` — `autofactory fleet unfence` (or `tools/fleet-fence.py release --force`)
-  is the only thing that opens the hosts.
+  is the only thing that opens the hosts. **A fence may name a shipped recipe** (`fleet fence
+  --recipe @littlecedar/<name>`): the stored record is the recipe path plus the sha256 of its bytes
+  and no commands, and the factory derives stop/start/health at every use. The menu is sparkrun's
+  own catalog (`sparkrun recipe list --registry littlecedar --json`), never a filesystem scan; a
+  catalog failure is `catalog-unavailable` and the board form disables rather than guesses. Any
+  drift in that file (missing, `attic/`, or a changed sha256 — every container/model pin lives in
+  it) raises `RECIPE IN FENCE WILL BE REPLACED`; the next start refuses `cutover-pending` while a
+  running serve keeps running. A recipe change is a **cutover**, never an inline restart: it
+  records a replacement and applies `Now` (stop → rewrite → start) or `Next Gap` (after the gap's
+  proven stop); `apply_fence_cutover` rewrites the record, audits before/after, and clears the
+  pending row. Removing a fence that holds a recipe serve or any non-cancelled gap needs `--force`.
 - **`.30` may not be rebooted without owner approval; every other node may be rebooted at your
   discretion** (`TP4-BGFS Q9`). Ranks may be split across any free nodes — the fleet shares one switch
   and one interconnect shape — and a node's controller or mgmtd duty is never a reason to exclude it

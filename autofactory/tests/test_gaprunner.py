@@ -6,6 +6,7 @@ the real state machine in ``gaprunner`` and the real SQLite store.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -17,6 +18,7 @@ from autofactory.db import FactoryDB
 from autofactory.gaprunner import (
     MAX_START_ATTEMPTS,
     MAX_TRANSPORT_RETRIES,
+    cutover_now,
     reconcile,
 )
 from autofactory.leases import LeaseManager
@@ -942,6 +944,171 @@ class SweepRegistrationTests(unittest.TestCase):
         self.assertEqual(args.workload_kind, "container")
         self.assertEqual(args.workload_name, "spark-serve")
         self.assertEqual(args.workload_port, 8000)
+
+
+
+ARM = "recipes/lane/arm.yaml"
+ARM2 = "recipes/lane/arm2.yaml"
+ARM_REF = "@littlecedar/arm"
+ARM2_REF = "@littlecedar/arm2"
+
+
+def recipe_spec(path: str, revision: str) -> dict[str, Any]:
+    stem = path.rsplit("/", 1)[-1][: -len(".yaml")]
+    return {
+        "kind": "sparkrun",
+        "name": f"@littlecedar/{stem}",
+        "recipe": path,
+        "recipe_revision": revision,
+    }
+
+
+class RecipeCutoverTests(GapRunnerTestBase):
+    """A recipe fence resolves fresh, cuts over at the stop, and refuses on drift."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        # The base fixture fences NODE with a command workload; free it for the
+        # recipe fence this class drives.
+        self.db.release_lease(
+            self.fence.id, actor="test", reason="cutover fixture", forced=True
+        )
+        (self.root / "recipes" / "lane").mkdir(parents=True)
+        self.rev1 = self._write(ARM, b"name: arm\n# v1\n")
+        self.rev2 = self._write(ARM2, b"name: arm2\n# v2\n")
+        self.serving: set[str] = set()
+        self.stops: list[str] = []
+        self.starts: list[str] = []
+        self.transport.add_handler(self._recipe_handler)
+
+    def _write(self, rel: str, payload: bytes) -> str:
+        target = self.root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+        return hashlib.sha256(payload).hexdigest()
+
+    def _recipe_handler(self, node, command: str, _stdin):
+        if command.startswith("sparkrun stop "):
+            self.stops.append(command)
+            self.serving.discard("serve")
+            return SSHResult(node.host, command, 0, "", "")
+        if command.startswith("sparkrun run "):
+            self.starts.append(command)
+            self.serving.add("serve")
+            return SSHResult(node.host, command, 0, "", "")
+        if "sparkrun status --json" in command:
+            payload = {"groups": {}, "solo_entries": []}
+            return SSHResult(node.host, command, 0, json.dumps(payload), "")
+        if command.startswith("docker ps -a --format"):
+            return SSHResult(node.host, command, 0, "", "")
+        if "sparkrun status" in command and "grep -qF" in command:
+            return SSHResult(node.host, command, 0 if "serve" in self.serving else 1, "", "")
+        return None
+
+    def _fence(self, spec: dict[str, Any]) -> Any:
+        return self.db.create_lease(
+            lease_id="fence-recipe",
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=[NODE],
+            permanent=True,
+            workload=spec["name"],
+            workload_spec=spec,
+            reason="keeps the shipped serve",
+            now=100.0,
+        )
+
+    def _gap(self, fence) -> Any:
+        return self.db.create_gap(
+            fence_lease_id=fence.id,
+            start_at=WINDOW[0],
+            end_at=WINDOW[1],
+            reason="nightly window",
+            creator="operator",
+        )
+
+    def test_next_gap_applies_after_the_stop_and_the_receipt_names_the_sha(self) -> None:
+        fence = self._fence(recipe_spec(ARM, self.rev1))
+        gap = self._gap(fence)
+        self.db.set_pending_cutover(
+            fence.id,
+            {"recipe": ARM2, "recipe_revision": self.rev2, "apply": "next_gap"},
+            actor="operator",
+            reason="arm repinned",
+        )
+
+        report = reconcile(self.db, self.transport, WINDOW[0], repo_dir=self.root)
+
+        self.assertEqual(report.opened, (gap.id,))
+        updated = self.db.get_lease(fence.id)
+        assert updated is not None
+        self.assertEqual(updated.workload_spec["recipe"], ARM2)
+        self.assertEqual(updated.pending_cutover, {})
+        self.assertEqual(self.stops, [f"sparkrun stop {ARM_REF} -H 198.51.100.30"])
+
+        closed = reconcile(self.db, self.transport, WINDOW[1], repo_dir=self.root)
+        self.assertEqual(closed.closed, (gap.id,))
+        self.assertEqual(self.starts, [f"sparkrun run {ARM2_REF} -H 198.51.100.30"])
+        detail = [
+            entry.detail
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action is GapAuditAction.CLOSED
+        ][0]
+        self.assertIn(f"recipe={ARM2}@{self.rev2}", detail)
+
+    def test_drift_without_an_answer_refuses_the_next_start(self) -> None:
+        fence = self._fence(recipe_spec(ARM, self.rev1))
+        gap = self._gap(fence)
+        reconcile(self.db, self.transport, WINDOW[0], repo_dir=self.root)
+        self._write(ARM, b"name: arm\n# repinned\n")
+
+        report = reconcile(self.db, self.transport, WINDOW[1], repo_dir=self.root)
+
+        self.assertEqual(report.failed, (gap.id,))
+        failed = self.db.get_gap(gap.id)
+        assert failed is not None
+        self.assertIn("cutover-pending", failed.last_error)
+        self.assertIn(NODE, self.db.held_node_ids(WINDOW[1] + 1))
+        self.assertNotIn("serve", self.serving, "the refused start never ran")
+        actions = [e.action for e in self.db.list_gap_audit_log(gap_id=gap.id)]
+        self.assertNotIn(GapAuditAction.CLOSED, actions)
+
+    def test_now_rewrites_the_fence_and_leaves_no_pending_row(self) -> None:
+        fence = self._fence(recipe_spec(ARM, self.rev1))
+        self.db.set_pending_cutover(
+            fence.id,
+            {"recipe": ARM2, "recipe_revision": self.rev2, "apply": "now"},
+            actor="operator",
+            reason="arm repinned",
+        )
+
+        result = cutover_now(self.db, self.transport, fence.id, repo_dir=self.root)
+
+        self.assertTrue(result["ok"], result)
+        updated = self.db.get_lease(fence.id)
+        assert updated is not None
+        self.assertEqual(updated.workload_spec["recipe"], ARM2)
+        self.assertEqual(updated.pending_cutover, {})
+        self.assertEqual(self.starts, [f"sparkrun run {ARM2_REF} -H 198.51.100.30"])
+
+    def test_the_pending_row_survives_a_database_reopen(self) -> None:
+        fence = self._fence(recipe_spec(ARM, self.rev1))
+        self.db.set_pending_cutover(
+            fence.id,
+            {"recipe": ARM2, "recipe_revision": self.rev2, "apply": "next_gap"},
+            actor="operator",
+            reason="arm repinned",
+        )
+        self.db.close()
+        reopened = FactoryDB(self.root / "factory.db")
+        reopened.initialize()
+        try:
+            lease = reopened.get_lease(fence.id)
+            assert lease is not None
+            self.assertEqual(lease.pending_cutover["recipe"], ARM2)
+            self.assertEqual(lease.pending_cutover["recipe_revision"], self.rev2)
+        finally:
+            reopened.close()
 
 
 if __name__ == "__main__":

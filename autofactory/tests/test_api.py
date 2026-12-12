@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -13,7 +14,7 @@ import urllib.error
 import urllib.request
 
 from autofactory.api import FactoryAPI
-from autofactory import gates
+from autofactory import fenceworkload, gates
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager, reservation_priority
 from autofactory.models import GateStatus, GateType, ItemKind, ItemSource, ItemStatus, LeasePurpose, Stage, Track
@@ -837,14 +838,33 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(ca, 200)
         self.assertEqual(json.loads(ra)["item"]["stage"], Stage.PRE_PRODUCTION.value)
 
-        # 4. Production fence refuses unfence without force=True.
+        # 4. A fence holding a booked gap refuses unfence without force=True.
         cf, rf = self._req(
             "POST",
             "/api/fences",
-            {"node_ids": ["node-35"], "workload": "production-agent", "reason": "prod"},
+            {
+                "node_ids": ["node-35"],
+                "workload": "production-agent",
+                "reason": "prod",
+                "workload_spec": dict(self.GAP_WORKLOAD),
+            },
         )
         self.assertEqual(cf, 201)
         fence_id = json.loads(rf)["fence"]["id"]
+        self.assertEqual(
+            self._req(
+                "POST",
+                "/api/gaps",
+                {
+                    "fence_lease_id": fence_id,
+                    "start_at": time.time() + 3600,
+                    "end_at": time.time() + 7200,
+                    "reason": "nightly",
+                    "creator": "op",
+                },
+            )[0],
+            201,
+        )
         self.assertEqual(
             self._req("DELETE", "/api/fences", {"lease_id": fence_id, "reason": "nope", "force": False})[0],
             409,
@@ -945,10 +965,27 @@ class APIServerTests(unittest.TestCase):
         prod = bare.handle(
             "POST",
             "/api/fences",
-            {"node_ids": ["node-33"], "workload": "production-bare", "reason": "prod"},
+            {
+                "node_ids": ["node-33"],
+                "workload": "production-bare",
+                "reason": "prod",
+                "workload_spec": dict(self.GAP_WORKLOAD),
+            },
         )
         self.assertEqual(prod.status, 201)
         prod_id = prod.body["fence"]["id"]
+        booked = bare.handle(
+            "POST",
+            "/api/gaps",
+            {
+                "fence_lease_id": prod_id,
+                "start_at": time.time() + 3600,
+                "end_at": time.time() + 7200,
+                "reason": "nightly",
+                "creator": "op",
+            },
+        )
+        self.assertEqual(booked.status, 201)
         self.assertEqual(
             bare.handle(
                 "DELETE", "/api/fences", {"lease_id": prod_id, "reason": "nope", "force": False}
@@ -1124,7 +1161,11 @@ class APIServerTests(unittest.TestCase):
                 {"name": "new-name", "reason": "try", **extra},
             )
             self.assertEqual(code, 400, raw)
-            self.assertIn(list(extra)[0], json.loads(raw)["detail"])
+            detail = json.loads(raw)["detail"]
+            if "node_ids" in extra:
+                self.assertIn("nodes-changed", detail)
+            else:
+                self.assertIn(list(extra)[0], detail)
         self.assertEqual(self.db.get_lease(fence_id).workload_spec, self.GAP_WORKLOAD)
 
         for bad in ({"name": ""}, {"name": 7}, {"start_command": ""},
@@ -2176,6 +2217,212 @@ class DiscoveryReviewAPITests(unittest.TestCase):
         )
         self.assertEqual(resp.status, 400)
         self.assertIn("no Discovery review runner", resp.body["error"])
+
+
+
+CLONE = "/home/op/.cache/sparkrun/registries/littlecedar"
+
+
+class RecipeFenceAPITests(unittest.TestCase):
+    """The shipped-recipe menu, the cutover write, and the derived gate payload."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        (self.root / "recipes" / "lane").mkdir(parents=True)
+        self.payload = b"name: arm\nimage: x@sha256:abc\n"
+        (self.root / "recipes" / "lane" / "arm.yaml").write_bytes(self.payload)
+        self.revision = hashlib.sha256(self.payload).hexdigest()
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.lm = LeaseManager(self.db, self.fleet)
+        self.cutovers: list[str] = []
+        self.api = FactoryAPI(
+            self.db,
+            lease_manager=self.lm,
+            repo_dir=self.root,
+            gap_cutover=lambda lease_id: self.cutovers.append(lease_id) or {"ok": True},
+        )
+        fenceworkload.clear_catalog_cache()
+
+    def tearDown(self) -> None:
+        fenceworkload.clear_catalog_cache()
+        self.db.close()
+        self._td.cleanup()
+
+    def _catalog(self, rows, *, rc: int = 0, stderr: str = ""):
+        def run(argv, cwd):
+            return rc, json.dumps(rows), stderr
+
+        return mock.patch("autofactory.fenceworkload._run_sparkrun", run)
+
+    def _row(self, name: str, path: str, file: str = "") -> dict:
+        return {
+            "name": name,
+            "file": file or path.rsplit("/", 1)[-1][: -len(".yaml")],
+            "path": f"{CLONE}/{path}",
+            "model": "org/model",
+            "description": name,
+            "runtime": "sglang",
+            "min_nodes": 1,
+            "tp": 1,
+        }
+
+    def _fence(
+        self, *, recipe: bool = True, spec: dict | None = None, node: str = "node-34"
+    ) -> str:
+        body: dict = {"node_ids": [node], "reason": "shipped serve"}
+        if recipe:
+            with self._catalog([self._row("@littlecedar/arm", "recipes/lane/arm.yaml")]):
+                resp = self.api.handle("POST", "/api/fences", body | {"recipe": "@littlecedar/arm"})
+        else:
+            resp = self.api.handle(
+                "POST", "/api/fences", body | {"workload": "cmd-serve", "workload_spec": spec}
+            )
+        self.assertEqual(resp.status, 201, resp.body)
+        return resp.body["fence"]["id"]
+
+    def test_the_menu_is_sparkruns_filtered_catalog(self) -> None:
+        rows = [
+            self._row("@littlecedar/arm", "recipes/lane/arm.yaml"),
+            self._row("@littlecedar/zz-hidden", "recipes/lane/zz-hidden.yaml"),
+            self._row("@other/arm", "recipes/lane/arm.yaml"),
+        ]
+        with self._catalog(rows):
+            resp = self.api.handle("GET", "/api/recipes")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual([r["name"] for r in resp.body["recipes"]], ["@littlecedar/arm"])
+        self.assertEqual(resp.body["recipes"][0]["path"], "recipes/lane/arm.yaml")
+
+    def test_a_catalog_failure_is_a_400_with_sparkruns_detail(self) -> None:
+        for rc, stdout, stderr in ((2, "", "registry missing"), (0, "not json", ""), (0, "[]", "")):
+            def run(argv, cwd, _rc=rc, _stdout=stdout, _stderr=stderr):
+                return _rc, _stdout, _stderr
+
+            fenceworkload.clear_catalog_cache()
+            with mock.patch("autofactory.fenceworkload._run_sparkrun", run):
+                resp = self.api.handle("GET", "/api/recipes")
+            self.assertEqual(resp.status, 400, resp.body)
+            self.assertEqual(resp.body["error"], "catalog-unavailable")
+
+    def test_a_recipe_fence_stores_the_path_and_revision_not_commands(self) -> None:
+        fence_id = self._fence()
+        spec = self.db.get_lease(fence_id).workload_spec
+        self.assertEqual(spec["recipe"], "recipes/lane/arm.yaml")
+        self.assertEqual(spec["recipe_revision"], self.revision)
+        self.assertEqual(spec["name"], "@littlecedar/arm")
+        for command in ("stop", "start", "gone_check", "healthy_check"):
+            self.assertNotIn(command, spec)
+
+    def test_a_recipe_absent_from_the_listing_is_refused(self) -> None:
+        (self.root / "recipes" / "lane" / "other.yaml").write_bytes(b"name: other\n")
+        with self._catalog([self._row("@littlecedar/other", "recipes/lane/other.yaml")]):
+            resp = self.api.handle(
+                "POST",
+                "/api/fences",
+                {"node_ids": ["node-34"], "reason": "x", "recipe": "@littlecedar/arm"},
+            )
+        self.assertEqual(resp.status, 400, resp.body)
+        self.assertIn("recipe-not-listed", resp.body["detail"])
+
+    def test_a_recipe_change_is_a_cutover_and_never_moves_nodes(self) -> None:
+        fence_id = self._fence()
+        moved = self.api.handle(
+            "PATCH", f"/api/fences/{fence_id}", {"node_ids": ["node-35"], "reason": "x"}
+        )
+        self.assertEqual(moved.status, 400)
+        self.assertIn("nodes-changed", moved.body["detail"])
+
+        (self.root / "recipes" / "lane" / "arm2.yaml").write_bytes(b"name: arm2\n")
+        with self._catalog(
+            [
+                self._row("@littlecedar/arm", "recipes/lane/arm.yaml"),
+                self._row("@littlecedar/arm2", "recipes/lane/arm2.yaml"),
+            ]
+        ):
+            resp = self.api.handle(
+                "PATCH",
+                f"/api/fences/{fence_id}",
+                {"recipe": "@littlecedar/arm2", "apply": "next_gap", "reason": "repinned"},
+            )
+        self.assertEqual(resp.status, 200, resp.body)
+        lease = self.db.get_lease(fence_id)
+        self.assertEqual(lease.workload_spec["recipe"], "recipes/lane/arm.yaml")
+        self.assertEqual(lease.pending_cutover["recipe"], "recipes/lane/arm2.yaml")
+        self.assertEqual(self.cutovers, [], "an edit never restarts the serve inline")
+
+    def test_apply_now_without_a_replacement_is_refused(self) -> None:
+        fence_id = self._fence()
+        resp = self.api.handle(
+            "PATCH", f"/api/fences/{fence_id}", {"apply": "now", "reason": "x"}
+        )
+        self.assertEqual(resp.status, 400, resp.body)
+        self.assertIn("replacement-required", resp.body["detail"])
+        self.assertEqual(self.cutovers, [])
+
+    def test_apply_now_uses_the_recorded_replacement(self) -> None:
+        fence_id = self._fence()
+        (self.root / "recipes" / "lane" / "arm2.yaml").write_bytes(b"name: arm2\n")
+        with self._catalog(
+            [self._row("@littlecedar/arm2", "recipes/lane/arm2.yaml")]
+        ):
+            resp = self.api.handle(
+                "PATCH",
+                f"/api/fences/{fence_id}",
+                {"recipe": "@littlecedar/arm2", "apply": "now", "reason": "repinned"},
+            )
+        self.assertEqual(resp.status, 200, resp.body)
+        self.assertEqual(self.cutovers, [fence_id])
+        self.assertIn("cutover", resp.body)
+
+    def test_the_fleet_payload_carries_the_gate_and_removal_guard(self) -> None:
+        fence_id = self._fence()
+        fence = next(
+            row for row in self.api.get_fleet()["leases"] if row["id"] == fence_id
+        )
+        self.assertTrue(fence["recipe_status"]["ok"])
+        self.assertTrue(fence["removal_needs_confirmation"])
+        self.assertEqual(fence["pending_cutover"], {})
+
+        (self.root / "recipes" / "lane" / "arm.yaml").write_bytes(self.payload + b"# x\n")
+        fence = next(
+            row for row in self.api.get_fleet()["leases"] if row["id"] == fence_id
+        )
+        self.assertFalse(fence["recipe_status"]["ok"])
+        self.assertEqual(fence["recipe_status"]["gate"], "RECIPE IN FENCE WILL BE REPLACED")
+
+        plain = self._fence(
+            recipe=False,
+            node="node-35",
+            spec={
+                "kind": "container",
+                "name": "cmd-serve",
+                "stop": "docker stop cmd-serve",
+                "gone_check": "docker ps -q -f name=cmd-serve",
+                "start": "docker start cmd-serve",
+                "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+            },
+        )
+        row = next(row for row in self.api.get_fleet()["leases"] if row["id"] == plain)
+        self.assertFalse(row["removal_needs_confirmation"])
+        self.assertIsNone(row["recipe_status"])
+
+    def test_a_recipe_and_a_workload_spec_together_are_refused(self) -> None:
+        with self._catalog([self._row("@littlecedar/arm", "recipes/lane/arm.yaml")]):
+            resp = self.api.handle(
+                "POST",
+                "/api/fences",
+                {
+                    "node_ids": ["node-34"],
+                    "reason": "x",
+                    "recipe": "@littlecedar/arm",
+                    "workload_spec": {"kind": "container", "name": "x"},
+                },
+            )
+        self.assertEqual(resp.status, 400, resp.body)
+        self.assertIn("recipe-mixed", resp.body["detail"])
 
 
 if __name__ == "__main__":
