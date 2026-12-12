@@ -66,6 +66,18 @@ def commit_messages() -> dict[str, str]:
             item_id="item-1",
             summary="a superseded arm.",
         ),
+        "ship-supersede": inclusion_commit(
+            decision="ship",
+            artifact="recipes/explore/example.yaml",
+            lane="explore",
+            item_id="item-1",
+            summary="a faster build of the same served id.",
+            supersedes={
+                "recipe_path": "recipes/explore/older-example.yaml",
+                "served_model_name": "example-served",
+                "why": "same served id, faster decode",
+            },
+        ),
         "pin": pin_commit(
             recipe_path="recipes/explore/example.yaml",
             package="ghcr.io/littlecedar/dgx-spark-llama-cpp",
@@ -121,6 +133,42 @@ class CommitMessages(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(validate_message("wip", Path(tmp) / "commit-msg"), "")
 
+    def test_an_optional_supersede_paragraph_names_the_replaced_recipe(self) -> None:
+        message = " ".join(commit_messages()["ship-supersede"].split())
+        self.assertIn(
+            "Supersedes `recipes/explore/older-example.yaml` "
+            "(served `example-served`): same served id, faster decode.",
+            message,
+        )
+        # The plain ship keeps no such paragraph.
+        self.assertNotIn("Supersedes", commit_messages()["ship"])
+        body = " ".join(
+            inclusion_pr_body(
+                item_id="item-1",
+                decision="ship",
+                lane="explore",
+                summary="a faster build.",
+                touched=["README.md"],
+                supersedes={
+                    "recipe_path": "recipes/explore/older.yaml",
+                    "served_model_name": "example-served",
+                    "why": "same served id, faster decode",
+                },
+            ).split()
+        )
+        self.assertIn("It supersedes `recipes/explore/older.yaml`", body)
+
+    def test_a_token_longer_than_the_body_still_obeys_the_column_rule(self) -> None:
+        token = "-".join(["segment"] * 12)  # 95 columns as one hyphenated word
+        message = support_commit(
+            item_id="item-4a8da1e5facb",
+            summary="fix the example arm.",
+            paths=["recipes/explore/example.yaml"],
+            validation=f"`validate_artifacts` passed for {token}.",
+        )
+        self.assertEqual(validate_message(message, HOOK), "")
+        self.assertTrue(all(len(line) <= 72 for line in message.splitlines()))
+
     def test_subject_line_never_ends_with_punctuation(self):
         self.assertEqual(subject_line("add the arm."), "add the arm")
         self.assertEqual(subject_line("  spaced   out.  "), "spaced out")
@@ -139,6 +187,19 @@ class PullRequestBodies(unittest.TestCase):
                 summary="an arm that boots on two nodes.",
                 touched=["README.md", "recipes/explore/README.md"],
                 evidence="PR head `abc1234`",
+            ),
+            "inclusion-supersede": inclusion_pr_body(
+                item_id="item-4a8da1e5facb",
+                decision="ship",
+                lane="explore",
+                summary="a faster build of the same served id.",
+                touched=["README.md", "recipes/explore/README.md", "attic/explore/older.yaml"],
+                evidence="PR head `abc1234`",
+                supersedes={
+                    "recipe_path": "recipes/explore/older.yaml",
+                    "served_model_name": "example-served",
+                    "why": "same served id, faster decode",
+                },
             ),
             "support": support_pr_body(
                 item_id="item-4a8da1e5facb",

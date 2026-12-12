@@ -9,15 +9,21 @@ import re
 import shutil
 from typing import Any
 
-from autofactory import autonomy, gates, reclaim as reclaim_mod, repin
+from autofactory import autonomy, gates, recipe_index, reclaim as reclaim_mod, repin
 from autofactory.commit_message import inclusion_commit, inclusion_pr_body
 from autofactory.pipeline import stage_run_progress
+from autofactory.pipeline.preprod import (
+    served_key,
+    supersede_gate_detail,
+    supersede_link,
+)
 from autofactory.db import FactoryDB
 from autofactory.models import (
     Gate,
     GateStatus,
     GateType,
     Item,
+    ItemSource,
     ItemStatus,
     RunnerKind,
     Stage,
@@ -109,6 +115,261 @@ def insert_root_index_row(content: str, *, lane: str, row_md: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+LIVE_RECIPE_RE = re.compile(r"^recipes/([^/]+)/[^/]+\.yaml$")
+_DOCKERFILE_RE = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*Dockerfile(?:\.[\w.-]+)?)")
+
+
+@dataclass(frozen=True)
+class _SupersedePlan:
+    """A validated supersede swap, before any file is touched."""
+
+    old_path: str
+    old_lane: str
+    old_filename: str
+    old_text: str
+    old_present: bool
+
+
+def _recipe_text(ws: IsolatedWorkspace, item: Item, rel: str) -> str:
+    """The recipe's bytes from the clone, else the pre-production workspace."""
+    if rel:
+        path = ws.path / rel
+        if path.is_file():
+            return path.read_text(encoding="utf-8", errors="replace")
+        pre_ws = Path(str(item.spec.get("workspace_path") or ""))
+        if (pre_ws / rel).is_file():
+            return (pre_ws / rel).read_text(encoding="utf-8", errors="replace")
+    return ""
+
+
+def _names_recipe(line: str, *, old_filename: str, old_path: str) -> bool:
+    """A row or footnote names the recipe by stem, filename, or backticked path."""
+    stem = old_filename[:-5] if old_filename.endswith(".yaml") else old_filename
+    return any(
+        pattern.search(line)
+        for pattern in (
+            re.compile(rf"`{re.escape(old_path)}`"),
+            re.compile(rf"(?<![\w.-]){re.escape(old_filename)}(?![\w.-])"),
+            re.compile(rf"(?<![\w.-]){re.escape(stem)}(?![\w.-])"),
+        )
+    )
+
+
+def _remove_named_lines(
+    content: str, *, old_filename: str, old_path: str, table: bool
+) -> tuple[str, int]:
+    """Drop the index rows (``table``) or footnote bullets naming the recipe."""
+    kept: list[str] = []
+    removed = 0
+    for line in content.splitlines(keepends=True):
+        stripped = line.strip()
+        target = stripped.startswith("|") if table else stripped.startswith(("- ", "* "))
+        if target and _names_recipe(line, old_filename=old_filename, old_path=old_path):
+            removed += 1
+            continue
+        kept.append(line)
+    return "".join(kept), removed
+
+
+def _supersede_reference_hits(ws: IsolatedWorkspace, plan: "_SupersedePlan") -> list[str]:
+    """Every remaining root-README row or lane footnote that names the old recipe."""
+    hits: list[str] = []
+    root = ws.path / "README.md"
+    if root.is_file():
+        hits.extend(
+            f"README.md: {line.strip()[:80]}"
+            for line in root.read_text(encoding="utf-8", errors="replace").splitlines()
+            if line.strip().startswith("|")
+            and _names_recipe(line, old_filename=plan.old_filename, old_path=plan.old_path)
+        )
+    lane_readme = ws.path / "recipes" / plan.old_lane / "README.md"
+    if lane_readme.is_file():
+        hits.extend(
+            f"recipes/{plan.old_lane}/README.md: {line.strip()[:80]}"
+            for line in lane_readme.read_text(encoding="utf-8", errors="replace").splitlines()
+            if line.strip().startswith(("- ", "* "))
+            and _names_recipe(line, old_filename=plan.old_filename, old_path=plan.old_path)
+        )
+    return hits
+
+
+def _refuse_supersede(db: FactoryDB, item: Item, *, reason: str, detail: str, actor: str) -> None:
+    """Fail closed: drop the link, keep the refusal, and push nothing."""
+    spec = dict(item.spec)
+    spec.pop("supersedes", None)
+    spec["supersede_refused"] = {"reason": reason, "detail": detail[:300]}
+    db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+    db.append_event(
+        "item",
+        item.id,
+        "item.supersede_refused",
+        actor=actor,
+        payload={"reason": reason, "detail": detail[:300]},
+    )
+    raise WorkspaceError(f"supersede refused ({reason}): {detail}")
+
+
+def _plan_supersede(
+    db: FactoryDB,
+    item: Item,
+    link: dict[str, str],
+    ws: IsolatedWorkspace,
+    *,
+    actor: str,
+) -> _SupersedePlan:
+    """Validate the whole swap before a single file is written."""
+    wanted = served_key(link["served_model_name"])
+    if item.source is not ItemSource.DISCOVERY:
+        _refuse_supersede(
+            db, item, actor=actor, reason="not_discovery",
+            detail=f"{item.id} is {item.source.value}-sourced; only a Discovery card may supersede a recipe",
+        )
+    match = LIVE_RECIPE_RE.match(link["recipe_path"])
+    if match is None:
+        _refuse_supersede(
+            db, item, actor=actor, reason="stale_link",
+            detail=f"link names {link['recipe_path']!r}, not a live recipes/<lane>/<file>.yaml",
+        )
+    if item.recipe_path and link["recipe_path"] == item.recipe_path:
+        _refuse_supersede(
+            db, item, actor=actor, reason="self_supersede",
+            detail=f"link names the card's own recipe {item.recipe_path!r}",
+        )
+    new_text = _recipe_text(ws, item, item.recipe_path)
+    if not new_text:
+        _refuse_supersede(
+            db, item, actor=actor, reason="missing_authored_recipe",
+            detail=f"{item.recipe_path!r} is neither in the clone nor in the pre-production workspace",
+        )
+    new_served = recipe_index.served_name_of(new_text)
+    if served_key(new_served) != wanted:
+        _refuse_supersede(
+            db, item, actor=actor, reason="served_mismatch",
+            detail=(
+                f"{item.recipe_path} serves {new_served or 'no served_model_name'!r}; "
+                f"the link names {link['served_model_name']!r}"
+            ),
+        )
+    old_present = (ws.path / link["recipe_path"]).is_file()
+    old_text = (
+        (ws.path / link["recipe_path"]).read_text(encoding="utf-8", errors="replace")
+        if old_present
+        else ""
+    )
+    if old_present:
+        old_served = recipe_index.served_name_of(old_text)
+        if served_key(old_served) != wanted:
+            _refuse_supersede(
+                db, item, actor=actor, reason="served_mismatch",
+                detail=(
+                    f"{link['recipe_path']} serves {old_served or 'no served_model_name'!r}; "
+                    f"the link names {link['served_model_name']!r}"
+                ),
+            )
+    claimants = sorted(
+        other.id
+        for other in db.list_items(include_dismissed=True)
+        if other.id != item.id
+        and other.stage not in {Stage.DONE, Stage.RETIRED}
+        and other.status not in {ItemStatus.DONE, ItemStatus.RETIRED}
+        and (supersede_link(other) or {}).get("recipe_path") == link["recipe_path"]
+    )
+    if claimants:
+        _refuse_supersede(
+            db, item, actor=actor, reason="already_claimed",
+            detail=f"{link['recipe_path']} is already named by {', '.join(claimants)}",
+        )
+    plan = _SupersedePlan(
+        old_path=link["recipe_path"],
+        old_lane=match.group(1),
+        old_filename=Path(link["recipe_path"]).name,
+        old_text=old_text,
+        old_present=old_present,
+    )
+    if not old_present:
+        dangling = _supersede_reference_hits(ws, plan)
+        if dangling:
+            _refuse_supersede(
+                db, item, actor=actor, reason="stale_reference",
+                detail=(
+                    f"{plan.old_path} is already gone but left a reference: "
+                    + "; ".join(dangling)
+                ),
+            )
+    return plan
+
+
+def _artifact_candidates(
+    ws: IsolatedWorkspace, old_text: str, old_path: str
+) -> tuple[list[str], list[str]]:
+    """The old recipe's lane-local mod directories and the Dockerfiles it names."""
+    base = Path(old_path).parent
+    mods: list[str] = []
+    for entry in recipe_index.recipe_mod_paths(old_text):
+        raw = str(entry or "").strip().strip('"').strip("'")
+        if not raw:
+            continue
+        # recipe_index returns lane-local entries relative to the recipe's own
+        # directory; the parent join is that contract, not a fallback.
+        rel = str(base / raw)
+        if rel.startswith("recipes/") and (ws.path / rel).is_dir():
+            mods.append(rel)
+    dockerfiles: list[str] = []
+    for found in _DOCKERFILE_RE.finditer(old_text):
+        name = found.group(1)
+        for rel in (str(base / name), name):
+            if rel.startswith("recipes/") and (ws.path / rel).is_file():
+                dockerfiles.append(rel)
+    return sorted(dict.fromkeys(mods)), sorted(dict.fromkeys(dockerfiles))
+
+
+def _artifact_referenced(ws: IsolatedWorkspace, rel: str, *, old_path: str) -> bool:
+    """True when a surviving tracked file other than the arm's own tree names it."""
+    name = Path(rel).name
+    needles = [rel, f"mods/{name}"] if (ws.path / rel).is_dir() else [rel, name]
+    # --untracked so the authored (not yet committed) new arm counts as a user.
+    args = ["grep", "-l", "-F", "--untracked"]
+    for needle in needles:
+        args.extend(["-e", needle])
+    proc = ws._run_git(args, check=False)
+    if proc.returncode not in (0, 1):
+        raise WorkspaceError(
+            f"artifact reference scan failed: {(proc.stderr or proc.stdout).strip()[:200]}"
+        )
+    for line in proc.stdout.splitlines():
+        path = line.strip()
+        if not path or path == old_path or path.startswith("attic/"):
+            continue
+        if path == rel or path.startswith(rel.rstrip("/") + "/"):
+            continue
+        return True
+    return False
+
+
+def _census_and_remove_artifacts(
+    ws: IsolatedWorkspace, plan: "_SupersedePlan"
+) -> tuple[list[str], list[str]]:
+    """Remove artifacts nothing else references; list both sides for the manifest."""
+    mods, dockerfiles = _artifact_candidates(ws, plan.old_text, plan.old_path)
+    removed: list[str] = []
+    kept: list[str] = []
+    for rel in (*mods, *dockerfiles):
+        if _artifact_referenced(ws, rel, old_path=plan.old_path):
+            kept.append(rel)
+            continue
+        target = ws.path / rel
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.is_file():
+            target.unlink()
+        removed.append(rel)
+    return removed, kept
+
+
+def _manifest_list(paths: list[str]) -> str:
+    return ", ".join(f"`{path}`" for path in paths) or "none"
+
+
 def _assessment_receipts(db: FactoryDB, item: Item) -> list[Any]:
     """The receipts this assessment may cite.
 
@@ -138,6 +399,8 @@ def run_inclusion_assessment(
     retest_allowed: bool = True,
 ) -> InclusionStageResult:
     """Synthesize verified receipts vs lane READMEs and open the mandatory ``ship_or_retire`` gate."""
+    link = supersede_link(item)
+    supersede_detail = supersede_gate_detail(link) if link is not None else None
     receipts = _assessment_receipts(db, item)
     if not receipts:
         gate = gates.open_technical_gate(
@@ -149,6 +412,7 @@ def run_inclusion_assessment(
                 "stage": Stage.INCLUSION_ASSESSMENT.value,
                 "decision_kind": "missing_evidence",
                 "question": "Inclusion needs a measured receipt; decide how to produce one.",
+                **({"supersede": supersede_detail} if supersede_detail is not None else {}),
             },
             actor=actor,
         )
@@ -176,6 +440,7 @@ def run_inclusion_assessment(
             "recipe_path": item.recipe_path,
             "license_status": item.license_status.value,
         },
+        **({"supersedes": link} if link is not None else {}),
         "receipts": [r.to_dict() for r in receipts[-3:]],
         "lane_readme_excerpt": lane_readme.read_text(encoding="utf-8", errors="replace")[:3000]
         if lane_readme.is_file()
@@ -243,7 +508,14 @@ def run_inclusion_assessment(
     gate = db.open_gate(
         item.id,
         GateType.SHIP_OR_RETIRE,
-        summary=summary,
+        summary=(
+            summary
+            + (
+                f" Supersedes `{link['recipe_path']}` (served `{link['served_model_name']}`)."
+                if link is not None
+                else ""
+            )
+        )[:300],
         details={
             "recommendation": rec,
             "target_lane": payload["target_lane"],
@@ -253,6 +525,7 @@ def run_inclusion_assessment(
             "attic_reason": payload.get("attic_reason", ""),
             "summary": payload["summary"],
             "latest_receipt_id": receipts[-1].id,
+            **({"supersede": supersede_detail} if supersede_detail is not None else {}),
             **({"retest_cap_exhausted": True} if retest_blocked else {}),
         },
         actor=actor,
@@ -317,6 +590,9 @@ def apply_inclusion_decision(
     lane = str(inc.get("target_lane") or item.target_lane or "explore").strip()
     touched: list[str] = []
 
+    link = supersede_link(item) if decision == "ship" else None
+    plan = _plan_supersede(db, item, link, ws, actor=actor) if link is not None else None
+
     if decision == "ship":
         row_md = str(inc.get("readme_row_md") or f"| `{item.recipe_path}` | {item.title} |").strip()
         footnote_md = str(inc.get("footnote_md") or f"- `{item.recipe_path}`: verified by autofactory.").strip()
@@ -349,6 +625,64 @@ def apply_inclusion_decision(
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(authored, dest)
                 touched.append(item.recipe_path)
+
+        if plan is not None and plan.old_present:
+            # The swap is one commit: the new arm, the old arm's index row and
+            # footnote, its attic copy and manifest entry, and its artifacts.
+            root_readme = ws.path / "README.md"
+            if root_readme.is_file():
+                cleaned, dropped = _remove_named_lines(
+                    root_readme.read_text(encoding="utf-8"),
+                    old_filename=plan.old_filename,
+                    old_path=plan.old_path,
+                    table=True,
+                )
+                if dropped:
+                    root_readme.write_text(cleaned, encoding="utf-8")
+                    if "README.md" not in touched:
+                        touched.append("README.md")
+            old_lane_readme = ws.path / "recipes" / plan.old_lane / "README.md"
+            if old_lane_readme.is_file():
+                cleaned, dropped = _remove_named_lines(
+                    old_lane_readme.read_text(encoding="utf-8"),
+                    old_filename=plan.old_filename,
+                    old_path=plan.old_path,
+                    table=False,
+                )
+                if dropped:
+                    old_lane_readme.write_text(cleaned, encoding="utf-8")
+                    rel = f"recipes/{plan.old_lane}/README.md"
+                    if rel not in touched:
+                        touched.append(rel)
+
+            # Copy before unlink so a later failure loses nothing this run; the
+            # push is the only irreversible step and it happens once, at the end.
+            attic_dir = ws.path / "attic" / plan.old_lane
+            attic_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ws.path / plan.old_path, attic_dir / plan.old_filename)
+            touched.append(f"attic/{plan.old_lane}/{plan.old_filename}")
+            (ws.path / plan.old_path).unlink()
+            touched.append(plan.old_path)
+
+            removed, kept = _census_and_remove_artifacts(ws, plan)
+            touched.extend(removed)
+
+            manifest = attic_dir / "ARMS-MANIFEST.md"
+            prev = (
+                manifest.read_text(encoding="utf-8")
+                if manifest.is_file()
+                else f"# {plan.old_lane} Attic Manifest\n"
+            )
+            entry = (
+                f"- `{plan.old_path}`: superseded by `{item.recipe_path}` "
+                f"(served `{link['served_model_name']}`): "
+                f"{link['why'] or 'replaced by a newer arm'}. "
+                f"Removed artifacts: {_manifest_list(removed)}. "
+                f"Kept artifacts: {_manifest_list(kept)}."
+            )
+            if entry not in prev:
+                manifest.write_text(prev.rstrip() + "\n" + entry + "\n", encoding="utf-8")
+                touched.append(f"attic/{plan.old_lane}/ARMS-MANIFEST.md")
     else:
         # Retire to attic/<lane>/ + attic manifest entry.
         attic_dir = ws.path / "attic" / lane
@@ -389,7 +723,12 @@ def apply_inclusion_decision(
     artifact = item.recipe_path or item.title
     summary = str(inc.get("summary") or "no assessment summary recorded").strip()
     commit_msg = inclusion_commit(
-        decision=decision, artifact=artifact, lane=lane, item_id=item.id, summary=summary
+        decision=decision,
+        artifact=artifact,
+        lane=lane,
+        item_id=item.id,
+        summary=summary,
+        supersedes=link,
     )
     commit_sha = ws.commit_and_push(paths=touched, message=commit_msg, push=push_branch)
 
@@ -405,6 +744,7 @@ def apply_inclusion_decision(
                 summary=summary,
                 touched=touched,
                 evidence=f"PR head `{commit_sha[:12]}`",
+                supersedes=link,
             ),
             commit_sha=commit_sha,
         )
@@ -440,16 +780,25 @@ def apply_inclusion_decision(
     final_stage = Stage.DONE if decision == "ship" else Stage.RETIRED
     final_status = ItemStatus.DONE if decision == "ship" else ItemStatus.RETIRED
     updates: dict[str, Any] = {"pr_branch": ws.branch_name, "pr_url": pr_url}
+    spec = dict(item.spec)
+    if plan is not None and not plan.old_present:
+        # The replaced file was already archived; the ship verified that no
+        # index row or lane footnote still points at it.
+        prior = spec.get("supersede") if isinstance(spec.get("supersede"), dict) else {}
+        spec["supersede"] = {**prior, "already_gone": True}
     if pr is not None:
         # Cache the PR's GitHub state so the Pull Requests tab never has to call
         # GitHub on page render; it reports "state not cached" for older rows.
-        updates["spec"] = {
-            **item.spec,
-            "pr_title": pr.title,
-            "pr_state": pr.state,
-            "pr_merged_at": pr.merged_at,
-            "pr_closed_at": pr.closed_at,
-        }
+        spec.update(
+            {
+                "pr_title": pr.title,
+                "pr_state": pr.state,
+                "pr_merged_at": pr.merged_at,
+                "pr_closed_at": pr.closed_at,
+            }
+        )
+    if spec != item.spec:
+        updates["spec"] = spec
     finished = db.transition_item(
         item.id,
         to_stage=final_stage,
