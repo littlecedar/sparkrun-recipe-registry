@@ -283,3 +283,5 @@ Everything that is not a shipped recipe lives under [`attic/ifm/`](../../attic/i
 
 See [`ARMS-MANIFEST.md`](../../attic/ifm/ARMS-MANIFEST.md) for the per-file manifest rows
 and the provenance behind each archive decision.
+
+_Pin moved `383cb66347be…` → `6b4f28e8…` on 2026-12-12; the new revision changes only non-weight files (`LICENSE`, `LICENSE.txt`, `README.md` — weights unchanged), so it is a metadata re-pin, not a new arm. Validated by a paired ABBA run at the same image digest (`sha256:02dea624…`), instrumented against instrumented as the comparability rule requires: C1 77.57 / C2 177.80 / C5 341.34 / C10 498.96 t/s, every rung within 0.6% of the old pin; quality bfcl 2/2, contract 2/2, hard 2/2, house 3/4 (same `house_hard_reverse` miss), needle 2/2 (old pin 1/2, 8192-depth case truncated); OOM clean, boot healthy, HTTP-ready 83 s. Receipts `rcpt-5a7eaf8f1af7` (old pin) / `rcpt-80327f175de6` (new pin), stage run `run-73b060cf7ada`. The ladder above remains the 2026-10-15 campaign and is deliberately not re-based on these instrumented cells._
