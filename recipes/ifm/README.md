@@ -120,7 +120,7 @@ hard requirement — UNO raises `"UNO requires TP=PP=1."`), native SGLang UNO sp
 decoding (the 7B target plus the `K2-Horizon-7B-Uno` conditional-LoRA diffusion draft),
 verified by the target, so it is lossless by construction.
 
-- **repo id** `IFM/K2-Horizon-7B-FP8`, SHA-pinned at `ea739ec816e0…`; the UNO adapter is
+- **repo id** `IFM/K2-Horizon-7B-FP8`, SHA-pinned at `bda5c07d84…`; the UNO adapter is
   a **second artifact** (`IFM/K2-Horizon-7B-Uno` @ `669f041a…`, `model:` cannot carry it).
 - **flags** `--attention-backend fa4`, `--fp8-gemm-backend cutlass`, `--page-size 1`,
   `--kv-cache-dtype auto`, `--chunked-prefill-size 4096`; speculative: `--speculative-algorithm UNO`,
