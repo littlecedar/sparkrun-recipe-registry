@@ -1300,6 +1300,156 @@ class WebdjangoBoardTests(unittest.TestCase):
             400,
         )
 
+    def _discovery_card(self, page: str, title: str) -> str:
+        title_at = page.index(title)
+        start_at = page.rindex("<article", 0, title_at)
+        return page[start_at : page.index("</article>", start_at)]
+
+    def test_discovery_card_offers_one_review_request_alongside_accept_and_reject(self) -> None:
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
+        card = self._discovery_card(page, "t9 discovery candidate")
+        # The decision form is untouched.
+        self.assertIn('action="/board/items/item-disc/action/"', card)
+        self.assertIn('name="action" value="promote"', card)
+        self.assertIn('name="action" value="cancel"', card)
+        # The review block rides the card's own server-rendered endpoint, with a
+        # labelled, capped context box and one review button.
+        self.assertIn('data-action="/board/items/item-disc/action/"', card)
+        self.assertIn('name="action" value="review"', card)
+        self.assertIn('for="review-context-item-disc"', card)
+        self.assertIn('name="context"', card)
+        self.assertIn('maxlength="2000"', card)
+        self.assertIn('aria-describedby="review-help-item-disc"', card)
+        self.assertIn("Agent review", card)
+
+    def test_discovery_review_posts_capped_context_once_and_redirects(self) -> None:
+        from autofactory.webdjango import views
+
+        real_call = views._call
+        posts: list[tuple[str, dict]] = []
+
+        def fake_call(method, path, body=None, **kwargs):
+            if method == "POST" and path == "/api/items/item-disc/review":
+                posts.append((path, body or {}))
+                return {"ok": True, "review_ready": True}
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=fake_call):
+            response = self.client.post(
+                "/board/items/item-disc/action/",
+                {"action": "review", "context": "x" * 2500, "next": "/board/discovery/"},
+            )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "/board/discovery/?review_msg=requested")
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0][1]["context"], "x" * 2000)
+        flash = self.client.get(response["Location"]).content.decode("utf-8")
+        self.assertIn("Review requested", flash)
+
+    def test_discovery_review_refusal_rerenders_the_page_with_the_error(self) -> None:
+        from autofactory.webdjango import views
+
+        real_call = views._call
+
+        def fake_call(method, path, body=None, **kwargs):
+            if method == "POST" and path == "/api/items/item-disc/review":
+                raise views.BoardAPIError(409, "a review is already running for this card")
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=fake_call):
+            response = self.client.post(
+                "/board/items/item-disc/action/",
+                {"action": "review", "context": "check the license", "next": "/board/discovery/"},
+            )
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode("utf-8")
+        self.assertIn("a review is already running for this card", body)
+        self.assertIn('role="alert"', body)
+        # Still the Discovery page, with its live nav count.
+        self.assertIn("<h2>Discovery</h2>", body)
+        self.assertIn('id="discovery-count"', body)
+        self.assertIn("Discovered Candidates", body)
+
+    def test_discovery_review_states_render_with_text_not_colour(self) -> None:
+        seeded = []
+        try:
+            reviews = {
+                "item-disc-review-running": {
+                    "state": "running",
+                    "requested_by": "operator",
+                    "requested_at": "2026-12-11T00:00:00Z",
+                },
+                "item-disc-review-done": {
+                    "state": "reviewed",
+                    "verdict": "accepted",
+                    "reason": "the license claim checked out",
+                },
+                "item-disc-review-failed": {
+                    "state": "failed",
+                    "error": "the turn timed out",
+                    "count": 3,
+                },
+            }
+            for item_id, review in reviews.items():
+                self.store.create_item(
+                    kind="model",
+                    title=item_id,
+                    item_id=item_id,
+                    stage="discovery",
+                    status="queued",
+                    model_repo=f"org/{item_id}",
+                    spec={"review_request": review},
+                )
+                seeded.append(item_id)
+            page = self.client.get("/board/discovery/").content.decode("utf-8")
+
+            running = self._discovery_card(page, "item-disc-review-running")
+            self.assertIn("Running", running)
+            self.assertIn("requested by operator", running)
+            self.assertIn("2026-12-11 00:00", running)
+            self.assertIn('value="review" disabled', running)
+
+            reviewed = self._discovery_card(page, "item-disc-review-done")
+            self.assertIn("Accepted", reviewed)
+            self.assertIn("the license claim checked out", reviewed)
+            self.assertNotIn('value="review" disabled', reviewed)
+
+            failed = self._discovery_card(page, "item-disc-review-failed")
+            self.assertIn("Failed", failed)
+            self.assertIn("the turn timed out", failed)
+            self.assertIn("failed 3 times", failed)
+            self.assertIn("decide this card manually", failed)
+        finally:
+            for item_id in seeded:
+                self.store.delete_item(item_id)
+
+    def test_discovery_review_button_is_disabled_when_the_daemon_has_no_runner(self) -> None:
+        from autofactory.webdjango import views
+
+        real_call = views._call
+
+        def fake_call(method, path, body=None, **kwargs):
+            payload = real_call(method, path, body, **kwargs)
+            if method == "GET" and path == "/api/status":
+                payload = {**payload, "review_ready": False}
+            return payload
+
+        with mock.patch.object(views, "_call", side_effect=fake_call):
+            page = self.client.get("/board/discovery/").content.decode("utf-8")
+        card = self._discovery_card(page, "t9 discovery candidate")
+        self.assertIn('value="review" disabled', card)
+        self.assertIn("the daemon reports no runner for reviews", card)
+        self.assertIn(
+            'aria-describedby="review-help-item-disc review-unavailable-item-disc"', card
+        )
+
+    def test_review_action_refuses_a_stringified_control_url(self) -> None:
+        refused = self.client.post(
+            "/board/items/[object RadioNodeList]/action/", {"action": "review"}
+        )
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(refused.json()["error"], "control_url_not_a_string")
+
     def test_discovery_cards_use_a_three_column_grid_that_wraps(self) -> None:
         page = self.client.get("/board/discovery/").content.decode("utf-8")
         css = b"".join(

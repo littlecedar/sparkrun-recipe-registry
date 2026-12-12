@@ -382,6 +382,19 @@ class DiscoveryRunForm(forms.Form):
     focus_hint = forms.CharField(max_length=200, required=False)
 
 
+REVIEW_CONTEXT_MAX = 2000
+
+
+class DiscoveryReviewForm(forms.Form):
+    """The card's review request: the operator's context, capped rather than refused."""
+
+    context = forms.CharField(required=False)
+
+    def clean_context(self) -> str:
+        return str(self.cleaned_data.get("context") or "")[:REVIEW_CONTEXT_MAX]
+
+
+
 class ItemActionForm(forms.Form):
     action = forms.ChoiceField(
         choices=(

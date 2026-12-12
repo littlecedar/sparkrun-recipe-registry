@@ -595,6 +595,10 @@ def _base_context(
     discovery = _call("GET", "/api/items?stage=discovery").get("items", [])
     for item in discovery:
         item["source_url"] = _source_url(item)
+        spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+        review = spec.get("review_request")
+        if isinstance(review, dict) and review.get("requested_at"):
+            review["requested_display"] = _fmt_ts(review["requested_at"])
     try:
         spend_band = _call("GET", "/api/spend")
     except BoardAPIError:
@@ -614,6 +618,9 @@ def _base_context(
         "support_count": len(_technical_entries(buckets)),
         "discovery_items": discovery,
         "discovery_count": len(discovery),
+        # Same daemon-side runner flag the discovery trigger uses; review_ready
+        # lands with the review trigger and falls back so an older daemon still renders.
+        "review_ready": bool(status.get("review_ready", status.get("discovery_ready", True))),
         "spend_band": spend_band,
         "spend_status_word": SPEND_STATUS_WORDS.get(
             str((spend_band or {}).get("status") or ""), ""
@@ -1740,6 +1747,10 @@ _SOURCE_MESSAGES = {
     "removed": "Source removed.",
 }
 
+_REVIEW_MESSAGES = {
+    "requested": "Review requested; the card updates when the agent finishes.",
+}
+
 
 def _render_discovery(
     request,
@@ -1749,6 +1760,7 @@ def _render_discovery(
     api_error: str = "",
     source_error: str = "",
     source_message: str = "",
+    review_message: str = "",
     source_kind: str = "url",
     source_value: str = "",
 ):
@@ -1773,6 +1785,7 @@ def _render_discovery(
         source_file_error=str(payload.get("file_error") or ""),
         source_error=source_error,
         source_message=source_message,
+        review_message=review_message,
         source_kind=source_kind if source_kind in discovery_sources.KINDS else "url",
         source_value=source_value,
     )
@@ -1780,7 +1793,24 @@ def _render_discovery(
 
 def discovery_page(request):
     message = _SOURCE_MESSAGES.get(str(request.GET.get("source_msg") or ""), "")
-    return _render_discovery(request, source_message=message)
+    review_message = _REVIEW_MESSAGES.get(str(request.GET.get("review_msg") or ""), "")
+    return _render_discovery(request, source_message=message, review_message=review_message)
+
+
+def _request_discovery_review(request, item_id: str):
+    """One operator click: hand this card's review to the daemon's review trigger."""
+    form = forms.DiscoveryReviewForm(request.POST)
+    if not form.is_valid():
+        return _render_discovery(request, status=400, form=form, api_error=_form_error(form))
+    try:
+        _call("POST", f"/api/items/{quote(item_id)}/review", {"context": form.cleaned_data["context"]})
+    except BoardAPIError as exc:
+        # Re-render Discovery so the nav count and page stay put; the refusal is
+        # the page-level alert, not a page of its own.
+        return _render_discovery(request, api_error=exc.detail)
+    target = _next_target(request, "board_discovery")
+    separator = "&" if "?" in target else "?"
+    return redirect(f"{target}{separator}review_msg=requested")
 
 
 def discovery_source_add(request):
@@ -2257,6 +2287,8 @@ def board_item_budget(request, item_id: str):
 def item_action(request, item_id: str):
     if request.method != "POST":
         return redirect("board")
+    if str(request.POST.get("action") or "").strip() == "review":
+        return _request_discovery_review(request, item_id)
     form = forms.ItemActionForm(request.POST)
     if not form.is_valid():
         return _render_board(request, status=400, form=form, api_error=_form_error(form))
