@@ -61,7 +61,8 @@ from autofactory.limits import LIMIT_FILE_NAME, MAX_LIMIT, LimitsStore
 from autofactory.roles import ROLE_FILE_NAME, RolesStore
 from autofactory.scheduled import ScheduledContext, ScheduledTaskRunner
 from autofactory.scheduler import FactoryScheduler, list_open_pull_requests
-from autofactory.spend import SPEND_BUDGET_FILE_NAME, SpendBudgetStore
+from autofactory import budgets as budgets_mod
+from autofactory.budgets import BUDGET_FILE_NAME, BudgetStore
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
     TRACK_STAGES,
@@ -126,17 +127,12 @@ from autofactory.ssh import SSHClient, SSHTransport
 
 
 def build_omp_runner(cfg: FactoryConfig) -> OmpRunner:
-    """Apply the operator's per-stage cost/time budgets to the stage specs."""
+    """Apply the operator's per-stage model pins; ceilings resolve live per turn."""
     specs = {}
     for name, spec in DEFAULT_STAGE_SPECS.items():
         budget = cfg.app.omp.stages.get(name)
         if budget is not None:
-            spec = replace(
-                spec,
-                max_cost_usd=budget.max_cost_usd,
-                max_time_s=budget.max_time_s,
-                model=budget.model,
-            )
+            spec = replace(spec, model=budget.model)
         specs[name] = spec
     model = cfg.app.omp.default_model.strip()
     # The checked-in `omp` resolves `@role` aliases (verified against 18.20+);
@@ -533,6 +529,8 @@ class FactoryRuntime:
     _last_discovery: float = field(init=False, default=0.0)
     _last_lease_sweep: float = field(init=False, default=0.0)
     roles_store: RolesStore = field(init=False)
+    budget_store: BudgetStore = field(init=False)
+    _last_budget_revision: int = field(init=False, default=0)
 
     def __post_init__(self) -> None:
         self._started_at = time.time()
@@ -545,6 +543,36 @@ class FactoryRuntime:
         if isinstance(self.omp, OmpRunner):
             self.omp.roles_store = self.roles_store
         max_runs = self.cfg.app.scheduler.max_parallel_runs
+        # One live budget document: the brake, every level row and the caps.
+        # The runner resolves per-turn ceilings from it, the scheduler reads the
+        # brake, and every write re-materialises inherited cards.
+        state_dir = Path(self.cfg.app.paths.state_dir)
+        budget_cfg = getattr(self.cfg.app, "budget", None)
+        budget_file = str(getattr(budget_cfg, "file", "") or "")
+        budget_path = (
+            Path(budget_file).expanduser()
+            if budget_file
+            else state_dir / BUDGET_FILE_NAME
+        )
+        if budget_file and not budget_path.is_absolute():
+            budget_path = state_dir / budget_path
+        self.budget_store = BudgetStore(
+            budget_path,
+            cfg=self.cfg.app,
+            state_dir=state_dir,
+            max_cap=self._budget_cap(),
+            audit=self._audit_budget,
+            on_write=self._budget_written,
+        )
+        self.db.item_budget_provider = self._item_budget_defaults
+        if isinstance(self.omp, OmpRunner):
+            self.omp.budget_store = self.budget_store
+        try:
+            budgets_mod.migrate_cards(self.db, self.budget_store, actor="startup")
+            budgets_mod.apply_levels(self.db, self.budget_store, actor="startup")
+        except Exception:  # noqa: BLE001 - a budget pass must never stop the daemon
+            logging.getLogger(__name__).exception("budget migration failed")
+        self._last_budget_revision = self.budget_store.revision()
         # Threads are created lazily; the ceiling lets a live global raise apply
         # without a restart while the scheduler still enforces the effective cap.
         # Test shims may omit pool_capacity; they keep the legacy ceiling.
@@ -579,9 +607,6 @@ class FactoryRuntime:
         self._autonomy_store = AutonomyStore(
             Path(self.cfg.app.paths.state_dir) / GATE_AUTONOMY_FILE_NAME,
             defaults=getattr(gates_cfg, "auto_approve", None) or default_auto_approve(),
-        )
-        self._spend_store = SpendBudgetStore(
-            Path(self.cfg.app.paths.state_dir) / SPEND_BUDGET_FILE_NAME
         )
         self.scheduler = FactoryScheduler(
             self.db,
@@ -625,7 +650,7 @@ class FactoryRuntime:
                 max_cap=self._pool_capacity,
             ),
             autonomy_store=self._autonomy_store,
-            spend_store=self._spend_store,
+            spend_store=self.budget_store,
             intake=getattr(scheduler_cfg, "intake", None),
             repin_limits=getattr(scheduler_cfg, "repin", None),
             repair_batch=getattr(scheduler_cfg, "repair_batch", None),
@@ -672,13 +697,40 @@ class FactoryRuntime:
         self._background = BackgroundLoops(
             scheduler_tick=self.scheduler.tick,
             # The scheduled `discovery` task is the sole Discovery driver; the
-            # legacy interval hook must not run a second sweep.
-            maintenance_fn=None,
+            # interval hook runs only the budget push-down.
+            maintenance_fn=self._budget_maintenance,
             prober=self.probe,
             db=self.db,
             health_fn=self.supervise_stalls,
             scheduled_fn=self._scheduled.pass_due,
         )
+
+    def _budget_cap(self) -> int:
+        scheduler = getattr(self.cfg.app, "scheduler", None)
+        return max(
+            int(getattr(scheduler, "max_parallel_runs", MAX_LIMIT) or MAX_LIMIT),
+            int(getattr(scheduler, "pool_capacity", MAX_LIMIT) or MAX_LIMIT),
+        )
+
+    def _audit_budget(self, event: str, payload: dict[str, Any]) -> None:
+        self.db.append_event("budget", "document", event, actor="runtime", payload=payload)
+
+    def _item_budget_defaults(self, track: str) -> dict[str, Any]:
+        """A new card's pair and the level that supplied it, read live."""
+        return self.budget_store.card_default(track)
+
+    def _budget_written(self, document: dict[str, Any]) -> None:
+        """Push a saved document down to every inherited card."""
+        budgets_mod.apply_levels(self.db, self.budget_store)
+        self._last_budget_revision = int(document.get("revision") or 0)
+
+    def _budget_maintenance(self) -> None:
+        """Once per tick: re-materialise inherited cards when the revision moved."""
+        revision = self.budget_store.revision()
+        if revision == self._last_budget_revision:
+            return
+        self._last_budget_revision = revision
+        budgets_mod.apply_levels(self.db, self.budget_store)
 
     def run_reclaim_pass(self, dry_run: bool = False) -> dict[str, Any]:
         """Reclaim artifacts a shipped re-pin superseded; ``dry_run`` deletes nothing."""
@@ -845,7 +897,9 @@ class FactoryRuntime:
         ):
             return
         try:
-            overage = estimates.budget_overage(self.db, item)
+            overage = estimates.budget_overage(
+                self.db, item, store=self.budget_store
+            )
             if overage is None:
                 return
             gates.open_budget_overage_gate(self.db, item, overage, actor="runtime")

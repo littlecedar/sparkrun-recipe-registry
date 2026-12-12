@@ -89,6 +89,10 @@ _TOP_KEYS = frozenset(
         "limits",
         "node_hour_usd",
         "item_default_budget",
+        # The budget store's document carries these beside the brake keys; the
+        # measurement paths read the brake and ignore the rest.
+        "caps",
+        "levels",
     }
 )
 

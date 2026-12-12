@@ -61,6 +61,23 @@ class EstimateTests(unittest.TestCase):
         long = self._run(stage=Stage.DISCOVERY, seconds=10000)
         self.assertEqual(estimates.run_seconds(long), 10000.0)
 
+    def test_the_budget_store_feeds_the_derived_allowance(self) -> None:
+        class Store:
+            def resolve_step(self, stage: str):
+                return {
+                    "max_cost_usd": {"value": 10.0, "source": f"step:{stage}"},
+                    "max_time_s": {"value": 3600, "source": f"step:{stage}"},
+                }
+
+        item = SimpleNamespace(id="item-1", track=Track.SUPPORT, spec={})
+        self.assertEqual(estimates.budget_usd(item), 3.75)
+        self.assertEqual(estimates.budget_usd(item, Store()), 40.0)
+        self.assertEqual(estimates.time_envelope_s(item, Store()), 4 * 3600.0)
+        usd, seconds, stage = estimates.next_stage_budget(
+            SimpleNamespace(track=Track.SUPPORT, stage=Stage.AUTHORING), Store()
+        )
+        self.assertEqual((usd, seconds, stage), (10.0, 3600.0, Stage.AUTHORING))
+
     def test_item_budget_prefers_the_explicit_spec_pair(self) -> None:
         item = SimpleNamespace(
             id="item-1",

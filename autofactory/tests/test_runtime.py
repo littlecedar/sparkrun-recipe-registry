@@ -28,7 +28,7 @@ from autofactory.models import (
     Stage,
     Track,
 )
-from autofactory.omp_runner import OmpRunner
+from autofactory.omp_runner import DEFAULT_STAGE_SPECS, OmpRunner
 from autofactory.pipeline.discovery import DiscoverySweepResult
 from autofactory.pipeline.perf import PerfStageResult, run_perf_stage
 from autofactory.pipeline.support import PAUSE_REQUEUE_REASON
@@ -126,9 +126,10 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(info.needs_container_build)
         self.assertEqual(info.details["container_build"], block)
     def test_scheduled_discovery_is_the_single_driver(self) -> None:
-        self.assertIsNone(
-            self.rt._background.maintenance_fn,
-            "the legacy discovery interval must not run a second sweep",
+        # The interval hook only re-materialises inherited budgets; the legacy
+        # discovery sweep must not run a second time from it.
+        self.assertEqual(
+            self.rt._background.maintenance_fn.__name__, "_budget_maintenance"
         )
         self.assertIsNotNone(self.rt._background.scheduled_fn)
         task = self.db.get_scheduled_task("discovery")
@@ -2177,11 +2178,15 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.db.get_stage_run(review_run.id).finished_at, "")
         self.assertTrue(self.db.get_stage_run(fit_run.id).finished_at)
 
-    def test_omp_runner_applies_budgets_and_per_stage_model_roles(self) -> None:
+    def test_omp_runner_applies_model_roles_and_resolves_ceilings_live(self) -> None:
         runner = build_omp_runner(self.cfg)
         self.assertIsInstance(runner, OmpRunner)
-        self.assertEqual(runner._specs["fit"].max_cost_usd, 0.25)
-        self.assertEqual(runner._specs["fit"].max_time_s, 42)
+        # Ceilings are not baked in at start: they resolve from the store per turn.
+        self.assertEqual(runner._specs["fit"].max_cost_usd, DEFAULT_STAGE_SPECS["fit"].max_cost_usd)
+        # The runtime's store carries the config pair as the seeded step row.
+        self.assertEqual(runner.ceiling_for("fit")[0], DEFAULT_STAGE_SPECS["fit"].max_cost_usd)
+        runner.budget_store = self.rt.budget_store
+        self.assertEqual(runner.ceiling_for("fit"), (0.25, 42))
         # `omp --model @role` is accepted by the installed binary; keep it.
         self.assertEqual(runner._model, "@task")
         self.assertEqual(runner._specs["fit"].model, "@task")

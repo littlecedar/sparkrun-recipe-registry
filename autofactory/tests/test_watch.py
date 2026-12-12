@@ -871,8 +871,7 @@ class _CFG:
     def __init__(self, root: Path):
         self.app = types.SimpleNamespace(
             resolver=types.SimpleNamespace(
-                turn_cost_usd=5.0, turn_time_s=14400, turn_start=20,
-                turn_growth=1.5, turn_cap=200,
+                turn_cost_usd=5.0, turn_time_s=14400,
             ),
             paths=types.SimpleNamespace(repo_dir=str(root)),
             omp=types.SimpleNamespace(
@@ -1702,14 +1701,29 @@ class RoleNoticeTests(unittest.TestCase):
         self.assertEqual([(f.severity, f.subject) for f in missing], [("info", "stage:watch")])
         self.assertEqual(stage_budgets_unconfigured(snap), [])
 
-    def test_budget_notice_clears_once_any_budget_is_written(self):
-        empty = stage_budgets_unconfigured(snapshot(**self._settings()))
-        self.assertEqual([(f.severity, f.subject) for f in empty], [("info", "config:omp.stages")])
-        written = stage_budgets_unconfigured(
-            snapshot(**self._settings(configured_budgets=["fit"]))
+    def _budget(self, source: str):
+        return {
+            "budget": {
+                "resolved": {
+                    "step": {
+                        "fit": {
+                            "max_cost_usd": {"value": 0.75, "source": source},
+                            "max_time_s": {"value": 1800, "source": source},
+                        }
+                    }
+                }
+            }
+        }
+
+    def test_budget_notice_reads_the_store_and_clears_once_a_row_exists(self):
+        empty = stage_budgets_unconfigured(snapshot(**self._budget("default")))
+        self.assertEqual(
+            [(f.severity, f.subject) for f in empty], [("info", "budget:levels.step")]
         )
+        self.assertEqual(empty[0].evidence["steps"], ["fit"])
+        written = stage_budgets_unconfigured(snapshot(**self._budget("step:fit")))
         self.assertEqual(written, [])
-        self.assertEqual(stage_budgets_unconfigured(snapshot()), [], "no settings is no evidence")
+        self.assertEqual(stage_budgets_unconfigured(snapshot()), [], "no store is no evidence")
 
     def test_every_notice_is_inert(self):
         from autofactory.watch.detectors import WATCH_DETECTORS
@@ -1904,7 +1918,8 @@ class DecisionTests(_DBTestCase):
         role_rows = [
             f for f in self.db.list_watch_findings() if f.detector in INERT_DETECTORS
         ]
-        self.assertEqual(len(role_rows), 9)  # eight fallbacks plus the budget notice
+        # Eight role fallbacks; the budget notice needs a store, and this ctx has none.
+        self.assertEqual(len(role_rows), 8)
 
     def test_fresh_install_persists_eight_role_rows_naming_the_default(self):
         run_watch(self._ctx(_FakeRunner({})), dry_run=False, apply_repairs=False)

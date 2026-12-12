@@ -23,7 +23,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from .config import FleetConfig
 from . import repin
@@ -1247,20 +1247,38 @@ class FactoryDB:
         self._conn_lock = threading.Lock()
         self._connections: set[sqlite3.Connection] = set()
 
-    def _resolved_item_budget_defaults(self) -> dict[str, float]:
-        """The allowance creation writes: the live document field, else the config default."""
+    def _provider_budget(self, track: str) -> Mapping[str, Any]:
+        """The live budget document's answer for one new card, if any.
+
+        The provider may return the pair alone or with an ``origin`` level name.
+        """
         provider = self.item_budget_provider
-        if provider is not None:
+        if provider is None:
+            return {}
+        try:
+            provided = provider(track)
+        except TypeError:
+            # shortcut: 0-arg providers (api.py/cli.py) until the surfaces PR moves them
             try:
                 provided = provider()
-            except Exception:  # noqa: BLE001 - a broken file falls back to config
+            except Exception:  # noqa: BLE001 - a broken provider falls back to config
                 provided = None
-            if isinstance(provided, Mapping):
-                try:
-                    return normalize_item_budget(fallback=provided)
-                except ValueError:
-                    pass
-        return dict(self.item_budget_defaults)
+        except Exception:  # noqa: BLE001 - a broken provider falls back to config
+            provided = None
+        return provided if isinstance(provided, Mapping) else {}
+
+    def _resolved_item_budget_defaults(self, track: str = "") -> tuple[dict[str, float], str]:
+        """Creation's pair and origin: the live document, else the config default."""
+        provided = self._provider_budget(track)
+        if provided:
+            try:
+                return (
+                    normalize_item_budget(fallback=provided),
+                    str(provided.get("origin") or "factory"),
+                )
+            except ValueError:
+                pass
+        return dict(self.item_budget_defaults), "factory"
 
     def _open_connection(self) -> sqlite3.Connection:
         if not self._is_memory:
@@ -2360,18 +2378,27 @@ class FactoryDB:
             raise ValueError("item_id must be non-empty")
 
         # Every card carries its own allowance: an explicit spec budget wins,
-        # then the live Budget-tab default, then the configured fallback.
+        # then the live Budget-tab default, then the configured fallback. The
+        # origin says which level supplied it, so a later level change can
+        # re-materialise inherited cards and leave operator edits alone.
         spec_doc = dict(spec) if isinstance(spec, dict) else {}
         raw_budget = spec_doc.get("budget")
         budget_doc = dict(raw_budget) if isinstance(raw_budget, dict) else {}
+        explicit = any(
+            budget_doc.get(key) is not None for key in ("allowed_h", "allowed_usd")
+        )
+        fallback, fallback_origin = self._resolved_item_budget_defaults(track_enum.value)
         budget_doc = {
             **budget_doc,
             **normalize_item_budget(
                 budget_doc.get("allowed_h"),
                 budget_doc.get("allowed_usd"),
-                fallback=self._resolved_item_budget_defaults(),
+                fallback=fallback,
             ),
         }
+        budget_doc["origin"] = str(
+            budget_doc.get("origin") or ("card" if explicit else fallback_origin)
+        )
         spec_doc["budget"] = budget_doc
 
         now = utc_now_iso()
@@ -2450,6 +2477,7 @@ class FactoryDB:
         allowed_usd: Any = None,
         h_extension: Any = None,
         usd_extension: Any = None,
+        origin: str = "card",
         actor: str = "operator",
         note: str = "",
     ) -> Item:
@@ -2457,7 +2485,9 @@ class FactoryDB:
 
         The pair is validated here; an extension overrides the stored value only
         when the caller supplies one (the one-off backfill repairs a directive
-        that replaced it). ``item.budget_set`` carries before/after and the note.
+        that replaced it). ``origin`` names the level that supplied the pair
+        (``card``, ``factory``, ``stream:<track>``). ``item.budget_set`` carries
+        before/after and the note.
         """
         item = self.require_item(item_id)
         pair = normalize_item_budget(allowed_h, allowed_usd)
@@ -2484,6 +2514,7 @@ class FactoryDB:
             {
                 "actor": actor,
                 "at": utc_now_iso(),
+                "origin": str(origin or "card"),
                 "allowed_h": pair["allowed_h"],
                 "allowed_usd": pair["allowed_usd"],
                 "new_allowed_h": pair["allowed_h"],
@@ -2498,6 +2529,7 @@ class FactoryDB:
             }
         )
         budget.update(pair)
+        budget["origin"] = str(origin or "card")
         budget["history"] = history
         spec["budget"] = budget
         updated = self.update_item(
@@ -2508,6 +2540,7 @@ class FactoryDB:
             "allowed_usd": pair["allowed_usd"],
             "h_extension": float(budget.get("h_extension") or 0.0),
             "usd_extension": float(budget.get("usd_extension") or 0.0),
+            "origin": budget["origin"],
         }
         self.append_event(
             "item",
@@ -2517,6 +2550,100 @@ class FactoryDB:
             payload={"before": before, "after": after, "note": str(note or "")[:500]},
         )
         return updated
+
+    # Notes the one-off default writes carry; a card whose history is only these
+    # has never been edited by a person and can become an inherited card.
+    INHERITED_BUDGET_NOTES = frozenset(
+        {"one-off item default budget", "budget backfill"}
+    )
+
+    def migrate_item_budgets(
+        self,
+        resolve: "Callable[[str], Mapping[str, Any]]",
+        *,
+        actor: str = "runtime",
+    ) -> dict[str, int]:
+        """One pass: copied-in defaults become inherited cards, edits stay pinned.
+
+        ``resolve(track)`` returns ``{"origin", "allowed_h", "allowed_usd"}`` for
+        the level that should supply a card of that stream. A non-terminal card
+        with no recorded origin and no operator history entry is re-materialised
+        from that level (``origin: factory`` or ``origin: stream:<track>``); any
+        other card keeps its pair pinned as ``origin: card``. Idempotent: a card
+        that already carries an origin is skipped.
+        """
+        changed = pinned = skipped = 0
+        for item in self.list_items(include_dismissed=True):
+            if item.status in {ItemStatus.DONE, ItemStatus.RETIRED}:
+                skipped += 1
+                continue
+            spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+            budget = dict(spec.get("budget")) if isinstance(spec.get("budget"), dict) else {}
+            if budget.get("origin"):
+                skipped += 1
+                continue
+            history = [
+                entry for entry in budget.get("history") or [] if isinstance(entry, dict)
+            ]
+            inherited = all(
+                str(entry.get("note") or "") in self.INHERITED_BUDGET_NOTES
+                for entry in history
+            )
+            level = (resolve(item.track.value) if inherited else {}) or {}
+            origin = str(level.get("origin") or "card")
+            before = {
+                "allowed_h": budget.get("allowed_h"),
+                "allowed_usd": budget.get("allowed_usd"),
+                "origin": "",
+            }
+            if inherited and origin != "card":
+                pair = {
+                    "allowed_h": float(level["allowed_h"]),
+                    "allowed_usd": float(level["allowed_usd"]),
+                }
+                try:
+                    self.set_item_budget(
+                        item.id,
+                        **pair,
+                        origin=origin,
+                        actor=actor,
+                        note=f"inherited from {origin}",
+                    )
+                except (ConflictError, NotFoundError):
+                    skipped += 1
+                    continue
+                changed += 1
+            else:
+                # An operator edit (or an unclassifiable history) keeps its pair.
+                budget["origin"] = "card"
+                spec["budget"] = budget
+                try:
+                    self.update_item(
+                        item.id, expected_version=item.version, actor=actor, spec=spec
+                    )
+                except (ConflictError, NotFoundError):
+                    skipped += 1
+                    continue
+                pinned += 1
+            self.append_event(
+                "item",
+                item.id,
+                "item.budget_inherited",
+                actor=actor,
+                payload={
+                    "before": before,
+                    "after": {
+                        "origin": "card" if not inherited else origin,
+                        "allowed_h": (
+                            budget.get("allowed_h") if not inherited else level["allowed_h"]
+                        ),
+                        "allowed_usd": (
+                            budget.get("allowed_usd") if not inherited else level["allowed_usd"]
+                        ),
+                    },
+                },
+            )
+        return {"changed": changed, "pinned": pinned, "skipped": skipped}
 
     def get_item(self, item_id: str) -> Item | None:
         row = self._conn().execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 import shlex
@@ -20,6 +21,18 @@ from autofactory.omp_runner import (
     truncate_support_payload,
     validate_stage_payload,
 )
+
+
+class _FakeBudgetStore:
+    def __init__(self, cost: float, seconds: int) -> None:
+        self._cost = cost
+        self._seconds = seconds
+
+    def resolve_step(self, stage: str):
+        return {
+            "max_cost_usd": {"value": self._cost, "source": f"step:{stage}"},
+            "max_time_s": {"value": self._seconds, "source": f"step:{stage}"},
+        }
 
 
 def _write_fake_omp(path: Path, body: str) -> Path:
@@ -94,7 +107,7 @@ class OmpRunnerTests(unittest.TestCase):
             pre_fix = tuple(arg for i, arg in enumerate(cmd) if i not in {index, index + 1})
             self.assertNotIn("bashInterceptor", " ".join(pre_fix))
 
-    def test_runner_enforces_the_turn_allowance_and_records_spend(self) -> None:
+    def test_runner_has_no_turn_cap_and_records_spend(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             omp = _write_fake_omp(
@@ -108,51 +121,44 @@ class OmpRunnerTests(unittest.TestCase):
             )
             runner = OmpRunner(omp_bin=str(omp))
             transcripts = root / "transcripts"
+            self.assertNotIn(
+                "max_turns", inspect.signature(runner.run_stage).parameters
+            )
             result = runner.run_stage(
                 "resolver",
                 context_block="{}",
                 cwd=root,
                 transcript_dir=transcripts,
-                run_id="turn-cap",
-                max_turns=10,
+                run_id="no-turn-cap",
                 max_cost_usd=5.0,
             )
+            # Twelve agent turns run to completion; only the stage JSON decides.
             self.assertFalse(result.ok)
             self.assertEqual(result.error_class, "schema_error")
             self.assertGreater(result.cost_usd, 0.0)
-            transcript = runner.transcript_path("resolver", "turn-cap", transcripts)
-            text = transcript.read_text(encoding="utf-8")
-            self.assertIn("# turn 10/10, spend $2.50 of $5.00", text)
+            text = runner.transcript_path("resolver", "no-turn-cap", transcripts).read_text(
+                encoding="utf-8"
+            )
+            self.assertNotIn("turns allowed", text)
+            self.assertNotIn("# turn", text)
 
-    def test_turn_limit_forces_a_tool_free_finish_answer(self) -> None:
+    def test_live_budget_store_sets_the_per_turn_ceiling(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            omp = root / "omp"
-            omp.write_text(
-                "#!/usr/bin/env python3\n"
-                "import json, sys\n"
-                "print(json.dumps({'type': 'session', 'id': 'sess-1'}))\n"
-                "if '--resume' in sys.argv:\n"
-                "    print(json.dumps({'type': 'result', 'text': json.dumps({'insufficient_evidence': True, 'reason': 'done'})}))\n"
-                "    sys.exit(0)\n"
-                "for _ in range(5):\n"
-                "    print(json.dumps({'type': 'turn_end', 'usage': {'cost': {'total': 0.1}}}))\n",
-                encoding="utf-8",
-            )
-            omp.chmod(0o755)
+            omp = _write_fake_omp(root / "omp", "echo '{\"type\":\"result\",\"text\":\"{}\"}'")
             runner = OmpRunner(omp_bin=str(omp))
+            runner.budget_store = _FakeBudgetStore(0.25, 600)
             result = runner.run_stage(
                 "resolver",
                 context_block="{}",
                 cwd=root,
                 transcript_dir=root / "transcripts",
-                run_id="turn-finish",
-                max_turns=2,
-                max_cost_usd=5.0,
+                run_id="live-ceiling",
             )
-            self.assertTrue(result.ok)
-            self.assertTrue(result.payload.get("insufficient_evidence"))
-            self.assertGreater(result.cost_usd, 0.0)
+            cmd = list(result.command)
+            self.assertEqual(cmd[cmd.index("--max-cost") + 1], "0.25")
+            self.assertEqual(cmd[cmd.index("--max-time") + 1], "600")
+            self.assertIn("You have 600 seconds of wall clock", " ".join(cmd))
 
     def test_support_stage_payload_contracts(self) -> None:
         backlog = validate_stage_payload(

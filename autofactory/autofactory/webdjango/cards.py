@@ -1897,8 +1897,7 @@ def technical_escalation_card(
                     "text": (
                         f"{budget.get('which') or 'ceiling'} at "
                         f"${float(budget.get('cost_usd') or 0):.2f} and "
-                        f"{float(budget.get('time_s') or 0) / 3600:.4g}h per turn, "
-                        f"{rc.get('turn_allowance')} turns allowed"
+                        f"{float(budget.get('time_s') or 0) / 3600:.4g}h per turn"
                     ),
                 }
             )
@@ -2574,7 +2573,6 @@ def item_card(
             field("Iteration", len(iterations)),
             field("Outcome", case.get("outcome") or ""),
             field("Patch sha", str(changeset.get("sha256") or "")[:12]),
-            field("Turn allowance", case.get("turn_allowance") or ""),
             field("Review model", case.get("review_model") or ""),
             field("Merge commit", str(case.get("merge_commit") or "")[:12]),
         ] + fields

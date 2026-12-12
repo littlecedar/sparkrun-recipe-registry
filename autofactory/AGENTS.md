@@ -149,9 +149,12 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   switching a type off leaves its gates pending.
 - Item budget: every card carries its own allowance in `spec.budget` (`allowed_h`,
   `allowed_usd`), written by `FactoryDB.create_item` from an explicit spec pair, else the Budget
-  page's `item_default_budget` in `spend-budget.json`, else `[budget] item_allowed_h` /
-  `item_allowed_usd` (default 12 h / $3). An explicit pair IS the ceiling — even below the derived
-  track base ($5.25 production, $3.75 support); the derived stage-budget sum only fills a card with
+  live budget document's factory row (`budget.json`, `[budget] file`), seeded once from
+  `spend-budget.json`'s `item_default_budget` else `[budget] item_allowed_h` /
+  `item_allowed_usd` (default 12 h / $3); a stream row wins over the factory row. `spec.budget.origin`
+  records the level (`card`, `factory`, `stream:<track>`): inherited cards follow a level change and
+  operator edits do not. An explicit pair IS the ceiling — even below the derived
+  track base ($5.25 production, $3.75 support); the derived step-row sum only fills a card with
   no explicit pair. `FactoryDB.set_item_budget` validates (> 0 h, >= $0, finite) and writes with
   `item.budget_set` (before/after, actor, note); `POST /api/items/<id>/budget
   {allowed_h, allowed_usd, actor, note}` is its route, and `autofactory budget backfill [--apply]`
@@ -474,9 +477,9 @@ with exactly three answers: retry with an operator instruction, park, or retire.
 stuck item, one repeated failure signature or one defect class failing several items opens a case, a
 resolver turn pre-commits a changeset and a fresh reviewer in its own agent session votes on it from
 the separate `resolver_review` role (a shared model is fine; a reused session is refused); any non-agree vote, insufficient evidence, apply failure or tampered patch starts
-another iteration with a 1.5x larger turn allowance (20 turns, then 30, 45, ... cap 200); each
-turn's money and time are fixed at $5.00 and 4 h, and only a turn that exhausts one of those
-ceilings opens the tier-3 card. The class `structural_change` (default off) can auto-apply only an agreeing review;
+another iteration; there is no turn-count allowance. Each turn's money and wall clock are the
+resolver step's per-turn ceilings (the live budget document, else `[resolver]`), and only a turn
+that exhausts one of them opens the tier-3 card — it is never re-queued first. The class `structural_change` (default off) can auto-apply only an agreeing review;
 the reviewer's independence is enforced at spawn, where its session id must differ from the resolver's. A force-majeure
 termination (daemon restart/SIGTERM 143, host OOM, pool outage) is an interruption, not an attempt: it
 is recorded under `support.interruptions`, never increments `retry_count`, never opens or escalates a

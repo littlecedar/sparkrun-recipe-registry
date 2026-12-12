@@ -532,16 +532,14 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[logs]` | `reconnect_max_s` | `15.0` | Backoff ceiling for reconnects |
 | `[logs]` | `heartbeat_s` | `60.0` | Keepalive interval |
 | `[gates]` | `auto_approve` | `asset_acquisition=True, failure_triage=True, license_unlock=True, post_fit=True, ship_or_retire=True` | Initial per-gate-type autonomy; gate-autonomy.json overrides |
-| `[resolver]` | `turn_cost_usd` | `5.0` | Resolver turn cost ceiling |
-| `[resolver]` | `turn_time_s` | `14400` | Resolver turn wall-clock ceiling |
-| `[resolver]` | `turn_start` | `20` | Choices offered on the first turn |
-| `[resolver]` | `turn_growth` | `1.5` | Choice growth per turn |
-| `[resolver]` | `turn_cap` | `200` | Choice ceiling |
+| `[resolver]` | `turn_cost_usd` | `5.0` | Fallback resolver turn cost ceiling (budget store wins) |
+| `[resolver]` | `turn_time_s` | `14400` | Fallback resolver turn wall-clock ceiling (budget store wins) |
 | `[resolver]` | `grace_s` | `900.0` | Silence before a case is checked |
 | `[resolver]` | `stuck_s` | `3600.0` | Age that marks a case stuck |
 | `[resolver]` | `repeat_n` | `3` | Identical-turn repeats before action |
-| `[budget]` | `item_allowed_h` | `12.0` | Fallback item hour allowance |
-| `[budget]` | `item_allowed_usd` | `3.0` | Fallback item dollar allowance |
+| `[budget]` | `file` | `""` | Live budget document path (default state_dir/budget.json) |
+| `[budget]` | `item_allowed_h` | `12.0` | Seed item hour allowance |
+| `[budget]` | `item_allowed_usd` | `3.0` | Seed item dollar allowance |
 | `[gc]` | `enabled` | `True` | Enable the gc-sweep task at seed |
 | `[gc]` | `interval_s` | `3600.0` | GC cadence at seed |
 | `[gc]` | `pr_card_grace_s` | `3600.0` | Closed-PR card retention |
