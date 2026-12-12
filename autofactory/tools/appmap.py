@@ -55,6 +55,7 @@ PAGE_SHOWS = {
     "activity": "Recent operator/daemon activity feed",
     "gates": "Approval inbox: owner and delegated gates by bucket",
     "budget": "Spend windows, limits and per-item allowance defaults",
+    "daily": "One UTC day: money, ships, re-pins, failures, gates, boots",
     "roles": "Per-worker model slots and the effective slot list",
     "support": "Technical support queue and its episodes",
     "fleet": "Node inventory, leases, reservations, fences and gaps",

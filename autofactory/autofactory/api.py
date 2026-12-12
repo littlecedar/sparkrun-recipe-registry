@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, budgets, dag, discovery_sources, escalation, estimates, gates, gc, roles, spend
+from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, gates, gc, roles, spend
 from autofactory import fenceworkload
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
@@ -1509,6 +1509,10 @@ class FactoryAPI:
         # ---- Spend budget ----
         if method == "GET" and path == "/api/spend":
             return APIResponse(200, self.get_spend())
+
+        if method == "GET" and path == "/api/report/daily":
+            day = daily.parse_day((qs.get("date") or [None])[0])
+            return APIResponse(200, daily.report(self.db, self.budget_store, day))
 
         if method == "GET" and path == "/api/spend/history":
             range_name = str((qs.get("range") or ["day"])[0])

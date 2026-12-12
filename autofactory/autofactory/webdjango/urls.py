@@ -20,6 +20,7 @@ urlpatterns = [
     path("board/activity/", views.activity_page, name="board_activity"),
     path("board/gates/", views.gates_page, name="board_gates"),
     path("board/budget/", views.budget_page, name="board_budget"),
+    path("board/spend/daily/", views.daily_page, name="board_daily"),
     path("board/roles/", views.roles_page, name="board_roles"),
     path("board/roles/save/", views.roles_save, name="board_roles_save"),
     path("board/roles/refresh/", views.roles_refresh, name="board_roles_refresh"),

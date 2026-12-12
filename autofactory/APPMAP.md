@@ -141,6 +141,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | GET | `/api/receipts/{id}` | autofactory/api.py::_dispatch[receipts] | no |
 | GET | `/api/receipts` | autofactory/api.py::_dispatch | no |
 | GET | `/api/recipes` | autofactory/api.py::_dispatch | no |
+| GET | `/api/report/daily` | autofactory/api.py::_dispatch | no |
 | GET | `/api/roles` | autofactory/api.py::_dispatch | no |
 | GET | `/api/runs/{id}/log` | autofactory/api.py::_dispatch[runs] | no |
 | GET | `/api/scheduled-tasks` | autofactory/api.py::_dispatch | no |
@@ -236,6 +237,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/scheduled/` | `board_scheduled` | `scheduled_page` autofactory/webdjango/views.py::scheduled_page | — | read |
 | `/board/scheduler/toggle/` | `board_scheduler_toggle` | `scheduler_toggle` autofactory/webdjango/views.py::scheduler_toggle | required | write |
 | `/board/shipped/` | `board_shipped` | `shipped_page` autofactory/webdjango/views.py::shipped_page | — | read |
+| `/board/spend/daily/` | `board_daily` | `daily_page` autofactory/webdjango/views.py::daily_page | — | read |
 | `/board/support/<str:gate_id>/<str:action>/` | `board_support_action` | `support_action` autofactory/webdjango/views.py::support_action | required | write |
 | `/board/support/` | `board_support` | `technical_page` autofactory/webdjango/views.py::technical_page | — | read |
 | `/board/support/items/<str:item_id>/<str:action>/` | `board_support_item_action` | `support_item_action` autofactory/webdjango/views.py::support_item_action | required | write |
@@ -360,6 +362,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | `scheduled` | `/board/scheduled/` | `scheduled_page` autofactory/webdjango/views.py::scheduled_page | Scheduled task rows: cadence, last outcome, controls | Operate: Scheduled | `GET /api/scheduled-tasks` | read |
 | `watch` | `/board/watch/` | `watch_page` autofactory/webdjango/views.py::watch_page | Persisted watch findings, suppressions and escalations | Operate: Watch | `GET /api/watch?state=…` | read |
 | `receipts` | `/board/receipts/` | `receipts_page` autofactory/webdjango/views.py::receipts_page | Performance receipts and their log tails | Operate: Receipts | `GET /api/receipts?include_drained=…` | read |
+| `daily` | `/board/spend/daily/` | `daily_page` autofactory/webdjango/views.py::daily_page | One UTC day: money, ships, re-pins, failures, gates, boots | Spend: Daily report | `GET /api/report/daily?date=…` | read |
 | `roles` | `/board/roles/` | `roles_page` autofactory/webdjango/views.py::roles_page | Per-worker model slots and the effective slot list | Spend: Model roles | `GET /api/roles` | read |
 | `budget` | `/board/budget/` | `budget_page` autofactory/webdjango/views.py::budget_page | Spend windows, limits and per-item allowance defaults | Spend: Budget | `GET /api/budget`, `GET /api/spend/history?range=…` | read |
 | `activity` | `/board/activity/` | `activity_page` autofactory/webdjango/views.py::activity_page | Recent operator/daemon activity feed | Spend: Activity | — | read |

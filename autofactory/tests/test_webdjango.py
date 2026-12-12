@@ -2255,6 +2255,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         for path, label in (
             ("/board/gates/", "Approval Inbox"),
             ("/board/budget/", "Budget"),
+            ("/board/spend/daily/", "Daily report"),
         ):
             nav = self._nav_html(path)
             active_tags = re.findall(r"<a\b[^>]*aria-current=\"page\"[^>]*>", nav)
@@ -2280,7 +2281,7 @@ class WebdjangoBoardTests(unittest.TestCase):
 
     def test_dropdown_menu_is_styled(self) -> None:
         nav = self._nav_html("/board/gates/")
-        self.assertEqual(len(re.findall(r"<a\b", nav)), 13, nav)
+        self.assertEqual(len(re.findall(r"<a\b", nav)), 14, nav)
 
         css = b"".join(
             self.client.get("/static/app.css", streaming=True).streaming_content
