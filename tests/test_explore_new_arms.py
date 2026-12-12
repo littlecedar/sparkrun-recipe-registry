@@ -100,9 +100,10 @@ GGUF_MODEL = re.compile(
 )
 
 # Fork-built engine: upstream llama.cpp has no `kolibri1` arch. The pin is the CUDA 13.5.0
-# rebuild (2026-12-08) of brywil/llama.cpp@68fa28b, published as the fork tag below.
+# rebuild (2026-12-08) of brywil/llama.cpp@68fa28b, published as the fork tag below and
+# re-pinned on 2026-12-11 to the resolved digest of that same tag.
 LLAMACPP_IMAGE = "ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135"
-LLAMACPP_DIGEST = "a1b09d85"
+LLAMACPP_DIGEST = "72ff107b"
 
 
 def arm(name: str) -> dict:
