@@ -17,7 +17,8 @@ from autofactory.api import FactoryAPI
 from autofactory.cli import main as cli_main
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
-from autofactory.limits import LimitsStore
+from autofactory.budgets import BudgetStore
+from autofactory.limits import CapsView
 from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from tests.support import FactoryTestServer, make_test_fleet_config
@@ -76,8 +77,8 @@ class CLIParityTests(unittest.TestCase):
         self.sched = FactoryScheduler(
             self.db,
             stage_handlers={stage: lambda _item: None for stage in REQUIRED_PIPELINE_STAGES},
-            limits_store=LimitsStore(
-                Path(self._td.name) / "scheduler-limits.json",
+            caps_view=CapsView(
+                BudgetStore(Path(self._td.name) / "budget.json"),
                 default_global_total=4,
                 default_support_cap=2,
             ),

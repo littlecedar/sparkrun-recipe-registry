@@ -27,7 +27,7 @@ from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpRe
 from django.shortcuts import redirect, render
 from django.views.decorators.csrf import csrf_exempt
 
-from autofactory import discovery_sources, estimates, rolepage
+from autofactory import budgetpage, discovery_sources, estimates, rolepage
 from autofactory.api import FactoryAPI
 from autofactory.autonomy import (
     DECISION_CLASSES,
@@ -39,8 +39,6 @@ from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
 from autofactory.gates import classify_gate, gate_tier
 from autofactory.spend import (
-    BUDGET_SENSITIVE_CLASSES,
-    BUDGET_WINDOWS,
     HISTORY_RANGES,
     history_plot,
 )
@@ -1272,26 +1270,58 @@ SPEND_STATUS_WORDS = {
 }
 
 
+def _budget_source_label(source: str) -> str:
+    if source.startswith("step:"):
+        return f"the {rolepage.step_label(source[5:])} step row"
+    if source.startswith("stream:"):
+        return f"the {source[7:]} stream row"
+    if source == "factory":
+        return "the factory row"
+    if source == "default":
+        return "the shipped default"
+    if source == "watch":
+        return "the watch row"
+    if source == "budget":
+        return "the budget document"
+    return source or "no level"
+
+
+def _budget_note(section: str, row: dict[str, str]) -> str:
+    """One plain sentence for a row that inherits its effective value."""
+    if section == "per-stream" and not row["value"]:
+        return (
+            f"No stream override: every card of this stream inherits "
+            f"{row['effective']} from {_budget_source_label(row['source'])}."
+        )
+    if section == "per-step" and not row["source"].startswith("step:"):
+        return (
+            f"This step inherits {row['effective']} from "
+            f"{_budget_source_label(row['source'])}."
+        )
+    return ""
+
+
+def _budget_sections(report: dict[str, Any]) -> list[dict[str, Any]]:
+    sections = budgetpage.rows(report)
+    for section in sections:
+        for row in section["rows"]:
+            row["note"] = _budget_note(section["key"], row)
+    return sections
+
+
 def _budget_context(
     report: dict[str, Any] | None = None, *, error: str = "", range_name: str = "day"
 ) -> dict[str, Any]:
     if report is None:
-        report = _call("GET", "/api/spend")
-    document = report.get("document") or {}
-    observed = report.get("attribution") or {}
-    limit_rows = [
-        {"scope": scope, "usd": usd}
-        for scope, usd in (document.get("limits") or {}).items()
-    ]
-    while len(limit_rows) < 3:
-        limit_rows.append({"scope": "", "usd": ""})
+        report = _call("GET", "/api/budget")
+    spend_report = _call("GET", "/api/spend")
+    observed = spend_report.get("attribution") or {}
     scope_choices = (
         [f"track:{name}" for name in ("production", "support")]
         + [f"class:{name}" for name in DECISION_CLASSES]
         + [f"model:{name}" for name in (observed.get("models") or {})]
         + [f"provider:{name}" for name in (observed.get("providers") or {})]
     )
-    chosen = set(document.get("pause_classes") or ())
     if range_name not in HISTORY_RANGES:
         range_name = "day"
     try:
@@ -1300,15 +1330,15 @@ def _budget_context(
         history = None
     points = (history or {}).get("points") or []
     return {
-        "spend": report,
+        "budget_report": report,
+        "budget_sections": _budget_sections(report),
+        "budget_file_error": report.get("file_error"),
+        "spend": spend_report,
         "spend_status_word": SPEND_STATUS_WORDS.get(
-            str(report.get("status") or ""), str(report.get("status") or "")
+            str(spend_report.get("status") or ""),
+            str(spend_report.get("status") or ""),
         ),
-        "limit_rows": limit_rows,
         "scope_choices": scope_choices,
-        "pause_choices": [
-            {"name": name, "on": name in chosen} for name in BUDGET_SENSITIVE_CLASSES
-        ],
         "autonomy_panel": _autonomy_panel(),
         "history": history,
         "history_graph": history_plot(points) if history else None,
@@ -1330,8 +1360,8 @@ def _budget_notice(status: dict[str, Any]) -> dict[str, Any]:
         "show": True,
         "text": (
             "Steps run on the factory's shipped ceilings — finite, not unlimited. "
-            "To set your own, add [omp.stages.<step>] with max_cost_usd and "
-            "max_time_s in config.toml."
+            "Set your own per-step money and wall clock on the Budget page; "
+            "the live budget document is the one source."
         ),
     }
 
@@ -1419,77 +1449,44 @@ def budget_page(request):
     )
 
 
-def _optional_float(raw: Any) -> float | None:
-    text = str(raw if raw is not None else "").strip()
-    if not text:
-        return None
-    return float(text)
+def _budget_fields(request: HttpRequest, report: dict[str, Any]) -> dict[str, Any]:
+    """Submitted row values, completed from the stored rows.
 
-
-def _form_limits(request: HttpRequest) -> dict[str, float]:
-    scopes = request.POST.getlist("limit_scope")
-    amounts = request.POST.getlist("limit_usd")
-    limits: dict[str, float] = {}
-    for scope, amount in zip(scopes, amounts):
+    ``budgetpage.document`` replaces ``levels.stream`` wholesale, so a form that
+    omitted a row would clear it; every row is rendered and this fills any
+    missing one from the live document.
+    """
+    fields = {
+        key[len("budget."):]: value
+        for key, value in request.POST.items()
+        if key.startswith("budget.")
+    }
+    for section in budgetpage.rows(report):
+        for row in section["rows"]:
+            fields.setdefault(row["field"], row["value"])
+    for scope, amount in zip(
+        request.POST.getlist("limit_scope"), request.POST.getlist("limit_usd")
+    ):
         name = str(scope or "").strip()
-        if not name:
-            continue
-        value = _optional_float(amount)
-        if value is None:
-            raise ValueError(f"limit for {name} needs an amount")
-        limits[name] = value
-    return limits
-
-
-def _item_budget_field(raw: Any, label: str) -> float | None:
-    text = str(raw if raw is not None else "").strip()
-    if not text:
-        return None
-    try:
-        return float(text)
-    except ValueError as exc:
-        raise ValueError(f"item_default_budget.{label} must be a number") from exc
+        if name:
+            fields[f"limit.{name}"] = amount
+    return fields
 
 
 def budget_update(request):
-    """Persist the operator's spend budget through the API's validated write path."""
+    """Persist the operator's budget rows through the one document write route."""
     if request.method != "POST":
         return redirect("board_budget")
     try:
-        item_allowed_h = _item_budget_field(request.POST.get("item_allowed_h"), "allowed_h")
-        item_allowed_usd = _item_budget_field(
-            request.POST.get("item_allowed_usd"), "allowed_usd"
-        )
-        item_default_budget: dict[str, float] | None = None
-        if item_allowed_h is not None or item_allowed_usd is not None:
-            item_default_budget = {
-                "allowed_h": item_allowed_h,
-                "allowed_usd": item_allowed_usd,
-            }
-        payload: dict[str, Any] = {
-            "item_default_budget": item_default_budget,
-            "total_usd": _optional_float(request.POST.get("total_usd")),
-            "node_hour_usd": _optional_float(request.POST.get("node_hour_usd")) or 0.0,
-            "thresholds": {
-                "warn_pct": _optional_float(request.POST.get("warn_pct")),
-                "pause_pct": _optional_float(request.POST.get("pause_pct")),
-                "stop_pct": _optional_float(request.POST.get("stop_pct")),
-            },
-            "pause_classes": request.POST.getlist("pause_classes"),
-            "limits": _form_limits(request),
-        }
-        window = str(request.POST.get("window") or "").strip()
-        if window:
-            payload["window"] = window
-        else:
-            payload.pop("window")
-        _call("POST", "/api/spend/budget", {**payload, "actor": "operator"})
+        report = _call("GET", "/api/budget")
+        document = budgetpage.document(_budget_fields(request, report))
+        _call("PUT", "/api/budget", {**document, "actor": "operator"})
     except (BoardAPIError, ValueError) as exc:
         detail = exc.detail if isinstance(exc, BoardAPIError) else str(exc)
         return _render(
             request, "budget.html", "budget", status=400, **_budget_context(error=detail)
         )
-    return redirect("board_budget")
+    return _see_other("board_budget")
 
 
 SUPPORT_FORMS = {

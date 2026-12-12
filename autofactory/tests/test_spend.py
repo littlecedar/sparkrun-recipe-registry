@@ -381,19 +381,23 @@ class EnforcementTests(unittest.TestCase):
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
 
 
-    def test_api_write_emits_before_and_after(self) -> None:
+    def test_api_budget_write_emits_before_and_after(self) -> None:
         from autofactory.api import FactoryAPI
+        from autofactory.budgets import BudgetStore
 
-        api = FactoryAPI(self.db, spend_store=self.store)
+        store = BudgetStore(Path(self._td.name) / "budget.json")
+        api = FactoryAPI(self.db, budget_store=store)
         response = api.handle(
-            "POST", "/api/spend/budget", {"total_usd": 5.0, "actor": "operator"}
+            "PUT", "/api/budget", {"total_usd": 5.0, "actor": "operator"}
         )
         self.assertEqual(response.status, 200)
-        self.assertEqual(response.body["total_usd"], 5.0)
+        self.assertEqual(response.body["document"]["total_usd"], 5.0)
         events = [
             event
-            for event in self.db.list_recent_events(entity_type="spend", entity_id="budget")
-            if event.event_type == "spend.budget_updated"
+            for event in self.db.list_recent_events(
+                entity_type="budget", entity_id="document"
+            )
+            if event.event_type == "budget.updated"
         ]
         self.assertEqual(len(events), 1)
         payload = events[0].payload

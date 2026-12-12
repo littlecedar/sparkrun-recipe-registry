@@ -181,6 +181,7 @@ ms	tests	kind	unit
 6652	4	module	tests.test_autonomy_parity
 226	6	module	tests.test_backfill
 4741	35	module	tests.test_benchmarks
+750	2	module	tests.test_budget_surfaces
 256	13	module	tests.test_budgets
 57	6	module	tests.test_card_accessibility
 124	40	module	tests.test_cards

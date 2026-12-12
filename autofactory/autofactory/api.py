@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, dag, discovery_sources, escalation, estimates, gates, gc, roles, spend
+from autofactory import __version__, budgets, dag, discovery_sources, escalation, estimates, gates, gc, roles, spend
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.leases import LeaseManager, LeasePolicyError, reservation_priority
@@ -418,7 +418,7 @@ class FactoryAPI:
         log_path: Path | None = None,
         health_provider: Callable[[], dict[str, Any]] | None = None,
         state_dir: Path | None = None,
-        spend_store: spend.SpendBudgetStore | None = None,
+        budget_store: budgets.BudgetStore | None = None,
         roles_store: roles.RolesStore | None = None,
         budgets_configured: bool = False,
         gc_runner: Callable[[bool], dict[str, Any]] | None = None,
@@ -438,14 +438,15 @@ class FactoryAPI:
         self.repo_dir = repo_dir
         self.log_path = log_path
         self.state_dir = Path(state_dir) if state_dir is not None else None
-        if spend_store is None:
+        if budget_store is None:
             base = self.state_dir
             if base is None and str(db.db_path) != ":memory:":
                 base = db.db_path.parent
-            spend_store = spend.SpendBudgetStore(
-                None if base is None else base / spend.SPEND_BUDGET_FILE_NAME
+            budget_store = budgets.BudgetStore(
+                None if base is None else base / budgets.BUDGET_FILE_NAME,
+                state_dir=base,
             )
-        self.spend_store = spend_store
+        self.budget_store = budget_store
         if roles_store is None and self.state_dir is not None:
             roles_store = roles.RolesStore(
                 self.state_dir / roles.ROLE_FILE_NAME
@@ -453,9 +454,7 @@ class FactoryAPI:
         self.roles_store = roles_store
         self.budgets_configured = bool(budgets_configured)
         if getattr(db, "item_budget_provider", None) is None:
-            db.item_budget_provider = lambda: spend.item_default_budget(
-                self.spend_store.document()
-            )
+            db.item_budget_provider = lambda track: self.budget_store.card_default(track)
         self.worktree = health.worktree_status(repo_dir)
 
     def _discovery_sources_path(self) -> Path:
@@ -1444,6 +1443,30 @@ class FactoryAPI:
             )
             return APIResponse(200, {"removed": removed, "blocker_id": blocker_id, "blocked_id": blocked_id})
 
+        # ---- Budget document ----
+        if method == "GET" and path == "/api/budget":
+            return APIResponse(200, self.budget_store.report())
+
+        if method == "PUT" and path == "/api/budget":
+            actor = str(data.get("actor") or "operator")
+            payload = {key: value for key, value in data.items() if key != "actor"}
+            if not payload:
+                raise ValueError("body must carry at least one budget key")
+            before = self.budget_store.document()
+            applied = self.budget_store.update(payload, actor=actor)
+            self.db.append_event(
+                "budget",
+                "document",
+                "budget.updated",
+                actor=actor,
+                payload={
+                    "before": before,
+                    "after": applied,
+                    "revision": applied["revision"],
+                },
+            )
+            return APIResponse(200, self.budget_store.report())
+
         # ---- Spend budget ----
         if method == "GET" and path == "/api/spend":
             return APIResponse(200, self.get_spend())
@@ -1451,21 +1474,6 @@ class FactoryAPI:
         if method == "GET" and path == "/api/spend/history":
             range_name = str((qs.get("range") or ["day"])[0])
             return APIResponse(200, spend.history(self.db, range_name))
-
-        if method == "POST" and path == "/api/spend/budget":
-            actor = str(data.get("actor") or "operator")
-            payload = {key: value for key, value in data.items() if key != "actor"}
-            before = json.loads(json.dumps(self.spend_store.document()))
-            self.spend_store.update(payload, actor=actor)
-            after = self.spend_store.document()
-            self.db.append_event(
-                "spend",
-                "budget",
-                "spend.budget_updated",
-                actor=actor,
-                payload={"before": before, "after": after},
-            )
-            return APIResponse(200, self.get_spend())
 
         if method == "POST" and path == "/api/spend/backfill":
             actor = str(data.get("actor") or "operator")
@@ -2613,18 +2621,12 @@ class FactoryAPI:
         }
 
     def get_spend(self) -> dict[str, Any]:
-        """The live spend budget: measured window spend, limits, graph, and settings."""
-        report = spend.spend_report(self.db, self.spend_store)
-        document_default = spend.item_default_budget(self.spend_store.document())
-        report["item_default_budget"] = {
-            **(document_default or dict(self.db.item_budget_defaults)),
-            "configured": document_default is not None,
-        }
-        return report
+        """The live spend window: measured spend, limits and the one document's graph."""
+        return spend.spend_report(self.db, self.budget_store)
 
     def _budget_stopped(self) -> bool:
         try:
-            state = spend.budget_state(self.db, self.spend_store.document())
+            state = spend.budget_state(self.db, self.budget_store.document())
         except Exception:  # noqa: BLE001 - health must never fail on the budget
             return False
         return state["status"] == "stop"
