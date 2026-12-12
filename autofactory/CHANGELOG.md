@@ -81,7 +81,7 @@ named in `AGENTS.md`; PATCH releases do not.
   the daemon does.
 - Three inert configuration notices join the watch pass. `role_default_fallback` leaves one
   standing warning per missing role setting — a stream row while any of its steps falls through,
-  then one per streamless step (seven on a fresh install, each naming the generic default, and none
+  then one per streamless step (eight on a fresh install, each naming the generic default, and none
   for a step inheriting a configured stream); `role_default_missing` is informational for a worker
   that resolves to no slot at all; `stage_budgets_unconfigured` is informational while no
   `[omp.stages.<name>]` budget is written. None of the three is ever repaired, escalated, or

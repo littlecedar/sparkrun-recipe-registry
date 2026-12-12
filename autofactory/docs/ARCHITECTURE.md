@@ -570,7 +570,7 @@ distinct (job name, test id) whose job failed or was cancelled and then succeede
 head; an API failure logs as no evidence, never a finding. Three configuration notices close the
 list, all inert (never repaired, never escalated, never a model call): `role_default_fallback`
 (one standing warning per missing role setting — a stream row while any of its steps falls through,
-then one per streamless step; seven on a fresh install, each naming the generic default, and none
+then one per streamless step; eight on a fresh install, each naming the generic default, and none
 for a step inheriting a configured stream), `role_default_missing` (informational, one row per
 worker that resolves to no slot at all), and `stage_budgets_unconfigured` (informational, one row
 while no `[omp.stages.<name>]` budget is written). An operator silence is a file, not a

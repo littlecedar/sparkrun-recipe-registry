@@ -585,7 +585,7 @@ existing two-agent escalation applies.
   whose item is missing) keeps the deterministic allowlist instead, so it costs nothing.
 - **The command line decides too.** `autofactory watch run --apply` builds the same runner and live
   role store the daemon builds; `watch run` without `--apply` is the report-only pass.
-- **Configuration notices are inert.** `role_default_fallback` (seven standing warnings on a fresh
+- **Configuration notices are inert.** `role_default_fallback` (eight standing warnings on a fresh
   install, naming the generic default), `role_default_missing` (informational), and
   `stage_budgets_unconfigured` (informational) never repair, escalate, or call a model.
 - **Before deploying:** back up `factory.db` (`.backup`). The run table is rebuilt once on the next

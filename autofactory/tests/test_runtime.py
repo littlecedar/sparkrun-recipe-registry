@@ -21,6 +21,7 @@ from autofactory.models import (
     GateStatus,
     GateType,
     ItemKind,
+    ItemSource,
     ItemStatus,
     LeasePurpose,
     RunnerKind,
@@ -61,7 +62,12 @@ def _cfg(
     omp = OmpConfig(
         binary="omp",
         default_model=model,
-        stages={"fit": OmpStageBudget(model=model, max_cost_usd=0.25, max_time_s=42)},
+        stages={
+            "fit": OmpStageBudget(model=model, max_cost_usd=0.25, max_time_s=42),
+            "discovery_review": OmpStageBudget(
+                model="@task", max_cost_usd=0.50, max_time_s=600
+            ),
+        },
     )
     app = SimpleNamespace(
         paths=paths,
@@ -2066,6 +2072,110 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual([e.event_type for e in events], ["discovery.queued"])
         self.assertEqual(events[0].id, out["event_id"])
         self.assertEqual(events[0].payload["focus_hint"], "nvfp4")
+
+    def _discovery_card(self):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="review me",
+            stage=Stage.DISCOVERY,
+            status=ItemStatus.QUEUED,
+            source=ItemSource.DISCOVERY,
+            spec={
+                "source": "discovery",
+                "rationale": "why it was proposed",
+                "source_urls": ["https://example.test/model"],
+            },
+        )
+
+    def test_review_request_claims_the_card_and_submits_one_worker(self) -> None:
+        card = self._discovery_card()
+        with mock.patch.object(self.rt, "_pool") as pool:
+            out = self.rt.request_discovery_review(card.id, "does it fit?", actor="alice")
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["review_ready"])
+        self.assertEqual(out["item_id"], card.id)
+        pool.submit.assert_called_once()
+        submitted = pool.submit.call_args.args
+        self.assertEqual(submitted[0].__name__, "_discovery_review_guarded")
+        self.assertEqual(submitted[1].id, card.id)
+        self.assertEqual(submitted[2:], ("does it fit?", "alice"))
+        updated = self.db.get_item(card.id)
+        request = updated.spec["review_request"]
+        self.assertEqual(request["state"], "running")
+        self.assertEqual(request["requested_by"], "alice")
+        events = self.db.list_recent_events(
+            entity_type="item", event_type="discovery.review_requested", limit=5
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["requested_by"], "alice")
+        self.assertEqual(events[0].payload["context"], "does it fit?")
+
+    def test_second_request_while_a_review_runs_is_refused_by_the_claim(self) -> None:
+        card = self._discovery_card()
+        with mock.patch.object(self.rt, "_pool"):
+            self.rt.request_discovery_review(card.id, actor="alice")
+            with self.assertRaises(ValueError) as ctx:
+                self.rt.request_discovery_review(card.id, actor="bob")
+        message = str(ctx.exception)
+        self.assertIn("alice", message)
+        self.assertIn("still running", message)
+        self.assertEqual(
+            self.db.get_item(card.id).spec["review_request"]["requested_by"], "alice"
+        )
+
+    def test_a_claim_past_the_time_cap_plus_five_minutes_does_not_wedge_the_card(self) -> None:
+        card = self._discovery_card()
+        spec = dict(card.spec)
+        spec["review_request"] = {
+            "state": "running",
+            "requested_by": "bob",
+            "requested_at": "2020-01-01T00:00:00Z",
+            "verdict": None,
+            "reason": "",
+            "error": "",
+            "count": 2,
+        }
+        self.db.update_item(card.id, spec=spec, actor="test")
+        card = self.db.get_item(card.id)
+        with mock.patch.object(self.rt, "_pool") as pool:
+            out = self.rt.request_discovery_review(card.id, actor="alice")
+        self.assertTrue(out["ok"])
+        pool.submit.assert_called_once()
+        request = self.db.get_item(card.id).spec["review_request"]
+        self.assertEqual(request["requested_by"], "alice")
+        self.assertEqual(request["count"], 2)
+
+    def test_a_scheduler_tick_never_reviews_a_queued_discovery_card(self) -> None:
+        card = self._discovery_card()
+        self.rt.scheduler.resume(actor="operator", reason="test")
+        with mock.patch.object(self.rt.omp, "run_stage") as run:
+            self.rt.scheduler.tick()
+        run.assert_not_called()
+        self.assertEqual(self.db.list_stage_runs(item_id=card.id), [])
+        self.assertNotIn("review_request", self.db.get_item(card.id).spec)
+
+    def test_orphan_sweep_skips_a_discovery_review_but_closes_a_stale_fit_run(self) -> None:
+        card = self._discovery_card()
+        review_run = self.db.create_stage_run(
+            item_id=card.id, stage=Stage.DISCOVERY, attempt=1, runner_kind=RunnerKind.OMP
+        )
+        fit_item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="stale fit",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        fit_run = self.db.create_stage_run(
+            item_id=fit_item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        closed = self.rt.finish_orphan_stage_runs(min_age_s=0.0)
+        self.assertIn(fit_run.id, closed)
+        self.assertNotIn(review_run.id, closed)
+        self.assertEqual(self.db.get_stage_run(review_run.id).finished_at, "")
+        self.assertTrue(self.db.get_stage_run(fit_run.id).finished_at)
 
     def test_omp_runner_applies_budgets_and_per_stage_model_roles(self) -> None:
         runner = build_omp_runner(self.cfg)

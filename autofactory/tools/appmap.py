@@ -118,6 +118,9 @@ STAGE_INFO = {
                  "ambiguity, failure_triage", "resolver turn, patch, test"),
     "resolver_review": ("autofactory.resolver", "run_case_turn",
                         "none (reviewer turn)", "review verdict"),
+    "discovery_review": ("autofactory.pipeline.discovery", "run_discovery_review",
+                         "none (read-only review)",
+                         "card verdict and rewritten card fields"),
 }
 
 # scheduled name -> (what it calls, "yes"/"no" spend, "yes"/"no" nodes)

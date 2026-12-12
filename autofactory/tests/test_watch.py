@@ -1645,16 +1645,16 @@ def stat_mode(path):
 
 
 class RoleNoticeTests(unittest.TestCase):
-    """The three configuration notices: seven warnings, one budget info, inert."""
+    """The three configuration notices: eight warnings, one budget info, inert."""
 
     def _settings(self, **overrides):
         base = {"default_model": "@task", "choices": {}, "configured_budgets": []}
         base.update(overrides)
         return {"settings": base}
 
-    def test_fresh_install_is_exactly_seven_warnings_naming_the_default(self):
+    def test_fresh_install_is_exactly_eight_warnings_naming_the_default(self):
         found = role_default_fallback(snapshot(**self._settings()))
-        self.assertEqual(len(found), 7)
+        self.assertEqual(len(found), 8)
         self.assertEqual({f.detector for f in found}, {"role_default_fallback"})
         self.assertEqual({f.severity for f in found}, {"warn"})
         self.assertEqual(
@@ -1666,7 +1666,7 @@ class RoleNoticeTests(unittest.TestCase):
             },
         )
         self.assertTrue(all(f.evidence["inherits"] == "@task" for f in found))
-        self.assertEqual(len(roles.GLOBAL_ONLY), 5)
+        self.assertEqual(len(roles.GLOBAL_ONLY), 6)
 
     def test_a_step_inheriting_a_configured_stream_raises_nothing(self):
         found = role_default_fallback(
@@ -1679,14 +1679,14 @@ class RoleNoticeTests(unittest.TestCase):
         subjects = {f.subject for f in found}
         self.assertNotIn("track:production", subjects)
         self.assertIn("track:support", subjects)
-        self.assertEqual(len(found), 6)
+        self.assertEqual(len(found), 7)
 
     def test_configuring_a_step_row_removes_its_key(self):
         found = role_default_fallback(
             snapshot(**self._settings(choices={"track": {}, "stage": {"watch": "@fast"}}))
         )
         self.assertNotIn("stage:watch", {f.subject for f in found})
-        self.assertEqual(len(found), 6)
+        self.assertEqual(len(found), 7)
 
     def test_no_generic_default_is_the_missing_notice_not_a_fallback(self):
         snap = snapshot(
@@ -1904,16 +1904,16 @@ class DecisionTests(_DBTestCase):
         role_rows = [
             f for f in self.db.list_watch_findings() if f.detector in INERT_DETECTORS
         ]
-        self.assertEqual(len(role_rows), 8)  # seven fallbacks plus the budget notice
+        self.assertEqual(len(role_rows), 9)  # eight fallbacks plus the budget notice
 
-    def test_fresh_install_persists_seven_role_rows_naming_the_default(self):
+    def test_fresh_install_persists_eight_role_rows_naming_the_default(self):
         run_watch(self._ctx(_FakeRunner({})), dry_run=False, apply_repairs=False)
         rows = [
             f
             for f in self.db.list_watch_findings()
             if f.detector == "role_default_fallback"
         ]
-        self.assertEqual(len(rows), 7)
+        self.assertEqual(len(rows), 8)
         self.assertTrue(all(f.evidence["inherits"] == "@task" for f in rows))
         self.assertEqual(
             len([f for f in self.db.list_watch_findings() if f.detector == "role_default_missing"]),
@@ -1945,4 +1945,4 @@ class DecisionTests(_DBTestCase):
             for f in self.db.list_watch_findings()
             if f.detector == "role_default_fallback" and f.state != "closed"
         ]
-        self.assertEqual(len(remaining), 6)
+        self.assertEqual(len(remaining), 7)
