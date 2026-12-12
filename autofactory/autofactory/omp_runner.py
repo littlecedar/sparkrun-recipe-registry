@@ -2110,6 +2110,27 @@ class OmpRunner:
                 error_detail=f"omp exited 3 (max-cost exceeded): {detail}",
                 command=cmd,
             )
+        if turn_limit:
+            # The nonzero rc here is the runner's own SIGKILL at the turn cap; it
+            # must not override the verdict for the payload the killed turn had
+            # already produced.
+            return OmpRunResult(
+                ok=False,
+                stage=stage,
+                returncode=returncode,
+                raw_text=final_text,
+                cost_usd=cost_usd,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                model=model,
+                provider=provider,
+                session_id=session_id,
+                transcript_path=str(transcript_path),
+                truncations=tuple(truncations),
+                error_class="schema_error",
+                error_detail=str(failure),
+                command=cmd,
+            )
         if returncode != 0:
             return OmpRunResult(
                 ok=False,

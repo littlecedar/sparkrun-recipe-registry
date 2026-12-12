@@ -87,12 +87,12 @@ class OmpRunnerTests(unittest.TestCase):
             root = Path(tmp)
             omp = _write_fake_omp(
                 root / "omp",
+                "echo '{\"type\":\"result\",\"text\":\"{}\"}'\n"
                 "i=0\n"
                 "while [ $i -lt 12 ]; do\n"
                 "  echo '{\"type\":\"turn_end\",\"usage\":{\"cost\":{\"total\":0.25}}}'\n"
                 "  i=$((i+1))\n"
-                "done\n"
-                "echo '{\"type\":\"result\",\"text\":\"{}\"}'",
+                "done\n",
             )
             runner = OmpRunner(omp_bin=str(omp))
             transcripts = root / "transcripts"
