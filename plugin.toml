@@ -1,0 +1,10 @@
+# Read statically by sparkrun before any plugin code runs
+# (`sparkrun/core/plugin_manifest.py`); `sparkrun plugins add` installs `source`
+# as a source copy and imports it as `module`. The project metadata that pairs
+# with this file lives in the root `pyproject.toml`.
+schema = 1
+name = "sparkrun-recipe-registry-plugins"
+module = "sparkrun_recipe_registry_plugins"
+source = "plugins"
+repository = "https://github.com/littlecedar/sparkrun-recipe-registry"
+sparkrun = ">=0.4.2a0,<0.5"

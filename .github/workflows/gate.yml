@@ -115,7 +115,7 @@ jobs:
           if matches '^(tests|tools|mods|tuning|benchmarking|plugins|\.github|\.githooks)/' \
              || matches '^recipes/.*\.(ya?ml|py|sh|json|toml)$' \
              || matches '^recipes/.*/Dockerfile' \
-             || matches '^(pyproject\.toml|uv\.lock|AGENTS\.md|README\.md)$'; then
+             || matches '^(pyproject\.toml|plugin\.toml|uv\.lock|AGENTS\.md|README\.md)$'; then
             repo=true
           fi
           # autofactory's tests read the commit hook, the PR-body checker and the
@@ -133,7 +133,7 @@ jobs:
               echo "bundle $1: not selected"
             fi
           }
-          report repo '^(tests|tools|mods|tuning|benchmarking|plugins|\.github|\.githooks)/|^recipes/.*\.(ya?ml|py|sh|json|toml)$|^recipes/.*/Dockerfile|^(pyproject\.toml|uv\.lock|AGENTS\.md|README\.md)$' "$repo"
+          report repo '^(tests|tools|mods|tuning|benchmarking|plugins|\.github|\.githooks)/|^recipes/.*\.(ya?ml|py|sh|json|toml)$|^recipes/.*/Dockerfile|^(pyproject\.toml|plugin\.toml|uv\.lock|AGENTS\.md|README\.md)$' "$repo"
           report autofactory '^(autofactory|tools|benchmarking|\.githooks)/' "$autofactory"
           report validate '^recipes/[^/]+/[^/]+\.ya?ml$|^plugins/.*\.py$' "$validate"
           report syntax '\.(py|sh)$' "$syntax"

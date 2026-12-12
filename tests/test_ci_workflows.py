@@ -638,6 +638,13 @@ class Filter(unittest.TestCase):
         self.assertEqual((flags["repo"], flags["validate"], flags["syntax"]),
                          ("true", "true", "true"))
 
+    def test_the_plugin_manifest_selects_repo(self):
+        # plugin.toml is the managed-install manifest; tests/test_plugin_manifest.py
+        # guards it, so a root-only edit must still run the repo bundle.
+        self.assertEqual(self.run_filter(["plugin.toml"]),
+                         {"repo": "true", "autofactory": "false",
+                          "validate": "false", "syntax": "false"})
+
     def test_the_filter_never_pipes_into_grep_q(self):
         # merge-group run 48464237905: 1194 paths through `printf | grep -q` under
         # `pipefail` gave six "printf: Broken pipe" lines and autofactory/syntax were

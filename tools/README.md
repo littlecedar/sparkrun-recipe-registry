@@ -600,12 +600,13 @@ first-class subcommand.
 discovery is config-driven and separate from the registry it clones: a `RegistryEntry` is
 `subpath` / `tuning_subpath` / `benchmark_subpath` / `mods_subpath` / `format` and nothing
 else (`sparkrun/core/registry.py:170-181`), so no registry field can point at a plugin
-directory. Out-of-tree plugins arrive two ways — a `plugins.paths` directory
+directory. Out-of-tree plugins arrive three ways — a `plugins.paths` directory
 (`sparkrun/core/external_plugins.py`, every module inside is imported and each must declare
-`SPARKRUN_PLUGIN_API_VERSION = 1`) or a distribution entry point in the `sparkrun.plugins`
-group — and **both are user actions on the machine running `sparkrun`, not registry
-content.** The clone therefore ships the modules and the docs ship the two lines; without
-them the framework is simply not registered.
+`SPARKRUN_PLUGIN_API_VERSION = 1`), a distribution entry point in the `sparkrun.plugins`
+group, or a managed source copy installed by `sparkrun plugins add` from a repo root carrying
+`plugin.toml` — and **all are user actions on the machine running `sparkrun`, not registry
+content.** The clone therefore ships the modules and the docs ship the lines; without them
+the framework is simply not registered.
 
 This clone ships both modules as one small distribution (`plugins/pyproject.toml`) with two
 `sparkrun.plugins` entry points, installed **editable** into the tool that runs sparkrun, so
@@ -635,13 +636,44 @@ returns `source is not PluginSource.INSTALLED`).
 Only the head that drives the sweep imports it — never the serving nodes: the scheduler runs
 the instrument locally and hands it the endpoint URL.
 
+**Managed install (`sparkrun plugins add`).** The repo root carries `plugin.toml` and static
+`[project]` metadata, so a stock `sparkrun` installs the same two modules as a source copy,
+with no edit to its tool venv:
+
+```sh
+sparkrun plugins add https://github.com/littlecedar/sparkrun-recipe-registry --trust
+# a local clone works too; --ref pins a branch, tag, or commit:
+sparkrun plugins add <path to this clone> --trust
+```
+
+`plugins add` copies `plugins/` into
+`~/.config/sparkrun/plugins/sparkrun-recipe-registry-plugins/<generation>/payload/sparkrun_recipe_registry_plugins/`
+and imports it as `sparkrun_recipe_registry_plugins`; the package re-exports both classes, so
+class discovery registers them without an entry point. The first install also enables
+`core.external_plugins`. Four consequences:
+
+- The copy is a snapshot: `sparkrun plugins update sparkrun-recipe-registry-plugins` picks up
+  an edit, and `sparkrun update` leaves the copy in place.
+- Only `plugins/` is copied. `tools/pooling-bench.py` is not in the payload, so the
+  `pooling-bench` framework resolves but its instrument cannot run; use the editable route to
+  run pooling lanes.
+- Load validation executes the plugin in a child process (`core/plugin_validation.py`), and
+  every later `sparkrun` call imports it in-process.
+- Do not enable both routes on one host: both register `runtime_name = "aneda"`, so the
+  second one is a plugin conflict.
+
+`uv sync` stays at jinja2: the root `sparkrun` requirement is manifest metadata, and
+`[tool.uv] exclude-dependencies` keeps it out of this checkout's venv.
+`tests/test_plugin_manifest.py` guards the manifest, the API literal, and that exclusion.
+
 **Why not `plugins.paths`.** A directory plugin has no distribution, so stock sparkrun has
 no Python range to read and prints `Python compatibility unknown`. Release 0.4.3 reads
 `requires_python` in only three places (`core/plugin_compatibility.py`): a distribution's
 `Requires-Python` (bundled or `plugin.package`), a managed plugin's stored
 `requires_python` (from its `pyproject.toml`), and the in-tree `sparkrun` distribution — a
-sidecar key it is not. The `distribution` route above is the one that needs no plugin store
-and no per-plugin repo. The row's Sparkrun range comes from the `dependencies` requirement,
+sidecar key it is not. Both the `distribution` and the managed routes carry a stored Python
+range; the managed one needs this repo's root manifest, the distribution one needs no plugin
+store. The row's Sparkrun range comes from the `dependencies` requirement,
 the Python range from `requires-python = ">=3.12"`; `tests/test_plugin_package.py` guards
 both. **The `a0` floor is load-bearing** — every build in use is a PEP 440 pre-release
 (`0.4.2-alpha+g36d8a44`, `0.4.3-alpha+g561b14b`), and a pre-release is *outside* a plain
@@ -653,10 +685,9 @@ commit did not move; that recreates the tool environment and drops this install.
 2026-11-30: after `sparkrun update` the distribution and both rows were gone; re-running the
 `uv pip install` line restored `installed  compatible`. Until it is re-run the plugins are
 not registered at all — `aneda` recipes lose their runtime — so the install belongs in the
-post-update step. A managed plugin survives updates, but it needs one git repo per plugin
-with `plugin.toml`/`pyproject.toml` at its root and copies the payload into
-`~/.config/sparkrun/plugins/`, which this single clone cannot supply (its root manifest plus
-`[project] dependencies` would turn the checkout into a uv project).
+post-update step. A managed install survives `sparkrun update` because it lives in
+`~/.config/sparkrun/plugins/`, not in the tool venv, but its source copy goes stale on an
+edit: re-run `sparkrun plugins update` after touching `plugins/`.
 
 **The repair is a command, not a reminder.** `tools/ensure-sparkrun-plugins.py` resolves the
 tool venv from the `sparkrun` launcher's own shebang, reads the
