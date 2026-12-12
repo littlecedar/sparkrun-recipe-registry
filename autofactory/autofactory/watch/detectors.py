@@ -1139,7 +1139,10 @@ def gap_state(snapshot: dict[str, Any]) -> list[Finding]:
 
     A gap closing while a loaned job drains is informational with its wait; only
     past ``gap_drain_alert_s`` does it warn. A workload start that exhausted its
-    five attempts is the one critical: the protected serve did not come back.
+    five attempts *after the window opened* is the one critical: the protected
+    serve did not come back. A failed open — an unreadable pre-open fleet probe
+    or a stop that did not prove the workload gone — warns with the fence still
+    protecting.
     """
     from autofactory.gaprunner import MAX_START_ATTEMPTS
 
@@ -1175,7 +1178,7 @@ def gap_state(snapshot: dict[str, Any]) -> list[Finding]:
             "window_end_at": gap.get("window_end_at"),
         }
         signature_window = gap.get("window_start_at") or gap.get("start_at")
-        if state == "failed" and attempts:
+        if state == "failed" and attempts and gap.get("window_opened_at"):
             out.append(
                 Finding(
                     "gap_state",
@@ -1202,7 +1205,7 @@ def gap_state(snapshot: dict[str, Any]) -> list[Finding]:
                     {
                         **base,
                         "reason": (
-                            "workload stop did not prove it gone; the fence still "
+                            "the window did not open; the fence still "
                             f"protects: {str(gap.get('last_error') or '')[:200]}"
                         ),
                     },

@@ -568,6 +568,14 @@ each attested retry is visible); a real refusal (survivors, unprobeable node, un
 non-zero stop/start, unhealthy) keeps the no-retry rule. A retry that succeeds opens the window and
 the fence steps aside for the remaining time.
 
+Before the fence steps aside, every fenced node must answer a live fleet probe
+(`fleet.probe_node`), and the probe result — healthy or not — is persisted to the node row so the
+fleet board shows what decided the open. An unreadable probe is a failed open and the fence keeps
+protecting: an ssh `no_probe` (exit-255 class) is the retryable transport interruption above, while
+a `docker ps` error or incomplete/empty probe output is a real refusal with no in-window retry. A
+probe that reads the container list and only reports BeeGFS unavailable does not block the open.
+Opening problems warn; only a serve restart that fails after the window opened is critical.
+
 A reservation may carry `holder_item_id`: only that item's own allocations skip it, and every other
 allocation is refused with `held for item <id>` plus the waiting nodes. `fleet reserve --for-item
 ITEM` and the API's `holder_item_id` create a manual hold. A support boot that declares
