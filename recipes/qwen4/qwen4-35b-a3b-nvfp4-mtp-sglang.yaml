@@ -1,11 +1,23 @@
 recipe_version: "2"
 model: RadixArk/Qwen4-35B-A3B-NVFP4
-# Boot-proven Hub commit. b5e5f103 is a real commit, but its local snapshot is
-# an incomplete fetch (config only), so the fleet pin stays on this revision.
-model_revision: 7d83fac3c8f038eebf69d6373e332853fb5001a7
+model_revision: b5e5f103d0413640b83981af5b9cb932fd0e6d53
 runtime: sglang
 container: lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
 min_nodes: 2
+
+# The b5e5f103 snapshot prepared on the nodes carries the weights but not the
+# processor files, so SGLang's multimodal load path cannot start. Complete them
+# from upstream at the same pinned revision (non-weight files only).
+pre_exec:
+  - >-
+    set -e;
+    H=/cache/huggingface/hub;
+    S=$H/models--RadixArk--Qwen4-35B-A3B-NVFP4/snapshots/{model_revision};
+    test -d "$S" || { echo "snapshot missing: $S" >&2; exit 1; };
+    for f in preprocessor_config.json processor_config.json video_preprocessor_config.json processing_qwen4.py; do
+      test -s "$S/$f" || { env -u HF_HUB_OFFLINE -u TRANSFORMERS_OFFLINE python -c "from huggingface_hub import snapshot_download as d; d('RadixArk/Qwen4-35B-A3B-NVFP4', revision='{model_revision}', ignore_patterns=['*.safetensors'], cache_dir='$H')"; break; };
+    done;
+    for f in preprocessor_config.json processor_config.json video_preprocessor_config.json processing_qwen4.py; do test -s "$S/$f"; done
 
 description: >-
   Qwen4-35B-A3B NVFP4 on two DGX Sparks (TP=2), served unmodified by the day-0
