@@ -359,7 +359,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | `FactoryTui` | autofactory/tui.py::FactoryTui | `q` Quit | Application shell; owns the daemon client and screen stack |
 | `QueueScreen` | autofactory/tui.py::QueueScreen | `j` Down, `k` Up, `l` Log, `L` Receipts, `r` Refresh, `p` Pause/resume, `c` Caps, `m` Roles, `a` Autonomy | Live queue table with per-item actions |
 | `DetailScreen` | autofactory/tui.py::DetailScreen | `escape` Close | One item's gates, runs, receipts and blockers |
-| `LogScreen` | autofactory/tui.py::LogScreen | `escape` Back, `f` Follow, `j` Down, `k` Up | Live stage-run log, follow/scroll |
+| `LogScreen` | autofactory/tui.py::LogScreen | `escape` Back, `f` Follow, `t` Source, `j` Down, `k` Up | Live stage-run log, follow/scroll |
 | `ReceiptScreen` | autofactory/tui.py::ReceiptScreen | `j` Next, `k` Prev, `f` Follow, `space` Page, `b` Page, `g` Top, `G` Bottom, `r` Re-read, `escape` Back | Receipt browser with the persisted run log verdict |
 | `LimitsScreen` | autofactory/tui.py::LimitsScreen | `escape` Close, `plus` +1, `minus` -1, `x` Clear, `enter` Exact, `s` Save | Per-stage/track/global concurrency caps |
 | `RolesScreen` | autofactory/tui.py::RolesScreen | `escape` Close, `ctrl+s` Save, `ctrl+r` Refresh | Per-worker model slot dropdowns |

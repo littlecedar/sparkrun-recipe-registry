@@ -15,6 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -23,7 +24,15 @@ from autofactory.api import FactoryAPI
 from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.limits import LimitsStore
-from autofactory.models import GateType, ItemKind, ItemStatus, RunnerKind, Stage
+from autofactory.models import (
+    GateType,
+    ItemKind,
+    ItemStatus,
+    LeasePurpose,
+    NodeRole,
+    RunnerKind,
+    Stage,
+)
 from autofactory.roles import RolesStore
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from tests.support import FactoryTestServer
@@ -670,6 +679,154 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             lines = [line.text for line in log.lines]
             self.assertIn("── log reset ──", lines)
             self.assertNotIn("second line", lines)
+
+    # ---- boot log sources ----
+    def _perf_run(self, run_id: str = "run-boot-1") -> tuple[Any, Path]:
+        """A performance stage run whose live stream lands in ``legs/<label>``."""
+        item = self._item("Boot log item")
+        receipt = self.root / "receipts" / item.id / run_id
+        receipt.mkdir(parents=True)
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+            run_id=run_id,
+            log_path=str(receipt / "run.log"),
+        )
+        return item, receipt
+
+    async def _open_log(self, app, pilot) -> LogScreen:
+        await self.wait_for(
+            pilot, lambda: app.screen.query_one(DataTable).row_count == 2
+        )
+        app.screen.query_one(DataTable).move_cursor(row=1)
+        await pilot.press("l")
+        await self.wait_for(pilot, lambda: isinstance(app.screen, LogScreen))
+        return app.screen
+
+    async def test_log_screen_opens_a_perf_run_on_its_boot_log(self) -> None:
+        _item, receipt = self._perf_run()
+        boot = receipt / "legs" / "a1" / "run.log"
+        boot.parent.mkdir(parents=True)
+        boot.write_text("serve: model loaded\n", encoding="utf-8")
+        (receipt / "run.log").write_text("", encoding="utf-8")
+        async with self._running(size=(120, 30)) as (app, pilot):
+            screen = await self._open_log(app, pilot)
+            log = screen.query_one(RichLog)
+            await self.wait_for(
+                pilot, lambda: any("model loaded" in line.text for line in log.lines)
+            )
+            self.assertEqual(screen.source, "boot:a1")
+            head = screen.query_one("#log-head").content.plain
+            self.assertIn("boot log a1", head)
+            self.assertNotIn("absent", head)
+
+    async def test_log_screen_cycles_sources_and_reports_absent_ones(self) -> None:
+        _item, receipt = self._perf_run("run-boot-cycle")
+        leg = receipt / "legs" / "a1"
+        leg.mkdir(parents=True)
+        (leg / "run.log").write_text("boot line\n", encoding="utf-8")
+        (leg / "serve-live-node-a.log").write_text("serve line\n", encoding="utf-8")
+        async with self._running(size=(120, 30)) as (app, pilot):
+            screen = await self._open_log(app, pilot)
+            log = screen.query_one(RichLog)
+            await self.wait_for(pilot, lambda: len(screen.sources) == 5)
+            self.assertEqual(screen.source, "boot:a1")
+            seen = [screen.source]
+            for _ in range(4):
+                await pilot.press("t")
+                await pilot.pause(0.05)
+                seen.append(screen.source)
+            self.assertEqual(
+                seen,
+                [
+                    "boot:a1",
+                    "serve:a1:node-a",
+                    "launch:a1",
+                    "watchdog:a1",
+                    "transcript",
+                ],
+            )
+            # The absent sources say so in the head and in the pane, never blank.
+            head = screen.query_one("#log-head").content.plain
+            self.assertIn("(absent)", head)
+            self.assertIn(
+                "waiting for stage transcript",
+                "\n".join(line.text for line in log.lines),
+            )
+            # A present source is reachable again by cycling.
+            await pilot.press("t")
+            await self.wait_for(
+                pilot, lambda: any("boot line" in line.text for line in log.lines)
+            )
+            self.assertEqual(screen.source, "boot:a1")
+
+    async def test_log_screen_tails_a_growing_boot_log_and_holds_a_scrolled_view(self) -> None:
+        _item, receipt = self._perf_run("run-boot-grow")
+        boot = receipt / "legs" / "a1" / "run.log"
+        boot.parent.mkdir(parents=True)
+        boot.write_text("".join(f"boot {i:03d}\n" for i in range(200)), encoding="utf-8")
+        async with self._running(size=(100, 24)) as (app, pilot):
+            screen = await self._open_log(app, pilot)
+            log = screen.query_one(RichLog)
+            await self.wait_for(pilot, lambda: len(log.lines) >= 200)
+            await pilot.pause(0.3)
+            self.assertEqual(screen.source, "boot:a1")
+            self.assertTrue(screen._following())
+            with boot.open("a", encoding="utf-8") as handle:
+                handle.write("appended live\n")
+            await self.wait_for(
+                pilot, lambda: any("appended live" in line.text for line in log.lines)
+            )
+            await pilot.pause(0.3)
+            self.assertEqual(log.scroll_y, log.max_scroll_y)
+
+            for _ in range(5):
+                await pilot.press("k")
+            await pilot.pause(0.2)
+            scrolled = log.scroll_y
+            self.assertLess(scrolled, log.max_scroll_y)
+            self.assertFalse(screen._following())
+            with boot.open("a", encoding="utf-8") as handle:
+                handle.write("appended while scrolled\n")
+            await self.wait_for(
+                pilot,
+                lambda: any("appended while scrolled" in line.text for line in log.lines),
+            )
+            await pilot.pause(0.3)
+            self.assertAlmostEqual(log.scroll_y, scrolled, delta=0.5)
+            self.assertFalse(screen._following())
+
+    async def test_log_screen_waits_for_a_boot_log_with_run_and_node(self) -> None:
+        item, receipt = self._perf_run("run-boot-wait")
+        self.db.upsert_node("node-a", NodeRole.HEAD)
+        self.db.create_lease(
+            holder=f"perf:{item.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-a"],
+            item_id=item.id,
+            expires_at=time.time() + 3600,
+            reason="test boot",
+        )
+        async with self._running(size=(120, 30)) as (app, pilot):
+            screen = await self._open_log(app, pilot)
+            log = screen.query_one(RichLog)
+            await self.wait_for(
+                pilot,
+                lambda: any("waiting for boot log" in line.text for line in log.lines),
+            )
+            waiting = "\n".join(line.text for line in log.lines)
+            self.assertIn("run-boot-wait", waiting)
+            self.assertIn("node-a", waiting)
+            # The boot log appears while the screen waits: the pane adopts it.
+            boot = receipt / "legs" / "a1" / "run.log"
+            boot.parent.mkdir(parents=True)
+            boot.write_text("boot appears\n", encoding="utf-8")
+            await self.wait_for(
+                pilot, lambda: any("boot appears" in line.text for line in log.lines)
+            )
+            self.assertEqual(screen.source, "boot:a1")
 
     # ---- position across a refresh ----
     def _long_log(self, lines: int = 200, name: str = "long.log") -> Path:

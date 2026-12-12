@@ -460,7 +460,8 @@ not exact dispatch order. Details and logs are read-only; a bare `q` quits, `esc
 | `q` | quit |
 | arrows, `j`/`k`, pgup/pgdn | move or scroll |
 | `enter` | open the item detail |
-| `l` | tail the item's latest stage run (1 s follow while open; `f` toggles follow) |
+| `l` | tail the item's latest stage run (1 s follow while open; `f` toggles follow; a booted run opens on its live boot log) |
+| `t` | cycle the run's log sources: stage transcript, boot log per leg, serve log per rank, launch, watchdog (absent ones are labelled) |
 | `r` | refresh every panel now |
 | `p` | pause or resume (asks first, after a fresh status read) |
 | `c` | show and edit the live caps |
