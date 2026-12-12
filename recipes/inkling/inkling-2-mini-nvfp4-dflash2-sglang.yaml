@@ -6,10 +6,11 @@ model: thinkingmachines/Inkling-2-Mini
 # The lane's boot-verified pin (c9d02830), not RightNow's fcd43a42: the A/B
 # against the vLLM arm must serve the same target revision.
 model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
-# Same pin as the DSPARK arm: the vendor's prebuilt day-0 image (Inkling
-# support is on SGLang main only, sgl-project/sglang#51926). arm64, booted on
-# .30 and .35 on 2026-11-29.
-container: lmsysorg/sglang:inkling-2-mini@sha256:bc811ac7ac68c6fca116a49750baca817b8613a30abface8a347682b55d132e3
+# The vendor's prebuilt day-0 image (Inkling support is on SGLang main only,
+# sgl-project/sglang#51926), resolved here to the newer efac853 digest. The
+# previous bc811ac7 digest was booted on 2026-11-29; this one is untested
+# until a smoke boot.
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
 runtime: sglang
 min_nodes: 1
 max_nodes: 1
