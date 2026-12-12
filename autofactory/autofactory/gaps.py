@@ -61,20 +61,37 @@ EDITABLE_WORKLOAD_KEYS: frozenset[str] = frozenset(
 )
 
 
+def sparkrun_status_match(identity: str) -> str:
+    """The ``sparkrun status`` label component that names this one workload.
+
+    ``sparkrun status`` prints each job's recipe path (the verified live line is
+    ``Job: /home/red/.local/share/autofactory-stage/run-…/recipes/decision/x.yaml``),
+    not the ``@registry/name`` ref a fence records.  The stable part is the
+    trailing ``<name>.yaml`` component; ``fleet.recipe_ref_matches`` (schema 388)
+    compares the same component for its container-label and status probes.
+    A recipe of the same name in another lane would match too -- status carries
+    no lane token -- so this is the narrowest form the label allows.
+    """
+    name = identity.strip().rstrip("/").rsplit("/", 1)[-1]
+    if not name.endswith(".yaml"):
+        name += ".yaml"
+    return f"/{name}"
+
+
 def sparkrun_checks(name: str) -> dict[str, str]:
     """The narrowest honest gone/healthy probes for one sparkrun recipe.
 
-    ``sparkrun status`` labels each running job with the recipe's qualified name
-    (``@registry/name``), so a fixed-string match on *this* recipe cannot match
-    another arm of the same registry -- a bare ``@registry`` prefix can.  The
-    gone probe is the positive form of the health probe: it exits 0 only when
-    the status sweep itself succeeded and the recipe is absent, so an
-    unreadable sweep never reads as "gone".  Neither probe can prove which
-    ranks serve the recipe, and ``sparkrun status`` without host flags sweeps
-    the default cluster, so a fence on another cluster records its own
-    ``--cluster``/``-H`` flags in the checks.
+    The match is the recipe's ``<name>.yaml`` path component, so it cannot match
+    another arm of the same registry (a bare ``@registry`` prefix could, and an
+    ``@registry/name`` ref never appears in the human status label).  The gone
+    probe is the positive form of the health probe: it exits 0 only when the
+    status sweep itself succeeded and the recipe is absent, so an unreadable
+    sweep never reads as "gone".  Neither probe can prove which ranks serve the
+    recipe, and ``sparkrun status`` without host flags sweeps the default
+    cluster, so a fence on another cluster records its own ``--cluster``/``-H``
+    flags in the checks.
     """
-    quoted = shlex.quote(name)
+    quoted = shlex.quote(sparkrun_status_match(name))
     return {
         "gone_check": (
             'out=$(sparkrun status) || exit 1; '

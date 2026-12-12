@@ -18,8 +18,9 @@ named in `AGENTS.md`; PATCH releases do not.
   placeable. Each edit appends an `edit` row to the append-only `fence_audit_log` (schema v27
   rebuilds it with `lease_id` and a `detail` carrying the changed field names and their before/after
   values) and a `fence.edited` event. New sparkrun workload records derive their `gone_check` and
-  `healthy_check` when blank: a fixed-string match on the recipe's own qualified name (a bare
-  `@registry` prefix matched any arm), with gone as the positive form of health — exit 0 only when
+  `healthy_check` when blank: a fixed-string match on the recipe.s trailing `<name>.yaml` path
+  component (status prints recipe paths, not `@registry/name`; a bare `@registry`
+  prefix matched any arm), with gone as the positive form of health — exit 0 only when
   `sparkrun status` succeeded and the recipe is absent, so an unreadable sweep is never "gone".
   `GET /api/fences` and `GET /api/fences/<id>` read fences without going through `GET /api/fleet`;
   the Fleet page's per-fence form and `autofactory fleet fence-edit <id> [--name …] [--start-command

@@ -537,10 +537,10 @@ A fence can also book **gaps**, windows in which its nodes may be handed to queu
 workload record (kind, name, stop/start commands, gone/healthy evidence, optional port) is what the
 sweep stops and restarts, and a gap cannot be created without one (`no-workload`). A sparkrun
 record may leave `gone_check`/`healthy_check` blank: `gaps.sparkrun_checks` fills them with the
-narrowest honest pair — `sparkrun status | grep -qF -- <qualified recipe>` for health, and a gone
-probe that exits 0 only when the sweep itself succeeded and the recipe is absent. A fixed string on
-the recipe's own qualified name cannot match another arm of the same registry (a bare `@registry`
-prefix can), an unreadable sweep never reads as gone, and neither probe proves which ranks serve it,
+narrowest honest pair — `sparkrun status \| grep -qF -- /<name>.yaml` for health, and a gone
+probe that exits 0 only when the sweep itself succeeded and the recipe is absent. A fixed string on the
+recipe.s trailing `<name>.yaml` path component cannot match another arm of the same registry (a bare
+`@registry` prefix can; status prints paths, not refs), an unreadable sweep never reads as gone, and neither probe proves which ranks serve it,
 so a fence on a non-default cluster records its own `--cluster`/`-H` flags in both.
 
 The recorded name and commands are amendable in place: `PATCH /api/fences/<id>` takes only `name`,

@@ -1011,9 +1011,14 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(code, 201, raw)
         spec = json.loads(raw)["fence"]["workload_spec"]
         self.assertEqual(
-            spec["healthy_check"], f"sparkrun status | grep -qF -- {recipe}"
+            spec["healthy_check"],
+            "sparkrun status | grep -qF -- "
+            "/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
         )
-        self.assertIn(f"grep -qF -- {recipe}", spec["gone_check"])
+        self.assertIn(
+            "grep -qF -- /deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
+            spec["gone_check"],
+        )
         self.assertNotIn("&& false", spec["gone_check"])
 
     GAP_WORKLOAD = {
