@@ -9,6 +9,17 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- A Discovery card can supersede the recipe it replaces. The card may carry `spec.supersedes`
+  (`recipe_path`, `served_model_name`, `why`); `discovery_screen.validate_supersede` validates it at
+  creation against nine refusal codes (`malformed`, `missing_reason`, `wrong_card_kind`, `same_path`,
+  `missing_recipe`, `retired_only`, `no_served_id`, `served_mismatch`, `claimed_elsewhere`), stores a
+  refused link as `spec.supersede_refused` and lands the card unlinked, and a validated link is the
+  only override of an `already_published` screen rejection. Pre-Production re-asserts the authored
+  recipe's served id before a boot is spent and refuses a re-pin or maintenance card naming another
+  arm's file. On ship, Inclusion validates the whole swap and lands one commit: the new recipe, the
+  old file in `attic/<lane>/` with a manifest entry, the removed root README row and lane footnote,
+  and the old arm's mods and Dockerfiles that no other tracked file names. The `supersede` decision
+  class (`autonomy.py`) is off by default.
 - The Budget page graph tracks spend over time instead of repeating the header projection. A
   selectable range (hour, day, week, month, quarter, year) renders a dense bar series from the
   new `GET /api/spend/history?range=…` and reloads on a plain link, no JS. The series is backed

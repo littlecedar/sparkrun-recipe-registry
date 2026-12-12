@@ -223,6 +223,24 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   names the successor), and `deprecated_attic`. A rejected candidate writes no item, and an exact
   published match cannot be overridden by `why_not_duplicate`; the family-level `why_not_duplicate`
   judgement is otherwise unchanged.
+- A Discovery candidate may carry `supersedes {recipe_path, served_model_name, why}`.
+  `discovery_screen.py::validate_supersede` checks it when the card is created; first match wins
+  over `malformed`, `missing_reason`, `wrong_card_kind`, `same_path`, `missing_recipe`,
+  `retired_only`, `no_served_id`, `served_mismatch`, `claimed_elsewhere`. A refused link is stored
+  as `spec.supersede_refused` and the card lands unlinked.
+- A validated link overrides exactly one screen rejection: `already_published`. Every other reason
+  still rejects the candidate.
+- The `supersede` decision class (`autonomy.py`, default off, `executable: True`) is the ship gate
+  that removes the old recipe; with it off an approved swap waits for the owner. A re-pin or
+  maintenance card naming another arm's file is refused `foreign_recipe` at Pre-Production and lands
+  unlinked.
+- Pre-Production re-asserts the authored recipe's served id against the link before a boot is spent
+  (refusal `served_mismatch`); `pipeline/inclusion.py` lands one commit: the new recipe, the old
+  file in `attic/<lane>/` with an `ARMS-MANIFEST.md` entry, the removed root README row and lane
+  footnote, and only those mods/Dockerfiles no other live reference names.
+- The artifact census is deliberately conservative: a mod or Dockerfile is removed only when no
+  tracked file outside the old arm's own tree (and `attic/`) names it; anything ambiguous is kept
+  and listed in the manifest.
 - A deploy wait carries the build identity it waited on (`autofactory.identity.code_identity()`:
   `AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`). Startup clears every support wait recorded
   under a different build — the prerequisite is stamped landed, an `item.deploy_wait_cleared`
