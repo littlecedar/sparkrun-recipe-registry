@@ -18,8 +18,14 @@ from typing import Any, Iterable, Mapping, Sequence
 
 _TOP_MODEL_RE = re.compile(r"(?m)^model:[ \t]*['\"]?([^'\"\s#]+)")
 _TOP_REVISION_RE = re.compile(r"(?m)^model_revision:[ \t]*['\"]?([^'\"\s#]+)")
+_TOP_RUNTIME_RE = re.compile(r"(?m)^runtime:[ \t]*['\"]?([^'\"\s#]+)")
+_QUANT_DTYPE_RE = re.compile(r"(?m)^[ \t]*model_dtype:[ \t]*['\"]?([^'\"\s#]+)")
+_QUANT_KEY_RE = re.compile(r"(?m)^[ \t]*quantization:[ \t]*['\"]?([^'\"\s#]+)")
 _SERVED_KEY_RE = re.compile(r"(?m)^[ \t]*served_model_name:[ \t]*['\"]?([^'\"\s#]+)")
 _SERVED_ARG_RE = re.compile(r"--served-model-name[ \t]+['\"]?([^'\"\s{]+)")
+_MODS_KEY_RE = re.compile(r"^\s*mods:\s*$")
+# Lane-local entries only: a scoped mod ("@pkg/mods/...") ships with its package.
+_MOD_ENTRY_RE = re.compile(r"""^\s*-\s*["']?mods/([A-Za-z0-9][A-Za-z0-9._-]*)["']?\s*$""")
 _HF_URL_RE = re.compile(
     r"https?://huggingface\.co/([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)"
 )
@@ -64,6 +70,8 @@ class RecipeArm:
     served: str
     family: str
     archived: bool
+    runtime: str = ""
+    quant: str = ""
 
     @property
     def repo(self) -> str:
@@ -115,6 +123,37 @@ def _first(pattern: re.Pattern[str], text: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+def served_name_of(text: str) -> str | None:
+    """The served model name one recipe's text declares, or ``None``."""
+    return _first(_SERVED_KEY_RE, str(text or "")) or _first(
+        _SERVED_ARG_RE, str(text or "")
+    ) or None
+
+
+def recipe_mod_paths(text: str) -> list[str]:
+    """Lane-local ``mods/<name>`` entries a recipe declares, deduped and in order.
+
+    Entries are relative to the recipe's own directory; the caller joins them
+    with the recipe path's parent. A scoped mod (``@pkg/mods/...``) ships with
+    its package and is not listed.
+    """
+    found: list[str] = []
+    in_mods = False
+    for line in str(text or "").splitlines():
+        if _MODS_KEY_RE.match(line):
+            in_mods = True
+            continue
+        if not in_mods:
+            continue
+        match = _MOD_ENTRY_RE.match(line)
+        if match:
+            found.append(f"mods/{match.group(1)}")
+            continue
+        if line.strip() and not line.startswith((" ", "\t")):
+            in_mods = False
+    return list(dict.fromkeys(found))
+
+
 def scan_recipe_arms(repo_dir: Path) -> list[RecipeArm]:
     """Read ``recipes/**/*.yaml`` and ``attic/**/*.yaml`` into identity records."""
     arms: list[RecipeArm] = []
@@ -141,6 +180,8 @@ def scan_recipe_arms(repo_dir: Path) -> list[RecipeArm]:
                     served=served,
                     family=normalize_family(model),
                     archived=archived,
+                    runtime=_first(_TOP_RUNTIME_RE, text),
+                    quant=_first(_QUANT_DTYPE_RE, text) or _first(_QUANT_KEY_RE, text),
                 )
             )
     return arms

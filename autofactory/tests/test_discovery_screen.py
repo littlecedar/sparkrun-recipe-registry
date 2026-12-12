@@ -16,6 +16,7 @@ from autofactory.discovery_screen import (
     ScreenReportRow,
     minimum_tp_nodes,
     screen_candidate,
+    validate_supersede,
 )
 from autofactory.models import ItemKind, ItemStatus, Stage
 from autofactory.omp_runner import OmpRunResult
@@ -216,6 +217,215 @@ class DiscoveryScreenTests(unittest.TestCase):
     def test_report_row_serializes_for_the_event_payload(self) -> None:
         row = ScreenReportRow("T", "org/m", "rejected", "ring_topology", "switchless")
         self.assertEqual(json.loads(json.dumps(row.to_dict()))["reason"], "ring_topology")
+
+
+def _write_arm(root: Path, rel: str, model: str, served: str = "") -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = f"model: {model}\n"
+    if served:
+        body += f"served_model_name: {served}\n"
+    path.write_text(body, encoding="utf-8")
+
+
+class SupersedeValidationTests(unittest.TestCase):
+    """One refusal code per rule, first match wins, in the documented order."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        _write_arm(self.root, "recipes/ds4/old.yaml", "org/old-weights", "deepseek-v4.1-flash")
+        _write_arm(self.root, "recipes/ds4/plain.yaml", "org/plain-weights")
+        _write_arm(self.root, "attic/ds4/old.yaml", "org/retired-weights", "retired-flash")
+        self.arms = scan_recipe_arms(self.root)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.link = {
+            "recipe_path": "recipes/ds4/old.yaml",
+            "served_model_name": "deepseek-v4.1-flash",
+            "why": "new NVFP4 weights behind the same name",
+        }
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _verdict(self, link: object, card: dict | None = None, items: tuple = ()) -> object:
+        return validate_supersede(
+            link,
+            card=card if card is not None else {"title": "Replacement"},
+            repo_dir=self.root,
+            arms=self.arms,
+            items=items,
+        )
+
+    def test_malformed(self) -> None:
+        self.assertEqual(self._verdict("nope").reason, "malformed")
+        self.assertEqual(self._verdict({"recipe_path": "recipes/ds4/old.yaml"}).reason, "malformed")
+
+    def test_missing_reason(self) -> None:
+        self.assertEqual(self._verdict({**self.link, "why": " "}).reason, "missing_reason")
+
+    def test_wrong_card_kind(self) -> None:
+        verdict = self._verdict(self.link, card={"source": "operator"})
+        self.assertEqual(verdict.reason, "wrong_card_kind")
+
+    def test_same_path(self) -> None:
+        verdict = self._verdict(self.link, card={"recipe_path": "recipes/ds4/old.yaml"})
+        self.assertEqual(verdict.reason, "same_path")
+
+    def test_missing_recipe(self) -> None:
+        self.assertEqual(
+            self._verdict({**self.link, "recipe_path": "recipes/ds4/nope.yaml"}).reason,
+            "missing_recipe",
+        )
+
+    def test_retired_only(self) -> None:
+        verdict = self._verdict(
+            {
+                "recipe_path": "attic/ds4/old.yaml",
+                "served_model_name": "retired-flash",
+                "why": "replace it",
+            }
+        )
+        self.assertEqual(verdict.reason, "retired_only")
+
+    def test_no_served_id(self) -> None:
+        verdict = self._verdict({**self.link, "recipe_path": "recipes/ds4/plain.yaml"})
+        self.assertEqual(verdict.reason, "no_served_id")
+
+    def test_served_mismatch(self) -> None:
+        verdict = self._verdict({**self.link, "served_model_name": "other-name"})
+        self.assertEqual(verdict.reason, "served_mismatch")
+
+    def test_claimed_elsewhere_ignores_terminal_items(self) -> None:
+        live = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="First replacement",
+            model_repo="org/first",
+            spec={"supersedes": dict(self.link)},
+        )
+        self.assertEqual(self._verdict(self.link, items=(live,)).reason, "claimed_elsewhere")
+        retired = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Retired replacement",
+            model_repo="org/retired",
+            stage=Stage.RETIRED,
+            status=ItemStatus.RETIRED,
+            spec={"supersedes": dict(self.link)},
+        )
+        self.assertTrue(self._verdict(self.link, items=(retired,)).accepted)
+
+    def test_a_live_recipe_with_the_matching_served_name_is_accepted(self) -> None:
+        verdict = self._verdict(self.link)
+        self.assertTrue(verdict.accepted)
+        self.assertEqual((verdict.reason, verdict.detail), ("", ""))
+
+
+class SupersedeSweepTests(unittest.TestCase):
+    """The sweep stores an accepted link, refuses a bad one on the landed card."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        _write_arm(self.root, "recipes/ds4/old.yaml", "org/old-weights", "deepseek-v4.1-flash")
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.link = {
+            "recipe_path": "recipes/ds4/old.yaml",
+            "served_model_name": "deepseek-v4.1-flash",
+            "why": "new NVFP4 weights behind the same name",
+        }
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _run(self, candidates: list[dict], run_id: str):
+        return run_discovery_sweep(
+            self.db,
+            _FakeOmp(candidates),  # type: ignore[arg-type]
+            repo_dir=self.root,
+            transcript_dir=self.root / "t",
+            run_id=run_id,
+        )
+
+    def test_valid_link_is_stored_and_beats_an_already_published_served_match(self) -> None:
+        candidate = {
+            # The title is the served name, so the screen's already_published rule fires.
+            "title": "deepseek-v4.1-flash",
+            "kind": "model",
+            "model_repo": "org/new-weights",
+            "supersedes": self.link,
+        }
+        res = self._run([candidate], "disc-supersede-ok")
+        self.assertTrue(res.ok)
+        self.assertEqual(len(res.discovered), 1)
+        self.assertEqual(res.screen_report[0].decision, "accepted")
+        spec = res.discovered[0].spec
+        self.assertEqual(spec["supersedes"], self.link)
+        self.assertNotIn("supersede_refused", spec)
+
+    def test_a_different_served_name_is_refused_and_the_card_lands_unlinked(self) -> None:
+        candidate = {
+            "title": "Another replacement",
+            "kind": "model",
+            "model_repo": "org/new-weights",
+            "supersedes": {**self.link, "served_model_name": "other-name"},
+        }
+        res = self._run([candidate], "disc-supersede-mismatch")
+        self.assertEqual(len(res.discovered), 1)
+        spec = res.discovered[0].spec
+        self.assertNotIn("supersedes", spec)
+        self.assertEqual(spec["supersede_refused"]["reason"], "served_mismatch")
+        self.assertIn("other-name", spec["supersede_refused"]["detail"])
+
+    def test_two_cards_cannot_claim_one_recipe(self) -> None:
+        first = {
+            "title": "deepseek-v4.1-flash",
+            "kind": "model",
+            "model_repo": "org/new-weights",
+            "supersedes": self.link,
+        }
+        second = {
+            "title": "Another replacement",
+            "kind": "model",
+            "model_repo": "org/another-weights",
+            "supersedes": self.link,
+        }
+        self.assertEqual(len(self._run([first], "disc-supersede-1").discovered), 1)
+        res = self._run([second], "disc-supersede-2")
+        self.assertEqual(len(res.discovered), 1)
+        spec = res.discovered[0].spec
+        self.assertNotIn("supersedes", spec)
+        self.assertEqual(spec["supersede_refused"]["reason"], "claimed_elsewhere")
+        claims = [
+            item
+            for item in self.db.list_items(include_dismissed=True)
+            if "supersedes" in item.spec
+        ]
+        self.assertEqual(len(claims), 1)
+
+    def test_the_turn_context_carries_live_arms_path_to_served_name(self) -> None:
+        class _CapturingOmp:
+            def __init__(self) -> None:
+                self.context: dict = {}
+
+            def run_stage(self, stage: str, **kwargs: object) -> OmpRunResult:
+                self.context = json.loads(str(kwargs["context_block"]))
+                return OmpRunResult(ok=True, stage=stage, returncode=0, payload={"candidates": []})
+
+        omp = _CapturingOmp()
+        run_discovery_sweep(
+            self.db,
+            omp,  # type: ignore[arg-type]
+            repo_dir=self.root,
+            transcript_dir=self.root / "t",
+            run_id="disc-live-arms",
+        )
+        self.assertEqual(
+            omp.context["live_arms"], {"recipes/ds4/old.yaml": "deepseek-v4.1-flash"}
+        )
 
 
 if __name__ == "__main__":

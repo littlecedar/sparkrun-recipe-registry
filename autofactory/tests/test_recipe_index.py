@@ -9,7 +9,9 @@ import unittest
 from autofactory.recipe_index import (
     match_candidate,
     normalize_family,
+    recipe_mod_paths,
     scan_recipe_arms,
+    served_name_of,
     strip_org,
 )
 
@@ -107,6 +109,50 @@ class RecipeIndexTests(unittest.TestCase):
                 [shipped],
             )
             self.assertEqual(match_candidate({"model_repo": "org/unrelated"}, arms), [])
+
+    def test_scan_reads_runtime_quant_and_mods(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "recipes" / "ds4").mkdir(parents=True)
+            (root / "recipes" / "ds4" / "picom.yaml").write_text(
+                "model: deepseek-ai/DeepSeek-V4.1-Flash-1017\n"
+                "runtime: vllm\n"
+                "mods:\n"
+                "  - \"mods/launcher\"\n"
+                "  - \"@pkg/mods/scoped\"\n"
+                "  - \"mods/launcher\"\n"
+                "defaults:\n"
+                "  model_dtype: nvfp4\n"
+                "  served_model_name: deepseek-v4.1-flash\n",
+                encoding="utf-8",
+            )
+            arm = scan_recipe_arms(root)[0]
+            self.assertEqual(arm.runtime, "vllm")
+            self.assertEqual(arm.quant, "nvfp4")
+            self.assertEqual(arm.served, "deepseek-v4.1-flash")
+            self.assertEqual(recipe_mod_paths(
+                (root / "recipes" / "ds4" / "picom.yaml").read_text(encoding="utf-8")
+            ), ["mods/launcher"])
+
+    def test_served_name_of_reads_the_key_or_the_arg(self) -> None:
+        self.assertEqual(
+            served_name_of("served_model_name: org/model-name\n"), "org/model-name"
+        )
+        self.assertEqual(
+            served_name_of("command:\n  - --served-model-name org/other-name\n"),
+            "org/other-name",
+        )
+        self.assertIsNone(served_name_of("model: org/model\n"))
+        self.assertIsNone(served_name_of("  --served-model-name {served_model_name}\n"))
+
+    def test_recipe_mod_paths_stops_at_the_next_top_level_key(self) -> None:
+        text = (
+            "mods:\n"
+            "  - \"mods/a\"\n"
+            "executor_config:\n"
+            "  - \"mods/not-a-mod\"\n"
+        )
+        self.assertEqual(recipe_mod_paths(text), ["mods/a"])
 
     def test_match_ranks_shipped_before_archived(self) -> None:
         with tempfile.TemporaryDirectory() as td:

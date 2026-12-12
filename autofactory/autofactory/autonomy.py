@@ -140,6 +140,20 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
             "for you."
         ),
     },
+    "supersede": {
+        "label": "Supersede a recipe",
+        "risk": "high",
+        "default": False,
+        "executable": True,
+        "enables": (
+            "removes the recipe an accepted Discovery card supersedes and lands "
+            "its replacement"
+        ),
+        "note": (
+            "Off by default: turning it on makes an approved supersede remove the "
+            "old recipe automatically when the replacement ships."
+        ),
+    },
     "ship_or_retire": {
         "label": "Ship or retire",
         "risk": "high",
@@ -310,6 +324,18 @@ def _decision_kinds(details: Mapping[str, Any]) -> set[str]:
     return kinds
 
 
+_SUPERSEDE_DETAIL_KEYS = ("existing_recipe", "served_model_name", "change")
+
+
+def _supersede_gate(details: Mapping[str, Any]) -> bool:
+    """True for a gate that removes the recipe a replacement card supersedes."""
+    if str(details.get("boundary") or "").strip().lower() == "supersede":
+        return True
+    if details.get("supersede"):
+        return True
+    return all(str(details.get(key) or "").strip() for key in _SUPERSEDE_DETAIL_KEYS)
+
+
 def decision_class(gate: Gate | Mapping[str, Any]) -> str:
     """The class a gate's decision belongs to, from its boundary, kind and type.
 
@@ -322,6 +348,10 @@ def decision_class(gate: Gate | Mapping[str, Any]) -> str:
     kinds = _decision_kinds(details)
     if boundary == "structural_change":
         return "structural_change"
+    if _supersede_gate(details):
+        # A supersede card's decision is the removal itself; it has its own
+        # switch, off by default, rather than riding ship_or_retire.
+        return "supersede"
     if gate_type == GateType.LICENSE_UNLOCK.value or boundary in {"licence", "license"}:
         return "licence"
     if kinds & {"licence", "license"}:
