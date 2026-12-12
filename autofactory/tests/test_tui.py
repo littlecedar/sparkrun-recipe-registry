@@ -384,7 +384,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             ) as request:
                 await pilot.press("m")
                 await self.wait_for(pilot, lambda: isinstance(app.screen, RolesScreen))
-                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == 16)
+                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == 17)
                 screen = app.screen
                 authoring = screen.query_one("#role-stage-authoring", Select)
                 prompts = [prompt for prompt, _value in authoring._options]
@@ -426,7 +426,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             ) as request:
                 await pilot.press("m")
                 await self.wait_for(pilot, lambda: isinstance(app.screen, RolesScreen))
-                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == 16)
+                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == 17)
                 await pilot.press("ctrl+r")
                 await self.wait_for(
                     pilot,

@@ -125,6 +125,10 @@ DEFAULT_STAGE_SPECS: dict[str, OmpStageSpec] = {
     "resolver_review": _stage_spec(
         "resolver_review", "resolver-review.md", ("read", "grep", "find", "bash")
     ),
+    # Read-only review of one Discovery card: no writes, no bash.
+    "discovery_review": _stage_spec(
+        "discovery_review", "discovery-review.md", ("read", "grep", "find", "web_search")
+    ),
 }
 
 
@@ -366,6 +370,8 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
         return _validate_resolver_payload(payload)
     if stage == "resolver_review":
         return _validate_resolver_review_payload(payload)
+    if stage == "discovery_review":
+        return _validate_discovery_review_payload(payload)
 
     if stage == "discovery":
         cands = payload.get("candidates")
@@ -838,6 +844,81 @@ def _validate_resolver_review_payload(payload: dict[str, Any]) -> dict[str, Any]
     for key in ("disagreements", "inspected"):
         if not isinstance(payload.get(key), list):
             raise OmpSchemaError(f"resolver_review payload requires list {key!r}")
+    return payload
+
+
+_DISCOVERY_REVIEW_KEYS = frozenset(
+    {
+        "verdict",
+        "reason",
+        "rationale",
+        "existing_recipe",
+        "why_not_duplicate",
+        "evidence",
+    }
+)
+_DISCOVERY_REVIEW_VERDICTS = frozenset({"accepted", "rejected"})
+_DISCOVERY_REVIEW_TEXT_LIMITS = {
+    "reason": 2000,
+    "rationale": 4000,
+    "existing_recipe": 400,
+    "why_not_duplicate": 2000,
+}
+
+
+def _validate_discovery_review_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """One verdict on one Discovery card: cited accept or a cited reject."""
+    unknown = set(payload) - _DISCOVERY_REVIEW_KEYS
+    if unknown:
+        raise OmpSchemaError(f"discovery_review payload has unknown key(s): {sorted(unknown)}")
+    verdict = payload.get("verdict")
+    if verdict not in _DISCOVERY_REVIEW_VERDICTS:
+        raise OmpSchemaError("discovery_review verdict must be accepted or rejected")
+    for key, limit in _DISCOVERY_REVIEW_TEXT_LIMITS.items():
+        value = payload.get(key)
+        if value is None:
+            if key == "reason" or verdict == "accepted":
+                raise OmpSchemaError(
+                    f"discovery_review payload {verdict} requires string {key!r}"
+                )
+            continue
+        if not isinstance(value, str):
+            raise OmpSchemaError(f"discovery_review payload {key!r} must be a string")
+        if len(value) > limit:
+            raise OmpSchemaError(
+                f"discovery_review payload {key!r} exceeds {limit} characters"
+            )
+    if verdict == "accepted":
+        if not payload["rationale"].strip():
+            raise OmpSchemaError(
+                "discovery_review accepted payload requires a non-empty 'rationale'"
+            )
+        existing = payload["existing_recipe"].strip()
+        why = payload["why_not_duplicate"].strip()
+        if existing and not why:
+            raise OmpSchemaError(
+                "discovery_review accepted payload with 'existing_recipe' requires "
+                "a non-empty 'why_not_duplicate'"
+            )
+        if why and not existing:
+            raise OmpSchemaError(
+                "discovery_review accepted payload with 'why_not_duplicate' requires "
+                "an 'existing_recipe'"
+            )
+    if not payload["reason"].strip():
+        raise OmpSchemaError("discovery_review payload requires a non-empty 'reason'")
+    evidence = payload.get("evidence")
+    if not isinstance(evidence, list) or not 1 <= len(evidence) <= 8:
+        raise OmpSchemaError("discovery_review payload requires 1-8 'evidence' entries")
+    for idx, entry in enumerate(evidence):
+        if not isinstance(entry, str) or not entry.strip():
+            raise OmpSchemaError(
+                f"discovery_review evidence[{idx}] must be a non-empty string"
+            )
+        if len(entry) > 500:
+            raise OmpSchemaError(
+                f"discovery_review evidence[{idx}] exceeds 500 characters"
+            )
     return payload
 
 

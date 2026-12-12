@@ -73,11 +73,13 @@ from autofactory.models import (
     ItemKind,
     ItemStatus,
     LeasePurpose,
+    NotFoundError,
     RunnerKind,
     Stage,
     Track,
     classify_download_failure,
     redact_secrets,
+    utc_now_iso,
 )
 from autofactory.omp_runner import (
     DEFAULT_STAGE_SPECS,
@@ -88,7 +90,14 @@ from autofactory.omp_runner import (
 )
 from autofactory.workspace import IsolatedWorkspace, run_recipe_validate
 from autofactory.discovery_sources import DISCOVERY_SOURCES_FILE_NAME
-from autofactory.pipeline.discovery import run_discovery_sweep
+from autofactory.pipeline.discovery import (
+    REVIEW_CONTEXT_LIMIT,
+    REVIEW_STAGE,
+    record_review_failure,
+    review_request_of,
+    run_discovery_review,
+    run_discovery_sweep,
+)
 from autofactory.pipeline.fit import run_fit_stage
 from autofactory.pipeline.inclusion import (
     RETEST_CAP,
@@ -2114,6 +2123,127 @@ class FactoryRuntime:
                 payload={"error": f"{type(exc).__name__}: {exc}"},
             )
 
+    # A card review turns in the worker pool while the card stays queued, so its
+    # claim is the only dedupe: a claim younger than the stage's own time cap
+    # plus this grace refuses a second click, and a killed daemon cannot wedge
+    # the card forever.
+    REVIEW_CLAIM_GRACE_S = 300.0
+
+    def request_discovery_review(
+        self, item_id: str, context: str = "", actor: str = "operator"
+    ) -> dict[str, Any]:
+        """Claim one Discovery card, then review it on the worker pool (one turn)."""
+        item = self.db.get_item(item_id)
+        if item is None:
+            raise NotFoundError(f"item not found: {item_id!r}")
+        if item.stage is not Stage.DISCOVERY:
+            raise ValueError(
+                f"item {item_id!r} is in {item.stage.value}; only Discovery cards can be reviewed"
+            )
+        if item.status is not ItemStatus.QUEUED:
+            raise ValueError(
+                f"item {item_id!r} is {item.status.value}; only a queued Discovery card can be reviewed"
+            )
+        text = str(context or "")
+        if len(text) > REVIEW_CONTEXT_LIMIT:
+            raise ValueError(
+                f"review context exceeds {REVIEW_CONTEXT_LIMIT} characters"
+            )
+        budget = self.scheduler.budget_state() if self.scheduler is not None else {}
+        if budget.get("status") == "stop":
+            raise ValueError("the spend budget is stopped; no review turn can start")
+        prior = review_request_of(item.spec)
+        if prior.get("state") == "running":
+            cap_s = (
+                self.cfg.app.omp.budget_for(REVIEW_STAGE).max_time_s
+                + self.REVIEW_CLAIM_GRACE_S
+            )
+            age_s = time.time() - self._event_epoch(str(prior.get("requested_at") or ""))
+            if age_s < cap_s:
+                raise ValueError(
+                    "a review requested by "
+                    f"{prior.get('requested_by') or 'someone'} at "
+                    f"{prior.get('requested_at') or 'an unknown time'} is still running"
+                )
+        requested_at = utc_now_iso()
+        claim = review_request_of(item.spec)
+        claim.update(
+            {
+                "state": "running",
+                "requested_by": actor,
+                "requested_at": requested_at,
+                "verdict": None,
+                "reason": "",
+                "error": "",
+                "count": int(claim.get("count") or 0),
+            }
+        )
+        new_spec = dict(item.spec or {})
+        new_spec["review_request"] = claim
+        updated = self.db.update_item(
+            item.id, spec=new_spec, expected_version=item.version, actor=actor
+        )
+        self.db.append_event(
+            "item",
+            item.id,
+            "discovery.review_requested",
+            actor=actor,
+            payload={
+                "requested_by": actor,
+                "requested_at": requested_at,
+                "context": text[:REVIEW_CONTEXT_LIMIT],
+                "count": claim["count"],
+            },
+        )
+        self._pool.submit(self._discovery_review_guarded, updated, text, actor)
+        return {
+            "ok": True,
+            "review_ready": True,
+            "item_id": updated.id,
+            "requested_at": requested_at,
+        }
+
+    def _discovery_review_guarded(self, item: Item, context: str, actor: str) -> None:
+        try:
+            run_discovery_review(
+                self.db,
+                self.omp,
+                item,
+                repo_dir=Path(self.cfg.app.paths.repo_dir),
+                transcript_dir=self._sessions(REVIEW_STAGE),
+                context=context,
+                actor=actor,
+            )
+        except Exception as exc:  # noqa: BLE001 - a refused review is recorded, never raised
+            logging.getLogger(__name__).exception(
+                "discovery review failed for item %s", item.id
+            )
+            try:
+                # This run's item legitimately stays queued, so the orphan sweep
+                # skips discovery runs; a crashed turn must close its own run.
+                for run in self.db.list_stage_runs(item_id=item.id):
+                    if not run.finished_at and run.stage is Stage.DISCOVERY:
+                        self.db.finish_stage_run(
+                            run.id,
+                            status="failed",
+                            error_class=type(exc).__name__,
+                            error_detail=str(exc)[:2000],
+                            actor=actor,
+                        )
+                record_review_failure(
+                    self.db,
+                    item,
+                    error=f"{type(exc).__name__}: {exc}",
+                    error_class=type(exc).__name__,
+                    actor=actor,
+                )
+            except Exception:  # noqa: BLE001 - recovery must keep going
+                logging.getLogger(__name__).exception(
+                    "could not record discovery review failure for item %s", item.id
+                )
+        finally:
+            self.db.close_thread_connection()
+
     def maybe_scheduled_discovery(self, *, force: bool = False) -> dict[str, Any] | None:
         """The Discovery pass. The hourly scheduled task is its sole driver.
 
@@ -2200,6 +2330,10 @@ class FactoryRuntime:
         closed: list[str] = []
         for run in self.db.list_stage_runs():
             if run.finished_at or run.item_id in active:
+                continue
+            if run.stage is Stage.DISCOVERY:
+                # A Discovery review runs while its card stays queued: the item's
+                # status is not evidence the run died. Its claim TTL frees it.
                 continue
             if self._event_epoch(run.started_at) > cutoff:
                 continue

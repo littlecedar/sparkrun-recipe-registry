@@ -49,8 +49,20 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertEqual(DEFAULT_STAGE_SPECS["updates"].max_time_s, 600)
         self.assertEqual(DEFAULT_STAGE_SPECS["watch"].max_time_s, 600)
         self.assertEqual(DEFAULT_STAGE_SPECS["watch"].max_cost_usd, 0.50)
+        self.assertEqual(DEFAULT_STAGE_SPECS["discovery_review"].max_time_s, 600)
+        self.assertEqual(DEFAULT_STAGE_SPECS["discovery_review"].max_cost_usd, 0.50)
+        self.assertEqual(
+            DEFAULT_STAGE_SPECS["discovery_review"].tools,
+            ("read", "grep", "find", "web_search"),
+        )
+        self.assertNotIn("write", DEFAULT_STAGE_SPECS["discovery_review"].tools)
+        self.assertNotIn("bash", DEFAULT_STAGE_SPECS["discovery_review"].tools)
         for stage, spec in DEFAULT_STAGE_SPECS.items():
-            if stage.startswith("resolver") or stage in {"updates", "watch"}:
+            if stage.startswith("resolver") or stage in {
+                "updates",
+                "watch",
+                "discovery_review",
+            }:
                 continue
             self.assertEqual(spec.max_time_s, 1800, stage)
         self.assertEqual(DEFAULT_STAGE_SPECS["resolver"].max_time_s, 2400)
@@ -1306,6 +1318,52 @@ class OmpRunnerTests(unittest.TestCase):
             "confidence": "low",
         }
         self.assertEqual(validate_stage_payload("watch", decline)["action"], "decline")
+
+    def test_discovery_review_validator_enforces_the_verdict_contract(self) -> None:
+        accepted = {
+            "verdict": "accepted",
+            "reason": "card and recipe both checked",
+            "rationale": "fits one node at 4-bit",
+            "existing_recipe": "recipes/sglang/qwen3-32b.yaml",
+            "why_not_duplicate": "new fp4 quant",
+            "evidence": ["https://huggingface.co/org/model", "recipes/sglang/qwen3-32b.yaml"],
+        }
+        self.assertEqual(validate_stage_payload("discovery_review", accepted), accepted)
+        rejected = {
+            "verdict": "rejected",
+            "reason": "only a retired attic arm covers it",
+            "evidence": ["attic/x.yaml"],
+        }
+        self.assertEqual(validate_stage_payload("discovery_review", rejected)["verdict"], "rejected")
+        refused = [
+            {**accepted, "verdict": "maybe"},
+            {**accepted, "prose": "outside the object"},
+            {**accepted, "evidence": []},
+            {**accepted, "evidence": ["x"] * 9},
+            {**accepted, "evidence": [""]},
+            {**accepted, "reason": ""},
+            {**accepted, "reason": "x" * 2001},
+            {**accepted, "rationale": ""},
+            {**accepted, "rationale": "x" * 4001},
+            {**accepted, "existing_recipe": "x" * 401},
+            {**accepted, "why_not_duplicate": ""},
+            {**accepted, "existing_recipe": "", "why_not_duplicate": "orphan claim"},
+            {**rejected, "evidence": [""]},
+        ]
+        for payload in refused:
+            with self.assertRaises(OmpSchemaError, msg=str(payload)):
+                validate_stage_payload("discovery_review", payload)
+        cleared = {
+            "verdict": "accepted",
+            "reason": "nothing live covers it",
+            "rationale": "new family",
+            "existing_recipe": "",
+            "why_not_duplicate": "",
+            "evidence": ["https://huggingface.co/org/model"],
+        }
+        self.assertEqual(
+            validate_stage_payload("discovery_review", cleared)["existing_recipe"], ""
+        )
 
 
 if __name__ == "__main__":

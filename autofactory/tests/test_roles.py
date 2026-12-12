@@ -38,7 +38,8 @@ class RosterTests(unittest.TestCase):
         members = [*sum(ROLE_TRACKS.values(), ()), *GLOBAL_ONLY]
         self.assertEqual(sorted(members), sorted(DEFAULT_STAGE_SPECS))
         self.assertEqual(len(members), len(set(members)))
-        self.assertEqual(len(members), 13)
+        self.assertEqual(len(members), 14)
+        self.assertIn("discovery_review", GLOBAL_ONLY)
 
 
 class ParseRolesTests(unittest.TestCase):

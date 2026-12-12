@@ -77,6 +77,7 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `receipts list` | `--item-id ITEM_ID` | read |
 | `receipts logs` | `run_id` `--format LOG_FORMAT` `--follow` | read |
 | `receipts show` | `receipt_id` | read |
+| `review` | `item_id` `--context CONTEXT` `--actor ACTOR` | write |
 | `roles` | `--set KEY=SLOT` `--refresh` `--actor ACTOR` `--json` | write |
 | `runs log` | `run_id` `--format LOG_FORMAT` `--follow` `--lines LINES` | read |
 | `scheduler limits` | `--set KEY=VALUE` `--json` | write |
@@ -244,6 +245,7 @@ Production stages advance an item; support stages repair one.
 | `authoring` | `prompts/support-authoring.md` | `read` `write` `edit` `grep` `find` `bash` | $2.00 / 1800s | `run_support_stage` autofactory/pipeline/support.py::run_support_stage | spend, credentials, external_access, licence, structural_change | branch edits and validation |
 | `backlog` | `prompts/support-backlog.md` | `read` `web_search` `grep` `find` | $0.25 / 1800s | `run_support_stage` autofactory/pipeline/support.py::run_support_stage | none (planning) | support plan for the episode |
 | `discovery` | `prompts/discovery.md` | `read` `web_search` | $1.00 / 1800s | `run_discovery_sweep` autofactory/pipeline/discovery.py::run_discovery_sweep | none; intake policy or the operator promotes it | discovery-stage candidate items |
+| `discovery_review` | `prompts/discovery-review.md` | `read` `grep` `find` `web_search` | $0.50 / 600s | `run_discovery_review` autofactory/pipeline/discovery.py::run_discovery_review | none (read-only review) | card verdict and rewritten card fields |
 | `fit` | `prompts/fit.md` | `read` `web_search` | $0.75 / 1800s | `run_fit_stage` autofactory/pipeline/fit.py::run_fit_stage | post_fit | fit verdict JSON and its gate |
 | `inclusion` | `prompts/inclusion.md` | `read` `grep` `find` | $1.00 / 1800s | `run_inclusion_assessment` autofactory/pipeline/inclusion.py::run_inclusion_assessment | ship_or_retire, structural_change | ship/retire recommendation and gate |
 | `preprod` | `prompts/preprod.md` | `read` `write` `edit` `grep` `find` `bash` | $2.50 / 1800s | `run_preprod_stage` autofactory/pipeline/preprod.py::run_preprod_stage | model_download, container_build, external_access, credentials, licence | branch, recipe/mod edits, build receipts |

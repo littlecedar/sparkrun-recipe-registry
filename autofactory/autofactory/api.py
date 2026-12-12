@@ -413,6 +413,7 @@ class FactoryAPI:
         scheduler: FactoryScheduler | None = None,
         fleet_prober: Callable[[], Any] | None = None,
         discovery_trigger: Callable[[str], Any] | None = None,
+        review_trigger: Callable[[str, str, str], Any] | None = None,
         repo_dir: Path | None = None,
         log_path: Path | None = None,
         health_provider: Callable[[], dict[str, Any]] | None = None,
@@ -429,6 +430,7 @@ class FactoryAPI:
         self.scheduler = scheduler
         self._fleet_prober = fleet_prober
         self._discovery_trigger = discovery_trigger
+        self._review_trigger = review_trigger
         self._health_provider = health_provider
         self._gc_runner = gc_runner
         self._watch_runner = watch_runner
@@ -1018,6 +1020,7 @@ class FactoryAPI:
                 if str(run.status) == "running" or not run.finished_at
             }
             enriched = []
+            review_ready = self._review_trigger is not None
             deferrals = {row.item_id: row for row in self.db.list_deferrals()}
             for it in items:
                 d = it.to_dict()
@@ -1025,6 +1028,11 @@ class FactoryAPI:
                 d["weight"] = round(w.weight, 3)
                 d["transitively_blocked_ids"] = list(w.transitively_blocked_ids)
                 d["active_run"] = it.id in active_runs
+                d["review_ready"] = bool(
+                    review_ready
+                    and it.stage is Stage.DISCOVERY
+                    and it.status is ItemStatus.QUEUED
+                )
                 deferral = deferrals.get(it.id)
                 if deferral is not None:
                     d["deferral"] = deferral.to_dict()
@@ -1129,6 +1137,11 @@ class FactoryAPI:
                         "receipts": receipts,
                         "unresolved_blockers": blockers,
                         "transitively_blocks": blocks,
+                        "review_ready": bool(
+                            self._review_trigger is not None
+                            and item.stage is Stage.DISCOVERY
+                            and item.status is ItemStatus.QUEUED
+                        ),
                     },
                 )
             if len(parts) == 3 and method == "PATCH":
@@ -1233,6 +1246,25 @@ class FactoryAPI:
                         allow_pending_gates=True,
                     )
                     return APIResponse(200, {"item": updated.to_dict()})
+                if action == "review":
+                    if self._review_trigger is None:
+                        return APIResponse(
+                            400,
+                            {
+                                "error": "no Discovery review runner is registered in this process",
+                            },
+                        )
+                    try:
+                        out = self._review_trigger(
+                            item_id, str(data.get("context") or ""), actor
+                        )
+                    except (ValueError, ConflictError) as exc:
+                        # The card's own refusal sentence, not a generic key: the
+                        # operator reads why the click was refused.
+                        return APIResponse(400, {"error": str(exc), "detail": str(exc)})
+                    return APIResponse(
+                        202, {"ok": True, "review_ready": True, **dict(out or {})}
+                    )
                 if action == "retest":
                     updated = self.db.transition_item(
                         item_id,
@@ -2549,6 +2581,7 @@ class FactoryAPI:
                 if item.track is Track.SUPPORT and item.status is ItemStatus.RUNNING
             ),
             "discovery_ready": self._discovery_trigger is not None,
+            "review_ready": self._review_trigger is not None,
             # False on a fresh install: every step runs on its shipped ceiling,
             # which is finite, so the board can say so instead of implying "unlimited".
             "budgets_configured": self.budgets_configured,

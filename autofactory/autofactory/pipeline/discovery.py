@@ -21,9 +21,20 @@ from autofactory.discovery_screen import (
     validate_supersede,
 )
 from autofactory.discovery_sources import DiscoverySourcesError, load_sources
-from autofactory.models import Item, ItemKind, ItemSource, ItemStatus, Stage, http_urls
+from autofactory.models import (
+    ConflictError,
+    Item,
+    ItemKind,
+    ItemSource,
+    ItemStatus,
+    RunnerKind,
+    Stage,
+    http_urls,
+    utc_now_iso,
+)
 from autofactory.omp_runner import OmpRunner, format_omp_progress
 from autofactory.recipe_index import match_candidate, scan_recipe_arms
+from autofactory.workspace import scan_text_hygiene
 
 
 def _candidate_identity(model_repo: str, source_urls: Any) -> str:
@@ -263,6 +274,321 @@ def run_discovery_sweep(
         discovered=tuple(created),
         skipped_duplicates=tuple(skipped),
         screen_report=tuple(report),
+        cost_usd=res.cost_usd,
+        transcript_path=res.transcript_path,
+    )
+
+
+# One bounded review of one Discovery card: a new stage, not a stage an item
+# can hold, and never dispatched by the scheduler.
+REVIEW_STAGE = "discovery_review"
+REVIEW_CONTEXT_LIMIT = 2000
+REVIEW_FAILURE_LIMIT = 3
+REVIEW_CONTENT_KEYS = ("rationale", "existing_recipe", "why_not_duplicate")
+
+
+@dataclass(frozen=True)
+class DiscoveryReviewResult:
+    ok: bool
+    item: Item | None = None
+    verdict: str = ""
+    retired: bool = False
+    cost_usd: float = 0.0
+    transcript_path: str = ""
+    error: str = ""
+    error_class: str = ""
+
+
+def review_request_of(spec: Any) -> dict[str, Any]:
+    """The card's last review state, or an empty one."""
+    value = (spec or {}).get("review_request")
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _claim_spec(item: Item, *, actor: str, requested_at: str, state: str = "running") -> dict[str, Any]:
+    """The claim carried by ``spec.review_request``; content keys untouched."""
+    prior = review_request_of(item.spec)
+    return {
+        "state": state,
+        "requested_by": str(prior.get("requested_by") or actor),
+        "requested_at": str(prior.get("requested_at") or requested_at),
+        "verdict": None,
+        "reason": "",
+        "error": "",
+        "count": int(prior.get("count") or 0),
+    }
+
+
+def _superseded(db: FactoryDB, item: Item, run: Any, verdict: str, actor: str) -> None:
+    db.append_event(
+        "item",
+        item.id,
+        "discovery.review_superseded",
+        actor=actor,
+        payload={"verdict": verdict, "reason": "the card changed while its review ran"},
+    )
+    db.finish_stage_run(
+        run.id,
+        status="superseded",
+        actor=actor,
+        error_class="superseded",
+        error_detail="the card changed while its review ran",
+    )
+
+
+def record_review_failure(
+    db: FactoryDB,
+    item: Item,
+    *,
+    error: str,
+    error_class: str,
+    actor: str = "operator",
+) -> Item | None:
+    """Leave the card's content untouched; record the failure and count it.
+
+    At ``REVIEW_FAILURE_LIMIT`` the message says to decide manually; the card
+    stays exactly where it was, so a fourth click is still possible.
+    """
+    claim = _claim_spec(item, actor=actor, requested_at=utc_now_iso(), state="failed")
+    claim["count"] = int(claim["count"]) + 1
+    claim["error"] = error[:2000]
+    if claim["count"] >= REVIEW_FAILURE_LIMIT:
+        claim["error"] += " - decide manually"
+    new_spec = dict(item.spec or {})
+    new_spec["review_request"] = claim
+    try:
+        updated = db.update_item(
+            item.id, spec=new_spec, expected_version=item.version, actor=actor
+        )
+    except ConflictError:
+        # The card moved on; a superseded review never writes its failure.
+        return None
+    db.append_event(
+        "item",
+        item.id,
+        "discovery.review_failed",
+        actor=actor,
+        payload={
+            "error": claim["error"],
+            "error_class": error_class,
+            "count": claim["count"],
+            "decide_manually": claim["count"] >= REVIEW_FAILURE_LIMIT,
+        },
+    )
+    return updated
+
+
+def run_discovery_review(
+    db: FactoryDB,
+    omp: OmpRunner,
+    item: Item,
+    *,
+    repo_dir: Path,
+    transcript_dir: Path,
+    context: str = "",
+    actor: str = "operator",
+) -> DiscoveryReviewResult:
+    """One bounded read-only turn over one Discovery card; writes only on a verdict."""
+    attempt = item.retry_count + 1
+    run_id = db.new_run_id()
+    run = db.create_stage_run(
+        item_id=item.id,
+        stage=Stage.DISCOVERY,
+        attempt=attempt,
+        runner_kind=RunnerKind.OMP,
+        run_id=run_id,
+        log_path=str(omp.transcript_path(REVIEW_STAGE, run_id, transcript_dir)),
+        actor=actor,
+    )
+    arms = scan_recipe_arms(repo_dir)
+    live_arms = {arm.path: arm.served for arm in arms if not arm.archived and arm.served}
+    spec = item.spec or {}
+    card = {
+        "title": item.title,
+        "model_repo": item.model_repo,
+        "kind": item.kind.value,
+        "rationale": str(spec.get("rationale") or ""),
+        "source_urls": list(spec.get("source_urls") or []),
+        "existing_recipe": str(spec.get("existing_recipe") or ""),
+        "why_not_duplicate": str(spec.get("why_not_duplicate") or ""),
+    }
+    payload_in = {
+        "card": card,
+        "operator_context": str(context or "")[:REVIEW_CONTEXT_LIMIT],
+        "live_arms": live_arms,
+    }
+    res = omp.run_stage(
+        REVIEW_STAGE,
+        context_block=json.dumps(payload_in, indent=2, sort_keys=True),
+        cwd=repo_dir,
+        transcript_dir=transcript_dir,
+        run_id=run.id,
+        item_id=item.id,
+    )
+    if not res.ok:
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            cost_usd=res.cost_usd,
+            tokens_in=res.tokens_in,
+            tokens_out=res.tokens_out,
+            model=res.model,
+            provider=res.provider,
+            log_path=res.transcript_path,
+            error_class=res.error_class,
+            error_detail=res.error_detail,
+            actor=actor,
+        )
+        failure = res.error_detail or res.error_class or "review turn failed"
+        record_review_failure(
+            db, item, error=failure, error_class=res.error_class, actor=actor
+        )
+        return DiscoveryReviewResult(
+            ok=False,
+            item=item,
+            cost_usd=res.cost_usd,
+            transcript_path=res.transcript_path,
+            error=failure,
+            error_class=res.error_class,
+        )
+
+    payload = res.payload
+    verdict = str(payload.get("verdict") or "")
+    reason = str(payload.get("reason") or "").strip()
+    evidence = [str(entry) for entry in payload.get("evidence") or []]
+    before = {key: spec.get(key) for key in REVIEW_CONTENT_KEYS}
+
+    def fail_guard(message: str) -> DiscoveryReviewResult:
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            cost_usd=res.cost_usd,
+            tokens_in=res.tokens_in,
+            tokens_out=res.tokens_out,
+            model=res.model,
+            provider=res.provider,
+            output=payload,
+            log_path=res.transcript_path,
+            error_class="guard_refused",
+            error_detail=message,
+            actor=actor,
+        )
+        record_review_failure(
+            db, item, error=message, error_class="guard_refused", actor=actor
+        )
+        return DiscoveryReviewResult(
+            ok=False,
+            item=item,
+            verdict=verdict,
+            cost_usd=res.cost_usd,
+            transcript_path=res.transcript_path,
+            error=message,
+            error_class="guard_refused",
+        )
+
+    new_spec = dict(spec)
+    if verdict == "accepted":
+        rationale = str(payload.get("rationale") or "").strip()
+        existing = str(payload.get("existing_recipe") or "").strip()
+        why = str(payload.get("why_not_duplicate") or "").strip()
+        if not rationale:
+            return fail_guard("accepted review left the rationale empty")
+        if existing and existing not in live_arms:
+            return fail_guard(
+                f"existing_recipe {existing!r} is not a scanned live arm"
+            )
+        if bool(existing) != bool(why):
+            return fail_guard(
+                "why_not_duplicate must be non-empty exactly when existing_recipe is"
+            )
+        for key, text in (
+            ("rationale", rationale),
+            ("existing_recipe", existing),
+            ("why_not_duplicate", why),
+        ):
+            findings = scan_text_hygiene(f"discovery/{item.id}:{key}", text)
+            if findings:
+                return fail_guard(
+                    f"{key} failed the prose hygiene scan: {findings[0].summary}"
+                )
+        new_spec["rationale"] = rationale
+        if existing:
+            new_spec["existing_recipe"] = existing
+            new_spec["why_not_duplicate"] = why
+        else:
+            new_spec.pop("existing_recipe", None)
+            new_spec.pop("why_not_duplicate", None)
+        after = {key: new_spec.get(key) for key in REVIEW_CONTENT_KEYS}
+    elif verdict == "rejected":
+        after = before
+    else:  # the validator refuses this, so it is a defensive refusal only
+        return fail_guard(f"unknown review verdict {verdict!r}")
+
+    claim = _claim_spec(item, actor=actor, requested_at=utc_now_iso(), state="reviewed")
+    claim["verdict"] = verdict
+    claim["reason"] = reason
+    new_spec["review_request"] = claim
+    event_payload = {
+        "verdict": verdict,
+        "reason": reason,
+        "evidence": evidence,
+        "requested_by": claim["requested_by"],
+        "requested_at": claim["requested_at"],
+        "applied_by": actor,
+        "applied_at": utc_now_iso(),
+        "before": before,
+        "after": after,
+    }
+    retired = False
+    try:
+        if verdict == "rejected":
+            updated = db.transition_item(
+                item.id,
+                to_stage=Stage.RETIRED,
+                to_status=ItemStatus.RETIRED,
+                expected_version=item.version,
+                actor=actor,
+                reason=reason,
+                updates={"spec": new_spec},
+                allow_pending_gates=True,
+            )
+            retired = True
+        else:
+            updated = db.update_item(
+                item.id, spec=new_spec, expected_version=item.version, actor=actor
+            )
+    except ConflictError:
+        _superseded(db, item, run, verdict, actor)
+        return DiscoveryReviewResult(
+            ok=False,
+            item=item,
+            verdict=verdict,
+            cost_usd=res.cost_usd,
+            transcript_path=res.transcript_path,
+            error="the card changed while its review ran",
+            error_class="superseded",
+        )
+
+    db.finish_stage_run(
+        run.id,
+        status="succeeded",
+        cost_usd=res.cost_usd,
+        tokens_in=res.tokens_in,
+        tokens_out=res.tokens_out,
+        model=res.model,
+        provider=res.provider,
+        output=payload,
+        log_path=res.transcript_path,
+        actor=actor,
+    )
+    db.append_event(
+        "item", item.id, "discovery.review_applied", actor=actor, payload=event_payload
+    )
+    return DiscoveryReviewResult(
+        ok=True,
+        item=updated,
+        verdict=verdict,
+        retired=retired,
         cost_usd=res.cost_usd,
         transcript_path=res.transcript_path,
     )

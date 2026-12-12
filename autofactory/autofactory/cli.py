@@ -385,6 +385,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_disc = sub.add_parser("discover", help="Trigger an on-demand discovery sweep")
     p_disc.add_argument("--focus", default="", help="Optional focus hint")
 
+    # review
+    p_rev = sub.add_parser("review", help="Request one bounded review of a Discovery card")
+    p_rev.add_argument("item_id", help="Discovery card id")
+    p_rev.add_argument(
+        "--context", default="", help="Optional operator context (max 2000 characters)"
+    )
+    p_rev.add_argument("--actor", default="operator", help="Actor recorded on the request")
+
     # scheduler
     p_sch = sub.add_parser("scheduler", help="Control scheduler loop")
     sch_sub = p_sch.add_subparsers(dest="sch_cmd", required=True)
@@ -1379,6 +1387,7 @@ def main(argv: list[str] | None = None) -> int:
                 scheduler=runtime.scheduler,
                 fleet_prober=runtime.probe,
                 discovery_trigger=runtime.request_discovery,
+                review_trigger=runtime.request_discovery_review,
                 repo_dir=cfg.app.paths.repo_dir,
                 log_path=log_path,
                 health_provider=runtime.health_snapshot,
@@ -1581,6 +1590,25 @@ def main(argv: list[str] | None = None) -> int:
                 print("error: discovery stream ended before finish", file=sys.stderr)
                 return 1
             return 0 if finished.get("ok") else 1
+
+        if args.cmd == "review":
+            data = client.request(
+                "POST",
+                f"/api/items/{urllib.parse.quote(args.item_id, safe='')}/review",
+                body={"context": args.context, "actor": args.actor},
+            )
+            if args.as_json:
+                _emit(data, as_json=True)
+                return 0
+            if not isinstance(data, dict) or not data.get("ok"):
+                _emit(data, as_json=False)
+                return 1
+            print(
+                f"review queued for {data.get('item_id') or args.item_id} "
+                f"at {data.get('requested_at') or 'now'}",
+                flush=True,
+            )
+            return 0
 
         if args.cmd == "spend":
             if args.sp_cmd == "backfill":

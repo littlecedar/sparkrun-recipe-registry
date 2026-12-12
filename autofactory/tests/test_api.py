@@ -16,7 +16,7 @@ from autofactory.api import FactoryAPI
 from autofactory import gates
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager, reservation_priority
-from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, LeasePurpose, Stage, Track
+from autofactory.models import GateStatus, GateType, ItemKind, ItemSource, ItemStatus, LeasePurpose, Stage, Track
 from autofactory.scheduler import REQUIRED_PIPELINE_STAGES, FactoryScheduler
 from tests.support import FactoryTestServer, make_test_fleet_config
 
@@ -1938,6 +1938,102 @@ class APIServerTests(unittest.TestCase):
         self.assertTrue(rows[fence_id]["fence"])
         self.assertEqual(rows[fence_id]["blocking_nodes"], ["node-32"])
         self.assertEqual(rows[fence_id]["blocked_reason"], "blocked-by:node-32:worker")
+
+
+class DiscoveryReviewAPITests(unittest.TestCase):
+    """The one endpoint the Discovery card posts to, plus its readiness flag."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.lm = LeaseManager(self.db, self.fleet)
+        self.sched = FactoryScheduler(self.db)
+        self.calls: list[tuple[str, str, str]] = []
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _trigger(self, item_id: str, context: str, actor: str) -> dict:
+        self.calls.append((item_id, context, actor))
+        return {"item_id": item_id, "requested_at": "2026-01-01T00:00:00Z"}
+
+    def _api(self, trigger: object = None) -> FactoryAPI:
+        # None means the wired trigger; any other value (including False) is used.
+        review = self._trigger if trigger is None else trigger
+        return FactoryAPI(
+            self.db,
+            lease_manager=self.lm,
+            scheduler=self.sched,
+            review_trigger=review,
+        )
+
+    def _bare_api(self) -> FactoryAPI:
+        return FactoryAPI(self.db, lease_manager=self.lm, scheduler=self.sched)
+
+    def _card(self):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="review me",
+            stage=Stage.DISCOVERY,
+            status=ItemStatus.QUEUED,
+            source=ItemSource.DISCOVERY,
+            spec={"source": "discovery", "rationale": "why"},
+        )
+
+    def test_review_endpoint_acknowledges_with_202(self) -> None:
+        card = self._card()
+        resp = self._api().handle(
+            "POST", f"/api/items/{card.id}/review", {"context": "why this one?"}
+        )
+        self.assertEqual(resp.status, 202)
+        self.assertTrue(resp.body["ok"])
+        self.assertTrue(resp.body["review_ready"])
+        self.assertEqual(self.calls, [(card.id, "why this one?", "operator")])
+
+    def test_a_refused_request_is_a_non_2xx_with_a_plain_error(self) -> None:
+        card = self._card()
+
+        def refuse(*_args: object) -> dict:
+            raise ValueError("a review requested by alice is still running")
+
+        resp = self._api(trigger=refuse).handle(
+            "POST", f"/api/items/{card.id}/review", {"context": ""}
+        )
+        self.assertEqual(resp.status, 400)
+        self.assertIn("still running", resp.body["error"])
+
+    def test_status_reports_review_ready_only_when_a_runner_is_wired(self) -> None:
+        bare = self._bare_api().handle("GET", "/api/status").body
+        self.assertFalse(bare["review_ready"])
+        self.assertFalse(bare["discovery_ready"])
+        wired = self._api().handle("GET", "/api/status").body
+        self.assertTrue(wired["review_ready"])
+
+    def test_the_card_payload_carries_review_ready(self) -> None:
+        card = self._card()
+        row = next(
+            item
+            for item in self._api().handle("GET", "/api/items?stage=discovery").body["items"]
+            if item["id"] == card.id
+        )
+        self.assertTrue(row["review_ready"])
+        bare = next(
+            item
+            for item in self._bare_api()
+            .handle("GET", "/api/items?stage=discovery")
+            .body["items"]
+            if item["id"] == card.id
+        )
+        self.assertFalse(bare["review_ready"])
+        resp = self._bare_api().handle(
+            "POST", f"/api/items/{card.id}/review", {"context": ""}
+        )
+        self.assertEqual(resp.status, 400)
+        self.assertIn("no Discovery review runner", resp.body["error"])
 
 
 if __name__ == "__main__":

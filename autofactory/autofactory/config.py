@@ -46,11 +46,16 @@ OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
     "watch": (0.50, 600),
     "resolver": (2.0, 2400),
     "resolver_review": (2.0, 2400),
+    # One bounded read-only review turn over one Discovery card.
+    "discovery_review": (0.50, 600),
 }
 # Stages whose default model role differs from omp.default_model.  The reviewer
 # must never resolve to the resolver's own model, or a same-model review could
 # not be told apart from an independent one.
-_STAGE_MODEL_DEFAULTS: dict[str, str] = {"resolver_review": "@plan"}
+_STAGE_MODEL_DEFAULTS: dict[str, str] = {
+    "resolver_review": "@plan",
+    "discovery_review": "@task",
+}
 
 _APP_TOP_KEYS = frozenset(
     {
