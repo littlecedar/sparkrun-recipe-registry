@@ -17,9 +17,9 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `install-shared-hooks.py` | a session that writes in the operator's shared clone (opt-in per clone) | installs `pre-commit` and `pre-push` hooks that run `shared-clone-guard.py`'s policy at the write: a commit or push is refused off `main`/`master` (`off-branch:<name>`) or with tracked edits left in the worktree (`dirty:<n> tracked paths`), naming the branch and the remedy (`git switch main`, or `tools/agent-worktree.py new <slug>`); inert in a linked worktree, never overwrites a foreign hook, `--check` states, `--remove` removes only its own; guarded by `tests/test_install_shared_hooks.py` |
 | `check-pr-body.py` | every PR description (`.github/pull_request_template.md`), run by `pr-body.yml` on open/synchronize/reopen/edit | requires the six `##` sections, a substantive `Verification` and at least one ticked checklist item; reads `--body-file` or stdin; guarded by `tests/test_check_pr_body.py` |
 | `skill-cites.py` | every skill that points at this tree (repo-scope `.omp/skills/*`, managed `~/.omp/agent/managed-skills/*` on demand) | resolves each `path:line`/`path:line-line` against `--repo` then `--extra-root` (repeatable), first root containing the path, and checks the anchor named beside it, YAML `name`/`description`, `autofactory`/`sparkrun` verbs in `--help`, and `skill://` self-names; exit 0 clean / 1 drift / 2 cannot run; `--json` for machines; `--fix` rewrites only a shifted line whose anchor is unique within +/-40 and prints each rewrite. `push-gate.py` runs it for **repo-scope skills only** (CI without `$HOME` skills passes); managed skills are checked with `tools/skill-cites.py --repo . --include-managed` on demand and by whoever changes the factory. Guarded by `tests/test_skill_cites.py` |
-| `pooling-bench.py` | `recipes/embed/` + `recipes/rerank/` | imports `synthetic_png.py` by sibling path; guarded by `tests/test_qwen3_vl_embeddings.py` |
+| `pooling-bench.py` | `recipes/embed/` + `recipes/rerank/` | the implementation is `plugins/tools/pooling-bench.py` (this root path is a wrapper that re-exports it) so a managed plugin payload ships it; imports `synthetic_png.py` by sibling path; guarded by `tests/test_qwen3_vl_embeddings.py` |
 | `../plugins/pooling_bench_framework.py` | the same two lanes, driven through a `sparkrun benchmark` profile | the `BenchmarkingPlugin` that runs `pooling-bench.py` as its subprocess; out-of-tree, so it loads via the clone's `sparkrun.plugins` entry point (see §plugins/); guarded by `tests/test_pooling_bench_framework.py` |
-| `synthetic_png.py` | library for `pooling-bench.py` | also loaded by the same embed/rerank guard |
+| `synthetic_png.py` | library for `pooling-bench.py` | the implementation is `plugins/tools/synthetic_png.py` (root path is a wrapper); also loaded by the same embed/rerank guard |
 | `quality-battery.py` | `recipes/ds4/` benchmarks rig | imported verbatim by `recipes/ds4/benchmarks/run_benchmarks.py`; scoring kinds reused by `qwen4-quality-eval.py` |
 | `build-dsv41-engram.py` | ds4 TP=2 lanes | still cuts the Engram tables from a repo that carries them (the open 1017 refresh path uses it); the bundled copy lives in `recipes/cybersec/mods/dsv41-engram-fetch/`, which **no shipped recipe mounts** as of 2026-10-17; guarded by `tests/test_dsv41_engram_builder.py` |
 | `build-dsv41-combined.py` | cybersec arm 5 (the combined `littlecedar` stock it grafts onto) | shells out to `build-dsv41-engram.py`; reached through the launcher's `--stock-model` — the ds4 TP=2 arm now serves the 1017 pack and pre-warms `hub/dsv41-engram` instead; guarded by `tests/test_dsv41_combined_tool.py` |
@@ -537,6 +537,19 @@ Either way **no standard profile produces a pooling number.** This tool measures
 Single file, stdlib only, Python 3.12+. Nothing here knows about hostnames or cluster
 nodes — everything is a flag.
 
+**Where it lives.** The implementation is `plugins/tools/pooling-bench.py`, next to its
+`synthetic_png.py` fixture; `tools/pooling-bench.py` (this section's path) is a thin
+wrapper that re-exports it, and both root paths keep working. The move is what lets a
+managed `sparkrun plugins add` install run pooling lanes: the engine copies only the
+plugin's `plugins/` source tree, recursively (`core/plugin_store.py`:222-224), so the
+instrument ships inside the payload. `plugins/pooling_bench_framework.py` resolves it
+package-first (`plugins/tools/`, then the root `tools/` wrapper), and a payload trimmed
+of `tools/` refuses through `check_prerequisites` by name. Three layout options were
+considered: (a) ship under `plugins/tools/` and resolve package-first — chosen;
+(b) widen `plugin.toml` `source` to the repo root, which copies the whole tree and
+every recipe — rejected; (c) leave the manifest alone and rely on the named refusal —
+kept as the trimmed-payload fallback.
+
 ```sh
 # Encoder: the INSTRUCTED chat form (see the note below before choosing a mode)
 python3 tools/pooling-bench.py embed \
@@ -654,9 +667,16 @@ class discovery registers them without an entry point. The first install also en
 
 - The copy is a snapshot: `sparkrun plugins update sparkrun-recipe-registry-plugins` picks up
   an edit, and `sparkrun update` leaves the copy in place.
-- Only `plugins/` is copied. `tools/pooling-bench.py` is not in the payload, so the
-  `pooling-bench` framework resolves but its instrument cannot run; use the editable route to
-  run pooling lanes.
+- Only `plugins/` is copied, recursively. The instrument and its `synthetic_png.py`
+  fixture live in `plugins/tools/`, so the payload is self-contained: the framework
+  resolves `payload/sparkrun_recipe_registry_plugins/tools/pooling-bench.py`
+  package-first and runs it in place. A payload trimmed of `tools/` still loads, but
+  `check_prerequisites` names the missing file and the editable route
+  (`uv pip install -e <clone>/plugins` with `--config-settings editable_mode=compat`)
+  before any command is built. Layout options: (a) ship under `plugins/tools/` and
+  resolve package-first — chosen; (b) widen `plugin.toml` `source` to the repo root —
+  rejected, the copy would carry every recipe; (c) leave the manifest alone and rely
+  on the named refusal — retained as the trimmed-payload fallback.
 - Load validation executes the plugin in a child process (`core/plugin_validation.py`), and
   every later `sparkrun` call imports it in-process.
 - Do not enable both routes on one host: both register `runtime_name = "aneda"`, so the
@@ -1462,8 +1482,11 @@ damage (bad signature, truncated chunk, CRC mismatch, no `IEND`) — used by the
 rather than hand-computed offsets, which is exactly the kind of arithmetic a self-check
 should not get wrong.
 
-**Where it is imported from.** `tools/pooling-bench.py` loads it by sibling path in
-`_synthetic_png_module()` (`importlib.util.spec_from_file_location("synthetic_png",
+**Where it is imported from.** The implementation is `plugins/tools/synthetic_png.py`,
+beside `plugins/tools/pooling-bench.py`; `tools/synthetic_png.py` is a wrapper that
+re-exports it, and `tools/vl-arm-probe.py` and the tests keep loading the root path. The
+instrument loads its sibling in `_synthetic_png_module()`
+(`importlib.util.spec_from_file_location("synthetic_png",
 Path(__file__).resolve().parent / "synthetic_png.py")`) — by path rather than by name
 because that file runs three ways (as a script, by path from a recipe, and via importlib from
 tests), and pooling-bench exits with a message if the module is missing. It is consumed by

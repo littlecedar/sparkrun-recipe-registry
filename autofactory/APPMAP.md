@@ -423,7 +423,7 @@ repository root unless the docstring says otherwise.
 | `tools/mem-floor-probe.py` | mem-floor-probe.py — record a boot's per-rank memory floor as a machine-readable cell. |
 | `tools/needle-haystack.py` | Needle-in-a-haystack test for the *token context window* of a Sparkrun recipe. |
 | `tools/omni-audio-probe.py` | Audio-input probe for an omni decision arm served at ``/v1/systemone``. |
-| `tools/pooling-bench.py` | Load/latency client for vLLM *pooling* endpoints (/v1/embeddings, /v2/embed, /v1/score). |
+| `tools/pooling-bench.py` | Root-path wrapper for the pooling instrument. |
 | `tools/push-gate.py` | The pre-push gate: the checks that made six pushes land on an already-red gate. |
 | `tools/py-runtime-bench.py` | py-runtime-bench.py — how much of a serving loop is the interpreter? |
 | `tools/quality-battery.py` | Held-out quality battery for chat LLMs behind an OpenAI-compatible endpoint. |
@@ -441,7 +441,7 @@ repository root unless the docstring says otherwise.
 | `tools/skill-cites.py` | Keep skills honest about the code they cite. |
 | `tools/sparkrun-release-claims.py` | Release sparkrun execution claims whose owning process has exited. |
 | `tools/stage-audit.py` | stage-audit.py — prove a manifest arm can actually launch, before it costs a window. |
-| `tools/synthetic_png.py` | Stdlib-only PNG generation, for synthetic image payloads in pooling-bench. |
+| `tools/synthetic_png.py` | Root-path wrapper for the synthetic PNG fixture. |
 | `tools/threejs-render-check.py` | Render gate for single-file Three.js scenes: does the HTML actually draw? |
 | `tools/ttr-ab-demo.py` | Prove the TTR A/B rig's argv shape without booting anything. |
 | `tools/upgrade-picom.sh` | upgrade-picom.sh --image picom\|aneda --host <build-node> |
