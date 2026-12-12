@@ -71,6 +71,7 @@ from autofactory.models import (
     ConflictError,
     GateType,
     GateStatus,
+    InvalidTransitionError,
     Item,
     ItemKind,
     ItemStatus,
@@ -152,6 +153,7 @@ class _StageFailure:
     receipt: Any = None
     verdict: Any = None
     stale: bool = False
+    origin_run_id: str = ""
 
 
 def make_head_asset_checker(
@@ -824,6 +826,7 @@ class FactoryRuntime:
     ) -> None:
         result: Any = None
         refused = False
+        turn_run_before = self.db.latest_stage_run_id(item.id)
         try:
             if dispatched and self.scheduler.paused:
                 # The scheduler admitted this turn before the pause; the run
@@ -860,6 +863,7 @@ class FactoryRuntime:
                     detail=traceback.format_exc()[-2000:],
                     exec_status="stale",
                     stale=True,
+                    origin_run_id=self._turn_origin_run(item.id, turn_run_before, current),
                 )
             else:
                 logging.getLogger(__name__).exception(
@@ -936,17 +940,122 @@ class FactoryRuntime:
                 "could not evaluate the item budget for %s", item.id
             )
 
+    def _turn_origin_run(self, item_id: str, previous: str, current: Item) -> str:
+        """The stage run this turn created, if the handler made one itself.
+
+        A run started at or after the item's latest version advance cannot be
+        this turn's: that advance was either a spec write or a newer dispatch,
+        and a newer dispatch's run starts after its transition.
+        """
+        runs = self.db.list_stage_runs(item_id=item_id)
+        if previous:
+            ids = [run.id for run in runs]
+            index = ids.index(previous) if previous in ids else -1
+            candidates = runs[index + 1 :] if index >= 0 else []
+        else:
+            candidates = runs
+        if not candidates:
+            return ""
+        candidate = candidates[0]
+        if candidate.started_at >= current.updated_at:
+            return ""
+        return candidate.id
+
+    def _newer_run_owns(self, item: Item, origin_run_id: str) -> bool:
+        """True when a stage run newer than this turn's owns the item."""
+        runs = self.db.list_stage_runs(item_id=item.id)
+        if origin_run_id:
+            for index, run in enumerate(runs):
+                if run.id == origin_run_id:
+                    return index + 1 < len(runs)
+            # The result names an execution id rather than a stage-run id: fall
+            # through to the open-run test instead of dropping a result this
+            # turn may own.
+        # Any run still open and started at or after this turn's dispatch
+        # belongs to a newer dispatch.
+        return any(
+            not run.finished_at and run.started_at >= item.updated_at for run in runs
+        )
+
+    def _settle_stale_turn(self, item: Item, result: Any) -> None:
+        """Drop a stale result only when a live newer owner exists; else requeue."""
+        current = self.db.get_item(item.id)
+        execution = getattr(result, "execution", None)
+        origin_run_id = parent_run_id(
+            str(
+                getattr(result, "origin_run_id", "")
+                or getattr(execution, "run_id", "")
+                or ""
+            )
+        )
+        if current is None:
+            return
+        if current.status is not ItemStatus.RUNNING or current.stage is not item.stage:
+            self._drop_stale_result(item, "the item moved past the dispatched stage")
+            return
+        if self._newer_run_owns(item, origin_run_id):
+            self._drop_stale_result(item, "a newer stage run owns the item")
+            return
+        gates = [
+            gate
+            for gate in self.db.list_gates(item_id=item.id)
+            if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
+        ]
+        if gates:
+            self._drop_stale_result(item, f"pending gate {gates[0].id} holds the item")
+            return
+        leases = [
+            lease for lease in self.db.list_active_leases() if lease.item_id == item.id
+        ]
+        if leases:
+            self._drop_stale_result(item, f"active lease {leases[0].id} holds the item")
+            return
+        try:
+            self.db.transition_item(
+                item.id,
+                to_status=ItemStatus.QUEUED,
+                expected_stage=item.stage,
+                expected_status=ItemStatus.RUNNING,
+                expected_version=current.version,
+                updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
+                actor="runtime",
+                reason=(
+                    f"stale {item.stage.value} turn requeued: item advanced "
+                    f"v{item.version} -> v{current.version} without a newer dispatch"
+                )[:300],
+            )
+        except (ConflictError, InvalidTransitionError):
+            self._drop_stale_result(item, "the item changed while settling the stale turn")
+            return
+        self.db.append_event(
+            "item",
+            item.id,
+            "item.stale_turn_requeued",
+            actor="runtime",
+            payload={
+                "stage": item.stage.value,
+                "dispatched_version": item.version,
+                "current_version": current.version,
+                "origin_run_id": origin_run_id,
+            },
+        )
+
+    def _drop_stale_result(self, item: Item, why: str) -> None:
+        logging.getLogger(__name__).warning(
+            "dropping stale result for item %s in %s (dispatched at v%s): %s",
+            item.id,
+            item.stage.value,
+            item.version,
+            why,
+        )
+
     def _settle(self, item: Item, result: Any) -> None:
         """No item may stay ``running`` after its handler returns."""
         if bool(getattr(result, "stale", False)):
-            # The turn was dispatched at an older item version; the item (and any
-            # live run) belongs to a newer dispatch and must not be settled here.
-            logging.getLogger(__name__).warning(
-                "dropping stale result for item %s in %s (dispatched at v%s)",
-                item.id,
-                item.stage.value,
-                item.version,
-            )
+            # A version advance alone is not a newer dispatch: an operator spec
+            # write bumps it mid-turn. Only a live newer owner may absorb the
+            # result; otherwise the item is requeued rather than stranded running.
+            self._settle_stale_turn(item, result)
             return
         if str(getattr(result, "exec_status", "") or "") == "superseded" or str(
             getattr(result, "error_class", "") or ""
