@@ -42,10 +42,10 @@ rope); the 7B was measured serving a **176,045-token** prompt at the 512K config
 Dense 0.9B (body 0.98B + 98.7M lm_head, `model_params: 1.08B`), single node, **TP=1**,
 131072-token context (the model's hard YaRN ceiling), no mods.
 
-- **repo id** `IFM/K2-Horizon-0.9B`, SHA-pinned at `383cb66347be…`.
+- **repo id** `IFM/K2-Horizon-0.9B`, SHA-pinned at `6b4f28e81b8a…`.
 - **flags** `--attention-backend flashinfer`, `--dtype bfloat16` (spelled, not `auto` —
   the config declares `float32`), `--kv-cache-dtype auto`, `--chunked-prefill-size 4096`.
-- **memory** weights 2.16 GB; `gpu_memory_utilization: 0.85`, `max_num_seqs: 64`
+- **memory** weights 2.16 GB; `gpu_memory_utilization: 0.78`, `max_num_seqs: 64`
   (a CPU/scheduler limit, not a memory one — a full 131k sequence is ~7.0 GiB and the
   pool spans ~14 of them).
 - **tuning** `gpu_memory_utilization` is overridable (`-o gpu_memory_utilization=0.30`): the
@@ -283,3 +283,5 @@ Everything that is not a shipped recipe lives under [`attic/ifm/`](../../attic/i
 
 See [`ARMS-MANIFEST.md`](../../attic/ifm/ARMS-MANIFEST.md) for the per-file manifest rows
 and the provenance behind each archive decision.
+
+_Pin moved `383cb66347be…` → `6b4f28e8…` on 2026-12-12; the new revision changes only non-weight files (`LICENSE`, `LICENSE.txt`, `README.md` — weights unchanged), so it is a metadata re-pin, not a new arm. Validated by a paired ABBA run at the same image digest (`sha256:02dea624…`), instrumented against instrumented as the comparability rule requires: C1 77.57 / C2 177.80 / C5 341.34 / C10 498.96 t/s, every rung within 0.6% of the old pin; quality bfcl 2/2, contract 2/2, hard 2/2, house 3/4 (same `house_hard_reverse` miss), needle 2/2 (old pin 1/2, 8192-depth case truncated); OOM clean, boot healthy, HTTP-ready 83 s. Receipts `rcpt-5a7eaf8f1af7` (old pin) / `rcpt-80327f175de6` (new pin), stage run `run-73b060cf7ada`. The ladder above remains the 2026-10-15 campaign and is deliberately not re-based on these instrumented cells._
