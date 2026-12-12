@@ -181,8 +181,8 @@ ms	tests	kind	unit
 6652	4	module	tests.test_autonomy_parity
 226	6	module	tests.test_backfill
 4741	35	module	tests.test_benchmarks
-750	2	module	tests.test_budget_surfaces
-256	13	module	tests.test_budgets
+767	2	module	tests.test_budget_surfaces
+243	14	module	tests.test_budgets
 57	6	module	tests.test_card_accessibility
 124	40	module	tests.test_cards
 10426	15	module	tests.test_cli
@@ -300,7 +300,7 @@ ms	tests	kind	unit
 440	31	module	tests.test_scheduler
 15061	46	module	tests.test_scheduler_limits
 2715	6	class	tests.test_scheduler_limits.DispatchHoldVisibilityTests
-340	6	class	tests.test_scheduler_limits.LimitsStoreTests
+340	7	class	tests.test_scheduler_limits.CapsViewTests
 647	5	class	tests.test_scheduler_limits.PoolCeilingTests
 9863	25	class	tests.test_scheduler_limits.SchedulerLimitEnforcementTests
 1088	2	class	tests.test_scheduler_limits.SchedulerLimitsAPITests
