@@ -3075,6 +3075,11 @@ class ParentRunIdTests(unittest.TestCase):
             "item-d2a9cecb2247-i1": "item-d2a9cecb2247",
             "item-d2a9cecb2247-r2-i1": "item-d2a9cecb2247",
             "item-d2a9cecb2247-review-3-a1": "item-d2a9cecb2247-review-3",
+            # a hex suffix can read as a leg on its own; it is still an id
+            "run-a61979965754": "run-a61979965754",
+            "run-b12345678901": "run-b12345678901",
+            "item-a61979965754": "item-a61979965754",
+            "run-a61979965754-a1": "run-a61979965754",
             "": "",
         }
         for value, parent in cases.items():
