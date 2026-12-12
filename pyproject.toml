@@ -2,6 +2,22 @@
 name = "sparkrun-recipe-registry"
 version = "0.1.0"
 requires-python = ">=3.12"
+# Manifest metadata for `sparkrun plugins add` (`core/plugin_manifest.py`); this
+# venv never installs it (see [tool.uv]).
 dependencies = [
+    "sparkrun>=0.4.2a0,<0.5",
+]
+
+# `uv sync` still installs jinja2 (a wheel) for the one test module that renders
+# a template; tools/ and tests/ are otherwise stdlib-only.
+[dependency-groups]
+dev = [
     "jinja2>=3.1.6",
 ]
+
+[tool.uv]
+# This checkout is a plugin source, not an installable package: `uv sync` builds
+# no distribution for it.
+package = false
+# Keep the manifest's sparkrun requirement out of this venv.
+exclude-dependencies = ["sparkrun"]

@@ -100,6 +100,7 @@ ms	tests	kind	unit
 67	3	module	tests.test_node_hints
 155	9	module	tests.test_ornith_honed_chat_template
 52	29	module	tests.test_ornith_recipes
+64	9	module	tests.test_plugin_manifest
 47	4	module	tests.test_plugin_package
 1242	21	module	tests.test_pooling_bench_framework
 4124	7	module	tests.test_push_gate

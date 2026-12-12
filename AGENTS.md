@@ -156,7 +156,7 @@ Load-bearing contracts:
 | `mods/` | Shared mods only (used by ≥2 lanes): 5 + `mod-template/`, the authoritative harness. A mod relevant to a single lane lives at `recipes/<lane>/mods/<mod>/` |
 | `tests/` | The test modules (`tests/test_*.py`; the count is derived by `tools/doc-census.py`), plus one tracked `*.sync-conflict-*.py` fixture that the conflict-copy guard expects |
 | `tools/` | stdlib scripts (CLIs, fixture generators and guards; `tools/README.md` is the index): bfcl-eval, pooling-bench, needle-haystack, quality-battery, jev-decision-bench, decision-tandem, decision-ensemble, decision-ladder, cache-audit, build-dsv41-*, gate-37111, qwen4-quality-eval, safe_text, synthetic_png, eval-suite, agentic-horizon-probe, horizon-analyze, refresh-sweep, boot-watchdog, diarize-fixture, diarize-score, enable-io-uring, forecast-bench, forecast-fixtures, humanizer-analyze, humanizer-measure, doc-census, check-pr-body, longctx-cell, h2h-client |
-| `plugins/` | Two modules installed as one small distribution (`pyproject.toml`, two `sparkrun.plugins` entry points, editable into the sparkrun tool): `pooling_bench_framework.py`, the out-of-tree `BenchmarkingPlugin` driving `tools/pooling-bench.py` for a `framework: pooling-bench` profile, and `aneda_runtime.py`, the Aneda lane's `RuntimePlugin` that renders the launcher argv in `recipes/ds4/mods/aneda-launcher/`. Not registry assets, not stdlib-only: both import `sparkrun` and load only *inside* a sparkrun process (`tools/README.md` §plugins/ explains the install and the ranges stock 0.4.3 reads). |
+| `plugins/` | Two modules installed as one small distribution (`pyproject.toml`, two `sparkrun.plugins` entry points, editable into the sparkrun tool): `pooling_bench_framework.py`, the out-of-tree `BenchmarkingPlugin` driving `tools/pooling-bench.py` for a `framework: pooling-bench` profile, and `aneda_runtime.py`, the Aneda lane's `RuntimePlugin` that renders the launcher argv in `recipes/ds4/mods/aneda-launcher/`. Not registry assets, not stdlib-only: both import `sparkrun` and load only *inside* a sparkrun process (`tools/README.md` §plugins/ explains the install and the ranges stock 0.4.3 reads). The repo root's `plugin.toml` makes the same pair a managed source copy (`sparkrun plugins add <repo>`, module `sparkrun_recipe_registry_plugins`), and `[tool.uv] exclude-dependencies` keeps `uv sync` at jinja2. |
 | `autofactory/` | The factory that replaced the campaign director: `autofactory/` (`api.py`, `db.py`, `scheduler.py`, `leases.py`, `executor.py`, `pipeline/`, `webdjango/`), `bin/autofactory` (CLI over the HTTP API), its acceptance tests, `docs/` and `systemd/`. A **second uv project** with its own `pyproject.toml`/`uv.lock` (stdlib only; the `web` extra adds Django); `tools/run-arm.sh` stays the per-arm executor. Live-zone obligations apply — `autofactory/AGENTS.md` and `autofactory/docs/` carry the detail, and the gate runs its suite with `uv run --project autofactory --frozen --extra web python -B -m unittest discover -s autofactory/tests -t autofactory` |
 | `benchmarking/` | The benchmark-profile library (derived by `tools/doc-census.py`): `llama-benchy` ladders + `standard-suite.yaml` + the `tool-eval-bench` profile + the `pooling-bench` ladder, + README index (flat, recipe-agnostic); the families stranded by the lane cuts live in `attic/qwen4/profiles/` and `attic/qwen3/profiles/` |
 | `.sparkrun/registry.yaml` | Registry manifest: `recipes: recipes`, `tuning: tuning`, `benchmarks: benchmarking`, `mods: mods` |
@@ -995,7 +995,10 @@ explanation, and the next session re-derives work that is already done. Mitigati
 
 - `.sparkrun/registry.yaml` — registry manifest (`littlecedar`; the `eugr` fallback registry comes
   from sparkrun itself, not from here).
-- `pyproject.toml` — dependencies only (`jinja2`); no `[build-system]`, no `[tool.*]`.
+- `pyproject.toml` — static `[project]` metadata for the managed-plugin manifest in
+  `plugin.toml`: a `sparkrun` range that `[tool.uv] exclude-dependencies` keeps out of this
+  venv, and jinja2 in the dev group; no `[build-system]`, and `[tool.uv] package = false`
+  keeps the checkout non-installable.
 - `mods/mod-template/run.sh` — authoritative mod harness.
 - `README.md` — recipe index and flag taxonomy; `attic/<family>/AGENTS.md` carry lane
   state, constraints, and runbooks (e.g. `attic/qwen4/AGENTS.md`, `attic/ds4/AGENTS.md`).
@@ -1014,7 +1017,9 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Runtime/Tooling Preferences
 
 - **Python ≥ 3.12 via `uv`** (local venv is 3.14.7, uv 0.12.23). Run Python as
-  `uv run python -B ...`. The only runtime dependency is `jinja2` (a wheel, so `uv sync` needs no C toolchain).
+  `uv run python -B ...`. The venv's only install is `jinja2` (a dev-group wheel for the one
+  template-rendering test, so `uv sync` needs no C toolchain); the root `sparkrun` requirement
+  is managed-plugin metadata that `[tool.uv] exclude-dependencies` keeps out of the venv.
 - **`sparkrun` 0.4.4** is the installed build (read 2026-12-07; `sparkrun --version` printed
   0.4.4-alpha+gd4f8e82; re-read 2026-12-09 on the develop-next alpha pinned at
   `9ea262869bfce5fbfc069b3dc363b26e46d74fc9`: `sparkrun --version` prints 0.4.4-alpha+g9ea2628 and
