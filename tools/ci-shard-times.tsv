@@ -174,8 +174,10 @@ ms	tests	kind	unit
 43	8	module	tests.test_vllm_strict_sliding_window_patch
 # suite autofactory
 ms	tests	kind	unit
-38572	44	module	tests.test_api
-39370	44	class	tests.test_api.APIServerTests
+30245	71	module	tests.test_api
+30044	58	class	tests.test_api.APIServerTests
+320	4	class	tests.test_api.DiscoveryReviewAPITests
+355	9	class	tests.test_api.RecipeFenceAPITests
 8593	6	module	tests.test_appmap
 5305	58	module	tests.test_autonomy
 6652	4	module	tests.test_autonomy_parity
