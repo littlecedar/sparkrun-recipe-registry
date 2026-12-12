@@ -185,7 +185,13 @@ def pin_key(pin: Mapping[str, Any] | None) -> tuple[str, str, str] | None:
 
 
 def group_of(item: Any) -> dict[str, Any] | None:
-    """The measurement group a card is linked into, if any."""
+    """The measurement group that links a card to another card's receipts.
+
+    A group without an ``owner`` is the measurement owner's own member
+    registry, so it is no link and this returns ``None``; a group with an
+    ``owner`` marks a linked member that borrows the owner's receipts (see
+    :func:`is_linked`).
+    """
     spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
     block = spec.get("repin") if isinstance(spec.get("repin"), Mapping) else {}
     group = block.get("group") if isinstance(block.get("group"), Mapping) else None
