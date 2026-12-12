@@ -485,6 +485,24 @@ def _record_drain_once(db: FactoryDB, gap: Gap, loans: list[Lease], now: float) 
     )
 
 
+def _apply_pending_cutover(
+    db: FactoryDB, gap: Gap, fence: Lease
+) -> tuple[Lease, str]:
+    """Rewrite the fence onto its recorded replacement, or leave it untouched.
+
+    Called at both safe instants — after a proven stop and immediately before
+    a close's start — so a pin recorded while a gap is open still boots the
+    pinned recipe when the window ends.  Returns the fence and an audit note
+    naming the recipe the record moved to.
+    """
+    if not fence.pending_cutover:
+        return fence, ""
+    updated = db.apply_fence_cutover(
+        gap.fence_lease_id, actor="gap-sweep", reason="next gap"
+    )
+    return updated, f"; cut over to {updated.workload_spec.get('recipe')}"
+
+
 def _begin_open(
     db: FactoryDB,
     transport: SSHTransport,
@@ -519,18 +537,10 @@ def _begin_open(
         else "",
     )
     outcome = stop_workload(transport, fence, fence.workload_spec)
-    if outcome.ok and fence.pending_cutover:
-        # The serve is provably stopped: this is the safe instant to rewrite
-        # the fence onto its recorded replacement, before the next start.
-        fence = db.apply_fence_cutover(
-            gap.fence_lease_id, actor="gap-sweep", reason="next gap"
-        )
-        outcome = StepResult(
-            True,
-            (
-                f"{outcome.detail}; cut over to {fence.workload_spec.get('recipe')}"
-            )[:DETAIL_LIMIT],
-        )
+    if outcome.ok:
+        fence, note = _apply_pending_cutover(db, gap, fence)
+        if note:
+            outcome = StepResult(True, (outcome.detail + note)[:DETAIL_LIMIT])
     if outcome.ok:
         db.set_gap_state(
             gap.id,
@@ -627,6 +637,9 @@ def _close(
         _record_drain_once(db, gap, loans, now)
         return "draining"
 
+    # A pin recorded while the gap is open must boot at this close; without
+    # this the start would read the un-pinned record and be refused.
+    fence, cutover_note = _apply_pending_cutover(db, gap, fence)
     outcome = _registry_gate(transport, fence)
     if outcome is None:
         outcome = start_workload(
@@ -646,7 +659,7 @@ def _close(
             scheduled_start=start_at,
             scheduled_end=end_at,
             observed_at=_iso(now),
-            detail=outcome.detail,
+            detail=(outcome.detail + cutover_note)[:DETAIL_LIMIT],
         )
         return "closed"
 
