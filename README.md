@@ -198,6 +198,7 @@ Prefill-only scorers, not chat models: the ladder columns are **req/s**, and a `
 | kev-0.8b-decision-serve     | 🤏🖥🚮   |    46.0% |    0.234 |    0.235 |        — |         — | 0.06GiB |    — |   /v1/systemone |  1 | [Model][jaredpalmer/kev-0.8b]          |
 | laya-decision-serve         | 🤏🖥🚮   |    36.1% |    0.449 |        — |        — |         — |      — |    — |   /v1/systemone |  1 | [Model][convaiinnovations/laya]        |
 | timestral-209m-forecast-cpu | 🤏🖥    |        — |        — |        — |        — |         — | 0.84GB |    — |   POST /forecast |  1 | [Model][mistralai/Timestral-209M]      |
+| liquidai-d1-2b-q8-systemone-llamacpp | 🤏🚮📜 | — | 9.204 | 9.609 | 9.641 | 9.641 | 2.05GB | — | /v1/systemone | 1 | [Model][LiquidAI/d1-2B-GGUF] |
 
 * _Mem% is what the launches served at: vLLM `--gpu-memory-utilization=0.92`, SGLang `mem_fraction_static=0.82`._
 * _jev-27b and d3-edge have no measured cells: the 27B has no receipt yet, and d3-edge has never booted._
