@@ -559,7 +559,14 @@ Booking is
 the refusal reason rides the 400 as `detail`; `DELETE /api/gaps/<id>` cancels. `GET /api/fleet`
 carries `gaps` and the append-only `gap_audit_log`, so the board shows a fence's booked state, the
 gaps table and the audit tail beside the lease list. The one-minute `gap-sweep` scheduled task runs
-the lifecycle; the lease/placement rules above never open a fenced node outside an open gap.
+the lifecycle; the lease/placement rules above never open a fenced node outside an open gap. A
+failed open is not retried inside its window unless the step never answered: a transport
+interruption (`SSHResult.no_probe`, the ssh exit-255 class — e.g. a deploy restart killing the
+in-flight command) is retried up to `MAX_TRANSPORT_RETRIES` (5) at `60 s x attempt` backoff, with
+the attempt count and a `failed` audit row per attempt (the audit uniqueness exempts `failed`, so
+each attested retry is visible); a real refusal (survivors, unprobeable node, unreadable status, a
+non-zero stop/start, unhealthy) keeps the no-retry rule. A retry that succeeds opens the window and
+the fence steps aside for the remaining time.
 
 A reservation may carry `holder_item_id`: only that item's own allocations skip it, and every other
 allocation is refused with `held for item <id>` plus the waiting nodes. `fleet reserve --for-item

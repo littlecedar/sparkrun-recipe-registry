@@ -834,6 +834,10 @@ class Gap:
     last_error: str = ""
     # Failed close-window start attempts for the current window (bounded in gaprunner).
     start_attempts: int = 0
+    # The last failure was a transport interruption, not a workload refusal; a
+    # live window retries it (bounded, backed off) instead of staying dead.
+    last_retryable: bool = False
+    last_attempt_at: float = 0.0
 
     @property
     def is_cancelled(self) -> bool:
@@ -866,6 +870,8 @@ class Gap:
             "window_closed_at": self.window_closed_at,
             "last_error": self.last_error,
             "start_attempts": self.start_attempts,
+            "last_retryable": self.last_retryable,
+            "last_attempt_at": self.last_attempt_at,
         }
 
 
