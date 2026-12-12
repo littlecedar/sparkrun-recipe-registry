@@ -16,6 +16,28 @@ max_nodes: 2
 # without it the load dies at 3% of shards with a bare AssertionError.
 mods:
   - "mods/vllm-fused-qkv-per-shard-scale"
+  # Sm_121 has no usable FLASH_ATTN_DIFFKV, so every layer runs through
+  # TRITON_ATTN_DIFFKV (head_size 192 != head_size_v 128). This mod backports
+  # the kernel half of the unmerged upstream empty-segment fix
+  # (vllm-project/vllm#70586); keep it while the image predates that PR.
+  # It is not the fix for this recipe's defect: the patch was applied in the
+  # verification boot (rcpt-5060607bb900) and every prompt still looped `lock`
+  # to the token limit.
+  - "mods/vllm-mimo-diffkv-segment-guard"
+  # Read-only instrumentation for the still-open zero-attention defect. Layer
+  # forwards log attn_metadata (None vs live), num_actual_tokens, query rows,
+  # sliding/sink state, the KV-cache shape and strides, the packed-V absmax and
+  # the pre/post output absmax. Three receipts show finite qkv with exactly
+  # zero attention, so this separates the metadata path from the cache/kernel
+  # path before touching kernel arithmetic again.
+  - "mods/vllm-mimo-diffkv-forward-diag"
+  # Rank-0 raw content probe: /v1/completions twice (`The capital of France
+  # is`, temperature 0) and /v1/chat/completions with enable_thinking false
+  # and true, recording content, reasoning, completion_tokens and
+  # finish_reason. The hook detaches and appends to /tmp/sparkrun_serve.log for
+  # the support boot harvest. This is the functional check: three boots marked
+  # healthy while every prompt looped the constant token `lock`.
+  - "mods/vllm-mimo-content-probe"
 
 # The official image declares ENTRYPOINT ["vllm","serve"], which would consume
 # sparkrun's launcher; clear it so the recipe's own serve line runs.
@@ -59,8 +81,12 @@ metadata:
     serve is text-only: the omni encoders are loaded but never provisioned
     (encoder cache 0) because their profiling pass, sized by the 114,688-token
     per-video maximum, exceeds the pair's spare unified memory; image, video and
-    audio inputs need TP=4. First boot also pays a cold NVFP4/FlashInfer
-    autotune, and the engine has not served a request on this arm yet.
+    audio inputs need TP=4. First boot also pays a cold NVFP4/FlashInfer autotune.
+    Text serving is blocked: sm_121 has no usable FLASH_ATTN_DIFFKV, and the
+    only backend, TRITON_ATTN_DIFFKV, emits exactly zero attention output at
+    every layer with finite qkv, so every prompt loops on one token. The
+    segment guard does not change it; the forward-diag mod records the
+    metadata, cache and kernel inputs for the next diagnosis.
 
 defaults:
   host: 0.0.0.0
@@ -104,6 +130,9 @@ command: >
 
 readiness:
   # 84 GiB of weights per rank, then the first serve's cold NVFP4 autotune.
-  inference: false
+  # Require a generated token, not merely a bound port: the earlier boots were
+  # "healthy" at port-open while every prompt decoded the constant token. This
+  # still passes with one token, so the content probe above carries the verdict.
+  inference: true
   port_timeout_s: 3600
   health_timeout_s: 3600
