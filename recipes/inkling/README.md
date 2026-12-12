@@ -318,3 +318,5 @@ evidence that a longer window would fit.
 [unsloth/Inkling-2-Mini-GGUF]: https://huggingface.co/unsloth/Inkling-2-Mini-GGUF
 [harness-hub/Inkling-2-Mini-pi-adapted]: https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted
 [RightNowAI/RightNow-Mini]: https://huggingface.co/RightNowAI/RightNow-Mini
+
+**DFlash2 SGLang measured 2026-12-12 on `.35`** — ABBA pin A/B of `lmsysorg/sglang:inkling-2-mini` `sha256:bc811ac7` (old) against `sha256:efac853b` (shipped), two legs per side, 2048-token prompt / 128-token decode, ten samples per rung: C1 52.6, C2 79.4, C5 136.1, C10 190.7 t/s, i.e. −2.5% to +5.2% against the old digest (C2 marginally over the 5% pair tolerance in the candidate's favor; decode-only, no regression). Quality 12/12 with a 1.0 score on contract, BFCL, hard, house and needle, OOM clean, TTR 223 s. This is the measured plain-drafter SGLang leg of the lane's DFlash2 A/B; the vLLM sibling of the pair is still authored.
