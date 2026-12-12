@@ -2276,7 +2276,11 @@ class RecipeFenceAPITests(unittest.TestCase):
         body: dict = {"node_ids": [node], "reason": "shipped serve"}
         if recipe:
             with self._catalog([self._row("@littlecedar/arm", "recipes/lane/arm.yaml")]):
-                resp = self.api.handle("POST", "/api/fences", body | {"recipe": "@littlecedar/arm"})
+                resp = self.api.handle(
+                    "POST",
+                    "/api/fences",
+                    body | {"recipe": "@littlecedar/arm", "cluster": "WOPR"},
+                )
         else:
             resp = self.api.handle(
                 "POST", "/api/fences", body | {"workload": "cmd-serve", "workload_spec": spec}
@@ -2322,7 +2326,12 @@ class RecipeFenceAPITests(unittest.TestCase):
             resp = self.api.handle(
                 "POST",
                 "/api/fences",
-                {"node_ids": ["node-34"], "reason": "x", "recipe": "@littlecedar/arm"},
+                {
+                    "node_ids": ["node-34"],
+                    "reason": "x",
+                    "recipe": "@littlecedar/arm",
+                    "cluster": "WOPR",
+                },
             )
         self.assertEqual(resp.status, 400, resp.body)
         self.assertIn("recipe-not-listed", resp.body["detail"])
@@ -2345,7 +2354,12 @@ class RecipeFenceAPITests(unittest.TestCase):
             resp = self.api.handle(
                 "PATCH",
                 f"/api/fences/{fence_id}",
-                {"recipe": "@littlecedar/arm2", "apply": "next_gap", "reason": "repinned"},
+                {
+                    "recipe": "@littlecedar/arm2",
+                    "cluster": "WOPR",
+                    "apply": "next_gap",
+                    "reason": "repinned",
+                },
             )
         self.assertEqual(resp.status, 200, resp.body)
         lease = self.db.get_lease(fence_id)
@@ -2371,7 +2385,12 @@ class RecipeFenceAPITests(unittest.TestCase):
             resp = self.api.handle(
                 "PATCH",
                 f"/api/fences/{fence_id}",
-                {"recipe": "@littlecedar/arm2", "apply": "now", "reason": "repinned"},
+                {
+                    "recipe": "@littlecedar/arm2",
+                    "cluster": "WOPR",
+                    "apply": "now",
+                    "reason": "repinned",
+                },
             )
         self.assertEqual(resp.status, 200, resp.body)
         self.assertEqual(self.cutovers, [fence_id])
@@ -2409,6 +2428,20 @@ class RecipeFenceAPITests(unittest.TestCase):
         self.assertFalse(row["removal_needs_confirmation"])
         self.assertIsNone(row["recipe_status"])
 
+    def test_a_recipe_without_a_cluster_is_refused(self) -> None:
+        with self._catalog([self._row("@littlecedar/arm", "recipes/lane/arm.yaml")]):
+            created = self.api.handle(
+                "POST",
+                "/api/fences",
+                {"node_ids": ["node-34"], "reason": "x", "recipe": "@littlecedar/arm"},
+            )
+        self.assertEqual(created.status, 400, created.body)
+        self.assertIn("cluster-missing", created.body["detail"])
+        self.assertEqual(
+            [le for le in self.db.list_active_leases() if le.purpose is LeasePurpose.FENCE],
+            [],
+        )
+
     def test_a_recipe_and_a_workload_spec_together_are_refused(self) -> None:
         with self._catalog([self._row("@littlecedar/arm", "recipes/lane/arm.yaml")]):
             resp = self.api.handle(
@@ -2418,6 +2451,7 @@ class RecipeFenceAPITests(unittest.TestCase):
                     "node_ids": ["node-34"],
                     "reason": "x",
                     "recipe": "@littlecedar/arm",
+                    "cluster": "WOPR",
                     "workload_spec": {"kind": "container", "name": "x"},
                 },
             )

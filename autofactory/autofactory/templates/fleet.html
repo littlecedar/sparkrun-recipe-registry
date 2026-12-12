@@ -57,6 +57,7 @@
     </fieldset>
     <input name="workload" placeholder="workload (free text, e.g. production-serve)" />
     <input name="recipe" list="recipe-menu" placeholder="or pick a shipped recipe (@littlecedar/…)" />
+    <input name="cluster" placeholder="sparkrun cluster (required with a recipe)" />
     <input name="reason" placeholder="reason" required />
     <select name="workload_kind" title="typed workload a gap stops and restarts">
       <option value="">no gap workload record</option>
@@ -109,6 +110,7 @@
         {% csrf_token %}
         <input type="hidden" name="next" value="{{ request.path }}" />
         <input name="recipe" list="recipe-menu" value="{{ lease.pending_cutover.recipe }}" placeholder="@littlecedar/…" required />
+        <input name="cluster" value="{{ lease.workload_spec.cluster }}" placeholder="sparkrun cluster" required />
         <input name="reason" value="record a recipe replacement" required />
         {% if lease.pending_cutover %}
         <p class="meta">recorded replacement: {{ lease.pending_cutover.recipe }} ({{ lease.pending_cutover.apply }})</p>

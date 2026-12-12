@@ -557,8 +557,10 @@ remove what the session created** — a leftover is anything undocumented, unkno
   and reason, holds them until the fence is removed, and is refused by name by every placement path
   and even by `--takeover` — `autofactory fleet unfence` (or `tools/fleet-fence.py release --force`)
   is the only thing that opens the hosts. **A fence may name a shipped recipe** (`fleet fence
-  --recipe @littlecedar/<name>`): the stored record is the recipe path plus the sha256 of its bytes
-  and no commands, and the factory derives stop/start/health at every use. The menu is sparkrun's
+  --recipe @littlecedar/<name> --cluster WOPR`): the stored record is the recipe path, the sha256 of
+  its bytes and the cluster name, and no commands; the factory derives stop/start/health at every
+  use as `-H <hosts> --cluster <name>` (a recipe without a cluster is refused `cluster-missing`,
+  because a bare `-H` launch is an anonymous cluster where `skip_fan_out` is unset). The menu is sparkrun's
   own catalog (`sparkrun recipe list --registry littlecedar --json`), never a filesystem scan; a
   catalog failure is `catalog-unavailable` and the board form disables rather than guesses. Any
   drift in that file (missing, `attic/`, or a changed sha256 — every container/model pin lives in

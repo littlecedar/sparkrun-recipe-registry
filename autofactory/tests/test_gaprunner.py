@@ -960,6 +960,7 @@ def recipe_spec(path: str, revision: str) -> dict[str, Any]:
         "name": f"@littlecedar/{stem}",
         "recipe": path,
         "recipe_revision": revision,
+        "cluster": "WOPR",
     }
 
 
@@ -1032,7 +1033,12 @@ class RecipeCutoverTests(GapRunnerTestBase):
         gap = self._gap(fence)
         self.db.set_pending_cutover(
             fence.id,
-            {"recipe": ARM2, "recipe_revision": self.rev2, "apply": "next_gap"},
+            {
+                "recipe": ARM2,
+                "recipe_revision": self.rev2,
+                "cluster": "WOPR",
+                "apply": "next_gap",
+            },
             actor="operator",
             reason="arm repinned",
         )
@@ -1044,11 +1050,15 @@ class RecipeCutoverTests(GapRunnerTestBase):
         assert updated is not None
         self.assertEqual(updated.workload_spec["recipe"], ARM2)
         self.assertEqual(updated.pending_cutover, {})
-        self.assertEqual(self.stops, [f"sparkrun stop {ARM_REF} -H 198.51.100.30"])
+        self.assertEqual(
+            self.stops, [f"sparkrun stop {ARM_REF} -H 198.51.100.30 --cluster WOPR"]
+        )
 
         closed = reconcile(self.db, self.transport, WINDOW[1], repo_dir=self.root)
         self.assertEqual(closed.closed, (gap.id,))
-        self.assertEqual(self.starts, [f"sparkrun run {ARM2_REF} -H 198.51.100.30"])
+        self.assertEqual(
+            self.starts, [f"sparkrun run {ARM2_REF} -H 198.51.100.30 --cluster WOPR"]
+        )
         detail = [
             entry.detail
             for entry in self.db.list_gap_audit_log(gap_id=gap.id)
@@ -1077,7 +1087,12 @@ class RecipeCutoverTests(GapRunnerTestBase):
         fence = self._fence(recipe_spec(ARM, self.rev1))
         self.db.set_pending_cutover(
             fence.id,
-            {"recipe": ARM2, "recipe_revision": self.rev2, "apply": "now"},
+            {
+                "recipe": ARM2,
+                "recipe_revision": self.rev2,
+                "cluster": "WOPR",
+                "apply": "now",
+            },
             actor="operator",
             reason="arm repinned",
         )
@@ -1089,13 +1104,20 @@ class RecipeCutoverTests(GapRunnerTestBase):
         assert updated is not None
         self.assertEqual(updated.workload_spec["recipe"], ARM2)
         self.assertEqual(updated.pending_cutover, {})
-        self.assertEqual(self.starts, [f"sparkrun run {ARM2_REF} -H 198.51.100.30"])
+        self.assertEqual(
+            self.starts, [f"sparkrun run {ARM2_REF} -H 198.51.100.30 --cluster WOPR"]
+        )
 
     def test_the_pending_row_survives_a_database_reopen(self) -> None:
         fence = self._fence(recipe_spec(ARM, self.rev1))
         self.db.set_pending_cutover(
             fence.id,
-            {"recipe": ARM2, "recipe_revision": self.rev2, "apply": "next_gap"},
+            {
+                "recipe": ARM2,
+                "recipe_revision": self.rev2,
+                "cluster": "WOPR",
+                "apply": "next_gap",
+            },
             actor="operator",
             reason="arm repinned",
         )
@@ -1107,6 +1129,7 @@ class RecipeCutoverTests(GapRunnerTestBase):
             assert lease is not None
             self.assertEqual(lease.pending_cutover["recipe"], ARM2)
             self.assertEqual(lease.pending_cutover["recipe_revision"], self.rev2)
+            self.assertEqual(lease.pending_cutover["cluster"], "WOPR")
         finally:
             reopened.close()
 

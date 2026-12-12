@@ -431,6 +431,7 @@ class RecipeWorkloadTests(unittest.TestCase):
             "name": "@littlecedar/arm",
             "recipe": "recipes/lane/arm.yaml",
             "recipe_revision": self.REVISION,
+            "cluster": "WOPR",
             **overrides,
         }
 
@@ -458,6 +459,19 @@ class RecipeWorkloadTests(unittest.TestCase):
         with self.assertRaises(GapValidationError) as caught:
             validate_workload({"kind": "sparkrun", "name": "x", "recipe": "recipes/l/x.yaml"})
         self.assertEqual(caught.exception.reason, "recipe-path")
+
+    def test_a_recipe_without_a_cluster_is_refused(self) -> None:
+        spec = self._spec()
+        del spec["cluster"]
+        with self.assertRaises(GapValidationError) as caught:
+            validate_workload(spec)
+        self.assertEqual(caught.exception.reason, "cluster-missing")
+        with self.assertRaises(GapValidationError) as caught:
+            validate_workload(self._spec(cluster="two words"))
+        self.assertEqual(caught.exception.reason, "bad-cluster")
+        with self.assertRaises(GapValidationError) as caught:
+            validate_workload({"kind": "container", "name": "x", "cluster": "WOPR", **WORKLOAD})
+        self.assertEqual(caught.exception.reason, "recipe-mixed")
 
     def test_removal_needs_confirmation_from_owned_rows(self) -> None:
         recipe_fence = Lease(

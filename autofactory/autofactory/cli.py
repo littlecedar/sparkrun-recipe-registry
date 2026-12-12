@@ -616,6 +616,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Shipped recipe name from sparkrun's catalog (@littlecedar/...); "
         "the daemon derives the workload record",
     )
+    p_ff.add_argument(
+        "--cluster",
+        default="",
+        help="sparkrun cluster the recipe launch must name (required with --recipe)",
+    )
     p_ff.add_argument("--reason", required=True)
     p_ff.add_argument(
         "--workload-kind",
@@ -651,6 +656,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--recipe",
         default=None,
         help="Record a shipped recipe replacement from sparkrun's catalog",
+    )
+    p_fe.add_argument(
+        "--cluster",
+        default=None,
+        help="sparkrun cluster the replacement launch must name (with --recipe)",
     )
     p_fe.add_argument(
         "--apply",
@@ -2146,6 +2156,8 @@ def main(argv: list[str] | None = None) -> int:
                             "do not also pass --workload-kind"
                         )
                     fence_body["recipe"] = args.recipe
+                    if args.cluster:
+                        fence_body["cluster"] = args.cluster
                 else:
                     if not args.workload.strip():
                         raise CLIError(
@@ -2180,6 +2192,8 @@ def main(argv: list[str] | None = None) -> int:
                         edit_body[field] = value
                 if args.recipe is not None:
                     edit_body["recipe"] = args.recipe
+                if args.cluster is not None:
+                    edit_body["cluster"] = args.cluster
                 if args.apply is not None:
                     edit_body["apply"] = args.apply
                 data = client.request(

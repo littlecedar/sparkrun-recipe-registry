@@ -41,8 +41,8 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `events prune` | `--progress-days PROGRESS_DAYS` `--include-evidence` `--keep-days KEEP_DAYS` `--dry-run` `--yes` | write |
 | `events recent` | `--limit LIMIT` `--entity-type ENTITY_TYPE` `--entity-id ENTITY_ID` `--event-type EVENT_TYPE` `--search SEARCH` | read |
 | `export` | `--format FMT` `--output OUTPUT` | read |
-| `fleet fence-edit` | `lease_id` `--name NAME` `--start-command START_COMMAND` `--stop-command STOP_COMMAND` `--gone-check GONE_CHECK` `--healthy-check HEALTHY_CHECK` `--recipe RECIPE` `--apply APPLY` `--reason REASON!` | write |
-| `fleet fence` | `nodes` `--workload WORKLOAD` `--recipe RECIPE` `--reason REASON!` `--workload-kind WORKLOAD_KIND` `--workload-name WORKLOAD_NAME` `--workload-stop WORKLOAD_STOP` `--workload-gone-check WORKLOAD_GONE_CHECK` `--workload-start WORKLOAD_START` `--workload-healthy-check WORKLOAD_HEALTHY_CHECK` `--workload-port WORKLOAD_PORT` | write |
+| `fleet fence-edit` | `lease_id` `--name NAME` `--start-command START_COMMAND` `--stop-command STOP_COMMAND` `--gone-check GONE_CHECK` `--healthy-check HEALTHY_CHECK` `--recipe RECIPE` `--cluster CLUSTER` `--apply APPLY` `--reason REASON!` | write |
+| `fleet fence` | `nodes` `--workload WORKLOAD` `--recipe RECIPE` `--cluster CLUSTER` `--reason REASON!` `--workload-kind WORKLOAD_KIND` `--workload-name WORKLOAD_NAME` `--workload-stop WORKLOAD_STOP` `--workload-gone-check WORKLOAD_GONE_CHECK` `--workload-start WORKLOAD_START` `--workload-healthy-check WORKLOAD_HEALTHY_CHECK` `--workload-port WORKLOAD_PORT` | write |
 | `fleet gap add` | `--fence FENCE!` `--start START!` `--end END!` `--reason REASON!` `--creator CREATOR` `--days DAYS` `--from RECUR_START` `--to RECUR_END` `--tz TIMEZONE` `--until RECUR_UNTIL` | write |
 | `fleet gap cancel` | `gap_id` `--reason REASON` | write |
 | `fleet gap list` | — | read |

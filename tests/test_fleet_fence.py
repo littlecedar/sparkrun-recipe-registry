@@ -301,20 +301,24 @@ class Fence(unittest.TestCase):
         deletes = [body for method, _, body in self.factory.calls if method == "DELETE"]
         self.assertFalse(deletes[0]["force"], "no local rule invents --force")
 
-    def test_fence_with_recipe_posts_the_name_and_no_workload(self):
+    def test_fence_with_recipe_posts_the_name_cluster_and_no_workload(self):
         rc, _, err = self.tool("fence", "node-30", "--recipe",
-                               "@littlecedar/arm", "--reason", "shipped serve")
+                               "@littlecedar/arm", "--cluster", "WOPR",
+                               "--reason", "shipped serve")
         self.assertEqual(rc, 0, err)
         posts = [body for method, _, body in self.factory.calls if method == "POST"]
         self.assertEqual(posts[0]["recipe"], "@littlecedar/arm")
+        self.assertEqual(posts[0]["cluster"], "WOPR")
         self.assertNotIn("workload", posts[0])
 
-    def test_cutover_patches_the_recipe_and_the_apply_mode(self):
+    def test_cutover_patches_the_recipe_cluster_and_apply_mode(self):
         rc, _, err = self.tool("cutover", "lease-node-30", "--recipe",
-                               "@littlecedar/arm2", "--now", "--reason", "repinned")
+                               "@littlecedar/arm2", "--cluster", "WOPR",
+                               "--now", "--reason", "repinned")
         self.assertEqual(rc, 0, err)
         patches = [body for method, _, body in self.factory.calls if method == "PATCH"]
         self.assertEqual(patches[0]["recipe"], "@littlecedar/arm2")
+        self.assertEqual(patches[0]["cluster"], "WOPR")
         self.assertEqual(patches[0]["apply"], "now")
 
     def test_release_passes_force_through(self):

@@ -545,7 +545,7 @@ class FactoryAPI:
             )
         return ORIGIN_AGENT
 
-    def _recipe_spec(self, name: str) -> dict[str, Any]:
+    def _recipe_spec(self, name: str, cluster: str = "") -> dict[str, Any]:
         """The stored workload record for one listed recipe, resolved now.
 
         The listing is re-run at submit, so a recipe that vanished from
@@ -569,6 +569,7 @@ class FactoryAPI:
             "name": entry.name,
             "recipe": entry.path,
             "recipe_revision": revision,
+            "cluster": cluster.strip(),
         }
 
     def _fence_row(self, lease: Any, gaps: list[Any]) -> dict[str, Any]:
@@ -1910,7 +1911,12 @@ class FactoryAPI:
             if recipe:
                 if workload_spec is not None:
                     raise ValueError("recipe-mixed: send a recipe or a workload_spec, not both")
-                workload_spec = self._recipe_spec(recipe)
+                cluster = str(data.get("cluster") or "").strip()
+                if not cluster:
+                    raise ValueError(
+                        "cluster-missing: a recipe fence must name its sparkrun cluster"
+                    )
+                workload_spec = self._recipe_spec(recipe, cluster)
                 workload = workload_spec["name"]
             else:
                 workload = str(data["workload"])
@@ -1990,7 +1996,7 @@ class FactoryAPI:
                 "gone_check",
                 "healthy_check",
             )
-            allowed = set(editable) | {"reason", "actor", "recipe", "apply"}
+            allowed = set(editable) | {"reason", "actor", "recipe", "cluster", "apply"}
             refused = sorted(set(data) - allowed)
             if refused:
                 raise ValueError(
@@ -2009,10 +2015,11 @@ class FactoryAPI:
                 if apply_mode and apply_mode not in ("now", "next_gap"):
                     raise ValueError(f"apply must be now or next_gap: {apply_mode!r}")
                 if recipe:
-                    spec = self._recipe_spec(recipe)
+                    spec = self._recipe_spec(recipe, str(data.get("cluster") or ""))
                     cutover = fenceworkload.pending_cutover(
                         spec["recipe"],
                         spec["recipe_revision"],
+                        spec["cluster"],
                         apply=apply_mode or "next_gap",
                     )
                 else:

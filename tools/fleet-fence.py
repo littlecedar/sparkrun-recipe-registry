@@ -340,6 +340,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="what the reservation is for (free text)")
     fence.add_argument("--recipe", default="",
                        help="shipped recipe name from sparkrun's catalog (@littlecedar/...)")
+    fence.add_argument("--cluster", default="",
+                       help="sparkrun cluster the recipe launch must name (with --recipe)")
     fence.add_argument("--reason", required=True, help="why, in the operator's words")
 
     release = commands.add_parser("release", parents=[common],
@@ -356,6 +358,8 @@ def main(argv: list[str] | None = None) -> int:
     cutover.add_argument("lease_id")
     cutover.add_argument("--recipe", required=True,
                          help="shipped recipe name from sparkrun's catalog")
+    cutover.add_argument("--cluster", default="",
+                         help="sparkrun cluster the replacement launch must name")
     mode = cutover.add_mutually_exclusive_group()
     mode.add_argument("--now", action="store_true",
                       help="stop the serve, rewrite the fence and restart immediately")
@@ -397,6 +401,8 @@ def main(argv: list[str] | None = None) -> int:
             body: dict = {"node_ids": ids, "reason": reason, "actor": args.by}
             if recipe:
                 body["recipe"] = recipe
+                if args.cluster.strip():
+                    body["cluster"] = args.cluster.strip()
             else:
                 body["workload"] = workload
             request(url, "POST", "/api/fences", body,
@@ -407,6 +413,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "cutover":
             request(url, "PATCH", f"/api/fences/{quote(args.lease_id, safe='')}",
                     {"recipe": args.recipe.strip(),
+                     "cluster": args.cluster.strip(),
                      "apply": "now" if args.now else "next_gap",
                      "reason": args.reason.strip(), "actor": args.by})
             print(f"recorded {args.recipe.strip()} on {args.lease_id} "

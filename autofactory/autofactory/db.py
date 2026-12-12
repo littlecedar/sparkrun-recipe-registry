@@ -6188,6 +6188,7 @@ class FactoryDB:
         if cutover is not None:
             recipe = str(cutover.get("recipe") or "").strip()
             revision = str(cutover.get("recipe_revision") or "").strip()
+            cluster = str(cutover.get("cluster") or "").strip()
             apply = str(cutover.get("apply") or "next_gap").strip()
             if apply not in ("now", "next_gap"):
                 raise ValueError(f"cutover apply must be now or next_gap: {apply!r}")
@@ -6197,11 +6198,13 @@ class FactoryDB:
                     "name": recipe_ref(recipe),
                     "recipe": recipe,
                     "recipe_revision": revision,
+                    "cluster": cluster,
                 }
             )
             payload = {
                 "recipe": spec["recipe"],
                 "recipe_revision": spec["recipe_revision"],
+                "cluster": spec["cluster"],
                 "apply": apply,
             }
         with self.transaction() as conn:
@@ -6266,12 +6269,14 @@ class FactoryDB:
                 )
             recipe = str(pending.get("recipe") or "").strip()
             revision = str(pending.get("recipe_revision") or "").strip()
+            cluster = str(pending.get("cluster") or lease.workload_spec.get("cluster") or "").strip()
             new_spec = validate_workload(
                 {
                     "kind": "sparkrun",
                     "name": recipe_ref(recipe),
                     "recipe": recipe,
                     "recipe_revision": revision,
+                    "cluster": cluster,
                 }
             )
             if lease.workload_spec.get("port") is not None:

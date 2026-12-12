@@ -698,9 +698,12 @@ deploy's last lines and refuses further attempts for that head until a new head 
 A fence may select a shipped arm instead of free-text commands: `autofactory fleet fence <node>...
 --recipe @littlecedar/<name> --reason "<why>"` (or `tools/fleet-fence.py fence ... --recipe`).
 The stored workload record is `{"kind":"sparkrun","name":"@littlecedar/<name>",
-"recipe":"recipes/<lane>/<file>.yaml","recipe_revision":"<sha256 of the file bytes>"}`; it
-carries **no commands** — stop, start and the health/gone checks are derived from the recipe at
-every use, on the fence's own hosts. `recipe-mixed` refuses a record that also carries commands.
+"recipe":"recipes/<lane>/<file>.yaml","recipe_revision":"<sha256 of the file bytes>",
+"cluster":"<sparkrun cluster>"}`; it carries **no commands** — stop, start and the health/gone
+checks are derived from the recipe at every use, on the fence's own hosts, as
+`-H <hosts> --cluster <name>`. A recipe fence without a cluster is refused `cluster-missing`:
+a bare `-H` launch is an anonymous cluster with the default distribution prefs, where
+`skip_fan_out` is unset. `recipe-mixed` refuses a record that also carries commands.
 
 The menu is sparkrun's own catalog: the daemon runs `sparkrun recipe list --registry littlecedar
 --json` (its own `$HOME`), keeps `@littlecedar/` names whose `file` does not start `zz-`, and maps
