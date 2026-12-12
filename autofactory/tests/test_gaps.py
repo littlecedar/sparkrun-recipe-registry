@@ -16,6 +16,7 @@ from autofactory.gaps import (
     gap_lifts,
     next_window,
     sparkrun_checks,
+    sparkrun_status_match,
     validate_gap,
     validate_workload,
     window_at,
@@ -238,7 +239,24 @@ class WorkloadValidationTests(unittest.TestCase):
         # The gone test is the positive form of the health test, never health
         # with a trailing `&& false` (a check that can never pass).
         self.assertNotIn("&& false", normalized["gone_check"])
-        self.assertIn(self.RECIPE, normalized["healthy_check"])
+        # sparkrun status prints the recipe path, so the match is the trailing
+        # <name>.yaml component, not the @registry/name ref.
+        self.assertIn(
+            "/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
+            normalized["healthy_check"],
+        )
+        self.assertNotIn("@littlecedar", normalized["healthy_check"])
+        self.assertEqual(
+            sparkrun_status_match(self.RECIPE),
+            "/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
+        )
+        self.assertEqual(
+            sparkrun_status_match(
+                "/home/red/.local/share/autofactory-stage/run-x/recipes/"
+                "littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml"
+            ),
+            "/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
+        )
 
     def test_sparkrun_checks_run_against_sparkrun_status(self) -> None:
         checks = sparkrun_checks(self.RECIPE)
@@ -258,8 +276,16 @@ class WorkloadValidationTests(unittest.TestCase):
                     ["sh", "-c", command], capture_output=True, text=True, env=env
                 )
 
-        present = f"Job: {self.RECIPE}  (tp=4)  [abc123]"
-        other_arm = "Job: @littlecedar/deepseek-v4.1-flash-1017-aneda-tp4 [def456]"
+        # The shape of a real head line: the recipe path under a staged run dir.
+        present = (
+            "Job: /home/red/.local/share/autofactory-stage/run-b5cc80882212-a2/"
+            "recipes/littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml  "
+            "(tp=4)  [abc123]"
+        )
+        other_arm = (
+            "Job: /home/red/.local/share/autofactory-stage/run-x/recipes/"
+            "littlecedar/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml  [def456]"
+        )
         self.assertEqual(run(checks["gone_check"], "no jobs").returncode, 0)
         self.assertNotEqual(run(checks["gone_check"], present).returncode, 0)
         self.assertEqual(run(checks["gone_check"], other_arm).returncode, 0)
