@@ -16,6 +16,7 @@ are absolute seconds and must agree with this same resolution.
 from __future__ import annotations
 
 import math
+import shlex
 from collections.abc import Mapping
 from datetime import date as _date
 from datetime import datetime, timedelta
@@ -53,6 +54,34 @@ WORKLOAD_COMMANDS: tuple[tuple[str, str], ...] = (
     ("start", "no-start"),
     ("healthy_check", "no-healthy-check"),
 )
+
+# Storage keys one fence edit may change; nodes, kind, label and hold never do.
+EDITABLE_WORKLOAD_KEYS: frozenset[str] = frozenset(
+    {"name", "start", "stop", "gone_check", "healthy_check"}
+)
+
+
+def sparkrun_checks(name: str) -> dict[str, str]:
+    """The narrowest honest gone/healthy probes for one sparkrun recipe.
+
+    ``sparkrun status`` labels each running job with the recipe's qualified name
+    (``@registry/name``), so a fixed-string match on *this* recipe cannot match
+    another arm of the same registry -- a bare ``@registry`` prefix can.  The
+    gone probe is the positive form of the health probe: it exits 0 only when
+    the status sweep itself succeeded and the recipe is absent, so an
+    unreadable sweep never reads as "gone".  Neither probe can prove which
+    ranks serve the recipe, and ``sparkrun status`` without host flags sweeps
+    the default cluster, so a fence on another cluster records its own
+    ``--cluster``/``-H`` flags in the checks.
+    """
+    quoted = shlex.quote(name)
+    return {
+        "gone_check": (
+            'out=$(sparkrun status) || exit 1; '
+            f'printf "%s\\n" "$out" | grep -qF -- {quoted} && exit 1; exit 0'
+        ),
+        "healthy_check": f"sparkrun status | grep -qF -- {quoted}",
+    }
 
 
 class GapValidationError(ValueError):
@@ -212,8 +241,11 @@ def validate_workload(spec: Any) -> dict[str, Any]:
     if not name:
         _refuse("no-name")
     normalized: dict[str, Any] = {"kind": kind, "name": name}
+    checks = sparkrun_checks(name) if kind == "sparkrun" else {}
     for field_name, reason in WORKLOAD_COMMANDS:
         command = str(spec.get(field_name) or "").strip()
+        if not command:
+            command = checks.get(field_name, "")
         if not command:
             _refuse(reason)
         normalized[field_name] = command

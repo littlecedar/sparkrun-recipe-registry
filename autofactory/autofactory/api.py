@@ -1731,6 +1731,26 @@ class FactoryAPI:
             ]
             return APIResponse(200, fleet)
 
+        if method == "GET" and path == "/api/fences":
+            return APIResponse(
+                200,
+                {
+                    "fences": [
+                        lease.to_dict()
+                        for lease in self.db.list_leases(include_released=False)
+                        if lease.purpose is LeasePurpose.FENCE
+                    ]
+                },
+            )
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "fences" and method == "GET":
+            lease = self.db.get_lease(parts[2])
+            if lease is None:
+                raise NotFoundError(f"fence not found: {parts[2]!r}")
+            if lease.purpose is not LeasePurpose.FENCE:
+                raise LeasePolicyError(f"lease {parts[2]!r} is not a fence")
+            return APIResponse(200, {"fence": lease.to_dict()})
+
         if method == "POST" and path == "/api/fleet/probe":
             if self._fleet_prober is not None:
                 self._fleet_prober()
@@ -1891,6 +1911,43 @@ class FactoryAPI:
                 lease = self.db.release_lease(
                     str(lease_id), actor=actor, reason=reason, forced=force
                 )
+            return APIResponse(200, {"fence": lease.to_dict()})
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "fences" and method == "PATCH":
+            fence_id = parts[2]
+            # Nodes, kind, the workload label and the hold are not here and can
+            # never be changed by an edit.
+            editable = (
+                "name",
+                "start_command",
+                "stop_command",
+                "gone_check",
+                "healthy_check",
+            )
+            allowed = set(editable) | {"reason", "actor"}
+            refused = sorted(set(data) - allowed)
+            if refused:
+                raise ValueError(
+                    "a fence edit changes only its workload name and recorded "
+                    "checks/commands; "
+                    f"refusing {', '.join(refused)} (nodes, workload kind/label and "
+                    "the hold never change)"
+                )
+            reason = str(data.get("reason") or "").strip()
+            if not reason:
+                raise ValueError("a fence edit requires a non-empty reason")
+            edits = {field: data.get(field) for field in editable if field in data}
+            if not edits:
+                raise ValueError(
+                    "a fence edit requires at least one of name, start_command, "
+                    "stop_command, gone_check or healthy_check"
+                )
+            lease = self.db.update_fence_commands(
+                fence_id,
+                reason=reason,
+                actor=str(data.get("actor") or "operator"),
+                **edits,
+            )
             return APIResponse(200, {"fence": lease.to_dict()})
 
         if method == "POST" and path == "/api/gaps":

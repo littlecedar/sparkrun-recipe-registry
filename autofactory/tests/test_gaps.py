@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 from autofactory.gaps import (
@@ -11,6 +15,7 @@ from autofactory.gaps import (
     gap_has_future_window,
     gap_lifts,
     next_window,
+    sparkrun_checks,
     validate_gap,
     validate_workload,
     window_at,
@@ -214,8 +219,55 @@ class MissedAndFutureWindowTests(unittest.TestCase):
 
 
 class WorkloadValidationTests(unittest.TestCase):
+    RECIPE = "@littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+    SPARKRUN = {
+        "kind": "sparkrun",
+        "name": RECIPE,
+        "stop": f"sparkrun stop {RECIPE} -H host-a",
+        "start": f"sparkrun run {RECIPE} -H host-a",
+    }
+
     def test_a_complete_record_is_normalized(self) -> None:
         self.assertEqual(validate_workload(WORKLOAD), WORKLOAD)
+
+    def test_a_sparkrun_record_derives_narrow_positive_checks(self) -> None:
+        normalized = validate_workload(dict(self.SPARKRUN))
+        checks = sparkrun_checks(self.RECIPE)
+        self.assertEqual(normalized["gone_check"], checks["gone_check"])
+        self.assertEqual(normalized["healthy_check"], checks["healthy_check"])
+        # The gone test is the positive form of the health test, never health
+        # with a trailing `&& false` (a check that can never pass).
+        self.assertNotIn("&& false", normalized["gone_check"])
+        self.assertIn(self.RECIPE, normalized["healthy_check"])
+
+    def test_sparkrun_checks_run_against_sparkrun_status(self) -> None:
+        checks = sparkrun_checks(self.RECIPE)
+
+        def run(command: str, status_output: str, status_rc: int = 0):
+            with tempfile.TemporaryDirectory() as tmp:
+                script = Path(tmp) / "sparkrun"
+                script.write_text(
+                    "#!/bin/sh\n"
+                    f"echo '{status_output}'\n"
+                    f"exit {status_rc}\n",
+                    encoding="utf-8",
+                )
+                script.chmod(0o755)
+                env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"}
+                return subprocess.run(
+                    ["sh", "-c", command], capture_output=True, text=True, env=env
+                )
+
+        present = f"Job: {self.RECIPE}  (tp=4)  [abc123]"
+        other_arm = "Job: @littlecedar/deepseek-v4.1-flash-1017-aneda-tp4 [def456]"
+        self.assertEqual(run(checks["gone_check"], "no jobs").returncode, 0)
+        self.assertNotEqual(run(checks["gone_check"], present).returncode, 0)
+        self.assertEqual(run(checks["gone_check"], other_arm).returncode, 0)
+        # An unreadable status sweep is not proof the workload is gone.
+        self.assertNotEqual(run(checks["gone_check"], "no jobs", 1).returncode, 0)
+        self.assertEqual(run(checks["healthy_check"], present).returncode, 0)
+        self.assertNotEqual(run(checks["healthy_check"], other_arm).returncode, 0)
+        self.assertNotEqual(run(checks["healthy_check"], "no jobs").returncode, 0)
 
     def test_every_workload_refusal_has_a_named_reason(self) -> None:
         cases = {

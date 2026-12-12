@@ -1007,6 +1007,7 @@ def _render_fleet(
     form=None,
     api_error: str = "",
     gap_form=None,
+    message: str = "",
 ) -> HttpResponse:
     fleet = _call("GET", "/api/fleet")
     titles = _item_titles(include_dismissed=True)
@@ -1030,6 +1031,7 @@ def _render_fleet(
         fleet_node_rows=node_rows,
         gap_fences=gap_fences,
         gap_rows=gap_rows,
+        message=message,
     )
 
 
@@ -1700,8 +1702,14 @@ def support_action(request, gate_id: str, action: str):
     return redirect(_next_target(request, "board_support"))
 
 
+_FENCE_MESSAGES = {
+    "edited": "Fence workload saved; the hold is unchanged.",
+}
+
+
 def fleet_page(request):
-    return _render_fleet(request)
+    message = _FENCE_MESSAGES.get(str(request.GET.get("fence_msg") or ""), "")
+    return _render_fleet(request, message=message)
 
 
 def shipped_page(request):
@@ -2466,6 +2474,33 @@ def fence_unfence(request, lease_id: str):
     except BoardAPIError as exc:
         return _render_fleet(request, status=400, form=form, api_error=exc.detail)
     return redirect(_next_target(request, "board_fleet"))
+
+
+def fence_edit(request, lease_id: str):
+    if request.method != "POST":
+        return redirect("board_fleet")
+    form = forms.FenceEditForm(request.POST)
+    if not form.is_valid():
+        return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
+    try:
+        _call(
+            "PATCH",
+            f"/api/fences/{quote(lease_id)}",
+            {
+                "name": form.cleaned_data["name"],
+                "start_command": form.cleaned_data["start_command"],
+                "stop_command": form.cleaned_data["stop_command"],
+                "gone_check": form.cleaned_data["gone_check"],
+                "healthy_check": form.cleaned_data["healthy_check"],
+                "reason": form.cleaned_data["reason"],
+                "actor": "operator",
+            },
+        )
+    except BoardAPIError as exc:
+        return _render_fleet(request, status=400, form=form, api_error=exc.detail)
+    target = _next_target(request, "board_fleet")
+    separator = "&" if "?" in target else "?"
+    return redirect(f"{target}{separator}fence_msg=edited")
 
 
 def gap_create(request):

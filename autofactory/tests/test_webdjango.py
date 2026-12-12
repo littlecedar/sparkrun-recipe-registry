@@ -765,6 +765,62 @@ class WebdjangoBoardTests(unittest.TestCase):
             self.store.cancel_gap(row.id, actor="test", reason="cleanup")
         self.client.post(f"/board/fences/{fence.id}/unfence/", {})
 
+    def test_fence_edit_form_renders_and_saves_recorded_workload(self) -> None:
+        fence = self._gap_fence()
+        new_name = "@littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+        try:
+            page = self.client.get("/board/fleet/").content.decode("utf-8")
+            self.assertIn(
+                f'<form method="post" action="/board/fences/{fence.id}/edit/">', page
+            )
+            self.assertIn('value="start-serve"', page)
+            self.assertIn('value="stop-serve"', page)
+            self.assertIn('value="prod-serve"', page)
+
+            refused = self.client.post(
+                f"/board/fences/{fence.id}/edit/",
+                {
+                    "name": new_name,
+                    "start_command": "",
+                    "stop_command": "stop-serve",
+                    "gone_check": "true",
+                    "healthy_check": "true",
+                    "reason": "empty start",
+                    "next": "/board/fleet/",
+                },
+            )
+            self.assertEqual(refused.status_code, 400)
+
+            posted = self.client.post(
+                f"/board/fences/{fence.id}/edit/",
+                {
+                    "name": new_name,
+                    "start_command": f"sparkrun run {new_name} --cluster WOPR",
+                    "stop_command": f"sparkrun stop {new_name} --cluster WOPR",
+                    "gone_check": f"! sparkrun status | grep -qF -- {new_name}",
+                    "healthy_check": f"sparkrun status | grep -qF -- {new_name}",
+                    "reason": "correct the recorded workload",
+                    "next": "/board/fleet/",
+                },
+            )
+            self.assertEqual(posted.status_code, 302, posted.content[:400])
+            saved = self.store.get_lease(fence.id)
+            self.assertEqual(saved.workload_spec["name"], new_name)
+            self.assertEqual(
+                saved.workload_spec["healthy_check"],
+                f"sparkrun status | grep -qF -- {new_name}",
+            )
+            self.assertEqual(saved.node_ids, fence.node_ids)
+            self.assertEqual(saved.workload, fence.workload)
+            page = self.client.get(posted["Location"]).content.decode("utf-8")
+            self.assertIn(f'value="{new_name}"', page)
+            self.assertIn("Fence workload saved", page)
+            audit = self.store.list_fence_audit_log()[-1]
+            self.assertEqual(audit.action.value, "edit")
+            self.assertEqual(audit.detail["after"]["name"], new_name)
+        finally:
+            self._drop_gap_fence(fence)
+
     def _posted_gap(self, fence, reason: str):
         rows = [
             gap

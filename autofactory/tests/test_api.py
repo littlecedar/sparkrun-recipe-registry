@@ -991,6 +991,31 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(code, 404)
         self.assertIn("unknown fleet node", raw)
 
+    def test_a_created_sparkrun_fence_derives_narrow_checks(self) -> None:
+        recipe = "@littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+        code, raw = self._req(
+            "POST",
+            "/api/fences",
+            {
+                "node_ids": ["node-34"],
+                "workload": "production-serve",
+                "reason": "derive checks",
+                "workload_spec": {
+                    "kind": "sparkrun",
+                    "name": recipe,
+                    "stop": f"sparkrun stop {recipe} -H host-a",
+                    "start": f"sparkrun run {recipe} -H host-a",
+                },
+            },
+        )
+        self.assertEqual(code, 201, raw)
+        spec = json.loads(raw)["fence"]["workload_spec"]
+        self.assertEqual(
+            spec["healthy_check"], f"sparkrun status | grep -qF -- {recipe}"
+        )
+        self.assertIn(f"grep -qF -- {recipe}", spec["gone_check"])
+        self.assertNotIn("&& false", spec["gone_check"])
+
     GAP_WORKLOAD = {
         "kind": "sparkrun",
         "name": "prod-serve",
@@ -1011,6 +1036,118 @@ class APIServerTests(unittest.TestCase):
         )
         self.assertEqual(type(result).__name__, "Lease")
         return result.id
+
+    def test_fence_edit_changes_only_recorded_fields_and_audits_before_after(self) -> None:
+        fence_id = self._fence(workload_spec=dict(self.GAP_WORKLOAD))
+        before = self.db.get_lease(fence_id)
+        new_name = "@littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+        new_checks = {
+            "gone_check": f"! sparkrun status | grep -qF -- {new_name}",
+            "healthy_check": f"sparkrun status | grep -qF -- {new_name}",
+        }
+        code, raw = self._req(
+            "PATCH",
+            f"/api/fences/{fence_id}",
+            {
+                "name": new_name,
+                "start_command": f"sparkrun run {new_name} --cluster WOPR",
+                "stop_command": f"sparkrun stop {new_name} --cluster WOPR",
+                **new_checks,
+                "reason": "correct the recorded workload",
+                "actor": "operator",
+            },
+        )
+        self.assertEqual(code, 200, raw)
+        fence = json.loads(raw)["fence"]
+        self.assertEqual(fence["workload_spec"]["name"], new_name)
+        self.assertEqual(
+            fence["workload_spec"]["start"], f"sparkrun run {new_name} --cluster WOPR"
+        )
+        self.assertEqual(
+            fence["workload_spec"]["stop"], f"sparkrun stop {new_name} --cluster WOPR"
+        )
+        self.assertEqual(fence["workload_spec"]["gone_check"], new_checks["gone_check"])
+        self.assertEqual(
+            fence["workload_spec"]["healthy_check"], new_checks["healthy_check"]
+        )
+        self.assertEqual(fence["workload_spec"]["kind"], before.workload_spec["kind"])
+        self.assertEqual(fence["node_ids"], list(before.node_ids))
+        self.assertEqual(fence["workload"], before.workload)
+        self.assertEqual(fence["reason"], before.reason)
+        self.assertTrue(fence["permanent"])
+        self.assertEqual(fence["released_at"], "")
+
+        entry = self.db.list_fence_audit_log()[-1]
+        self.assertEqual(entry.action.value, "edit")
+        self.assertEqual(entry.lease_id, fence_id)
+        self.assertEqual(entry.actor, "operator")
+        self.assertEqual(entry.reason, "correct the recorded workload")
+        self.assertEqual(
+            entry.detail["fields"],
+            ["gone_check", "healthy_check", "name", "start", "stop"],
+        )
+        self.assertEqual(entry.detail["before"]["name"], before.workload_spec["name"])
+        self.assertEqual(entry.detail["after"]["name"], new_name)
+        self.assertEqual(
+            entry.detail["before"]["gone_check"], before.workload_spec["gone_check"]
+        )
+        self.assertEqual(entry.detail["after"]["gone_check"], new_checks["gone_check"])
+        self.assertEqual(
+            entry.detail["after"]["healthy_check"], new_checks["healthy_check"]
+        )
+
+        code, raw = self._req("GET", f"/api/fences/{fence_id}")
+        self.assertEqual(code, 200, raw)
+        self.assertEqual(json.loads(raw)["fence"]["workload_spec"]["name"], new_name)
+        listed = json.loads(self._req("GET", "/api/fences")[1])["fences"]
+        self.assertEqual([row["id"] for row in listed], [fence_id])
+
+    def test_fence_edit_refuses_placement_changes_and_bad_values(self) -> None:
+        fence_id = self._fence(workload_spec=dict(self.GAP_WORKLOAD))
+        refused = (
+            {"node_ids": ["node-34"]},
+            {"workload": "something-else"},
+            {"workload_spec": self.GAP_WORKLOAD},
+            {"kind": "container"},
+            {"purpose": "manual"},
+            {"released_at": "2026-12-12T00:00:00Z"},
+        )
+        for extra in refused:
+            code, raw = self._req(
+                "PATCH",
+                f"/api/fences/{fence_id}",
+                {"name": "new-name", "reason": "try", **extra},
+            )
+            self.assertEqual(code, 400, raw)
+            self.assertIn(list(extra)[0], json.loads(raw)["detail"])
+        self.assertEqual(self.db.get_lease(fence_id).workload_spec, self.GAP_WORKLOAD)
+
+        for bad in ({"name": ""}, {"name": 7}, {"start_command": ""},
+                    {"stop_command": "   "}, {"gone_check": ""}, {"healthy_check": 5}):
+            code, raw = self._req(
+                "PATCH", f"/api/fences/{fence_id}", {"reason": "try", **bad}
+            )
+            self.assertEqual(code, 400, raw)
+        code, raw = self._req("PATCH", f"/api/fences/{fence_id}", {"name": "x"})
+        self.assertEqual(code, 400, raw)
+        self.assertIn("reason", json.loads(raw)["detail"])
+        self.assertEqual(self.db.get_lease(fence_id).workload_spec, self.GAP_WORKLOAD)
+
+        code, _ = self._req(
+            "PATCH", "/api/fences/missing", {"name": "x", "reason": "try"}
+        )
+        self.assertEqual(code, 404)
+        manual = self.db.create_lease(
+            holder="op",
+            purpose="manual",
+            node_ids=["node-32"],
+            reason="manual",
+            expires_at=time.time() + 3600,
+        )
+        code, raw = self._req(
+            "PATCH", f"/api/fences/{manual.id}", {"name": "x", "reason": "try"}
+        )
+        self.assertEqual(code, 409)
 
     def _gap_body(self, fence_id: str, **overrides: object) -> dict:
         now = time.time()

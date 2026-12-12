@@ -3,6 +3,7 @@
 <div class="panel-header">
   <h2>WOPR 6-Node Occupancy, Leases &amp; Fences</h2>
 </div>
+{% if message %}<p class="status-ok" role="status">{{ message }}</p>{% endif %}
 <div id="fleet-nodes" class="node-grid" data-live>
   {% for node in fleet.nodes %}
   <div class="card">
@@ -94,6 +95,29 @@
       <input type="hidden" name="next" value="{{ request.path }}" />
       <button type="submit">{% if lease.permanent %}Unfence (force){% else %}Release{% endif %}</button>
     </form>
+    {% if lease.permanent %}
+    <details class="fence-edit">
+      <summary>Edit recorded workload name, checks and commands</summary>
+      <form method="post" action="{% url 'board_fence_edit' lease.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <label for="fence-name-{{ lease.id }}">Recorded workload name (recipe ref, unit or container)</label>
+        <input id="fence-name-{{ lease.id }}" name="name" value="{{ lease.workload_spec.name }}" required />
+        <label for="fence-start-{{ lease.id }}">Recorded start command</label>
+        <input id="fence-start-{{ lease.id }}" name="start_command" value="{{ lease.workload_spec.start }}" required />
+        <label for="fence-stop-{{ lease.id }}">Recorded stop command</label>
+        <input id="fence-stop-{{ lease.id }}" name="stop_command" value="{{ lease.workload_spec.stop }}" required />
+        <label for="fence-gone-{{ lease.id }}">Recorded gone check (exit 0 when the workload is absent)</label>
+        <input id="fence-gone-{{ lease.id }}" name="gone_check" value="{{ lease.workload_spec.gone_check }}" required />
+        <label for="fence-healthy-{{ lease.id }}">Recorded healthy check (exit 0 when the workload is serving)</label>
+        <input id="fence-healthy-{{ lease.id }}" name="healthy_check" value="{{ lease.workload_spec.healthy_check }}" required />
+        <label for="fence-reason-{{ lease.id }}">Reason for the change</label>
+        <input id="fence-reason-{{ lease.id }}" name="reason" value="amend recorded workload" required />
+        <button type="submit">Save workload record</button>
+        <p class="meta">The node set, workload kind, label and hold are unchanged; each changed field is recorded in the fence audit log with its before and after values.</p>
+      </form>
+    </details>
+    {% endif %}
   </div>
   {% empty %}
   <div class="meta">No active leases or fences.</div>

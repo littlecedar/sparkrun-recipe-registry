@@ -1826,6 +1826,56 @@ class NegativeControls(FactoryDBTestBase):
                 now=600.0,
             )
 
+    def test_a_legacy_fence_audit_log_migrates_to_edit_rows(self) -> None:
+        legacy_path = self.root / "legacy-audit" / "factory.db"
+        legacy_path.parent.mkdir(parents=True)
+        raw = sqlite3.connect(str(legacy_path))
+        try:
+            raw.executescript(
+                """
+CREATE TABLE fence_audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  action TEXT NOT NULL CHECK(action IN ('fence','unfence')),
+  actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
+  node_ids_json TEXT NOT NULL,
+  workload TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+  forced INTEGER NOT NULL DEFAULT 0 CHECK(forced IN (0,1))
+);
+INSERT INTO fence_audit_log
+  (id, ts, action, actor, node_ids_json, workload, reason, forced)
+VALUES (1, '2026-12-01T00:00:00Z', 'fence', 'operator', '["node-30"]',
+        'production', 'old fence', 0);
+"""
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        migrated = FactoryDB(legacy_path)
+        migrated.initialize()
+        try:
+            entries = migrated.list_fence_audit_log()
+            self.assertEqual([entry.action.value for entry in entries], ["fence"])
+            self.assertEqual(entries[0].lease_id, "")
+            self.assertEqual(entries[0].detail, {})
+            # The widened CHECK admits the edit action the rebuild introduced.
+            migrated._conn().execute(
+                "INSERT INTO fence_audit_log "
+                "(ts, action, actor, node_ids_json, workload, reason, forced, lease_id) "
+                "VALUES ('2026-12-12T00:00:00Z', 'edit', 'operator', '[]', "
+                "'production', 'amend', 0, 'fence-1')"
+            )
+        finally:
+            migrated.close()
+        raw = sqlite3.connect(str(legacy_path))
+        try:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                raw.execute("UPDATE fence_audit_log SET reason = 'rewritten'")
+        finally:
+            raw.close()
+
     def test_append_only_triggers_block_audit_tampering(self) -> None:
         self._seed_nodes()
         self.db.create_lease(
@@ -2194,7 +2244,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 26)
+            self.assertEqual(SCHEMA_VERSION, 27)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2556,7 +2606,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 26)
+        self.assertEqual(SCHEMA_VERSION, 27)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -2651,7 +2701,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 26)
+            self.assertEqual(SCHEMA_VERSION, 27)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
@@ -2730,7 +2780,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 26)
+            self.assertEqual(SCHEMA_VERSION, 27)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
@@ -2767,7 +2817,7 @@ class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 26)
+        self.assertEqual(SCHEMA_VERSION, 27)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -2822,7 +2872,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 26)
+            self.assertEqual(SCHEMA_VERSION, 27)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"
