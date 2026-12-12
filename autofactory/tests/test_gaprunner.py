@@ -19,13 +19,16 @@ from autofactory.gaprunner import (
     MAX_START_ATTEMPTS,
     MAX_TRANSPORT_RETRIES,
     cutover_now,
+    _close,
     reconcile,
 )
 from autofactory.leases import LeaseManager
 from autofactory.models import (
     ConflictError,
+    Gap,
     GapAuditAction,
     GapState,
+    Lease,
     LeasePurpose,
 )
 from autofactory.ssh import SSHResult
@@ -989,6 +992,35 @@ class RecipeCutoverTests(GapRunnerTestBase):
         return hashlib.sha256(payload).hexdigest()
 
     def _recipe_handler(self, node, command: str, _stdin):
+        # The carrying proof runs on the head before every recipe start: this
+        # fixture's head clone carries whatever revision the fence records.
+        if "__REGISTRY_SYNC__" in command:
+            return SSHResult(
+                node.host, command, 0,
+                "__REGISTRY_SYNC__\nstate=present\n"
+                "path=/home/op/.cache/sparkrun/registries/littlecedar\n"
+                "sparkrun=yes\nbranch=main\nhead=" + "a" * 40 + "\ndirty=0\nfirst=\n",
+                "",
+            )
+        if command.startswith("sparkrun list ") and "--json" in command:
+            fence = self.db.get_lease("fence-recipe")
+            spec = fence.workload_spec if fence is not None else {}
+            ref = str(spec.get("name") or "")
+            path = (
+                "/home/op/.cache/sparkrun/registries/littlecedar/"
+                f"{spec.get('recipe') or ''}"
+            )
+            return SSHResult(
+                node.host, command, 0, json.dumps([{"name": ref, "path": path}]), ""
+            )
+        if command.startswith("sha256sum -- "):
+            fence = self.db.get_lease("fence-recipe")
+            spec = fence.workload_spec if fence is not None else {}
+            return SSHResult(
+                node.host, command, 0,
+                f"{spec.get('recipe_revision') or ''}  x\n",
+                "",
+            )
         if command.startswith("sparkrun stop "):
             self.stops.append(command)
             self.serving.discard("serve")
@@ -1132,6 +1164,151 @@ class RecipeCutoverTests(GapRunnerTestBase):
             self.assertEqual(lease.pending_cutover["cluster"], "WOPR")
         finally:
             reopened.close()
+class RegistryGateTests(GapRunnerTestBase):
+    """A sparkrun start is gated on the head's clone carrying the recorded recipe."""
+
+    REF = "@littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+    CLONE = "/home/red/.cache/sparkrun/registries/littlecedar"
+    RECIPE = f"{CLONE}/recipes/ds4/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml"
+    SHA = "1" * 64
+    OTHER = "2" * 64
+
+    def _lease(self, revision: str | None) -> Lease:
+        spec: dict[str, Any] = {
+            "kind": "sparkrun",
+            "name": self.REF,
+            "stop": f"sparkrun stop {self.REF}",
+            "gone_check": f"sparkrun status | grep -qF -- {self.REF} && exit 1; exit 0",
+            "start": f"sparkrun run {self.REF}",
+            "healthy_check": f"sparkrun status | grep -qF -- {self.REF}",
+        }
+        if revision is not None:
+            spec["recipe_revision"] = revision
+        return Lease(
+            id="fence-recipe",
+            item_id=None,
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=(NODE,),
+            permanent=True,
+            workload="production-serve",
+            workload_spec=spec,
+            reason="keeps the serve",
+        )
+
+    def _gap_closing(self) -> Gap:
+        gap = self._gap()
+        self.db.set_gap_state(gap.id, GapState.CLOSING)
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        return updated
+
+    def _head(self, *, listing: str = "[]", sha: str = "", probe: str = "") -> None:
+        def handler(node, command, stdin_text):
+            if "__REGISTRY_SYNC__" in command:
+                return SSHResult(
+                    node.host, command, 0,
+                    probe
+                    or "__REGISTRY_SYNC__\nstate=present\n"
+                    f"path={self.CLONE}\nsparkrun=yes\nbranch=main\n"
+                    f"head={'a' * 40}\ndirty=0\nfirst=\n",
+                    "",
+                )
+            if "sparkrun list" in command:
+                return SSHResult(node.host, command, 0, listing, "")
+            if "sha256sum" in command:
+                return SSHResult(node.host, command, 0, sha, "")
+            return None
+
+        self.transport.handlers.insert(0, handler)
+
+    def _close(self, gap: Gap, lease: Lease) -> str:
+        return _close(
+            self.db, self.transport, gap, lease, WINDOW[1] + 100,
+            sleep_fn=lambda _s: None,
+        )
+
+    def _started(self) -> bool:
+        return any(
+            f"sparkrun run {self.REF}" in command
+            for command in self.transport.all_commands()
+        )
+
+    def test_a_mismatched_revision_refuses_before_the_start_with_both_shas(self) -> None:
+        self._head(
+            listing=json.dumps([{"name": self.REF, "path": self.RECIPE}]),
+            sha=f"{self.OTHER}  {self.RECIPE}\n",
+        )
+        gap = self._gap_closing()
+
+        outcome = self._close(gap, self._lease(self.SHA))
+
+        self.assertEqual(outcome, "failed")
+        self.assertFalse(self._started())
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIs(updated.state, GapState.CLOSING)
+        self.assertEqual(updated.start_attempts, 1)
+        self.assertIn(f"recorded=sha256:{self.SHA[:16]}", updated.last_error)
+        self.assertIn(f"found=sha256:{self.OTHER[:16]}", updated.last_error)
+        self.assertIn(self.RECIPE, updated.last_error)
+        failed = [
+            entry
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action is GapAuditAction.CLOSE_FAILED
+        ]
+        self.assertEqual(len(failed), 1)
+        self.assertIn("recipe-revision-mismatch", failed[0].detail)
+        self.assertIn(f"attempt 1/{MAX_START_ATTEMPTS}", failed[0].detail)
+
+    def test_a_missing_revision_refuses_without_touching_the_head(self) -> None:
+        gap = self._gap_closing()
+
+        outcome = self._close(gap, self._lease(None))
+
+        self.assertEqual(outcome, "failed")
+        self.assertFalse(self._started())
+        self.assertFalse(
+            any("__REGISTRY_SYNC__" in command for command in self.transport.all_commands())
+        )
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIn("recipe-revision-missing", updated.last_error)
+
+    def test_an_unreadable_head_refuses_the_start(self) -> None:
+        def unreachable(node, command, stdin_text):
+            if "__REGISTRY_SYNC__" in command:
+                return SSHResult(
+                    node.host, command, None, "", "",
+                    transport_error="ssh: connect to host timed out",
+                )
+            return None
+
+        self.transport.handlers.insert(0, unreachable)
+        gap = self._gap_closing()
+
+        outcome = self._close(gap, self._lease(self.SHA))
+
+        self.assertEqual(outcome, "failed")
+        self.assertFalse(self._started())
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIn("registry-clone-unreadable", updated.last_error)
+
+    def test_a_carried_recipe_lets_the_start_proceed(self) -> None:
+        self._head(
+            listing=json.dumps([{"name": self.REF, "path": self.RECIPE}]),
+            sha=f"{self.SHA}  {self.RECIPE}\n",
+        )
+        gap = self._gap_closing()
+
+        outcome = self._close(gap, self._lease(self.SHA))
+
+        self.assertEqual(outcome, "closed")
+        self.assertTrue(self._started())
+        closed = self.db.get_gap(gap.id)
+        assert closed is not None
+        self.assertIs(closed.state, GapState.IDLE)
 
 
 if __name__ == "__main__":

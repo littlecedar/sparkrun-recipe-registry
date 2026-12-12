@@ -210,6 +210,20 @@ launcher silently ignored `--serve-debug acceptance` and the campaign still repo
 refreshing the clone on all three hosts (the head and both serving nodes) is what engaged the instrument. This
 applies to any shared-mod edit a boot must pick up, not only to a pin bump.
 
+**The scheduled `registry_sync` task keeps those clones current, and a fence start proves the
+recipe.** Seeded every ten minutes (`[registry_sync] registries = ["littlecedar"]`, `branch`,
+`interval_s`), it fast-forwards each configured clone on the head and — when one already exists — on
+the daemon host through a private ref, deepening a shallow clone in bounded rounds before it calls a
+refusal; a dirty, detached or locally-diverged clone is refused with its sha and nothing is written.
+One `registry_sync.synced` fact per pass is the history, and `watch` reports a clone that cannot
+serve as `registry_freshness`. A `kind = "sparkrun"` fence start is gated on content, never a
+timestamp: the head, as the start's own ssh user and environment, must list exactly one entry for
+the fence's `@littlecedar/…` ref inside `~/.cache/sparkrun/registries/<name>`, and that file's
+sha256 must equal the fence's recorded `recipe_revision` (`registry-clone-unreadable` /
+`recipe-absent` / `recipe-ambiguous` / `recipe-revision-missing` / `recipe-revision-mismatch`).
+A commit to a pinned recipe therefore blocks that fence's next start until the fence is re-pinned
+with the new sha; the watch `warn` names it, and the re-pin is one fence edit.
+
 **And extend that to the pin itself: commit before you boot, re-tag after a pull.** Two ways a bump
 campaign silently measures the previous engine, both hit on 2026-10-22. (1) `docker pull
 repo:tag@sha256:…` stores the image **untagged** — a peer's `docker image prune` on the shared fleet

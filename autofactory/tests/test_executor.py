@@ -105,6 +105,46 @@ class ExecutorStagingAndSafetyTests(unittest.TestCase):
             with self.assertRaises(StagingError):
                 ex._cleanup_remote_stage_dir("/tmp/other")
 
+    def test_a_dirty_head_registry_clone_refuses_the_staging(self) -> None:
+        """A clone the sync policy will not touch stops the boot, with the reason."""
+        ssh = FakeSSHTransport(self.fleet)
+        removed: list[str] = []
+        clone = "/home/op/.cache/sparkrun/registries/littlecedar"
+
+        def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if "__REGISTRY_SYNC__" in cmd:
+                return SSHResult(
+                    node.host, cmd, 0,
+                    "__REGISTRY_SYNC__\nstate=present\n"
+                    f"path={clone}\nsparkrun=yes\nbranch=main\nhead={'a' * 40}\n"
+                    "dirty=2\nfirst= M a.py; M b.py;\n",
+                    "",
+                )
+            if cmd.startswith("rm -rf -- "):
+                removed.append(shlex.split(cmd)[-1])
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh.add_handler(_handle)
+        ex = ArmExecutor(self.fleet, ssh)
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "repo"
+            _make_sample_workspace(ws, mods_yaml="mods:\n  - @littlecedar/mods/drop-caches\n")
+            req = ExecutionRequest(
+                run_id="run-dirty-clone",
+                repo_dir=ws,
+                recipe_rel_path="recipes/qwen4/test-arm.yaml",
+                target_nodes=(self.fleet.node_by_id("node-31"),),
+                local_receipt_dir=Path(td) / "receipts",
+            )
+
+            with self.assertRaises(StagingError) as caught:
+                ex.stage_run_bundle(req)
+
+        self.assertIn("dirty:2 paths", str(caught.exception))
+        self.assertIn("/home/op/.local/share/autofactory-stage/run-dirty-clone", removed)
+
     def test_vllm_max_num_seqs_is_a_serving_cap_not_a_slot_grant(self) -> None:
         """vLLM bounds concurrency with max_num_seqs; the launch guard sees only parallel."""
         recipe = (
@@ -123,15 +163,28 @@ class ExecutorStagingAndSafetyTests(unittest.TestCase):
         self.assertEqual(meta.max_num_seqs, 10)
 
     def test_unmerged_shared_mod_override_rewrites_staged_only_and_cleans_up_on_failure(self) -> None:
-        """Negative control: unmerged shared mod is staged locally without mutating workstation YAML; merged triggers registry update; failure still cleans remote stage dir."""
+        """Negative control: unmerged shared mod is staged locally without mutating workstation YAML; merged refreshes the head clone; failure still cleans remote stage dir."""
         ssh = FakeSSHTransport(self.fleet)
-        registry_updates: list[str] = []
+        sync_commands: list[str] = []
         removed_stage_dirs: list[str] = []
+        tip = "a" * 40
+        clone = "/home/op/.cache/sparkrun/registries/littlecedar"
 
         def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
-            if "registry update" in cmd:
-                registry_updates.append(cmd)
-                return SSHResult(node.host, cmd, 0, "updated\n", "")
+            if "__REGISTRY_SYNC__" in cmd:
+                sync_commands.append(cmd)
+                return SSHResult(
+                    node.host, cmd, 0,
+                    "__REGISTRY_SYNC__\nstate=present\n"
+                    f"path={clone}\nsparkrun=yes\nbranch=main\nhead={tip}\ndirty=0\nfirst=\n",
+                    "",
+                )
+            if "refs/autofactory/registry-sync/main" in cmd and " fetch " in cmd:
+                sync_commands.append(cmd)
+                return SSHResult(node.host, cmd, 0, "", "")
+            if "rev-parse --verify refs/autofactory/registry-sync/main" in cmd:
+                sync_commands.append(cmd)
+                return SSHResult(node.host, cmd, 0, tip + "\n", "")
             if "__DIR_PROBE_DONE__" in cmd:
                 return SSHResult(node.host, cmd, 0, "__DIR_PROBE_DONE__\n", "")
             if cmd.startswith("rm -rf -- "):
@@ -191,9 +244,12 @@ class ExecutorStagingAndSafetyTests(unittest.TestCase):
 
             # Workstation clone YAML MUST remain completely untouched!
             self.assertEqual(recipe_path.read_text(encoding="utf-8"), before_disk_yaml)
-            # Merged shared mod triggered `sparkrun registry update littlecedar`.
-            self.assertEqual(len(registry_updates), 1)
-            self.assertIn("registry update littlecedar", registry_updates[0])
+            # Merged shared mod refreshed the head clone through the sync ladder.
+            self.assertTrue(any("__REGISTRY_SYNC__" in c for c in sync_commands))
+            fetches = [c for c in sync_commands if " fetch " in c]
+            self.assertEqual(len(fetches), 1)
+            self.assertIn("refs/autofactory/registry-sync/main", fetches[0])
+            self.assertFalse(any("registry update" in c for c in ssh.all_commands()))
 
             # Zero SSH commands referenced any synced head repo checkout.
             for raw_cmd in ssh.all_commands():

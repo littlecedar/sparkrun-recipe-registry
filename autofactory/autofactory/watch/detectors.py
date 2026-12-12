@@ -627,6 +627,124 @@ def shared_checkout_off_main(snapshot: dict[str, Any]) -> list[Finding]:
     ]
 
 
+def registry_freshness(snapshot: dict[str, Any]) -> list[Finding]:
+    """A configured registry clone that cannot serve, and a fence the gate refuses.
+
+    Both arms are content-based — the live clone probe and the last sync fact,
+    never a timestamp.  One subject per registry and target and one per fence,
+    so one registry's failure never hides another's.
+    """
+    state = snapshot.get("registry_freshness")
+    if not isinstance(state, dict):
+        return []
+    out: list[Finding] = []
+    fact = state.get("fact") if isinstance(state.get("fact"), dict) else {}
+    recorded: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in (fact.get("targets") if isinstance(fact, dict) else None) or []:
+        if isinstance(entry, dict):
+            recorded[(str(entry.get("registry") or ""), str(entry.get("kind") or ""))] = entry
+    live: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in state.get("targets") or []:
+        if isinstance(entry, dict):
+            live[(str(entry.get("registry") or ""), str(entry.get("kind") or ""))] = entry
+    registries = [str(name) for name in state.get("registries") or []]
+    for registry in registries:
+        if not any(key[0] == registry for key in recorded):
+            out.append(
+                Finding(
+                    "registry_freshness",
+                    "critical",
+                    f"registry_freshness:{registry}:sync",
+                    "no-fact",
+                    {
+                        "registry": registry,
+                        "reason": (
+                            "no registry_sync fact names this registry yet; "
+                            "nothing has proven its clones current"
+                        ),
+                    },
+                )
+            )
+        for kind in ("head", "local"):
+            probe = live.get((registry, kind))
+            fact_row = recorded.get((registry, kind))
+            if probe is None and fact_row is None:
+                continue
+            severity = ""
+            reason = ""
+            if probe is not None:
+                probe_state = str(probe.get("state") or "")
+                if probe_state == "absent":
+                    severity, reason = "critical", f"no clone at {probe.get('path') or '?'}"
+                elif probe_state != "present":
+                    severity, reason = "critical", (
+                        f"clone unreadable at {probe.get('path') or '?'}"
+                    )
+                elif probe.get("detached"):
+                    severity, reason = "critical", "clone is on a detached HEAD"
+                elif int(probe.get("dirty") or 0) > 0:
+                    severity, reason = "critical", (
+                        f"{int(probe.get('dirty') or 0)} tracked path(s) modified"
+                    )
+            if not severity and fact_row is not None:
+                outcome = str(fact_row.get("outcome") or "")
+                if outcome not in {"ok", "in_sync"}:
+                    severity = "critical"
+                    reason = f"last sync {outcome}: {fact_row.get('detail') or ''}".strip()
+            if not severity:
+                continue
+            source = probe or fact_row or {}
+            evidence = {
+                "registry": registry,
+                "kind": kind,
+                "host": str(source.get("host") or ""),
+                "path": str(source.get("path") or ""),
+                "outcome": str((fact_row or {}).get("outcome") or source.get("state") or ""),
+                "head": str(source.get("head") or ""),
+                "origin": str((fact_row or {}).get("origin") or ""),
+                "behind_by": int((fact_row or {}).get("behind_by") or 0),
+                "dirty": int(source.get("dirty") or 0),
+                "reason": reason,
+            }
+            out.append(
+                Finding(
+                    "registry_freshness",
+                    severity,
+                    f"registry_freshness:{registry}:{kind}",
+                    f"{evidence['outcome']}|{evidence['head'][:12]}|{evidence['dirty']}",
+                    evidence,
+                )
+            )
+    for fence in state.get("fences") or []:
+        if not isinstance(fence, dict):
+            continue
+        outcome = str(fence.get("outcome") or "")
+        if outcome in {"", "carried"}:
+            continue
+        recorded_sha = str(fence.get("recipe_revision") or "")
+        found = str(fence.get("found") or "")
+        out.append(
+            Finding(
+                "registry_freshness",
+                "critical"
+                if outcome in {"recipe-revision-missing", "registry-clone-unreadable"}
+                else "warn",
+                f"registry_freshness:fence:{fence.get('fence_id')}",
+                f"{outcome}|{recorded_sha[:12]}|{found[:12]}",
+                {
+                    "fence_id": str(fence.get("fence_id") or ""),
+                    "ref": str(fence.get("ref") or ""),
+                    "outcome": outcome,
+                    "path": str(fence.get("path") or ""),
+                    "recipe_revision": recorded_sha,
+                    "found": found,
+                    "reason": str(fence.get("detail") or outcome),
+                },
+            )
+        )
+    return out
+
+
 def flaky_gate(snapshot: dict[str, Any]) -> list[Finding]:
     """A job that failed and then passed for the same head is a flake."""
     data = snapshot.get("flaky_gate")
@@ -1314,6 +1432,7 @@ DETECTORS = (
     aged_gate,
     capacity,
     shared_checkout_off_main,
+    registry_freshness,
     flaky_gate,
     log_run_fatal,
     log_signature_recurring,

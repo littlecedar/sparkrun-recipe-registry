@@ -33,6 +33,7 @@ from autofactory.autonomy import (
 from autofactory.config import (
     FactoryConfig,
     GcConfig,
+    RegistrySyncConfig,
     RepoSyncConfig,
     SelfDeployConfig,
     TroubleshootingConfig,
@@ -685,6 +686,9 @@ class FactoryRuntime:
             started_at=self._started_at,
             gc=getattr(self.cfg.app, "gc", GcConfig()),
             repo_sync=getattr(self.cfg.app, "repo_sync", RepoSyncConfig()),
+            registry_sync=getattr(
+                self.cfg.app, "registry_sync", RegistrySyncConfig()
+            ),
             paused=lambda: self.scheduler.paused,
             self_deploy=getattr(scheduler_cfg, "self_deploy", SelfDeployConfig()),
             gh_bin=str(getattr(github_cfg, "gh_binary", "gh") or "gh"),

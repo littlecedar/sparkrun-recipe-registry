@@ -57,6 +57,7 @@ from .fleet import (
 from .guardrails import GuardrailError, GuardrailProof, prove_waiver
 from .leases import LeaseManager, StaleLeaseReapReport, is_memory_risky_shape
 from .models import AutofactoryError
+from .registrysync import ensure_current, head_target
 from .ssh import (
     SSHTransport,
     remote_shell_path,
@@ -880,23 +881,26 @@ class ArmExecutor:
                 f"{upload_res.transport_error or upload_res.stderr.strip()}"
             )
 
-        # Refresh head's registry cache when already-merged shared mods are referenced.
+        # Keep the head's registry clone current when already-merged shared mods
+        # are referenced. One policy owns the clone: behind is fast-forwarded,
+        # current is in_sync, and dirty or diverged refuses the staging so no
+        # boot launches stale shared content.
         if uses_merged:
-            env_prefix = pinned_sparkrun_env_prefix(self._fleet_config)
-            upd_cmd = (
-                f"{env_prefix}; {shlex.quote(self._sparkrun_bin)} registry update "
-                f"{shlex.quote(request.registry_name)}"
+            target = head_target(
+                self._fleet_config,
+                request.registry_name,
+                self._transport,
+                sparkrun_bin=self._sparkrun_bin,
             )
-            assert_no_head_repo_reference(upd_cmd)
-            upd_res = self._transport.run_head(upd_cmd, timeout=90.0)
-            if not upd_res.ok:
+            fact = ensure_current(target)
+            if fact["outcome"] not in {"ok", "in_sync"}:
                 try:
                     self._cleanup_remote_stage_dir(remote_stage_dir)
                 except Exception:
                     pass
                 raise StagingError(
-                    f"sparkrun registry update {request.registry_name} failed on head: "
-                    f"{upd_res.transport_error or upd_res.stderr.strip() or upd_res.stdout.strip()}"
+                    f"registry clone {fact['path'] or request.registry_name} on head "
+                    f"is not current: {fact['outcome']} {fact['detail']}".strip()
                 )
 
         remote_recipe_path = f"{remote_stage_dir}/{recipe_posix.as_posix()}"

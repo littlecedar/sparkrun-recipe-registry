@@ -303,6 +303,7 @@ into one run, and failures back off 60 s doubling up to the interval.
 | `gap-sweep` | 60s | `run_gap_sweep` autofactory/scheduled.py::run_gap_sweep | gaprunner.reconcile: open/close fence windows, restart workloads | no | yes |
 | `gc-sweep` | 3600s | `run_gc_sweep` autofactory/gc.py::run_gc_sweep | gc.run_gc_sweep: dismiss cards, expire receipts | no | no |
 | `recipe-updates` | 86400s | `run_recipe_updates` autofactory/scheduled.py::run_recipe_updates | pipeline.updates census: recipe lint + omp updates turn | yes | no |
+| `registry_sync` | 600s | `run_registry_sync` autofactory/registrysync.py::run_registry_sync | registrysync.run_registry_sync: fast-forward the registry clones | no | yes |
 | `repo_sync` | 600s | `run_repo_sync` autofactory/reposync.py::run_repo_sync | reposync.run_repo_sync: fast-forward the shared clone | no | no |
 | `self-deploy` | 300s | `run_self_deploy` autofactory/selfdeploy.py::run_self_deploy | selfdeploy.run_self_deploy: deploy while the queue is paused | no | no |
 | `spend-rollups` | 300s | `run_spend_rollups` autofactory/scheduled.py::run_spend_rollups | spend.rollup_tick: refresh open and missing closed spend buckets | no | no |
@@ -575,6 +576,10 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[repo_sync]` | `enabled` | `False` | Enable the repo_sync task |
 | `[repo_sync]` | `remote` | `origin` | Remote to fetch |
 | `[repo_sync]` | `branch` | `main` | Branch to fast-forward to |
+| `[registry_sync]` | `enabled` | `True` | Enable the registry_sync task (re-applied at start) |
+| `[registry_sync]` | `registries` | `["littlecedar"]` | Registry clones to keep current on each launch host |
+| `[registry_sync]` | `branch` | `main` | Branch the clones fast-forward to |
+| `[registry_sync]` | `interval_s` | `600` | Sync cadence at first seed (floor 60 s) |
 | `[cluster]` | `name` | required | Cluster name |
 | `[cluster]` | `ssh_user` | required | SSH user on every node |
 | `[cluster]` | `head_node_id` | required | Node id that is the head |

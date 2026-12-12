@@ -654,6 +654,62 @@ existing `shared_checkout_off_main` finding already reports a clone left on anot
 carrying tracked modifications, and being merely behind is the state this task corrects rather
 than an alarm.
 
+## 6e-bis. Keeping the registry clones current (`registry_sync`)
+
+A `@<registry>/…` ref resolves from that registry's per-host clone
+(`~/.cache/sparkrun/registries/<name>`), and the manifest pins no commit, so a clone is whatever
+that host last fetched. `registry_sync` is a seeded scheduled task (600 s interval, 120 s timeout)
+that fast-forwards each configured clone on **both** launch hosts — the head, which runs a fence's
+`sparkrun run`, and the daemon host, whose in-process listings read it. It ships **on**; a host
+changes the list in its untracked `config.toml`:
+
+```toml
+[registry_sync]
+enabled = true
+registries = ["littlecedar"]  # names only; the head's registries.yaml is remote
+branch = "main"
+interval_s = 600
+```
+
+`registries` is a non-empty list of registry names (`^[A-Za-z0-9][A-Za-z0-9_.-]*$`), deduped in
+order. An empty list or an impossible name is a config error; an unknown name is not — existence is
+proven per target at sync time, where sparkrun's own `registry update <name>` refuses it and the
+target records `unknown-registry:<name>@<host>`. `enabled` is re-applied to the task row at every
+daemon start. The daemon host's clone is synced only when it already exists, so no cache is
+populated on a machine that never read one.
+
+Each pass probes the clone (path, branch, HEAD, tracked dirt), creates an absent one through
+`sparkrun registry update <name>`, and otherwise fetches `branch` into
+`refs/autofactory/registry-sync/<branch>` and fast-forwards with `git merge --ff-only`. A shallow
+clone cannot prove ancestry, so a refused merge is retried after `fetch --deepen=500` (up to eight
+rounds) and then `fetch --unshallow`; only then is a refusal reported. There is no reset, checkout,
+stash, clean or force anywhere in this task:
+
+| detail | meaning |
+| --- | --- |
+| `dirty:<n> paths (…)` | tracked paths modified; HEAD and worktree untouched |
+| `detached:<sha>` | HEAD is detached; nothing written |
+| `diverged: head=<sha> tip=<sha> ahead=<n> behind=<n>` | a local commit or a rewritten remote |
+| `fetch-failed` / `create-failed` / `merge-failed` / `switch-failed` | the call failed; nothing applied |
+| `unknown-registry:<name>@<host>` | the target's own `registries.yaml` has no such name |
+
+A whole pass is `ok`, `in_sync`, `refused` (a deliberate safe no-op) or `failed`; the worst target
+wins and the detail lists every target. One `registry_sync.synced` event per pass carries the fact
+per registry per host (`head`, `origin`, `behind_by`, `advanced`, `dirty`, `outcome`); `watch`
+reports a clone that cannot serve as `registry_freshness` (critical: missing, unreadable, detached,
+dirty, diverged or never synced; warn: a fence's recipe is absent or at a different revision). The
+finding is inert — its repair is the task row, a re-pin, or Run now, not a resolver turn.
+
+**The fence start is gated on content.** Before a `kind = "sparkrun"` fence start, the head — as
+the start's own ssh user and environment, no `HOME` override — must show `$p/.git`, list exactly
+one entry whose name is the fence's `@<registry>/<name>` ref with its path under `$p/`, and that
+file's `sha256sum` must equal the fence's recorded `recipe_revision`. Refusals are distinct and
+fail closed: `registry-clone-unreadable` (head unreachable, `sparkrun` not on the start's PATH, no
+`.git`, unreadable path), `recipe-absent`, `recipe-ambiguous`, `recipe-revision-missing`,
+`recipe-revision-mismatch` (both shas named). The proof never reads the daemon host's clone, and it
+runs for the ref's registry whether or not that registry is listed in `[registry_sync]`. A commit
+to a pinned recipe therefore blocks that fence's next start until the fence records the new sha.
+
 ## 6f. Self-deploy while the queue is paused (`self-deploy`)
 
 A paused queue with a pending update deploys itself: the seeded `self-deploy` scheduled task

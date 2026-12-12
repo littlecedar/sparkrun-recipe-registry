@@ -53,6 +53,7 @@ from autofactory.models import (
     LeasePurpose,
     NotFoundError,
 )
+from autofactory.registrysync import fence_recipe_ref, recipe_carrying_proof
 from autofactory.ssh import SSHTransport
 
 LOGGER = logging.getLogger(__name__)
@@ -159,6 +160,25 @@ def _start_gate(
         return None, recipe_status(repo_dir, spec)
     except RecipeGate as exc:
         return _fail(f"cutover-pending: {CUTOVER_GATE_TEXT}: {exc.detail}"), None
+def _registry_gate(transport: SSHTransport, fence: Lease) -> StepResult | None:
+    """Refuse a sparkrun start until the head's clone carries the recorded recipe.
+
+    The proof runs on the head, as the start's own ssh user and environment; an
+    unreadable head is a refusal, never a pass.
+    """
+    spec = fence.workload_spec
+    if str(spec.get("kind") or "") != "sparkrun":
+        return None
+    ref = fence_recipe_ref(spec)
+    if not ref:
+        return None  # a bare task id names no registry recipe
+    proof = recipe_carrying_proof(
+        transport, ref, str(spec.get("recipe_revision") or "")
+    )
+    if proof.ok:
+        return None
+    detail = f"path={proof.path} {proof.detail}" if proof.path else proof.detail
+    return _fail(f"registry-gate:{proof.outcome}: {detail}")
 
 
 def _sparkrun_identity(fence: Lease, spec: dict[str, Any]) -> tuple[str, str] | str:
@@ -607,9 +627,11 @@ def _close(
         _record_drain_once(db, gap, loans, now)
         return "draining"
 
-    outcome = start_workload(
-        transport, fence, fence.workload_spec, repo_dir=repo_dir, sleep_fn=sleep_fn
-    )
+    outcome = _registry_gate(transport, fence)
+    if outcome is None:
+        outcome = start_workload(
+            transport, fence, fence.workload_spec, repo_dir=repo_dir, sleep_fn=sleep_fn
+        )
     if outcome.ok:
         db.set_gap_state(
             gap.id,

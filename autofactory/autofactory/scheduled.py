@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from autofactory.config import GcConfig, RepoSyncConfig, SelfDeployConfig
+from autofactory.config import GcConfig, RegistrySyncConfig, RepoSyncConfig, SelfDeployConfig
 from autofactory.db import FactoryDB
 
 LOGGER = logging.getLogger(__name__)
@@ -66,6 +66,13 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
     # shared clone close to main. Off until a host sets ``[repo_sync] enabled``.
     "repo_sync": {
         "title": "Fast-forward the shared working clone",
+        "interval_s": 600,
+        "timeout_s": 120,
+    },
+    # Ten minutes: the fence gate proves content on the head, and a clone older
+    # than one cadence is a re-pin waiting to refuse.
+    "registry_sync": {
+        "title": "Keep the configured registry clones current",
         "interval_s": 600,
         "timeout_s": 120,
     },
@@ -126,6 +133,8 @@ class ScheduledContext:
     gc: GcConfig = GcConfig()
     # The operator clone the ``repo_sync`` task fast-forwards; disabled by default.
     repo_sync: RepoSyncConfig = RepoSyncConfig()
+    # The registry clones the ``registry_sync`` task keeps current on every host.
+    registry_sync: RegistrySyncConfig = RegistrySyncConfig()
     # The scheduler's live pause state, for the paused-queue self-deploy.
     paused: Callable[[], bool] = lambda: False
     self_deploy: SelfDeployConfig = SelfDeployConfig()
@@ -228,10 +237,12 @@ def handler_registry() -> dict[str, Handler]:
     """Registered handlers, imported late so a handler module can import these types."""
     from autofactory.deploycheck import HANDLERS
     from autofactory.gc import HANDLERS as GC_HANDLERS
+    from autofactory.registrysync import HANDLERS as REGISTRY_SYNC_HANDLERS
     from autofactory.reposync import HANDLERS as REPO_SYNC_HANDLERS
     from autofactory.selfdeploy import HANDLERS as SELF_DEPLOY_HANDLERS
 
-    return {**HANDLERS, **GC_HANDLERS, **REPO_SYNC_HANDLERS, **SELF_DEPLOY_HANDLERS,
+    return {**HANDLERS, **GC_HANDLERS, **REPO_SYNC_HANDLERS,
+            **REGISTRY_SYNC_HANDLERS, **SELF_DEPLOY_HANDLERS,
             "discovery": run_discovery,
             "recipe-updates": run_recipe_updates, "watch": run_watch,
             "gap-sweep": run_gap_sweep, "spend-rollups": run_spend_rollups}
@@ -272,13 +283,16 @@ class ScheduledTaskRunner:
     def ensure_seeded(self) -> list[str]:
         """Insert the seed rows whose handlers exist.
 
-        Operator edits stick, with two exceptions: ``repo_sync``'s and
-        ``self-deploy``'s enabled flags are re-applied from their config sections,
-        because those keys are the host's opt-in/opt-out.
+        Operator edits stick, with one exception: the enabled flags of the tasks
+        whose config section is the host's opt-in/opt-out (``repo_sync``,
+        ``self-deploy``, ``registry_sync``) are re-applied from that section.
         """
         created: list[str] = []
         available = self._registry()
         repo_sync_cfg = getattr(self._ctx, "repo_sync", None) or RepoSyncConfig()
+        registry_sync_cfg = (
+            getattr(self._ctx, "registry_sync", None) or RegistrySyncConfig()
+        )
         self_deploy_cfg = getattr(self._ctx, "self_deploy", None) or SelfDeployConfig()
         for name, spec in TASK_SPECS.items():
             if name not in available:
@@ -297,6 +311,9 @@ class ScheduledTaskRunner:
             if name == "self-deploy":
                 interval_s = max(MIN_INTERVAL_S, int(self_deploy_cfg.interval_s))
                 enabled = self_deploy_cfg.enabled
+            if name == "registry_sync":
+                interval_s = max(MIN_INTERVAL_S, int(registry_sync_cfg.interval_s))
+                enabled = registry_sync_cfg.enabled
             created_row = self._db.ensure_scheduled_task(
                 name,
                 str(spec["title"]),
@@ -306,7 +323,7 @@ class ScheduledTaskRunner:
             )
             if created_row:
                 created.append(name)
-            elif name in {"repo_sync", "self-deploy"}:
+            elif name in {"repo_sync", "self-deploy", "registry_sync"}:
                 row = self._db.get_scheduled_task(name)
                 if row is not None and bool(row.enabled) != enabled:
                     self._db.set_scheduled_task_enabled(name, enabled=enabled, actor="config")
