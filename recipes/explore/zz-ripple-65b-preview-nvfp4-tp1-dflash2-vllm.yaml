@@ -1,11 +1,11 @@
 recipe_version: "2"
 model: ricursiveAI/Ripple-65B-Preview-NVFP4
 model_revision: b4b4e36de43b5401f95c8e467cb3d1a355fd1e9f
-# Same engine pin as the no-drafter twin: vLLM >= 0.33.0 (nightly, cu130) is
-# the only image that carries `ricursive` (vllm-project/vllm#65745), the
-# `dflash` speculative method and the `ripple` parsers. Digest resolved
-# 2026-11-08 from Docker Hub; manifest list, linux/arm64 child `sha256:0d69205f…`.
-container: vllm/vllm-openai:nightly@sha256:390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7
+# Newer engine pin than the no-drafter twin (still 390a656b…): vLLM >= 0.33.0
+# (nightly, cu130) is the only image that carries `ricursive`
+# (vllm-project/vllm#65745), the `dflash` speculative method and the `ripple`
+# parsers. Digest re-resolved 2026-12-11 from Docker Hub (manifest list).
+container: vllm/vllm-openai:nightly@sha256:61491ab159c9dfb39994afc38e6994804bd849a2def3430406f630ba375559dc
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
