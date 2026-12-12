@@ -9,6 +9,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- An interrupted gap open retries inside its live window instead of dying for the duration. A step
+  whose ssh transport never answered (`SSHResult.no_probe`: exit 255, timeout — a deploy restart
+  killing the in-flight command is the live case) records the failure with its attempt count and
+  retries up to five times at `60 s x attempt` backoff; the audit's per-window uniqueness now
+  exempts `failed`, so every attested attempt is a visible row with its reason. A real refusal
+  (survivors, unprobeable node, unreadable status, non-zero stop/start, unhealthy) still keeps the
+  window closed. Schema v28 adds `last_retryable`/`last_attempt_at` to `fence_gaps`.
 - A fence's recorded workload name, checks and commands are editable in place. `PATCH
   /api/fences/<id>` accepts only `name`, `start_command`, `stop_command`, `gone_check`,
   `healthy_check` and `reason` (plus the audit `actor`), refuses every placement field by name

@@ -88,7 +88,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -454,7 +454,9 @@ CREATE TABLE IF NOT EXISTS fence_gaps (
   window_opened_at TEXT NOT NULL DEFAULT '',
   window_closed_at TEXT NOT NULL DEFAULT '',
   last_error TEXT NOT NULL DEFAULT '',
-  start_attempts INTEGER NOT NULL DEFAULT 0
+  start_attempts INTEGER NOT NULL DEFAULT 0,
+  last_retryable INTEGER NOT NULL DEFAULT 0 CHECK(last_retryable IN (0,1)),
+  last_attempt_at REAL NOT NULL DEFAULT 0
 );
 
 -- At most one in-flight window per fence. A finished or cancelled gap is
@@ -495,11 +497,12 @@ BEGIN
   SELECT RAISE(ABORT, 'fence_gap_audit is append-only');
 END;
 
--- One record per lifecycle step per window makes a retried sweep idempotent;
--- loan rows are exempt because one window may lend the node to several jobs.
+-- One record per lifecycle step per window makes a retried sweep idempotent.
+-- Loan rows are exempt because one window may lend the node to several jobs;
+-- failed rows too, because a transport retry is a new attested attempt.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gap_audit_once
   ON fence_gap_audit(gap_id, action, scheduled_start)
-  WHERE scheduled_start IS NOT NULL AND action != 'loan';
+  WHERE scheduled_start IS NOT NULL AND action NOT IN ('loan', 'failed');
 
 """
     + _STAGE_RUNS_TABLE_DDL.replace("{table}", "stage_runs")
@@ -978,6 +981,8 @@ def _row_to_gap(row: sqlite3.Row) -> Gap:
         window_closed_at=row["window_closed_at"],
         last_error=row["last_error"],
         start_attempts=int(row["start_attempts"]),
+        last_retryable=bool(row["last_retryable"]),
+        last_attempt_at=float(row["last_attempt_at"]),
     )
 
 
@@ -1656,8 +1661,23 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE fence_gaps ADD COLUMN start_attempts INTEGER NOT NULL DEFAULT 0"
                 )
+            if "last_retryable" not in gap_cols:
+                c.execute(
+                    "ALTER TABLE fence_gaps ADD COLUMN last_retryable INTEGER NOT NULL DEFAULT 0"
+                )
+            if "last_attempt_at" not in gap_cols:
+                c.execute(
+                    "ALTER TABLE fence_gaps ADD COLUMN last_attempt_at REAL NOT NULL DEFAULT 0"
+                )
             # A database created by the first schema-23 definition still carries
             # the "one non-cancelled gap" index; replace it with the in-flight one.
+            c.execute("DROP INDEX IF EXISTS idx_fence_gap_audit_once")
+            c.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gap_audit_once "
+                "ON fence_gap_audit(gap_id, action, scheduled_start) "
+                "WHERE scheduled_start IS NOT NULL "
+                "AND action NOT IN ('loan', 'failed')"
+            )
             c.execute("DROP INDEX IF EXISTS idx_fence_gaps_live_fence")
             c.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gaps_active_fence "
@@ -1892,6 +1912,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (27, now_iso, "record fence command edits in the fence audit log"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (28, now_iso, "retry a transport-interrupted gap open within its window"),
             )
 
     def close_thread_connection(self) -> None:
@@ -6738,6 +6765,8 @@ class FactoryDB:
         window_closed_at: str | None = None,
         last_error: str | None = None,
         start_attempts: int | None = None,
+        last_retryable: bool | None = None,
+        last_attempt_at: float | None = None,
     ) -> Gap:
         """Move a gap along its lifecycle and record the window it is acting on."""
         state_enum = GapState(state)
@@ -6750,6 +6779,8 @@ class FactoryDB:
             ("window_closed_at", window_closed_at),
             ("last_error", last_error),
             ("start_attempts", start_attempts),
+            ("last_retryable", None if last_retryable is None else int(last_retryable)),
+            ("last_attempt_at", last_attempt_at),
         ):
             if value is not None:
                 assignments.append(f"{column} = ?")

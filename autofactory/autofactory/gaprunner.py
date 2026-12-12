@@ -44,6 +44,10 @@ LOGGER = logging.getLogger(__name__)
 
 # A failed start is retried on later sweeps, but never more than this per window.
 MAX_START_ATTEMPTS = 5
+# A transport interruption (the step never produced an answer) is retried inside
+# the live window at growing delay; a refusal of the workload itself is not.
+MAX_TRANSPORT_RETRIES = 5
+TRANSPORT_RETRY_BASE_S = 60.0
 STOP_TIMEOUT_S = 120.0
 CHECK_TIMEOUT_S = 30.0
 START_TIMEOUT_S = 180.0
@@ -62,6 +66,9 @@ class StepResult:
 
     ok: bool
     detail: str = ""
+    # True only when the step never answered: the ssh transport failed (exit
+    # 255, timeout), so the window may retry instead of staying dead.
+    retryable: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,8 +100,8 @@ def _fence_nodes(transport: SSHTransport, fence: Lease) -> list[NodeConfig] | No
     return out
 
 
-def _fail(reason: str) -> StepResult:
-    return StepResult(False, reason[:DETAIL_LIMIT])
+def _fail(reason: str, *, retryable: bool = False) -> StepResult:
+    return StepResult(False, reason[:DETAIL_LIMIT], retryable=retryable)
 
 
 def _sparkrun_identity(fence: Lease, spec: dict[str, Any]) -> tuple[str, str] | str:
@@ -223,7 +230,10 @@ def stop_workload(
         head = transport.fleet_config.head_node
         stop = transport.run(head, str(spec["stop"]), timeout=STOP_TIMEOUT_S)
         if stop.no_probe:
-            return _fail(f"sparkrun stop unreadable: {stop.transport_error or 'no probe'}")
+            return _fail(
+                f"sparkrun stop unreadable: {stop.transport_error or 'no probe'}",
+                retryable=True,
+            )
         if mode == "recipe":
             return _verify_recipe_stopped(transport, nodes, spec, value)
         reaped = reap_and_verify(
@@ -257,7 +267,10 @@ def stop_workload(
     for node in nodes:
         stop = transport.run(node, str(spec["stop"]), timeout=STOP_TIMEOUT_S)
         if stop.no_probe:
-            return _fail(f"{node.node_id}: stop unreadable ({stop.transport_error or 'no probe'})")
+            return _fail(
+                f"{node.node_id}: stop unreadable ({stop.transport_error or 'no probe'})",
+                retryable=True,
+            )
         if stop.returncode != 0:
             return _fail(f"{node.node_id}: stop rc={stop.returncode}: {stop.stderr.strip()[:120]}")
 
@@ -327,7 +340,10 @@ def start_workload(
     for node in targets:
         res = transport.run(node, str(spec["start"]), timeout=START_TIMEOUT_S)
         if res.no_probe:
-            return _fail(f"{node.node_id}: start unreadable ({res.transport_error or 'no probe'})")
+            return _fail(
+                f"{node.node_id}: start unreadable ({res.transport_error or 'no probe'})",
+                retryable=True,
+            )
         if res.returncode != 0:
             return _fail(f"{node.node_id}: start rc={res.returncode}: {res.stderr.strip()[:120]}")
     return _healthy(transport, targets, str(spec["healthy_check"]), sleep_fn=sleep_fn)
@@ -383,13 +399,18 @@ def _begin_open(
 ) -> str:
     """Record opening, stop the workload, and open only on the same evidence."""
     start_at, end_at = window
+    # A retry of the same window keeps its attempt count; a new window starts
+    # the count over.
+    prior = gap.start_attempts if gap.window_start_at == start_at else 0
     db.set_gap_state(
         gap.id,
         GapState.OPENING,
         window_start_at=start_at,
         window_end_at=end_at,
         last_error="",
-        start_attempts=0,
+        start_attempts=prior,
+        last_retryable=False,
+        last_attempt_at=now,
     )
     db.append_gap_audit(
         gap.id,
@@ -397,6 +418,9 @@ def _begin_open(
         scheduled_start=start_at,
         scheduled_end=end_at,
         observed_at=_iso(now),
+        detail=f"attempt {prior + 1} of {MAX_TRANSPORT_RETRIES}"
+        if prior
+        else "",
     )
     outcome = stop_workload(transport, fence, fence.workload_spec)
     if outcome.ok:
@@ -415,6 +439,7 @@ def _begin_open(
             detail=outcome.detail,
         )
         return "opened"
+    attempts = prior + 1
     db.set_gap_state(
         gap.id,
         GapState.FAILED,
@@ -422,7 +447,9 @@ def _begin_open(
         window_end_at=end_at,
         window_opened_at="",
         last_error=outcome.detail,
-        start_attempts=0,
+        start_attempts=attempts,
+        last_retryable=outcome.retryable,
+        last_attempt_at=now,
     )
     db.append_gap_audit(
         gap.id,
@@ -430,7 +457,13 @@ def _begin_open(
         scheduled_start=start_at,
         scheduled_end=end_at,
         observed_at=_iso(now),
-        detail=outcome.detail,
+        detail=(
+            f"attempt {attempts} of {MAX_TRANSPORT_RETRIES}: "
+            + ("transport interruption; will retry in this window: "
+               if outcome.retryable
+               else "workload refusal; the window stays closed: ")
+            + outcome.detail
+        )[:DETAIL_LIMIT],
     )
     return "failed"
 
@@ -542,13 +575,21 @@ def _advance(
         if window is None:
             elapsed = window_missed(gap, now)
             return None if elapsed is None else _missed(db, gap, elapsed, now)
-        # A window already attempted and recorded is not retried while it lasts.
+        # A window already attempted and recorded is not retried while it
+        # lasts, unless the step was interrupted by the transport (never
+        # answered): that retries, bounded and backed off, inside the window.
         if (
             gap.state is GapState.FAILED
             and gap.window_end_at is not None
             and now < gap.window_end_at
         ):
-            return None
+            if not (
+                gap.last_retryable
+                and gap.start_attempts < MAX_TRANSPORT_RETRIES
+                and now - gap.last_attempt_at
+                >= TRANSPORT_RETRY_BASE_S * max(1, gap.start_attempts)
+            ):
+                return None
         return _begin_open(db, transport, gap, fence, window, now)
 
     if gap.state is GapState.OPENING:
@@ -591,6 +632,8 @@ def _record_step_failure(db: FactoryDB, gap_id: str, exc: Exception, now: float)
             GapState.FAILED if gap.state is GapState.OPENING else gap.state,
             last_error=detail,
             start_attempts=attempts,
+            last_retryable=False,
+            last_attempt_at=now,
         )
         db.append_gap_audit(
             gap_id,

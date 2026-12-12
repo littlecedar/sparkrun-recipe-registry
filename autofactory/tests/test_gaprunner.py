@@ -14,7 +14,11 @@ from typing import Any
 
 from autofactory.api import FactoryAPI
 from autofactory.db import FactoryDB
-from autofactory.gaprunner import MAX_START_ATTEMPTS, reconcile
+from autofactory.gaprunner import (
+    MAX_START_ATTEMPTS,
+    MAX_TRANSPORT_RETRIES,
+    reconcile,
+)
 from autofactory.leases import LeaseManager
 from autofactory.models import (
     ConflictError,
@@ -141,6 +145,99 @@ class GapRunnerTestBase(unittest.TestCase):
 
 
 class OpeningTests(GapRunnerTestBase):
+    def test_an_interrupted_open_retries_inside_the_window_and_opens(self) -> None:
+        gap = self._gap()
+        calls = {"stop": 0}
+
+        def interrupt(node, command, stdin_text):
+            if command == WORKLOAD["stop"]:
+                calls["stop"] += 1
+                if calls["stop"] == 1:
+                    return SSHResult(
+                        node.host, command, 255, "", "",
+                        transport_error="ssh transport failure (exit 255)",
+                    )
+            return None
+
+        self.transport.handlers.insert(0, interrupt)
+        self.assertEqual(reconcile(self.db, self.transport, WINDOW[0]).failed, (gap.id,))
+        failed = self.db.get_gap(gap.id)
+        assert failed is not None
+        self.assertIs(failed.state, GapState.FAILED)
+        self.assertTrue(failed.last_retryable)
+        self.assertEqual(failed.start_attempts, 1)
+
+        # Backed off: the same sweep does not hammer the transport.
+        reconcile(self.db, self.transport, WINDOW[0] + 30)
+        still = self.db.get_gap(gap.id)
+        assert still is not None
+        self.assertIs(still.state, GapState.FAILED)
+        self.assertEqual(still.start_attempts, 1)
+
+        reconcile(self.db, self.transport, WINDOW[0] + 60)
+        opened = self.db.get_gap(gap.id)
+        assert opened is not None
+        self.assertIs(opened.state, GapState.OPEN)
+        failures = [
+            e.detail for e in self.db.list_gap_audit_log(gap_id=gap.id)
+            if e.action is GapAuditAction.FAILED
+        ]
+        self.assertEqual(len(failures), 1)
+        self.assertIn("transport interruption", failures[0])
+
+    def test_a_survivor_refusal_is_not_retried(self) -> None:
+        gap = self._gap()
+
+        def survivor(node, command, stdin_text):
+            if command == WORKLOAD["stop"]:
+                return SSHResult(node.host, command, 0, "", "")
+            if command == WORKLOAD["gone_check"]:
+                return SSHResult(node.host, command, 0, "abc123\n", "")
+            return None
+
+        self.transport.handlers.insert(0, survivor)
+        self.assertEqual(reconcile(self.db, self.transport, WINDOW[0]).failed, (gap.id,))
+        failed = self.db.get_gap(gap.id)
+        assert failed is not None
+        self.assertFalse(failed.last_retryable)
+        reconcile(self.db, self.transport, WINDOW[0] + 61)
+        still = self.db.get_gap(gap.id)
+        assert still is not None
+        self.assertIs(still.state, GapState.FAILED)
+        self.assertEqual(still.start_attempts, 1)
+        failures = [
+            e for e in self.db.list_gap_audit_log(gap_id=gap.id)
+            if e.action is GapAuditAction.FAILED
+        ]
+        self.assertEqual(len(failures), 1)
+        self.assertIn("workload refusal", failures[0].detail)
+
+    def test_the_transport_retry_cap_is_honoured(self) -> None:
+        gap = self._gap(start=WINDOW[0], end=100000.0)
+
+        def always_interrupted(node, command, stdin_text):
+            if command == WORKLOAD["stop"]:
+                return SSHResult(
+                    node.host, command, 255, "", "",
+                    transport_error="ssh transport failure (exit 255)",
+                )
+            return None
+
+        self.transport.handlers.insert(0, always_interrupted)
+        reconcile(self.db, self.transport, WINDOW[0])
+        for tick in (60, 180, 360, 600, 900):
+            reconcile(self.db, self.transport, WINDOW[0] + tick)
+        capped = self.db.get_gap(gap.id)
+        assert capped is not None
+        self.assertIs(capped.state, GapState.FAILED)
+        self.assertEqual(capped.start_attempts, MAX_TRANSPORT_RETRIES)
+        failures = [
+            e for e in self.db.list_gap_audit_log(gap_id=gap.id)
+            if e.action is GapAuditAction.FAILED
+        ]
+        self.assertEqual(len(failures), MAX_TRANSPORT_RETRIES)
+        self.assertTrue(any("transport interruption" in e.detail for e in failures))
+
     def test_a_failed_stop_keeps_the_fence_protecting(self) -> None:
         self.sim.running[HOST] = True
         self.sim.stop_fails = True
