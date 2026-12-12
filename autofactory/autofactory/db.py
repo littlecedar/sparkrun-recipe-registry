@@ -88,7 +88,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -1920,6 +1920,33 @@ class FactoryDB:
                 """,
                 (28, now_iso, "retry a transport-interrupted gap open within its window"),
             )
+            if c.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 29"
+            ).fetchone() is None:
+                # v28 added the flag but left every pre-existing failure at 0, which
+                # silently stranded the rows whose stored last_error is exactly the
+                # transport interruption the retry rule exists for. The three
+                # prefixes are the only retryable _fail sites in gaprunner; every
+                # workload refusal matches none of them and keeps 0.
+                backfilled = c.execute(
+                    "UPDATE fence_gaps SET last_retryable = 1 "
+                    "WHERE state = 'failed' AND last_retryable = 0 AND ("
+                    "last_error LIKE 'sparkrun stop unreadable:%' OR "
+                    "last_error LIKE '%: stop unreadable (%' OR "
+                    "last_error LIKE '%: start unreadable (%')"
+                ).rowcount
+                c.execute(
+                    """
+                    INSERT INTO schema_migrations (version, applied_at, description)
+                    VALUES (?, ?, ?)
+                    """,
+                    (
+                        29,
+                        now_iso,
+                        "backfill last_retryable for "
+                        f"{backfilled} transport-interrupted failed gap(s)",
+                    ),
+                )
 
     def close_thread_connection(self) -> None:
         """Close only the current thread's cached connection (request threads)."""

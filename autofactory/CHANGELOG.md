@@ -15,7 +15,9 @@ named in `AGENTS.md`; PATCH releases do not.
   retries up to five times at `60 s x attempt` backoff; the audit's per-window uniqueness now
   exempts `failed`, so every attested attempt is a visible row with its reason. A real refusal
   (survivors, unprobeable node, unreadable status, non-zero stop/start, unhealthy) still keeps the
-  window closed. Schema v28 adds `last_retryable`/`last_attempt_at` to `fence_gaps`.
+  window closed. Schema v28 adds `last_retryable`/`last_attempt_at` to `fence_gaps`. Schema v29
+  backfills `last_retryable` for failed gaps whose stored `last_error` is the transport-interruption
+  class, records the backfilled count in `schema_migrations`, and leaves workload refusals at 0.
 - A fence's recorded workload name, checks and commands are editable in place. `PATCH
   /api/fences/<id>` accepts only `name`, `start_command`, `stop_command`, `gone_check`,
   `healthy_check` and `reason` (plus the audit `actor`), refuses every placement field by name

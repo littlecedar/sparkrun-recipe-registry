@@ -2244,7 +2244,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 28)
+            self.assertEqual(SCHEMA_VERSION, 29)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2606,7 +2606,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 28)
+        self.assertEqual(SCHEMA_VERSION, 29)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -2701,7 +2701,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 28)
+            self.assertEqual(SCHEMA_VERSION, 29)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
@@ -2780,7 +2780,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 28)
+            self.assertEqual(SCHEMA_VERSION, 29)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
@@ -2817,7 +2817,7 @@ class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 28)
+        self.assertEqual(SCHEMA_VERSION, 29)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -2872,7 +2872,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 28)
+            self.assertEqual(SCHEMA_VERSION, 29)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"
@@ -3109,6 +3109,72 @@ class FenceGapSchemaTests(FactoryDBTestBase):
                 expires_at=1500.0,
                 now=700.0,
             )
+
+
+    def test_v29_backfills_a_transport_interrupted_failed_gap_and_counts_it(
+        self,
+    ) -> None:
+        self._fence()
+        transport = self._gap()
+        with self.db.transaction() as c:
+            c.execute(
+                "UPDATE fence_gaps SET state = 'failed', last_retryable = 0, "
+                "start_attempts = 0, last_error = ? WHERE id = ?",
+                (
+                    "sparkrun stop unreadable: ssh transport failure (exit 255)",
+                    transport.id,
+                ),
+            )
+            c.execute(
+                "INSERT INTO fence_gaps (id, fence_lease_id, start_at, end_at, "
+                "reason, creator, created_at, state, last_error, last_retryable, "
+                "start_attempts) "
+                "SELECT ?, fence_lease_id, ?, ?, reason, creator, created_at, "
+                "'failed', ?, 0, 0 FROM fence_gaps WHERE id = ?",
+                (
+                    "gap-refusal",
+                    1800.0,
+                    2400.0,
+                    "node-30: gone check still reports a holder: abc123",
+                    transport.id,
+                ),
+            )
+            c.execute("DELETE FROM schema_migrations WHERE version = 29")
+
+        self.db.close()
+        self.db = FactoryDB(self.db_path)
+        self.db.initialize()
+        rows = {
+            str(row["id"]): row
+            for row in self.db._conn().execute(
+                "SELECT id, last_retryable, start_attempts FROM fence_gaps"
+            ).fetchall()
+        }
+        self.assertEqual(rows[transport.id]["last_retryable"], 1)
+        self.assertEqual(rows[transport.id]["start_attempts"], 0)
+        self.assertEqual(rows["gap-refusal"]["last_retryable"], 0)
+        description = str(
+            self.db._conn()
+            .execute("SELECT description FROM schema_migrations WHERE version = 29")
+            .fetchone()["description"]
+        )
+        self.assertIn("1 transport-interrupted", description)
+
+        self.db.initialize()
+        again = self.db._conn().execute(
+            "SELECT description FROM schema_migrations WHERE version = 29"
+        ).fetchall()
+        self.assertEqual(len(again), 1)
+        self.assertEqual(str(again[0]["description"]), description)
+        self.assertEqual(
+            self.db._conn()
+            .execute(
+                "SELECT last_retryable FROM fence_gaps WHERE id = ?",
+                (transport.id,),
+            )
+            .fetchone()["last_retryable"],
+            1,
+        )
 
 
 class ParentRunIdTests(unittest.TestCase):
