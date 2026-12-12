@@ -762,6 +762,9 @@ def _new_id(prefix: str) -> str:
 # A run id's legs: perf boots append -a1/-b2, support retries -r2, and a
 # resolver turn -r2-i1 (the -r suffix belongs to the item it re-ran).
 _LEG_SUFFIX = re.compile(r"-(?:[abri])\d+$")
+# Every minted id is "<prefix>-<12 hex>". A hex suffix can read as a leg on its
+# own ("run-a61979965754"), so a strip is only real if an id survives it.
+_MINTED_ID = re.compile(r"(?:run|item)-[0-9a-f]{12}")
 
 
 def parent_run_id(value: str) -> str:
@@ -773,7 +776,7 @@ def parent_run_id(value: str) -> str:
     clean = str(value or "")
     while True:
         stripped = _LEG_SUFFIX.sub("", clean)
-        if stripped == clean:
+        if stripped == clean or _MINTED_ID.match(stripped) is None:
             return clean
         clean = stripped
 
