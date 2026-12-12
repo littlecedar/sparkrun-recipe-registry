@@ -76,6 +76,13 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "interval_s": 60,
         "timeout_s": 600,
     },
+    # Five minutes: today's bucket must stay fresh enough for the page, and the
+    # pass is a handful of indexed aggregates with absolute upserts.
+    "spend-rollups": {
+        "title": "Spend history rollups",
+        "interval_s": 300,
+        "timeout_s": 120,
+    },
     # Five minutes: cheap file reads until a paused queue has a pending update,
     # then one bounded deploy attempt. The timeout clears the deploy's drain
     # bound plus restart and verification.
@@ -209,6 +216,14 @@ def run_gap_sweep(ctx: ScheduledContext) -> HandlerResult:
     return HandlerResult("ok", report.detail())
 
 
+def run_spend_rollups(ctx: ScheduledContext) -> HandlerResult:
+    """Recompute the open spend bucket and any closed bucket a missed tick left."""
+    from autofactory import spend
+
+    report = spend.rollup_tick(ctx.db, now=ctx.clock())
+    return HandlerResult("ok", f"refreshed {report['buckets']} bucket row(s)")
+
+
 def handler_registry() -> dict[str, Handler]:
     """Registered handlers, imported late so a handler module can import these types."""
     from autofactory.deploycheck import HANDLERS
@@ -219,7 +234,7 @@ def handler_registry() -> dict[str, Handler]:
     return {**HANDLERS, **GC_HANDLERS, **REPO_SYNC_HANDLERS, **SELF_DEPLOY_HANDLERS,
             "discovery": run_discovery,
             "recipe-updates": run_recipe_updates, "watch": run_watch,
-            "gap-sweep": run_gap_sweep}
+            "gap-sweep": run_gap_sweep, "spend-rollups": run_spend_rollups}
 
 
 def backoff_s(failures: int, interval_s: int) -> float:

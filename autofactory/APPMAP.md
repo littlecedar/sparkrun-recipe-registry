@@ -135,6 +135,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | GET | `/api/scheduled-tasks` | autofactory/api.py::_dispatch | no |
 | GET | `/api/scheduler/limits` | autofactory/api.py::_dispatch | no |
 | GET | `/api/shipped` | autofactory/api.py::_dispatch | no |
+| GET | `/api/spend/history` | autofactory/api.py::_dispatch | no |
 | GET | `/api/spend` | autofactory/api.py::_dispatch | no |
 | GET | `/api/status` | autofactory/api.py::_dispatch | no |
 | GET | `/api/watch` | autofactory/api.py::_dispatch | no |
@@ -287,6 +288,7 @@ into one run, and failures back off 60 s doubling up to the interval.
 | `recipe-updates` | 86400s | `run_recipe_updates` autofactory/scheduled.py::run_recipe_updates | pipeline.updates census: recipe lint + omp updates turn | yes | no |
 | `repo_sync` | 600s | `run_repo_sync` autofactory/reposync.py::run_repo_sync | reposync.run_repo_sync: fast-forward the shared clone | no | no |
 | `self-deploy` | 300s | `run_self_deploy` autofactory/selfdeploy.py::run_self_deploy | selfdeploy.run_self_deploy: deploy while the queue is paused | no | no |
+| `spend-rollups` | 300s | `run_spend_rollups` autofactory/scheduled.py::run_spend_rollups | spend.rollup_tick: refresh open and missing closed spend buckets | no | no |
 | `watch` | 300s | `run_watch` autofactory/scheduled.py::run_watch | watch.handler.run_watch report-only pass | yes | no |
 <!-- appmap:end tasks -->
 
@@ -319,6 +321,7 @@ and the fence audit logs are append-only by trigger.
 | `resume_intents` | One-time human resume tokens | db.py, scheduler.py |
 | `scheduled_tasks` | In-daemon periodic work rows | scheduled.py |
 | `schema_migrations` | Applied schema versions | db.py |
+| `spend_rollups` | Derived daily/weekly/monthly spend aggregates | spend.py, db.py |
 | `stage_runs` | Per-attempt execution ledger | db.py |
 | `watch_findings` | Persisted watch findings | watch/ |
 <!-- appmap:end tables -->
@@ -343,7 +346,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | `watch` | `/board/watch/` | `watch_page` autofactory/webdjango/views.py::watch_page | Persisted watch findings, suppressions and escalations | Operate: Watch | `GET /api/watch?state=…` | read |
 | `receipts` | `/board/receipts/` | `receipts_page` autofactory/webdjango/views.py::receipts_page | Performance receipts and their log tails | Operate: Receipts | `GET /api/receipts?include_drained=…` | read |
 | `roles` | `/board/roles/` | `roles_page` autofactory/webdjango/views.py::roles_page | Per-worker model slots and the effective slot list | Spend: Model roles | `GET /api/roles` | read |
-| `budget` | `/board/budget/` | `budget_page` autofactory/webdjango/views.py::budget_page | Spend windows, limits and per-item allowance defaults | Spend: Budget | — | read |
+| `budget` | `/board/budget/` | `budget_page` autofactory/webdjango/views.py::budget_page | Spend windows, limits and per-item allowance defaults | Spend: Budget | `GET /api/spend/history?range=…` | read |
 | `activity` | `/board/activity/` | `activity_page` autofactory/webdjango/views.py::activity_page | Recent operator/daemon activity feed | Spend: Activity | — | read |
 | *all pages* | — | shared base context | Read by every page | — | `GET /api/gates?active=1`, `GET /api/items?stage=discovery`, `GET /api/items?status=…`, `GET /api/spend`, `GET /api/status` | read |
 <!-- appmap:end pages -->

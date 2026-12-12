@@ -60,6 +60,22 @@ _TIERS: tuple[tuple[str, str], ...] = (
     ("pause", "pause_pct"),
     ("warn", "warn_pct"),
 )
+
+# Derived spend history. ``stage_runs`` (plus approved owner gates for the
+# reserved sum) is the raw truth; ``spend_rollups`` holds one absolute,
+# recomputed row per closed day/week/month bucket so a multi-month read is one
+# indexed query. ``hour`` has no rollup: 24 points stay a bounded raw read.
+ROLLUP_BUCKETS: tuple[str, ...] = ("day", "week", "month")
+HISTORY_RANGES: dict[str, dict[str, Any]] = {
+    "hour": {"source": "hour", "points": 24, "label": "24 hours"},
+    "day": {"source": "day", "points": 30, "label": "30 days"},
+    "week": {"source": "week", "points": 12, "label": "12 weeks"},
+    "month": {"source": "month", "points": 12, "label": "12 months"},
+    "quarter": {"source": "month", "points": 8, "label": "8 quarters"},
+    "year": {"source": "month", "points": 5, "label": "5 years"},
+}
+# A rollup pass recomputes at most this many buckets back from the open one.
+ROLLUP_CATCHUP: dict[str, int] = {"day": 400, "week": 60, "month": 60}
 _TOP_KEYS = frozenset(
     {
         "version",
@@ -521,6 +537,328 @@ def svg_plot(
         "budget_path": budget_path,
         "budget_y": budget_y,
         "labels": labels,
+    }
+
+
+def bucket_start(bucket: str, at: datetime | float | str) -> datetime:
+    """The UTC start of the day/week/month (or hour) bucket containing ``at``."""
+    moment = _as_utc(at)
+    if bucket == "hour":
+        return moment.replace(minute=0, second=0, microsecond=0)
+    day = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    if bucket == "day":
+        return day
+    if bucket == "week":
+        return day - timedelta(days=day.weekday())
+    if bucket == "month":
+        return day.replace(day=1)
+    raise SpendBudgetError(f"unknown rollup bucket {bucket!r}")
+
+
+def next_bucket_start(bucket: str, start: datetime) -> datetime:
+    """The start of the bucket after ``start`` in the same bucket size."""
+    if bucket == "hour":
+        return start + timedelta(hours=1)
+    if bucket == "day":
+        return start + timedelta(days=1)
+    if bucket == "week":
+        return start + timedelta(days=7)
+    if bucket == "month":
+        return _add_months(start, 1)
+    raise SpendBudgetError(f"unknown rollup bucket {bucket!r}")
+
+
+def _add_months(start: datetime, count: int) -> datetime:
+    index = start.month - 1 + count
+    return start.replace(year=start.year + index // 12, month=index % 12 + 1, day=1)
+
+
+def _shift_buckets(bucket: str, start: datetime, count: int) -> datetime:
+    if bucket == "hour":
+        return start + timedelta(hours=count)
+    if bucket == "day":
+        return start + timedelta(days=count)
+    if bucket == "week":
+        return start + timedelta(weeks=count)
+    return _add_months(start, count)
+
+
+def display_bucket_start(label: str, at: datetime | float | str) -> datetime:
+    """The start of one range label's bucket (quarter/year start on month edges)."""
+    moment = _as_utc(at)
+    if label in ROLLUP_BUCKETS or label == "hour":
+        return bucket_start(label, moment)
+    day = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    if label == "quarter":
+        return day.replace(month=((day.month - 1) // 3) * 3 + 1, day=1)
+    if label == "year":
+        return day.replace(month=1, day=1)
+    raise SpendBudgetError(f"unknown history range {label!r}")
+
+
+def _next_display_start(label: str, start: datetime) -> datetime:
+    if label == "quarter":
+        return _add_months(start, 3)
+    if label == "year":
+        return _add_months(start, 12)
+    return next_bucket_start(label, start)
+
+
+def _display_starts(label: str, points: int, now: datetime) -> list[datetime]:
+    starts = [display_bucket_start(label, now)]
+    for _ in range(max(points - 1, 0)):
+        starts.append(_previous_display_start(label, starts[-1]))
+    return list(reversed(starts))
+
+
+def _previous_display_start(label: str, start: datetime) -> datetime:
+    if label == "hour":
+        return start - timedelta(hours=1)
+    if label == "day":
+        return start - timedelta(days=1)
+    if label == "week":
+        return start - timedelta(days=7)
+    if label == "month":
+        return _add_months(start, -1)
+    if label == "quarter":
+        return _add_months(start, -3)
+    return _add_months(start, -12)
+
+
+def _bucket_rows(
+    db: Any, bucket: str, since: datetime, until: datetime
+) -> list[dict[str, Any]]:
+    """Recompute one bucket size's rows from the raw ledger in ``[since, until)``."""
+    starts: list[datetime] = []
+    cursor = bucket_start(bucket, since)
+    while cursor < until:
+        starts.append(cursor)
+        cursor = next_bucket_start(bucket, cursor)
+    if not starts:
+        return []
+    spend: dict[datetime, Decimal] = {start: Decimal(0) for start in starts}
+    reserved: dict[datetime, Decimal] = {start: Decimal(0) for start in starts}
+    turns: dict[datetime, int] = {start: 0 for start in starts}
+    items: dict[datetime, set[str]] = {start: set() for start in starts}
+
+    for run in db.list_stage_runs(since=_iso(since), until=_iso(until)):
+        at = _epoch(run.started_at)
+        if at is None:
+            continue
+        key = bucket_start(bucket, at)
+        if key not in spend:
+            continue
+        spend[key] += Decimal(str(float(run.cost_usd or 0.0)))
+        turns[key] += 1
+        items[key].add(run.item_id)
+
+    for gate in db.approved_gates_resolved(_iso(since), _iso(until)):
+        at = _epoch(gate.resolved_at)
+        if at is None:
+            continue
+        if classify_gate(gate) != "owner":
+            continue
+        cost = _declared_gate_cost(gate)
+        if cost <= 0:
+            continue
+        key = bucket_start(bucket, at)
+        if key in reserved:
+            reserved[key] += Decimal(str(cost))
+
+    return [
+        {
+            "bucket": bucket,
+            "bucket_start": _iso(start),
+            "spend_usd": _money(spend[start]),
+            "reserved_usd": _money(reserved[start]),
+            "turn_count": turns[start],
+            "item_count": len(items[start]),
+        }
+        for start in starts
+    ]
+
+
+def backfill_rollups(db: Any, now: datetime | float | None = None) -> dict[str, Any]:
+    """Rebuild every rollup bucket in the catch-up window from the raw rows.
+
+    Idempotent: absolute values are upserted keyed by ``(bucket, bucket_start)``,
+    so a repeat run or a second process converges on the same rows.
+    """
+    current = _as_utc(now)
+    written = 0
+    with db.transaction():
+        for bucket in ROLLUP_BUCKETS:
+            open_start = bucket_start(bucket, current)
+            earliest = db.earliest_stage_run_start()
+            start = bucket_start(bucket, earliest) if earliest else open_start
+            floor = _shift_buckets(bucket, open_start, -ROLLUP_CATCHUP[bucket])
+            start = max(start, floor)
+            if start > current:
+                start = current
+            written += db.save_spend_rollups(_bucket_rows(db, bucket, start, current))
+    return {"buckets": written}
+
+
+def rollup_tick(db: Any, now: datetime | float | None = None) -> dict[str, Any]:
+    """Refresh the open bucket and any closed buckets a missed tick left behind.
+
+    The raw read and the upsert share one ``BEGIN IMMEDIATE`` transaction, so two
+    racing ticks serialize and the later one reads the earlier one's rows.
+    """
+    current = _as_utc(now)
+    written = 0
+    with db.transaction():
+        for bucket in ROLLUP_BUCKETS:
+            open_start = bucket_start(bucket, current)
+            latest = db.latest_spend_rollup_start(bucket)
+            if latest:
+                start = next_bucket_start(bucket, _as_utc(latest))
+            else:
+                earliest = db.earliest_stage_run_start()
+                start = bucket_start(bucket, earliest) if earliest else open_start
+            # The open bucket changes between ticks, so it is always recomputed
+            # from its own start even when a previous tick already wrote it.
+            start = min(start, open_start)
+            floor = _shift_buckets(bucket, open_start, -ROLLUP_CATCHUP[bucket])
+            start = max(start, floor)
+            if start > current:
+                start = current
+            written += db.save_spend_rollups(_bucket_rows(db, bucket, start, current))
+    return {"buckets": written}
+
+
+def history(
+    db: Any, range_name: str = "day", now: datetime | float | None = None
+) -> dict[str, Any]:
+    """One dense spend series for a named range, backed by rollups plus the open bucket.
+
+    Closed buckets come from ``spend_rollups`` in one indexed read; the open
+    bucket (the current day/week/month, or every hour for ``hour``) is a bounded
+    raw read. A missing closed bucket falls back to one grouped raw pass for the
+    whole range, never one query per bucket.
+    """
+    spec = HISTORY_RANGES.get(str(range_name))
+    if spec is None:
+        raise SpendBudgetError(f"unknown history range {range_name!r}")
+    current = _as_utc(now)
+    starts = _display_starts(range_name, int(spec["points"]), current)
+    start = starts[0]
+    end = _next_display_start(range_name, starts[-1])
+    source = str(spec["source"])
+    open_source = bucket_start(source, current)
+
+    values: dict[datetime, dict[str, Any]] = {}
+    if source != "hour":
+        stored = {
+            _as_utc(row["bucket_start"]): row
+            for row in db.list_spend_rollups(
+                source, since=_iso(bucket_start(source, start)), until=_iso(open_source)
+            )
+        }
+        expected: list[datetime] = []
+        cursor = bucket_start(source, start)
+        while cursor < open_source:
+            expected.append(cursor)
+            cursor = next_bucket_start(source, cursor)
+        if all(key in stored for key in expected):
+            for key in expected:
+                row = stored[key]
+                values[key] = {
+                    "spend": Decimal(str(row["spend_usd"])),
+                    "reserved": Decimal(str(row["reserved_usd"])),
+                    "turns": int(row["turn_count"] or 0),
+                }
+        else:
+            for row in _bucket_rows(
+                db, source, bucket_start(source, start), open_source
+            ):
+                values[_as_utc(row["bucket_start"])] = {
+                    "spend": Decimal(str(row["spend_usd"])),
+                    "reserved": Decimal(str(row["reserved_usd"])),
+                    "turns": int(row["turn_count"]),
+                }
+
+    # The open source bucket (every hour for the hour range) is always raw.
+    raw_start = start if source == "hour" else open_source
+    for row in _bucket_rows(db, source, raw_start, current):
+        values[_as_utc(row["bucket_start"])] = {
+            "spend": Decimal(str(row["spend_usd"])),
+            "reserved": Decimal(str(row["reserved_usd"])),
+            "turns": int(row["turn_count"]),
+        }
+
+    points: list[dict[str, Any]] = []
+    total = Decimal(0)
+    total_reserved = Decimal(0)
+    for point_start in starts:
+        point_end = _next_display_start(range_name, point_start)
+        spend = Decimal(0)
+        reserved = Decimal(0)
+        turns = 0
+        cursor = point_start if source == "hour" else bucket_start(source, point_start)
+        while cursor < point_end:
+            entry = values.get(cursor)
+            if entry is not None:
+                spend += entry["spend"]
+                reserved += entry["reserved"]
+                turns += entry["turns"]
+            cursor = next_bucket_start(source, cursor)
+        total += spend
+        total_reserved += reserved
+        points.append(
+            {
+                "start": _iso(point_start),
+                "end": _iso(point_end),
+                "spend_usd": _money(spend),
+                "reserved_usd": _money(reserved),
+                "turn_count": turns,
+            }
+        )
+
+    return {
+        "range": range_name,
+        "bucket": range_name,
+        "source_bucket": "raw" if source == "hour" else source,
+        "start": _iso(start),
+        "end": _iso(end),
+        "total_usd": _money(total),
+        "total_reserved_usd": _money(total_reserved),
+        "points": points,
+        "generated_at": _iso(current),
+    }
+
+
+def history_plot(
+    points: list[Mapping[str, Any]], *, width: float = 480.0, height: float = 80.0
+) -> dict[str, Any]:
+    """Inline-SVG bars for one history series, with dollar labels for the axis."""
+    values = [float(point.get("spend_usd") or 0.0) for point in points]
+    peak = max([0.0, *values])
+    max_usd = peak if peak > 0 else 1.0
+    baseline = height - 14.0
+    slot = width / len(values) if values else width
+    bars: list[dict[str, Any]] = []
+    for index, value in enumerate(values):
+        bar_height = round(baseline * min(max(value, 0.0), max_usd) / max_usd, 2)
+        bars.append(
+            {
+                "x": round(index * slot + 1.0, 2),
+                "y": round(baseline - bar_height, 2),
+                "width": round(max(slot - 2.0, 1.0), 2),
+                "height": bar_height,
+                "usd": value,
+                "start": str(points[index].get("start") or ""),
+            }
+        )
+    return {
+        "width": width,
+        "height": height,
+        "max_usd": max_usd,
+        "bars": bars,
+        "labels": [
+            {"text": f"${peak:,.2f}", "x": 2.0, "y": 10.0, "anchor": "start"},
+            {"text": "$0", "x": 2.0, "y": round(height - 2.0, 2), "anchor": "start"},
+        ],
     }
 
 

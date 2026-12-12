@@ -17,14 +17,21 @@
     <div class="field"><span class="field-label">Projected at window end</span><span class="field-value">{% if spend.projected_usd is not None %}${{ spend.projected_usd|floatformat:2 }}{% else %}collecting — under 10% of the window elapsed{% endif %}</span></div>
     <div class="field"><span class="field-label">Status</span><span class="field-value"><span class="badge {% if spend.status == 'within' %}ok{% elif spend.status == 'unconfigured' %}muted{% else %}warn{% endif %}">{{ spend_status_word }}</span></span></div>
   </div>
-  {% if spend.configured %}
-  <svg class="spend-graph spend-graph-big" viewBox="0 0 {{ spend.graph.width }} {{ spend.graph.height }}" role="img" aria-label="Cumulative spend this {{ spend.window }}, the budget line, and the projection to the window end">
-    {% if spend.graph.budget_path %}<path class="spend-budget-line" d="{{ spend.graph.budget_path }}" />{% endif %}
-    {% if spend.graph.projection_path %}<path class="spend-projection-line" d="{{ spend.graph.projection_path }}" />{% endif %}
-    <path class="spend-line" d="{{ spend.graph.path }}" />
-    {% for label in spend.graph.labels %}<text class="spend-label" x="{{ label.x }}" y="{{ label.y }}" text-anchor="{{ label.anchor }}">{{ label.text }}</text>{% endfor %}
+  {% if history %}
+  <h3 id="spend-history-heading">Spend over time</h3>
+  <nav class="spend-ranges" aria-label="Spend history range">
+    {% for option in history_ranges %}<a class="{% if option.on %}badge ok{% endif %}" href="?range={{ option.name }}"{% if option.on %} aria-current="page"{% endif %}>{{ option.label }}</a>{% endfor %}
+  </nav>
+  <p class="meta">${{ history.total_usd|floatformat:2 }} total · {{ history.bucket }} buckets · {{ history.start }} → {{ history.end }} (UTC) · source: {{ history.source_bucket }}</p>
+  {% if history_empty %}
+  <p class="meta">No spend in this range.</p>
+  {% else %}
+  <svg class="spend-graph spend-graph-big" viewBox="0 0 {{ history_graph.width }} {{ history_graph.height }}" role="img" aria-label="Spend over time in {{ history_range }} buckets, total ${{ history.total_usd|floatformat:2 }}">
+    {% for bar in history_graph.bars %}<rect class="spend-bar" x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}"><title>{{ bar.start }}: ${{ bar.usd|floatformat:2 }}</title></rect>{% endfor %}
+    {% for label in history_graph.labels %}<text class="spend-label" x="{{ label.x }}" y="{{ label.y }}" text-anchor="{{ label.anchor }}">{{ label.text }}</text>{% endfor %}
   </svg>
-  <p class="meta">Solid line: measured spend so far. Dashed line: the budget. Dotted line: the projection at the window end (from spend vs elapsed time).</p>
+  <p class="meta">Bars: recorded agent spend per {{ history.bucket }} from the run ledger (fleet-time pricing stays in the window total above). Y-axis in dollars.</p>
+  {% endif %}
   {% endif %}
 </section>
 

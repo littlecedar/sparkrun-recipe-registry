@@ -1910,6 +1910,28 @@ class WebdjangoBoardTests(unittest.TestCase):
         over = self.client.get("/board/budget/").content.decode("utf-8")
         self.assertIn("over budget — spend approvals paused", over)
 
+    def test_budget_page_renders_the_spend_history_selector_and_series(self) -> None:
+        page = self.client.get("/board/budget/?range=month").content.decode("utf-8")
+        self.assertIn("Spend over time", page)
+        self.assertIn('class="spend-ranges"', page)
+        for range_name in ("hour", "day", "week", "month", "quarter", "year"):
+            self.assertIn(f'href="?range={range_name}"', page)
+        self.assertIn('aria-current="page"', page)
+        self.assertIn("month buckets", page)
+        # Either this database has spend (bars) or the range is empty, never a blank graph.
+        self.assertTrue(
+            "No spend in this range." in page or 'class="spend-bar"' in page
+        )
+        # The header projection band is unchanged: the page graph is the history.
+        self.assertIn('id="spend-band"', page)
+
+        body = self.api.handle("GET", "/api/spend/history?range=quarter").body
+        self.assertEqual(body["bucket"], "quarter")
+        self.assertEqual(len(body["points"]), 8)
+        default = self.api.handle("GET", "/api/spend/history").body
+        self.assertEqual(default["range"], "day")
+        self.assertEqual(len(default["points"]), 30)
+
     def test_spend_band_unconfigured_with_spend_draws_spend_only(self) -> None:
         from django.template.loader import render_to_string
         from autofactory import spend

@@ -467,6 +467,8 @@ details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; 
 .spend-projection-line { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 2 4; }
 .spend-label { fill: var(--muted); font-size: 12px; }
 .spend-label[data-kind="budget"] { fill: var(--warn); }
+.spend-bar { fill: var(--accent); }
+.spend-ranges { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.4rem 0; }
 .budget-form form { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.65rem 0.75rem; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
 .budget-form input, .budget-form select { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 0.3rem 0.5rem; font: inherit; }
 .limits-table { border-collapse: collapse; width: 100%; font-size: 0.875rem; }

@@ -88,7 +88,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -505,6 +505,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gap_audit_once
 
 CREATE INDEX IF NOT EXISTS idx_stage_runs_item ON stage_runs(item_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_stage_runs_started ON stage_runs(started_at);
+
+-- Derived spend history: one row per day/week/month bucket. stage_runs stays
+-- the raw source of truth; these rows are recomputed from it (absolute values,
+-- never increments) so a retried or racing rollup converges on the same number.
+CREATE TABLE IF NOT EXISTS spend_rollups (
+  bucket TEXT NOT NULL CHECK(bucket IN ('day','week','month')),
+  bucket_start TEXT NOT NULL,
+  spend_usd REAL NOT NULL DEFAULT 0.0 CHECK(spend_usd >= 0.0),
+  reserved_usd REAL NOT NULL DEFAULT 0.0 CHECK(reserved_usd >= 0.0),
+  turn_count INTEGER NOT NULL DEFAULT 0 CHECK(turn_count >= 0),
+  item_count INTEGER NOT NULL DEFAULT 0 CHECK(item_count >= 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (bucket, bucket_start)
+);
+
+CREATE INDEX IF NOT EXISTS idx_spend_rollups_start ON spend_rollups(bucket, bucket_start);
 
 CREATE TABLE IF NOT EXISTS receipts (
   id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
@@ -1776,6 +1792,21 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (25, now_iso, "add operator_tokens for one-time operator lease priority"),
+            )
+            if c.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 26"
+            ).fetchone() is None:
+                # First sight of v26: rebuild the derived history from the raw
+                # stage_runs and approved owner gates already on disk.
+                from autofactory import spend as spend_module
+
+                spend_module.backfill_rollups(self)
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (26, now_iso, "add spend_rollups for bounded spend history"),
             )
 
     def close_thread_connection(self) -> None:
@@ -6747,6 +6778,85 @@ class FactoryDB:
             and item.status is ItemStatus.RUNNING
             and self.latest_stage_run_id(item_id) == parent_run_id(run_id)
         )
+
+    # ------------------------------------------------------------------
+    # Spend rollups (derived from stage_runs and approved owner gates)
+    # ------------------------------------------------------------------
+
+    def earliest_stage_run_start(self) -> str:
+        """The oldest recorded run start, or ``''`` when the ledger is empty."""
+        row = self._conn().execute("SELECT MIN(started_at) FROM stage_runs").fetchone()
+        return str(row[0]) if row is not None and row[0] else ""
+
+    def list_spend_rollups(
+        self,
+        bucket: str,
+        *,
+        since: str | None = None,
+        until: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Rollup rows for one bucket size, half-open ``[since, until)`` by start."""
+        clauses = ["bucket = ?"]
+        params: list[Any] = [bucket]
+        if since is not None:
+            clauses.append("bucket_start >= ?")
+            params.append(since)
+        if until is not None:
+            clauses.append("bucket_start < ?")
+            params.append(until)
+        rows = self._conn().execute(
+            "SELECT * FROM spend_rollups WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY bucket_start ASC",
+            params,
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def latest_spend_rollup_start(self, bucket: str) -> str:
+        """The newest rolled-up start for one bucket size, or ``''``."""
+        row = self._conn().execute(
+            "SELECT MAX(bucket_start) FROM spend_rollups WHERE bucket = ?", (bucket,)
+        ).fetchone()
+        return str(row[0]) if row is not None and row[0] else ""
+
+    def approved_gates_resolved(self, since: str, until: str) -> list[Gate]:
+        """Approved gates resolved inside half-open ``[since, until)``."""
+        rows = self._conn().execute(
+            "SELECT * FROM gates WHERE status = 'approved' "
+            "AND resolved_at >= ? AND resolved_at < ? ORDER BY resolved_at ASC",
+            (since, until),
+        ).fetchall()
+        return [_row_to_gate(row) for row in rows]
+
+    def save_spend_rollups(self, rows: list[Mapping[str, Any]]) -> int:
+        """Upsert absolute bucket values; a retried or racing pass converges."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            for row in rows:
+                conn.execute(
+                    """
+                    INSERT INTO spend_rollups (
+                        bucket, bucket_start, spend_usd, reserved_usd,
+                        turn_count, item_count, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(bucket, bucket_start) DO UPDATE SET
+                        spend_usd = excluded.spend_usd,
+                        reserved_usd = excluded.reserved_usd,
+                        turn_count = excluded.turn_count,
+                        item_count = excluded.item_count,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        str(row["bucket"]),
+                        str(row["bucket_start"]),
+                        float(row["spend_usd"]),
+                        float(row["reserved_usd"]),
+                        int(row["turn_count"]),
+                        int(row["item_count"]),
+                        now,
+                    ),
+                )
+        return len(rows)
 
     # ------------------------------------------------------------------
     # Reclaims (pins a shipped re-pin superseded)

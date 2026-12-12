@@ -9,6 +9,16 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The Budget page graph tracks spend over time instead of repeating the header projection. A
+  selectable range (hour, day, week, month, quarter, year) renders a dense bar series from the
+  new `GET /api/spend/history?range=…` and reloads on a plain link, no JS. The series is backed
+  by the derived `spend_rollups` table (schema v26: one absolute row per day/week/month bucket
+  holding spend, reserved owner-gate cost, turn count and item count) seeded by an idempotent
+  migration backfill and refreshed by the seeded `spend-rollups` scheduled task (300 s). Closed
+  buckets come from one indexed rollup read; the open bucket and the 24-hour range are bounded
+  raw reads, and a missing closed bucket falls back to one grouped raw pass. `stage_runs` stays
+  the raw ledger (rollups are never authoritative) and raw rows are kept for audit. The header
+  band keeps its projection line.
 - A paused queue deploys itself. The seeded `self-deploy` scheduled task (300 s interval, on by
   default under `[scheduler.self_deploy]`) runs the deployed checkout's `autofactory-deploy
   --apply` when the scheduler is paused and `deploy-pending.json` is pending, with the drain, backup,

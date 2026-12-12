@@ -129,6 +129,7 @@ TASK_INFO = {
     "watch": ("watch.handler.run_watch report-only pass", "yes", "no"),
     "repo_sync": ("reposync.run_repo_sync: fast-forward the shared clone", "no", "no"),
     "gap-sweep": ("gaprunner.reconcile: open/close fence windows, restart workloads", "no", "yes"),
+    "spend-rollups": ("spend.rollup_tick: refresh open and missing closed spend buckets", "no", "no"),
     "self-deploy": ("selfdeploy.run_self_deploy: deploy while the queue is paused", "no", "no"),
 }
 
@@ -146,6 +147,7 @@ TABLE_INFO = {
     "fence_gap_audit": ("Append-only gap lifecycle record", "gaprunner.py"),
     "events": ("Monotonic audit log and SSE backbone", "db.py"),
     "stage_runs": ("Per-attempt execution ledger", "db.py"),
+    "spend_rollups": ("Derived daily/weekly/monthly spend aggregates", "spend.py, db.py"),
     "receipts": ("Performance measurement artifacts", "db.py, benchmarks/"),
     "scheduled_tasks": ("In-daemon periodic work rows", "scheduled.py"),
     "watch_findings": ("Persisted watch findings", "watch/"),
