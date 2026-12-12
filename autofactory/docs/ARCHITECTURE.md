@@ -157,6 +157,20 @@ retires it); the Work DAG shows them as cards under the Discovery source node. D
 `events` table and streamed live over SSE, so the Web UI and `autofactory discover` follow a sweep as it
 runs.
 
+A candidate may supersede the live recipe it replaces (`spec.supersedes` = `recipe_path`,
+`served_model_name`, `why`). `discovery_screen.validate_supersede` checks the link when the card is
+created, first match wins over `malformed`, `missing_reason`, `wrong_card_kind`, `same_path`,
+`missing_recipe`, `retired_only`, `no_served_id`, `served_mismatch` and `claimed_elsewhere`; a refused
+link is kept as `spec.supersede_refused` and the card lands unlinked, and a validated link is the one
+thing that overrides an `already_published` screen rejection. Pre-Production re-asserts the authored
+recipe's served id against the link before a boot is spent (dropping the link as `served_mismatch`
+otherwise) and refuses a re-pin or maintenance card naming another arm's file. On ship,
+`pipeline/inclusion.apply_inclusion_decision` validates the whole swap before touching a file and
+lands it in one commit: the new recipe, the old file in `attic/<lane>/` with an `ARMS-MANIFEST.md`
+entry, the removed root README row and lane footnote, and only the old arm's mods/Dockerfiles that no
+surviving tracked file references (kept ones are listed in the manifest). The `supersede` decision
+class (default off) is what lets an approved ship do this unattended.
+
 Promotion is also policy-driven: `[scheduler.intake]` (`enabled`, `per_tick`, `per_day`, `kinds`,
 `min_age_s`, `max_in_flight`; disabled until a human sets `enabled = true`) lifts aged
 `discovery` cards in `(priority_tier, created_at)` order on the scheduler tick, capped per tick,
