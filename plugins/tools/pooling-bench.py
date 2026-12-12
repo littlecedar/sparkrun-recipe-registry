@@ -1196,7 +1196,7 @@ def render_header(cfg: dict, shape_text: str, mode_note: str) -> None:
     print(f"  target        : {cfg['base_url']}  ({cfg['scheme_host_port']})")
     print(f"  model         : {cfg['model']}")
     print(f"  mode          : {cfg['mode']}   {mode_note}")
-    print(f"  api key       : {cfg['api_key_source']}")
+    print(f"  api key       : {cfg['auth_source']}")
     print(f"  concurrency   : {cfg['concurrency']}   requests: {cfg['requests']}   warmup: {cfg['warmup']}")
     print(f"  inputs        : {cfg['input_desc']}   seed: {cfg['seed']}   timeout: {cfg['timeout']}s")
     print(f"  auth sent     : {'yes' if cfg['api_key_sent'] else 'no'} (never printed)")
@@ -1952,11 +1952,11 @@ def resolve_config(args: argparse.Namespace) -> tuple[dict, list[str]]:
 
     api_key = args.api_key if args.api_key is not None else os.environ.get("VLLM_API_KEY")
     if args.api_key is not None:
-        api_key_source = "from --api-key"
+        auth_source = "from --api-key"
     elif api_key:
-        api_key_source = "from $VLLM_API_KEY"
+        auth_source = "from $VLLM_API_KEY"
     else:
-        api_key_source = "none sent"
+        auth_source = "none sent"
 
     batch = 1 if (args.mode_kind == "embed" and mode == "embed-v1-chat") else args.batch
     parts = urlsplit(args.base_url)
@@ -1985,7 +1985,7 @@ def resolve_config(args: argparse.Namespace) -> tuple[dict, list[str]]:
         "model": args.model,
         "api_key": api_key,
         "api_key_sent": bool(api_key),
-        "api_key_source": api_key_source,
+        "auth_source": auth_source,
         "concurrency": args.concurrency,
         "requests": args.requests,
         "batch": batch,
@@ -2088,7 +2088,7 @@ def main(argv: list[str] | None = None) -> int:
             "tool": "sparkrun-pooling-bench",
             "version": VERSION,
             "config": {k: v for k, v in cfg.items() if k != "api_key"},
-            "api_key_source": cfg["api_key_source"],
+            "auth_source": cfg["auth_source"],
             "request_shape": shape_text,
             "request_shape_sha256": sha256_short(shape_text),
             "noise_floor_warning": noise_floor_warning(cfg["requests"] if cfg["kind"] != "smoke" else 1),
