@@ -362,6 +362,17 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A sparkrun fence whose workload identity is a registry recipe now proves it stopped from
+  evidence instead of failing in the reaper. `stop_workload` resolves what the fence protects
+  from its recorded stop/start commands (the commands that actually act on the workload; the
+  `name` field can drift) and leaves a bare task id on the exact-id path unchanged. A recipe is
+  matched against the `sparkrun.recipe` label the containers carry and against `sparkrun status
+  --json`'s `meta.recipe`, by exact `@registry/name` or the trailing `<name>.yaml` component, so
+  no other arm in the lane can match. No match on every fence node is observed stopped; an
+  unprobeable node, an unreadable status, or a survivor still refuses and names it. A name that
+  resolves by no rule fails with the fence id and the name before any stop runs, and a raised
+  lifecycle step is recorded on the gap (last_error, one failed audit row, attempt counted) with
+  an opening step leaving `opening`, so a gap that cannot open is visible in its own state.
 - Every operator-facing fence path now produces an operator-class hold. `tools/fleet-fence.py
   fence` on a human's terminal mints and sends the same single-use 120 s
   `X-Autofactory-Operator` token `autofactory fleet fence` spends; a piped or agent session, or a

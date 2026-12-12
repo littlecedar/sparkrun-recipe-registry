@@ -6,6 +6,7 @@ the real state machine in ``gaprunner`` and the real SQLite store.
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -576,6 +577,233 @@ class DetectorTests(GapRunnerTestBase):
             leases=[{"id": "lease-1", "released_at": "2026-12-11T01:00:00Z"}],
         )
         self.assertEqual(released, [], "a released loan is no longer draining")
+
+
+KNAPCIO = "@littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+STALE_NAME = "@littlecedar/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea"
+KNAPCIO_STEM = "deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+
+
+def sparkrun_spec(name: str = STALE_NAME) -> dict[str, Any]:
+    """A sparkrun fence whose ``name`` is the stale aneda label but whose commands name knapcio."""
+    return {
+        "kind": "sparkrun",
+        "name": name,
+        "stop": f"sparkrun stop {KNAPCIO} -H host-a",
+        "gone_check": "sparkrun status | grep -q littlecedar && false",
+        "start": f"sparkrun run {KNAPCIO} -H host-a",
+        "healthy_check": "sparkrun status | grep -q littlecedar",
+    }
+
+
+class SparkrunFenceTests(GapRunnerTestBase):
+    """A registry-labelled sparkrun fence proves its workload stopped from evidence."""
+
+    def _state(self) -> dict[str, Any]:
+        return {"containers": {}, "solo": [], "unprobeable": set(), "stops": []}
+
+    def _handler(self, state: dict[str, Any]):
+        def handler(node, cmd: str, _stdin: str | None):
+            if cmd.startswith("sparkrun stop "):
+                state["stops"].append(cmd)
+                return SSHResult(node.host, cmd, 0, "", "")
+            if cmd.startswith("docker ps -a --format"):
+                if node.node_id in state["unprobeable"]:
+                    return SSHResult(
+                        node.host, cmd, None, "", "", transport_error="ssh: connect timeout"
+                    )
+                return SSHResult(
+                    node.host, cmd, 0, "\n".join(state["containers"].get(node.node_id, [])), ""
+                )
+            if "sparkrun status --json" in cmd:
+                payload = {"groups": {}, "solo_entries": state["solo"]}
+                return SSHResult(node.host, cmd, 0, json.dumps(payload), "")
+            return None
+
+        return handler
+
+    def _sparkrun_gap(self, spec: dict[str, Any]):
+        fence = self.db.create_lease(
+            lease_id="fence-sparkrun",
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=["node-31", "node-32"],
+            permanent=True,
+            workload="production-serve",
+            workload_spec=spec,
+            reason="keeps the knapcio serve",
+            now=100.0,
+        )
+        gap = self.db.create_gap(
+            fence_lease_id=fence.id,
+            start_at=WINDOW[0],
+            end_at=WINDOW[1],
+            reason="nightly window",
+            creator="operator",
+        )
+        return fence, gap
+
+    def _actions(self, gap_id: str) -> list[GapAuditAction]:
+        return [entry.action for entry in self.db.list_gap_audit_log(gap_id=gap_id)]
+
+    def test_a_recipe_fence_opens_when_no_container_or_status_job_matches(self) -> None:
+        state = self._state()
+        other = "/home/op/stage/run-1/recipes/qwen4/other-arm.yaml"
+        state["containers"]["node-31"] = [f"sparkrun_elsewhere_node_0 :: {other}"]
+        state["solo"] = [{"workload_id": "sparkrun_abc_def", "meta": {"recipe": other}}]
+        self.transport.add_handler(self._handler(state))
+        _, gap = self._sparkrun_gap(sparkrun_spec())
+
+        report = reconcile(self.db, self.transport, WINDOW[0])
+
+        self.assertEqual(report.opened, (gap.id,))
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIs(updated.state, GapState.OPEN)
+        self.assertEqual(
+            state["stops"], [f"sparkrun stop {KNAPCIO} -H host-a"], "the fence's own stop runs"
+        )
+
+    def test_a_recipe_fence_refuses_and_names_a_matching_container(self) -> None:
+        state = self._state()
+        survivor = "sparkrun_knapcio_node_1"
+        state["containers"]["node-32"] = [
+            f"{survivor} :: /home/op/stage/run-2/recipes/ds4/{KNAPCIO_STEM}.yaml"
+        ]
+        self.transport.add_handler(self._handler(state))
+        _, gap = self._sparkrun_gap(sparkrun_spec())
+
+        report = reconcile(self.db, self.transport, WINDOW[0])
+
+        self.assertEqual(report.failed, (gap.id,))
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIs(updated.state, GapState.FAILED)
+        self.assertIn(f"node-32:{survivor}", updated.last_error)
+        self.assertNotIn(GapAuditAction.OPENED, self._actions(gap.id))
+
+    def test_a_recipe_fence_refuses_when_a_fence_node_is_unprobeable(self) -> None:
+        state = self._state()
+        state["unprobeable"] = {"node-32"}
+        self.transport.add_handler(self._handler(state))
+        _, gap = self._sparkrun_gap(sparkrun_spec())
+
+        report = reconcile(self.db, self.transport, WINDOW[0])
+
+        self.assertEqual(report.failed, (gap.id,))
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIn("unprobeable nodes node-32", updated.last_error)
+        self.assertNotIn(GapAuditAction.OPENED, self._actions(gap.id))
+
+    def test_a_recipe_fence_refuses_when_status_still_names_the_recipe(self) -> None:
+        state = self._state()
+        state["solo"] = [
+            {
+                "workload_id": "sparkrun_aa_bb",
+                "meta": {"recipe": f"/home/op/stage/run-3/recipes/ds4/{KNAPCIO_STEM}.yaml"},
+            }
+        ]
+        self.transport.add_handler(self._handler(state))
+        _, gap = self._sparkrun_gap(sparkrun_spec())
+
+        reconcile(self.db, self.transport, WINDOW[0])
+
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIs(updated.state, GapState.FAILED)
+        self.assertIn("sparkrun task sparkrun_aa_bb still runs", updated.last_error)
+
+    def test_a_bare_task_id_fence_keeps_the_exact_id_path(self) -> None:
+        state = self._state()
+        self.transport.add_handler(self._handler(state))
+        spec = {
+            "kind": "sparkrun",
+            "name": "t42",
+            "stop": "sparkrun stop t42",
+            "gone_check": "sparkrun status | grep -q t42 && false",
+            "start": "sparkrun run recipes/ds4/arm.yaml",
+            "healthy_check": "sparkrun status | grep -q t42",
+        }
+        _, gap = self._sparkrun_gap(spec)
+
+        report = reconcile(self.db, self.transport, WINDOW[0])
+
+        self.assertEqual(report.opened, (gap.id,))
+        commands = [call.command for call in self.transport.calls]
+        self.assertTrue(
+            any("name=sparkrun_t42" in cmd for cmd in commands),
+            "the exact task id must drive the container probe",
+        )
+
+    def test_a_bare_task_id_fence_refuses_while_the_status_row_remains(self) -> None:
+        state = self._state()
+        state["solo"] = [{"workload_id": "sparkrun_t42", "meta": {}}]
+        self.transport.add_handler(self._handler(state))
+        spec = {
+            "kind": "sparkrun",
+            "name": "t42",
+            "stop": "sparkrun stop t42",
+            "gone_check": "sparkrun status | grep -q t42 && false",
+            "start": "sparkrun run recipes/ds4/arm.yaml",
+            "healthy_check": "sparkrun status | grep -q t42",
+        }
+        _, gap = self._sparkrun_gap(spec)
+
+        reconcile(self.db, self.transport, WINDOW[0])
+
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIs(updated.state, GapState.FAILED)
+        self.assertIn("sparkrun task t42 is still present", updated.last_error)
+
+    def test_a_raised_open_is_recorded_on_the_gap_and_stops_retrying(self) -> None:
+        def handler(node, cmd: str, _stdin: str | None):
+            if cmd.startswith("sparkrun stop "):
+                raise RuntimeError("boom")
+            return None
+
+        self.transport.add_handler(handler)
+        _, gap = self._sparkrun_gap(sparkrun_spec())
+
+        report = reconcile(self.db, self.transport, WINDOW[0])
+
+        self.assertEqual(report.failed, (gap.id,))
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIs(updated.state, GapState.FAILED)
+        self.assertIn("RuntimeError: boom", updated.last_error)
+        self.assertEqual(updated.start_attempts, 1)
+        failed = [
+            entry
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action is GapAuditAction.FAILED
+        ]
+        self.assertEqual(len(failed), 1)
+        self.assertIn("attempt 1: RuntimeError: boom", failed[0].detail)
+        # A retried sweep of the same window is a recorded no-op, not the 60 s loop.
+        reconcile(self.db, self.transport, WINDOW[0] + 60)
+        again = self.db.get_gap(gap.id)
+        assert again is not None
+        self.assertEqual(again.start_attempts, 1)
+
+    def test_an_unresolvable_label_fails_without_running_the_stop(self) -> None:
+        state = self._state()
+        self.transport.add_handler(self._handler(state))
+        spec = sparkrun_spec(name="@littlecedar/")
+        spec["stop"] = "sparkrun stop something"
+        spec["start"] = "sparkrun run recipes/ds4/arm.yaml"
+        fence, gap = self._sparkrun_gap(spec)
+
+        report = reconcile(self.db, self.transport, WINDOW[0])
+
+        self.assertEqual(report.failed, (gap.id,))
+        self.assertEqual(state["stops"], [], "nothing is stopped on a name it cannot resolve")
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIs(updated.state, GapState.FAILED)
+        self.assertIn(fence.id, updated.last_error)
+        self.assertIn("'@littlecedar/'", updated.last_error)
 
 
 class SweepRegistrationTests(unittest.TestCase):

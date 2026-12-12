@@ -22,7 +22,9 @@ from autofactory.fleet import (
     check_daemon_status,
     check_model_cache_inspect,
     check_port_conflicts,
+    find_recipe_containers,
     parse_launcher_stop_output,
+    recipe_ref_matches,
     probe_fleet,
     reap_and_verify,
     reconcile_dead_claims,
@@ -521,6 +523,47 @@ class FleetProbeAndClaimTests(unittest.TestCase):
         self.assertIsNotNone(reap.claim_reconciliation)
         self.assertEqual(len(reap.stop_results), 1)
         self.assertEqual(reap.stop_results[0].task_id, "t99")
+
+    def test_recipe_ref_matches_only_the_named_recipe_file(self) -> None:
+        """The trailing <name>.yaml rule cannot match a neighbouring arm in the same lane."""
+        ref = "@littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+        stage = "/home/op/.local/share/autofactory-stage/run-1/recipes/ds4"
+        self.assertTrue(recipe_ref_matches(ref, ref))
+        self.assertTrue(recipe_ref_matches(ref, f"{stage}/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml"))
+        self.assertTrue(recipe_ref_matches(ref, "recipes/ds4/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml"))
+        self.assertFalse(
+            recipe_ref_matches(ref, f"{stage}/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml")
+        )
+        self.assertFalse(
+            recipe_ref_matches(ref, f"{stage}/deepseek-v4.1-flash-knapcio-tp4-1m-sglang-x.yaml")
+        )
+        self.assertFalse(
+            recipe_ref_matches(ref, "@other/deepseek-v4.1-flash-knapcio-tp4-1m-sglang")
+        )
+
+    def test_find_recipe_containers_names_survivors_and_unprobeable_nodes(self) -> None:
+        ssh = FakeSSHTransport(self.fleet)
+        ref = "@littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+        label = "/home/op/stage/run-1/recipes/ds4/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml"
+
+        def _handle(node: NodeConfig, cmd: str, _stdin: str | None) -> SSHResult | None:
+            if not cmd.startswith("docker ps -a --format"):
+                return None
+            if node.node_id == "node-31":
+                return SSHResult(node.host, cmd, 0, f"sparkrun_knapcio_node_0 :: {label}\n", "")
+            if node.node_id == "node-32":
+                return SSHResult(node.host, cmd, 0, "peer_ctn :: other/arm.yaml\n", "")
+            return SSHResult(node.host, cmd, None, "", "", transport_error="ssh timeout")
+
+        ssh.add_handler(_handle)
+        nodes = (
+            self.fleet.node_by_id("node-31"),
+            self.fleet.node_by_id("node-32"),
+            self.fleet.node_by_id("node-33"),
+        )
+        matches, unprobeable = find_recipe_containers(nodes, ssh, recipe_ref=ref)
+        self.assertEqual(matches, [("node-31", "sparkrun_knapcio_node_0")])
+        self.assertEqual(unprobeable, ["node-33"])
 
     def test_reap_and_verify_refuses_unscoped_call_negative_control(self) -> None:
         """Negative control: calling reap_and_verify without recipe_label or task_id raises ValueError."""
