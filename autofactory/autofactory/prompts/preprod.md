@@ -37,3 +37,4 @@ Return ONLY a single valid JSON object matching this schema:
   "notes": "Short summary of authored changes."
 }
 ```
+- `mod_paths` lists repo-relative mod directories (`recipes/<lane>/mods/<name>`). A file beneath a declared mod is accepted and normalized to that directory, so never return `[]` for a mod the turn authored.
