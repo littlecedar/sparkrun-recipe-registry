@@ -621,6 +621,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--workload-healthy-check", default="", help="Command proving it is healthy"
     )
     p_ff.add_argument("--workload-port", type=int, default=None, help="Optional TCP port")
+    p_fe = f_sub.add_parser(
+        "fence-edit",
+        help="Amend a fence's recorded stop/start commands",
+        description=(
+            "Amend the recorded start and stop commands of an existing fence "
+            "without releasing it: the node set, workload and hold stay as they "
+            "are, and the change is recorded in the fence audit log with its "
+            "before and after values."
+        ),
+    )
+    p_fe.add_argument("lease_id")
+    p_fe.add_argument("--name", default=None, help="New recorded workload name")
+    p_fe.add_argument("--start-command", default=None, help="New recorded start command")
+    p_fe.add_argument("--stop-command", default=None, help="New recorded stop command")
+    p_fe.add_argument("--gone-check", default=None, help="New recorded gone check")
+    p_fe.add_argument("--healthy-check", default=None, help="New recorded healthy check")
+    p_fe.add_argument("--reason", required=True)
     p_fuf = f_sub.add_parser("unfence", help="Remove a permanent fence")
     p_fuf.add_argument("--lease-id", default=None)
     p_fuf.add_argument("--nodes", nargs="*", default=None)
@@ -2114,6 +2131,18 @@ def main(argv: list[str] | None = None) -> int:
                     fence_headers["X-Autofactory-Operator"] = _mint_operator_token()
                 data = client.request(
                     "POST", "/api/fences", body=fence_body, headers=fence_headers
+                )
+            elif args.f_cmd == "fence-edit":
+                edit_body: dict[str, Any] = {"reason": args.reason, "actor": "cli"}
+                for field in ("name", "start_command", "stop_command", "gone_check",
+                              "healthy_check"):
+                    value = getattr(args, field)
+                    if value is not None:
+                        edit_body[field] = value
+                data = client.request(
+                    "PATCH",
+                    f"/api/fences/{urllib.parse.quote(args.lease_id, safe='')}",
+                    body=edit_body,
                 )
             elif args.f_cmd == "unfence":
                 body: dict[str, Any] = {"reason": args.reason, "force": args.force}

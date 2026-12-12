@@ -110,6 +110,11 @@ urlpatterns = [
         views.fence_unfence,
         name="board_fence_unfence",
     ),
+    path(
+        "board/fences/<str:lease_id>/edit/",
+        views.fence_edit,
+        name="board_fence_edit",
+    ),
     path("board/gaps/create/", views.gap_create, name="board_gap_create"),
     path(
         "board/gaps/<str:gap_id>/cancel/",

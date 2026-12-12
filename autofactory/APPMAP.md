@@ -41,6 +41,7 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `events prune` | `--progress-days PROGRESS_DAYS` `--include-evidence` `--keep-days KEEP_DAYS` `--dry-run` `--yes` | write |
 | `events recent` | `--limit LIMIT` `--entity-type ENTITY_TYPE` `--entity-id ENTITY_ID` `--event-type EVENT_TYPE` `--search SEARCH` | read |
 | `export` | `--format FMT` `--output OUTPUT` | read |
+| `fleet fence-edit` | `lease_id` `--name NAME` `--start-command START_COMMAND` `--stop-command STOP_COMMAND` `--gone-check GONE_CHECK` `--healthy-check HEALTHY_CHECK` `--reason REASON!` | write |
 | `fleet fence` | `nodes` `--workload WORKLOAD!` `--reason REASON!` `--workload-kind WORKLOAD_KIND` `--workload-name WORKLOAD_NAME` `--workload-stop WORKLOAD_STOP` `--workload-gone-check WORKLOAD_GONE_CHECK` `--workload-start WORKLOAD_START` `--workload-healthy-check WORKLOAD_HEALTHY_CHECK` `--workload-port WORKLOAD_PORT` | write |
 | `fleet gap add` | `--fence FENCE!` `--start START!` `--end END!` `--reason REASON!` `--creator CREATOR` `--days DAYS` `--from RECUR_START` `--to RECUR_END` `--tz TIMEZONE` `--until RECUR_UNTIL` | write |
 | `fleet gap cancel` | `gap_id` `--reason REASON` | write |
@@ -119,6 +120,8 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | GET | `/api/discovery/sources` | autofactory/api.py::_dispatch | no |
 | GET | `/api/events/recent` | autofactory/api.py::_dispatch | no |
 | GET | `/api/export` | autofactory/api.py::_dispatch | no |
+| GET | `/api/fences/{id}` | autofactory/api.py::_dispatch[fences] | no |
+| GET | `/api/fences` | autofactory/api.py::_dispatch | no |
 | GET | `/api/fleet` | autofactory/api.py::_dispatch | no |
 | GET | `/api/gates/autonomy` | autofactory/api.py::_dispatch | no |
 | GET | `/api/gates/{id}` | autofactory/api.py::_dispatch[gates] | no |
@@ -146,6 +149,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | GET | `/api/spend` | autofactory/api.py::_dispatch | no |
 | GET | `/api/status` | autofactory/api.py::_dispatch | no |
 | GET | `/api/watch` | autofactory/api.py::_dispatch | no |
+| PATCH | `/api/fences/{id}` | autofactory/api.py::_dispatch[fences] | yes |
 | PATCH | `/api/items/{id}` | autofactory/api.py::_dispatch[items] | yes |
 | POST | `/api/dependencies` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/discovery/run` | autofactory/api.py::_dispatch | yes |
@@ -199,6 +203,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/discovery/sources/add/` | `board_discovery_source_add` | `discovery_source_add` autofactory/webdjango/views.py::discovery_source_add | required | write |
 | `/board/events/` | `board_events` | `board_events` autofactory/webdjango/views.py::board_events | — | read |
 | `/board/export/` | `board_export` | `export_view` autofactory/webdjango/views.py::export_view | — | read |
+| `/board/fences/<str:lease_id>/edit/` | `board_fence_edit` | `fence_edit` autofactory/webdjango/views.py::fence_edit | required | write |
 | `/board/fences/<str:lease_id>/unfence/` | `board_fence_unfence` | `fence_unfence` autofactory/webdjango/views.py::fence_unfence | required | write |
 | `/board/fences/create/` | `board_fence_create` | `fence_create` autofactory/webdjango/views.py::fence_create | required | write |
 | `/board/fleet/` | `board_fleet` | `fleet_page` autofactory/webdjango/views.py::fleet_page | — | read |

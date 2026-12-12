@@ -9,6 +9,22 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- A fence's recorded workload name, checks and commands are editable in place. `PATCH
+  /api/fences/<id>` accepts only `name`, `start_command`, `stop_command`, `gone_check`,
+  `healthy_check` and `reason` (plus the audit `actor`), refuses every placement field by name
+  (nodes, workload label, kind, purpose, release state), and rejects an empty or non-string value.
+  The hold, node set, workload kind and fence reason stay put, so a production serve's stale
+  workload identity is corrected without a delete/recreate window in which its nodes become
+  placeable. Each edit appends an `edit` row to the append-only `fence_audit_log` (schema v27
+  rebuilds it with `lease_id` and a `detail` carrying the changed field names and their before/after
+  values) and a `fence.edited` event. New sparkrun workload records derive their `gone_check` and
+  `healthy_check` when blank: a fixed-string match on the recipe's own qualified name (a bare
+  `@registry` prefix matched any arm), with gone as the positive form of health — exit 0 only when
+  `sparkrun status` succeeded and the recipe is absent, so an unreadable sweep is never "gone".
+  `GET /api/fences` and `GET /api/fences/<id>` read fences without going through `GET /api/fleet`;
+  the Fleet page's per-fence form and `autofactory fleet fence-edit <id> [--name …] [--start-command
+  …] [--stop-command …] [--gone-check …] [--healthy-check …] --reason …` write the same route, and
+  a save redirects to the refreshed page with the new values and a plain status line.
 - A Discovery card can request one bounded agent review. The card's button, `autofactory review
   <item-id>` or `POST /api/items/<id>/review` claims the card and spends one `discovery_review` turn
   ($0.50 / 600 s, `@task`) that may read, grep, find and search the web but never write. The verdict

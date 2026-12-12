@@ -345,6 +345,28 @@ class CLIParityTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0, spec_out)
         gap_fence = json.loads(spec_out)["fence"]["id"]
+        rc, e_out = self._run_cli(
+            "fleet",
+            "fence-edit",
+            gap_fence,
+            "--name",
+            "@littlecedar/knapcio-tp4",
+            "--start-command",
+            "start-serve --cluster WOPR",
+            "--healthy-check",
+            "sparkrun status | grep -qF -- @littlecedar/knapcio-tp4",
+            "--reason",
+            "correct the recorded workload",
+        )
+        self.assertEqual(rc, 0, e_out)
+        edited = json.loads(e_out)["fence"]["workload_spec"]
+        self.assertEqual(edited["name"], "@littlecedar/knapcio-tp4")
+        self.assertEqual(edited["start"], "start-serve --cluster WOPR")
+        self.assertEqual(
+            edited["healthy_check"],
+            "sparkrun status | grep -qF -- @littlecedar/knapcio-tp4",
+        )
+        self.assertEqual(self.db.get_lease(gap_fence).workload_spec["stop"], "stop-serve")
         anchor = datetime.now(timezone.utc).replace(hour=22, minute=0, second=0, microsecond=0)
         day = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[anchor.weekday()]
         rc, g_out = self._run_cli(

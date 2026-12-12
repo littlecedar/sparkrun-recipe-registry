@@ -197,6 +197,17 @@ class FenceForm(_NodePicksForm):
         }
 
 
+class FenceEditForm(forms.Form):
+    """Amend a fence's recorded workload name and commands; the hold is not a field."""
+
+    name = forms.CharField(max_length=200)
+    start_command = forms.CharField(max_length=2000)
+    stop_command = forms.CharField(max_length=2000)
+    gone_check = forms.CharField(max_length=2000)
+    healthy_check = forms.CharField(max_length=2000)
+    reason = forms.CharField(max_length=500, initial="amend recorded workload")
+
+
 class GapForm(forms.Form):
     """Book a window on one fence from pickers; the API re-validates fail-closed.
 

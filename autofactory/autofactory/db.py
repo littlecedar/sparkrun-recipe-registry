@@ -88,7 +88,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -410,12 +410,14 @@ CREATE INDEX IF NOT EXISTS idx_reservations_pending
 CREATE TABLE IF NOT EXISTS fence_audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts TEXT NOT NULL,
-  action TEXT NOT NULL CHECK(action IN ('fence','unfence')),
+  action TEXT NOT NULL CHECK(action IN ('fence','unfence','edit')),
   actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
   node_ids_json TEXT NOT NULL,
   workload TEXT NOT NULL,
   reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
-  forced INTEGER NOT NULL DEFAULT 0 CHECK(forced IN (0,1))
+  forced INTEGER NOT NULL DEFAULT 0 CHECK(forced IN (0,1)),
+  lease_id TEXT NOT NULL DEFAULT '',
+  detail_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TRIGGER IF NOT EXISTS trg_fence_audit_log_no_update
@@ -946,6 +948,8 @@ def _row_to_fence_audit(row: sqlite3.Row) -> FenceAuditEntry:
         workload=row["workload"],
         reason=row["reason"],
         forced=bool(row["forced"]),
+        lease_id=row["lease_id"],
+        detail=_load_json_dict(row["detail_json"]),
     )
 
 
@@ -1504,6 +1508,58 @@ class FactoryDB:
         finally:
             conn.execute("PRAGMA foreign_keys = ON")
 
+    def _migrate_fence_audit_edits(self, conn: sqlite3.Connection) -> None:
+        """Rebuild fence_audit_log to admit an ``edit`` action with lease id and detail."""
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'fence_audit_log'"
+        ).fetchone()
+        sql = str(row["sql"]) if row is not None else ""
+        if row is None or ("'edit'" in sql and "'detail_json'" in sql):
+            return
+        old_columns = [
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(fence_audit_log)").fetchall()
+        ]
+        if not old_columns:
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.transaction() as c:
+                # _SCHEMA_SQL recreates both append-only triggers after this runs.
+                c.execute("DROP TRIGGER IF EXISTS trg_fence_audit_log_no_update")
+                c.execute("DROP TRIGGER IF EXISTS trg_fence_audit_log_no_delete")
+                c.execute(
+                    """
+                    CREATE TABLE fence_audit_log_new (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      ts TEXT NOT NULL,
+                      action TEXT NOT NULL CHECK(action IN ('fence','unfence','edit')),
+                      actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
+                      node_ids_json TEXT NOT NULL,
+                      workload TEXT NOT NULL,
+                      reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+                      forced INTEGER NOT NULL DEFAULT 0 CHECK(forced IN (0,1)),
+                      lease_id TEXT NOT NULL DEFAULT '',
+                      detail_json TEXT NOT NULL DEFAULT '{}'
+                    )
+                    """
+                )
+                column_list = ", ".join(old_columns)
+                c.execute(
+                    f"INSERT INTO fence_audit_log_new ({column_list}) "
+                    f"SELECT {column_list} FROM fence_audit_log"
+                )
+                c.execute("DROP TABLE fence_audit_log")
+                c.execute("ALTER TABLE fence_audit_log_new RENAME TO fence_audit_log")
+                violations = c.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise DatabaseError(
+                        "fence_audit_log edit migration left "
+                        f"{len(violations)} foreign-key violation(s)"
+                    )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
     def initialize(self) -> None:
         """Create schema, triggers, and migration record idempotently."""
         conn = self._conn()
@@ -1516,6 +1572,7 @@ class FactoryDB:
         self._migrate_items_status_domain(conn)
         self._migrate_items_kind_merge_pr(conn)
         self._migrate_stage_runs_support_stages(conn)
+        self._migrate_fence_audit_edits(conn)
         conn.executescript(_SCHEMA_SQL)
         conn.execute("PRAGMA foreign_keys = ON")
         with self.transaction() as c:
@@ -1828,6 +1885,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (26, now_iso, "add spend_rollups for bounded spend history"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (27, now_iso, "record fence command edits in the fence audit log"),
             )
 
     def close_thread_connection(self) -> None:
@@ -5719,8 +5783,8 @@ class FactoryDB:
                 conn.execute(
                     """
                     INSERT INTO fence_audit_log (
-                      ts, action, actor, node_ids_json, workload, reason, forced
-                    ) VALUES (?, 'fence', ?, ?, ?, ?, 0)
+                      ts, action, actor, node_ids_json, workload, reason, forced, lease_id
+                    ) VALUES (?, 'fence', ?, ?, ?, ?, 0, ?)
                     """,
                     (
                         acquired_at,
@@ -5728,6 +5792,7 @@ class FactoryDB:
                         _dump_json(list(ordered_nodes)),
                         workload,
                         reason.strip(),
+                        resolved_id,
                     ),
                 )
                 self._insert_event(
@@ -5921,6 +5986,108 @@ class FactoryDB:
             updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
             return _row_to_lease(updated)
 
+    def update_fence_commands(
+        self,
+        lease_id: str,
+        *,
+        name: str | None = None,
+        start_command: str | None = None,
+        stop_command: str | None = None,
+        gone_check: str | None = None,
+        healthy_check: str | None = None,
+        reason: str,
+        actor: str = "operator",
+    ) -> Lease:
+        """Amend a fence's recorded workload name and commands, auditing before and after.
+
+        The hold, node set, workload kind and fence reason never change here: a
+        fence's commands and its workload name are its operator intent, not its
+        placement.
+        """
+        clean_actor = actor.strip()
+        clean_reason = reason.strip()
+        if not clean_actor:
+            raise ValueError("a fence edit requires a non-empty actor")
+        if not clean_reason:
+            raise ValueError("a fence edit requires a non-empty reason")
+        edits: dict[str, str] = {}
+        provided = (
+            ("name", name),
+            ("start", start_command),
+            ("stop", stop_command),
+            ("gone_check", gone_check),
+            ("healthy_check", healthy_check),
+        )
+        for key, value in provided:
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise ValueError(f"fence {key} must be a string")
+            if not value.strip():
+                raise ValueError(f"fence {key} must not be empty")
+            edits[key] = value.strip()
+        if not edits:
+            raise ValueError(
+                "a fence edit requires at least one of name, start_command, "
+                "stop_command, gone_check or healthy_check"
+            )
+
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"fence not found: {lease_id!r}")
+            lease = _row_to_lease(row)
+            if lease.purpose is not LeasePurpose.FENCE:
+                raise ConflictError(f"lease {lease_id!r} is not a fence")
+            if lease.released_at:
+                raise ConflictError(f"fence {lease_id!r} is already released")
+            if not lease.workload_spec:
+                raise ConflictError(
+                    f"fence {lease_id!r} carries no typed workload record to edit"
+                )
+
+            spec = dict(lease.workload_spec)
+            before = {key: spec.get(key, "") for key in edits}
+            spec.update(edits)
+            spec = validate_workload(spec)
+            after = {key: spec[key] for key in edits}
+
+            cur = conn.execute(
+                "UPDATE leases SET workload_json = ? WHERE id = ? AND released_at = ''",
+                (_dump_json(spec), lease_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent edit on fence {lease_id!r}")
+            conn.execute(
+                """
+                INSERT INTO fence_audit_log (
+                  ts, action, actor, node_ids_json, workload, reason, forced,
+                  lease_id, detail_json
+                ) VALUES (?, 'edit', ?, ?, ?, ?, 0, ?, ?)
+                """,
+                (
+                    utc_now_iso(),
+                    clean_actor,
+                    _dump_json(list(lease.node_ids)),
+                    lease.workload,
+                    clean_reason,
+                    lease_id,
+                    _dump_json(
+                        {"fields": sorted(edits), "before": before, "after": after}
+                    ),
+                ),
+            )
+            self._insert_event(
+                conn,
+                "fence",
+                lease_id,
+                "fence.edited",
+                clean_actor,
+                {"fields": sorted(edits), "before": before, "after": after},
+            )
+            updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            return _row_to_lease(updated)
+
     def release_lease(
         self,
         lease_id: str,
@@ -6011,8 +6178,8 @@ class FactoryDB:
                 conn.execute(
                     """
                     INSERT INTO fence_audit_log (
-                      ts, action, actor, node_ids_json, workload, reason, forced
-                    ) VALUES (?, 'unfence', ?, ?, ?, ?, ?)
+                      ts, action, actor, node_ids_json, workload, reason, forced, lease_id
+                    ) VALUES (?, 'unfence', ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         now,
@@ -6021,6 +6188,7 @@ class FactoryDB:
                         lease.workload,
                         clean_reason,
                         1 if forced else 0,
+                        lease_id,
                     ),
                 )
                 self._insert_event(

@@ -535,7 +535,24 @@ lists `reservations` (queued fences included, flagged `fence: true`) in rank ord
 
 A fence can also book **gaps**, windows in which its nodes may be handed to queued work. The typed
 workload record (kind, name, stop/start commands, gone/healthy evidence, optional port) is what the
-sweep stops and restarts, and a gap cannot be created without one (`no-workload`). Booking is
+sweep stops and restarts, and a gap cannot be created without one (`no-workload`). A sparkrun
+record may leave `gone_check`/`healthy_check` blank: `gaps.sparkrun_checks` fills them with the
+narrowest honest pair — `sparkrun status | grep -qF -- <qualified recipe>` for health, and a gone
+probe that exits 0 only when the sweep itself succeeded and the recipe is absent. A fixed string on
+the recipe's own qualified name cannot match another arm of the same registry (a bare `@registry`
+prefix can), an unreadable sweep never reads as gone, and neither probe proves which ranks serve it,
+so a fence on a non-default cluster records its own `--cluster`/`-H` flags in both.
+
+The recorded name and commands are amendable in place: `PATCH /api/fences/<id>` takes only `name`,
+`start_command`, `stop_command`, `gone_check`, `healthy_check` and `reason` (plus `actor`), refuses
+every placement field (nodes, workload label, kind, purpose, release state) with the names it
+refused, and appends an `edit` row to `fence_audit_log` carrying the fence id, the changed field
+names and their before/after values — the hold, node set, workload kind and fence reason never
+change, so a stale workload identity is corrected without the delete/recreate gap. The board's
+per-fence "Edit recorded workload name, checks and commands" form and `fleet fence-edit <id>
+[--name …] [--start-command …] [--stop-command …] [--gone-check …] [--healthy-check …] --reason …`
+write the same route; `GET /api/fences` and `GET /api/fences/<id>` list and read fences directly.
+Booking is
 `fleet gap add --fence <id> --start ISO --end ISO [--days mon,tue --from HH:MM --to HH:MM --tz ZONE
 --until ISO] --reason …` or the board's per-fence form; `fleet gap list` and `fleet gap cancel <id>
 --reason …` (the board's gaps table cancels the same way). `POST /api/gaps` refuses fail-closed and

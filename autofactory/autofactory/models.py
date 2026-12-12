@@ -364,6 +364,7 @@ class LeasePurpose(str, Enum):
 class FenceAction(str, Enum):
     FENCE = "fence"
     UNFENCE = "unfence"
+    EDIT = "edit"
 
 
 class GapState(str, Enum):
@@ -782,6 +783,10 @@ class FenceAuditEntry:
     workload: str
     reason: str
     forced: bool = False
+    # The fence this entry is about; blank on rows written before it was recorded.
+    lease_id: str = ""
+    # An edit's field names, before and after values; empty for fence/unfence.
+    detail: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -793,6 +798,8 @@ class FenceAuditEntry:
             "workload": self.workload,
             "reason": self.reason,
             "forced": self.forced,
+            "lease_id": self.lease_id,
+            "detail": dict(self.detail),
         }
 
 

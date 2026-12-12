@@ -79,6 +79,10 @@ API_DYNAMIC = {
         ("POST", "/api/gates/{id}/support/{action}", True),
     ],
     "leases": [("DELETE", "/api/leases/{id}", True)],
+    "fences": [
+        ("GET", "/api/fences/{id}", False),
+        ("PATCH", "/api/fences/{id}", True),
+    ],
     "gaps": [("DELETE", "/api/gaps/{id}", True)],
     "receipts": [
         ("GET", "/api/receipts/{id}", False),
