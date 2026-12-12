@@ -3,16 +3,16 @@ recipe_version: "2"
 # (mad-science/PIN-CVE-AUDIT-20261201.md, A5 item 3). Same model, revision, defaults and command
 # as the shipped `hy-mt3-30b-a3b-q4km-llamacpp` arm. `container:` pins the 2026-12-08 rebuild
 # of `upstream-b80ec40` on the CUDA 13.5.0 bases (which close CVE-2026-65160, nvJPEG, and the
-# build-stage Nsight set); the previous digest was the CUDA 13.0.1 control.
-model: fleet:Q4_K_M
+# build-stage Nsight set); the tag is unchanged and only its digest resolved newer.
+model: tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M
 model_revision: f42e8581c94e4d1b2259d6171fa199a7fae56edd
 runtime: llama-cpp
 min_nodes: 1
 max_nodes: 1
 # Pin: `upstream-b80ec40` rebuilt 2026-12-08 on the digest-pinned CUDA 13.5.0 devel/runtime
 # pair the aneda/picom rebuilds use, by `.github/workflows/llamacpp-engine.yml`. The tag is
-# unchanged; only this digest moved.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
+# unchanged; the digest resolved to a newer build of the same tag.
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
 description: >-
   [probe, not shippable] A5 engine-bump boot vehicle for the shared `dgx-spark-llama-cpp`
   image: the shipped Hy-MT3-30B-A3B arm's model, revision, defaults and command, and only its
