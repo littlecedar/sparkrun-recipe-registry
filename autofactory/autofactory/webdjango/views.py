@@ -25,6 +25,7 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import csrf_exempt
 
 from autofactory import budgetpage, discovery_sources, estimates, rolepage
@@ -656,8 +657,20 @@ def _render(
 
 
 def _next_target(request: HttpRequest, fallback: str) -> str:
+    """The posted return path when it is a local board path; the fallback otherwise.
+
+    Every redirect built from a request value goes through here, and Django's
+    own guard rejects a target naming another host or scheme, so a crafted
+    ``next`` cannot send the operator off-site.
+    """
     target = request.POST.get("next", "")
-    return target if target.startswith("/board/") else fallback
+    if target.startswith("/board/") and url_has_allowed_host_and_scheme(
+        target,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return target
+    return fallback
 
 
 # ---------------------------------------------------------------------------

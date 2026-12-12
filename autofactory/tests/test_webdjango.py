@@ -7095,6 +7095,30 @@ class BoardFenceInProcessTests(unittest.TestCase):
         self.assertEqual(entry.action, FenceAction.UNFENCE)
         self.assertFalse(entry.forced, "the label alone is never evidence")
 
+    def test_an_offsite_next_is_refused_and_a_board_path_round_trips(self) -> None:
+        ids: dict[str, str] = {}
+        for node in ("node-31", "node-34"):
+            created = self.client.post(
+                "/board/fences/create/",
+                {"node_ids": node, "workload": "qa-next", "reason": "redirect probe"},
+            )
+            self.assertEqual(created.status_code, 302)
+            ids[node] = self._fence_on(node).id
+        offsite = self.client.post(
+            f"/board/fences/{ids['node-31']}/unfence/",
+            {"next": "https://evil.example/steal"},
+        )
+        self.assertEqual(offsite.status_code, 302)
+        self.assertEqual(offsite["Location"], "/board/fleet/")
+        self.assertNotEqual(self.db.get_lease(ids["node-31"]).released_at, "")
+        local = self.client.post(
+            f"/board/fences/{ids['node-34']}/unfence/",
+            {"next": "/board/gates/"},
+        )
+        self.assertEqual(local.status_code, 302)
+        self.assertEqual(local["Location"], "/board/gates/")
+        self.assertNotEqual(self.db.get_lease(ids["node-34"]).released_at, "")
+
     def test_unknown_node_and_fence_refusals(self) -> None:
         created = self.client.post(
             "/board/fences/create/",
