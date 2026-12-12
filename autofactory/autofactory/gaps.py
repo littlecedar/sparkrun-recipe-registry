@@ -55,13 +55,16 @@ WORKLOAD_KEYS: frozenset[str] = frozenset(
         "start",
         "healthy_check",
         "port",
-        # A shipped-recipe fence: the recipe path and the sha256 of its bytes.
-        # Its commands are derived from the recipe, never stored beside it.
+        # A shipped-recipe fence: the recipe path, the sha256 of its bytes and
+        # the sparkrun cluster its launch must name.  Its commands are derived
+        # from the recipe, never stored beside it.
         "recipe",
         "recipe_revision",
+        "cluster",
     }
 )
 RECIPE_REVISION_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}$")
+CLUSTER_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 WORKLOAD_COMMANDS: tuple[tuple[str, str], ...] = (
     ("stop", "no-stop"),
     ("gone_check", "no-gone-check"),
@@ -326,11 +329,20 @@ def validate_workload(spec: Any) -> dict[str, Any]:
             _refuse("recipe-path")
         if any(str(spec.get(field_name) or "").strip() for field_name, _ in WORKLOAD_COMMANDS):
             _refuse("recipe-mixed")
+        cluster = str(spec.get("cluster") or "").strip()
+        if not cluster:
+            # A bare -H launch builds an anonymous cluster with the default
+            # distribution prefs, where skip_fan_out is unset: the next start
+            # would fan out the whole weight body.  Name the cluster or refuse.
+            _refuse("cluster-missing")
+        if not CLUSTER_RE.fullmatch(cluster):
+            _refuse("bad-cluster")
         normalized: dict[str, Any] = {
             "kind": kind,
             "name": name,
             "recipe": recipe,
             "recipe_revision": revision,
+            "cluster": cluster,
         }
         port = spec.get("port")
         if port is not None:
@@ -338,6 +350,8 @@ def validate_workload(spec: Any) -> dict[str, Any]:
                 _refuse("bad-port")
             normalized["port"] = port
         return normalized
+    if str(spec.get("cluster") or "").strip():
+        _refuse("recipe-mixed")
     normalized = {"kind": kind, "name": name}
     checks = sparkrun_checks(name) if kind == "sparkrun" else {}
     for field_name, reason in WORKLOAD_COMMANDS:

@@ -166,6 +166,8 @@ class FenceForm(_NodePicksForm):
     workload = forms.CharField(max_length=200, required=False)
     # A shipped recipe from sparkrun's catalog; the daemon derives the record.
     recipe = forms.CharField(max_length=300, required=False)
+    # The sparkrun cluster the derived launch must name; required with a recipe.
+    cluster = forms.CharField(max_length=100, required=False)
     reason = forms.CharField(max_length=500)
     # Optional typed workload record: what a gap must stop and restart.
     workload_kind = forms.ChoiceField(
@@ -182,10 +184,15 @@ class FenceForm(_NodePicksForm):
 
     def clean(self):
         cleaned = super().clean()
-        if not str(cleaned.get("workload") or "").strip() and not str(
-            cleaned.get("recipe") or ""
-        ).strip():
+        recipe = str(cleaned.get("recipe") or "").strip()
+        if not str(cleaned.get("workload") or "").strip() and not recipe:
             self.add_error("workload", "name the workload or pick a shipped recipe")
+        if recipe and not str(cleaned.get("cluster") or "").strip():
+            self.add_error(
+                "cluster",
+                "a recipe fence must name its sparkrun cluster, or the launch "
+                "would fan out on an anonymous cluster",
+            )
         return cleaned
 
     def workload_spec(self) -> dict[str, object] | None:
@@ -213,6 +220,7 @@ class FenceCutoverForm(forms.Form):
     """Record a shipped recipe replacement, then apply it now or at the next gap."""
 
     recipe = forms.CharField(max_length=300)
+    cluster = forms.CharField(max_length=100)
     apply = forms.ChoiceField(choices=(("next_gap", "Next Gap"), ("now", "Now")))
     reason = forms.CharField(max_length=500, initial="record a recipe replacement")
 

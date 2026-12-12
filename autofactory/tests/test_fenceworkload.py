@@ -174,6 +174,7 @@ class RecipeStatusTests(unittest.TestCase):
             "name": "@littlecedar/arm",
             "recipe": self.path,
             "recipe_revision": hashlib.sha256(self.payload).hexdigest(),
+            "cluster": "WOPR",
         }
 
     def tearDown(self) -> None:
@@ -217,10 +218,12 @@ class RecipeStatusTests(unittest.TestCase):
         derived = derive_workload(self.root, self.spec, hosts=["198.51.100.30", "198.51.100.31"])
         self.assertEqual(derived["name"], "@littlecedar/arm")
         self.assertEqual(
-            derived["stop"], "sparkrun stop @littlecedar/arm -H 198.51.100.30,198.51.100.31"
+            derived["stop"],
+            "sparkrun stop @littlecedar/arm -H 198.51.100.30,198.51.100.31 --cluster WOPR",
         )
         self.assertEqual(
-            derived["start"], "sparkrun run @littlecedar/arm -H 198.51.100.30,198.51.100.31"
+            derived["start"],
+            "sparkrun run @littlecedar/arm -H 198.51.100.30,198.51.100.31 --cluster WOPR",
         )
         self.assertIn("/arm.yaml", derived["healthy_check"])
         self.assertIn("exit 1", derived["gone_check"])
@@ -236,9 +239,17 @@ class RecipeStatusTests(unittest.TestCase):
         self.assertIn("/lane/arm.yaml", derived["gone_check"])
 
     def test_pending_cutover_names_the_approved_revision(self) -> None:
-        row = pending_cutover(self.path, "a" * 64)
+        row = pending_cutover(self.path, "a" * 64, "WOPR")
         self.assertEqual(row["apply"], "next_gap")
         self.assertEqual(row["recipe_revision"], "a" * 64)
+        self.assertEqual(row["cluster"], "WOPR")
+
+    def test_a_recipe_without_a_cluster_cannot_derive_a_launch(self) -> None:
+        spec = dict(self.spec)
+        del spec["cluster"]
+        with self.assertRaises(RecipeGate) as caught:
+            derive_workload(self.root, spec, hosts=["198.51.100.30"])
+        self.assertIn("cluster-missing", caught.exception.detail)
 
 
 if __name__ == "__main__":

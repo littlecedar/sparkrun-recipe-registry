@@ -278,10 +278,14 @@ def derive_workload(
     if problem:
         raise RecipeGate(f"{problem}: {path}")
     ref = recipe_ref(path)
+    cluster = str(spec.get("cluster") or "").strip()
+    if not cluster:
+        raise RecipeGate("cluster-missing: the recipe workload names no cluster")
     flags = ""
     host_list = ",".join(host for host in hosts if host)
     if host_list:
         flags = f" -H {host_list}"
+    flags += f" --cluster {cluster}"
     # ``sparkrun status`` prints the staged recipe path, which keeps the lane;
     # matching the last two components proves this lane's arm, not a same-name
     # arm in another lane.
@@ -301,6 +305,7 @@ def derive_workload(
         **checks,
         "recipe": path,
         "recipe_revision": str(spec.get("recipe_revision") or "").strip(),
+        "cluster": cluster,
     }
     if spec.get("port") is not None:
         effective["port"] = spec["port"]
@@ -308,7 +313,12 @@ def derive_workload(
 
 
 def pending_cutover(
-    recipe_path: str, revision: str, *, apply: str = "next_gap"
+    recipe_path: str, revision: str, cluster: str, *, apply: str = "next_gap"
 ) -> dict[str, str]:
     """The pending row one recorded replacement stores on its own fence."""
-    return {"recipe": recipe_path, "recipe_revision": revision, "apply": apply}
+    return {
+        "recipe": recipe_path,
+        "recipe_revision": revision,
+        "cluster": cluster,
+        "apply": apply,
+    }

@@ -2479,6 +2479,7 @@ def fence_create(request):
                 api_error="a recipe fence derives its workload; drop the typed record",
             )
         body["recipe"] = recipe
+        body["cluster"] = str(form.cleaned_data.get("cluster") or "").strip()
     else:
         body["workload"] = form.cleaned_data["workload"]
         spec = form.workload_spec()
@@ -2535,6 +2536,7 @@ def fence_cutover(request, lease_id: str):
             f"/api/fences/{quote(lease_id)}",
             {
                 "recipe": form.cleaned_data["recipe"],
+                "cluster": form.cleaned_data["cluster"],
                 "apply": form.cleaned_data["apply"],
                 "reason": form.cleaned_data["reason"],
                 "actor": "operator",
