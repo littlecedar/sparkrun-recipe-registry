@@ -442,6 +442,14 @@ details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; 
 .progress-fill { height: 100%; background: var(--accent); border-radius: 999px; }
 .card.tone-running { border-left: 4px solid var(--ok); }
 
+/* Discovery card review: one plain form, states named in text as well as colour. */
+.card-review { margin-top: 0.6rem; padding-top: 0.5rem; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.3rem; }
+.card-review-heading { margin: 0; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.card-review-state { margin: 0; font-size: 0.875rem; }
+.card-review-label { font-size: 0.8125rem; color: var(--muted); }
+.card-review-context { width: 100%; box-sizing: border-box; font: inherit; font-size: 0.875rem; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 0.25rem 0.35rem; }
+.card-review button[disabled] { cursor: not-allowed; opacity: 0.6; }
+
 /* Spend band and budget page. Status words always accompany colour; line
    style (solid/dashed/dotted) distinguishes spend, budget and projection. */
 .spend-band {
