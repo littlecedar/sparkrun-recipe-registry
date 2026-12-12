@@ -171,6 +171,7 @@ TUI_INFO = {
     "LogScreen": "Live stage-run log, follow/scroll",
     "ReceiptScreen": "Receipt browser with the persisted run log verdict",
     "LimitsScreen": "Per-stage/track/global concurrency caps",
+    "BudgetsScreen": "Every budget row: stored, effective and source, one save",
     "RolesScreen": "Per-worker model slot dropdowns",
     "AutonomyScreen": "Every autonomy switch and class from one view model",
     "ConfirmScreen": "Yes/no modal for destructive actions",

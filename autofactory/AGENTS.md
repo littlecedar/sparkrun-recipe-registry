@@ -176,14 +176,15 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   priced only when the operator sets `node_hour_usd`. Schema v13 records each stage turn's omp
   `model`/`provider`; discovery turns have no stage-run row and are not in the ledger. Approved
   owner gates' declared `cost_usd` is reported as `class_committed` beside measured spend and never
-  added. `spend-budget.json` in the state dir holds `window`, `total_usd` (null = no budget),
-  `thresholds` (`warn_pct`/`pause_pct`/`stop_pct`, null disables a tier), `pause_classes`,
-  `limits`, `node_hour_usd` and `item_default_budget` (`allowed_h`/`allowed_usd`, null = config
-  fallback); a missing file or null total changes nothing, and a malformed or
-  unknown-version file keeps the last good document, surfaces `file_error` and refuses writes.
+  added. The brake keys (`window`, `total_usd` null = no budget, `thresholds`
+  `warn_pct`/`pause_pct`/`stop_pct` null disables a tier, `pause_classes`, `limits`,
+  `node_hour_usd`) live in the one budget document (`budget.json`, `[budget] file`), seeded once
+  from `spend-budget.json`; a missing document is seeded, and a malformed or unknown-version file
+  keeps the last good document, surfaces `file_error` and refuses writes.
   `GET /api/spend` is the read surface (always 200; `configured: false` when unset) and
-  `POST /api/spend/budget` validates, writes and audits `spend.budget_updated` before/after;
-  `POST /api/spend/backfill` / `autofactory spend backfill` is explicit, idempotent transcript
+  `PUT /api/budget` validates, writes, pushes inherited cards down and audits `budget.updated`
+  before/after; `POST /api/spend/budget` is gone. `POST /api/spend/backfill` /
+  `autofactory spend backfill` is explicit, idempotent transcript
   backfill and never automatic. Schema v26 adds derived spend history: `spend_rollups` holds one
   absolute row per day/week/month bucket (agent spend, approved owner-gate reserved cost, turns,
   distinct items) recomputed from `stage_runs` and gates, never authoritative. The migration
@@ -204,7 +205,14 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   budget once per tick and hands the same snapshot to the gate pass and dispatch; tier events
   dedupe per `(window_start, tier)`. The board shows a plain-value band with an inline SVG (solid
   spend, dashed budget, dotted projection) on every page; the Budget page at `/board/budget/`
-  instead draws the spend-over-time history series with a range selector.
+  instead draws the spend-over-time history series with a range selector; its rows form is
+  `budgetpage.rows(report)` (every card, per stream, per step, this window), each row showing the
+  stored value, the effective value and its source, and it writes through `PUT /api/budget`.
+  `autofactory budget show|set|inherit|reseed|spend` and the TUI `BudgetsScreen` (key `b`) render
+  the same rows. Scheduler caps live in the document's `caps` section (`GET/PUT
+  /api/scheduler/limits` are views over it); `autofactory scheduler limits reseed [--apply]` is the
+  only re-apply of the one-time support-cap seed, and `scheduler-limits.json` is never read again
+  after the document exists.
 - Discovery candidates are keyed by `model_repo`, or by the first `source_urls` http(s) URL when a
   runtime has no repo (its identity); the sweep adds the same fallback identity for existing items,
   so an hourly run does not re-land a runtime. A deterministic `schema_error` is recorded `failed`
@@ -557,7 +565,9 @@ Module map:
 | `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; owner-gate autonomy: per-type and per-decision-class switch file, fail-closed resolver, audit events; the resolver composes with the spend budget as a suppress-only layer; the `structural_change` class |
 | `resolver.py` | Iterating resolver for anomalies the triage loop cannot fix: daemon-computed anomaly keys, one support-track case item, resolver + independent reviewer turns, changeset validation and diff caps, apply through the PR/merge lane, deploy-gated closure, budget exhaustion as the only owner card |
 | `roles.py` | Live per-worker model slots: `<state_dir>/omp-roles.json` choices only (atomic write, mtime/size guard, last-good on a malformed file), the 13-worker roster with a guard test, strict validation, the six-layer resolution order, and a 12-hour `omp` slot catalog with refresh. `config.toml` stays the baseline; the reviewer resolves like any step, because independence is a separate session, not a separate model |
-| `spend.py` | Spend budget: `spend-budget.json` store, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
+| `spend.py` | Spend budget: the brake keys' validation, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
+| `budgets.py` | The one live budget document (`budget.json`): seeding from config and the legacy files, strict validation, `{value, source}` resolution (card → stream → factory; step → stream → factory), atomic writes with a push-down, and the one-time card migration |
+| `budgetpage.py` | The row model every budget surface renders: four sections (every card, per stream, per step, this window) of `{field, label, value, effective, source, kind}` rows, plus the form-to-document round trip |
 | `watch/*` | Headless watch: the run evidence ladder (`quiet`/`unresolvable` first-class, `stalled` past the 150 s boot-silence band, `dead` from a sighted container's two absent scans or the node's own earlyoom SIGTERM, and `never_appeared` as a warn once an unseen run passes `[watch] absence_grace_s`), the log reader (`logs.py`), twenty pure detectors over a snapshot (sixteen board, four log; three inert configuration notices), four allowlisted repairs with refusals, one bounded `watch` decision turn per repairable finding (strict answer validation, per-decision and per-pass money/time bounds), and a pass handler that dedupes by key, closes stopped evidence, repairs or decides inside the list, and escalates one resolver pair per key; schema v16 `watch_findings`, `stage='watch'`/`run_kind='watch'` money rows, 300 s scheduled task, `autofactory watch run\|findings\|escalate`, `/api/watch`, the Watch page and `sessions/watch/latest.json` |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
 | `recipe_index.py` | Discovery dedupe against the tracked tree: scans `recipes/**` and `attic/**` into model/served/family identities and ranks candidate matches (shipped before archived) |
@@ -888,8 +898,8 @@ one when its size changed.
   `fleet.toml` (cluster + nodes). Both
   must stay outside the repo; `fleet.toml` carries cluster addresses and is never committed.
 - **State** defaults to `~/.local/share/autofactory/` (`factory.db`, `workspaces/`, `receipts/`,
-  `logs/`, `sessions/`, plus the live `scheduler-limits.json`, `gate-autonomy.json`,
-  `spend-budget.json`, `discovery-sources.json`, `scheduler-state.json`, `deploy-state.json`,
+  `logs/`, `sessions/`, plus the live `budget.json`, `gate-autonomy.json`,
+  `discovery-sources.json`, `scheduler-state.json`, `deploy-state.json`,
   `deploy-pending.json`, `omp-roles.json`, and `watch-suppressions.json` files) and must not live
   inside the repo. Never commit runtime state. `omp-roles.json` holds per-worker model-slot
   choices only (never resolved values); `config.toml` stays the baseline and

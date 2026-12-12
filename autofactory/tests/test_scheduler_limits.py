@@ -9,15 +9,17 @@ import time
 from pathlib import Path
 import tempfile
 import unittest
+from typing import Any
 
 from autofactory import health
 from autofactory.api import FactoryAPI
 from autofactory.cli import main as cli_main
 from autofactory.db import FactoryDB
+from autofactory.budgets import BudgetStore
 from autofactory.limits import (
     MAX_LIMIT,
+    CapsView,
     LimitsError,
-    LimitsStore,
     SchedulerLimits,
     parse_limits,
 )
@@ -53,6 +55,12 @@ def _merge_job(db: FactoryDB, number: int):
     return db.get_item(item_id)
 
 
+def _view(path: Path, **kwargs: Any) -> CapsView:
+    """A caps view over the one live budget document at ``path``."""
+    max_cap = int(kwargs.get("max_cap", MAX_LIMIT))
+    return CapsView(BudgetStore(Path(path), max_cap=max_cap), **kwargs)
+
+
 def _repair_card(db: FactoryDB, number: int):
     """The merge-fix maintenance card the merge code writes for one PR."""
     return db.create_item(
@@ -73,18 +81,16 @@ def _repair_card(db: FactoryDB, number: int):
     )
 
 
-class LimitsStoreTests(unittest.TestCase):
+class CapsViewTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
-        self.path = Path(self._td.name) / "scheduler-limits.json"
+        self.path = Path(self._td.name) / "budget.json"
 
     def tearDown(self) -> None:
         self._td.cleanup()
 
-    def _store(self) -> LimitsStore:
-        return LimitsStore(
-            self.path, default_global_total=4, default_support_cap=2
-        )
+    def _store(self) -> CapsView:
+        return _view(self.path, default_global_total=4, default_support_cap=2)
 
     def test_config_defaults_apply_with_one_track_lever_each(self) -> None:
         store = self._store()
@@ -115,20 +121,22 @@ class LimitsStoreTests(unittest.TestCase):
         self.assertEqual(limits.track_cap(Track.SUPPORT), 2)
         self.assertEqual(limits.track_cap(Track.PRODUCTION), 6)
         self.assertEqual(store.source(), "file")
-        self.assertEqual(json.loads(self.path.read_text())["max_parallel_runs"], 6)
+        self.assertEqual(
+            json.loads(self.path.read_text())["caps"]["max_parallel_runs"], 6
+        )
 
     def test_malformed_file_keeps_last_good_values_and_surfaces_the_error(self) -> None:
         store = self._store()
         store.write({"max_parallel_runs": 6})
         self.assertEqual(store.resolve().global_total, 6)
 
-        self.path.write_text('{"max_parallel_runs": 6', encoding="utf-8")
+        self.path.write_text('{"caps": {"max_parallel_runs": 6', encoding="utf-8")
         limits = store.resolve()
         self.assertEqual(limits.global_total, 6)
-        self.assertIn("scheduler-limits.json", store.file_error() or "")
+        self.assertIn("budget.json", store.file_error() or "")
         self.assertEqual(store.source(), "file")
 
-        self.path.write_text('{"max_parallel_runs": 3}', encoding="utf-8")
+        self.path.write_text('{"caps": {"max_parallel_runs": 3}}', encoding="utf-8")
         self.assertEqual(store.resolve().global_total, 3)
         self.assertIsNone(store.file_error())
 
@@ -146,7 +154,9 @@ class LimitsStoreTests(unittest.TestCase):
         # A bad file never replaces the last good overlay.
         store = self._store()
         store.write({"stages": {"authoring": 2}})
-        self.path.write_text('{"stages": {"authoring": "two"}}', encoding="utf-8")
+        self.path.write_text(
+            '{"caps": {"stages": {"authoring": "two"}}}', encoding="utf-8"
+        )
         self.assertEqual(store.resolve().stage_cap("authoring"), 2)
         self.assertIsNotNone(store.file_error())
 
@@ -174,7 +184,9 @@ class LimitsStoreTests(unittest.TestCase):
         # A bad value rejects the whole document and leaves the last good file.
         with self.assertRaises(LimitsError):
             store.write({"max_parallel_runs": 6, "merge_repair": -1})
-        self.assertEqual(json.loads(self.path.read_text()), {"merge_repair": None})
+        self.assertEqual(
+            json.loads(self.path.read_text())["caps"], {"merge_repair": None}
+        )
 
     def test_merge_lane_cap_is_an_optional_top_level_lever(self) -> None:
         self.assertEqual(parse_limits({"merge_lane_cap": 2}), {"merge_lane_cap": 2})
@@ -184,7 +196,7 @@ class LimitsStoreTests(unittest.TestCase):
             with self.assertRaises(LimitsError) as caught:
                 parse_limits({"merge_lane_cap": bad})
             self.assertIn("merge_lane_cap", str(caught.exception))
-        store = LimitsStore(
+        store = _view(
             self.path,
             default_global_total=4,
             default_support_cap=2,
@@ -202,19 +214,19 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         self._td = tempfile.TemporaryDirectory()
         self.db = FactoryDB(Path(self._td.name) / "factory.db")
         self.db.initialize()
-        self.path = Path(self._td.name) / "scheduler-limits.json"
+        self.path = Path(self._td.name) / "budget.json"
 
     def tearDown(self) -> None:
         self.db.close()
         self._td.cleanup()
 
-    def _scheduler(self, store: LimitsStore, **kwargs) -> FactoryScheduler:
+    def _scheduler(self, store: CapsView, **kwargs) -> FactoryScheduler:
         kwargs.setdefault("stage_handlers", {Stage.FIT_ASSESSMENT: lambda item: None})
-        return FactoryScheduler(self.db, limits_store=store, **kwargs)
+        return FactoryScheduler(self.db, caps_view=store, **kwargs)
 
     def test_stage_cap_blocks_dispatch_and_default_is_unlimited(self) -> None:
         first, second = (_production_item(self.db, f"P{i}") for i in range(2))
-        unlimited = self._scheduler(LimitsStore(self.path, default_global_total=4, default_support_cap=2))
+        unlimited = self._scheduler(_view(self.path, default_global_total=4, default_support_cap=2))
         report = unlimited.tick(max_dispatches=4)
         self.assertEqual(set(report.dispatched), {first.id, second.id})
         for item in self.db.list_items(status=ItemStatus.RUNNING.value):
@@ -225,7 +237,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
                 actor="test",
             )
 
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"stages": {"fit_assessment": 1}})
         report = self._scheduler(store).tick(max_dispatches=4)
         self.assertEqual(len(report.dispatched), 1)
@@ -236,7 +248,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
     def test_upward_change_dispatches_next_tick_and_counts_active_work(self) -> None:
         first, second = (_production_item(self.db, f"P{i}") for i in range(2))
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"stages": {"fit_assessment": 1}})
         scheduler = self._scheduler(store)
         report = scheduler.tick(max_dispatches=4)
@@ -249,7 +261,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
     def test_downward_change_stops_new_starts_without_killing_running_work(self) -> None:
         items = [_production_item(self.db, f"P{i}") for i in range(3)]
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"stages": {"fit_assessment": 2}})
         scheduler = self._scheduler(store)
         first_tick = scheduler.tick(max_dispatches=4)
@@ -267,7 +279,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
     def test_production_track_cap_is_enforced(self) -> None:
         first, second = (_production_item(self.db, f"P{i}") for i in range(2))
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"tracks": {"production": 1}})
         report = self._scheduler(store).tick(max_dispatches=4)
         self.assertEqual(len(report.dispatched), 1)
@@ -276,7 +288,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
     def test_support_track_cap_is_the_only_support_lever(self) -> None:
         first, second = (_support_item(self.db, f"S{i}") for i in range(2))
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"tracks": {"support": 1}})
         scheduler = self._scheduler(
             store,
@@ -292,7 +304,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
     def test_support_cap_three_dispatches_three(self) -> None:
         for idx in range(4):
             _support_item(self.db, f"S{idx}")
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=3)
+        store = _view(self.path, default_global_total=4, default_support_cap=3)
         scheduler = self._scheduler(
             store,
             support_dispatch=True,
@@ -316,7 +328,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
     def test_merge_lane_is_exempt_from_the_support_track_cap(self) -> None:
         _support_item(self.db, "S0")
         _support_item(self.db, "S1")
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=1)
+        store = _view(self.path, default_global_total=4, default_support_cap=1)
         scheduler = self._scheduler(
             store,
             support_dispatch=True,
@@ -339,7 +351,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
     def test_one_merge_runs_at_a_time_when_capped_to_one(self) -> None:
         first = _merge_job(self.db, 1)
         second = _merge_job(self.db, 2)
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"merge_lane_cap": 1})
         scheduler = self._scheduler(
             store,
@@ -356,7 +368,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
     def test_merge_lane_cap_two_dispatches_two_and_skips_a_third(self) -> None:
         jobs = [_merge_job(self.db, number) for number in (1, 2, 3)]
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"merge_lane_cap": 2})
         scheduler = self._scheduler(
             store,
@@ -374,7 +386,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
     def test_unlimited_merge_lane_never_refuses_ten_running(self) -> None:
         jobs = [_merge_job(self.db, number) for number in range(1, 11)]
-        store = LimitsStore(self.path, default_global_total=16, default_support_cap=2)
+        store = _view(self.path, default_global_total=16, default_support_cap=2)
         scheduler = self._scheduler(
             store,
             support_dispatch=True,
@@ -402,7 +414,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
     def test_a_full_global_cap_does_not_hold_the_merge_lane(self) -> None:
         for idx in range(2):
             _production_item(self.db, f"P{idx}")
-        store = LimitsStore(self.path, default_global_total=2, default_support_cap=1)
+        store = _view(self.path, default_global_total=2, default_support_cap=1)
         scheduler = self._scheduler(
             store,
             support_dispatch=True,
@@ -419,7 +431,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
     def test_merge_dispatches_with_the_support_track_zeroed(self) -> None:
         ordinary = _support_item(self.db, "S0")
         merge = _merge_job(self.db, 1)
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"tracks": {"support": 0}})
         scheduler = self._scheduler(
             store,
@@ -436,7 +448,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
     def test_repair_dispatches_on_a_zeroed_support_track(self) -> None:
         # Negative control: HEAD answers at_track_limit:support for this card.
         repair = _repair_card(self.db, 1)
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"tracks": {"support": 0}})
         scheduler = self._scheduler(
             store,
@@ -459,7 +471,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
     def test_repair_cap_admits_one_and_the_second_waits(self) -> None:
         first = _repair_card(self.db, 1)
         second = _repair_card(self.db, 2)
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"merge_repair": 1})
         scheduler = self._scheduler(
             store,
@@ -487,7 +499,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
     def test_unlimited_repair_cap_never_refuses_ten_running(self) -> None:
         cards = [_repair_card(self.db, number) for number in range(1, 11)]
-        store = LimitsStore(self.path, default_global_total=16, default_support_cap=2)
+        store = _view(self.path, default_global_total=16, default_support_cap=2)
         scheduler = self._scheduler(
             store,
             support_dispatch=True,
@@ -511,7 +523,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
     def test_repair_cap_two_dispatches_two_and_skips_a_third(self) -> None:
         cards = [_repair_card(self.db, number) for number in range(1, 4)]
-        store = LimitsStore(self.path, default_global_total=16, default_support_cap=2)
+        store = _view(self.path, default_global_total=16, default_support_cap=2)
         store.write({"merge_repair": 2})
         scheduler = self._scheduler(
             store,
@@ -529,7 +541,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
     def test_zero_repair_cap_stops_repairs_but_not_merges(self) -> None:
         repair = _repair_card(self.db, 1)
         merge = _merge_job(self.db, 2)
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"tracks": {"support": 0}, "merge_repair": 0})
         scheduler = self._scheduler(
             store,
@@ -547,7 +559,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
     def test_overall_cap_binds_repairs(self) -> None:
         repair = _repair_card(self.db, 1)
         production = _production_item(self.db, "P0")
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"max_parallel_runs": 1, "tracks": {"support": 0}})
         scheduler = self._scheduler(
             store,
@@ -564,7 +576,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
     def test_one_repair_and_production_both_dispatch(self) -> None:
         repair = _repair_card(self.db, 1)
         production = _production_item(self.db, "P0")
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"max_parallel_runs": 2, "tracks": {"support": 0}})
         scheduler = self._scheduler(
             store,
@@ -585,7 +597,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         ordinary = _support_item(self.db, "S0")
         repair = _repair_card(self.db, 2)
         merge = _merge_job(self.db, 1)
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         scheduler = self._scheduler(
             store,
             support_dispatch=False,
@@ -602,12 +614,12 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         self.assertIs(self.db.get_item(repair.id).status, ItemStatus.QUEUED)
 
     def test_missing_backlog_handler_surfaces_when_support_is_off(self) -> None:
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         scheduler = self._scheduler(store, support_dispatch=False)
         self.assertEqual(scheduler.missing_support_handlers, ("backlog",))
 
     def test_tick_resolves_limits_once(self) -> None:
-        class _CountingStore(LimitsStore):
+        class _CountingStore(CapsView):
             calls = 0
 
             def resolve(self):  # type: ignore[override]
@@ -616,7 +628,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
         _production_item(self.db, "P0")
         store = _CountingStore(
-            self.path, default_global_total=4, default_support_cap=2
+            BudgetStore(self.path), default_global_total=4, default_support_cap=2
         )
         self._scheduler(store).tick(max_dispatches=4)
         self.assertEqual(store.calls, 1)
@@ -625,7 +637,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         for idx in range(4):
             _production_item(self.db, f"P{idx}")
         unbounded = self._scheduler(
-            LimitsStore(self.path, default_global_total=4, default_support_cap=2), dispatch_slots_fn=lambda: 4
+            _view(self.path, default_global_total=4, default_support_cap=2), dispatch_slots_fn=lambda: 4
         )
         self.assertEqual(len(unbounded.tick(max_dispatches=4).dispatched), 4)
         for item in self.db.list_items(status=ItemStatus.RUNNING.value):
@@ -637,14 +649,14 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
             )
 
         capped = self._scheduler(
-            LimitsStore(self.path, default_global_total=2, default_support_cap=2), dispatch_slots_fn=lambda: 4
+            _view(self.path, default_global_total=2, default_support_cap=2), dispatch_slots_fn=lambda: 4
         )
         self.assertEqual(len(capped.tick(max_dispatches=4).dispatched), 2)
 
     def test_global_cap_binds_total_with_no_double_counted_skip(self) -> None:
         for idx in range(3):
             _production_item(self.db, f"P{idx}")
-        store = LimitsStore(self.path, default_global_total=2, default_support_cap=2)
+        store = _view(self.path, default_global_total=2, default_support_cap=2)
         scheduler = self._scheduler(store)
         report = scheduler.tick(max_dispatches=4)
         self.assertEqual(len(report.dispatched), 2)
@@ -655,7 +667,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
     def test_zero_cap_fails_closed_and_is_surfaced(self) -> None:
         item = _production_item(self.db, "P0")
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"stages": {"fit_assessment": 0}})
         scheduler = self._scheduler(store)
         report = scheduler.tick(max_dispatches=4)
@@ -665,7 +677,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         )
         self.assertIn("stage.fit_assessment", scheduler.limits_report()["zero_caps"])
 
-        global_store = LimitsStore(
+        global_store = _view(
             self.path.with_name("global-limits.json"),
             default_global_total=4,
             default_support_cap=2,
@@ -681,7 +693,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
     def test_report_counts_match_live_db_state(self) -> None:
         _production_item(self.db, "P0")
         _production_item(self.db, "P1")
-        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
         store.write({"stages": {"fit_assessment": 1}})
         scheduler = self._scheduler(store)
         report = scheduler.tick(max_dispatches=4)
@@ -700,7 +712,7 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         self.assertEqual(len(report.dispatched), 1)
 
     def test_health_banner_stays_clean_when_no_cap_is_holding_work(self) -> None:
-        limits = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        limits = _view(self.path, default_global_total=4, default_support_cap=2)
         report = self._scheduler(limits).limits_report()
         snap = health.snapshot(self.db, scheduler_limits=report)
         self.assertNotIn("scheduler cap", snap["banner"])
@@ -709,13 +721,13 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 class PoolCeilingTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
-        self.path = Path(self._td.name) / "scheduler-limits.json"
+        self.path = Path(self._td.name) / "budget.json"
 
     def tearDown(self) -> None:
         self._td.cleanup()
 
-    def _store(self) -> LimitsStore:
-        return LimitsStore(
+    def _store(self) -> CapsView:
+        return _view(
             self.path, default_global_total=4, default_support_cap=2, max_cap=64
         )
 
@@ -734,10 +746,12 @@ class PoolCeilingTests(unittest.TestCase):
             store.write({"stages": {"authoring": 65}})
         self.assertIn("stages.authoring must be <= 64", str(ctx.exception))
         # A refused write never touches the last good file.
-        self.assertEqual(json.loads(self.path.read_text())["max_parallel_runs"], 60)
+        self.assertEqual(
+            json.loads(self.path.read_text())["caps"]["max_parallel_runs"], 60
+        )
 
     def test_a_file_above_the_ceiling_is_not_applied(self) -> None:
-        self.path.write_text('{"max_parallel_runs": 65}', encoding="utf-8")
+        self.path.write_text('{"caps": {"max_parallel_runs": 65}}', encoding="utf-8")
         store = self._store()
         self.assertEqual(store.resolve().global_total, 4)
         self.assertIn("must be <= 64", store.file_error() or "")
@@ -755,8 +769,8 @@ class PoolCeilingTests(unittest.TestCase):
                 scheduler = FactoryScheduler(
                     db,
                     stage_handlers={Stage.FIT_ASSESSMENT: lambda item: None},
-                    limits_store=LimitsStore(
-                        Path(tmp) / "scheduler-limits.json",
+                    caps_view=_view(
+                        Path(tmp) / "budget.json",
                         default_global_total=4,
                         default_support_cap=2,
                         max_cap=64,
@@ -778,12 +792,12 @@ class SchedulerLimitsAPITests(unittest.TestCase):
         self._td = tempfile.TemporaryDirectory()
         self.db = FactoryDB(Path(self._td.name) / "factory.db")
         self.db.initialize()
-        self.path = Path(self._td.name) / "scheduler-limits.json"
-        self.store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        self.path = Path(self._td.name) / "budget.json"
+        self.store = _view(self.path, default_global_total=4, default_support_cap=2)
         self.scheduler = FactoryScheduler(
             self.db,
             stage_handlers={Stage.FIT_ASSESSMENT: lambda item: None},
-            limits_store=self.store,
+            caps_view=self.store,
         )
         self.api = FactoryAPI(self.db, scheduler=self.scheduler)
 
@@ -817,7 +831,7 @@ class SchedulerLimitsAPITests(unittest.TestCase):
         self.assertEqual(
             response.body["tracks"], {"production": 6, "support": 1}
         )
-        written = json.loads(self.path.read_text())
+        written = json.loads(self.path.read_text())["caps"]
         self.assertEqual(written["max_parallel_runs"], 6)
         self.assertEqual(written["merge_repair"], 2)
 
@@ -858,11 +872,11 @@ class SchedulerLimitsCLITests(unittest.TestCase):
         self._td = tempfile.TemporaryDirectory()
         self.db = FactoryDB(Path(self._td.name) / "factory.db")
         self.db.initialize()
-        self.path = Path(self._td.name) / "scheduler-limits.json"
+        self.path = Path(self._td.name) / "budget.json"
         self.scheduler = FactoryScheduler(
             self.db,
             stage_handlers={Stage.FIT_ASSESSMENT: lambda item: None},
-            limits_store=LimitsStore(self.path, default_global_total=4, default_support_cap=2),
+            caps_view=_view(self.path, default_global_total=4, default_support_cap=2),
         )
         self.api = FactoryAPI(self.db, scheduler=self.scheduler)
         self.srv = FactoryTestServer(self.api).start(background=True)
@@ -896,7 +910,9 @@ class SchedulerLimitsCLITests(unittest.TestCase):
         payload = json.loads(out)
         self.assertEqual(payload["max_parallel_runs"], 6)
         self.assertEqual(payload["stages"], {"fit_assessment": 2})
-        self.assertEqual(json.loads(self.path.read_text())["stages"], {"fit_assessment": 2})
+        self.assertEqual(
+            json.loads(self.path.read_text())["caps"]["stages"], {"fit_assessment": 2}
+        )
 
         rc, out = self._run_cli("scheduler", "limits", "--set", "track.support=2", "--json")
         self.assertEqual(rc, 0)
@@ -907,7 +923,9 @@ class SchedulerLimitsCLITests(unittest.TestCase):
         rc, out = self._run_cli("scheduler", "limits", "--set", "merge_repair=2", "--json")
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out)["merge_repair"], 2)
-        self.assertEqual(json.loads(self.path.read_text())["merge_repair"], 2)
+        self.assertEqual(
+            json.loads(self.path.read_text())["caps"]["merge_repair"], 2
+        )
 
     def test_bad_set_fails_with_a_usage_error(self) -> None:
         rc, _ = self._run_cli("scheduler", "limits", "--set", "stage.nope=2")
@@ -930,15 +948,15 @@ class DispatchHoldVisibilityTests(unittest.TestCase):
         self.db = FactoryDB(Path(self._td.name) / "factory.db")
         self.db.initialize()
         self.db.sync_nodes_from_fleet(make_test_fleet_config())
-        self.path = Path(self._td.name) / "scheduler-limits.json"
+        self.path = Path(self._td.name) / "budget.json"
 
     def tearDown(self) -> None:
         self.db.close()
         self._td.cleanup()
 
-    def _scheduler(self, store: LimitsStore, **kwargs) -> FactoryScheduler:
+    def _scheduler(self, store: CapsView, **kwargs) -> FactoryScheduler:
         kwargs.setdefault("stage_handlers", {Stage.PERFORMANCE_ASSESSMENT: lambda item: None})
-        return FactoryScheduler(self.db, limits_store=store, **kwargs)
+        return FactoryScheduler(self.db, caps_view=store, **kwargs)
 
     def _perf_item(self, title: str, *, cost: int):
         return self.db.create_item(
@@ -975,7 +993,7 @@ class DispatchHoldVisibilityTests(unittest.TestCase):
             now=2.0,
         )
         scheduler = self._scheduler(
-            LimitsStore(self.path, default_global_total=4, default_support_cap=2),
+            _view(self.path, default_global_total=4, default_support_cap=2),
             available_nodes_fn=lambda: 2,
         )
         report = scheduler.tick(max_dispatches=4)
@@ -993,7 +1011,7 @@ class DispatchHoldVisibilityTests(unittest.TestCase):
     def test_node_cost_mutation_control_without_the_decision_reads_as_free_slot(self) -> None:
         item = self._perf_item("big arm", cost=4)
         scheduler = self._scheduler(
-            LimitsStore(self.path, default_global_total=4, default_support_cap=2),
+            _view(self.path, default_global_total=4, default_support_cap=2),
             available_nodes_fn=lambda: 2,
         )
         scheduler.tick(max_dispatches=4)
@@ -1005,7 +1023,7 @@ class DispatchHoldVisibilityTests(unittest.TestCase):
         first = _support_item(self.db, "S0")
         second = _support_item(self.db, "S1")
         scheduler = self._scheduler(
-            LimitsStore(self.path, default_global_total=4, default_support_cap=1),
+            _view(self.path, default_global_total=4, default_support_cap=1),
             support_dispatch=True,
             support_handlers={Stage.BACKLOG: lambda item: None},
         )
@@ -1020,7 +1038,7 @@ class DispatchHoldVisibilityTests(unittest.TestCase):
         first = _support_item(self.db, "S0")
         second = _support_item(self.db, "S1")
         scheduler = self._scheduler(
-            LimitsStore(self.path, default_global_total=4, default_support_cap=1),
+            _view(self.path, default_global_total=4, default_support_cap=1),
             support_dispatch=True,
             support_handlers={Stage.BACKLOG: lambda item: None},
         )
@@ -1035,7 +1053,7 @@ class DispatchHoldVisibilityTests(unittest.TestCase):
         item = self._perf_item("fits but blocked", cost=2)
         self.db.add_dependency(blocker.id, item.id)
         scheduler = self._scheduler(
-            LimitsStore(self.path, default_global_total=4, default_support_cap=2),
+            _view(self.path, default_global_total=4, default_support_cap=2),
             available_nodes_fn=lambda: 4,
         )
         report = scheduler.tick(max_dispatches=4)
@@ -1053,7 +1071,7 @@ class DispatchHoldVisibilityTests(unittest.TestCase):
             blocker.id, to_stage=Stage.RETIRED, to_status=ItemStatus.RETIRED, actor="test"
         )
         scheduler = self._scheduler(
-            LimitsStore(self.path, default_global_total=4, default_support_cap=2),
+            _view(self.path, default_global_total=4, default_support_cap=2),
             available_nodes_fn=lambda: 4,
         )
         report = scheduler.tick(max_dispatches=4)

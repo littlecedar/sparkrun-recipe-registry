@@ -57,7 +57,7 @@ from autofactory.fleet import (
 )
 from autofactory.leases import LeaseManager, StaleLeaseReapReport
 from autofactory.identity import code_identity, remote_branch_tip
-from autofactory.limits import LIMIT_FILE_NAME, MAX_LIMIT, LimitsStore
+from autofactory.limits import MAX_LIMIT, CapsView
 from autofactory.roles import ROLE_FILE_NAME, RolesStore
 from autofactory.scheduled import ScheduledContext, ScheduledTaskRunner
 from autofactory.scheduler import FactoryScheduler, list_open_pull_requests
@@ -642,8 +642,8 @@ class FactoryRuntime:
             deploy_pending_path=Path(self.cfg.app.paths.state_dir)
             / DEPLOY_PENDING_FILE_NAME,
             lease_manager=self.lease_manager,
-            limits_store=LimitsStore(
-                Path(self.cfg.app.paths.state_dir) / LIMIT_FILE_NAME,
+            caps_view=CapsView(
+                self.budget_store,
                 default_global_total=max_runs,
                 # Legacy pair seeds the default support track cap once.
                 default_support_cap=max(

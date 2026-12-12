@@ -30,6 +30,11 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `autonomy set` | `key` `state` | write |
 | `autonomy show` | — | read |
 | `budget backfill` | `--apply` `--config-dir CONFIG_DIR` `--allowed-h ALLOWED_H` `--allowed-usd ALLOWED_USD` `--terminal` `--skip ITEM_ID` | write |
+| `budget inherit` | `FIELD` `--actor ACTOR` | write |
+| `budget reseed` | `--apply` `--config-dir CONFIG_DIR` `--actor ACTOR` | write |
+| `budget set` | `FIELD=VALUE` `--actor ACTOR` | write |
+| `budget show` | `--json` | write |
+| `budget spend` | — | write |
 | `deploy check` | `--config-dir CONFIG_DIR` | write |
 | `deploy update` | `--config-dir CONFIG_DIR` `--dry-run` | write |
 | `discover` | `--focus FOCUS` | write |
@@ -80,7 +85,7 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `review` | `item_id` `--context CONTEXT` `--actor ACTOR` | write |
 | `roles` | `--set KEY=SLOT` `--refresh` `--actor ACTOR` `--json` | write |
 | `runs log` | `run_id` `--format LOG_FORMAT` `--follow` `--lines LINES` | read |
-| `scheduler limits` | `--set KEY=VALUE` `--json` | write |
+| `scheduler limits` | `--set KEY=VALUE` `--reseed` `--apply` `--config-dir CONFIG_DIR` `--json` | write |
 | `scheduler pause` | `--actor ACTOR` | write |
 | `scheduler resume` | `--grant` `--instruction INSTRUCTION` `--ttl-s TTL_S` `--intent INTENT` | write |
 | `serve` | `--config-dir CONFIG_DIR` `--host HOST` `--port PORT` | write |
@@ -110,6 +115,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | DELETE | `/api/fences` | autofactory/api.py::_dispatch | yes |
 | DELETE | `/api/gaps/{id}` | autofactory/api.py::_dispatch[gaps] | yes |
 | DELETE | `/api/leases/{id}` | autofactory/api.py::_dispatch[leases] | yes |
+| GET | `/api/budget` | autofactory/api.py::_dispatch | no |
 | GET | `/api/discovery/sources` | autofactory/api.py::_dispatch | no |
 | GET | `/api/events/recent` | autofactory/api.py::_dispatch | no |
 | GET | `/api/export` | autofactory/api.py::_dispatch | no |
@@ -165,9 +171,9 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | POST | `/api/scheduler/pause` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/scheduler/resume` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/spend/backfill` | autofactory/api.py::_dispatch | yes |
-| POST | `/api/spend/budget` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/watch/escalate` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/watch/run` | autofactory/api.py::_dispatch | yes |
+| PUT | `/api/budget` | autofactory/api.py::_dispatch | yes |
 | PUT | `/api/roles` | autofactory/api.py::_dispatch | yes |
 | PUT | `/api/scheduler/limits` | autofactory/api.py::_dispatch | yes |
 <!-- appmap:end api -->
@@ -348,7 +354,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | `watch` | `/board/watch/` | `watch_page` autofactory/webdjango/views.py::watch_page | Persisted watch findings, suppressions and escalations | Operate: Watch | `GET /api/watch?state=…` | read |
 | `receipts` | `/board/receipts/` | `receipts_page` autofactory/webdjango/views.py::receipts_page | Performance receipts and their log tails | Operate: Receipts | `GET /api/receipts?include_drained=…` | read |
 | `roles` | `/board/roles/` | `roles_page` autofactory/webdjango/views.py::roles_page | Per-worker model slots and the effective slot list | Spend: Model roles | `GET /api/roles` | read |
-| `budget` | `/board/budget/` | `budget_page` autofactory/webdjango/views.py::budget_page | Spend windows, limits and per-item allowance defaults | Spend: Budget | `GET /api/spend/history?range=…` | read |
+| `budget` | `/board/budget/` | `budget_page` autofactory/webdjango/views.py::budget_page | Spend windows, limits and per-item allowance defaults | Spend: Budget | `GET /api/budget`, `GET /api/spend/history?range=…` | read |
 | `activity` | `/board/activity/` | `activity_page` autofactory/webdjango/views.py::activity_page | Recent operator/daemon activity feed | Spend: Activity | — | read |
 | *all pages* | — | shared base context | Read by every page | — | `GET /api/gates?active=1`, `GET /api/items?stage=discovery`, `GET /api/items?status=…`, `GET /api/spend`, `GET /api/status` | read |
 <!-- appmap:end pages -->
@@ -362,11 +368,12 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | Screen | Cite | Keys | Purpose |
 |---|---|---|---|
 | `FactoryTui` | autofactory/tui.py::FactoryTui | `q` Quit | Application shell; owns the daemon client and screen stack |
-| `QueueScreen` | autofactory/tui.py::QueueScreen | `j` Down, `k` Up, `l` Log, `L` Receipts, `r` Refresh, `p` Pause/resume, `c` Caps, `m` Roles, `a` Autonomy | Live queue table with per-item actions |
+| `QueueScreen` | autofactory/tui.py::QueueScreen | `j` Down, `k` Up, `l` Log, `L` Receipts, `r` Refresh, `p` Pause/resume, `c` Caps, `b` Budgets, `m` Roles, `a` Autonomy | Live queue table with per-item actions |
 | `DetailScreen` | autofactory/tui.py::DetailScreen | `escape` Close | One item's gates, runs, receipts and blockers |
 | `LogScreen` | autofactory/tui.py::LogScreen | `escape` Back, `f` Follow, `t` Source, `j` Down, `k` Up | Live stage-run log, follow/scroll |
 | `ReceiptScreen` | autofactory/tui.py::ReceiptScreen | `j` Next, `k` Prev, `f` Follow, `space` Page, `b` Page, `g` Top, `G` Bottom, `r` Re-read, `escape` Back | Receipt browser with the persisted run log verdict |
 | `LimitsScreen` | autofactory/tui.py::LimitsScreen | `escape` Close, `plus` +1, `minus` -1, `x` Clear, `enter` Exact, `s` Save | Per-stage/track/global concurrency caps |
+| `BudgetsScreen` | autofactory/tui.py::BudgetsScreen | `escape` Close, `enter` Set, `s` Save, `r` Refresh | Every budget row: stored, effective and source, one save |
 | `RolesScreen` | autofactory/tui.py::RolesScreen | `escape` Close, `ctrl+s` Save, `ctrl+r` Refresh | Per-worker model slot dropdowns |
 | `AutonomyScreen` | autofactory/tui.py::AutonomyScreen | `escape` Close, `r` Refresh | Every autonomy switch and class from one view model |
 | `ConfirmScreen` | autofactory/tui.py::ConfirmScreen | `y` Yes, `n` No, `escape` Cancel | Yes/no modal for destructive actions |

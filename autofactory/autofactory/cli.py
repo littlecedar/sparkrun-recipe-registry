@@ -436,6 +436,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_lim.add_argument(
+        "--reseed",
+        action="store_true",
+        help="Re-apply the config seed (the support cap) into the caps section",
+    )
+    p_lim.add_argument(
+        "--apply", action="store_true", help="With --reseed: write (default: report only)"
+    )
+    p_lim.add_argument("--config-dir", default=None, help="Override config directory")
+    p_lim.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -687,13 +696,41 @@ def build_parser() -> argparse.ArgumentParser:
 
     # budget
     p_budget = sub.add_parser(
-        "budget", help="Item budget defaults and the one-off allowance backfill"
+        "budget", help="Show or change the one live budget document"
     )
     budget_sub = p_budget.add_subparsers(dest="b_cmd", required=True)
+    p_bshow = budget_sub.add_parser(
+        "show", help="Every budget row: stored, effective and source"
+    )
+    p_bshow.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        default=argparse.SUPPRESS,
+        help="Emit raw JSON output",
+    )
+    p_bset = budget_sub.add_parser(
+        "set", help="Set row values, e.g. factory.allowed_usd=2.5"
+    )
+    p_bset.add_argument("values", nargs="+", metavar="FIELD=VALUE")
+    p_bset.add_argument("--actor", default="cli")
+    p_binh = budget_sub.add_parser(
+        "inherit", help="Clear a stream row or a scope limit so it inherits"
+    )
+    p_binh.add_argument("fields", nargs="+", metavar="FIELD")
+    p_binh.add_argument("--actor", default="cli")
+    p_bres = budget_sub.add_parser(
+        "reseed",
+        help="Re-apply the seed from config.toml and the legacy files (dry run by default)",
+    )
+    p_bres.add_argument("--apply", action="store_true", help="Write (default: report only)")
+    p_bres.add_argument("--config-dir", default=None, help="Override config directory")
+    p_bres.add_argument("--actor", default="cli")
+    budget_sub.add_parser("spend", help="Show the measured window spend")
     p_backfill = budget_sub.add_parser(
         "backfill",
         help=(
-            "Write the default item allowance on existing cards "
+            "Write the stream default allowance on existing cards "
             "(read-only report unless --apply)"
         ),
     )
@@ -704,14 +741,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         dest="allowed_h",
-        help="Target hours (default: the configured item default)",
+        help="Target hours (default: the card's stream row)",
     )
     p_backfill.add_argument(
         "--allowed-usd",
         type=float,
         default=None,
         dest="allowed_usd",
-        help="Target dollars (default: the configured item default)",
+        help="Target dollars (default: the card's stream row)",
     )
     p_backfill.add_argument(
         "--terminal",
@@ -1079,43 +1116,231 @@ def _watch_cli(args: Any) -> int:
     return 0
 
 
-def _run_budget_backfill(args: Any) -> int:
-    """The sanctioned one-off: put every live card on the configured item allowance.
+def _budget_store(cfg: Any) -> Any:
+    """The live budget document for a command that runs without the daemon."""
+    from autofactory.budgets import BUDGET_FILE_NAME, BudgetStore
 
-    Dry run by default. Each written card keeps its prior pair (and the extensions
-    the write replaced) in ``spec.budget.history``; ``item.budget_set`` carries the
-    audit trail. A card already settled is skipped, so a rerun writes nothing.
+    state_dir = Path(cfg.app.paths.state_dir)
+    budget_file = str(getattr(cfg.app.budget, "file", "") or "")
+    path = (
+        Path(budget_file).expanduser()
+        if budget_file
+        else state_dir / BUDGET_FILE_NAME
+    )
+    if budget_file and not path.is_absolute():
+        path = state_dir / path
+    return BudgetStore(path, cfg=cfg.app, state_dir=state_dir)
+
+
+def _budget_rows(report: dict[str, Any]) -> list[dict[str, str]]:
+    from autofactory import budgetpage
+
+    return [row for section in budgetpage.rows(report) for row in section["rows"]]
+
+
+def _budget_fields(report: dict[str, Any]) -> dict[str, str]:
+    return {row["field"]: row["value"] for row in _budget_rows(report)}
+
+
+def _print_budgets(report: dict[str, Any]) -> None:
+    """Sections and one line per row: label, stored, effective, source."""
+    from autofactory import budgetpage
+
+    file_error = str(report.get("file_error") or "")
+    if file_error:
+        print(f"budget file problem: {file_error} — the last good document is in force")
+    for section in budgetpage.rows(report):
+        print(section["label"])
+        for row in section["rows"]:
+            print(
+                f"  {row['label']}  stored {row['value'] or '—'}  "
+                f"effective {row['effective'] or '—'}  from {row['source'] or '—'}"
+            )
+
+
+def _budget_max_cap(cfg: Any) -> int:
+    from autofactory.limits import MAX_LIMIT
+
+    scheduler = cfg.app.scheduler
+    return max(
+        int(getattr(scheduler, "max_parallel_runs", MAX_LIMIT) or MAX_LIMIT),
+        int(getattr(scheduler, "pool_capacity", MAX_LIMIT) or MAX_LIMIT),
+    )
+
+
+def _run_budget_set(client: "FactoryClient", args: Any) -> int:
+    from autofactory import budgetpage
+
+    report = client.request("GET", "/api/budget")
+    fields = _budget_fields(report)
+    for raw in args.values:
+        field, sep, value = raw.partition("=")
+        field = field.strip()
+        if not sep or not field:
+            raise CLIError(f"expected FIELD=VALUE, got {raw!r}")
+        if field not in fields:
+            raise CLIError(
+                f"unknown budget field {field!r}; see `autofactory budget show`"
+            )
+        fields[field] = value.strip()
+    document = budgetpage.document(fields)
+    updated = client.request("PUT", "/api/budget", {**document, "actor": args.actor})
+    _print_budgets(updated)
+    return 0
+
+
+def _run_budget_inherit(client: "FactoryClient", args: Any) -> int:
+    from autofactory import budgetpage
+
+    report = client.request("GET", "/api/budget")
+    fields = _budget_fields(report)
+    for field in args.fields:
+        if field not in fields:
+            raise CLIError(
+                f"unknown budget field {field!r}; see `autofactory budget show`"
+            )
+        if not field.startswith(("stream.", "limit.")):
+            raise CLIError(
+                f"{field} is a stored row and cannot be cleared; a step or factory "
+                "row always resolves, so set a value instead"
+            )
+        fields[field] = ""
+    document = budgetpage.document(fields)
+    updated = client.request("PUT", "/api/budget", {**document, "actor": args.actor})
+    _print_budgets(updated)
+    return 0
+
+
+def _run_budget_reseed(client: "FactoryClient", args: Any) -> int:
+    from autofactory.budgets import seed_document
+    from autofactory.config import load_factory_config
+
+    cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+    seed = seed_document(
+        cfg.app, Path(cfg.app.paths.state_dir), max_cap=_budget_max_cap(cfg)
+    )
+    payload = {
+        key: seed[key]
+        for key in (
+            "window",
+            "total_usd",
+            "thresholds",
+            "pause_classes",
+            "limits",
+            "node_hour_usd",
+            "levels",
+        )
+    }
+    report = client.request("GET", "/api/budget")
+    current = _budget_fields(report)
+    seeded = _budget_fields({"document": payload})
+    changes = [
+        (field, current.get(field, ""), value)
+        for field, value in seeded.items()
+        if current.get(field, "") != value
+    ]
+    changes += [
+        (field, value, "")
+        for field, value in sorted(current.items())
+        if field not in seeded and value
+    ]
+    if not changes:
+        print("budget reseed: already at the seed")
+        return 0
+    for field, before, after in changes:
+        print(f"reseed  {field}: {before or '—'} -> {after or '—'}")
+    if not args.apply:
+        print(f"budget reseed: {len(changes)} change(s) planned (dry run; --apply writes)")
+        return 0
+    updated = client.request("PUT", "/api/budget", {**payload, "actor": args.actor})
+    _print_budgets(updated)
+    return 0
+
+
+def _flat_caps(document: dict[str, Any]) -> dict[str, Any]:
+    flat: dict[str, Any] = {
+        key: document[key]
+        for key in ("max_parallel_runs", "merge_repair", "merge_lane_cap")
+        if key in document
+    }
+    for name, cap in (document.get("stages") or {}).items():
+        flat[f"stage.{name}"] = cap
+    for name, cap in (document.get("tracks") or {}).items():
+        flat[f"track.{name}"] = cap
+    return flat
+
+
+def _caps_seed(args: Any) -> dict[str, Any]:
+    """The one-time caps seed: the legacy file plus the config support pair."""
+    from autofactory.budgets import seed_document
+    from autofactory.config import load_factory_config
+
+    cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+    seed = dict(
+        seed_document(
+            cfg.app, Path(cfg.app.paths.state_dir), max_cap=_budget_max_cap(cfg)
+        )["caps"]
+    )
+    tracks = dict(seed.get("tracks") or {})
+    tracks["support"] = max(1, int(cfg.app.scheduler.support_max_runs)) + max(
+        0, int(cfg.app.scheduler.support_overflow_runs)
+    )
+    seed["tracks"] = tracks
+    return seed
+
+
+def _run_limits_reseed(
+    client: "FactoryClient", args: Any, report: dict[str, Any]
+) -> int:
+    seed = _caps_seed(args)
+    current = _flat_caps(report.get("file_limits") or {})
+    seeded = _flat_caps(seed)
+    changes = [
+        (key, current.get(key, "unset"), seeded.get(key, "unset"))
+        for key in sorted(set(current) | set(seeded))
+        if current.get(key, "unset") != seeded.get(key, "unset")
+    ]
+    if not changes:
+        print("scheduler limits reseed: already at the seed")
+        return 0
+    for key, before, after in changes:
+        print(f"reseed  {key}: {before} -> {after}")
+    if not args.apply:
+        print(
+            f"scheduler limits reseed: {len(changes)} change(s) planned "
+            "(dry run; --apply writes)"
+        )
+        return 0
+    updated = client.request(
+        "PUT", "/api/scheduler/limits", {"actor": "operator", "limits": seed}
+    )
+    _emit(updated, as_json=args.as_json)
+    return 0
+
+
+def _run_budget_backfill(args: Any) -> int:
+    """The sanctioned one-off: put every live card on its stream's allowance.
+
+    Dry run by default. The target is the card's stream row (the factory row when
+    the stream has none), so a support card gets the support pair. Each written
+    card keeps its prior pair (and the extensions the write replaced) in
+    ``spec.budget.history``; ``item.budget_set`` carries the audit trail. A card
+    already settled is skipped, so a rerun writes nothing.
     """
     from autofactory import estimates
     from autofactory.config import load_factory_config
     from autofactory.db import FactoryDB
-    from autofactory.models import (
-        ConflictError,
-        ItemStatus,
-        normalize_item_budget,
-    )
-    from autofactory.spend import (
-        SPEND_BUDGET_FILE_NAME,
-        SpendBudgetStore,
-        item_default_budget,
-    )
+    from autofactory.models import ConflictError, ItemStatus
 
     cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
-    store = SpendBudgetStore(Path(cfg.app.paths.state_dir) / SPEND_BUDGET_FILE_NAME)
-    configured = item_default_budget(store.document()) or {
-        "allowed_h": cfg.app.budget.item_allowed_h,
-        "allowed_usd": cfg.app.budget.item_allowed_usd,
-    }
-    target = normalize_item_budget(
-        configured["allowed_h"] if args.allowed_h is None else args.allowed_h,
-        configured["allowed_usd"] if args.allowed_usd is None else args.allowed_usd,
-    )
+    store = _budget_store(cfg)
     db = FactoryDB(
         cfg.db_path,
         item_budget_defaults={
             "allowed_h": cfg.app.budget.item_allowed_h,
             "allowed_usd": cfg.app.budget.item_allowed_usd,
         },
+        item_budget_provider=lambda track: store.card_default(track),
     )
     db.initialize()
     skip = {str(value) for value in (args.skip or [])}
@@ -1128,9 +1353,12 @@ def _run_budget_backfill(args: Any) -> int:
                 continue
             if not args.terminal and item.status in terminal:
                 continue
-            plan = estimates.default_budget_backfill(
-                item, target["allowed_h"], target["allowed_usd"]
+            level = store.card_default(item.track.value)
+            allowed_h = level["allowed_h"] if args.allowed_h is None else args.allowed_h
+            allowed_usd = (
+                level["allowed_usd"] if args.allowed_usd is None else args.allowed_usd
             )
+            plan = estimates.default_budget_backfill(item, allowed_h, allowed_usd)
             if plan is None:
                 unchanged += 1
                 continue
@@ -1161,9 +1389,7 @@ def _run_budget_backfill(args: Any) -> int:
                 plan = (
                     None
                     if retry is None
-                    else estimates.default_budget_backfill(
-                        retry, target["allowed_h"], target["allowed_usd"]
-                    )
+                    else estimates.default_budget_backfill(retry, allowed_h, allowed_usd)
                 )
                 if plan is None:
                     unchanged += 1
@@ -1186,7 +1412,7 @@ def _run_budget_backfill(args: Any) -> int:
     verb = "set" if args.apply else "planned"
     print(
         f"budget backfill: {verb} {changed}, unchanged {unchanged}, skipped {skipped}, "
-        f"target {target['allowed_h']:.2f}h/${target['allowed_usd']:.2f}"
+        "target each card's stream row"
     )
     return 0
 
@@ -1271,7 +1497,7 @@ def main(argv: list[str] | None = None) -> int:
             daemon.shutdown()
         return 0
 
-    if args.cmd == "budget":
+    if args.cmd == "budget" and args.b_cmd == "backfill":
         return _run_budget_backfill(args)
 
     if args.cmd == "tui":
@@ -1325,24 +1551,12 @@ def main(argv: list[str] | None = None) -> int:
             from autofactory.identity import code_identity
 
             logger.info("code identity: %s", code_identity() or "unknown")
-            from autofactory.spend import (
-                SPEND_BUDGET_FILE_NAME,
-                SpendBudgetStore,
-                item_default_budget,
-            )
-
-            spend_store = SpendBudgetStore(
-                Path(cfg.app.paths.state_dir) / SPEND_BUDGET_FILE_NAME
-            )
             db = FactoryDB(
                 cfg.db_path,
                 item_budget_defaults={
                     "allowed_h": cfg.app.budget.item_allowed_h,
                     "allowed_usd": cfg.app.budget.item_allowed_usd,
                 },
-                item_budget_provider=lambda: item_default_budget(
-                    spend_store.document()
-                ),
             )
             db.initialize()
             db.sync_nodes_from_fleet(cfg.fleet)
@@ -1392,7 +1606,7 @@ def main(argv: list[str] | None = None) -> int:
                 log_path=log_path,
                 health_provider=runtime.health_snapshot,
                 state_dir=Path(cfg.app.paths.state_dir),
-                spend_store=spend_store,
+                budget_store=runtime.budget_store,
                 roles_store=runtime.roles_store,
                 budgets_configured=bool(
                     getattr(cfg.app.omp, "configured_budgets", frozenset())
@@ -1610,6 +1824,23 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
+        if args.cmd == "budget":
+            if args.b_cmd == "reseed":
+                return _run_budget_reseed(client, args)
+            if args.b_cmd == "set":
+                return _run_budget_set(client, args)
+            if args.b_cmd == "inherit":
+                return _run_budget_inherit(client, args)
+            if args.b_cmd == "spend":
+                _emit(client.request("GET", "/api/spend"), as_json=args.as_json)
+                return 0
+            data = client.request("GET", "/api/budget")
+            if args.as_json:
+                _emit(data, as_json=True)
+            else:
+                _print_budgets(data)
+            return 0
+
         if args.cmd == "spend":
             if args.sp_cmd == "backfill":
                 data = client.request(
@@ -1647,6 +1878,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "scheduler":
             if args.sch_cmd == "limits":
                 data = client.request("GET", "/api/scheduler/limits")
+                if args.reseed:
+                    return _run_limits_reseed(client, args, data)
                 if args.set:
                     document = _merge_limit_sets(data.get("file_limits") or {}, args.set)
                     data = client.request(
