@@ -73,6 +73,7 @@ _APP_TOP_KEYS = frozenset(
         "gc",
         "watch",
         "repo_sync",
+        "registry_sync",
     }
 )
 _BUDGET_KEYS = frozenset({"file", "item_allowed_h", "item_allowed_usd"})
@@ -97,6 +98,9 @@ _WATCH_KEYS = frozenset(
 )
 _WATCH_DECISION_KEYS = frozenset({"timeout_s", "budget_usd", "pass_budget_usd"})
 _REPO_SYNC_KEYS = frozenset({"enabled", "path", "remote", "branch"})
+_REGISTRY_SYNC_KEYS = frozenset({"enabled", "registries", "branch", "interval_s"})
+# A registry name is a directory component under sparkrun's cache, never a path.
+_REGISTRY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _SELF_DEPLOY_KEYS = frozenset(
     {"enabled", "interval_s", "retry_after_s", "max_attempts_per_head", "deploy_script"}
 )
@@ -515,6 +519,22 @@ class RepoSyncConfig:
 
 
 @dataclass(frozen=True)
+class RegistrySyncConfig:
+    """Keeping the configured registry clones current (``registry_sync``).
+
+    ``registries`` is the list every launch host keeps warm.  Names are validated
+    here; existence is proven per target at sync time, because the head's
+    ``registries.yaml`` is remote.  ``enabled`` is the host opt-in and is
+    re-applied to the task row at every daemon start.
+    """
+
+    enabled: bool = True
+    registries: tuple[str, ...] = ("littlecedar",)
+    branch: str = "main"
+    interval_s: int = 600
+
+
+@dataclass(frozen=True)
 class AppConfig:
     server: ServerConfig
     paths: PathsConfig
@@ -531,6 +551,7 @@ class AppConfig:
     gc: GcConfig = field(default_factory=GcConfig)
     watch: WatchConfig = field(default_factory=WatchConfig)
     repo_sync: RepoSyncConfig = field(default_factory=RepoSyncConfig)
+    registry_sync: RegistrySyncConfig = field(default_factory=RegistrySyncConfig)
 
 
 @dataclass(frozen=True)
@@ -1310,6 +1331,37 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
     if repo_sync_config.enabled and repo_sync_path is None:
         raise ConfigError("repo_sync.enabled requires repo_sync.path")
 
+    registry_sync_tbl = _optional_table(data, "registry_sync", "registry_sync")
+    _check_keys(registry_sync_tbl, _REGISTRY_SYNC_KEYS, "registry_sync")
+    raw_registries = registry_sync_tbl.get("registries")
+    registries: tuple[str, ...] = ("littlecedar",)
+    if raw_registries is not None:
+        if not isinstance(raw_registries, list) or not raw_registries:
+            raise ConfigError(
+                "registry_sync.registries must be a non-empty list of registry names"
+            )
+        ordered: list[str] = []
+        for raw in raw_registries:
+            name = raw.strip() if isinstance(raw, str) else ""
+            if not name or not _REGISTRY_NAME_RE.fullmatch(name):
+                raise ConfigError(
+                    f"registry_sync.registries: {raw!r} is not a registry name"
+                )
+            if name not in ordered:
+                ordered.append(name)
+        registries = tuple(ordered)
+    registry_sync_config = RegistrySyncConfig(
+        enabled=_optional_bool(registry_sync_tbl, "enabled", True, "registry_sync"),
+        registries=registries,
+        branch=_validate_git_name(
+            _optional_str(registry_sync_tbl, "branch", "main", "registry_sync"),
+            "registry_sync.branch",
+        ),
+        interval_s=_optional_int(
+            registry_sync_tbl, "interval_s", 600, "registry_sync", min_value=60
+        ),
+    )
+
     return AppConfig(
         server=server,
         paths=paths,
@@ -1326,6 +1378,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         gc=gc_config,
         watch=watch_config,
         repo_sync=repo_sync_config,
+        registry_sync=registry_sync_config,
     )
 
 

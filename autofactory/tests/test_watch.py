@@ -36,6 +36,7 @@ from autofactory.watch.detectors import (
     repeat_failure,
     role_default_fallback,
     role_default_missing,
+    registry_freshness,
     shared_checkout_off_main,
     flaky_gate,
     stage_budgets_unconfigured,
@@ -398,6 +399,104 @@ class DetectorFixtures(unittest.TestCase):
         )
         self.assertEqual(off_clean[0].severity, "warn")
         self.assertEqual(off_clean[0].evidence["behind_by"], 300)
+
+    def test_registry_freshness(self):
+        def state(
+            *,
+            head_state="present",
+            head_dirty=0,
+            head_branch="main",
+            fact_outcome="in_sync",
+            fact=True,
+            fences=(),
+        ):
+            targets = [
+                {
+                    "registry": "littlecedar", "kind": "head", "host": "head",
+                    "path": "/cache/registries/littlecedar", "state": head_state,
+                    "branch": head_branch, "head": "a" * 40,
+                    "detached": head_state == "present" and not head_branch,
+                    "dirty": head_dirty, "first": " M a.py" if head_dirty else "",
+                }
+            ]
+            recorded = (
+                [
+                    {
+                        "registry": "littlecedar", "kind": "head", "host": "head",
+                        "path": "/cache/registries/littlecedar",
+                        "outcome": fact_outcome, "head": "a" * 40, "origin": "a" * 40,
+                        "behind_by": 3 if fact_outcome == "ok" else 0,
+                        "advanced": 3 if fact_outcome == "ok" else 0,
+                        "dirty": 0, "detail": "" if fact_outcome in {"ok", "in_sync"} else "boom",
+                    }
+                ]
+                if fact
+                else []
+            )
+            return {
+                "registries": ["littlecedar"], "branch": "main",
+                "fact": {"at": "2026-12-12T00:00:00Z", "targets": recorded} if fact else None,
+                "targets": targets, "fences": list(fences),
+            }
+
+        self.assertEqual(registry_freshness(snapshot()), [], "no key is no evidence")
+        self.assertEqual(registry_freshness(snapshot(registry_freshness=state())), [])
+
+        # A live probe that cannot serve is critical whatever the fact says.
+        absent = registry_freshness(snapshot(registry_freshness=state(head_state="absent")))
+        self.assertEqual(
+            [(f.severity, f.subject) for f in absent],
+            [("critical", "registry_freshness:littlecedar:head")],
+        )
+        detached = registry_freshness(snapshot(registry_freshness=state(head_branch="")))
+        self.assertEqual(detached[0].severity, "critical")
+        dirty = registry_freshness(snapshot(registry_freshness=state(head_dirty=2)))
+        self.assertEqual((dirty[0].severity, dirty[0].evidence["dirty"]), ("critical", 2))
+        failed = registry_freshness(snapshot(registry_freshness=state(fact_outcome="failed")))
+        self.assertEqual(failed[0].severity, "critical")
+        self.assertIn("boom", failed[0].evidence["reason"])
+        no_fact = registry_freshness(snapshot(registry_freshness=state(fact=False)))
+        self.assertEqual(
+            [(f.severity, f.subject) for f in no_fact],
+            [("critical", "registry_freshness:littlecedar:sync")],
+        )
+        behind = registry_freshness(snapshot(registry_freshness=state(fact_outcome="ok")))
+        self.assertEqual(behind, [], "a successful fast-forward is the state the task makes")
+
+        # The carrying proof: a different revision warns, a missing one is critical.
+        mismatch = {
+            "fence_id": "lease-1", "ref": "@littlecedar/x",
+            "recipe_revision": "a" * 64, "outcome": "recipe-revision-mismatch",
+            "path": "/cache/registries/littlecedar/x.yaml", "found": "b" * 64,
+            "detail": "recorded=sha256:aaaa found=sha256:bbbb",
+        }
+        warned = registry_freshness(
+            snapshot(registry_freshness=state(fences=[mismatch]))
+        )
+        self.assertEqual(
+            [(f.severity, f.subject) for f in warned],
+            [("warn", "registry_freshness:fence:lease-1")],
+        )
+        missing = registry_freshness(
+            snapshot(
+                registry_freshness=state(
+                    fences=[{**mismatch, "outcome": "recipe-revision-missing"}]
+                )
+            )
+        )
+        self.assertEqual(missing[0].severity, "critical")
+        unreadable = registry_freshness(
+            snapshot(
+                registry_freshness=state(
+                    fences=[{**mismatch, "outcome": "registry-clone-unreadable"}]
+                )
+            )
+        )
+        self.assertEqual(unreadable[0].severity, "critical")
+        carried = registry_freshness(
+            snapshot(registry_freshness=state(fences=[{**mismatch, "outcome": "carried"}]))
+        )
+        self.assertEqual(carried, [])
 
     def test_all_eleven_detectors_run_in_order(self):
         names = [detector.__name__ for detector in detectors(snapshot()) or []]
@@ -1734,9 +1833,80 @@ class RoleNoticeTests(unittest.TestCase):
                 "role_default_fallback",
                 "role_default_missing",
                 "stage_budgets_unconfigured",
+                "registry_freshness",
             },
         )
         self.assertTrue(INERT_DETECTORS <= set(WATCH_DETECTORS))
+
+
+class RegistryFreshnessHandlerTests(_DBTestCase):
+    """A registry row opens on the mismatch and closes on the next good pass."""
+
+    def _ctx(self):
+        return _Ctx(self.db, self.root, lambda: time.time(), _CFG(self.root))
+
+    def _state(self, outcome, *, found=""):
+        return {
+            "registries": ["littlecedar"],
+            "branch": "main",
+            "fact": {
+                "at": "2026-12-12T00:00:00Z",
+                "targets": [
+                    {
+                        "registry": "littlecedar", "kind": "local",
+                        "host": "localhost", "path": "/cache/registries/littlecedar",
+                        "outcome": "in_sync", "head": "a" * 40, "origin": "a" * 40,
+                        "behind_by": 0, "advanced": 0, "dirty": 0, "detail": "",
+                    }
+                ],
+            },
+            "targets": [
+                {
+                    "registry": "littlecedar", "kind": "local", "host": "localhost",
+                    "path": "/cache/registries/littlecedar", "state": "present",
+                    "branch": "main", "head": "a" * 40, "detached": False,
+                    "dirty": 0, "first": "",
+                }
+            ],
+            "fences": [
+                {
+                    "fence_id": "lease-1", "ref": "@littlecedar/x",
+                    "recipe_revision": "a" * 64, "outcome": outcome,
+                    "path": "/cache/registries/littlecedar/x.yaml", "found": found,
+                    "detail": "recorded=sha256:aaaa found=sha256:bbbb",
+                }
+            ],
+        }
+
+    def _pass(self, state):
+        with mock.patch(
+            "autofactory.watch.handler.registry_freshness_state", return_value=state
+        ):
+            return run_watch(self._ctx(), dry_run=False, apply_repairs=False)
+
+    def test_a_warn_row_closes_on_the_next_good_pass(self):
+        self._pass(self._state("recipe-revision-mismatch", found="b" * 64))
+        rows = [
+            f for f in self.db.list_watch_findings() if f.detector == "registry_freshness"
+        ]
+        self.assertEqual(
+            [(f.severity, f.subject) for f in rows],
+            [("warn", "registry_freshness:fence:lease-1")],
+        )
+
+        second = self._pass(self._state("carried", found="a" * 64))
+
+        self.assertEqual(self.db.get_watch_finding(rows[0].key).state, "closed")
+        self.assertEqual(second.counts["closed"], 1)
+
+    def test_a_missing_revision_is_critical(self):
+        self._pass(self._state("recipe-revision-missing"))
+
+        rows = [
+            f for f in self.db.list_watch_findings() if f.detector == "registry_freshness"
+        ]
+        self.assertEqual([f.severity for f in rows], ["critical"])
+        self.assertEqual(rows[0].subject, "registry_freshness:fence:lease-1")
 
 
 class DecisionTests(_DBTestCase):
@@ -1916,7 +2086,14 @@ class DecisionTests(_DBTestCase):
             [i for i in self.db.list_items() if i.id.startswith("item-resolver-")], []
         )
         role_rows = [
-            f for f in self.db.list_watch_findings() if f.detector in INERT_DETECTORS
+            f
+            for f in self.db.list_watch_findings()
+            if f.detector
+            in {
+                "role_default_fallback",
+                "role_default_missing",
+                "stage_budgets_unconfigured",
+            }
         ]
         # Eight role fallbacks; the budget notice needs a store, and this ctx has none.
         self.assertEqual(len(role_rows), 8)

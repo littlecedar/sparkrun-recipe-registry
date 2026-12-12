@@ -39,6 +39,7 @@ from autofactory.watch.evidence import (
     container_scan_text,
     epoch,
     github_flakes,
+    registry_freshness_state,
     shared_checkout_state,
 )
 
@@ -47,11 +48,14 @@ REPORT_ACTOR = "watch"
 RUN_WINDOW_S = 6 * 3600.0
 # Configuration notices describe a setting, not a defect: no repair, no model
 # call, and no resolver pair. They stay informational or a standing warning.
+# ``registry_freshness`` is inert too: its repair is the registry_sync row, a
+# re-pin, or the generic Run-now endpoint — never a resolver turn.
 INERT_DETECTORS = frozenset(
     {
         "role_default_fallback",
         "role_default_missing",
         "stage_budgets_unconfigured",
+        "registry_freshness",
     }
 )
 
@@ -350,13 +354,14 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     online = [
         node for node in nodes if str(getattr(node, "health", "")) in {"healthy", "degraded"}
     ]
+    leases = [lease.to_dict() for lease in db.list_leases()]
     return {
         "now": ts,
         "items": items,
         "runs": runs,
         "open_runs": open_runs,
         "gates": [gate.to_dict() for gate in db.list_gates()],
-        "leases": [lease.to_dict() for lease in db.list_leases()],
+        "leases": leases,
         "gaps": [gap.to_dict() for gap in db.list_gaps()],
         "gap_audit_log": [entry.to_dict() for entry in db.list_gap_audit_log()],
         "thresholds": {
@@ -379,6 +384,7 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
         "settings": _settings_snapshot(ctx),
         "budget": _budget_snapshot(ctx),
         "shared_checkout": shared_checkout_state(_shared_checkout_path(ctx)) or {},
+        "registry_freshness": registry_freshness_state(ctx, leases, ts),
         "flaky_gate": github_flakes(
             _gh_bin(ctx), getattr(ctx, "repo_dir", "."), now=ts
         ),

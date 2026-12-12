@@ -136,6 +136,11 @@ TASK_INFO = {
     "gc-sweep": ("gc.run_gc_sweep: dismiss cards, expire receipts", "no", "no"),
     "watch": ("watch.handler.run_watch report-only pass", "yes", "no"),
     "repo_sync": ("reposync.run_repo_sync: fast-forward the shared clone", "no", "no"),
+    "registry_sync": (
+        "registrysync.run_registry_sync: fast-forward the registry clones",
+        "no",
+        "yes",
+    ),
     "gap-sweep": ("gaprunner.reconcile: open/close fence windows, restart workloads", "no", "yes"),
     "spend-rollups": ("spend.rollup_tick: refresh open and missing closed spend buckets", "no", "no"),
     "self-deploy": ("selfdeploy.run_self_deploy: deploy while the queue is paused", "no", "no"),
@@ -284,6 +289,10 @@ CONFIG_INFO = {
     ("repo_sync", "enabled"): "Enable the repo_sync task",
     ("repo_sync", "remote"): "Remote to fetch",
     ("repo_sync", "branch"): "Branch to fast-forward to",
+    ("registry_sync", "enabled"): "Enable the registry_sync task (re-applied at start)",
+    ("registry_sync", "registries"): "Registry clones to keep current on each launch host",
+    ("registry_sync", "branch"): "Branch the clones fast-forward to",
+    ("registry_sync", "interval_s"): "Sync cadence at first seed (floor 60 s)",
     ("cluster", "name"): "Cluster name",
     ("cluster", "ssh_user"): "SSH user on every node",
     ("cluster", "head_node_id"): "Node id that is the head",
@@ -879,6 +888,7 @@ def config_sections() -> list[tuple[str, type]]:
         ("watch", C.WatchConfig),
         ("watch.decisions", C.WatchDecisionsConfig),
         ("repo_sync", C.RepoSyncConfig),
+        ("registry_sync", C.RegistrySyncConfig),
         ("cluster", C.ClusterConfig),
         ("nodes[]", C.NodeConfig),
     ]
@@ -928,6 +938,7 @@ CONFIG_DEFAULT_OVERRIDE = {
     ("omp", "default_model"): "`@task`",
     ("cluster", "remote_stage_dir"): "`~/.local/share/autofactory-stage`",
     ("nodes[]", "memory_risky_exclude"): "head only",
+    ("registry_sync", "registries"): '`["littlecedar"]`',
 }
 
 
