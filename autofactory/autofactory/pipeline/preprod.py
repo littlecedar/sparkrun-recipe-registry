@@ -17,6 +17,7 @@ import time
 from typing import Any, Callable
 
 from autofactory import gates
+from autofactory import recipe_index
 from autofactory import repin
 from autofactory.commit_message import authoring_commit
 from autofactory.escalation import clean_line
@@ -28,6 +29,8 @@ from autofactory.models import (
     GateStatus,
     GateType,
     Item,
+    ItemKind,
+    ItemSource,
     ItemStatus,
     LicenseStatus,
     RunnerKind,
@@ -72,6 +75,68 @@ class PreProdStageResult:
 _MODS_KEY = re.compile(r"^\s*mods:\s*$")
 # Lane-local entries only: a scoped mod ("@pkg/mods/...") ships with its package.
 _MOD_ENTRY = re.compile(r"""^\s*-\s*["']?mods/([A-Za-z0-9][A-Za-z0-9._-]*)["']?\s*$""")
+
+SUPERSEDES_KEY = "supersedes"
+SUPERSEDE_REFUSED_KEY = "supersede_refused"
+
+
+def supersede_link(item: Item) -> dict[str, str] | None:
+    """The card's ``spec.supersedes`` link, or None when absent or incomplete."""
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    raw = spec.get(SUPERSEDES_KEY)
+    if not isinstance(raw, dict):
+        return None
+    path = str(raw.get("recipe_path") or "").strip()
+    served = str(raw.get("served_model_name") or "").strip()
+    if not path or not served:
+        return None
+    return {"recipe_path": path, "served_model_name": served, "why": str(raw.get("why") or "").strip()}
+
+
+def served_key(name: str) -> str:
+    """The comparison form of a served-model id: whitespace collapsed, lowercased."""
+    return " ".join(str(name or "").split()).lower()
+
+
+def supersede_gate_detail(link: dict[str, str]) -> dict[str, str]:
+    """The gate detail contract: the replaced path, its served id, and what changes."""
+    return {
+        "existing_recipe": link["recipe_path"],
+        "served_model_name": link["served_model_name"],
+        "change": link["why"],
+    }
+
+
+def record_supersede_refusal(
+    db: FactoryDB, item: Item, *, reason: str, detail: str, actor: str
+) -> Item:
+    """Record ``spec.supersede_refused``, drop the link and return the updated row."""
+    spec = dict(item.spec)
+    spec.pop(SUPERSEDES_KEY, None)
+    spec[SUPERSEDE_REFUSED_KEY] = {"reason": reason, "detail": detail[:300]}
+    updated = db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+    db.append_event(
+        "item",
+        item.id,
+        "item.supersede_refused",
+        actor=actor,
+        payload={"reason": reason, "detail": detail[:300]},
+    )
+    return updated
+
+
+def _foreign_supersede(item: Item, link: dict[str, str]) -> tuple[str, str] | None:
+    """A re-pin or maintenance card may only supersede its own recipe."""
+    if item.kind not in {ItemKind.REPIN, ItemKind.MAINTENANCE} and item.source is not ItemSource.MAINTENANCE:
+        return None
+    own = (item.recipe_path or "").strip()
+    if own and link["recipe_path"] == own:
+        return None
+    return (
+        "foreign_recipe",
+        f"{item.kind.value} card {item.id} names {link['recipe_path']!r}, "
+        f"not its own recipe {own!r}",
+    )
 
 
 def _recipe_mod_paths(recipe_text: str, recipe_path: str) -> tuple[str, ...]:
@@ -131,6 +196,18 @@ def run_preprod_stage(
     actor: str = "preprod",
 ) -> PreProdStageResult:
     """Run Pre-Production for ``item`` inside an isolated disposable clone."""
+    # A supersede link is consumed only by the card kind that may carry it: a
+    # re-pin or maintenance card naming another arm's file would move that arm
+    # to the attic on a card that never measured it.
+    link = supersede_link(item)
+    if link is not None:
+        refusal = _foreign_supersede(item, link)
+        if refusal is not None:
+            item = record_supersede_refusal(
+                db, item, reason=refusal[0], detail=refusal[1], actor=actor
+            )
+            link = None
+
     # 1. Asset acquisition gate (BeeGFS download / arm64 GHCR build).
     needs_dl = bool(item.fit.get("needs_download", False))
     needs_build = bool(item.fit.get("needs_container_build", False))
@@ -166,11 +243,19 @@ def run_preprod_stage(
                 }
             )
         decision = gates.requirement_decision(requirements)
+        supersede_note = (
+            f" Supersedes `{link['recipe_path']}` (served `{link['served_model_name']}`)."
+            if link is not None
+            else ""
+        )
         gate = gates.open_technical_gate(
             db,
             item,
             GateType.ASSET_ACQUISITION,
-            f"Approve asset acquisition for {item.title}: {asset_info.summary}",
+            (
+                f"Approve asset acquisition for {item.title}: {asset_info.summary}"
+                + supersede_note
+            ),
             details={
                 "needs_download": asset_info.needs_download,
                 "needs_container_build": asset_info.needs_container_build,
@@ -182,6 +267,7 @@ def run_preprod_stage(
                     kind=decision.decision_kind if decision is not None else "download",
                     requirements=requirements,
                 ),
+                **({"supersede": supersede_gate_detail(link)} if link is not None else {}),
                 **(asset_info.details or {}),
             },
             actor=actor,
@@ -246,6 +332,7 @@ def run_preprod_stage(
                     "signature_detail": error_detail,
                     "error_class": type(exc).__name__,
                     "returncode": getattr(exc, "returncode", None),
+                    **({"supersede": supersede_gate_detail(link)} if link is not None else {}),
                 },
                 actor=actor,
                 pause_item=True,
@@ -319,6 +406,8 @@ def run_preprod_stage(
     }
     if pin:
         context["repin"] = {"pin": pin}
+    if link is not None:
+        context["supersede"] = supersede_gate_detail(link)
 
     omp_res = omp.run_stage(
         "preprod",
@@ -493,6 +582,30 @@ def run_preprod_stage(
                 actor=actor,
             )
 
+    # A supersede link claims this arm replaces another one; the boot must serve
+    # the id the link names or the swap would retire a live name and serve a
+    # different one. Refuse the link, not the card: nothing is spent on a boot.
+    supersede_refusal: dict[str, str] | None = None
+    if link is not None and recipe_abs is not None and recipe_abs.is_file():
+        authored_served = recipe_index.served_name_of(
+            recipe_abs.read_text(encoding="utf-8", errors="replace")
+        )
+        if served_key(authored_served) != served_key(link["served_model_name"]):
+            supersede_refusal = {
+                "reason": "served_mismatch",
+                "detail": (
+                    f"{recipe_path} serves {authored_served or 'no served_model_name'!r}; "
+                    f"the link names {link['served_model_name']!r}"
+                ),
+            }
+            db.append_event(
+                "item",
+                item.id,
+                "item.supersede_refused",
+                actor=actor,
+                payload=supersede_refusal,
+            )
+
     # 4. Commit validated artifacts to autofactory/<item-id> inside isolated clone.
     paths_to_commit = [recipe_path, *mod_paths]
     if payload.get("dockerfile_path"):
@@ -531,6 +644,11 @@ def run_preprod_stage(
 
     next_spec = dict(item.spec)
     next_spec.pop("last_validation_errors", None)
+    if supersede_refusal is not None:
+        # The card lands unlinked: the link is dropped and the refusal kept as
+        # evidence, so a retry ships the arm as a plain addition.
+        next_spec.pop(SUPERSEDES_KEY, None)
+        next_spec[SUPERSEDE_REFUSED_KEY] = supersede_refusal
     next_spec["workspace_path"] = str(ws.path)
     next_spec["commit_sha"] = commit_sha
     next_spec["changed_files"] = changed_files

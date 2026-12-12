@@ -53,7 +53,14 @@ def subject_line(text: str, limit: int = SUBJECT_MAX) -> str:
 
 
 def _wrap(text: str) -> str:
-    return textwrap.fill(" ".join(str(text).split()), BODY_WIDTH)
+    # Never split a hyphenated word: backticked paths, served ids and package
+    # names are one token to a reader, and a broken one is a wrong token. Fall
+    # back when keeping it whole would break the hook's 72-column rule.
+    prose = " ".join(str(text).split())
+    wrapped = textwrap.fill(prose, BODY_WIDTH, break_on_hyphens=False)
+    if any(len(line) > BODY_WIDTH for line in wrapped.splitlines()):
+        return textwrap.fill(prose, BODY_WIDTH)
+    return wrapped
 
 
 def commit_message(subject: str, *paragraphs: str) -> str:
@@ -165,19 +172,39 @@ def pin_commit(
 
 
 def inclusion_commit(
-    *, decision: str, artifact: str, lane: str, item_id: str, summary: str
+    *,
+    decision: str,
+    artifact: str,
+    lane: str,
+    item_id: str,
+    summary: str,
+    supersedes: dict[str, str] | None = None,
 ) -> str:
     action = (
         f"Ship {artifact} to {lane} README"
         if decision == "ship"
         else f"Retire {artifact} to attic/{lane}"
     )
+    replaced = (
+        f"Supersedes `{supersedes['recipe_path']}` (served "
+        f"`{supersedes['served_model_name']}`): {supersedes.get('why') or 'replaced by this arm'}."
+        if supersedes
+        else ""
+    )
+    attic_lane = Path(str((supersedes or {}).get("recipe_path") or "")).parent.name
+    swap = (
+        f" The supersede ship also moves the replaced recipe to `attic/{attic_lane}/` "
+        "with a manifest entry naming the removed and kept artifacts."
+        if supersedes and decision == "ship"
+        else ""
+    )
     return commit_message(
         action,
         f"`{item_id}` was assessed `{decision}` for the `{lane}` lane: {summary}",
+        *([replaced] if replaced else []),
         "Mechanism: `autofactory/autofactory/pipeline/inclusion.py` writes the index row and "
         "the lane footnote (ship), or moves the recipe under `attic/<lane>/` with its manifest "
-        "entry (retire); the ship_or_retire gate is approved before this commit exists.",
+        f"entry (retire); the ship_or_retire gate is approved before this commit exists.{swap}",
         "Verified: `scan_text_hygiene` found no address or hostname literal in any touched "
         "tracked file.",
         "Not verified: no engine boot; this stage records where the arm lives, not what it "
@@ -193,14 +220,28 @@ def inclusion_pr_body(
     summary: str,
     touched: list[str] | tuple[str, ...],
     evidence: str = "",
+    supersedes: dict[str, str] | None = None,
 ) -> str:
     files = ", ".join(f"`{path}`" for path in touched) or "no tracked file"
+    replaced = (
+        f" It supersedes `{supersedes['recipe_path']}` (served "
+        f"`{supersedes['served_model_name']}`): {supersedes.get('why') or 'replaced by this arm'}."
+        if supersedes
+        else ""
+    )
+    attic_lane = Path(str((supersedes or {}).get("recipe_path") or "")).parent.name
+    swap = (
+        f" The replaced recipe moves to `attic/{attic_lane}/` with its manifest entry in the "
+        "same commit, and its unreferenced artifacts are removed there."
+        if supersedes and decision == "ship"
+        else ""
+    )
     return pr_body(
         what_why=f"`{item_id}` is `{decision}`ed for the `{lane}` lane: {summary} The "
-                 f"ship_or_retire gate was approved before this PR opened.",
+                 f"ship_or_retire gate was approved before this PR opened.{replaced}",
         mechanism="`autofactory/autofactory/pipeline/inclusion.py` inserts the index row in "
                   "`README.md` and the footnote in the lane README (ship), or moves the recipe "
-                  f"to `attic/{lane}/` with its manifest entry (retire). Touched: {files}.",
+                  f"to `attic/{lane}/` with its manifest entry (retire). Touched: {files}.{swap}",
         verification="`scan_text_hygiene` ran over every touched tracked file and found no "
                      "address or hostname literal. The repository gate and `tools/push-gate.py` "
                      "run on the workstation checkout, not in this isolated factory clone; CI "
