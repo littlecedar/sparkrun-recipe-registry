@@ -241,10 +241,13 @@ measured headroom**.
   2.50 bits/weight (mixed: sliding-window projections Q3_K, experts IQ3_XXS/IQ2_S/IQ2_XXS, the
   sensitive tensors left Q8_0/Q6_K/F32). Public, ungated. `/v1/models` reports `ftype` "Q4_K - Medium"
   — that is the packer's `general.file_type` enum, **not** this pack's quant; do not quote it.
-- **Engine:** fork image `ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:a1b09d85…`
-  (2026-12-08 CUDA 13.5.0 rebuild; stock llama.cpp cannot load `kolibri1` at all); `ctx_size` 262,144 × `parallel: 4`, `kv_unified`;
-  served id `Myric/Kolibri-1-APEX-GGUF`. mmap stays at the fork's `auto` (it has no `--no-mmap`), and the
-  measurements below are the 2026-10-18 build.
+- **Engine:** fork image `ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:72ff107b…`
+  (2026-12-08 CUDA 13.5.0 rebuild; stock llama.cpp cannot load `kolibri1` at all; the same tag was re-pinned
+  to this digest on 2026-12-11); `ctx_size` 262,144 × `parallel: 10`, `kv_unified`;
+  served id `Myric/Kolibri-1-APEX-GGUF`. The recipe now ships **ten slots** (the `--kv-unified` pool is the
+  same ~5 GiB), while the measurements below are the 2026-10-18 build at `parallel: 4` — 4 slots, so its
+  c10 cell is ten streams over four and is slot-limited, not a ten-slot result. mmap stays at the fork's
+  `auto` (it has no `--no-mmap`).
 - **Measured (one boot, `~/benchmarks/kolibri-gguf-20261018/`):** C1 **63.24 ± 0.50** @ d0
   (`bench_a0ecb791dfe6`) / **60.79 ± 0.43** @ d8192; ladder @ d0 pp2048 tg128 n=5 **63.83 · 113.35 ·
   98.30 · 78.62 t/s** (`bench_d165fa4b0bea`), decode rows only (the d8192 cell emits a second,
@@ -2113,3 +2116,4 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 **Ripple-65B Preview NVFP4 TP=1 container pin bump (2026-12-13).** `vllm/vllm-openai:nightly` resolved to a newer digest (`sha256:390a656b…` → `sha256:ce30ed09…`) with the model revision unchanged at `b4b4e36…`, so this is a parity check, not a new arm. ABBA pair on one Spark node (a1/b1/b2/a2 all healthy, two legs per side, 10 samples per cell, d0 pp2048/tg128): every decode rung is inside the 5% band — 3.93 / 7.59 / 17.03 / 25.44 t/s against the baseline's 3.92 / 7.58 / 16.98 / 25.40 t/s (worst 0.3% at C5) — with prefill at 1,076 / 843 / 963 / 999 t/s against 1,088 / 860 / 970 / 1,007 t/s; TTR 416 s; `oom_verdict: clean` on both sides. Quality is identical and perfect on both sides — contract 2/2, BFCL 2/2, hard 2/2, house 4/4, needle 2/2 (2,048 and 8,192 depths), every axis 1.0. The bump is behavior-neutral; the recipe now pins the newer digest and keeps its 57.2 GB TP=1 / `max_model_len` 524,288 shape at `gpu_memory_utilization: 0.78`. Receipt `rcpt-97255abe4f4d` (pair baseline `rcpt-262cbe16f467`), run `run-386cec242521`.
 
 **MiniCPM5-15B-A2.5B deep-context measurement (2026-12-13).** One boot on one node, `vllm/vllm-openai:nightly` pinned at digest `sha256:f86e0006…`, model revision `7fb38b9e…`, `oom_verdict: clean`, TTR 232 s. Ladder at d0 pp2048/tg128, 5 samples per cell: **38.23 / 56.04 / 82.30 / 110.50 t/s** decode at C1/C2/C5/C10 (still rising at C10) against ~5.9k t/s prefill at every rung. The needle ladder passes 32k, 131k, 262k and the deepest rung, which targets 524,288 tokens and was served 426,035 counted prompt tokens; contract, hard, house (4/4) and BFCL (2/2) are perfect, every axis 1.0. Receipt `rcpt-1ae224e1ffa5`; recipe `recipes/explore/minicpm5-15b-a2.5b-bf16-longctx-tools-vllm.yaml` (Apache-2.0, ungated).
+**2026-12-11 digest re-pin (`sha256:a1b09d85…` → `sha256:72ff107b…`).** An ABBA pair (`a1 → b1 → b2 → a2`, all four legs healthy, `oom_verdict: clean`) compared container tag `kolibri1-0.4.0-68fa28b-cu135` at the old digest against the resolved newer digest. Throughput is flat within ±1% at every rung — C1 64.54 vs 64.63, C2 111.87 vs 111.63, C5 173.61 vs 175.15, C10 113.06 vs 112.50 t/s — and the five quick axes score identically (BFCL 1.0, contract 1.0, hard 1.0, house 0.75, needle 1.0); the house reverse cell truncates at 4,096 tokens on both legs, which the 0.7125 paired band tolerates. The c5/c10 cells sit well above the shipped 4-slot ladder (98.30/78.62), but the old-digest baseline leg reproduces the same lift (175.15/112.50), so it is a harness/ladder difference, not a digest effect; the shipped row keeps its 2026-10-18 five-run ladder. Single-boot TTR 49.6 s (the 2026-10-18 boot's 22.2 s is not a paired control). Receipts `rcpt-36343a4594d6` (candidate) and `rcpt-e0eeb52ae19a` (baseline).
