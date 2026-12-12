@@ -1,6 +1,6 @@
 # tools/ci-shard-times.tsv -- weights for tools/ci-shards.py; regenerate with `measure`.
 # machine slopfarm (Linux-7.3.7-2-cachyos-x86_64-with-glibc2.44)
-# measured 2026-12-11
+# measured 2026-12-12
 # python repo 3.12.16, autofactory 3.13.18 (the suites' own venvs)
 # note one process per unit, warm uv cache, measured durations
 # suite repo
@@ -185,31 +185,31 @@ ms	tests	kind	unit
 10426	15	module	tests.test_cli
 364	2	class	tests.test_cli.AutonomyOutputTests
 813	1	class	tests.test_cli.BudgetBackfillCLITests
-44	3	class	tests.test_cli.DeployUpdateCLITests
 10073	10	class	tests.test_cli.CLIParityTests
+44	3	class	tests.test_cli.DeployUpdateCLITests
 360	2	class	tests.test_cli.NewLoggingCliParserTests
 114	8	module	tests.test_commit_message
 242	36	module	tests.test_config
 583	31	module	tests.test_container_build
 138	1	module	tests.test_dagr_board
-26779	67	module	tests.test_db
-193	1	class	tests.test_db.DelegatedSupportLookupTests
-506	1	class	tests.test_db.DismissedColumnUpgradeTests
-184	3	class	tests.test_db.EventRetentionTests
-600	7	class	tests.test_db.FenceGapSchemaTests
-3394	5	class	tests.test_db.GatePassCacheTests
-566	1	class	tests.test_db.MergeLockSignatureMigrationTests
-9438	25	class	tests.test_db.NegativeControls
-191	1	class	tests.test_db.ParentRunIdTests
-558	1	class	tests.test_db.ScheduledTaskSchemaTests
-644	1	class	tests.test_db.ScheduledTaskV13PredecessorTests
-2461	5	class	tests.test_db.SourceAndShippedTests
-7643	18	class	tests.test_db.StateStoreTests
-613	1	class	tests.test_db.SupportStageRunMigrationTests
-1265	3	class	tests.test_db.SupportTitleTests
-975	2	class	tests.test_db.TerminalItemGateSweepTests
-584	1	class	tests.test_db.TroubleshootingStatusMigrationTests
-210	3	class	tests.test_db.WatchStageRunTests
+953	79	module	tests.test_db
+259	1	class	tests.test_db.DelegatedSupportLookupTests
+270	1	class	tests.test_db.DismissedColumnUpgradeTests
+276	3	class	tests.test_db.EventRetentionTests
+355	7	class	tests.test_db.FenceGapSchemaTests
+345	5	class	tests.test_db.GatePassCacheTests
+270	1	class	tests.test_db.MergeLockSignatureMigrationTests
+430	25	class	tests.test_db.NegativeControls
+247	1	class	tests.test_db.ParentRunIdTests
+252	1	class	tests.test_db.ScheduledTaskSchemaTests
+256	1	class	tests.test_db.ScheduledTaskV13PredecessorTests
+295	5	class	tests.test_db.SourceAndShippedTests
+402	18	class	tests.test_db.StateStoreTests
+268	1	class	tests.test_db.SupportStageRunMigrationTests
+256	3	class	tests.test_db.SupportTitleTests
+251	2	class	tests.test_db.TerminalItemGateSweepTests
+252	1	class	tests.test_db.TroubleshootingStatusMigrationTests
+263	3	class	tests.test_db.WatchStageRunTests
 365	6	module	tests.test_deferral_dedupe
 425	21	module	tests.test_deploy_fence
 26185	16	module	tests.test_deploy_script
@@ -223,8 +223,8 @@ ms	tests	kind	unit
 1421	21	module	tests.test_executor
 6005	2	module	tests.test_fd_budget
 796	13	module	tests.test_fleet
-700	7	module	tests.test_gaps
 1000	24	module	tests.test_gaprunner
+700	7	module	tests.test_gaps
 306	46	module	tests.test_gates
 11353	23	module	tests.test_gc
 759	1	class	tests.test_gc.AuditSurvivalTests
