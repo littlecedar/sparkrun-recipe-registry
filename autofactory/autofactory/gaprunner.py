@@ -28,7 +28,14 @@ from typing import Any, Callable
 
 from autofactory.config import NodeConfig
 from autofactory.db import FactoryDB
-from autofactory.fleet import check_port_conflicts, reap_and_verify
+from autofactory.fleet import (
+    RECIPE_REF_RE,
+    check_port_conflicts,
+    find_recipe_containers,
+    normalize_bare_task_id,
+    probe_sparkrun_recipe_present,
+    reap_and_verify,
+)
 from autofactory.gaps import window_at, window_missed
 from autofactory.models import Gap, GapAuditAction, GapState, Lease
 from autofactory.ssh import SSHTransport
@@ -90,6 +97,66 @@ def _fail(reason: str) -> StepResult:
     return StepResult(False, reason[:DETAIL_LIMIT])
 
 
+def _sparkrun_identity(fence: Lease, spec: dict[str, Any]) -> tuple[str, str] | str:
+    """Resolve what a sparkrun fence protects: ``("task", tid)`` or ``("recipe", ref)``.
+
+    The recorded stop/start commands are authoritative — they are the commands
+    that actually act on the workload, and ``name`` can drift from them.  A
+    ``name`` that is already a bare task id keeps the exact-id path unchanged.
+    Returns the refusal message when nothing safe can be resolved.
+    """
+    name = str(spec.get("name") or "").strip()
+    try:
+        return "task", normalize_bare_task_id(name)
+    except ValueError:
+        pass
+    refs = set(RECIPE_REF_RE.findall(str(spec.get("stop") or "")))
+    refs |= set(RECIPE_REF_RE.findall(str(spec.get("start") or "")))
+    if len(refs) > 1:
+        return (
+            f"fence {fence.id}: stop/start commands name different recipes "
+            f"({', '.join(sorted(refs))}); refusing to guess which one to stop"
+        )
+    if refs:
+        return "recipe", refs.pop()
+    if RECIPE_REF_RE.fullmatch(name):
+        return "recipe", name
+    return (
+        f"fence {fence.id}: workload name {name!r} is neither a bare task id nor an "
+        "@registry/recipe label, and its stop/start commands name no recipe"
+    )
+
+
+def _verify_recipe_stopped(
+    transport: SSHTransport,
+    nodes: list[NodeConfig],
+    spec: dict[str, Any],
+    recipe_ref: str,
+) -> StepResult:
+    """Prove a recipe-labelled serve is gone: no labelled container, no status job."""
+    survivors, unprobeable = find_recipe_containers(
+        nodes, transport, recipe_ref=recipe_ref, timeout=CHECK_TIMEOUT_S
+    )
+    if survivors:
+        return _fail(f"survivors {', '.join(f'{n}:{c}' for n, c in survivors)}")
+    if unprobeable:
+        return _fail(f"unprobeable nodes {', '.join(unprobeable)}")
+    status = probe_sparkrun_recipe_present(recipe_ref, transport, timeout=CHECK_TIMEOUT_S)
+    if not status.ok:
+        return _fail("sparkrun recipe state unreadable: " + (status.detail or "no probe"))
+    if status.workload_id:
+        return _fail(f"sparkrun task {status.workload_id} still runs recipe {recipe_ref}")
+    port = spec.get("port")
+    if port:
+        conflicts = check_port_conflicts(nodes, int(port), transport, timeout=CHECK_TIMEOUT_S)
+        if conflicts:
+            return _fail(
+                "port held by "
+                + ", ".join(f"{c.node_id}:{c.holder_kind}" for c in conflicts)
+            )
+    return StepResult(True, f"sparkrun recipe {recipe_ref} stopped on {len(nodes)} node(s)")
+
+
 def _container_running(transport: SSHTransport, node: NodeConfig, name: str) -> tuple[bool, str]:
     """Exact-name docker probe: ``(running, detail)``; unreadable fails closed."""
     res = transport.run(
@@ -149,14 +216,20 @@ def stop_workload(
     port = spec.get("port")
 
     if kind == "sparkrun":
+        identity = _sparkrun_identity(fence, spec)
+        if isinstance(identity, str):
+            return _fail(identity)
+        mode, value = identity
         head = transport.fleet_config.head_node
         stop = transport.run(head, str(spec["stop"]), timeout=STOP_TIMEOUT_S)
         if stop.no_probe:
             return _fail(f"sparkrun stop unreadable: {stop.transport_error or 'no probe'}")
+        if mode == "recipe":
+            return _verify_recipe_stopped(transport, nodes, spec, value)
         reaped = reap_and_verify(
             nodes,
             transport,
-            task_id=name,
+            task_id=value,
             reconcile_claims=False,
             port=int(port) if port else None,
             attempts=2,
@@ -178,8 +251,8 @@ def stop_workload(
                 + (status.detail if status is not None else "no probe")
             )
         if status.task_present:
-            return _fail(f"sparkrun task {name} is still present")
-        return StepResult(True, f"sparkrun task {name} stopped")
+            return _fail(f"sparkrun task {value} is still present")
+        return StepResult(True, f"sparkrun task {value} stopped")
 
     for node in nodes:
         stop = transport.run(node, str(spec["stop"]), timeout=STOP_TIMEOUT_S)
@@ -500,6 +573,37 @@ def _advance(
     return None
 
 
+def _record_step_failure(db: FactoryDB, gap_id: str, exc: Exception, now: float) -> None:
+    """Make a raised lifecycle step visible in the gap's own state, not only the log.
+
+    An open that raised leaves ``opening`` as ``failed`` with its attempt
+    counted; a raise in any later state keeps that state so the next sweep
+    still retries it (a failed close must not strand the serve down).
+    """
+    try:
+        gap = db.get_gap(gap_id)
+        if gap is None:
+            return
+        detail = f"{type(exc).__name__}: {exc}"[:DETAIL_LIMIT]
+        attempts = gap.start_attempts + 1
+        db.set_gap_state(
+            gap_id,
+            GapState.FAILED if gap.state is GapState.OPENING else gap.state,
+            last_error=detail,
+            start_attempts=attempts,
+        )
+        db.append_gap_audit(
+            gap_id,
+            GapAuditAction.FAILED,
+            scheduled_start=gap.window_start_at,
+            scheduled_end=gap.window_end_at,
+            observed_at=_iso(now),
+            detail=f"attempt {attempts}: {detail}"[:DETAIL_LIMIT],
+        )
+    except Exception:  # noqa: BLE001 - recording must never break the sweep
+        LOGGER.exception("gap %s failure could not be recorded", gap_id)
+
+
 def reconcile(
     db: FactoryDB,
     transport: SSHTransport,
@@ -521,9 +625,10 @@ def reconcile(
     for gap in db.list_gaps():
         try:
             outcome = _advance(db, transport, gap, now, sleep_fn=sleep_fn)
-        except Exception:  # noqa: BLE001 - one bad gap must not stop the sweep
+        except Exception as exc:  # noqa: BLE001 - one bad gap must not stop the sweep
             LOGGER.exception("gap %s lifecycle step failed", gap.id)
             failed.append(gap.id)
+            _record_step_failure(db, gap.id, exc, now)
             continue
         if outcome == "opened":
             opened.append(gap.id)

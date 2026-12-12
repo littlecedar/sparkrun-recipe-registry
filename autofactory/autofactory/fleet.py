@@ -33,6 +33,22 @@ _MODEL_CACHE_STATUS_ORDER: dict[str, int] = {
 }
 _SAFE_OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _SAFE_TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+RECIPE_REF_RE = re.compile(r"@[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def recipe_ref_matches(recipe_ref: str, identity: str) -> bool:
+    """True when a container label or status recipe names the same recipe as ``recipe_ref``.
+
+    ``recipe_ref`` is ``@registry/name``.  ``identity`` is sparkrun's
+    ``Recipe.qualified_name``: the same ``@registry/name`` for a registry
+    recipe, otherwise the YAML path the recipe was loaded from.  In the path
+    form only the trailing ``<name>.yaml`` component is compared, so a
+    different recipe file in the same lane can never match.
+    """
+    name = recipe_ref.rsplit("/", 1)[-1]
+    return identity == recipe_ref or identity == f"{name}.yaml" or identity.endswith(
+        f"/{name}.yaml"
+    )
 
 
 class FleetProbeError(AutofactoryError):
@@ -177,6 +193,15 @@ class TaskStatusProbe:
 
     ok: bool
     task_present: bool
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class RecipeStatusProbe:
+    """Answer to ``sparkrun status --json`` for one recipe on head ``.30``."""
+
+    ok: bool
+    workload_id: str = ""
     detail: str = ""
 
 
@@ -1247,6 +1272,34 @@ def find_arm_containers(
     return matches, unprobeable
 
 
+def find_recipe_containers(
+    nodes: list[NodeConfig] | tuple[NodeConfig, ...],
+    transport: SSHTransport,
+    *,
+    recipe_ref: str,
+    timeout: float = 15.0,
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Find arm containers whose ``sparkrun.recipe`` label names ``recipe_ref``.
+
+    Read-only.  Returns ``(matches, unprobeable_node_ids)``; an unreadable
+    docker probe on a node lands in ``unprobeable`` so the caller fails closed.
+    """
+    matches: list[tuple[str, str]] = []
+    unprobeable: list[str] = []
+    cmd = "docker ps -a --format '{{.Names}} :: {{.Label \"sparkrun.recipe\"}}'"
+    for node in nodes:
+        res = transport.run(node, cmd, timeout=timeout)
+        if res.no_probe or res.returncode != 0:
+            unprobeable.append(node.node_id)
+            continue
+        for line in res.stdout.splitlines():
+            name, _, label = line.partition(" :: ")
+            name = name.strip()
+            if name and is_arm_container(name) and recipe_ref_matches(recipe_ref, label.strip()):
+                matches.append((node.node_id, name))
+    return matches, unprobeable
+
+
 def inspect_remaining_containers(
     nodes: list[NodeConfig] | tuple[NodeConfig, ...],
     transport: SSHTransport,
@@ -1478,6 +1531,32 @@ def stop_sparkrun_task(
     return transport.run_head(cmd, timeout=timeout)
 
 
+def _sparkrun_status_json(
+    transport: SSHTransport,
+    *,
+    sparkrun_bin: str = "sparkrun",
+    timeout: float = 30.0,
+) -> tuple[dict[str, Any] | None, str]:
+    """Fetch ``sparkrun status --json`` from the head; ``(payload, error_detail)``."""
+    cluster = transport.fleet_config.cluster.name
+    env_prefix = pinned_sparkrun_env_prefix(transport.fleet_config)
+    cmd = (
+        f"{env_prefix}; {shlex.quote(sparkrun_bin)} status --json "
+        f"--cluster {shlex.quote(cluster)}"
+    )
+    res = transport.run_head(cmd, timeout=timeout)
+    if res.no_probe or res.returncode != 0:
+        detail = res.transport_error or (res.stderr or res.stdout).strip()[:200]
+        return None, f"rc={res.returncode}: {detail}"
+    try:
+        payload = json.loads(res.stdout)
+    except ValueError as exc:
+        return None, f"unparseable status json: {exc}"
+    if not isinstance(payload, dict):
+        return None, "status json is not an object"
+    return payload, ""
+
+
 def probe_sparkrun_task_present(
     task_id: str,
     transport: SSHTransport,
@@ -1493,28 +1572,51 @@ def probe_sparkrun_task_present(
     caller falls back to the docker name probe instead of guessing.
     """
     bare_tid = normalize_bare_task_id(task_id)
-    cluster = transport.fleet_config.cluster.name
-    env_prefix = pinned_sparkrun_env_prefix(transport.fleet_config)
-    cmd = (
-        f"{env_prefix}; {shlex.quote(sparkrun_bin)} status --json "
-        f"--cluster {shlex.quote(cluster)}"
+    payload, detail = _sparkrun_status_json(
+        transport, sparkrun_bin=sparkrun_bin, timeout=timeout
     )
-    res = transport.run_head(cmd, timeout=timeout)
-    if res.no_probe or res.returncode != 0:
-        detail = res.transport_error or (res.stderr or res.stdout).strip()[:200]
-        return TaskStatusProbe(False, False, f"rc={res.returncode}: {detail}")
-    try:
-        payload = json.loads(res.stdout)
-    except ValueError as exc:
-        return TaskStatusProbe(False, False, f"unparseable status json: {exc}")
-    if not isinstance(payload, dict):
-        return TaskStatusProbe(False, False, "status json is not an object")
+    if payload is None:
+        return TaskStatusProbe(False, False, detail)
     ids = {str(cid) for cid in (payload.get("groups") or {})}
     for entry in payload.get("solo_entries") or []:
         if isinstance(entry, dict):
             ids.add(str(entry.get("workload_id") or ""))
     bare_ids = {i.removeprefix("sparkrun_") for i in ids if i}
     return TaskStatusProbe(True, bare_tid in bare_ids, "")
+
+
+def probe_sparkrun_recipe_present(
+    recipe_ref: str,
+    transport: SSHTransport,
+    *,
+    sparkrun_bin: str = "sparkrun",
+    timeout: float = 30.0,
+) -> RecipeStatusProbe:
+    """Ask ``sparkrun status --json`` on head ``.30`` whether a recipe still has a job.
+
+    Matches the ``meta.recipe`` of every group and solo entry with
+    :func:`recipe_ref_matches`; the first match's workload id is returned so the
+    refusal can name the task that is still running.
+    """
+    payload, detail = _sparkrun_status_json(
+        transport, sparkrun_bin=sparkrun_bin, timeout=timeout
+    )
+    if payload is None:
+        return RecipeStatusProbe(False, detail=detail)
+    for entry in payload.get("solo_entries") or []:
+        if isinstance(entry, dict) and _status_recipe_matches(recipe_ref, entry.get("meta")):
+            return RecipeStatusProbe(
+                True, workload_id=str(entry.get("workload_id") or ""), detail=""
+            )
+    for workload_id, group in (payload.get("groups") or {}).items():
+        if isinstance(group, dict) and _status_recipe_matches(recipe_ref, group.get("meta")):
+            return RecipeStatusProbe(True, workload_id=str(workload_id))
+    return RecipeStatusProbe(True)
+
+
+def _status_recipe_matches(recipe_ref: str, meta: Any) -> bool:
+    recipe = str(meta.get("recipe") or "") if isinstance(meta, dict) else ""
+    return bool(recipe) and recipe_ref_matches(recipe_ref, recipe)
 
 
 def probe_dir_holders(
