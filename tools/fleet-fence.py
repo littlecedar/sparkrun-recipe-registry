@@ -7,8 +7,8 @@ until it expires, and a permanent fence holds a production serve's ranks **until
 removed** -- every placement path in the factory refuses a fenced node by name.  Declaring or
 opening a fence by hand is how a fence gets a typo'd node set or no audit entry at all.  This
 command checks the request against the fleet's own files and hands the write to the daemon over
-HTTP (`POST`/`DELETE /api/fences`), so one writer and one `fence_audit_log` cover every fence;
-this tool never writes local state.
+HTTP (`POST`/`PATCH`/`DELETE /api/fences`), so one writer and one `fence_audit_log` cover every
+fence; this tool never writes local state.
 
 What it checks.  A daemon that is not configured, unreachable or answers non-2xx is a refusal
 (exit 2): a fence that no scheduler reads is worse than none.  `fence` refuses a host no fleet
@@ -21,6 +21,8 @@ the daemon's state read-only.
 Usage:
     tools/fleet-fence.py fence <node>... --for <workload> --reason "<why>" [--by <who>]
     tools/fleet-fence.py release <node>... [--reason "<why>"] [--force] [--by <who>]
+    tools/fleet-fence.py edit <lease-id> --reason "<why>" [--start "<cmd>"] [--stop "<cmd>"]
+                                [--gone-check "<cmd>"] [--healthy-check "<cmd>"] [--by <who>]
     tools/fleet-fence.py list
     tools/fleet-fence.py check <node>...
 
@@ -50,7 +52,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 #: This session's untracked fleet file (`research:` list); absent on a clone with no fleet set.
@@ -350,6 +352,20 @@ def main(argv: list[str] | None = None) -> int:
                          help="why, recorded in the append-only fence_audit_log")
     release.add_argument("--force", action="store_true", help="release a production fence")
 
+    edit = commands.add_parser("edit", parents=[common],
+                               help="edit a fence's recorded commands in place, audited")
+    edit.add_argument("lease_id", help="the fence lease id (`list` shows it)")
+    edit.add_argument("--reason", required=True,
+                      help="why, recorded in the append-only fence_audit_log")
+    edit.add_argument("--start", dest="start_command", default=None,
+                      help="recorded start command")
+    edit.add_argument("--stop", dest="stop_command", default=None,
+                      help="recorded stop command")
+    edit.add_argument("--gone-check", dest="gone_check", default=None,
+                      help="command proving the workload is gone")
+    edit.add_argument("--healthy-check", dest="healthy_check", default=None,
+                      help="command proving the workload is healthy")
+
     commands.add_parser("list", parents=[common], help="node, state, who, since, reason")
     check = commands.add_parser("check", parents=[common],
                                 help="exit 3 when any named node is fenced")
@@ -422,6 +438,32 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {node}: free -- {why}")
                 else:
                     print(f"  {node}: {state} ({who} since {since}) -- {why}")
+            return 0
+        if args.command == "edit":
+            fleet = load_fleet(url)
+            existing = next((fence for fence in fences(fleet)
+                             if str(fence.get("id")) == args.lease_id), None)
+            if existing is None:
+                raise Refused(
+                    f"no fence {args.lease_id!r} on the daemon's fleet; `list` shows every fence")
+            edits = {field: getattr(args, field)
+                     for field in ("start_command", "stop_command",
+                                   "gone_check", "healthy_check")
+                     if getattr(args, field) is not None}
+            if not edits:
+                raise Refused("edit needs at least one of --start, --stop, "
+                              "--gone-check or --healthy-check")
+            # The daemon's one audited edit path: PATCH changes only the recorded
+            # commands, never the nodes, workload kind or the hold.
+            request(url, "PATCH", f"/api/fences/{quote(args.lease_id, safe='')}",
+                    {"reason": args.reason.strip(), "actor": args.by, **edits})
+            fleet = load_fleet(url)
+            edited = next((fence for fence in fences(fleet)
+                           if str(fence.get("id")) == args.lease_id), None) or existing
+            print(f"edited {args.lease_id} ({args.by}): {fence_text(edited)}")
+            spec = edited.get("workload_spec") or {}
+            for field in ("start", "stop", "gone_check", "healthy_check"):
+                print(f"  {field}: {spec.get(field) or '(unset)'}")
             return 0
         fleet = load_fleet(url)
         window = read_window()

@@ -37,6 +37,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOL = REPO_ROOT / "tools" / "fleet-fence.py"
@@ -119,6 +120,26 @@ class FakeFactory:
                 outer.state["leases"] = [lease for lease in outer.state["leases"]
                                          if lease not in gone]
                 self._reply(200, {"fence": gone[0] if gone else {}})
+
+            def do_PATCH(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.calls.append(("PATCH", self.path, body))
+                if outer.fail:
+                    return self._reply(outer.fail, {"detail": "daemon down"})
+                lease_id = unquote(self.path.rsplit("/", 1)[-1])
+                found = next((lease for lease in outer.state["leases"]
+                              if lease.get("id") == lease_id), None)
+                if found is None:
+                    return self._reply(404, {"detail": "fence not found"})
+                spec = dict(found.get("workload_spec") or {})
+                for field in ("name", "start_command", "stop_command",
+                              "gone_check", "healthy_check"):
+                    if field in body:
+                        spec[field.removesuffix("_command")] = body[field]
+                found["workload_spec"] = spec
+                outer.state["fence_audit_log"].append(
+                    {"action": "edit", "id": lease_id, "reason": body["reason"]})
+                self._reply(200, {"fence": found})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -251,6 +272,48 @@ class Fence(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("AUTOFACTORY_URL", err)
         self.assertEqual([call for call in self.factory.calls if call[0] != "GET"], [])
+
+    # --- edit ----------------------------------------------------------------------------
+
+    def test_edit_patches_only_the_named_command_fields(self):
+        record = fence_record(["node-31"], workload="production-serve")
+        record["workload_spec"] = {"kind": "serve", "name": "production-serve",
+                                   "start": "serve", "stop": "serve stop"}
+        self.factory.state["leases"].append(record)
+        before_files = sorted(path.name for path in self.dir.iterdir())
+        rc, out, err = self.tool("edit", record["id"], "--reason", "append --cluster WOPR",
+                                 "--start", "serve --cluster WOPR")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(
+            [(method, path) for method, path, _ in self.factory.calls],
+            [("GET", "/api/fleet"), ("PATCH", f"/api/fences/{record['id']}"),
+             ("GET", "/api/fleet")],
+        )
+        body = self.factory.calls[1][2]
+        self.assertEqual(body, {"reason": "append --cluster WOPR", "actor": "tester",
+                                "start_command": "serve --cluster WOPR"})
+        live = next(lease for lease in self.factory.state["leases"]
+                    if lease["id"] == record["id"])
+        self.assertEqual(live["workload_spec"]["start"], "serve --cluster WOPR")
+        self.assertEqual(live["workload_spec"]["stop"], "serve stop")
+        self.assertEqual(live["node_ids"], ["node-31"])
+        self.assertIn("serve --cluster WOPR", out)
+        self.assertEqual(sorted(path.name for path in self.dir.iterdir()), before_files)
+
+    def test_edit_refuses_an_empty_edit_before_any_write(self):
+        record = fence_record(["node-31"])
+        self.factory.state["leases"].append(record)
+        rc, _out, err = self.tool("edit", record["id"], "--reason", "why")
+        self.assertEqual(rc, 2)
+        self.assertIn("at least one", err)
+        self.assertEqual([call for call in self.factory.calls if call[0] != "GET"], [])
+
+    def test_edit_refuses_a_fence_the_daemon_does_not_have(self):
+        rc, _out, err = self.tool("edit", "lease-missing", "--reason", "why",
+                                  "--start", "serve")
+        self.assertEqual(rc, 2)
+        self.assertIn("no fence", err)
+        self.assertEqual(self.factory.calls, [("GET", "/api/fleet", None)])
 
     # --- release -------------------------------------------------------------------------
 
