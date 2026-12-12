@@ -4,6 +4,7 @@
   <h2>Discovery</h2>
   <div class="meta">{{ discovery_items|length }} candidate{{ discovery_items|length|pluralize }} waiting for a decision · accept moves one to Fit Assessment; reject retires it.</div>
 </div>
+{% if review_message %}<p class="status-ok" role="status">{{ review_message }}</p>{% endif %}
 
 <section class="gate-section gate-section-discovery" aria-labelledby="discovery-candidates-heading">
   <h3 id="discovery-candidates-heading">Discovered Candidates <span id="discovery-section-count" class="pill" data-live>{{ discovery_items|length }}</span></h3>
@@ -51,6 +52,28 @@
           <button name="action" value="cancel">reject</button>
         </form>
       </div>
+      {% with review=item.spec.review_request %}
+      <section class="card-review" aria-labelledby="review-heading-{{ item.id }}">
+        <h5 class="card-review-heading" id="review-heading-{{ item.id }}">Agent review</h5>
+        {% if review.state == "running" %}
+        <p class="card-review-state" id="review-state-{{ item.id }}"><strong>Running</strong> · requested by {{ review.requested_by|default:"an operator" }} at {{ review.requested_display|default:review.requested_at }}</p>
+        {% elif review.state == "reviewed" %}
+        <p class="card-review-state" id="review-state-{{ item.id }}"><strong>{{ review.verdict|capfirst }}</strong>{% if review.reason %} · {{ review.reason }}{% endif %}{% if review.requested_by %} · reviewed for {{ review.requested_by }}{% endif %}</p>
+        {% elif review.state == "failed" %}
+        <p class="card-review-state status-err" id="review-state-{{ item.id }}" role="alert"><strong>Failed</strong> · {{ review.error }} · failed {{ review.count }} time{{ review.count|pluralize }}{% if review.count >= 3 %} · enough attempts; decide this card manually.{% endif %}</p>
+        {% endif %}
+        <form method="post" action="{% url 'board_item_action' item.id %}" data-action="{% url 'board_item_action' item.id %}">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{{ request.path }}" />
+          <label class="card-review-label" for="review-context-{{ item.id }}">Context for the review (optional)</label>
+          <textarea id="review-context-{{ item.id }}" name="context" rows="2" maxlength="2000" class="card-review-context"
+            aria-describedby="review-help-{{ item.id }}{% if not review_ready %} review-unavailable-{{ item.id }}{% endif %}{% if review.state == 'failed' %} review-state-{{ item.id }}{% endif %}"></textarea>
+          <p class="meta" id="review-help-{{ item.id }}">Up to 2000 characters. One read-only agent turn re-checks this card; it can only rewrite this card's why and already-ships fields.</p>
+          <button name="action" value="review"{% if not review_ready or review.state == "running" %} disabled{% endif %}>request review</button>
+          {% if not review_ready %}<p class="meta" id="review-unavailable-{{ item.id }}">Disabled: the daemon reports no runner for reviews.</p>{% endif %}
+        </form>
+      </section>
+      {% endwith %}
     </article>
     {% empty %}
     <p class="meta">No discovered candidates waiting for a decision.</p>
