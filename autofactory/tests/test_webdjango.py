@@ -212,7 +212,7 @@ class WebdjangoBoardTests(unittest.TestCase):
     def setUp(self) -> None:
         # The sources file lives in the class-wide temp state dir; start each test clean.
         (Path(self._td.name) / "discovery-sources.json").unlink(missing_ok=True)
-        (Path(self._td.name) / "spend-budget.json").unlink(missing_ok=True)
+        (Path(self._td.name) / "budget.json").unlink(missing_ok=True)
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -2005,7 +2005,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertNotIn('href="https://huggingface.co/"', body)
 
     def test_spend_band_and_budget_page_render_plain_values(self) -> None:
-        (Path(self._td.name) / "spend-budget.json").write_text(
+        (Path(self._td.name) / "budget.json").write_text(
             json.dumps(
                 {
                     "version": 1,
@@ -2029,8 +2029,8 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("<svg", band)
         self.assertNotIn('{"version"', band)
         form = page[page.index('id="budget-form-heading"') :]
-        self.assertIn('name="total_usd"', form)
-        self.assertIn('name="pause_classes"', form)
+        self.assertIn('name="budget.total_usd"', form)
+        self.assertIn('name="budget.pause_classes"', form)
         self.assertIn("Decision classes", page)
         gates = self.client.get("/board/gates/").content.decode("utf-8")
         self.assertIn('id="spend-band"', gates)
@@ -2047,19 +2047,19 @@ class WebdjangoBoardTests(unittest.TestCase):
         pause = self.client.post(
             "/board/budget/update/",
             {
-                "window": "weekly",
-                "total_usd": "50",
-                "warn_pct": "80",
-                "pause_pct": "0",
-                "stop_pct": "120",
-                "node_hour_usd": "0",
-                "pause_classes": ["model_download"],
+                "budget.window": "weekly",
+                "budget.total_usd": "50",
+                "budget.thresholds.warn_pct": "80",
+                "budget.thresholds.pause_pct": "0",
+                "budget.thresholds.stop_pct": "120",
+                "budget.node_hour_usd": "0",
+                "budget.pause_classes": "model_download",
                 "limit_scope": [],
                 "limit_usd": [],
             },
         )
-        self.assertEqual(pause.status_code, 302)
-        saved = json.loads((Path(self._td.name) / "spend-budget.json").read_text())
+        self.assertEqual(pause.status_code, 303)
+        saved = json.loads((Path(self._td.name) / "budget.json").read_text())
         self.assertEqual(saved["total_usd"], 50.0)
         self.assertEqual(saved["thresholds"]["pause_pct"], 0.0)
         self.assertEqual(saved["pause_classes"], ["model_download"])
@@ -2310,35 +2310,39 @@ class WebdjangoBoardTests(unittest.TestCase):
 
     def test_item_budget_default_round_trips_through_the_budget_page(self) -> None:
         payload = {
-            "window": "weekly",
-            "total_usd": "",
-            "node_hour_usd": "0",
-            "warn_pct": "80",
-            "pause_pct": "100",
-            "stop_pct": "120",
-            "pause_classes": [],
+            "budget.window": "weekly",
+            "budget.total_usd": "",
+            "budget.node_hour_usd": "0",
+            "budget.thresholds.warn_pct": "80",
+            "budget.thresholds.pause_pct": "100",
+            "budget.thresholds.stop_pct": "120",
+            "budget.pause_classes": "",
             "limit_scope": [],
             "limit_usd": [],
         }
         page = self.client.get("/board/budget/").content.decode("utf-8")
-        self.assertIn('name="item_allowed_h"', page)
-        self.assertIn('name="item_allowed_usd"', page)
-        self.assertIn('value="12.00"', page)
-        self.assertIn('value="3.00"', page)
+        self.assertIn('name="budget.factory.allowed_h"', page)
+        self.assertIn('name="budget.factory.allowed_usd"', page)
+        self.assertIn('value="12.0"', page)
+        self.assertIn('value="3.0"', page)
 
         set_response = self.client.post(
             "/board/budget/update/",
-            {**payload, "item_allowed_h": "8", "item_allowed_usd": "5"},
+            {
+                **payload,
+                "budget.factory.allowed_h": "8",
+                "budget.factory.allowed_usd": "5",
+            },
         )
-        self.assertEqual(set_response.status_code, 302)
-        saved = json.loads((Path(self._td.name) / "spend-budget.json").read_text())
+        self.assertEqual(set_response.status_code, 303)
+        saved = json.loads((Path(self._td.name) / "budget.json").read_text())
         self.assertEqual(
-            saved["item_default_budget"], {"allowed_h": 8.0, "allowed_usd": 5.0}
+            saved["levels"]["factory"]["allowed_h"], 8.0
         )
+        self.assertEqual(saved["levels"]["factory"]["allowed_usd"], 5.0)
         page = self.client.get("/board/budget/").content.decode("utf-8")
-        self.assertIn('id="item-allowed-h"', page)
-        self.assertIn('value="8.00"', page)
-        self.assertIn('value="5.00"', page)
+        self.assertIn('value="8.0"', page)
+        self.assertIn('value="5.0"', page)
         item = self.store.create_item(
             kind="model",
             title="budget round trip card",
@@ -2348,17 +2352,48 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         self.assertEqual(item.spec["budget"]["allowed_h"], 8.0)
         self.assertEqual(item.spec["budget"]["allowed_usd"], 5.0)
+        self.assertEqual(item.spec["budget"]["origin"], "factory")
 
-        unset_response = self.client.post(
+        # A stream row wins over the factory row for that stream only.
+        stream = self.client.post(
             "/board/budget/update/",
-            {**payload, "item_allowed_h": "", "item_allowed_usd": ""},
+            {
+                **payload,
+                "budget.stream.production.allowed_h": "6",
+                "budget.stream.production.allowed_usd": "2",
+            },
         )
-        self.assertEqual(unset_response.status_code, 302)
-        saved = json.loads((Path(self._td.name) / "spend-budget.json").read_text())
-        self.assertIsNone(saved["item_default_budget"])
-        page = self.client.get("/board/budget/").content.decode("utf-8")
-        self.assertIn('value="12.00"', page)
-        self.assertIn('value="3.00"', page)
+        self.assertEqual(stream.status_code, 303)
+        production = self.store.create_item(
+            kind="model",
+            title="budget stream card",
+            item_id="item-budget-stream",
+            stage="fit_assessment",
+            status="queued",
+        )
+        self.assertEqual(production.spec["budget"]["allowed_h"], 6.0)
+        self.assertEqual(production.spec["budget"]["origin"], "stream:production")
+        support = self.store.create_item(
+            kind="model",
+            title="budget support card",
+            item_id="item-budget-stream-support",
+            stage="backlog",
+            status="queued",
+            track="support",
+        )
+        self.assertEqual(support.spec["budget"]["allowed_h"], 8.0)
+        self.assertEqual(support.spec["budget"]["origin"], "factory")
+
+        # Emptying both stream fields drops the row, so the stream inherits again.
+        cleared = self.client.post(
+            "/board/budget/update/",
+            {
+                **payload,
+                "budget.stream.production.allowed_h": "",
+                "budget.stream.production.allowed_usd": "",
+            },
+        )
+        self.assertEqual(cleared.status_code, 303)
         fallback = self.store.create_item(
             kind="model",
             title="budget fallback card",
@@ -2366,17 +2401,16 @@ class WebdjangoBoardTests(unittest.TestCase):
             stage="fit_assessment",
             status="queued",
         )
-        self.assertEqual(fallback.spec["budget"]["allowed_h"], 12.0)
-        self.assertEqual(fallback.spec["budget"]["allowed_usd"], 3.0)
+        self.assertEqual(fallback.spec["budget"]["allowed_h"], 8.0)
+        self.assertEqual(fallback.spec["budget"]["allowed_usd"], 5.0)
+        self.assertEqual(fallback.spec["budget"]["origin"], "factory")
 
         bad = self.client.post(
             "/board/budget/update/",
-            {**payload, "item_allowed_h": "0", "item_allowed_usd": "5"},
+            {**payload, "budget.factory.allowed_h": "0"},
         )
         self.assertEqual(bad.status_code, 400)
-        self.assertIn(
-            "item_default_budget.allowed_h must be", bad.content.decode("utf-8")
-        )
+        self.assertIn("levels.factory.allowed_h must be", bad.content.decode("utf-8"))
 
     def test_gate_cards_lead_with_plain_language_and_collapse_json(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")

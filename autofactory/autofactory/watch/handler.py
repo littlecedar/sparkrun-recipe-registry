@@ -211,6 +211,19 @@ def _settings_snapshot(ctx: Any) -> dict[str, Any]:
     }
 
 
+def _budget_snapshot(ctx: Any) -> dict[str, Any]:
+    """The live budget report; the detectors read resolved sources from it."""
+    store = getattr(getattr(ctx, "omp", None), "budget_store", None)
+    if store is None:
+        store = getattr(ctx, "budget_store", None)
+    if store is None:
+        return {}
+    try:
+        return store.report()
+    except Exception:  # noqa: BLE001 - a bad document is no evidence, never a crash
+        return {}
+
+
 def prior_container_scan(db: Any, run_id: str) -> tuple[str, int, str]:
     """The last recorded container scan for a run: ``(state, absent_scans, seen_at)``.
 
@@ -364,6 +377,7 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
         },
         "run_evidence": evidence,
         "settings": _settings_snapshot(ctx),
+        "budget": _budget_snapshot(ctx),
         "shared_checkout": shared_checkout_state(_shared_checkout_path(ctx)) or {},
         "flaky_gate": github_flakes(
             _gh_bin(ctx), getattr(ctx, "repo_dir", "."), now=ts

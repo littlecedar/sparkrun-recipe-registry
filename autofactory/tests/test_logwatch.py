@@ -256,8 +256,7 @@ class _Cfg:
     def __init__(self, root: Path):
         self.app = types.SimpleNamespace(
             resolver=types.SimpleNamespace(
-                turn_cost_usd=5.0, turn_time_s=14400, turn_start=20,
-                turn_growth=1.5, turn_cap=200,
+                turn_cost_usd=5.0, turn_time_s=14400,
             ),
             paths=types.SimpleNamespace(
                 repo_dir=str(root), receipts_dir=root / "receipts", logs_dir=root / "logs"

@@ -25,7 +25,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Footer, Header, Input, RichLog, Select, Static
 
-from autofactory import receiptlog, rolepage
+from autofactory import budgetpage, receiptlog, rolepage
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.config import default_state_dir
 from autofactory.db import FactoryDB
@@ -249,12 +249,16 @@ class FactoryTui(App[None]):
     .box { border: round $accent; background: $surface; padding: 1 2; }
     ConfirmScreen { align: center middle; }
     LimitsScreen { align: center middle; }
+    BudgetsScreen { align: center middle; }
     RolesScreen { align: center middle; }
     AutonomyScreen { align: center middle; }
     DetailScreen { align: center middle; }
     #confirm-box { width: 72; max-width: 96%; height: auto; }
     #limits-box { width: 80; max-width: 98%; height: 90%; }
     #limits-table { height: 1fr; }
+    #budget-box { width: 96%; max-width: 140; height: 88%; }
+    #budget-table { height: 1fr; }
+    #budget-head, #budget-status { height: auto; }
     #roles-box { width: 96%; max-width: 140; height: 88%; }
     #roles-rows { height: 1fr; }
     #roles-head, #roles-errors, #roles-status { height: auto; }
@@ -605,6 +609,47 @@ class FactoryTui(App[None]):
     def open_limits(self) -> None:
         self._fresh_limits_then_push()
 
+    def open_budgets(self) -> None:
+        self._fresh_budget_then_push()
+
+    @work(thread=True, exclusive=True, group="control")
+    def _fresh_budget_then_push(self) -> None:
+        try:
+            report = self.client.request("GET", "/api/budget")
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._push_budget, report)
+
+    def _push_budget(self, report: dict[str, Any]) -> None:
+        if not self.is_running:
+            return
+        screen = next(
+            (row for row in self.screen_stack if isinstance(row, BudgetsScreen)),
+            None,
+        )
+        if screen is not None:
+            screen.apply(report)
+        else:
+            self.push_screen(BudgetsScreen(report))
+
+    @work(thread=True, exclusive=True, group="budget-save")
+    def save_budget(
+        self,
+        document: dict[str, Any],
+        sink: Callable[[dict[str, Any] | None, CLIError | None], None],
+    ) -> None:
+        try:
+            report = self.client.request(
+                "PUT", "/api/budget", body={"actor": "tui", **document}
+            )
+        except CLIError as exc:
+            self._ui(sink, None, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(sink, report, None)
+
     @work(thread=True, exclusive=True, group="control")
     def _fresh_limits_then_push(self) -> None:
         try:
@@ -711,6 +756,7 @@ class QueueScreen(Screen[None]):
         Binding("r", "refresh", "Refresh"),
         Binding("p", "pause_toggle", "Pause/resume"),
         Binding("c", "limits", "Caps"),
+        Binding("b", "budgets", "Budgets"),
         Binding("m", "roles", "Roles"),
         Binding("a", "autonomy", "Autonomy"),
     ]
@@ -862,6 +908,10 @@ class QueueScreen(Screen[None]):
     def action_limits(self) -> None:
         self.note = ""
         self.app.open_limits()
+
+    def action_budgets(self) -> None:
+        self.note = ""
+        self.app.open_budgets()
 
     def action_roles(self) -> None:
         self.note = ""
@@ -1681,6 +1731,228 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
 
     def action_close(self) -> None:
         self.dismiss(deepcopy(self.doc))
+
+
+class BudgetsScreen(ModalScreen[None]):
+    """Every budget row: stored, effective and source; one PUT on save.
+
+    The rows are ``budgetpage.rows`` -- the same rows, source labels and write
+    route the web page and the CLI use. ``file_error`` means the last good
+    document is in force and writes are refused, so the screen says so instead
+    of pretending an edit landed.
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("enter", "edit", "Set", show=False),
+        Binding("s", "save", "Save"),
+        Binding("r", "refresh", "Refresh"),
+    ]
+
+    def __init__(self, report: dict[str, Any]) -> None:
+        super().__init__()
+        self.report = report
+        self.fields = self._stored_fields()
+        self.rows: list[dict[str, str] | None] = []
+        self.message = ""
+        self.error_text = ""
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="budget-box", classes="box"):
+            yield Static(self.head_text(), id="budget-head")
+            yield DataTable(id="budget-table")
+            yield Input(
+                placeholder="new value for the selected row; enter stages it",
+                id="budget-input",
+            )
+            yield Static(id="budget-status")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        table.cursor_type = "row"
+        table.clear(columns=True)
+        table.add_column("Budget", key="budget")
+        table.add_column("Stored", key="stored")
+        table.add_column("Effective", key="effective")
+        table.add_column("Source", key="source")
+        self.render_rows()
+        self._update_status()
+        table.focus()
+
+    # ---- report helpers ----
+    def all_rows(self) -> list[dict[str, str]]:
+        return [
+            row
+            for section in budgetpage.rows(self.report)
+            for row in section["rows"]
+        ]
+
+    def _stored_fields(self) -> dict[str, str]:
+        return {row["field"]: row["value"] for row in self.all_rows()}
+
+    def pending(self) -> dict[str, Any]:
+        return budgetpage.document(self.fields)
+
+    def changed(self) -> bool:
+        return self.pending() != budgetpage.document(self._stored_fields())
+
+    def row_at_cursor(self) -> dict[str, str] | None:
+        index = self.query_one(DataTable).cursor_row
+        if 0 <= index < len(self.rows):
+            return self.rows[index]
+        return None
+
+    def head_text(self) -> Text:
+        text = Text("Budgets — one live document.", style="bold")
+        text.append(
+            " Stored is what the document carries; effective is what a card or a "
+            "turn gets right now; source names the level that supplied it. A card "
+            "inherits its stream, then the factory row; a turn inherits its step, "
+            "then its stream, then the factory.",
+            style="dim",
+        )
+        file_error = clean(self.report.get("file_error") or "", 300)
+        if file_error:
+            text.append(
+                f"\nfile: {file_error} — the last good document is in force and "
+                "writes are refused.",
+                style="bold red",
+            )
+        return text
+
+    # ---- rendering ----
+    def render_rows(self) -> None:
+        # Same pre-compose window as LimitsScreen.render_rows.
+        if not self.is_attached or not self.query(DataTable):
+            return
+        table = self.query_one(DataTable)
+        selected = table.cursor_row
+        table.clear()
+        self.rows = []
+        for section in budgetpage.rows(self.report):
+            table.add_row(
+                Text(clean(section["label"], 60), style="bold"),
+                Text(""),
+                Text(""),
+                Text(""),
+            )
+            self.rows.append(None)
+            for row in section["rows"]:
+                stored = self.fields.get(row["field"], row["value"])
+                table.add_row(
+                    Text(clean(row["label"], 60)),
+                    Text(stored or "—", justify="right"),
+                    Text(row["effective"] or "—", justify="right"),
+                    Text(clean(row["source"], 30)),
+                )
+                self.rows.append(row)
+        if table.row_count:
+            table.move_cursor(row=min(selected, table.row_count - 1))
+        self.query_one("#budget-head", Static).update(self.head_text())
+
+    def _update_status(self) -> None:
+        status = self.query_one("#budget-status", Static)
+        if self.error_text:
+            status.update(Text(clean(self.error_text, 300), style="bold red"))
+        elif self.message:
+            status.update(Text(clean(self.message, 200), style="green"))
+        elif self.changed():
+            status.update(Text("unsaved changes · s save · r discard · esc close", style="yellow"))
+        else:
+            status.update(
+                Text("enter set a value · s save · r re-read · esc close", style="dim")
+            )
+
+    def apply(self, report: dict[str, Any]) -> None:
+        if not self.is_attached or not self.query("#budget-table"):
+            return
+        self.report = report
+        self.fields = self._stored_fields()
+        self.render_rows()
+        self._update_status()
+
+    # ---- actions ----
+    def action_edit(self) -> None:
+        if self.row_at_cursor() is None:
+            return
+        field = self.query_one(Input)
+        field.value = ""
+        field.focus()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        self.action_edit()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        row = self.row_at_cursor()
+        if row is None:
+            return
+        self.query_one(DataTable).focus()
+        if self.report.get("file_error"):
+            self.error_text = (
+                "The budget file is malformed; fix or remove it before changing it."
+            )
+            self._update_status()
+            return
+        self.fields[row["field"]] = event.value.strip()
+        try:
+            self.pending()
+        except ValueError as exc:
+            self.error_text = str(exc)
+            self.message = ""
+            self._update_status()
+            return
+        self.message = ""
+        self.error_text = ""
+        self.render_rows()
+        self._update_status()
+
+    def action_save(self) -> None:
+        if self.report.get("file_error"):
+            self.error_text = (
+                "The budget file is malformed; fix or remove it before changing it."
+            )
+            self._update_status()
+            return
+        if not self.changed():
+            self.message = "No changes to save."
+            self.error_text = ""
+            self._update_status()
+            return
+        try:
+            document = self.pending()
+        except ValueError as exc:
+            self.error_text = str(exc)
+            self.message = ""
+            self._update_status()
+            return
+        self.message = "Saving…"
+        self.error_text = ""
+        self._update_status()
+        self.app.save_budget(document, self._saved)
+
+    def _saved(
+        self, report: dict[str, Any] | None, exc: CLIError | None
+    ) -> None:
+        if exc is not None:
+            self.error_text = f"Error: {clean(exc.detail or str(exc), 300)}"
+            self.message = ""
+            self._update_status()
+            return
+        assert report is not None
+        self.apply(report)
+        self.message = "Saved. Inherited cards follow on the next tick."
+        self.error_text = ""
+        self._update_status()
+
+    def action_refresh(self) -> None:
+        self.message = "Re-reading the budget document…"
+        self.error_text = ""
+        self._update_status()
+        self.app.open_budgets()
+
+    def action_close(self) -> None:
+        self.dismiss()
 
 
 class RolesScreen(ModalScreen[None]):

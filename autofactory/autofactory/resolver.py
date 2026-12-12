@@ -3,9 +3,9 @@
 A daemon-computed anomaly key opens one support-track case item.  The daemon
 runs a resolver turn that pre-commits an exact changeset, then a fresh reviewer
 turn on a separately configured model.  A disagreement is never an escalation:
-the pair iterates with a larger turn allowance.  Money and time are fixed per
-turn ($5.00, 4 h); only a turn that exhausts one of those ceilings opens an owner
-card.
+the pair iterates.  Money and wall clock are the resolver step's own per-turn
+ceilings (the budget store, else ``[resolver]``); only a turn that exhausts one
+of them opens an owner card, and it is never re-queued first.
 
 Nothing here merges.  An agreed changeset is applied through the normal branch
 -> PR -> merge-job lane, and the case closes only on deploy evidence.
@@ -47,9 +47,6 @@ from autofactory.workspace import IsolatedWorkspace, WorkspaceError
 
 TURN_COST_USD = 5.0
 TURN_TIME_S = 14_400
-TURN_ALLOWANCE_START = 20
-TURN_ALLOWANCE_GROWTH = 1.5
-TURN_ALLOWANCE_CAP = 200
 TIER3_GRACE_S = 900.0
 STUCK_S = 3600.0
 REPEAT_N = 3
@@ -96,14 +93,19 @@ def is_case(item: Item) -> bool:
     return bool(case_spec(item))
 
 
-def _turn_settings(cfg: FactoryConfig) -> tuple[float, int, int, float, int]:
+def _turn_settings(cfg: FactoryConfig, omp: Any = None) -> tuple[float, int]:
+    """The resolver turn's money and wall clock; the live budget store wins."""
+    store = getattr(omp, "budget_store", None)
+    if store is not None:
+        row = store.resolve_step("resolver")
+        return (
+            float(row["max_cost_usd"]["value"]),
+            int(row["max_time_s"]["value"]),
+        )
     resolver_cfg = getattr(cfg.app, "resolver", None)
     return (
         float(getattr(resolver_cfg, "turn_cost_usd", TURN_COST_USD)),
         int(getattr(resolver_cfg, "turn_time_s", TURN_TIME_S)),
-        int(getattr(resolver_cfg, "turn_start", TURN_ALLOWANCE_START)),
-        float(getattr(resolver_cfg, "turn_growth", TURN_ALLOWANCE_GROWTH)),
-        int(getattr(resolver_cfg, "turn_cap", TURN_ALLOWANCE_CAP)),
     )
 
 
@@ -123,20 +125,6 @@ def _live_model(omp: Any, stage: str) -> str:
         return str(resolver(stage) or "")
     except Exception:  # noqa: BLE001 - evidence must never break the turn
         return ""
-
-
-def turn_limits(
-    iteration: int,
-    *,
-    cost_usd: float = TURN_COST_USD,
-    time_s: int = TURN_TIME_S,
-    start: int = TURN_ALLOWANCE_START,
-    growth: float = TURN_ALLOWANCE_GROWTH,
-    cap: int = TURN_ALLOWANCE_CAP,
-) -> tuple[float, int, int]:
-    """Fixed money/time per turn; the iteration variable is the turn allowance."""
-    allowance = min(cap, int(round(start * (growth ** max(0, int(iteration) - 1)))))
-    return cost_usd, time_s, max(1, allowance)
 
 
 def _save(
@@ -184,13 +172,13 @@ def _nudge(previous: Mapping[str, Any], outcome: str, detail: str) -> str:
             "The independent reviewer did not agree"
             + (f" ({kind})" if kind else "")
             + (f": {findings}." if findings else ".")
-            + " Refine the diagnosis or take a different path; the next turn gets a larger turn allowance."
+            + " Refine the diagnosis or take a different path; the next turn continues from this evidence."
         )
     if outcome == "insufficient_evidence":
         return (
             "The previous attempt ended without sufficient evidence. Gather the missing "
             "evidence from the case inputs or try a different diagnostic path; the next "
-            "turn has a larger turn allowance."
+            "turn continues from this evidence."
         )
     if outcome in {"apply_failed", "verification_mismatch"}:
         return (
@@ -206,14 +194,14 @@ def _nudge(previous: Mapping[str, Any], outcome: str, detail: str) -> str:
     if outcome == "resolver_failed":
         return (
             f"The previous turn failed ({detail[:600]}). Try a different approach; the "
-            "next turn gets a larger turn allowance."
+            "next turn continues from this evidence."
         )
     if outcome == "regressed":
         return (
             "The anomaly returned after deploy. The previous diagnosis is wrong or "
             "incomplete; re-diagnose from the fresh evidence and take a different path."
         )
-    return detail or "Refine the approach and try again; the next turn gets a larger turn allowance."
+    return detail or "Refine the approach and try again; the next turn continues from this evidence."
 
 
 def _finish_iteration(
@@ -228,7 +216,6 @@ def _finish_iteration(
     cost_usd: float = 0.0,
     duration_s: float = 0.0,
     next_state: str = "iterating",
-    allowance: int = 0,
 ) -> Item:
     iterations = list(case.get("iterations") or [])
     n = len(iterations) + 1
@@ -247,8 +234,6 @@ def _finish_iteration(
         entry["review"] = review
     iterations.append(entry)
     case["iterations"] = iterations
-    if allowance:
-        case["turn_allowance"] = allowance
     if next_state == "iterating":
         case["nudge"] = _nudge(entry, resolver_outcome, detail)
         case["next_iteration_at"] = time.time() + NEXT_ITERATION_DELAY_S
@@ -283,7 +268,6 @@ def _exhaust(
     which: str,
     *,
     actor: str,
-    allowance: int = 0,
 ) -> Item:
     """The only owner escalation: a turn exhausted its own money or time ceiling."""
     case["state"] = "turn_ceiling_exhausted"
@@ -295,7 +279,7 @@ def _exhaust(
     target_id = affected[0] if affected else item.id
     summary = (
         f"Resolver case {item.id} stopped when a turn exhausted its {which} ceiling "
-        f"(${cost_usd:.2f} / {time_s}s per turn, {allowance or case.get('turn_allowance')} turns allowed)."
+        f"(${cost_usd:.2f} / {time_s}s per turn)."
     )[:300]
     details = {
         "origin": "resolver",
@@ -308,9 +292,7 @@ def _exhaust(
             "family": case.get("family", ""),
             "state": case.get("state", ""),
             "iterations": list(case.get("iterations") or []),
-            "turn_allowance": allowance or case.get("turn_allowance"),
             "turn_budget": {"cost_usd": cost_usd, "time_s": time_s, "which": which},
-            "turns_remaining": 0,
             "outcome": case.get("outcome", ""),
         },
         "question": (
@@ -342,7 +324,7 @@ def _exhaust(
         db,
         saved.id,
         "resolver.turn_ceiling_exhausted",
-        {"which": which, "turn_allowance": allowance or case.get("turn_allowance")},
+        {"which": which},
         actor=actor,
     )
     if saved.status not in {ItemStatus.RETIRED, ItemStatus.DONE}:
@@ -495,7 +477,6 @@ def ensure_case(
         "force_owner": force_owner,
         "base_sha": _code_head(cfg),
         "created_at": utc_now_iso(),
-        "turn_allowance": _turn_settings(cfg)[2],
     }
     created = db.create_item(
         kind=ItemKind.MAINTENANCE,
@@ -628,14 +609,10 @@ def _write_inputs(
         "iteration": iteration,
         "turn_budget": case.get("turn_budget")
         or {"cost_usd": TURN_COST_USD, "time_s": TURN_TIME_S},
-        "turn_allowance": case.get("turn_allowance") or TURN_ALLOWANCE_START,
-        "turns_remaining": case.get("turn_allowance") or TURN_ALLOWANCE_START,
     }
     payload["turn_notice"] = _turn_notice(
         float(payload["turn_budget"].get("cost_usd") or TURN_COST_USD),
         int(payload["turn_budget"].get("time_s") or TURN_TIME_S),
-        int(payload["turn_allowance"]),
-        int(payload["turns_remaining"]),
     )
     if review:
         payload.update(
@@ -800,7 +777,6 @@ def _run_reviewer(
     sha: str,
     cost_usd: float,
     max_time_s: int,
-    max_turns: int,
     transcript_dir: Path,
     actor: str,
     is_paused: Callable[[], bool] | None = None,
@@ -874,9 +850,7 @@ def _run_reviewer(
                     "case": ".resolver/case.json",
                     "changeset_sha": sha,
                     "turn_budget": {"cost_usd": cost_usd, "time_s": max_time_s},
-                    "turn_allowance": max_turns,
-                    "turns_remaining": max_turns,
-                    "notice": _turn_notice(cost_usd, max_time_s, max_turns, max_turns),
+                    "notice": _turn_notice(cost_usd, max_time_s),
                 },
                 indent=2,
                 sort_keys=True,
@@ -893,7 +867,6 @@ def _run_reviewer(
                 run_id=f"{case_item.id}-review-{iteration}-a{attempt}",
                 max_cost_usd=cost_usd,
                 max_time_s=max_time_s,
-                max_turns=max_turns,
             )
             turn.cost_usd += float(result.cost_usd or 0.0)
             turn.duration_s = time.time() - started
@@ -952,12 +925,9 @@ def _ceiling_error(turn: Any) -> str:
     return ""
 
 
-def _turn_notice(cost_usd: float, time_s: int, allowance: int, remaining: int) -> str:
+def _turn_notice(cost_usd: float, time_s: int) -> str:
     hours = time_s / 3600.0
-    return (
-        f"${cost_usd:.2f} and {hours:g}h per turn, {allowance} turns allowed, "
-        f"{remaining} remaining"
-    )
+    return f"${cost_usd:.2f} and {hours:g}h per turn"
 
 
 def _run_iteration(
@@ -989,10 +959,7 @@ def _run_iteration(
         item = _save(db, item, case, actor=actor)
         _record(db, item.id, "resolver.base_moved", {"base_sha": head}, actor=actor)
     iteration = len(case.get("iterations") or []) + 1
-    cost_usd, max_time_s, allowance = turn_limits(
-        iteration, **_settings_kwargs(cfg)
-    )
-    case["turn_allowance"] = allowance
+    cost_usd, max_time_s = _turn_settings(cfg, omp)
     case["turn_budget"] = {"cost_usd": cost_usd, "time_s": max_time_s}
     workspace: IsolatedWorkspace | None = None
     started = time.time()
@@ -1018,9 +985,7 @@ def _run_iteration(
                     "db_snapshot": ".resolver/db-snapshot.db (read-only)",
                     "logs": ".resolver/logs/",
                     "turn_budget": case["turn_budget"],
-                    "turn_allowance": allowance,
-                    "turns_remaining": allowance,
-                    "notice": _turn_notice(cost_usd, max_time_s, allowance, allowance),
+                    "notice": _turn_notice(cost_usd, max_time_s),
                 },
                 indent=2,
                 sort_keys=True,
@@ -1035,7 +1000,6 @@ def _run_iteration(
             run_id=f"{item.id}-i{iteration}",
             max_cost_usd=cost_usd,
             max_time_s=max_time_s,
-            max_turns=allowance,
         )
         turn.cost_usd = float(result.cost_usd or 0.0)
         turn.duration_s = time.time() - started
@@ -1054,7 +1018,7 @@ def _run_iteration(
                 cost_usd=turn.cost_usd,
                 tokens_in=int(result.tokens_in or 0),
                 tokens_out=int(result.tokens_out or 0),
-                output={"iteration": iteration, "error": turn.error, "turns": allowance},
+                output={"iteration": iteration, "error": turn.error},
                 log_path=result.transcript_path or run.log_path,
                 error_class=turn.error_class,
                 error_detail=turn.error,
@@ -1069,13 +1033,13 @@ def _run_iteration(
                 detail=turn.error,
                 cost_usd=turn.cost_usd,
                 duration_s=turn.duration_s,
-                allowance=allowance,
+                next_state="turn_ceiling_exhausted" if _ceiling_error(result) else "iterating",
             )
             ceiling = _ceiling_error(result)
             if ceiling:
                 return SupportStageResult(
                     ok=True,
-                    item=_exhaust(db, saved, case_spec(saved), ceiling, actor=actor, allowance=allowance),
+                    item=_exhaust(db, saved, case_spec(saved), ceiling, actor=actor),
                 )
             return SupportStageResult(ok=True, item=saved)
         payload = dict(result.payload)
@@ -1099,7 +1063,6 @@ def _run_iteration(
                 detail=str(payload.get("reason") or "")[:2000],
                 cost_usd=turn.cost_usd,
                 duration_s=turn.duration_s,
-                allowance=allowance,
             )
             return SupportStageResult(ok=True, item=saved)
         case.update(
@@ -1139,7 +1102,6 @@ def _run_iteration(
                 detail=turn.error,
                 cost_usd=turn.cost_usd,
                 duration_s=turn.duration_s,
-                allowance=allowance,
             )
             return SupportStageResult(ok=True, item=saved)
         patch_dir = (
@@ -1191,7 +1153,6 @@ def _run_iteration(
             detail=turn.error,
             cost_usd=turn.cost_usd,
             duration_s=turn.duration_s,
-            allowance=allowance,
         )
         return SupportStageResult(ok=True, item=saved)
     finally:
@@ -1211,7 +1172,6 @@ def _run_iteration(
         sha=reviewed_sha,
         cost_usd=cost_usd,
         max_time_s=max_time_s,
-        max_turns=allowance,
         transcript_dir=transcript_dir,
         actor=actor,
         is_paused=is_paused,
@@ -1227,7 +1187,6 @@ def _run_iteration(
             detail=review_turn.error,
             cost_usd=turn.cost_usd,
             duration_s=turn.duration_s,
-            allowance=allowance,
         )
         return SupportStageResult(
             ok=False,
@@ -1264,11 +1223,11 @@ def _run_iteration(
             review=review or None,
             cost_usd=total_cost,
             duration_s=total_duration,
-            allowance=allowance,
+            next_state="turn_ceiling_exhausted",
         )
         return SupportStageResult(
             ok=True,
-            item=_exhaust(db, saved, case_spec(saved), ceiling, actor=actor, allowance=allowance),
+            item=_exhaust(db, saved, case_spec(saved), ceiling, actor=actor),
         )
     if review and str(review.get("verdict")) == "agree":
         saved = _finish_iteration(
@@ -1281,7 +1240,6 @@ def _run_iteration(
             cost_usd=total_cost,
             duration_s=total_duration,
             next_state="reviewed_agree",
-            allowance=allowance,
         )
         saved = _reviewed_agree(db, saved, case_spec(saved), actor=actor, review=review)
         return SupportStageResult(ok=True, item=db.get_item(saved.id) or saved)
@@ -1297,20 +1255,8 @@ def _run_iteration(
         review=review,
         cost_usd=total_cost,
         duration_s=total_duration,
-        allowance=allowance,
     )
     return SupportStageResult(ok=True, item=saved)
-
-
-def _settings_kwargs(cfg: FactoryConfig) -> dict[str, Any]:
-    cost_usd, time_s, start, growth, cap = _turn_settings(cfg)
-    return {
-        "cost_usd": cost_usd,
-        "time_s": time_s,
-        "start": start,
-        "growth": growth,
-        "cap": cap,
-    }
 
 
 def _reviewed_agree(
@@ -1787,9 +1733,6 @@ def _advance_case(
             case["iterations"] = iterations
             case["state"] = "iterating"
             case["next_iteration_at"] = now
-            case["turn_allowance"] = turn_limits(
-                len(iterations) + 1, **_settings_kwargs(cfg)
-            )[2]
             saved = _save(db, item, case, actor=actor)
             try:
                 saved = db.transition_item(
@@ -1806,10 +1749,7 @@ def _advance_case(
                 db,
                 saved.id,
                 "resolver.recovered",
-                {
-                    "iterations": len(iterations),
-                    "turn_allowance": case["turn_allowance"],
-                },
+                {"iterations": len(iterations)},
                 actor=actor,
             )
             report["requeued"].append(saved.id)

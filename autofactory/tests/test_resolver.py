@@ -141,7 +141,6 @@ class FakeOmp:
                 "context": kwargs.get("context_block") or "",
                 "max_cost_usd": kwargs.get("max_cost_usd"),
                 "max_time_s": kwargs.get("max_time_s"),
-                "max_turns": kwargs.get("max_turns"),
                 "run_id": kwargs.get("run_id"),
             }
         )
@@ -383,14 +382,14 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(len(case["iterations"]), 3)
         self.assertEqual([c["max_cost_usd"] for c in omp.resolver_calls], [5.0, 5.0, 5.0])
         self.assertEqual([c["max_time_s"] for c in omp.resolver_calls], [14400, 14400, 14400])
-        self.assertEqual([c["max_turns"] for c in omp.resolver_calls], [20, 30, 45])
         self.assertIn("does not test the alternative", omp.resolver_calls[1]["context"])
         third = omp.resolver_calls[2]["context"]
         self.assertIn('"n": 2', third)
         self.assertIn("does not test the alternative", third)
         self.assertNotEqual(third, omp.resolver_calls[0]["context"])
         context = omp.resolver_calls[0]["context"]
-        self.assertIn("$5.00 and 4h per turn, 20 turns allowed, 20 remaining", context)
+        self.assertIn("$5.00 and 4h per turn", context)
+        self.assertNotIn("turns allowed", context)
         self.assertIn("Do not inspect autofactory/resolver.py", context)
         self.assertIn(f"\"affected_item\": \"{affected.id}\"", context)
         self.assertFalse(self.db.list_gates(item_id=affected.id))
@@ -426,14 +425,24 @@ class ResolverTests(unittest.TestCase):
         block = details["resolver_case"]
         self.assertEqual(block["turn_budget"]["cost_usd"], 5.0)
         self.assertEqual(block["turn_budget"]["time_s"], 14400)
-        self.assertEqual(block["turn_allowance"], 20)
+        self.assertNotIn("turn_allowance", block)
         self.assertIn("iterations", block)
+        # The overrun escalates; it never bounces the case back to the queue.
+        requeued = [
+            event
+            for event in self.db.list_events(
+                entity_type="item", entity_id=case_item.id, limit=500
+            )
+            if event.event_type == "item.transitioned"
+            and "next turn queued" in str((event.payload or {}).get("reason") or "")
+        ]
+        self.assertEqual(requeued, [])
 
     def test_non_budget_turn_failure_iterates_without_a_card(self) -> None:
         affected, case_item = self._case()
         omp = FakeOmp(
             [
-                {"_error": "turn_limit", "_returncode": 1},
+                {"_error": "schema_error", "_returncode": 1},
                 {"insufficient_evidence": True, "reason": "still gathering"},
             ],
             [],
@@ -450,7 +459,7 @@ class ResolverTests(unittest.TestCase):
         first = resolver.case_spec(self.db.get_item(case_item.id))
         self.assertEqual(first["state"], "iterating")
         self.assertEqual(len(first["iterations"]), 1)
-        self.assertEqual(first["turn_allowance"], 20)
+        self.assertNotIn("turn_allowance", first)
         resolver.run_case_turn(
             self.db,
             self.cfg,
@@ -463,8 +472,6 @@ class ResolverTests(unittest.TestCase):
         case = resolver.case_spec(self.db.get_item(case_item.id))
         self.assertEqual(case["state"], "iterating")
         self.assertEqual(len(case["iterations"]), 2)
-        self.assertEqual(case["turn_allowance"], 30)
-        self.assertEqual([c["max_turns"] for c in omp.resolver_calls], [20, 30])
         self.assertFalse(self.db.list_gates(item_id=affected.id))
         self.assertFalse(self.db.list_gates(item_id=case_item.id))
 
@@ -504,12 +511,12 @@ class ResolverTests(unittest.TestCase):
             resolver.case_spec(self.db.get_item(stale.id)),
             actor="test",
             resolver_outcome="resolver_failed",
-            detail="turn_limit",
+            detail="schema_error",
         )
         self.assertEqual(len(resolver.case_spec(saved)["iterations"]), 1)
         self.assertEqual(saved.status, ItemStatus.QUEUED)
 
-    def test_sweep_recovers_a_dropped_turn_limit_result(self) -> None:
+    def test_sweep_recovers_a_dropped_result(self) -> None:
         affected, case_item = self._case()
         self.db.transition_item(
             case_item.id,
@@ -527,8 +534,8 @@ class ResolverTests(unittest.TestCase):
         self.db.finish_stage_run(
             run.id,
             status="failed",
-            error_class="turn_limit",
-            error_detail="omp stopped after 20 turns",
+            error_class="schema_error",
+            error_detail="the turn ended without the stage JSON",
             actor="test",
         )
         report = resolver.sweep(self.db, self.cfg, {})
@@ -537,16 +544,10 @@ class ResolverTests(unittest.TestCase):
         case = resolver.case_spec(saved)
         self.assertEqual(case["state"], "iterating")
         self.assertEqual(len(case["iterations"]), 1)
-        self.assertEqual(case["iterations"][0]["resolver_outcome"], "turn_limit")
-        self.assertEqual(case["turn_allowance"], 30)
+        self.assertEqual(case["iterations"][0]["resolver_outcome"], "schema_error")
+        self.assertNotIn("turn_allowance", case)
         self.assertIn(case_item.id, report["requeued"])
         self.assertFalse(self.db.list_gates(item_id=affected.id))
-
-    def test_turn_allowance_grows_and_is_capped(self) -> None:
-        self.assertEqual(resolver.turn_limits(1)[2], 20)
-        self.assertEqual(resolver.turn_limits(2)[2], 30)
-        self.assertEqual(resolver.turn_limits(3)[2], 45)
-        self.assertEqual(resolver.turn_limits(10)[2], 200)
 
     def test_cleared_anomaly_closes_without_a_turn_or_gate(self) -> None:
         affected, case_item = self._case()
@@ -808,7 +809,6 @@ class ResolverTests(unittest.TestCase):
             sha=SHA,
             cost_usd=5.0,
             max_time_s=600,
-            max_turns=20,
             transcript_dir=self.transcripts,
             actor="test",
         )
@@ -941,7 +941,6 @@ class ResolverTests(unittest.TestCase):
         successor_case = resolver.case_spec(successor)
         self.assertEqual(successor_case["prior_case"], case_item.id)
         self.assertTrue(successor_case["force_owner"])
-        self.assertEqual(successor_case["turn_allowance"], 20)
         self.assertNotIn("budget", successor_case)
 
     def test_budget_exhausted_case_is_not_restarted_automatically(self) -> None:
@@ -1009,7 +1008,6 @@ class ResolverTests(unittest.TestCase):
                     "key": case["key"],
                     "state": "turn_ceiling_exhausted",
                     "iterations": case["iterations"],
-                    "turn_allowance": 200,
                     "turn_budget": {"time_s": 14400, "cost_usd": 5.0, "which": "money"},
                 },
             },

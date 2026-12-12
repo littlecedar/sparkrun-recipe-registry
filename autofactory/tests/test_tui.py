@@ -22,8 +22,9 @@ from unittest import mock
 
 from autofactory.api import FactoryAPI
 from autofactory.autonomy import AutonomyStore
+from autofactory.budgets import BudgetStore
 from autofactory.db import FactoryDB
-from autofactory.limits import LimitsStore
+from autofactory.limits import CapsView
 from autofactory.models import (
     GateType,
     ItemKind,
@@ -152,12 +153,12 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self._td.name)
         self.db = FactoryDB(self.root / "factory.db")
         self.db.initialize()
-        self.limits_path = self.root / "scheduler-limits.json"
+        self.limits_path = self.root / "budget.json"
         self.scheduler = FactoryScheduler(
             self.db,
             stage_handlers={stage: (lambda item: None) for stage in REQUIRED_PIPELINE_STAGES},
-            limits_store=LimitsStore(
-                self.limits_path,
+            caps_view=CapsView(
+                BudgetStore(self.limits_path, max_cap=8),
                 default_global_total=4,
                 default_support_cap=2,
                 max_cap=8,
@@ -559,7 +560,9 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_limits_save_preserves_untouched_keys_and_shows_400_detail(self) -> None:
         self._item("Work")
-        self.limits_path.write_text(json.dumps({"stages": {"authoring": 2}}), encoding="utf-8")
+        self.limits_path.write_text(
+            json.dumps({"caps": {"stages": {"authoring": 2}}}), encoding="utf-8"
+        )
         async with self._running() as (app, pilot):
             await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count > 0)
             await pilot.press("c")
@@ -585,9 +588,9 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("next scheduler tick", confirm)
             await pilot.press("y")
             await self.wait_for(
-                pilot, lambda: json.loads(self.limits_path.read_text()).get("max_parallel_runs") == 5
+                pilot, lambda: json.loads(self.limits_path.read_text())["caps"].get("max_parallel_runs") == 5
             )
-            written = json.loads(self.limits_path.read_text())
+            written = json.loads(self.limits_path.read_text())["caps"]
             self.assertEqual(written["stages"], {"authoring": 2})
             audit = self._events("scheduler.limits_updated")
             self.assertEqual([event.actor for event in audit], ["tui"])
@@ -610,10 +613,10 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("y")
             await self.wait_for(
                 pilot,
-                lambda: json.loads(self.limits_path.read_text()).get("merge_repair") == 2,
+                lambda: json.loads(self.limits_path.read_text())["caps"].get("merge_repair") == 2,
             )
             self.assertEqual(
-                json.loads(self.limits_path.read_text())["stages"], {"authoring": 2}
+                json.loads(self.limits_path.read_text())["caps"]["stages"], {"authoring": 2}
             )
 
             # The merge-lane lever round-trips too: unlimited becomes 1 in the file.
@@ -628,7 +631,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("y")
             await self.wait_for(
                 pilot,
-                lambda: json.loads(self.limits_path.read_text()).get("merge_lane_cap") == 1,
+                lambda: json.loads(self.limits_path.read_text())["caps"].get("merge_lane_cap") == 1,
             )
 
             # A cap above the daemon's ceiling is refused by the API, naming it.
@@ -646,7 +649,10 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Error: stages.fit_assessment must be <= 8", status)
             self.assertNotIn("{", status)
             self.assertIs(app.screen, screen)
-            self.assertEqual(json.loads(self.limits_path.read_text())["stages"], {"authoring": 2})
+            self.assertEqual(
+                json.loads(self.limits_path.read_text())["caps"]["stages"],
+                {"authoring": 2},
+            )
 
     async def test_log_screen_follows_appends_and_handles_reset(self) -> None:
         item = self._item("Log item")

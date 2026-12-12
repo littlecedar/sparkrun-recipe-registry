@@ -75,14 +75,11 @@ _APP_TOP_KEYS = frozenset(
         "repo_sync",
     }
 )
-_BUDGET_KEYS = frozenset({"item_allowed_h", "item_allowed_usd"})
+_BUDGET_KEYS = frozenset({"file", "item_allowed_h", "item_allowed_usd"})
 _RESOLVER_KEYS = frozenset(
     {
         "turn_cost_usd",
         "turn_time_s",
-        "turn_start",
-        "turn_growth",
-        "turn_cap",
         "grace_s",
         "stuck_s",
         "repeat_n",
@@ -435,20 +432,20 @@ class GatesConfig:
 
 @dataclass(frozen=True)
 class BudgetConfig:
-    """Fallback item allowance when ``spend-budget.json`` carries no ``item_default_budget``."""
+    """Seeds for the live budget document, read once when it is first created."""
 
+    # Empty means ``budget.json`` under ``paths.state_dir``.
+    file: str = ""
     item_allowed_h: float = DEFAULT_ITEM_BUDGET_H
     item_allowed_usd: float = DEFAULT_ITEM_BUDGET_USD
 
 
 @dataclass(frozen=True)
 class ResolverConfig:
-    """Fixed per-turn ceilings, the growing turn allowance, and trigger timings."""
+    """Fallback per-turn ceilings and trigger timings; the budget store wins."""
+
     turn_cost_usd: float = 5.0
     turn_time_s: int = 4 * 3600
-    turn_start: int = 20
-    turn_growth: float = 1.5
-    turn_cap: int = 200
     grace_s: float = 900.0
     stuck_s: float = 3600.0
     repeat_n: int = 3
@@ -1192,6 +1189,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
     budget_tbl = _optional_table(data, "budget", "budget")
     _check_keys(budget_tbl, _BUDGET_KEYS, "budget")
     budget_config = BudgetConfig(
+        file=_optional_str(budget_tbl, "file", "", "budget"),
         item_allowed_h=_optional_float(
             budget_tbl,
             "item_allowed_h",
@@ -1216,15 +1214,6 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
         turn_time_s=_optional_int(
             resolver_tbl, "turn_time_s", 4 * 3600, "resolver", min_value=1
-        ),
-        turn_start=_optional_int(
-            resolver_tbl, "turn_start", 20, "resolver", min_value=1
-        ),
-        turn_growth=_optional_float(
-            resolver_tbl, "turn_growth", 1.5, "resolver", strictly_positive=True
-        ),
-        turn_cap=_optional_int(
-            resolver_tbl, "turn_cap", 200, "resolver", min_value=1
         ),
         grace_s=_optional_float(resolver_tbl, "grace_s", 900.0, "resolver", min_value=0.0),
         stuck_s=_optional_float(

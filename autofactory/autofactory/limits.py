@@ -1,23 +1,22 @@
-"""Live per-stage/per-track scheduler limits: config defaults + JSON overlay.
+"""Live per-stage/per-track scheduler caps: config defaults + the budget document.
 
-Defaults come from ``[scheduler]`` in ``config.toml``. ``scheduler-limits.json``
-in the state dir overrides them (mtime/size guarded, re-read once per dispatch
-tick) so an operator can change concurrency without a daemon restart. A malformed
-file keeps the last good overlay and is surfaced in health, never applied and
-never fatal. A cap of ``0`` is valid and fails closed: it refuses dispatch rather
-than meaning unlimited. The exceptions are ``merge_repair`` and
-``merge_lane_cap``: absent or ``null`` means unlimited (the shipped default), a
-positive integer caps starts, and ``merge_repair``'s ``0`` still stops repairs;
-``merge_lane_cap`` refuses ``0`` both in config and here.
+Defaults come from ``[scheduler]`` in ``config.toml``. The one budget document's
+``caps`` section (``budgets.py::BudgetStore``) overrides them, re-read once per
+dispatch tick, so an operator can change concurrency without a daemon restart
+and without a second file. ``scheduler-limits.json`` is only a one-time seed,
+read when the document is first created; ``autofactory scheduler limits reseed``
+is the only way to re-apply it. A malformed document keeps the last good caps
+and is surfaced in health, never applied and never fatal. A cap of ``0`` is
+valid and fails closed: it refuses dispatch rather than meaning unlimited. The
+exceptions are ``merge_repair`` and ``merge_lane_cap``: absent or ``null`` means
+unlimited (the shipped default), a positive integer caps starts, and
+``merge_repair``'s ``0`` still stops repairs; ``merge_lane_cap`` refuses ``0``
+both in config and here.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import json
-import os
-from pathlib import Path
-import threading
 from typing import Any, Mapping
 
 from autofactory.models import Stage, Track
@@ -174,41 +173,36 @@ class SchedulerLimits:
         }
 
 
-class LimitsStore:
-    """One resolution point: config defaults overlaid by an optional JSON file.
+class CapsView:
+    """The caps section of the one budget document, over the config defaults.
 
-    ``default_support_cap`` is the legacy ``support_max_runs +
-    support_overflow_runs`` pair, seeded once at construction. After this, the
-    support track cap is the only support-concurrency lever.
+    ``store`` is the live ``budgets.BudgetStore``: this view never holds a file
+    of its own. ``default_support_cap`` is the legacy ``support_max_runs +
+    support_overflow_runs`` pair; ``autofactory scheduler limits reseed`` writes
+    it into the document, so a config edit is not a second live lever.
     """
 
     def __init__(
         self,
-        path: Path | None,
+        store: Any,
         *,
         default_global_total: int,
         default_support_cap: int,
         default_merge_lane_cap: int | None = None,
         max_cap: int = MAX_LIMIT,
     ) -> None:
-        self._path = Path(path) if path is not None else None
+        self._store = store
         self._default_global_total = max(1, int(default_global_total))
         self._default_support_cap = max(0, int(default_support_cap))
-        # None is unlimited; a positive integer is the config default the file may override.
+        # None is unlimited; a positive integer is the config default the caps may override.
         self._default_merge_lane_cap = (
             None if default_merge_lane_cap is None else max(1, int(default_merge_lane_cap))
         )
         self._max_cap = max(1, int(max_cap))
-        self._lock = threading.Lock()
-        self._signature: tuple[int, int] | None = None
-        self._absent = False
-        self._overrides: dict[str, Any] = {}
-        self._file_error: str | None = None
-        self._source = "config"
 
     @property
-    def path(self) -> Path | None:
-        return self._path
+    def path(self) -> Any:
+        return self._store.path
 
     @property
     def max_cap(self) -> int:
@@ -216,7 +210,7 @@ class LimitsStore:
         return self._max_cap
 
     def defaults(self) -> SchedulerLimits:
-        """The config-derived caps, before the file overlay."""
+        """The config-derived caps, before the document's caps section."""
         return SchedulerLimits(
             global_total=self._default_global_total,
             tracks={
@@ -228,28 +222,21 @@ class LimitsStore:
         )
 
     def file_overrides(self) -> dict[str, Any]:
-        with self._lock:
-            return dict(self._overrides)
+        return dict(self._store.caps())
 
     def source(self) -> str:
-        with self._lock:
-            return self._source
+        return "file" if self._store.caps() else "config"
 
     def file_error(self) -> str | None:
-        with self._lock:
-            return self._file_error
+        return self._store.file_error()
 
     def resolve(self) -> SchedulerLimits:
-        """Re-read the file when mtime/size changed and return the one cap set."""
-        with self._lock:
-            self._reload_locked()
-            return self._resolve_locked()
-
-    def _resolve_locked(self) -> SchedulerLimits:
+        """The one cap set: the document's caps over the config defaults."""
+        overrides = self._store.caps()
         global_total = int(
-            self._overrides.get("max_parallel_runs", self._default_global_total)
+            overrides.get("max_parallel_runs", self._default_global_total)
         )
-        track_overrides = self._overrides.get("tracks", {})
+        track_overrides = overrides.get("tracks", {})
         return SchedulerLimits(
             global_total=global_total,
             tracks={
@@ -260,58 +247,16 @@ class LimitsStore:
                     track_overrides.get("support", self._default_support_cap)
                 ),
             },
-            stages=dict(self._overrides.get("stages", {})),
-            merge_repair=self._overrides.get("merge_repair"),
+            stages=dict(overrides.get("stages", {})),
+            merge_repair=overrides.get("merge_repair"),
             # An explicit null override is unlimited; an absent key follows config.
-            merge_lane_cap=self._overrides.get(
+            merge_lane_cap=overrides.get(
                 "merge_lane_cap", self._default_merge_lane_cap
             ),
         )
 
-    def _reload_locked(self) -> None:
-        if self._path is None:
-            return
-        try:
-            stat = self._path.stat()
-        except FileNotFoundError:
-            if not self._absent:
-                self._absent = True
-                self._signature = None
-                self._overrides = {}
-                self._file_error = None
-                self._source = "config"
-            return
-        except OSError as exc:
-            self._file_error = f"cannot stat {self._path}: {exc}"
-            return
-        signature = (stat.st_mtime_ns, stat.st_size)
-        if signature == self._signature:
-            return
-        self._signature = signature
-        self._absent = False
-        try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-            overrides = parse_limits(data, max_cap=self._max_cap)
-        except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
-            # Keep the last good overlay and surface the error; never apply garbage.
-            self._file_error = f"{self._path.name}: {exc}"
-            return
-        self._overrides = overrides
-        self._file_error = None
-        self._source = "file"
-
-    def write(self, payload: Any) -> dict[str, Any]:
-        """Validate, write atomically (tmp + os.replace), and apply immediately."""
-        if self._path is None:
-            raise LimitsError("scheduler limits file is not configured")
+    def write(self, payload: Any, *, actor: str = "operator") -> dict[str, Any]:
+        """Validate and merge the caps into the budget document; applies immediately."""
         overrides = parse_limits(payload, max_cap=self._max_cap)
-        text = json.dumps(overrides, indent=2, sort_keys=True) + "\n"
-        with self._lock:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_name(self._path.name + ".tmp")
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, self._path)
-            self._signature = None
-            self._absent = False
-            self._reload_locked()
+        self._store.update({"caps": overrides}, actor=actor)
         return overrides

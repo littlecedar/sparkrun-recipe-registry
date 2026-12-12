@@ -1102,26 +1102,27 @@ def role_default_missing(snapshot: dict[str, Any]) -> list[Finding]:
 
 
 def stage_budgets_unconfigured(snapshot: dict[str, Any]) -> list[Finding]:
-    """Informational: no step budget is written, so every step runs on its ceiling."""
-    settings = _roles_settings(snapshot)
-    if "configured_budgets" not in settings:
-        return []
-    configured = settings.get("configured_budgets")
-    configured = [str(name) for name in configured or ()]
-    if configured:
+    """Informational: a step has no budget-store row and runs on the shipped pair."""
+    budget = snapshot.get("budget") or {}
+    resolved = (budget.get("resolved") or {}).get("step") or {}
+    missing = sorted(
+        stage
+        for stage, row in resolved.items()
+        if str(((row or {}).get("max_cost_usd") or {}).get("source") or "") == "default"
+    )
+    if not missing:
         return []
     return [
         Finding(
             "stage_budgets_unconfigured",
             "info",
-            "config:omp.stages",
+            "budget:levels.step",
             "empty",
             {
-                "configured_budgets": [],
+                "steps": missing,
                 "reason": (
-                    "no [omp.stages.<name>] budget is written; every step runs on "
-                    "its shipped cost and time ceiling. Add a budget for the steps "
-                    "you care about."
+                    f"{', '.join(missing)} has no budget row; it runs on its shipped "
+                    "cost and time ceiling. Set it on the budget page."
                 ),
             },
         )
