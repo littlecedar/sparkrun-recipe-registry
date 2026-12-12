@@ -24,8 +24,13 @@ from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
-from autofactory.models import Item, TERMINAL_STAGES
-from autofactory.recipe_index import RecipeArm, normalize_family, strip_org
+from autofactory.models import Item, ItemSource, TERMINAL_STAGES
+from autofactory.recipe_index import (
+    RecipeArm,
+    normalize_family,
+    scan_recipe_arms,
+    strip_org,
+)
 
 # Fleet sizing. 121.69 GiB is the per-node usable budget the fit stage boots
 # against; a 4-bit-class checkpoint is ~0.5 byte per parameter and the runtime
@@ -78,6 +83,15 @@ _NON_FAMILY_TOKENS = frozenset(
 
 @dataclass(frozen=True)
 class ScreenVerdict:
+    accepted: bool = False
+    reason: str = ""
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class SupersedeVerdict:
+    """Whether a Discovery card's ``supersedes`` link may replace the named recipe."""
+
     accepted: bool = False
     reason: str = ""
     detail: str = ""
@@ -307,3 +321,95 @@ def screen_candidate(
             return ScreenVerdict(reason="deprecated_attic", detail=f"only variant is retired: {arm.path}")
 
     return ScreenVerdict(accepted=True)
+
+
+def _card_source(card: Any) -> str:
+    if isinstance(card, Item):
+        return card.source.value
+    if isinstance(card, Mapping):
+        return str(card.get("source") or ItemSource.DISCOVERY.value).strip().lower()
+    return ""
+
+
+def _card_recipe_path(card: Any) -> str:
+    if isinstance(card, Item):
+        return str(card.recipe_path or "").strip()
+    if isinstance(card, Mapping):
+        return str(card.get("recipe_path") or "").strip()
+    return ""
+
+
+def validate_supersede(
+    link: Any,
+    *,
+    card: Any,
+    repo_dir: Path,
+    arms: Iterable[RecipeArm] | None = None,
+    items: Iterable[Item] = (),
+) -> SupersedeVerdict:
+    """Check a Discovery card's ``supersedes`` link against the tree and the queue.
+
+    First match wins. Only a live recipe that declares the exact served model
+    name may be superseded, and only one non-terminal card may claim it.
+    """
+    if not isinstance(link, Mapping):
+        return SupersedeVerdict(reason="malformed", detail="supersedes must be an object")
+    path = link.get("recipe_path")
+    served = link.get("served_model_name")
+    if (
+        not isinstance(path, str)
+        or not path.strip()
+        or not isinstance(served, str)
+        or not served.strip()
+    ):
+        return SupersedeVerdict(
+            reason="malformed",
+            detail="supersedes needs a non-empty recipe_path and served_model_name",
+        )
+    path = path.strip()
+    served = served.strip()
+    if not str(link.get("why") or "").strip():
+        return SupersedeVerdict(
+            reason="missing_reason", detail=f"{path}: supersedes carries no why"
+        )
+    source = _card_source(card)
+    if source != ItemSource.DISCOVERY.value:
+        return SupersedeVerdict(
+            reason="wrong_card_kind",
+            detail=(
+                "only Discovery cards may supersede a recipe; this card is "
+                f"{source or 'unknown'}"
+            ),
+        )
+    if path == _card_recipe_path(card):
+        return SupersedeVerdict(
+            reason="same_path", detail=f"supersedes names the card's own path: {path}"
+        )
+    arms = list(arms) if arms is not None else scan_recipe_arms(repo_dir)
+    target = next((arm for arm in arms if arm.path == path), None)
+    if target is None and not (Path(repo_dir) / path).is_file():
+        return SupersedeVerdict(reason="missing_recipe", detail=f"no tracked recipe at {path}")
+    if target is not None and target.archived:
+        return SupersedeVerdict(
+            reason="retired_only",
+            detail=f"{path} is retired in attic/; a retired arm is not superseded again",
+        )
+    if target is None or not target.served:
+        return SupersedeVerdict(
+            reason="no_served_id", detail=f"{path} declares no served model name"
+        )
+    if served != target.served:
+        return SupersedeVerdict(
+            reason="served_mismatch",
+            detail=f"{path} serves {target.served!r}, not {served!r}",
+        )
+    for item in items:
+        if item.stage in TERMINAL_STAGES:
+            continue
+        claim = item.spec.get("supersedes") if isinstance(item.spec, dict) else None
+        if isinstance(claim, Mapping) and str(claim.get("recipe_path") or "").strip() == path:
+            return SupersedeVerdict(
+                reason="claimed_elsewhere",
+                detail=f"item {item.id} already supersedes {path}",
+            )
+    return SupersedeVerdict(accepted=True)

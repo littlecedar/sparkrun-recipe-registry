@@ -15,7 +15,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from autofactory.db import FactoryDB
-from autofactory.discovery_screen import ScreenReportRow, screen_candidate
+from autofactory.discovery_screen import (
+    ScreenReportRow,
+    screen_candidate,
+    validate_supersede,
+)
 from autofactory.discovery_sources import DiscoverySourcesError, load_sources
 from autofactory.models import Item, ItemKind, ItemSource, ItemStatus, Stage, http_urls
 from autofactory.omp_runner import OmpRunner, format_omp_progress
@@ -118,9 +122,13 @@ def run_discovery_sweep(
     known.update(arm.served.lower() for arm in arms if arm.served)
     known.update(item_keys)
     emit(f"collecting known models: {len(known)}; tracked arms: {len(arms)}")
+    live_arms = {
+        arm.path: arm.served for arm in arms if not arm.archived and arm.served
+    }
     context = {
         "existing_models_count": len(known),
         "existing_models_sample": sorted(known)[:80],
+        "live_arms": live_arms,
         "focus_hint": focus_hint,
     }
     if sources:
@@ -162,8 +170,35 @@ def run_discovery_sweep(
         model_repo = str(cand.get("model_repo") or "").strip()
         source_urls = list(cand.get("source_urls") or [])
         key = _candidate_identity(model_repo, source_urls)
+        raw_link = cand.get("supersedes")
+        link = (
+            validate_supersede(
+                raw_link, card=cand, repo_dir=repo_dir, arms=arms, items=items
+            )
+            if raw_link is not None
+            else None
+        )
+        extra: dict[str, Any] = {}
+        if link is not None:
+            if link.accepted:
+                extra["supersedes"] = {
+                    "recipe_path": str(raw_link["recipe_path"]).strip(),
+                    "served_model_name": str(raw_link["served_model_name"]).strip(),
+                    "why": str(raw_link.get("why") or "").strip(),
+                }
+            else:
+                extra["supersede_refused"] = {
+                    "reason": link.reason,
+                    "detail": link.detail,
+                }
+                emit(
+                    f"supersede link refused: {title or model_repo} "
+                    f"({link.reason}: {link.detail})"
+                )
         verdict = screen_candidate(cand, arms=arms, items=items)
-        if not verdict.accepted:
+        if not verdict.accepted and not (
+            verdict.reason == "already_published" and link is not None and link.accepted
+        ):
             reject(title, model_repo, verdict.reason, verdict.detail)
             skipped.append(key or title or "unknown")
             continue
@@ -183,13 +218,18 @@ def run_discovery_sweep(
         archived = next((arm for arm in matches if arm.archived), None)
         raw_why = cand.get("why_not_duplicate")
         why = raw_why.strip() if isinstance(raw_why, str) else ""
-        extra: dict[str, Any] = {}
         if shipped is not None:
-            if not why:
+            if link is not None and link.accepted:
+                # The valid supersede link is what makes the shipped match acceptable.
+                pass
+            elif not why:
                 reject(title, model_repo, "already_published", f"already ships in {shipped.path}")
                 skipped.append(key)
                 continue
-            extra = {"existing_recipe": shipped.path, "why_not_duplicate": why}
+            else:
+                extra.update(
+                    {"existing_recipe": shipped.path, "why_not_duplicate": why}
+                )
         elif archived is not None:
             reject(title, model_repo, "deprecated_attic", f"only variant is retired: {archived.path}")
             skipped.append(key)
