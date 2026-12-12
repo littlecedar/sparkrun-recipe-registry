@@ -1302,10 +1302,25 @@ next reader does not read the absence as a model defect:
   off-brief here), so that is a tool change, not a recipe knob. Retrying unchanged reproduces
   healthy → no marker → stopped, forever; do not attribute that loop to the model.
 
+**Assessment receipt 2026-12-12 (recipe pinned at `3e992f`, receipt `run-b8c80d969fae`).** The
+production `performance_assessment` legs a1/a2 both reached watchdog `verdict=healthy` at
+118 s / 116 s and `/v1/models` returned 200 with the served id
+`shashanth-27xA9/Kimi-K3.1-Pro-SuperExpert-12GB` (the `models_list` case in `receipt.json`
+passed); `remote-stage/launch.log` records
+`Image: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e`.
+The instruments then failed exactly as above — llama-benchy stopped at `[1/4] running d=0 c=1`,
+and every quality cell returned the designed `HTTP 400` from `/v1/chat/completions` — so this
+boot receipt is the arm's acceptance evidence. It is **not revision-attributed**: `[1/6]
+Preparing` finished in 0.9 s, the serve command passes the repo id, and `serve.py` calls
+`from_pretrained(repo_id)` under `HF_HUB_OFFLINE=1`, so transformers loads whatever `refs/main`
+the node cache holds (the validator warning notes a SHA download writes no refs entry). A
+revision-attributed boot needs snapshot-path resolution in the launcher, outside this card.
+Re-running `performance_assessment` unchanged reproduces the same 400s, not a marker.
+
 **Read any future number as the dense ~24 B artifact's, never as a 2.8 T result.** The arm
 registers `tp: 1` because the reference route is the only one constructible on one node; its
 launch gate is the mod's `import transformers, fastapi, uvicorn, torch` check against the recipe's
-pinned `vllm/vllm-openai:v0.32.0` image (the engine is a carrier for that Python stack, not a
+pinned `vllm/vllm-openai:v0.33.0` image (the engine is a carrier for that Python stack, not a
 loader for this checkpoint).
 
 ## kimi-k3.1-pro-pruned75-mxfp4-vllm-tp4 and siblings retired 2026-11-21
