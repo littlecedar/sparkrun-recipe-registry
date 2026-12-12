@@ -420,6 +420,12 @@ class WebdjangoBoardTests(unittest.TestCase):
                 "run_id": "disc-t9",
                 "focus_hint": focus,
             },
+            review_trigger=lambda item_id, context, actor: {
+                "ok": True,
+                "review_ready": True,
+                "item_id": item_id,
+                "requested_at": "2026-12-11T00:00:00Z",
+            },
         )
         cls.server = FactoryTestServer(cls.api).start(background=True)
         cls._old_board_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
