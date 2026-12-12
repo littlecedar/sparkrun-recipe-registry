@@ -68,10 +68,10 @@ ALL = [BASE, NGRAM, UNO]
 
 # VERIFIED from the HF API. A recipe drifting from its own pin is serving a
 # different checkpoint than the one the analysis was done against. The shipped
-# Uno arm was re-pinned 2026-10-14 (the delta was model-card-only); the two attic
+# Uno arm was re-pinned 2026-12-12 (the delta was non-weight files only); the two attic
 # arms keep the 2026-09-20 SHA their measurements were taken at.
 MODEL = "IFM/K2-Horizon-7B-FP8"
-MODEL_REVISION = "ea739ec816e0c9ed9896022056efa858aa8b87e7"          # shipped UNO, 2026-10-14
+MODEL_REVISION = "bda5c07d84764ecccaac4af0315bd20ac6ebbeda"          # shipped UNO, 2026-12-12
 ATTIC_MODEL_REVISION = "59d473210f0b9ee3ea559a867fc23e7059473944"    # as archived
 EXPECTED_PINS = {BASE: ATTIC_MODEL_REVISION,
                  NGRAM: ATTIC_MODEL_REVISION,

@@ -120,7 +120,7 @@ hard requirement — UNO raises `"UNO requires TP=PP=1."`), native SGLang UNO sp
 decoding (the 7B target plus the `K2-Horizon-7B-Uno` conditional-LoRA diffusion draft),
 verified by the target, so it is lossless by construction.
 
-- **repo id** `IFM/K2-Horizon-7B-FP8`, SHA-pinned at `ea739ec816e0…`; the UNO adapter is
+- **repo id** `IFM/K2-Horizon-7B-FP8`, SHA-pinned at `bda5c07d84…`; the UNO adapter is
   a **second artifact** (`IFM/K2-Horizon-7B-Uno` @ `669f041a…`, `model:` cannot carry it).
 - **flags** `--attention-backend fa4`, `--fp8-gemm-backend cutlass`, `--page-size 1`,
   `--kv-cache-dtype auto`, `--chunked-prefill-size 4096`; speculative: `--speculative-algorithm UNO`,
@@ -285,3 +285,5 @@ See [`ARMS-MANIFEST.md`](../../attic/ifm/ARMS-MANIFEST.md) for the per-file mani
 and the provenance behind each archive decision.
 
 _Pin moved `383cb66347be…` → `6b4f28e8…` on 2026-12-12; the new revision changes only non-weight files (`LICENSE`, `LICENSE.txt`, `README.md` — weights unchanged), so it is a metadata re-pin, not a new arm. Validated by a paired ABBA run at the same image digest (`sha256:02dea624…`), instrumented against instrumented as the comparability rule requires: C1 77.57 / C2 177.80 / C5 341.34 / C10 498.96 t/s, every rung within 0.6% of the old pin; quality bfcl 2/2, contract 2/2, hard 2/2, house 3/4 (same `house_hard_reverse` miss), needle 2/2 (old pin 1/2, 8192-depth case truncated); OOM clean, boot healthy, HTTP-ready 83 s. Receipts `rcpt-5a7eaf8f1af7` (old pin) / `rcpt-80327f175de6` (new pin), stage run `run-73b060cf7ada`. The ladder above remains the 2026-10-15 campaign and is deliberately not re-based on these instrumented cells._
+
+_Pin moved `ea739ec816e0…` → `bda5c07d84…` on 2026-12-12; the new revision changes only non-weight files (`LICENSE`, `README.md`, `chat_template.jinja` — weights unchanged), so it is a metadata re-pin, not a new arm. Validated by a paired ABBA run at the same image digest (`sha256:02dea624…`), instrumented against instrumented as the comparability rule requires: C1 33.11 / C2 58.98 / C5 93.58 / C10 124.66 t/s (per-request 33.1 / 29.5 / 18.7 / 12.5 t/s), every rung within 2.6 % of the old pin and inside the 5 % pairing tolerance, with prefill flat at 4.37–4.56 k tok/s; quality bfcl 2/2, contract 2/2, hard 2/2, house 4/4, needle 1/2 (the same `needle_2048` refusal on both pins — the model declines to echo an embedded passkey — not a regression); OOM clean, boot healthy, HTTP-ready 257 s. Receipts `rcpt-89f6162f895b` (old pin) / `rcpt-0e666a5775f4` (new pin), stage run `run-ec1b3ad24e1e`. The C1–C10 ladder above remains the 2026-10-15 campaign and is deliberately not re-based on these instrumented cells._
