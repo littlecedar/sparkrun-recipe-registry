@@ -376,6 +376,14 @@ def promote_repin_discovery(
         key = repin.pin_key(pin)
         owner_id = live_owners.get(key) if key else None
         if owner_id:
+            owner = db.get_item(owner_id)
+            if owner is not None and repin.serving_identity_mismatch(
+                item, owner, repo_dir=repo_dir
+            ) is not None:
+                # Same pin move, different serving: this card pays for its own
+                # measurement instead of riding another identity's receipt.
+                owner_id = ""
+        if owner_id:
             # This pin is already being measured: link instead of paying for a
             # second four-boot measurement of the same image change. The card's
             # own recipe still needs its own edit, so a same-recipe card is a
@@ -474,6 +482,8 @@ def promote_repin_discovery(
                 continue
             other_pin = repin.pin_of(other)
             if repin.pin_key(other_pin) != key:
+                continue
+            if repin.serving_identity_mismatch(other, item, repo_dir=repo_dir) is not None:
                 continue
             if _repin_spec(other).get("preparation"):
                 continue

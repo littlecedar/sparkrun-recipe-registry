@@ -228,8 +228,9 @@ def _linked_measurement(
     group: dict[str, Any],
     *,
     receipts_root: Path,
+    repo_dir: Path,
     actor: str,
-) -> PerfStageResult:
+) -> PerfStageResult | None:
     """A grouped card's Performance Assessment: the owner's receipts, no boot.
 
     Grouping exists because several recipes can move onto one identical image
@@ -264,6 +265,38 @@ def _linked_measurement(
             detail=detail,
             exec_status="link_pin_mismatch",
         )
+    serving = repin.serving_identity_mismatch(item, owner, repo_dir=repo_dir)
+    if serving is not None:
+        # The pin move matches but the serving does not: the owner's receipt
+        # attests a different container/engine, so unlink and measure this card.
+        db.append_event(
+            "item",
+            item.id,
+            "item.repin_link_serving_mismatch",
+            actor=actor,
+            payload={"owner": owner.id, **serving},
+        )
+        spec = dict(item.spec) if isinstance(item.spec, Mapping) else {}
+        block = (
+            dict(spec.get("repin") or {})
+            if isinstance(spec.get("repin"), Mapping)
+            else {}
+        )
+        group_block = (
+            dict(block.get("group") or {})
+            if isinstance(block.get("group"), Mapping)
+            else {}
+        )
+        group_block.pop("owner", None)
+        if group_block:
+            block["group"] = group_block
+        else:
+            block.pop("group", None)
+        spec["repin"] = block
+        db.update_item(
+            item.id, expected_version=item.version, spec=spec, actor=actor
+        )
+        return None
     measured = [r for r in db.list_receipts(item_id=owner.id) if r.measured]
     if not measured and owner.stage in {Stage.DONE, Stage.RETIRED}:
         # The owner left the board without a measurement: this card can never
@@ -363,7 +396,19 @@ def run_perf_stage(
 
     group = repin.group_of(item)
     if group and repin.is_linked(item):
-        return _linked_measurement(db, item, group, receipts_root=receipts_root, actor=actor)
+        linked = _linked_measurement(
+            db,
+            item,
+            group,
+            receipts_root=receipts_root,
+            repo_dir=repo_dir,
+            actor=actor,
+        )
+        if linked is not None:
+            return linked
+        # The link was refused on serving identity: this card now measures its
+        # own recipe and receipt, still keyed to its exact recipe path.
+        item = db.get_item(item.id) or item
 
     effective_repo = Path(str(item.spec.get("workspace_path") or repo_dir))
     recipe_file = effective_repo / item.recipe_path
