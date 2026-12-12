@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 import urllib.error
 
+from autofactory.autonomy import GATE_BYPASS_EVENT
 from autofactory.db import FactoryDB
 from autofactory.executor import (
     ExecutionResult,
@@ -1314,6 +1315,153 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertEqual(neg.gate.gate_type, GateType.FAILURE_TRIAGE)
             self.assertEqual(neg.error, "no receipts")
             self.assertIn("zero receipts", neg.gate.summary)
+
+    def test_inclusion_ship_with_auto_approved_event_and_no_gate_row(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Re-pin stub snapshot",
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/fast-arm.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            inclusion={
+                "readme_row_md": "| `recipes/qwen4/fast-arm.yaml` | Re-pin |",
+                "footnote_md": "- `fast-arm`: re-pinned.",
+            },
+        )
+        self.db.append_event(
+            "item",
+            item.id,
+            GATE_BYPASS_EVENT,
+            actor="autonomy",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "recommendation": "ship",
+                "details": {"recommendation": "ship"},
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, _src = _init_bare_and_source(root)
+            fake_gh = _write_fake_gh(root / "fake-gh")
+            res = apply_inclusion_decision(
+                self.db,
+                item,
+                decision="ship",
+                source_repo=bare,
+                workspaces_root=root / "ws-inc",
+                gh_bin=str(fake_gh),
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(res.item.stage, Stage.DONE)
+            self.assertEqual(res.item.status, ItemStatus.DONE)
+            self.assertEqual(res.item.pr_url, "https://github.com/example/repo/pull/42")
+            self.assertEqual(
+                [r for r in self.db.list_reclaims() if r.item_id == item.id], []
+            )
+
+    def test_inclusion_ship_records_reclaim_from_auto_approved_repin(self) -> None:
+        old_rev, new_rev = "b" * 40, "c" * 40
+        item = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="Re-pin revision",
+            model_repo="org/fast-nvfp4",
+            model_revision=old_rev,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/fast-arm.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            inclusion={
+                "readme_row_md": "| `recipes/qwen4/fast-arm.yaml` | Re-pin |",
+                "footnote_md": "- `fast-arm`: re-pinned.",
+            },
+        )
+        event = self.db.append_event(
+            "item",
+            item.id,
+            GATE_BYPASS_EVENT,
+            actor="autonomy",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "recommendation": "ship",
+                "evidence": {
+                    "repin": {
+                        "pin": {"field": "model_revision", "from": old_rev, "to": new_rev}
+                    }
+                },
+                "details": {},
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, _src = _init_bare_and_source(root)
+            fake_gh = _write_fake_gh(root / "fake-gh")
+            res = apply_inclusion_decision(
+                self.db,
+                item,
+                decision="ship",
+                source_repo=bare,
+                workspaces_root=root / "ws-inc",
+                gh_bin=str(fake_gh),
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(res.item.stage, Stage.DONE)
+            rows = [r for r in self.db.list_reclaims() if r.item_id == item.id]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].gate_id, "auto:" + str(event.id))
+            self.assertEqual(rows[0].old_value, old_rev)
+            self.assertEqual(rows[0].new_value, new_rev)
+            self.assertEqual(rows[0].kind, "hf")
+
+    def test_inclusion_ship_survives_reclaim_bookkeeping_failure(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Re-pin stub snapshot",
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/fast-arm.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            inclusion={
+                "readme_row_md": "| `recipes/qwen4/fast-arm.yaml` | Re-pin |",
+                "footnote_md": "- `fast-arm`: re-pinned.",
+            },
+        )
+        event = self.db.append_event(
+            "item",
+            item.id,
+            GATE_BYPASS_EVENT,
+            actor="autonomy",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "recommendation": "ship",
+                "details": {"recommendation": "ship"},
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, _src = _init_bare_and_source(root)
+            fake_gh = _write_fake_gh(root / "fake-gh")
+            with mock.patch(
+                "autofactory.pipeline.inclusion.reclaim_mod.record_ship_supersession",
+                side_effect=RuntimeError("bookkeeping down"),
+            ):
+                res = apply_inclusion_decision(
+                    self.db,
+                    item,
+                    decision="ship",
+                    source_repo=bare,
+                    workspaces_root=root / "ws-inc",
+                    gh_bin=str(fake_gh),
+                )
+            self.assertTrue(res.ok)
+            self.assertEqual(res.item.stage, Stage.DONE)
+            failed = self.db.list_recent_events(
+                entity_type="item",
+                entity_id=item.id,
+                event_type="reclaim.record_failed",
+            )
+            self.assertEqual(len(failed), 1)
+            self.assertEqual(failed[0].payload["gate_id"], str(event.id))
 
     def test_spent_retest_budget_opens_explicit_ship_or_retire_gate(self) -> None:
         item = self.db.create_item(
