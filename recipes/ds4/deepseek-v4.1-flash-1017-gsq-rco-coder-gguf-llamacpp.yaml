@@ -1,6 +1,11 @@
 recipe_version: "2"
 model: ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF:IQ2_XXS
 model_revision: 54229d38d588a66d1c6cff08af7b281b9326c656
+# The HF cache's realpath: a bare `-H` launch (anonymous cluster, model
+# distribution on) mounts this string but realpaths the prepared binding, so
+# the symlinked cache would otherwise be refused as not visible in the mounts.
+cluster_config:
+  remote_cache_dir: /mnt/beegfs/huggingface
 runtime: llama-cpp
 # upstream-6023692 (2026-11-05) is the first llama.cpp image the lane has that is
 # past the card's b11870 floor (74bca395, 2026-10-25, "model: DSV4.1 flash"): its
