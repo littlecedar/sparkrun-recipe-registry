@@ -530,7 +530,7 @@ class FactoryRuntime:
     _last_lease_sweep: float = field(init=False, default=0.0)
     roles_store: RolesStore = field(init=False)
     budget_store: BudgetStore = field(init=False)
-    _last_budget_revision: int = field(init=False, default=0)
+    _last_budget_revision: int = field(init=False, default=-1)
 
     def __post_init__(self) -> None:
         self._started_at = time.time()
@@ -570,9 +570,13 @@ class FactoryRuntime:
         try:
             budgets_mod.migrate_cards(self.db, self.budget_store, actor="startup")
             budgets_mod.apply_levels(self.db, self.budget_store, actor="startup")
+            # Only a successful push-down marks the revision applied; a failure
+            # leaves it at -1 so the first maintenance tick retries it.
+            self._last_budget_revision = self.budget_store.revision()
         except Exception:  # noqa: BLE001 - a budget pass must never stop the daemon
-            logging.getLogger(__name__).exception("budget migration failed")
-        self._last_budget_revision = self.budget_store.revision()
+            logging.getLogger(__name__).exception(
+                "budget migration failed; the next tick retries the push-down"
+            )
         # Threads are created lazily; the ceiling lets a live global raise apply
         # without a restart while the scheduler still enforces the effective cap.
         # Test shims may omit pool_capacity; they keep the legacy ceiling.
@@ -725,12 +729,30 @@ class FactoryRuntime:
         self._last_budget_revision = int(document.get("revision") or 0)
 
     def _budget_maintenance(self) -> None:
-        """Once per tick: re-materialise inherited cards when the revision moved."""
+        """Once per tick: re-materialise inherited cards when the revision moved.
+
+        The revision is marked applied only after the push-down succeeds, so a
+        failed pass is recorded and retried on the next tick instead of lost.
+        """
         revision = self.budget_store.revision()
         if revision == self._last_budget_revision:
             return
+        try:
+            budgets_mod.apply_levels(self.db, self.budget_store)
+        except Exception as exc:  # noqa: BLE001 - recorded, then retried next tick
+            detail = f"{type(exc).__name__}: {exc}"[:500]
+            logging.getLogger(__name__).exception(
+                "budget push-down failed at revision %s; retrying next tick", revision
+            )
+            try:
+                self._audit_budget(
+                    "budget.pushdown_failed",
+                    {"revision": revision, "error": detail},
+                )
+            except Exception:  # noqa: BLE001 - the retry matters more than the audit
+                pass
+            return
         self._last_budget_revision = revision
-        budgets_mod.apply_levels(self.db, self.budget_store)
 
     def run_reclaim_pass(self, dry_run: bool = False) -> dict[str, Any]:
         """Reclaim artifacts a shipped re-pin superseded; ``dry_run`` deletes nothing."""

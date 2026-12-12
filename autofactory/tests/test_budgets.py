@@ -238,6 +238,28 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(rows["stream.support.allowed_h"]["value"], "")
             self.assertEqual(rows["stream.support.allowed_h"]["source"], "factory")
 
+    def test_a_failed_push_down_is_audited_and_keeps_the_write(self) -> None:
+        audits: list[tuple[str, dict]] = []
+
+        def boom(document: dict) -> None:
+            raise RuntimeError("cascade down")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BudgetStore(
+                Path(tmp) / "budget.json",
+                cfg=_cfg(),
+                audit=lambda event, payload: audits.append((event, payload)),
+                on_write=boom,
+            )
+            with self.assertLogs("autofactory.budgets", level="ERROR"):
+                store.update({"total_usd": 10.0})
+            # The operator's edit is valid: it persisted, with a new revision.
+            self.assertEqual(store.document()["total_usd"], 10.0)
+            self.assertEqual(store.document()["revision"], 1)
+            self.assertEqual(audits[-1][0], "budget.pushdown_failed")
+            self.assertEqual(audits[-1][1]["revision"], 1)
+            self.assertIn("cascade down", audits[-1][1]["error"])
+
     def test_report_resolves_every_stream_and_step(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             report = self._store(tmp).report()

@@ -40,6 +40,7 @@ default. Every answer carries ``{value, source}``.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 import threading
@@ -691,12 +692,25 @@ class BudgetStore:
         return merged
 
     def _notify_write(self, document: dict[str, Any]) -> None:
+        """Run the push-down; the write stands even when the cascade fails.
+
+        A failure is logged and audited ``budget.pushdown_failed`` and left for
+        the next tick: the caller's revision pointer only moves after a
+        successful push-down, so the retry is not lost.
+        """
         if self._on_write is None:
             return
         try:
             self._on_write(document)
-        except Exception:  # noqa: BLE001 - a push-down failure must not fail the write
-            pass
+        except Exception as exc:  # noqa: BLE001 - the operator's write is valid
+            detail = f"{type(exc).__name__}: {exc}"[:500]
+            logging.getLogger(__name__).exception(
+                "budget push-down failed at revision %s", document.get("revision")
+            )
+            self._audit_event(
+                "budget.pushdown_failed",
+                {"revision": document.get("revision"), "error": detail},
+            )
 
     def _persist_locked(self, document: dict[str, Any]) -> None:
         assert self._path is not None
