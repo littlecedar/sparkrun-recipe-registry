@@ -236,8 +236,22 @@ class DecisionTests(unittest.TestCase):
         base.update(kwargs)
         return self.db.create_receipt(**base)
 
-    def _card(self, tolerance: float = 5.0, candidate: float = 100.0, security_block=None):
-        item = _item(self.db, {"repin": {"pin": dict(PIN)}})
+    def _card(self, tolerance: float = 5.0, candidate: float = 100.0, security_block=None,
+              authorize: bool = True):
+        spec_repin: dict = {
+            "pin": dict(PIN),
+            "trigger": (
+                {"kind": "security", "ref": [CVE], "reason": "advisory feed"}
+                if security_block is not None
+                else {"kind": "improvement", "ref": "receipt", "reason": "paired win"}
+            ),
+        }
+        if security_block is not None and authorize:
+            spec_repin["security_authorization"] = {
+                "actor": "operator", "at": FRESH, "gate": "gate-auth",
+                "max_cvss": 10.0, "cves": [CVE],
+            }
+        item = _item(self.db, {"repin": spec_repin})
         baseline = self._receipt(
             item.id, measured=True, throughput={"cells": [_cell(100.0)]}
         )
@@ -298,15 +312,23 @@ class DecisionTests(unittest.TestCase):
         with mock.patch("autofactory.security._fetch_json", side_effect=_offline):
             decision, _, reason = repin.decide(self.db, gate)
         self.assertIsNone(decision)
-        self.assertTrue(reason.startswith(repin.MISSING_SECURITY_EVIDENCE), reason)
+        self.assertTrue(reason.startswith(repin.UNVERIFIED_SECURITY_TRIGGER), reason)
 
-    def test_a_recorded_band_above_the_policy_band_refuses(self) -> None:
+    def test_the_policy_band_replaces_a_wider_recorded_tolerance(self) -> None:
         _write_cache(self.state, 9.8)
-        item, gate = self._card(tolerance=12.0, security_block=_advisory(9.8))
+        item, gate = self._card(tolerance=12.0, candidate=91.0, security_block=_advisory(9.8))
+        with mock.patch("autofactory.security._fetch_json", side_effect=_offline):
+            decision, _, reason = repin.decide(self.db, gate)
+        # -9% is inside the verified 9.8% band even though the receipt recorded 12%.
+        self.assertEqual(decision, GateStatus.APPROVED, reason)
+
+    def test_a_cvss_above_seven_without_authorization_refuses(self) -> None:
+        _write_cache(self.state, 9.8)
+        item, gate = self._card(security_block=_advisory(9.8), authorize=False)
         with mock.patch("autofactory.security._fetch_json", side_effect=_offline):
             decision, _, reason = repin.decide(self.db, gate)
         self.assertIsNone(decision)
-        self.assertTrue(reason.startswith(repin.SECURITY_TOLERANCE_EXCEEDED), reason)
+        self.assertTrue(reason.startswith(repin.SECURITY_AUTHORIZATION_REQUIRED), reason)
 
     def test_a_regression_beyond_the_ceiling_still_refuses(self) -> None:
         _write_cache(self.state, 10.0, kev_cves=(CVE,))
@@ -317,7 +339,7 @@ class DecisionTests(unittest.TestCase):
         with mock.patch("autofactory.security._fetch_json", side_effect=_offline):
             decision, _, reason = repin.decide(self.db, gate)
         self.assertIsNone(decision)
-        self.assertTrue(reason.startswith(repin.PERFORMANCE_REGRESSION), reason)
+        self.assertTrue(reason.startswith(repin.SECURITY_TOLERANCE_EXCEEDED), reason)
 
     def test_the_decision_replays_identically_from_the_recorded_facts(self) -> None:
         _write_cache(self.state, 9.8)

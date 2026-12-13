@@ -191,6 +191,30 @@ def _expected_delta(receipts: dict[str, Any], recipe_path: str) -> dict[str, Any
             "throughput": dict(receipt.throughput or {})}
 
 
+def _repin_trigger(finding: dict[str, Any], pin: dict[str, str] | None) -> dict[str, Any] | None:
+    """The trigger a census finding earns, or ``None``: drift alone is report-only.
+
+    A recipe's own ``metadata.security.cves`` (carried by check H as
+    ``finding["security"]``) only widens a band; only a feed-supplied
+    ``security_trigger`` may create a security proposal.
+    """
+    security = finding.get("security_trigger")
+    if isinstance(security, dict) and security.get("cves"):
+        return {
+            "kind": "security",
+            "ref": [str(cve) for cve in security["cves"]],
+            "reason": str(security.get("reason") or "the advisory feed flags this pin"),
+        }
+    check_class = str(finding.get("check_class") or "")
+    if check_class.endswith("-unresolvable"):
+        return {
+            "kind": "repair",
+            "ref": str(finding.get("key") or finding.get("finding_id") or ""),
+            "reason": f"{check_class}: the pinned ref no longer resolves",
+        }
+    return None
+
+
 def land_findings(
     db: FactoryDB,
     findings: list[dict[str, Any]],
@@ -277,6 +301,12 @@ def land_findings(
                 "why": "the census finding carries no resolved old -> new pin",
             }
         )
+        if CARD_KIND.get(update_kind) is ItemKind.REPIN:
+            trigger = _repin_trigger(finding, pin)
+            if trigger is None:
+                skipped.append({"key": key, "reason": "no trigger"})
+                continue
+            spec_repin["trigger"] = trigger
         card = db.create_item(
             kind=CARD_KIND.get(update_kind, ItemKind.MAINTENANCE),
             title=(f"{finding['check']}: {finding['recipe_path']} — "

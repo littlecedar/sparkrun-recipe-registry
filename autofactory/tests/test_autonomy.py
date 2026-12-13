@@ -1561,7 +1561,7 @@ class CreationTimeBypassTests(unittest.TestCase):
             if e.event_type == "gate.auto_resolve_skipped"
         ]
         self.assertEqual(len(skipped), 1)
-        self.assertTrue(skipped[0].startswith("missing_pin_diff"), skipped[0])
+        self.assertTrue(skipped[0].startswith("no_trigger"), skipped[0])
 
     def test_second_racing_call_neither_readvances_nor_duplicates(self) -> None:
         item = self._item(Stage.FIT_ASSESSMENT)

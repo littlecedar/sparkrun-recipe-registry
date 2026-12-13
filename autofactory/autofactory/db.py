@@ -5553,6 +5553,13 @@ class FactoryDB:
             ) == "item_budget":
                 self._apply_budget_answer(conn, current, target_decision, actor=clean_actor)
 
+            if (
+                target_decision is GateStatus.APPROVED
+                and str((current.details or {}).get("boundary") or "").strip().lower()
+                == "security"
+            ):
+                self._apply_security_authorization(conn, current, actor=clean_actor)
+
             if next_item_status is not None:
                 # A second unresolved gate would make transition_item refuse the
                 # resume and deadlock the item; resolve this gate and stay parked.
@@ -5677,6 +5684,53 @@ class FactoryDB:
             "item.budget_extended" if decision is GateStatus.APPROVED else "item.budget_declined",
             actor,
             payload,
+        )
+
+    def _apply_security_authorization(
+        self, conn: sqlite3.Connection, gate: Gate, *, actor: str
+    ) -> None:
+        """Record the operator's CVSS>7 boot authorization on the card's spec."""
+        details = gate.details if isinstance(gate.details, dict) else {}
+        block = (
+            details.get("repin_authorization")
+            if isinstance(details.get("repin_authorization"), dict)
+            else {}
+        )
+        cves = [str(cve) for cve in block.get("cves") or [] if str(cve).strip()]
+        max_cvss = block.get("max_cvss")
+        if not cves:
+            return
+        row = conn.execute(
+            "SELECT spec_json FROM items WHERE id = ?", (gate.item_id,)
+        ).fetchone()
+        if row is None:
+            return
+        spec = _load_json_dict(row["spec_json"])
+        repin = dict(spec.get("repin")) if isinstance(spec.get("repin"), dict) else {}
+        now = utc_now_iso()
+        repin["security_authorization"] = {
+            "actor": actor,
+            "at": now,
+            "gate": gate.id,
+            "max_cvss": float(max_cvss) if isinstance(max_cvss, (int, float)) else None,
+            "cves": cves,
+        }
+        spec["repin"] = repin
+        conn.execute(
+            "UPDATE items SET spec_json = ?, version = version + 1, updated_at = ? WHERE id = ?",
+            (_dump_json(spec), now, gate.item_id),
+        )
+        self._insert_event(
+            conn,
+            "item",
+            gate.item_id,
+            "item.repin_security_authorized",
+            actor,
+            {
+                "gate_id": gate.id,
+                "cves": cves,
+                "max_cvss": repin["security_authorization"]["max_cvss"],
+            },
         )
 
     def resolve_from_agent(

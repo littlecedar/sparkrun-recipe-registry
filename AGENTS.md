@@ -1133,7 +1133,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
   that was fixed cannot linger.
   **Where the daily drift signal lands, in order** — a green run is not a subscription, so read
   these and not the run's colour: (1) the run summary's **first line is a stable marker**,
-  `pin-drift: <n> rows (<m> accepted) | exit <code> | <recipe/pin/build-input counts> | generated
+  `pin-drift: <n> gating rows (<m> accepted, <k> report-only) | exit <code> | <recipe/pin/build-input counts> | generated
   <ts>`, written by `.github/scripts/sweep-marker.py`; find the run with
   `gh run list --workflow refresh-sweep.yml --limit 1` and grep `^pin-drift:` in its log or page.
   (2) the artifact **`refresh-sweep`** is the retained copy — `sweep.md` + `sweep.json`, retention

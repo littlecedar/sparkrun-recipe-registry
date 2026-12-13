@@ -1653,6 +1653,8 @@ tools/refresh-sweep.py --lane explore --only container-newer-release --exit-code
 tools/refresh-sweep.py --recipe recipes/explore/kolibri-1-apex-24bpw-llamacpp.yaml
 tools/refresh-sweep.py --cache ~/.cache/refresh-sweep.json --apply               # containers only
 tools/refresh-sweep.py --accept-file tools/refresh-sweep-accepted.json --exit-code
+# container-newer-release and model-stale-docs are report-only (printed, never gating);
+# exit 1 means gating drift (floating/dead/unresolvable pins), 2 means the sweep could not run
 ```
 
 **What it answers.** Per pin, a class from a fixed vocabulary — `model-current`,

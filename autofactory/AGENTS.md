@@ -54,14 +54,18 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `ship_or_retire` approves only its own `details.recommendation` when it is ship/retire (a
   `retest`/absent recommendation stays pending with one deduplicated `gate.auto_resolve_skipped`
   event, as does a boundary triage with no explicit action). An enabled class whose evidence
-  refuses (a re-pin without a boot receipt) writes the pending gate with that refusal. The live
+  refuses (a re-pin without a boot receipt) writes the pending gate with that refusal.
+  A re-pin ships only from a recorded `spec.repin.trigger` (`security`, `improvement`
+  above +5 % at the paired cell, `repair`, or `operator`); drift alone retires from
+  Discovery with `no_trigger`, and a verified CVSS>7 security boot waits on the
+  `security` class (off by default, never auto-approved). The live
   switch is one boolean per
   gate type in `<state_dir>/gate-autonomy.json`
   (`gate-autonomy.json` wins over `[gates.auto_approve]` defaults, missing entry = true, atomic write,
   malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`
   reads it and flips one type (`gate.autonomy_updated`). The same document's `decision_classes` map
   holds one stable switch per derived class (`post_fit`, `model_download`, `spend`,
-  `container_build`, `failure_triage`, `repin`, `ship_or_retire`, `external_access`, `credentials`,
+  `container_build`, `failure_triage`, `repin`, `security`, `ship_or_retire`, `external_access`, `credentials`,
   `licence`, `ambiguity`):
   `autonomy.decision_class()` derives the class from the gate's requirement kinds first — build is
   `container_build`, download `model_download`, verify/retry `failure_triage` — then its

@@ -137,6 +137,7 @@ class GateDecisionForm(forms.Form):
             ("defer", "defer"),
             ("ship", "ship"),
             ("retire", "retire"),
+            ("retest", "retest"),
             ("other", "other"),
         )
     )

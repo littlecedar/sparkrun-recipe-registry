@@ -963,5 +963,51 @@ class DecisionCardTests(unittest.TestCase):
         self.assertEqual(cards.gate_card(technical)["decision"], [])
 
 
+class RepinDecisionTextTests(unittest.TestCase):
+    """A re-pin card names why: its trigger and delta, or the security ask."""
+
+    def test_a_repin_ship_why_names_the_trigger_and_delta(self) -> None:
+        from autofactory.webdjango import cards
+
+        details = {
+            "recommendation": "ship",
+            "repin": {
+                "trigger": {"kind": "improvement", "ref": "r"},
+                "outcome": {"verdict": "ship", "metric": "performance", "cell": 1,
+                            "delta_pct": 6.6},
+            },
+        }
+        why = cards._decision_why("ship_or_retire", details, "")
+        self.assertIn("improvement", why)
+        self.assertIn("+6.60% at c1", why)
+        # Negative control: the generic sentence names no fabricated evidence.
+        generic = cards._decision_why("ship_or_retire", {"recommendation": "ship"}, "")
+        self.assertNotIn("trigger", generic)
+        self.assertNotIn("6.60", generic)
+
+    def test_the_authorization_card_names_cve_score_and_recipe(self) -> None:
+        from autofactory.webdjango import cards
+
+        details = {
+            "boundary": "security", "decision_kind": "boot",
+            "cves": ["CVE-2024-1111"], "max_cvss": 9.8,
+            "recipe_path": "recipes/x/a.yaml",
+        }
+        why = cards._decision_why("failure_triage", details, "")
+        what = cards._decision_what("failure_triage", details, "ask")
+        for text in (why, what):
+            self.assertIn("CVE-2024-1111", text)
+            self.assertIn("9.8", text)
+            self.assertIn("recipes/x/a.yaml", text)
+
+    def test_retest_verb_has_its_own_sentences(self) -> None:
+        from autofactory.webdjango import cards
+
+        details = {"recommendation": "retest"}
+        self.assertIn("retest", cards._decision_why("ship_or_retire", details, ""))
+        self.assertIn("performance assessment", cards._decision_approve("ship_or_retire", details, "x"))
+        self.assertIn("skip", cards._decision_decline("ship_or_retire", details, False))
+
+
 if __name__ == "__main__":
     unittest.main()

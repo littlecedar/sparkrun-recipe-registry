@@ -616,7 +616,7 @@ class BuildInputs(unittest.TestCase):
                 + tag_only_rules(sweep_tool.FetchError("x", "HTTP 404", 404), tag="gone")
                 + hf_rules("Org/Model", PIN))
             code, report = run_quiet(["--exit-code"], fetch=FakeFetch(rules), root=tmp)
-            self.assertEqual(code, 2)
+            self.assertEqual(code, 1)
             row = [r for r in report["rows"] if r["scope"] == "dockerfile"][0]
             self.assertEqual(row["class"], sweep_tool.BUILD_INPUT_UNRESOLVABLE)
             self.assertIn("ns/img:gone", row["reason"])
@@ -862,7 +862,7 @@ class Apply(unittest.TestCase):
             rules = all_rules([("huggingface.co/api/models/Org/Model",
                                 sweep_tool.FetchError("x", "HTTP 503", 503))])
             code, _report = run_quiet(["--exit-code"], fetch=FakeFetch(rules), root=tmp)
-            self.assertEqual(code, 2)
+            self.assertEqual(code, 1)
 
     def test_tag_naming_no_image_gates_as_2(self):
         # The 2026-11-03 defect: `littlecedar/…:upstream-d854d98-cu130` and
@@ -875,7 +875,7 @@ class Apply(unittest.TestCase):
             rules = all_rules(hf_rules("Org/Model", PIN) + tag_only_rules(
                 sweep_tool.FetchError("x", "HTTP 404", 404), tag="gone"))
             code, report = run_quiet(["--exit-code"], fetch=FakeFetch(rules), root=tmp)
-            self.assertEqual(code, 2)
+            self.assertEqual(code, 1)
             row = [r for r in report["rows"] if r["field"] == "container"][0]
             self.assertEqual(row["class"], sweep_tool.CONTAINER_UNRESOLVABLE)
             self.assertIn("ns/img:gone", row["reason"])

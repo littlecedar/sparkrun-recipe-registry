@@ -156,12 +156,12 @@ class CardCreationTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.db.close()
 
-    def _finding(self, proposed: dict) -> dict:
+    def _finding(self, proposed: dict, *, check_class: str = "A:container-newer-release") -> dict:
         return {
             "key": "k1",
             "finding_id": "k1",
-            "check": "A",
-            "check_class": "A:container-newer-release",
+            "check": check_class.split(":")[0],
+            "check_class": check_class,
             "recipe_path": "recipes/qwen4/arm.yaml",
             "update_kind": "pin",
             "severity": "high",
@@ -170,25 +170,42 @@ class CardCreationTests(unittest.TestCase):
             "reason": "newer digest",
         }
 
-    def test_a_resolved_diff_is_the_card_pin_at_creation(self) -> None:
+    def test_container_drift_lands_no_card(self) -> None:
         res = land_findings(
             self.db,
             [self._finding({"field": "container", "from": OLD_REF, "to": NEW_REF})],
             report_run_id="r1",
             repo_dir=self.repo,
         )
-        item = self.db.get_item(res.landed[0])
-        self.assertEqual(item.spec["repin"], {"pin": PIN})
+        self.assertEqual(res.landed, ())
+        self.assertEqual(res.skipped[0]["reason"], "no trigger")
+        self.assertEqual(self.db.list_items(), [])
 
-    def test_an_unresolved_diff_says_it_needs_an_agent(self) -> None:
+    def test_an_unresolvable_pin_lands_a_repair_trigger(self) -> None:
         res = land_findings(
             self.db,
-            [self._finding({})],
+            [self._finding(
+                {"field": "container", "from": OLD_REF, "to": NEW_REF},
+                check_class="A:container-unresolvable",
+            )],
+            report_run_id="r1",
+            repo_dir=self.repo,
+        )
+        item = self.db.get_item(res.landed[0])
+        self.assertEqual(item.spec["repin"]["pin"], PIN)
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "repair")
+        self.assertEqual(item.spec["repin"]["trigger"]["ref"], "k1")
+
+    def test_an_unresolved_diff_still_needs_an_agent(self) -> None:
+        res = land_findings(
+            self.db,
+            [self._finding({}, check_class="B:model-unresolvable")],
             report_run_id="r1",
             repo_dir=self.repo,
         )
         item = self.db.get_item(res.landed[0])
         self.assertEqual(item.spec["repin"]["preparation"], "agent_resolves_pin")
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "repair")
 
 
 class PreprodPinTests(unittest.TestCase):
@@ -446,7 +463,17 @@ class PerfPairTests(unittest.TestCase):
             recipe_path="recipes/qwen4/repin-arm.yaml",
             stage=Stage.PERFORMANCE_ASSESSMENT,
             status=ItemStatus.RUNNING,
-            spec={"repin": {"pin": PIN}, "workspace_path": str(self.workspace)},
+            spec={
+                "repin": {
+                    "pin": PIN,
+                    "trigger": {
+                        "kind": "improvement",
+                        "ref": "receipt-baseline",
+                        "reason": "operator asks whether the new pin serves faster",
+                    },
+                },
+                "workspace_path": str(self.workspace),
+            },
         )
 
     def _bench(self, tg_by_leg: dict[str, float], score_by_leg: dict[str, float]):
@@ -489,7 +516,7 @@ class PerfPairTests(unittest.TestCase):
         res = self._perf(
             executor,
             self._bench(
-                {"a1": 100.0, "b1": 104.0, "b2": 104.0, "a2": 100.0},
+                {"a1": 106.0, "b1": 100.0, "b2": 100.0, "a2": 106.0},
                 {"a1": 0.80, "b1": 0.82, "b2": 0.82, "a2": 0.80},
             ),
         )

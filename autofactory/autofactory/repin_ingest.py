@@ -355,6 +355,9 @@ def promote_repin_discovery(
         item: Item, pin: dict[str, str], *, needs_nodes: bool
     ) -> tuple[str, str, dict[str, Any]] | None:
         """The checks every executable card must pass; a refusal code or ``None``."""
+        trigger_code = repin.trigger_error(item)
+        if trigger_code:
+            return (trigger_code, repin.trigger_detail(trigger_code), {})
         validation_error: Any = None
         if recipe_validator is not None:
             try:
@@ -528,4 +531,242 @@ def promote_repin_discovery(
             item.id,
             item.recipe_path,
         )
+    return report
+
+
+def _infer_trigger(db: Any, item: Item) -> dict[str, Any] | None:
+    """The trigger the card's own evidence earns, or ``None`` when it earns none.
+
+    A census finding whose pinned ref no longer resolves is a ``repair``; a card
+    whose recorded pair already clears +5 % (or its stated quality floor) earns
+    the ``improvement`` trigger that authorizes its measurement/ship.
+    """
+    spec = _spec(item)
+    finding_class = ""
+    updates = spec.get("updates") if isinstance(spec.get("updates"), dict) else {}
+    deterministic = (
+        updates.get("deterministic")
+        if isinstance(updates.get("deterministic"), dict)
+        else {}
+    )
+    finding_class = str(deterministic.get("check_class") or "")
+    if finding_class.endswith("-unresolvable"):
+        return {
+            "kind": "repair",
+            "ref": str(updates.get("key") or item.id),
+            "reason": f"{finding_class}: the pinned ref no longer resolves",
+        }
+    block = repin.evidence(db, item)
+    probe = {
+        "kind": "improvement",
+        "ref": str(item.id),
+        "reason": "inferred at reconcile from a recorded paired measurement",
+    }
+    outcome = repin.evaluate(db, item, {**block, "trigger": probe})
+    if outcome.verdict != "ship" or outcome.metric not in {"performance", "quality"}:
+        return None
+    refs = list(outcome.receipts) or [str(item.id)]
+    if outcome.metric == "performance" and outcome.delta_pct is not None:
+        reason = (
+            f"{outcome.delta_pct:+.2f}% at c{outcome.cell} clears the "
+            f"{repin.IMPROVEMENT_PCT:g}% threshold"
+        )
+    else:
+        reason = (
+            f"cell {outcome.cell} gained {float(outcome.delta_pct or 0.0):+.3f} over "
+            f"its {float(outcome.noise_floor or 0.0):g} noise floor"
+        )
+    return {"kind": "improvement", "ref": refs, "reason": reason}
+
+
+def _pending_gates(db: Any, item_id: str) -> list[Any]:
+    return [
+        gate
+        for gate in db.list_gates(item_id=item_id)
+        if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
+    ]
+
+
+def retire_repin_card(
+    db: Any,
+    item: Item,
+    *,
+    code: str,
+    detail: str,
+    note: str,
+    trigger: dict[str, Any] | None,
+    actor: str,
+    stamp: float | None = None,
+) -> None:
+    """Close a card the policy never proposes: outcome on the card, gates rejected, event."""
+    stamp = float(stamp) if stamp is not None else datetime.now(timezone.utc).timestamp()
+    current = db.get_item(item.id) or item
+    spec = _spec(current)
+    block = dict(spec.get("repin") or {})
+    block["outcome"] = {
+        "verdict": "retire",
+        "code": code,
+        "detail": detail,
+        "note": note,
+        "at": _iso(stamp),
+        "by": actor,
+        **({"trigger": trigger} if trigger else {}),
+    }
+    spec["repin"] = block
+    db.update_item(item.id, expected_version=current.version, spec=spec, actor=actor)
+    for gate in _pending_gates(db, item.id):
+        db.resolve_gate(gate.id, GateStatus.REJECTED, actor=actor, note=note)
+    current = db.get_item(item.id) or current
+    if current.stage not in _TERMINAL_STAGES and current.status not in _TERMINAL_STATUSES:
+        db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_version=current.version,
+            actor=actor,
+            reason=note[:200],
+            allow_pending_gates=True,
+        )
+    db.append_event(
+        "item",
+        item.id,
+        "item.repin_not_required",
+        actor=actor,
+        payload={
+            "code": code,
+            "note": note,
+            "trigger": trigger,
+            "stage": item.stage.value,
+        },
+    )
+
+
+def reconcile_untriaged(
+    db: Any, *, actor: str = "repin-reconcile", apply: bool = False, now: float | None = None
+) -> dict[str, Any]:
+    """Apply the re-pin policy to every live card: infer or repair, ship, or retire.
+
+    Dry-run by default: ``apply=False`` records every disposition in the report
+    and writes nothing. The tick calls it with ``apply=True`` before promotion,
+    so a card with no trigger never spends a boot; the migration calls it dry
+    first. A card already running finishes its measurement, and inclusion then
+    applies the same rule.
+    """
+    stamp = float(now) if now is not None else datetime.now(timezone.utc).timestamp()
+    report: dict[str, Any] = {"applied": bool(apply), "dispositions": [], "gates": []}
+
+    def disposition(item: Item, name: str, **extra: Any) -> None:
+        report["dispositions"].append(
+            {
+                "item_id": item.id,
+                "stage": item.stage.value,
+                "status": item.status.value,
+                "disposition": name,
+                **{key: value for key, value in extra.items() if value not in ("", None)},
+            }
+        )
+
+    def retire(item: Item, code: str, detail: str, trigger: dict[str, Any] | None,
+               name: str) -> None:
+        outcome = repin.evaluate(db, item, {**repin.evidence(db, item),
+                                            **({"trigger": trigger} if trigger else {})})
+        note = outcome.note()
+        if trigger:
+            note = f"{note}; {trigger.get('kind')} trigger"
+        else:
+            note = f"{note}; no trigger"
+        disposition(item, name, code=code, note=note)
+        if apply:
+            retire_repin_card(db, item, code=code, detail=detail, note=note,
+                         trigger=trigger, actor=actor, stamp=stamp)
+
+    for item in sorted(db.list_items(), key=lambda it: str(it.created_at or "")):
+        if item.kind is not ItemKind.REPIN:
+            continue
+        if item.stage in _TERMINAL_STAGES or item.status in _TERMINAL_STATUSES:
+            continue
+        if item.status is ItemStatus.RUNNING:
+            # A running card finishes; inclusion applies the same rule to its receipt.
+            disposition(item, "running")
+            continue
+        spec = _spec(item)
+        code = repin.trigger_error(spec)
+        trigger = repin.trigger_of(spec)
+        if code:
+            inferred = _infer_trigger(db, item) if code == repin.NO_TRIGGER else None
+            if inferred is None:
+                retire(item, code, repin.trigger_detail(code), trigger,
+                       "retired" if code == repin.NO_TRIGGER else "retired_invalid")
+                continue
+            trigger = inferred
+            disposition(item, "trigger_inferred", trigger=inferred.get("kind"),
+                        detail=inferred.get("reason"))
+            if apply:
+                current = db.get_item(item.id) or item
+                updated = _spec(current)
+                block = dict(updated.get("repin") or {})
+                block["trigger"] = inferred
+                updated["repin"] = block
+                db.update_item(item.id, expected_version=current.version,
+                               spec=updated, actor=actor)
+
+        block = {**repin.evidence(db, item),
+                 **({"trigger": trigger} if trigger else {})}
+        outcome = repin.evaluate(db, item, block)
+        note = outcome.note()
+        record = {
+            "verdict": outcome.verdict,
+            "metric": outcome.metric,
+            "code": outcome.code,
+            "detail": outcome.detail,
+            "note": note,
+            "receipts": list(outcome.receipts),
+            "trigger": trigger,
+            "at": _iso(stamp),
+            "by": actor,
+        }
+        if outcome.verdict == "ship":
+            gate = next(
+                (g for g in _pending_gates(db, item.id)
+                 if g.gate_type is GateType.SHIP_OR_RETIRE),
+                None,
+            )
+            disposition(item, "ship" if gate else "kept_measurement",
+                        code=outcome.code, note=note,
+                        gate=gate.id if gate is not None else "")
+            if apply:
+                current = db.get_item(item.id) or item
+                updated = _spec(current)
+                repin_block = dict(updated.get("repin") or {})
+                repin_block["outcome"] = {**record, "verdict": "ship"}
+                updated["repin"] = repin_block
+                db.update_item(item.id, expected_version=current.version,
+                               spec=updated, actor=actor)
+                if gate is not None:
+                    db.resolve_gate(
+                        gate.id,
+                        GateStatus.APPROVED,
+                        actor=actor,
+                        note=note,
+                        next_item_status=ItemStatus.QUEUED,
+                        details={
+                            "recommendation": "ship",
+                            "repin": {**block, "outcome": record},
+                        },
+                    )
+                    report["gates"].append({"gate_id": gate.id, "decision": "approved"})
+        elif outcome.verdict == "retire":
+            retire(item, outcome.code or repin.NO_MEASURABLE_IMPROVEMENT,
+                   outcome.detail or note, trigger, "retired")
+        elif outcome.verdict == "authorize":
+            needed = repin.authorization_needed(db, item)
+            gate = (
+                repin.open_security_authorization_gate(db, item, needed[0], needed[1], actor=actor)
+                if needed is not None and apply
+                else None
+            )
+            disposition(item, "authorize", code=outcome.code, note=note,
+                        gate=gate.id if gate is not None else "")
+        else:
+            disposition(item, "incomplete", code=outcome.code, detail=outcome.detail)
     return report
