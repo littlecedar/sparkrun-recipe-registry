@@ -57,17 +57,26 @@ SERVE_PATTERN = "dsgb10_rank|dsfront|tensorfold|llama-server|sglang|vllm|python3
 
 @dataclass(frozen=True)
 class FatalLine:
-    """One fatal line an emitter writes, the class a receipt names it by, and its source."""
+    """One fatal line an emitter writes, the class a receipt names it by, and its source.
+
+    ``scope`` is ``"any"`` when the pattern is a literal terminal on its own, and
+    ``"aneda"`` when only the Aneda launcher/engine prints that phrasing: the
+    receipt scan skips an ``aneda`` entry on a run whose recipe says another
+    runtime, and every pattern-only call site (probe grep, streamed daemon) sees
+    the ``any`` entries only.
+    """
 
     cls: str
     pattern: str
     source: str
+    scope: str = "any"
 
 
 # The Aneda fatal vocabulary, one pattern per emitter line, each read out of the
 # emitter in ``source`` (plan step 1). Probe, log daemon and the receipt log scan
 # share it. Nothing here matches routine progress (`req.done`, stats, turn/batch,
-# prefill lines): only a terminal line or an exit the launcher propagates.
+# prefill lines, a backend/version banner): NCCL and CUDA need an error shape on
+# the same line, never the bare name.
 ANEDA_FATAL_LINES: tuple[FatalLine, ...] = (
     FatalLine(
         "WatchdogAbort",
@@ -95,12 +104,19 @@ ANEDA_FATAL_LINES: tuple[FatalLine, ...] = (
         r"traceback \(most recent call last\)",
         "aneda engine/front Python traceback",
     ),
-    FatalLine("EngineStart", r"\bNCCL\b", "aneda engine start (plan section 4)"),
-    FatalLine("EngineStart", r"\bCUDA error\b", "aneda engine start (plan section 4)"),
+    # A healthy serve prints `backend=nccl` and `nccl==2.31.2`; only an error
+    # shape after the name is a terminal (plan section 4).
     FatalLine(
         "EngineStart",
-        r"\brank [0-9]+ .*\b(?:missing|timeout)\b",
+        r"\b(?:NCCL|CUDA)\b[^\n]*\b(?:error|failure|failed|unhandled|timeout|abort|"
+        r"not available|invalid)\b",
+        "aneda engine start (plan section 4)",
+    ),
+    FatalLine(
+        "EngineStart",
+        r"\brank [0-9]+ .*\b(?:missing|timed? out|timeout)\b",
         "aneda rank rendezvous (plan section 4)",
+        scope="aneda",
     ),
 )
 _ANEDA_FATAL_RES = tuple(
@@ -108,22 +124,33 @@ _ANEDA_FATAL_RES = tuple(
 )
 
 
-def fatal_line_match(text: str) -> FatalLine | None:
-    """The one Aneda vocabulary entry this line is fatal under, else None."""
+def fatal_line_match(text: str, *, runtime: str | None = None) -> FatalLine | None:
+    """The vocabulary entry this line is fatal under, else None.
+
+    ``runtime`` is the run's recipe runtime when the caller can read it. An
+    ``aneda``-scoped entry never matches any other runtime; a caller that cannot
+    see the runtime (the streamed daemon, the in-container probe) matches only
+    the ``any`` entries, each of which is a literal terminal on its own.
+    """
+    aneda = str(runtime or "").strip().lower() == "aneda"
     for entry, compiled in _ANEDA_FATAL_RES:
+        if entry.scope == "aneda" and not aneda:
+            continue
         if compiled.search(text):
             return entry
     return None
 
 
 # One shared fatal-evidence pattern: the in-container probe grep, the logging
-# daemon's streamed lines, and the receipt log scan all use it.
+# daemon's streamed lines, and the receipt log scan all use it. Only the
+# runtime-independent entries go in here: a pattern-only call site cannot gate.
 _LEGACY_FATAL_PATTERN = (
     "traceback \\(most recent|notimplementederror|cuda error|received sigquit|"
     "killed|runtimeerror|assertionerror|segmentation fault|out of memory"
 )
 SERVE_FATAL_PATTERN = "|".join(
-    [entry.pattern for entry in ANEDA_FATAL_LINES] + [_LEGACY_FATAL_PATTERN]
+    [entry.pattern for entry in ANEDA_FATAL_LINES if entry.scope == "any"]
+    + [_LEGACY_FATAL_PATTERN]
 )
 SERVE_FATAL_RE = re.compile(SERVE_FATAL_PATTERN, re.IGNORECASE)
 PID_SKIP: tuple[str, ...] = ("pgrep", "boot-watchdog", '"sh -c"', '"sh -s"', "logprefix")

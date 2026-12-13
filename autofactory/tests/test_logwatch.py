@@ -30,7 +30,7 @@ from autofactory.watch.detectors import (
     suppression_reason,
 )
 from autofactory.watch.handler import run_watch
-from autofactory.watchdog import ANEDA_FATAL_LINES
+from autofactory.watchdog import ANEDA_FATAL_LINES, SERVE_FATAL_RE as fatal_re
 from tests.support import make_test_fleet_config
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "logwatch"
@@ -463,7 +463,9 @@ _QUOTED_FATAL = (
     'event=log.line msg="rank 2 missing from the rendezvous after 600s timeout"',
 )
 
-# Routine progress captured from the same serve: never a death.
+# Routine progress captured from the same serve: never a death. The three NCCL
+# lines are verbatim from the healthy Inkling-2-Small TP4 vLLM serve log
+# (receipts/item-a040fb100de4/run-cd474141bffe/legs/a1/..._node_0.log:23-24).
 _ROUTINE_PROGRESS = (
     'ts=2026-12-13T07:51:54.001Z level=info node=spark-d325 rank=0 src=front event=req.done '
     'id=42 reused=467577 prompt=12 tokens=345',
@@ -477,6 +479,19 @@ _ROUTINE_PROGRESS = (
     'chunks=3 tokens=16384',
     'ts=2026-12-13T07:51:54.006Z level=info node=spark-d325 rank=0 src=launcher '
     'event=launcher.log msg="[aneda-launcher] rank 0: front ready on :8000"',
+)
+
+# The healthy serve's own lines, verbatim from disk: the vLLM TP4 log
+# (receipts/item-a040fb100de4/run-cd474141bffe/legs/a1/..._node_0.log:23-24)
+# and the GLM tensorfold log. The private rank address is masked, as tracked
+# files must not carry one (test_tracked_address_hygiene).
+_VLLM_PROGRESS = (
+    '(Worker pid=335) INFO 12-13 12:30:29 [parallel_state.py:1978] world_size=4 rank=0 '
+    'local_rank=0 distributed_init_method=tcp://<addr>:25000 backend=nccl',
+    '(Worker pid=335) INFO 12-13 12:30:53 [pynccl.py:148] vLLM is using nccl==2.31.2',
+    "[tensorfold] all-gathers up to 1024 KiB over RoCE (rank 1 over roceP2p1s0f0+rocep1s0f0; "
+    "rank 2 over roceP2p1s0f0+rocep1s0f0; rank 3 over roceP2p1s0f0+rocep1s0f0; b12x's "
+    "RoCEnante transport), larger ones over NCCL",
 )
 
 
@@ -496,6 +511,22 @@ class FatalVocabularyTests(unittest.TestCase):
                 self.assertIsNone(logs.fatal_line_match(line))
                 self.assertIsNone(logs.classify(line))
 
+    def test_a_healthy_serve_banner_never_matches(self):
+        for line in _VLLM_PROGRESS:
+            with self.subTest(line):
+                self.assertIsNone(fatal_re.search(line), "composite probe pattern matched")
+                self.assertIsNone(logs.fatal_line_match(line))
+                self.assertIsNone(logs.fatal_line_match(line, runtime="vllm"))
+                self.assertIsNone(logs.classify(line, runtime="vllm"))
+                self.assertIsNone(logs.classify(line, runtime="aneda"))
+
+    def test_a_real_nccl_error_still_matches(self):
+        line = '2026-12-13 12:31:10,000 ERROR [engine.py] NCCL error: unhandled system error'
+        hit = logs.classify(line, runtime="vllm")
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertEqual(hit[0], "EngineStart")
+
     def test_the_vocabulary_names_its_classes(self):
         expected = {
             0: "WatchdogAbort",
@@ -504,7 +535,6 @@ class FatalVocabularyTests(unittest.TestCase):
             3: "Fatal",
             5: "EngineStart",
             6: "EngineStart",
-            7: "EngineStart",
         }
         for index, cls in expected.items():
             with self.subTest(_QUOTED_FATAL[index]):
@@ -512,6 +542,15 @@ class FatalVocabularyTests(unittest.TestCase):
                 self.assertIsNotNone(hit)
                 assert hit is not None
                 self.assertEqual(hit[0], cls)
+
+    def test_the_rank_rendezvous_line_is_aneda_scoped(self):
+        line = _QUOTED_FATAL[7]
+        self.assertIsNone(logs.classify(line), "unknown runtime must not guess aneda")
+        self.assertIsNone(logs.classify(line, runtime="vllm"))
+        hit = logs.classify(line, runtime="aneda")
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertEqual(hit[0], "EngineStart")
 
 
 class FatalRunDetectorTests(_DBTestCase):
@@ -597,6 +636,50 @@ class FatalRunRepairTests(_DBTestCase):
         self.assertIn("not open", again.refusal)
         self.assertEqual(self.db.get_stage_run(run.id).error_detail, failed.error_detail)
         self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
+
+
+class RuntimeScopeTests(_DBTestCase):
+    def _run_with(self, runtime: str, text: str) -> None:
+        item = self.db.create_item(
+            item_id=f"item-{runtime}",
+            kind=ItemKind.MODEL,
+            title=f"{runtime} arm",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            recipe_path=f"recipes/{runtime}.yaml",
+        )
+        recipe = self.root / "recipes" / f"{runtime}.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(f"runtime: {runtime}\n", encoding="utf-8")
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=item.stage,
+            attempt=1,
+            runner_kind="ssh_exec",
+            run_id=f"run-{runtime}",
+        )
+        self.receipt(f"run-{runtime}", text=text)
+
+    def test_a_healthy_vllm_boot_is_not_a_fatal_run(self):
+        self._run_with("vllm", "\n".join(_VLLM_PROGRESS) + "\n")
+        snap = logs.collect(self.ctx(), now=time.time())
+        self.assertEqual(snap["runs"]["run-vllm"]["runtime"], "vllm")
+        self.assertEqual(snap["runs"]["run-vllm"]["signatures"], [])
+        self.assertEqual(
+            log_run_fatal({"now": time.time(), "logs": snap, "suppress": False}), []
+        )
+
+    def test_the_rank_rendezvous_line_only_fires_on_aneda(self):
+        self._run_with("vllm", _QUOTED_FATAL[7] + "\n")
+        self.assertEqual(
+            logs.collect(self.ctx(), now=time.time())["runs"]["run-vllm"]["signatures"], []
+        )
+        self._run_with("aneda", _QUOTED_FATAL[7] + "\n")
+        snap = logs.collect(self.ctx(), now=time.time())
+        self.assertEqual(
+            [sig["exception"] for sig in snap["runs"]["run-aneda"]["signatures"]],
+            ["EngineStart"],
+        )
 
 
 if __name__ == "__main__":
