@@ -404,17 +404,22 @@ not know is kept in the file, ignored, warned once and surfaced as `report()["ig
 Inbox panel and `autofactory autonomy` name it), so an older daemon never silently drops a newer
 build's switch, while a known key with a non-boolean value still rejects the document. A gate resolves only
 when its class and its gate type are both on. A re-pin item's `ship_or_retire` card with
-`recommendation=ship` is the `repin` class, off by default. The producer is
+`recommendation=ship` is the `repin` class, on by default. A re-pin needs `spec.repin.trigger`
+(`security`, `improvement` above +5 % at the paired cell, `repair`, or `operator`); drift with no
+trigger retires from Discovery with `no_trigger`, and a verified CVSS>7 security pin waits on the
+operator's `security` authorization before any boot. `repin_ingest.reconcile_untriaged` applies
+this rule to every queued/awaiting card (dry-run by default; `autofactory repin reconcile --apply`). The producer is
 `FactoryDB.open_gate`: for that card it records `details.repin` from what is already on record —
 the item spec's resolved pin diff (`spec.updates.deterministic.proposed_change`), the newest boot
 receipt, a quality axis carrying a `band` (or `quality.not_applicable` with `recorded_by`), and the
 candidate receipt's own `throughput.paired_baseline` (`receipt_id`, `design` = `abba`/`interleaved`,
 `cell`, `tolerance_pct`). `resolve_owner_gates` hands that card to `repin.decide`, which approves
 only a healthy boot receipt whose resolved image/model line carries the new pin, a quality score
-inside its band, and a decode cell inside tolerance of the paired baseline; otherwise it records
-exactly one refusal — `missing_pin_diff`, `missing_boot_receipt`, `boot_unhealthy`,
-`missing_quality_cell`, `quality_regression`, `missing_paired_baseline`,
-`performance_regression` — which the inbox card shows as the reason it is still pending. A
+inside its band, and a decode cell above its paired baseline by the trigger's threshold (or, for a
+security/repair trigger, inside its widened or parity band); otherwise the evaluator records exactly
+one code — `no_trigger`, `no_measurable_improvement`, `no_measurable_quality_improvement`,
+`unverified_security_trigger`, `security_authorization_required`, or one of the evidence codes —
+which the inbox card shows as the reason it is still pending. A
 cross-window comparison is never accepted as a baseline.
 
 All four pieces are produced unattended. The census writes the resolved diff onto the card at

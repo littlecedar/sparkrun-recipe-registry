@@ -393,6 +393,34 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_rev.add_argument("--actor", default="operator", help="Actor recorded on the request")
 
+    # repin
+    p_repin = sub.add_parser("repin", help="Propose a re-pin card or reconcile the live ones")
+    r_sub = p_repin.add_subparsers(dest="r_cmd", required=True)
+    p_rpropose = r_sub.add_parser("propose", help="Propose one re-pin with its trigger")
+    p_rpropose.add_argument("--recipe", required=True, help="Tracked recipe path")
+    p_rpropose.add_argument("--field", default="container", help="The pin's YAML field")
+    p_rpropose.add_argument("--from", dest="pin_from", required=True, help="Old pin value")
+    p_rpropose.add_argument("--to", dest="pin_to", required=True, help="New pin value")
+    p_rpropose.add_argument(
+        "--kind", required=True, choices=["security", "improvement", "repair", "operator"]
+    )
+    p_rpropose.add_argument(
+        "--ref", action="append", default=[],
+        help="CVE/GHSA id (security), receipt id/finding key; repeatable",
+    )
+    p_rpropose.add_argument("--reason", required=True)
+    p_rpropose.add_argument("--title", default="")
+    p_rpropose.add_argument("--lane", default="")
+    p_rpropose.add_argument("--actor", default="operator")
+    p_rreconcile = r_sub.add_parser(
+        "reconcile", help="Apply the re-pin policy to every queued/awaiting re-pin card"
+    )
+    p_rreconcile.add_argument(
+        "--apply", action="store_true",
+        help="write the dispositions; omit for a dry-run that writes nothing",
+    )
+    p_rreconcile.add_argument("--actor", default="operator")
+
     # scheduler
     p_sch = sub.add_parser("scheduler", help="Control scheduler loop")
     sch_sub = p_sch.add_subparsers(dest="sch_cmd", required=True)
@@ -2056,6 +2084,33 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.cmd == "graph":
             _emit(client.request("GET", "/api/graph"), as_json=args.as_json)
+            return 0
+
+        if args.cmd == "repin":
+            if args.r_cmd == "propose":
+                data = client.request(
+                    "POST",
+                    "/api/repin/propose",
+                    body={
+                        "recipe_path": args.recipe,
+                        "field": args.field,
+                        "from": args.pin_from,
+                        "to": args.pin_to,
+                        "kind": args.kind,
+                        "ref": list(args.ref),
+                        "reason": args.reason,
+                        "title": args.title,
+                        "target_lane": args.lane,
+                        "actor": args.actor,
+                    },
+                )
+            else:
+                data = client.request(
+                    "POST",
+                    "/api/repin/reconcile",
+                    body={"apply": bool(args.apply), "actor": args.actor},
+                )
+            _emit(data, as_json=args.as_json)
             return 0
 
         if args.cmd == "gates":

@@ -72,6 +72,14 @@ class RepinEvidenceTests(unittest.TestCase):
                         },
                     },
                 },
+                "repin": {
+                    "pin": {"field": "container", "from": OLD_REF, "to": NEW_REF},
+                    "trigger": {
+                        "kind": "improvement",
+                        "ref": "receipt-baseline",
+                        "reason": "operator asks whether the new pin serves faster",
+                    },
+                },
             }
         return self.db.create_item(
             kind=ItemKind.REPIN,
@@ -107,7 +115,7 @@ class RepinEvidenceTests(unittest.TestCase):
             }
         }
 
-    def _paired_candidate(self, baseline_id: str, tg: float = 98.0) -> dict:
+    def _paired_candidate(self, baseline_id: str, tg: float = 106.0) -> dict:
         return {
             "cells": [_cell(1, tg)],
             "paired_baseline": {
@@ -158,7 +166,7 @@ class RepinEvidenceTests(unittest.TestCase):
         self.assertIn(repin.REPIN_CLASS, DECISION_CLASSES)
         self.assertTrue(default_decision_classes()[repin.REPIN_CLASS])
         self.assertTrue(DECISION_CLASSES[repin.REPIN_CLASS]["executable"])
-        self.assertIn("owner's rule", DECISION_CLASSES[repin.REPIN_CLASS]["note"])
+        self.assertIn("trigger", DECISION_CLASSES[repin.REPIN_CLASS]["note"])
 
     def test_producer_records_the_evidence_and_the_class_is_derived(self) -> None:
         _, gate = self._fully_evidenced()
@@ -218,7 +226,7 @@ class RepinEvidenceTests(unittest.TestCase):
 
     def test_class_on_and_missing_pin_diff_is_rejected(self) -> None:
         item, gate = self._fully_evidenced(pin=False)
-        self._assert_rejected(gate, repin.MISSING_PIN_DIFF)
+        self._assert_rejected(gate, repin.NO_TRIGGER)
 
     # -- one test per refusal reason ---------------------------------------
 
@@ -337,7 +345,7 @@ class RepinEvidenceTests(unittest.TestCase):
             item.id,
             measured=True,
             throughput={
-                "cells": _rate(9.2),
+                "cells": _rate(10.1),
                 "paired_baseline": {
                     "receipt_id": baseline.id,
                     "design": "abba",
@@ -389,9 +397,9 @@ class RepinEvidenceTests(unittest.TestCase):
         resolved = self.db.get_gate(gate2.id)
         self.assertEqual(resolved.status, GateStatus.REJECTED)
         self.assertEqual(
-            resolved.details["repin"]["refusal"]["code"], repin.PERFORMANCE_REGRESSION
+            resolved.details["repin"]["refusal"]["code"], repin.NO_MEASURABLE_IMPROVEMENT
         )
-        self.assertIn("req/s", resolved.details["repin"]["refusal"]["detail"])
+        self.assertIn("short of", resolved.details["repin"]["refusal"]["detail"])
 
     def test_performance_regression_refuses(self) -> None:
         item = self._item()
@@ -406,7 +414,7 @@ class RepinEvidenceTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"}
         )
-        self._assert_rejected(gate, repin.PERFORMANCE_REGRESSION)
+        self._assert_rejected(gate, repin.NO_MEASURABLE_IMPROVEMENT)
 
 
 if __name__ == "__main__":

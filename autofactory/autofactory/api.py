@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, gates, gc, roles, spend
+from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, gates, gc, repin, repin_ingest, roles, spend
 from autofactory import fenceworkload
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
@@ -1202,6 +1202,12 @@ class FactoryAPI:
                         "an item admitted at `verifying` needs "
                         "spec.support.verification_boot with a recipe_path or legs"
                     )
+            if ItemKind(data.get("kind", "model")) is ItemKind.REPIN:
+                trigger_code = repin.trigger_error(spec_payload)
+                if trigger_code:
+                    raise ValueError(
+                        f"a re-pin item needs a trigger: {repin.trigger_detail(trigger_code)}"
+                    )
             item = self.db.create_item(
                 kind=ItemKind(data.get("kind", "model")),
                 title=str(data["title"]),
@@ -1224,6 +1230,57 @@ class FactoryAPI:
                 actor=str(data.get("actor", "operator")),
             )
             return APIResponse(201, {"item": item.to_dict()})
+
+        if method == "POST" and path == "/api/repin/propose":
+            kind = str(data.get("kind") or "operator").strip().lower()
+            ref = data.get("ref")
+            refs = [str(r).strip() for r in ref] if isinstance(ref, list) else [str(ref or "").strip()]
+            pin = {
+                "field": str(data.get("field") or "container").strip(),
+                "from": str(data.get("from") or "").strip(),
+                "to": str(data.get("to") or "").strip(),
+            }
+            spec = {
+                "repin": {
+                    "pin": pin,
+                    "trigger": {
+                        "kind": kind,
+                        "ref": refs[0] if len(refs) == 1 else [r for r in refs if r],
+                        "reason": str(data.get("reason") or "").strip(),
+                    },
+                }
+            }
+            code = repin.trigger_error(spec)
+            if code:
+                raise ValueError(f"cannot propose this re-pin: {repin.trigger_detail(code)}")
+            if not pin["from"] or not pin["to"] or pin["from"] == pin["to"]:
+                raise ValueError("a proposal needs a resolved old -> new pin")
+            recipe = str(data.get("recipe_path") or "").strip()
+            if not recipe or not (Path(self.repo_dir) / recipe).is_file():
+                raise ValueError(f"recipe_path is not a tracked recipe: {recipe!r}")
+            lane = str(data.get("target_lane") or "").strip()
+            if not lane and "/" in recipe:
+                lane = recipe.split("/")[1]
+            item = self.db.create_item(
+                kind=ItemKind.REPIN,
+                title=str(data.get("title") or f"re-pin {recipe}")[:200],
+                recipe_path=recipe,
+                target_lane=lane,
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+                source=ItemSource.OPERATOR,
+                spec=spec,
+                actor=str(data.get("actor", "operator")),
+            )
+            return APIResponse(201, {"item": item.to_dict()})
+
+        if method == "POST" and path == "/api/repin/reconcile":
+            report = repin_ingest.reconcile_untriaged(
+                self.db,
+                actor=str(data.get("actor") or "operator"),
+                apply=bool(data.get("apply", False)),
+            )
+            return APIResponse(200, report)
 
         # ---- Lanes ----
         if method == "GET" and path == "/api/lanes":
@@ -1806,6 +1863,7 @@ class FactoryAPI:
                 "defer",
                 "ship",
                 "retire",
+                "retest",
             }:
                 decision_map = {
                     "approve": GateStatus.APPROVED,
@@ -1817,11 +1875,22 @@ class FactoryAPI:
                 if gate is None:
                     raise NotFoundError(f"gate not found: {gate_id!r}")
                 extra_details: dict[str, Any] | None = None
-                if verb == "approve" and gate.details.get("retest_cap_exhausted"):
+                if verb in {"approve", "retest"} and gate.details.get("retest_cap_exhausted"):
                     raise ConflictError(
                         "retest budget is spent for this item; choose ship or retire explicitly"
                     )
-                if verb in {"ship", "retire"}:
+                if verb == "retest":
+                    # An explicit retest keeps the recommendation the inclusion
+                    # agent recorded; the item requeues for its own assessment.
+                    if gate.gate_type is not GateType.SHIP_OR_RETIRE:
+                        raise ValueError(
+                            "decision 'retest' only applies to ship_or_retire gates"
+                        )
+                    if str(gate.details.get("recommendation") or "").strip().lower() != "retest":
+                        raise ConflictError("gate carries no retest recommendation")
+                    decision = GateStatus.APPROVED
+                    extra_details = {"recommendation": "retest"}
+                elif verb in {"ship", "retire"}:
                     # The operator overrides the inclusion recommendation on the
                     # gate; the runtime then publishes the matching PR.
                     if gate.gate_type is not GateType.SHIP_OR_RETIRE:

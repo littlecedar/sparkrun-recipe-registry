@@ -691,7 +691,10 @@ class PipelineStagesTests(unittest.TestCase):
         item = self.db.create_item(
             kind=ItemKind.REPIN,
             title="Repin sglang image",
-            spec={"repin": {"pin": {"field": "container", "from": old_ref, "to": new_ref}}},
+            spec={"repin": {
+                "pin": {"field": "container", "from": old_ref, "to": new_ref},
+                "trigger": {"kind": "improvement", "ref": "receipt", "reason": "paired win"},
+            }},
             stage=Stage.FIT_ASSESSMENT,
             status=ItemStatus.RUNNING,
         )

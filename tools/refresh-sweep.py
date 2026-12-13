@@ -14,10 +14,13 @@ What it answers, per pin:
   (`DEFAULT_REVISION =`, `*_REVISION` with its `*_REPO`/`*_MODEL` partner,
   `OVERLAY_REVISION`, `hf download … --revision`).  Stale is split into weights
   vs docs by the *unified diff* of `…/compare/{pin}..main`, because a template
-  or README commit is not a reason to re-boot an arm.
+  or README commit is not a reason to re-boot an arm: `model-stale-docs` is
+  report-only, while a weights change gates.
 * **containers** — recipe `container:` refs against Docker Hub and ghcr; a tag
-  whose resolved digest moved is `container-newer-release` and is the only
-  thing `--apply` will rewrite.  A tag without a digest is `container-floating`
+  whose resolved digest moved is `container-newer-release`, report-only (printed
+  with both digests) because a newer release is not a reason to re-pin: the
+  owner rule is a security fix or a measured serve improvement.  A tag without
+  a digest is `container-floating`
   (the tie-break a re-push destroys) and is never auto-resolved — unless its
   registry does not have the tag at all, which is `container-unresolvable`
   (a tag naming no image cannot boot).  A registry that cannot answer leaves
@@ -90,8 +93,21 @@ CLASSES = (
     BUILD_INPUT_STALE, BUILD_INPUT_UNRESOLVABLE,
     STALE_ACCEPTANCE,
 )
-#: `*-current` is the only non-drift suffix, so `stale-acceptance` gates too.
-DRIFT_CLASSES = frozenset(c for c in CLASSES if not c.endswith("-current"))
+#: Report-only classes: a moved release digest and a docs-only model change
+#: cannot improve served performance, so they are printed for the operator and
+#: gate nothing (owner rule 2026-12-13: a re-pin needs a security fix or a
+#: measured serve improvement).
+REPORT_ONLY_CLASSES = frozenset({CONTAINER_NEWER_RELEASE, MODEL_STALE_DOCS})
+#: `*-current` is the only clean suffix, so `stale-acceptance` gates too. The
+#: report-only classes are deliberately absent: no exit-1 gate, no finding, no
+#: check-G signal.
+DRIFT_CLASSES = frozenset(
+    c
+    for c in CLASSES
+    if not c.endswith("-current") and c not in REPORT_ONLY_CLASSES
+)
+#: Classes an `--accept-file` hold may name: every classifying one, report-only included.
+ACCEPTABLE_CLASSES = frozenset(c for c in CLASSES if not c.endswith("-current"))
 
 #: A changed file with one of these suffixes means the weights moved.
 WEIGHTS_RE = re.compile(
@@ -928,9 +944,9 @@ def load_accept_file(path):
         if missing:
             raise SweepError(f"--accept-file {path}: entry {index} is missing "
                              f"{', '.join(missing)}")
-        if entry["class"] not in DRIFT_CLASSES:
+        if entry["class"] not in ACCEPTABLE_CLASSES:
             raise SweepError(f"--accept-file {path}: entry {index} names class "
-                             f"{entry['class']!r}, which is not a drift class")
+                             f"{entry['class']!r}, which is not a classifying class")
         try:
             re.compile(entry["ref"])
         except re.error as exc:
@@ -1059,18 +1075,28 @@ def sweep(root, fetcher, only_recipe=None, lane=None, accept_entries=None):
     for row in rows:
         counts[row["class"]] = counts.get(row["class"], 0) + 1
     gated = [r for r in rows if r["class"] in DRIFT_CLASSES and not r.get("accepted")]
+    report_only = {
+        cls: sum(
+            1
+            for r in rows
+            if r["class"] == cls and not r.get("accepted")
+        )
+        for cls in sorted(REPORT_ONLY_CLASSES)
+    }
     return {
         "rows": rows,
         "counts": counts,
         "llama_cpp": llama,
         "warnings": warnings,
         "gated": [r["class"] for r in gated],
+        "report_only": report_only,
         "totals": {
             "recipes": len(recipes),
             "model_pins": models,
             "container_pins": sum(1 for r in rows if r["field"] == "container"),
             "build_inputs": sum(1 for r in rows if r["scope"] in ("dockerfile", "llama_cpp")),
             "accepted": sum(1 for r in rows if r.get("accepted")),
+            "report_only": sum(report_only.values()),
         },
     }
 
@@ -1235,11 +1261,17 @@ def summary(report, exit_code=None):
     drift = [r for r in report["rows"]
              if r["class"] in DRIFT_CLASSES and not r.get("accepted")]
     accepted = [r for r in report["rows"] if r.get("accepted")]
+    report_only = [r for r in report["rows"]
+                   if r["class"] in REPORT_ONLY_CLASSES and not r.get("accepted")]
     unresolvable = [r for r in drift if r["class"].endswith("-unresolvable")]
     lines += ["", f"drift: {len(drift)} row(s); unresolvable: {len(unresolvable)}"
-                  f"; accepted holds: {len(accepted)}"]
+                  f"; accepted holds: {len(accepted)}"
+                  f"; report-only: {len(report_only)}"]
     for row in drift:
         lines.append(f"  {row['class']:<22} {row['path']}:{row['field']}  "
+                     f"{row['pinned'] or '-'} -> {row['observed'] or '-'}  {row['reason']}")
+    for row in report_only:
+        lines.append(f"  report-only {row['class']:<11} {row['path']}:{row['field']}  "
                      f"{row['pinned'] or '-'} -> {row['observed'] or '-'}  {row['reason']}")
     for row in accepted:
         lines.append(f"  accepted {row['class']:<14} {row['path']}:{row['field']}  "
@@ -1272,10 +1304,13 @@ def markdown(report, exit_code=None):
     drift = [r for r in report["rows"]
              if r["class"] in DRIFT_CLASSES and not r.get("accepted")]
     accepted = [r for r in report["rows"] if r.get("accepted")]
+    report_only = [r for r in report["rows"]
+                   if r["class"] in REPORT_ONLY_CLASSES and not r.get("accepted")]
     out = [f"# Pin refresh sweep — {_iso()}", "",
            f"{totals['recipes']} recipes, {totals['model_pins']} model pins, "
            f"{totals['container_pins']} container pins, {totals['build_inputs']} build inputs; "
-           f"**{len(drift)} drift row(s)**, {len(accepted)} accepted hold(s)"
+           f"**{len(drift)} drift row(s)**, {len(accepted)} accepted hold(s), "
+           f"{len(report_only)} report-only row(s)"
            + (f", exit {exit_code}" if exit_code is not None else "") + ".", ""]
 
     def table(rows):
@@ -1288,6 +1323,12 @@ def markdown(report, exit_code=None):
         return lines
 
     out += (table(drift) if drift else ["No drift class present."]) + [""]
+    if report_only:
+        out += ["## Report-only (no re-pin proposal, no gate)", "",
+                "A moved release digest and a docs-only model change cannot improve "
+                "a served arm's performance: they are printed for review and never "
+                "become a re-pin item or a gating row.", ""]
+        out += table(report_only) + [""]
     if accepted:
         out += ["## Accepted holds (reported, not gating)", "",
                 "| class | arm | field | pinned | since | reason |",
@@ -1448,16 +1489,20 @@ def run(argv, fetch=None, root=None):
             report["counts"] = {}
             for row in report["rows"]:
                 report["counts"][row["class"]] = report["counts"].get(row["class"], 0) + 1
+            report["report_only"] = {
+                cls: sum(
+                    1
+                    for r in report["rows"]
+                    if r["class"] == cls and not r.get("accepted")
+                )
+                for cls in sorted(REPORT_ONLY_CLASSES)
+            }
+            report["totals"]["report_only"] = sum(report["report_only"].values())
             report["only"] = only
 
         gated = [r for r in report["rows"]
                  if r["class"] in DRIFT_CLASSES and not r.get("accepted")]
-        unresolvable = [r for r in gated if r["class"].endswith("-unresolvable")]
-        code = 0
-        if unresolvable:
-            code = 2
-        elif gated and args.exit_code:
-            code = 1
+        code = 1 if gated and args.exit_code else 0
         report["gated"] = [r["class"] for r in gated]
         report["exit_code"] = code
 

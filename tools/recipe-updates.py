@@ -342,9 +342,8 @@ def _row_findings(report: dict[str, Any], plan: dict[str, tuple[str, str]],
 
 
 def check_a_container_tag_drift(ctx: dict[str, Any], *_: Any) -> dict[str, Any]:
-    """A: a container tag resolving to a new digest, a floating or a dead tag."""
+    """A: a floating or dead container tag; a newer release is report-only."""
     plan = {
-        sweep.CONTAINER_NEWER_RELEASE: ("high", "pin"),
         sweep.CONTAINER_FLOATING: ("normal", "pin"),
         sweep.CONTAINER_TAG_RETIRED: ("low", "pin"),
         sweep.CONTAINER_UNRESOLVABLE: ("normal", "pin"),
@@ -358,10 +357,9 @@ def check_a_container_tag_drift(ctx: dict[str, Any], *_: Any) -> dict[str, Any]:
 
 
 def check_b_model_revision_drift(ctx: dict[str, Any], *_: Any) -> dict[str, Any]:
-    """B: a model pin behind its Hub head; docs-only changes stay low."""
+    """B: a model pin behind its Hub head; a docs-only change is report-only."""
     plan = {
         sweep.MODEL_STALE_WEIGHTS: ("high", "pin"),
-        sweep.MODEL_STALE_DOCS: ("low", "pin"),
         sweep.MODEL_UNPINNED: ("normal", "pin"),
         sweep.MODEL_UNRESOLVABLE: ("normal", "pin"),
     }
@@ -736,7 +734,11 @@ def _declared_cves(text: str) -> list[str]:
 
 def check_h_security_declaration(ctx: dict[str, Any], findings: list[dict[str, Any]] | None = None,
                                  *_: Any) -> dict[str, Any]:
-    """H: carry each recipe's declared CVE patch onto its findings; never fetches."""
+    """H: carry each recipe's declared CVE patch onto its findings; never fetches.
+
+    The carried declaration widens a re-pin's security band; it never creates a
+    trigger. Only a feed-supplied ``security_trigger`` may propose one.
+    """
     declared: dict[str, list[str]] = {}
     for path in sorted(ctx["recipes"]):
         cves = _declared_cves(_read(ctx["root"], path))

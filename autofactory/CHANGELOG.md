@@ -9,6 +9,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Re-pin proposals now require recorded evidence: `spec.repin.trigger` is one of `security`,
+  `improvement`, `repair` or `operator`, and one evaluator (`repin.evaluate`) ships a security fix
+  inside its verified band, a measured +5 % serve (or paired quality) improvement, or a repair at
+  parity. Drift alone is report-only in the sweep and retires with `no_trigger`; a CVSS>7 security
+  boot waits on the operator's plain-language authorization. `autofactory repin propose` creates a
+  triggered card and `autofactory repin reconcile [--apply]` applies the policy to live cards.
+
 - A recipe fence that records a `port` derives its evidence from the endpoint instead of the task
   row: `curl -fsS --max-time 5 http://<first fence host>:<port>/v1/models` for health, and a gone
   probe that prints `endpoint answers` (so the stop path sees a holder) and exits 0 silently only

@@ -2664,5 +2664,76 @@ class RecipeFenceAPITests(unittest.TestCase):
         self.assertIn("recipe-mixed", resp.body["detail"])
 
 
+class RepinProposalAPI(unittest.TestCase):
+    """A re-pin enters through the trigger gate; propose is its operator path."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        (self.root / "recipes" / "x").mkdir(parents=True)
+        (self.root / "recipes" / "x" / "a.yaml").write_text("model: org/m\n")
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        self.api = FactoryAPI(self.db, repo_dir=self.root)
+
+    def _propose(self, **overrides: object):
+        body = {
+            "recipe_path": "recipes/x/a.yaml",
+            "field": "container",
+            "from": "ns/img:t@sha256:" + "0" * 64,
+            "to": "ns/img:t@sha256:" + "1" * 64,
+            "kind": "improvement",
+            "ref": ["rcpt-baseline"],
+            "reason": "the paired cell is expected to clear the threshold",
+        }
+        body.update(overrides)
+        return self.api.handle("POST", "/api/repin/propose", body)
+
+    def test_an_untriggered_repin_item_is_400(self) -> None:
+        resp = self.api.handle(
+            "POST", "/api/items",
+            {"kind": "repin", "title": "pin drift", "recipe_path": "recipes/x/a.yaml", "spec": {}},
+        )
+        self.assertEqual(resp.status, 400)
+        self.assertIn("trigger", resp.body["detail"])
+        self.assertEqual(self.db.list_items(), [])
+
+    def test_propose_creates_a_triggered_operator_card(self) -> None:
+        resp = self._propose()
+        self.assertEqual(resp.status, 201, resp.body)
+        item = self.db.get_item(resp.body["item"]["id"])
+        self.assertEqual(item.kind, ItemKind.REPIN)
+        self.assertEqual(item.source, ItemSource.OPERATOR)
+        self.assertEqual(item.stage, Stage.FIT_ASSESSMENT)
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "improvement")
+        self.assertEqual(item.spec["repin"]["pin"]["to"], "ns/img:t@sha256:" + "1" * 64)
+
+    def test_propose_refuses_a_malformed_security_ref(self) -> None:
+        resp = self._propose(kind="security", ref=["not-a-cve"])
+        self.assertEqual(resp.status, 400)
+        self.assertEqual(self.db.list_items(), [])
+
+    def test_the_cli_parser_carries_the_propose_fields(self) -> None:
+        from autofactory import cli
+
+        args = cli.build_parser().parse_args([
+            "repin", "propose", "--recipe", "recipes/x/a.yaml",
+            "--from", "a@sha256:" + "0" * 64, "--to", "a@sha256:" + "1" * 64,
+            "--kind", "operator", "--ref", "https://example.invalid/notes",
+            "--reason", "release notes name a perf fix",
+        ])
+        self.assertEqual(args.cmd, "repin")
+        self.assertEqual(args.r_cmd, "propose")
+        self.assertEqual(args.ref, ["https://example.invalid/notes"])
+
+    def test_the_cli_parser_defaults_reconcile_to_dry_run(self) -> None:
+        from autofactory import cli
+
+        args = cli.build_parser().parse_args(["repin", "reconcile"])
+        self.assertFalse(args.apply)
+
+
 if __name__ == "__main__":
     unittest.main()

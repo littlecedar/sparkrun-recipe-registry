@@ -286,6 +286,7 @@ def _card(
     kicker: str = "",
     ask: str = "",
     decision: Iterable[dict[str, str]] = (),
+    retest: bool = False,
     tone: str = "",
     progress: dict[str, Any] | None = None,
     effort: dict[str, Any] | None = None,
@@ -315,6 +316,7 @@ def _card(
         # The operator's first screen: what, why now, approve effect, risk,
         # decline, expiry, link. Everything else stays in the collapsed body.
         "decision": list(decision),
+        "retest": bool(retest),
         "tone": tone,
         "progress": progress,
         "effort": effort,
@@ -874,7 +876,42 @@ def _decision_commands(details: dict[str, Any]) -> list[str]:
 
 def _recommendation(details: dict[str, Any]) -> str:
     value = str(details.get("recommendation") or "").strip().lower()
-    return value if value in {"ship", "retire"} else ""
+    return value if value in {"ship", "retire", "retest"} else ""
+
+
+def _repin_evidence_sentence(details: dict[str, Any]) -> str:
+    """What a re-pin's trigger and outcome measured, in one plain sentence."""
+    block = details.get("repin") if isinstance(details.get("repin"), dict) else {}
+    trigger = block.get("trigger") if isinstance(block.get("trigger"), dict) else {}
+    outcome = block.get("outcome") if isinstance(block.get("outcome"), dict) else {}
+    if not trigger:
+        return ""
+    kind = str(trigger.get("kind") or "").strip().lower()
+    cell = outcome.get("cell")
+    delta = outcome.get("delta_pct")
+    if kind == "security":
+        cves = ", ".join(str(ref) for ref in trigger.get("ref") or []) or "a verified CVE"
+        measured = (
+            f" and the boot measured {float(delta):+.2f}% at c{cell}"
+            if isinstance(delta, (int, float)) else ""
+        )
+        return f"a security trigger patches {cves}{measured}."
+    if kind in {"improvement", "operator"}:
+        metric = str(outcome.get("metric") or "")
+        if metric == "quality" and isinstance(delta, (int, float)):
+            return (
+                f"the {kind} trigger gained {float(delta):+.3f} on quality cell "
+                f"`{cell}`, above its stated noise floor."
+            )
+        if isinstance(delta, (int, float)):
+            return (
+                f"the {kind} trigger measured {float(delta):+.2f}% at c{cell} "
+                "against its paired baseline."
+            )
+        return f"an {kind} trigger authorizes this measurement."
+    if kind == "repair":
+        return "a repair trigger restores a pin that no longer resolves, at parity."
+    return ""
 
 
 def _decision_what(gate_type: str, details: dict[str, Any], ask: str) -> str:
@@ -894,6 +931,12 @@ def _decision_what(gate_type: str, details: dict[str, Any], ask: str) -> str:
     if boundary == "structural_change":
         stored = str(details.get("on_approval") or "").strip()
         return stored or "Apply the reviewed factory code changeset."
+    if boundary == "security":
+        cves = ", ".join(str(cve) for cve in details.get("cves") or []) or "a security patch"
+        score = details.get("max_cvss")
+        where = str(details.get("recipe_path") or "the recipe")
+        at = f" (CVSS {float(score):g})" if isinstance(score, (int, float)) else ""
+        return f"Authorize booting `{where}` to verify {cves}{at}."
     if boundary and gate_type == "failure_triage":
         return {
             "spend": "Commit the spend the failed step needs.",
@@ -975,6 +1018,15 @@ def _decision_why(gate_type: str, details: dict[str, Any], skip: str) -> str:
             "A factory code change is a structural change no agent applies on its own, "
             "even after an independent review."
         )
+    if boundary == "security":
+        cves = ", ".join(str(cve) for cve in details.get("cves") or []) or "a security patch"
+        score = details.get("max_cvss")
+        where = str(details.get("recipe_path") or "the recipe")
+        at = f" (CVSS {float(score):g})" if isinstance(score, (int, float)) else ""
+        return (
+            f"`{where}` carries a security fix for {cves}{at}; booting candidate "
+            "code that patches it is your plain-language decision."
+        )
     decision_kind = str(details.get("decision_kind") or "").lower()
     if gate_type == "asset_acquisition":
         steps = _ask_steps(details, limit=3)
@@ -1008,7 +1060,18 @@ def _decision_why(gate_type: str, details: dict[str, Any], skip: str) -> str:
         return "No agent may commit fleet money, so this spend needs your authority."
     if gate_type == "ship_or_retire":
         recommendation = _recommendation(details)
+        if recommendation == "retest":
+            return (
+                "The factory recommends retest — another measurement run on the same "
+                "pin — instead of shipping or retiring; only you can approve that."
+            )
         if recommendation:
+            evidence = _repin_evidence_sentence(details)
+            if evidence:
+                return (
+                    f"The factory recommends “{recommendation}”: {evidence} Publishing "
+                    "a registry change still needs your authority."
+                )
             return (
                 f"The factory recommends “{recommendation}”, but changing what the "
                 "registry ships needs your authority."
@@ -1045,6 +1108,10 @@ def _decision_approve(gate_type: str, details: dict[str, Any], what: str) -> str
         effect = {
             "ship": "The promotion PR merges and the item is marked done.",
             "retire": "The attic PR merges and the item is retired.",
+            "retest": (
+                "The item re-runs its performance assessment on the same pin; "
+                "nothing ships or retires."
+            ),
         }.get(recommendation, "The chosen outcome is published to the registry.")
     elif gate_type == "post_fit":
         effect = "The item moves to pre-production and the build work starts."
@@ -1062,6 +1129,8 @@ def _decision_approve(gate_type: str, details: dict[str, Any], what: str) -> str
         )
     elif gate_type == "license_unlock" or boundary in {"licence", "license"}:
         effect = "The license is recorded as accepted and the item continues."
+    elif boundary == "security":
+        effect = "The security authorization is recorded and the boot proceeds."
     elif boundary == "external_access":
         effect = "The factory makes the outside request for this step, then the item resumes."
     elif boundary == "credentials":
@@ -1108,7 +1177,11 @@ def _decision_risk(gate_type: str, details: dict[str, Any]) -> str:
     if gate_type == "ship_or_retire":
         if recommendation == "retire":
             return "Retiring closes this work for good; nothing from it reaches the registry."
+        if recommendation == "retest":
+            return "A retest spends fleet time on another measurement; it publishes nothing."
         return "Shipping publishes the change to the registry, for everyone who pulls it."
+    if boundary == "security":
+        return "Declining leaves the pin unbooted and its security fix unverified."
     if gate_type == "license_unlock" or boundary in {"licence", "license"}:
         return "Accepting the license is recorded against this item; its usage terms then apply to you."
     if _carries_build(details):
@@ -1136,6 +1209,13 @@ def _decision_decline(
 ) -> str:
     if gate_type == "ship_or_retire":
         recommendation = _recommendation(details)
+        if recommendation == "retest":
+            text = "Declining skips the retest; nothing ships or retires."
+            if reject_retires is True:
+                text += " This gate is the item's last blocker, so rejecting retires the item for good."
+            elif reject_retires is False:
+                text += " Rejecting closes this gate only; another gate or blocker still holds the item."
+            return text
         return {
             "ship": "Declining means retiring instead — the work closes for good.",
             "retire": "Declining means shipping instead — the change publishes to the registry.",
@@ -1143,6 +1223,11 @@ def _decision_decline(
             recommendation,
             "Declining leaves the work where it is; nothing ships or retires.",
         )
+    if _decision_boundary(details) == "security":
+        text = "Declining leaves the pin unbooted; nothing ships or retires."
+        if reject_retires is True:
+            text += " This gate is the item's last blocker, so rejecting retires the item for good."
+        return text
     stored = str(details.get("on_decline") or "").strip()
     text = stored or DEFAULT_ON_DECLINE
     if reject_retires is True:
@@ -2480,6 +2565,9 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
         kicker=kicker,
         ask=ask,
         decision=decision_rows(gate) if card_class == "owner" else [],
+        retest=card_class == "owner"
+        and gate_type == "ship_or_retire"
+        and _recommendation(details) == "retest",
         tone=tone,
         progress=stage_progress(
             item.get("stage") or details.get("stage"),

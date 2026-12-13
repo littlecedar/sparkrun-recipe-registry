@@ -3227,6 +3227,18 @@ class FactoryScheduler:
         if not class_on:
             return
         try:
+            reconciled = repin_ingest.reconcile_untriaged(
+                self._db, actor="repin-reconcile", apply=True, now=self._clock()
+            )
+            if reconciled["dispositions"]:
+                LOGGER.info(
+                    "repin reconcile: %d disposition(s), %d gate(s)",
+                    len(reconciled["dispositions"]),
+                    len(reconciled["gates"]),
+                )
+        except Exception:  # noqa: BLE001 - one bad card must not stop the tick
+            LOGGER.exception("repin reconcile pass failed")
+        try:
             allowance = (
                 int(self._retest_allowance_fn())
                 if self._retest_allowance_fn is not None

@@ -58,7 +58,14 @@ class IngestTests(unittest.TestCase):
                 },
                 "evidence": [{"as_of": as_of}],
             },
-            "repin": {"pin": {"field": "container", "from": OLD_REF, "to": new}},
+            "repin": {
+                "pin": {"field": "container", "from": OLD_REF, "to": new},
+                "trigger": {
+                    "kind": "improvement",
+                    "ref": "receipt-baseline",
+                    "reason": "the paired cell is expected to clear the threshold",
+                },
+            },
         }
         if preparation:
             spec["repin"] = {"preparation": preparation}
@@ -434,7 +441,7 @@ class IngestTests(unittest.TestCase):
         row = report["refused"][0]
         self.assertEqual((row["ceiling"], row["value"], row["source"]), ("max_in_flight", 1, "default"))
 
-    def test_land_findings_copies_the_census_security_declaration(self) -> None:
+    def test_land_findings_carries_the_declaration_without_triggering(self) -> None:
         finding = {
             "key": "k-sec",
             "finding_id": "k-sec",
@@ -449,13 +456,15 @@ class IngestTests(unittest.TestCase):
             "reason": "newer digest",
         }
         landed = land_findings(self.db, [finding], report_run_id="r1", repo_dir=self.repo)
-        item = self.db.get_item(landed.landed[0])
-        self.assertEqual(item.spec["security"], {"cves": ["CVE-2024-1111"]})
+        # A declared CVE widens a band; it never creates a proposal.
+        self.assertEqual(landed.landed, ())
+        self.assertEqual(landed.skipped[0]["reason"], "no trigger")
+        self.assertEqual(self.db.list_items(), [])
 
-    def test_a_census_finding_lands_and_is_promoted(self) -> None:
+    def test_a_feed_security_trigger_lands_a_repin_card(self) -> None:
         finding = {
-            "key": "k1",
-            "finding_id": "k1",
+            "key": "k-sec",
+            "finding_id": "k-sec",
             "check": "A",
             "check_class": "A:container-newer-release",
             "recipe_path": "recipes/qwen4/a.yaml",
@@ -463,7 +472,26 @@ class IngestTests(unittest.TestCase):
             "severity": "high",
             "evidence": {"pinned": OLD_REF, "observed": NEW_A, "as_of": "2026-12-09T00:00:00Z"},
             "proposed_change": {"field": "container", "from": OLD_REF, "to": NEW_A},
-            "reason": "newer digest",
+            "security_trigger": {"cves": ["CVE-2024-1111"], "reason": "advisory feed"},
+            "reason": "security fix",
+        }
+        landed = land_findings(self.db, [finding], report_run_id="r1", repo_dir=self.repo)
+        item = self.db.get_item(landed.landed[0])
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "security")
+        self.assertEqual(item.spec["repin"]["trigger"]["ref"], ["CVE-2024-1111"])
+
+    def test_a_repair_finding_lands_and_is_promoted(self) -> None:
+        finding = {
+            "key": "k1",
+            "finding_id": "k1",
+            "check": "B",
+            "check_class": "B:model-unresolvable",
+            "recipe_path": "recipes/qwen4/a.yaml",
+            "update_kind": "pin",
+            "severity": "high",
+            "evidence": {"pinned": OLD_REF, "observed": NEW_A, "as_of": "2026-12-09T00:00:00Z"},
+            "proposed_change": {"field": "container", "from": OLD_REF, "to": NEW_A},
+            "reason": "the pinned ref no longer resolves",
         }
         landed = land_findings(self.db, [finding], report_run_id="r1", repo_dir=self.repo)
         report = self._promote()
@@ -471,6 +499,7 @@ class IngestTests(unittest.TestCase):
         item = self.db.get_item(landed.landed[0])
         self.assertEqual(item.stage, Stage.FIT_ASSESSMENT)
         self.assertEqual(item.spec["repin"]["pin"]["to"], NEW_A)
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "repair")
         self.assertEqual(item.spec["repin"]["promoted_by"], "repin-ingest")
 
 
@@ -507,7 +536,10 @@ class SchedulerWiringTests(unittest.TestCase):
             status=ItemStatus.QUEUED,
             spec={
                 "updates": {"severity": "high", "evidence": [{"as_of": "2026-12-01T00:00:00Z"}]},
-                "repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A}},
+                "repin": {
+                    "pin": {"field": "container", "from": OLD_REF, "to": NEW_A},
+                    "trigger": {"kind": "improvement", "ref": "receipt", "reason": "paired win"},
+                },
             },
         )
 
@@ -529,7 +561,10 @@ class SchedulerWiringTests(unittest.TestCase):
             status=ItemStatus.QUEUED,
             spec={
                 "updates": {"severity": "high", "evidence": [{"as_of": "2026-12-02T00:00:00Z"}]},
-                "repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A[:-2] + "0f"}},
+                "repin": {
+                    "pin": {"field": "container", "from": OLD_REF, "to": NEW_A[:-2] + "0f"},
+                    "trigger": {"kind": "improvement", "ref": "receipt", "reason": "paired win"},
+                },
             },
         )
         scheduler = FactoryScheduler(
@@ -561,6 +596,138 @@ class SchedulerWiringTests(unittest.TestCase):
         item = self.db.get_item("item-wire")
         self.assertEqual(item.stage, Stage.DISCOVERY)
         self.assertEqual(item.spec["repin"]["refusal"]["code"], "budget_exhausted")
+
+
+class ReconcileTests(unittest.TestCase):
+    """The policy applied to live cards: infer, ship, or retire, every disposition."""
+
+    DIGEST = "sha256:" + "e1" * 32
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.repo = Path(self._td.name)
+        (self.repo / "recipes" / "qwen4").mkdir(parents=True)
+        (self.repo / "recipes" / "qwen4" / "a.yaml").write_text("model: org/m\n")
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _card(self, item_id: str = "item-reconcile", *, stage: Stage = Stage.DISCOVERY,
+              status: ItemStatus = ItemStatus.QUEUED, trigger: dict | None = None):
+        spec: dict = {"repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A}}}
+        if trigger:
+            spec["repin"]["trigger"] = trigger
+        return self.db.create_item(
+            item_id=item_id,
+            kind=ItemKind.REPIN,
+            title="re-pin",
+            recipe_path="recipes/qwen4/a.yaml",
+            stage=stage,
+            status=status,
+            spec=spec,
+        )
+
+    def _receipt(self, item_id: str, **kwargs):
+        base = {
+            "item_id": item_id,
+            "recipe_path": "recipes/qwen4/a.yaml",
+            "hosts": ("n1",),
+            "boot_verdict": "healthy",
+            "receipt_dir": "/receipts/x",
+            "image_digest": self.DIGEST,
+        }
+        base.update(kwargs)
+        return self.db.create_receipt(**base)
+
+    def _measured_pair(self, item_id: str, candidate: float = 106.0) -> None:
+        baseline = self._receipt(
+            item_id, measured=True,
+            throughput={"cells": [{"concurrency": 1, "tg_ts_mean": 100.0, "samples": 3}]},
+        )
+        self._receipt(
+            item_id, measured=True,
+            throughput={
+                "cells": [{"concurrency": 1, "tg_ts_mean": candidate, "samples": 3}],
+                "paired_baseline": {
+                    "receipt_id": baseline.id, "design": "abba", "cell": 1,
+                    "tolerance_pct": 5.0,
+                },
+            },
+            quality={"axes": {"house": {"score": 0.75, "band": 0.70}}},
+        )
+        self._receipt(item_id, measured=False)
+
+    def test_dry_run_records_dispositions_and_writes_nothing(self) -> None:
+        self._card()
+        report = reconcile_untriaged(self.db, apply=False, now=NOW)
+        self.assertFalse(report["applied"])
+        self.assertEqual(report["dispositions"][0]["disposition"], "retired")
+        item = self.db.get_item("item-reconcile")
+        self.assertEqual(item.stage, Stage.DISCOVERY)
+        self.assertNotIn("outcome", item.spec["repin"])
+        self.assertEqual(self.db.list_recent_events(event_type="item.repin_not_required"), [])
+
+    def test_an_untriggered_queued_card_retires_with_its_code(self) -> None:
+        self._card()
+        report = reconcile_untriaged(self.db, apply=True, now=NOW)
+        self.assertEqual(report["dispositions"][0]["disposition"], "retired")
+        item = self.db.get_item("item-reconcile")
+        self.assertEqual(item.stage, Stage.RETIRED)
+        self.assertEqual(item.spec["repin"]["outcome"]["code"], "no_trigger")
+        events = self.db.list_recent_events(event_type="item.repin_not_required")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["code"], "no_trigger")
+
+    def test_an_inferred_six_percent_improvement_ships_a_gated_card(self) -> None:
+        item = self._card(stage=Stage.INCLUSION_ASSESSMENT, status=ItemStatus.RUNNING)
+        self._measured_pair(item.id)
+        gate = self.db.open_gate(
+            item.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"},
+            pause_item=True,
+        )
+        report = reconcile_untriaged(self.db, apply=True, now=NOW)
+        self.assertEqual(
+            [row["disposition"] for row in report["dispositions"]],
+            ["trigger_inferred", "ship"],
+        )
+        refreshed = self.db.get_item(item.id)
+        self.assertEqual(refreshed.spec["repin"]["trigger"]["kind"], "improvement")
+        self.assertIn("clears the 5%", refreshed.spec["repin"]["trigger"]["reason"])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        self.assertEqual(self.db.get_gate(gate.id).details["recommendation"], "ship")
+
+    def test_a_repair_card_is_left_to_measure(self) -> None:
+        finding = {
+            "key": "k-repair", "finding_id": "k-repair", "check": "B",
+            "check_class": "B:model-unresolvable", "recipe_path": "recipes/qwen4/a.yaml",
+            "update_kind": "pin", "severity": "high",
+            "evidence": {"pinned": OLD_REF, "observed": NEW_A, "as_of": "2026-12-09T00:00:00Z"},
+            "proposed_change": {"field": "container", "from": OLD_REF, "to": NEW_A},
+            "reason": "the pinned ref no longer resolves",
+        }
+        landed = land_findings(self.db, [finding], report_run_id="r1", repo_dir=self.repo)
+        report = reconcile_untriaged(self.db, apply=True, now=NOW)
+        self.assertEqual(report["dispositions"][0]["disposition"], "incomplete")
+        item = self.db.get_item(landed.landed[0])
+        self.assertEqual(item.stage, Stage.DISCOVERY)
+
+    def test_reconcile_is_idempotent(self) -> None:
+        self._card()
+        first = reconcile_untriaged(self.db, apply=True, now=NOW)
+        second = reconcile_untriaged(self.db, apply=True, now=NOW + 60)
+        self.assertEqual(len(first["dispositions"]), 1)
+        self.assertEqual(second["dispositions"], [])
+        events = self.db.list_recent_events(event_type="item.repin_not_required")
+        self.assertEqual(len(events), 1)
+
+
+def reconcile_untriaged(*args, **kwargs):
+    from autofactory.repin_ingest import reconcile_untriaged as _impl
+
+    return _impl(*args, **kwargs)
 
 
 if __name__ == "__main__":

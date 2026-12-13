@@ -83,6 +83,8 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `receipts list` | `--item-id ITEM_ID` | read |
 | `receipts logs` | `run_id` `--format LOG_FORMAT` `--follow` | read |
 | `receipts show` | `receipt_id` | read |
+| `repin propose` | `--recipe RECIPE!` `--field FIELD` `--from PIN_FROM!` `--to PIN_TO!` `--kind KIND!` `--ref REF` `--reason REASON!` `--title TITLE` `--lane LANE` `--actor ACTOR` | write |
+| `repin reconcile` | `--apply` `--actor ACTOR` | write |
 | `review` | `item_id` `--context CONTEXT` `--actor ACTOR` | write |
 | `roles` | `--set KEY=SLOT` `--refresh` `--actor ACTOR` `--json` | write |
 | `runs log` | `run_id` `--format LOG_FORMAT` `--follow` `--lines LINES` | read |
@@ -172,6 +174,8 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | POST | `/api/leases` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/prs/(\d+)/merge` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/prs/reconcile` | autofactory/api.py::_dispatch | yes |
+| POST | `/api/repin/propose` | autofactory/api.py::_dispatch | yes |
+| POST | `/api/repin/reconcile` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/roles/refresh` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/scheduled-tasks/run` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/scheduled-tasks/update` | autofactory/api.py::_dispatch | yes |

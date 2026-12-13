@@ -53,6 +53,7 @@ from autofactory.models import (
     Gate,
     GateType,
     Item,
+    ItemKind,
     ItemStatus,
     Lease,
     LeasePurpose,
@@ -260,6 +261,22 @@ def run_perf_stage(
     port_prober: Callable[[tuple[NodeConfig, ...], int], list[PortConflict]] | None = None,
 ) -> PerfStageResult:
     """Execute Performance Assessment deterministically for ``item``."""
+    if item.kind is ItemKind.REPIN:
+        # Last gate before a boot: a CVSS>7 security pin with no recorded
+        # authorization never reaches a node.
+        needed = repin.authorization_needed(db, item)
+        if needed is not None:
+            gate = repin.open_security_authorization_gate(
+                db, item, needed[0], needed[1], actor=actor
+            )
+            return PerfStageResult(
+                ok=True,
+                item=db.get_item(item.id) or item,
+                deferred=True,
+                gate=gate,
+                error="security authorization required before boot",
+                detail="CVSS>7 security re-pin has no recorded operator authorization",
+            )
     if not item.recipe_path.strip():
         return PerfStageResult(
             ok=False,

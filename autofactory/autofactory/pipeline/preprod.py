@@ -239,6 +239,15 @@ def run_preprod_stage(
             link = None
 
     # 1. Asset acquisition gate (BeeGFS download / arm64 GHCR build).
+    if item.kind is ItemKind.REPIN:
+        # A CVSS>7 security pin may not reach a node before the operator's
+        # authorization; the gate names the CVE, score and recipe.
+        needed = repin.authorization_needed(db, item)
+        if needed is not None:
+            gate = repin.open_security_authorization_gate(
+                db, item, needed[0], needed[1], actor=actor
+            )
+            return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
     needs_dl = bool(item.fit.get("needs_download", False))
     needs_build = bool(item.fit.get("needs_container_build", False))
     asset_info = (

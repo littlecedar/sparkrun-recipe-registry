@@ -196,6 +196,17 @@ recommendation is `retest` (or absent) are never auto-resolved; the latter two w
 `gate.auto_resolve_skipped` event and stay pending. Accept/reject on the Discovery page remains the
 operator's routine decision.
 
+A re-pin card is proposed only from a recorded `spec.repin.trigger`: `security` (a CVE/GHSA
+advisory the new pin patches), `improvement` (a +5 % paired serve win, or a paired quality win above
+its stated noise floor), `repair` (the old pin no longer resolves; parity only), or `operator` (the
+same improvement/security thresholds). Drift alone is report-only and retires with `no_trigger`; a
+neutral measurement retires with its number. A verified CVSS>7 security boot waits on the
+`security` class (off by default and never auto-approved): the card names the CVE, score and recipe,
+and approving it records `spec.repin.security_authorization` before any node is used.
+`autofactory repin reconcile` applies the policy to every queued/awaiting re-pin card; it is a
+dry-run unless `--apply` is passed, records every disposition (`item.repin_not_required`,
+`spec.repin.outcome`), and is idempotent.
+
 The live switch is one boolean per gate type in `<state_dir>/gate-autonomy.json` (atomic writes,
 re-read every tick, no restart needed; a missing entry means the `[gates.auto_approve]` config
 default, which is `true`):
