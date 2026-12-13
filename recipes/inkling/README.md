@@ -14,7 +14,7 @@ the lane's own measurements are below.
 | `inkling-2-mini-nvfp4-dspark-sglang.yaml`               | SGLang   | 1 (TP=1)   | boot-verified + measured 2026-11-29      | 19.5GB + 0.6GB draft     | ✨     | [Model][thinkingmachines/Inkling-2-Mini]                 |
 | `inkling-2-mini-q4km-llamacpp.yaml`                     | llama.cpp| 1          | boot-verified 2026-11-29, contended rate | 16.61GB                  | —     | [Model][unsloth/Inkling-2-Mini-GGUF]                     |
 | `inkling-2-mini-nvfp4-dflash2-vllm.yaml`                | vLLM     | 1          | authored, A/B pending                    | 19.5GB + 0.99GB draft    | 🧠    | [Model][thinkingmachines/Inkling-2-Mini]                 |
-| `inkling-2-mini-nvfp4-dflash2-sglang.yaml`              | SGLang   | 1 (TP=1)   | authored, A/B pending                    | 19.5GB + 0.99GB draft    | 🧠    | [Model][thinkingmachines/Inkling-2-Mini]                 |
+| `inkling-2-mini-nvfp4-dflash2-sglang.yaml`              | SGLang   | 1 (TP=1)   | boot-verified + measured 2026-12-12      | 19.5GB + 0.99GB draft    | 🚀🧠  | [Model][thinkingmachines/Inkling-2-Mini]                 |
 | `inkling-2-mini-pi-adapted-lora.yaml`                   | llama.cpp| 1          | booted 2026-12-01, quality unmeasured    | 27.82GB (merged Q8_0)    | 🧠    | [Adapter][harness-hub/Inkling-2-Mini-pi-adapted]         |
 | `inkling-2-mini-rightnow-dflash2-vllm.yaml`             | vLLM     | 1          | booted 2026-12-02, C1 99.3 t/s           | 19.5GB + 1.9GB prepared  | 🧠    | [Engine][RightNowAI/RightNow-Mini]                       |
 | `zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml` | vLLM     | 4 (TP=4)   | authored 2026-11-20, not booted          | 366.47GB (363.30 served) | 🧠    | [Model][thinkingmachines/Inkling-2-Small]                |
@@ -25,7 +25,9 @@ card evidence but has no boot receipt. Flags are defined in [Recipe Flags](../..
 
 The **IncoAI DFlash2 A/B pair** is the same drafter *as published*: one vLLM arm, one SGLang arm
 (the SGLang one applies the drafter repo's own `sglang_inkling_dflash2.py` at `pre_exec`), both on
-the lane's `c9d02830` pin at 7 and 8 draft tokens. They are authored and unmeasured; the RightNow
+the lane's `c9d02830` pin at 7 and 8 draft tokens. The SGLang leg is boot-verified and measured
+2026-12-12 — its C1–C10 cells are in the DFlash2 measurement below, with no regression against the
+previous `bc811ac7` digest; only the vLLM sibling is still authored and unmeasured. The RightNow
 arm below is the third leg — the *prepared* drafter, which RightNow measures at +79.3 t/s over the
 unprepared cell (729.6 vs 650.3). That arm booted on `.34` 2026-12-02 at C1 99.3 t/s.
 
@@ -319,8 +321,9 @@ evidence that a longer window would fit.
   request has been served, and the SGLang `--enable-multimodal` flag alone is not evidence.
 - **Concurrency** — llama.cpp's ladder exists on the PI-adapted arm only (`parallel: 10`, C1–C10);
   the SGLang admission cap is configured, not measured, and the RightNow arm has no ladder at all.
-- **The DFlash2 A/B** — the prepared (RightNow) route against the plain drafter on both engines; the
-  sibling arms are authored, so the comparison has no cells yet.
+- **The DFlash2 A/B** — the prepared (RightNow) route against the plain drafter on both engines. The
+  plain-drafter SGLang leg now has its C1–C10 cells (2026-12-12, below); the prepared RightNow route
+  and the vLLM sibling remain open, so the comparison is still incomplete.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small

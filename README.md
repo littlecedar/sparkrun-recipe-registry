@@ -303,20 +303,20 @@ Lane doc: [`recipes/inkling/README.md`](recipes/inkling/README.md).
 | inkling-2-mini-nvfp4-dspark-sglang   | ✨     |     94 |    139 |    224 |     317 | 19.5GB + 0.6GB draft |  45% |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
 | inkling-2-mini-q4km-llamacpp         | —     |     43 |      — |      — |       — |              16.61GB |   — |  1 | [Model][unsloth/Inkling-2-Mini-GGUF]           |
 | inkling-2-mini-nvfp4-dflash2-vllm    | 🧠     |      — |      — |      — |       — | 19.5GB + 0.99GB draft |   — |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
-| inkling-2-mini-nvfp4-dflash2-sglang  | 🧠     |      — |      — |      — |       — | 19.5GB + 0.99GB draft |   — |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
+| inkling-2-mini-nvfp4-dflash2-sglang  | 🚀🧠   |     53 |     79 |    136 |     191 | 19.5GB + 0.99GB draft |   — |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
 | inkling-2-mini-pi-adapted-lora       | 🧠     |      — |      — |      — |       — |              27.82GB |   — |  1 | [Adapter][harness-hub/Inkling-2-Mini-pi-adapted] |
 | inkling-2-mini-rightnow-dflash2-vllm | 🧠     |     99 |      — |      — |       — | 19.5GB + 1.9GB draft | 65% |  1 | [Model][thinkingmachines/Inkling-2-Mini] [Engine][RightNowAI/RightNow-Mini] |
 | zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm | 🧠 |  — |     — |      — |       — |             366.47GB |   — |  4 | [Model][thinkingmachines/Inkling-2-Small]      |
-| inkling-2-mini-nvfp4-dflash2-sglang  | 🚀🧠   |     53 |     79 |    136 |     191 | 19.5GB + 0.99GB draft |   — |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
 
-* _Both Mini base arms booted 2026-11-29. The SGLang row is a flushed-cache ladder measured on a quiet `.30`_
+* _Both Mini base arms booted 2026-11-29. The SGLang dspark row is a flushed-cache ladder measured on a quiet `.30`_
   _(medians of seven runs per cell, 1,006-token prompt, 256-token outputs; decode rates exclude_
   _prefill). The llama.cpp C1 is still a contended sample from the shared pool write — a floor, not_
   _an A/B. Third-party single-GB10 SGLang figures (~66 t/s) are third-party, not reproduced here; see_
   _[`recipes/inkling/README.md`](recipes/inkling/README.md)._
 * _The PI adapter booted 2026-12-01 on `.34` (a chat turn from the cached merged Q8_0) with no quality cell._
   _The RightNow engine arm booted 2026-12-02 on `.34` at C1 99.3 t/s and also served the PI adapter as a LoRA_
-  _in the same process; the DFlash2 A/B pair and the `zz-` 594B TP4 arm are authored and unmeasured._
+  _in the same process; the DFlash2 SGLang arm was measured 2026-12-12 (row above), while the vLLM sibling_
+  _and the `zz-` 594B TP4 arm are authored and unmeasured._
   _`zz-` marks a trial probe. No flag is a measured capability claim beyond the boot: 🧠 says the arm serves_
   _a thinking channel, not that a tool-calling battery passed._
 
