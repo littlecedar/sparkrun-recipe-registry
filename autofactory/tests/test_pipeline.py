@@ -1305,8 +1305,8 @@ class PipelineStagesTests(unittest.TestCase):
                 "Ship recipes/qwen4/fast-arm.yaml to qwen4 README",
             )
 
-    def test_inclusion_linked_repin_card_cites_owner_receipts_only_on_identical_pin(self) -> None:
-        """A linked card borrows its pin-identical owner's receipts; a pin mismatch still fails closed."""
+    def test_inclusion_repin_card_with_no_own_receipt_is_never_borrowed(self) -> None:
+        """No card inherits another card's measurement: zero receipts is an evidence gap."""
         old_pin, new_pin = "b" * 40, "c" * 40
         throughput = {
             "ok": True,
@@ -1384,46 +1384,13 @@ class PipelineStagesTests(unittest.TestCase):
                 repo_dir=src,
                 transcript_dir=root / "t",
             )
-            self.assertTrue(res.ok)
+            # No card borrows another card's receipts: a grouped card with no
+            # boot of its own is an evidence gap, not a measurement.
+            self.assertFalse(res.ok)
             assert res.gate is not None
-            self.assertEqual(res.gate.gate_type, GateType.SHIP_OR_RETIRE)
-            self.assertEqual(res.gate.details["latest_receipt_id"], "rcpt-linked-new")
-
-            mismatched = self.db.create_item(
-                kind=ItemKind.REPIN,
-                title="Mismatched re-pin",
-                model_repo="org/fast-nvfp4",
-                model_revision=new_pin,
-                target_lane="qwen4",
-                recipe_path="recipes/qwen4/fast-arm.yaml",
-                stage=Stage.INCLUSION_ASSESSMENT,
-                status=ItemStatus.RUNNING,
-                spec={
-                    "updates": {
-                        "deterministic": {
-                            "proposed_change": {"field": "model_revision", "from": "d" * 40, "to": "e" * 40}
-                        }
-                    },
-                    "repin": {
-                        "group": {
-                            "owner": owner.id,
-                            "pin": {"field": "model_revision", "from": "d" * 40, "to": "e" * 40},
-                        }
-                    },
-                },
-            )
-            neg = run_inclusion_assessment(
-                self.db,
-                OmpRunner(omp_bin=str(omp_bin)),
-                mismatched,
-                repo_dir=src,
-                transcript_dir=root / "t",
-            )
-            self.assertFalse(neg.ok)
-            assert neg.gate is not None
-            self.assertEqual(neg.gate.gate_type, GateType.FAILURE_TRIAGE)
-            self.assertEqual(neg.error, "no receipts")
-            self.assertIn("zero receipts", neg.gate.summary)
+            self.assertEqual(res.gate.gate_type, GateType.FAILURE_TRIAGE)
+            self.assertEqual(res.error, "no receipts")
+            self.assertIn("zero receipts", res.gate.summary)
 
     def test_inclusion_ship_with_auto_approved_event_and_no_gate_row(self) -> None:
         item = self.db.create_item(
@@ -1613,7 +1580,7 @@ class PipelineStagesTests(unittest.TestCase):
                 item,
                 repo_dir=root,
                 transcript_dir=root / "t",
-                retest_allowed=False,
+                retest_allowance=0,
             )
             self.assertTrue(res.ok, res.error)
             assert res.gate is not None
