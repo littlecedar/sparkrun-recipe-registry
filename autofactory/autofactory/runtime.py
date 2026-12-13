@@ -9,6 +9,7 @@ import errno
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 from pathlib import Path
 import shutil
@@ -23,6 +24,7 @@ from typing import Any, Callable, Mapping
 from autofactory import escalation as escalation_evidence
 from autofactory import estimates
 from autofactory import gates, health
+from autofactory import repin
 from autofactory.autonomy import (
     GATE_AUTONOMY_FILE_NAME,
     AutonomyStore,
@@ -171,18 +173,31 @@ def make_head_asset_checker(
             if isinstance(fitted_build, dict)
             else {}
         )
-        if not item.model_repo.strip():
-            return AssetCheckResult(
-                needs_download=False,
-                needs_container_build=needs_build,
-                summary="no model_repo; no checkpoint to probe",
-                details=build_details or None,
-            )
+        model_repo = item.model_repo.strip()
+        model_revision = item.model_revision.strip()
+        resolved_details: dict[str, str] = {}
+        if not model_repo:
+            # A re-pin card is authored before its weight pin is recorded on the
+            # item: resolve the card's pin against the recipe's top-level model
+            # so the probe and the later download name the same new revision.
+            resolved = _resolved_repin_model(cfg, item)
+            if resolved is None:
+                return AssetCheckResult(
+                    needs_download=False,
+                    needs_container_build=needs_build,
+                    summary="no model_repo; no checkpoint to probe",
+                    details=build_details or None,
+                )
+            model_repo, model_revision = resolved
+            resolved_details = {
+                "model_repo": model_repo,
+                "model_revision": model_revision,
+            }
         snap_path = snapshot_dir_for_model(
-            cfg.fleet.cluster.beegfs_hf_hub, item.model_repo, item.model_revision
+            cfg.fleet.cluster.beegfs_hf_hub, model_repo, model_revision
         )
         snap = check_beegfs_snapshot(
-            cfg.fleet.head_node, item.model_repo, item.model_revision, transport
+            cfg.fleet.head_node, model_repo, model_revision, transport
         )
         # Only an absent or corrupt snapshot is fixed by downloading it. A sick
         # pool or an unprobeable host must not turn into a download approval.
@@ -201,11 +216,47 @@ def make_head_asset_checker(
                 "snapshot_path": snap_path,
                 "snapshot_status": snap.status,
                 "snapshot_detail": snap.detail,
+                **resolved_details,
                 **build_details,
             },
         )
 
     return _check
+
+
+_REVISION_TOKEN = re.compile(r"^[0-9a-f]{40}$")
+_RECIPE_MODEL_LINE = re.compile(r"^model:\s*[\"']?([^\"'\s#]+)", re.MULTILINE)
+
+
+def _resolved_repin_model(
+    cfg: FactoryConfig, item: Item
+) -> tuple[str, str] | None:
+    """The model pair a re-pin card's weight pin moves to, if it resolves."""
+    pin = repin.pin_of(item)
+    if pin is None:
+        return None
+    if str(pin.get("field") or "").strip() not in {"", "model", "model_revision"}:
+        return None
+    revision = str(pin.get("to") or "").strip()
+    if _REVISION_TOKEN.match(revision) is None:
+        return None
+    repo = item.model_repo.strip()
+    if not repo:
+        if not item.recipe_path:
+            return None
+        try:
+            text = (Path(cfg.app.paths.repo_dir) / item.recipe_path).read_text(
+                encoding="utf-8"
+            )
+        except OSError:
+            return None
+        match = _RECIPE_MODEL_LINE.search(text)
+        if match is None:
+            return None
+        repo = match.group(1).strip()
+    if not repo:
+        return None
+    return repo, revision
 
 
 # Consecutive daemon-restart requeues allowed before an item is gated instead.

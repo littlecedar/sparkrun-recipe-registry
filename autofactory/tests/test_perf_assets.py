@@ -19,6 +19,8 @@ from tests.test_pipeline import _beegfs_snapshot_handler
 
 REVISION = "bedf8f6910453e42025b63ce207366ecd13b8609"
 RECIPE = "recipes/explore/kolibri-1.1-fp8-vllm.yaml"
+REPIN_OLD_REVISION = "92741c5b07d085ff840e26fea8ce43110b87852f"
+REPIN_NEW_REVISION = "0a1604157a6c659480e779361a61f809451d0d49"
 
 
 def _snapshot(status: str, *, detail: str = "") -> SnapshotCheckResult:
@@ -85,6 +87,83 @@ class HeadAssetCheckerTests(unittest.TestCase):
     def test_container_build_hint_survives_the_head_probe(self) -> None:
         info = self._checker("missing")(self._item(needs_container_build=True))
         self.assertTrue(info.needs_container_build)
+
+
+    def _repin_checker(self, status: str, root: Path):
+        from autofactory.runtime import make_head_asset_checker
+
+        ssh = FakeSSHTransport(self.fleet)
+        ssh.add_handler(
+            _beegfs_snapshot_handler(
+                status,
+                detail="snapshot directory absent" if status == "missing" else "",
+            )
+        )
+        cfg = SimpleNamespace(
+            fleet=self.fleet,
+            app=SimpleNamespace(paths=SimpleNamespace(repo_dir=str(root))),
+        )
+        return make_head_asset_checker(cfg, ssh)
+
+    def _repin_item(self) -> Item:
+        return Item(
+            id="item-repin-probe",
+            kind=ItemKind.REPIN,
+            title="re-pin probe",
+            recipe_path=RECIPE,
+            model_repo="",
+            model_revision="",
+            spec={
+                "updates": {
+                    "deterministic": {
+                        "proposed_change": {
+                            "field": "model",
+                            "from": REPIN_OLD_REVISION,
+                            "to": REPIN_NEW_REVISION,
+                        }
+                    }
+                }
+            },
+        )
+
+    def _write_recipe(self, root: Path) -> None:
+        (root / RECIPE).parent.mkdir(parents=True)
+        (root / RECIPE).write_text(
+            "model: gradium/phonon-31m-en\n"
+            f"model_revision: {REPIN_OLD_REVISION}\n",
+            encoding="utf-8",
+        )
+
+    def test_blank_repin_card_probes_the_pin_pair_not_the_recipe_revision(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._write_recipe(root)
+            info = self._repin_checker("missing", root)(self._repin_item())
+            self.assertTrue(info.needs_download)
+            self.assertEqual(info.details["model_repo"], "gradium/phonon-31m-en")
+            self.assertEqual(info.details["model_revision"], REPIN_NEW_REVISION)
+            self.assertTrue(
+                info.details["snapshot_path"].endswith(
+                    f"snapshots/{REPIN_NEW_REVISION}"
+                )
+            )
+            self.assertNotIn(REPIN_OLD_REVISION, info.details["snapshot_path"])
+
+    def test_blank_repin_card_with_a_resident_pin_pair_needs_no_download(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._write_recipe(root)
+            info = self._repin_checker("ok", root)(self._repin_item())
+            self.assertFalse(info.needs_download)
+            self.assertEqual(info.details["model_revision"], REPIN_NEW_REVISION)
+
+    def test_blank_non_repin_item_stays_a_no_op(self) -> None:
+        info = self._checker("missing")(
+            Item(id="item-blank", kind=ItemKind.MODEL, title="blank")
+        )
+        self.assertFalse(info.needs_download)
+        self.assertIn("no model_repo", info.summary)
+        self.assertNotIn("model_revision", info.details or {})
 
 
 class PerfMissingAssetRequeueTests(unittest.TestCase):
