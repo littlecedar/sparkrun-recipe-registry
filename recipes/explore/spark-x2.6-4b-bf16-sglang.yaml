@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: XHToken/Spark-X2.6-4B
-model_revision: 17e5f5b18c36bf32f2a91032070746dc94a7aaf0
+model_revision: e37ab0fa41e1215bb676f4558168ba73ec6feb4c
   # Offline engine: --revision is required (a SHA-keyed download writes no refs/ entry).
 # v0.5.22, not the ornith arms' v0.5.21@b1259f3e: it is the fleet-resident digest of the
 # SGLang re-pin campaign (present on .30/.33/.35) and this recipe's arch module is verified
