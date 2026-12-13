@@ -79,15 +79,19 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   rejecting the whole file; a known key with a non-boolean value still rejects it wholesale. The
   `ambiguity` class reads as "Not auto-approvable" and lists the live cards
   it holds (three titles, then a count); it has no switch. A re-pin item's `ship_or_retire` card
-  is its own `repin` class (off by default): `db.open_gate` records `details.repin` from the item
-  spec's resolved pin diff and the item's own receipts (`repin.py`), and
-  `autonomy.resolve_owner_gates` hands that card to `repin.decide`, which approves only a healthy
-  boot receipt carrying the new pin, a quality cell inside its recorded band (or
-  `quality.not_applicable` recorded by the lane), and a decode cell inside tolerance of a
-  same-window `throughput.paired_baseline`; any missing or failing piece refuses with a stable
-  reason (`missing_pin_diff`, `missing_boot_receipt`, `boot_unhealthy`, `missing_quality_cell`,
-  `quality_regression`, `missing_paired_baseline`, `performance_regression`) that the inbox card
-  shows. A retire recommendation keeps the `ship_or_retire` class. The class also ingests:
+  is its own `repin` class (on by default: the owner's own rule): `db.open_gate` records
+  `details.repin` from the item spec's resolved pin diff, the item's own receipts and its verified
+  security block (`repin.py`), and `autonomy.resolve_owner_gates` hands that card to
+  `repin.decide`, which approves only a healthy boot receipt carrying the new pin, a quality cell
+  inside its recorded band (or `quality.not_applicable` recorded by the lane), and a decode cell
+  inside the item's band of a same-window `throughput.paired_baseline`. Any missing or failing
+  piece is a terminal refusal: the gate resolves `REJECTED` with `details.repin.refusal = {code,
+  detail}`, the note names the code, and the item retires when this gate is its last blocker. The
+  codes are `missing_pin_diff`, `missing_boot_receipt`, `boot_unhealthy`, `missing_quality_cell`,
+  `quality_regression`, `missing_security_evidence`, `security_tolerance_exceeded`,
+  `missing_paired_baseline` and `performance_regression`. A retire recommendation keeps the
+  `ship_or_retire` class; on a re-pin card it closes the card and never attics the shipped arm.
+  The class also ingests:
   `repin_ingest.promote_repin_discovery` runs from the tick (before the pause fence, like the gate
   pass) and promotes executable re-pin cards out of Discovery to `fit_assessment`, stalest pin
   first. Promotion is budget-driven: it proceeds while the operator spend budget's remaining
@@ -100,20 +104,42 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   per-day, instead of clamping. A `cap_in_flight` refusal names the binding ceiling, its value
   and its source (`default`, `file` or `env`) as does `/api/status`'s `repin_limits`, which
   renders an unset ceiling as `null` with `budget_driven` and carries the budget's
-  `remaining_usd`. Cards resolving to the
-  identical pin move (every field equal) are one measurement: the owner is promoted and the rest
-  are linked into it (`spec.repin.group.owner`, event `item.repin_linked`) under
-  `fit_assessment` too, each shipping its own recipe PR; the caps and the in-flight count ignore
-  links because a link boots nothing. A linked card's Performance Assessment waits for the
-  owner's measured receipt and advances on it without a boot, a ship gate reads the owner's
-  receipts (`repin.evidence` follows the link, `link_pin_mismatch` when a pin field drifted),
-  and only the owner can be retired. It refuses on the card with `needs_agent`,
-  `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable`, `cap_in_flight` or
+  `remaining_usd`. No card inherits another card's boot: cards resolving to the identical pin move
+  are separate measurements, each promoting on its own, and the in-flight cap counts cards. A card
+  left at `inclusion_assessment` by the retired link mechanism (a `spec.repin.group` and no
+  receipt of its own) is moved back to `fit_assessment` once by
+  `repin_ingest.requeue_unmeasured`, with the group kept as `spec.repin.former_group` for display.
+  `levels.retest.per_item` (default 1, minimum 0, set with `autofactory budget set
+  retest.per_item=N`) bounds how many times a card may be booted: a card that already dispatched
+  its own Performance Assessment is refused `retest_budget_spent`, so `0` refuses every pin boot
+  and a gate refusal closes the card terminally. It refuses on the card with `needs_agent`,
+  `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable`, `cap_in_flight`,
+  `retest_budget_spent` or
   `validation_failed` (the recipe already fails `workspace.run_recipe_validate`, the same
   `sparkrun recipe validate` plus tracked-text screen Pre-Production runs; the refusal records the
   error code, path and line). A pinned recipe that fails validation in Pre-Production is terminal:
   the card records `spec.repin.validation_failure` and goes to troubleshooting, because re-running
   the same turn does not fix what the file already says.
+  Pre-Production stages the card's pin as a workspace-only `recipes/<lane>/zz-<stem>-retest.yaml`
+  probe beside the shipped file (`repin.retest_probe`, event `preprod.retest_probe_staged`) and
+  records `spec.retest = {original, probe, pin}`; the authoring turn, the pin check, the ABBA pair
+  and the receipt all name the probe, while the receipt's `recipe_path` is `spec.retest.original`.
+  A pin line the factory cannot place is terminal (`repin-pin-not-applied`). The ship PR edits the
+  shipped recipe's pin line only — no index row, no lane footnote, no probe file — and
+  `open_update_keys` keeps a refused pin's key, so it never re-lands.
+  Security is declared by the arm, never discovered: `metadata.security.cves` in the shipped
+  recipe names the CVEs its pin patches, census check H copies it to `spec.security` without a
+  fetch, and `security.py::verify` resolves each CVE at Performance Assessment and again at
+  decision time against GitHub advisories (`cvss.score`) and the CISA KEV catalog, caching each
+  fact with its source, `fetched_at` and field in `<state_dir>/security/advisories.json` under a
+  24-hour bound. A verified CVSS at or above 7.0 widens the band by `2 + (cvss - 7)`, a KEV hit
+  adds 5 more, and the ceiling is 15%; no declaration, an unverified one, or an offline source
+  keeps the base 5%. A declared CVE with no resolved advisory refuses `missing_security_evidence`;
+  a recorded band above the recomputed policy band refuses `security_tolerance_exceeded`. A
+  shipped security-tolerated regression also writes `metadata.security` (`cves`, `max_cvss`, `kev`,
+  `evidence[]` with `source`/`fetched_at`, and `regression` with the pin, metric, cell, measured,
+  baseline, delta, tolerated band and receipt) and a `## Security re-pins` bullet in the lane
+  README, and records `spec.security` on the card.
   Every path that opens an owner
   card derives its gate type,
   `decision_kind` and owner `boundary` from the requirement kinds
@@ -735,7 +761,7 @@ When they disagree, the code wins. Use this table instead of reading the pipelin
 | authoring | `requires[kind=deploy]` | `_apply_authoring` | records the wait; the item resumes after the next daemon start |
 | verifying | `verdict: pass` | `support.py:_apply_verifying` | stamps the item done; a delegated pass must carry `gate_outcome` |
 | verifying (repair) | `verdict: pass` | `_apply_verifying` → `merge.py:repair_effectiveness` | requires an OPEN PR, a head moved from `merge_fix.head_sha`, and green checks |
-| preprod | `recipe_path` (+ `mod_paths`) | `preprod.py` | applies the card's `repin.pin` to the clone before the turn, validates and commits the recipe, then queues `performance_assessment`; an authored file that lost the pin fails `repin-pin-not-applied` |
+| preprod | `recipe_path` (+ `mod_paths`) | `preprod.py` | stages the card's `repin.pin` as a workspace-only `zz-<stem>-retest.yaml` probe (original untouched, `spec.retest` recorded), validates and commits the probe, then queues `performance_assessment`; a pin line that cannot be placed fails `repin-pin-not-applied` |
 | performance_assessment | one measured receipt per boot | `perf.py` | records the booted recipe's own pin (`image_digest`/`model_revision`); for a re-pin chat arm boots an ABBA pair (candidate, baseline, baseline, candidate) on the same lease and stamps `throughput.paired_baseline` (`design=abba`, `tolerance_pct`), with quality bands taken from the baseline's own scores |
 
 Merge-repair items (`item.spec.merge_fix`) are the exception to "the daemon commits": the agent
