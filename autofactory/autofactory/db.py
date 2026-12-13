@@ -2887,6 +2887,14 @@ class FactoryDB:
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_item(r) for r in rows]
 
+    def item_rollup(self, *, include_dismissed: bool = False) -> list[sqlite3.Row]:
+        """Per stage/status/track item counts for the status rollup."""
+        where = "" if include_dismissed else "WHERE dismissed_at = ''"
+        return self._conn().execute(
+            "SELECT stage, status, track, COUNT(*) AS n FROM items "
+            f"{where} GROUP BY stage, status, track"
+        ).fetchall()
+
     def acquire_merge_lock(
         self,
         holder: str,
@@ -3694,6 +3702,21 @@ class FactoryDB:
             (cutoff,),
         ).fetchall()
         return [_row_to_item(r) for r in rows]
+
+    def count_shipped(
+        self, *, within_days: float = 7.0, include_dismissed: bool = False
+    ) -> int:
+        """Count items shipped within the retention window; counting only."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=within_days)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ"
+        )
+        dismissed = "" if include_dismissed else "AND dismissed_at = '' "
+        row = self._conn().execute(
+            "SELECT COUNT(*) AS n FROM items WHERE stage = 'done' AND shipped_at != '' "
+            f"{dismissed}AND shipped_at >= ?",
+            (cutoff,),
+        ).fetchone()
+        return int(row["n"])
 
     # ------------------------------------------------------------------
     # Board dismissal (gc-sweep)
@@ -5204,6 +5227,17 @@ class FactoryDB:
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_gate(r) for r in rows]
 
+    def count_gates(self, *, status: GateStatus | str | None = None) -> int:
+        """Count gates, optionally restricted to one status; counting only."""
+        if status is None:
+            row = self._conn().execute("SELECT COUNT(*) AS n FROM gates").fetchone()
+        else:
+            row = self._conn().execute(
+                "SELECT COUNT(*) AS n FROM gates WHERE status = ?",
+                (GateStatus(status).value,),
+            ).fetchone()
+        return int(row["n"])
+
     def annotate_gate(
         self,
         gate_id: str,
@@ -5968,6 +6002,16 @@ class FactoryDB:
         sql = f"SELECT * FROM leases WHERE {' AND '.join(clauses)} ORDER BY acquired_at ASC, id ASC"
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_lease(r) for r in rows]
+
+    def lease_counts(self, *, now: float | None = None) -> tuple[int, int]:
+        """Return (active lease count, active permanent fences); counting only."""
+        check_now = time.time() if now is None else float(now)
+        row = self._conn().execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(permanent), 0) AS fences FROM leases "
+            "WHERE released_at = '' AND (permanent = 1 OR expires_at > ?)",
+            (check_now,),
+        ).fetchone()
+        return int(row["n"]), int(row["fences"])
 
     def list_leases(self, *, include_released: bool = True) -> list[Lease]:
         where = "" if include_released else "WHERE released_at = ''"
