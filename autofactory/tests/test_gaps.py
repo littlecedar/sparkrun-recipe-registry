@@ -240,17 +240,12 @@ class WorkloadValidationTests(unittest.TestCase):
         # The gone test is the positive form of the health test, never health
         # with a trailing `&& false` (a check that can never pass).
         self.assertNotIn("&& false", normalized["gone_check"])
-        # sparkrun status prints the recipe path, so the match is the trailing
-        # <name>.yaml component, not the @registry/name ref.
-        self.assertIn(
-            "/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
-            normalized["healthy_check"],
-        )
-        self.assertNotIn("@littlecedar", normalized["healthy_check"])
-        self.assertEqual(
-            sparkrun_status_match(self.RECIPE),
-            "/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
-        )
+        # A ref launch prints the ref verbatim, so the match is the ref plus the
+        # space that ends its label; a staged path launch keeps the trailing
+        # <name>.yaml component.
+        self.assertIn(f"{self.RECIPE} ", normalized["healthy_check"])
+        self.assertNotIn(".yaml", normalized["healthy_check"])
+        self.assertEqual(sparkrun_status_match(self.RECIPE), f"{self.RECIPE} ")
         self.assertEqual(
             sparkrun_status_match(
                 "/home/red/.local/share/autofactory-stage/run-x/recipes/"
@@ -277,23 +272,21 @@ class WorkloadValidationTests(unittest.TestCase):
                     ["sh", "-c", command], capture_output=True, text=True, env=env
                 )
 
-        # The shape of a real head line: the recipe path under a staged run dir.
-        present = (
-            "Job: /home/red/.local/share/autofactory-stage/run-b5cc80882212-a2/"
-            "recipes/littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml  "
-            "(tp=4)  [abc123]"
-        )
-        other_arm = (
-            "Job: /home/red/.local/share/autofactory-stage/run-x/recipes/"
-            "littlecedar/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml  [def456]"
-        )
+        # The shape of a real head line for a launch by registry ref.
+        present = f"Job: {self.RECIPE}  (tp=4)  [abc123]"
+        other_arm = "Job: @littlecedar/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea  [def456]"
+        # A longer name with the same prefix must not match: the label's
+        # trailing space is part of the pattern.
+        prefix_arm = f"Job: {self.RECIPE}2  [ghi789]"
         self.assertEqual(run(checks["gone_check"], "no jobs").returncode, 0)
         self.assertNotEqual(run(checks["gone_check"], present).returncode, 0)
         self.assertEqual(run(checks["gone_check"], other_arm).returncode, 0)
+        self.assertEqual(run(checks["gone_check"], prefix_arm).returncode, 0)
         # An unreadable status sweep is not proof the workload is gone.
         self.assertNotEqual(run(checks["gone_check"], "no jobs", 1).returncode, 0)
         self.assertEqual(run(checks["healthy_check"], present).returncode, 0)
         self.assertNotEqual(run(checks["healthy_check"], other_arm).returncode, 0)
+        self.assertNotEqual(run(checks["healthy_check"], prefix_arm).returncode, 0)
         self.assertNotEqual(run(checks["healthy_check"], "no jobs").returncode, 0)
 
     def test_every_workload_refusal_has_a_named_reason(self) -> None:
