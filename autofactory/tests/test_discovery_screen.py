@@ -177,6 +177,10 @@ class DiscoveryScreenTests(unittest.TestCase):
             "title": "Acme-12B-Instruct NVFP4",
             "kind": "model",
             "model_repo": "acme/Acme-12B-Instruct-NVFP4",
+            "source_urls": ["https://huggingface.co/acme/Acme-12B-Instruct-NVFP4"],
+            "license": "apache-2.0",
+            "quantization": "nvfp4",
+            "rationale": "NVFP4 weights fit one DGX Spark",
         }
         lines: list[str] = []
         res = run_discovery_sweep(
@@ -342,6 +346,13 @@ class SupersedeSweepTests(unittest.TestCase):
         self._td.cleanup()
 
     def _run(self, candidates: list[dict], run_id: str):
+        safe = {
+            "source_urls": ["https://huggingface.co/org/new-weights"],
+            "license": "apache-2.0",
+            "quantization": "nvfp4",
+            "rationale": "NVFP4 weights fit one DGX Spark",
+        }
+        candidates = [{**safe, **candidate} for candidate in candidates]
         return run_discovery_sweep(
             self.db,
             _FakeOmp(candidates),  # type: ignore[arg-type]

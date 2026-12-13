@@ -339,9 +339,13 @@ class DiscoverySweepSourcesTests(unittest.TestCase):
                     set(json.loads(omp.context_block)),
                     {
                         "existing_models_count",
-                        "existing_models_sample",
+                        "existing_models",
+                        "census",
                         "live_arms",
                         "focus_hint",
+                        "mode",
+                        "operator_request",
+                        "operator_urls",
                     },
                 )
 

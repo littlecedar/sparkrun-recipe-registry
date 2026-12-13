@@ -90,7 +90,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -632,6 +632,8 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
   title TEXT NOT NULL CHECK(length(trim(title)) > 0),
   owner TEXT NOT NULL DEFAULT 'operator' CHECK(length(trim(owner)) > 0),
   interval_s INTEGER NOT NULL CHECK(interval_s >= 60),
+  -- A fixed-hour task runs once a day at this local ``HH:MM``; '' is an interval task.
+  at_hour TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
   timeout_s INTEGER NOT NULL CHECK(timeout_s > 0),
   next_run_at REAL NOT NULL DEFAULT 0,
@@ -1101,6 +1103,7 @@ def _row_to_scheduled_task(row: sqlite3.Row) -> ScheduledTask:
         title=row["title"],
         owner=row["owner"],
         interval_s=int(row["interval_s"]),
+        at_hour=str(row["at_hour"] or ""),
         enabled=bool(row["enabled"]),
         timeout_s=int(row["timeout_s"]),
         next_run_at=float(row["next_run_at"]),
@@ -1635,6 +1638,14 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE merge_lock ADD COLUMN holder_proc TEXT NOT NULL DEFAULT ''"
                 )
+            scheduled_cols = {
+                str(r["name"])
+                for r in c.execute("PRAGMA table_info(scheduled_tasks)").fetchall()
+            }
+            if "at_hour" not in scheduled_cols:
+                c.execute(
+                    "ALTER TABLE scheduled_tasks ADD COLUMN at_hour TEXT NOT NULL DEFAULT ''"
+                )
             reservation_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(reservations)").fetchall()
             }
@@ -1980,6 +1991,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (31, now_iso, "index the board's item and gate orderings"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (32, now_iso, "add scheduled_tasks.at_hour for fixed-hour schedules"),
             )
 
     def close_thread_connection(self) -> None:
@@ -3082,6 +3100,7 @@ class FactoryDB:
         *,
         interval_s: int,
         timeout_s: int,
+        at_hour: str = "",
         owner: str = "operator",
         enabled: bool = True,
     ) -> bool:
@@ -3098,15 +3117,16 @@ class FactoryDB:
             cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO scheduled_tasks
-                  (name, title, owner, interval_s, enabled, timeout_s, next_run_at,
-                   created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+                  (name, title, owner, interval_s, at_hour, enabled, timeout_s,
+                   next_run_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
                 (
                     clean,
                     str(title).strip() or clean,
                     str(owner).strip() or "operator",
                     int(interval_s),
+                    str(at_hour or "").strip(),
                     1 if enabled else 0,
                     int(timeout_s),
                     now,
@@ -3290,6 +3310,51 @@ class FactoryDB:
                 "scheduled_task.run_requested",
                 actor,
                 {"next_run_at": clock},
+            )
+        return self.require_scheduled_task(clean)
+
+    def apply_scheduled_schedule(
+        self,
+        name: str,
+        *,
+        enabled: bool,
+        interval_s: int,
+        at_hour: str,
+        next_run_at: float,
+        actor: str = "config",
+    ) -> ScheduledTask:
+        """Apply the merged config/``schedules.toml`` values to the row (the DB is a cache)."""
+        clean = str(name).strip()
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                UPDATE scheduled_tasks SET enabled = ?, interval_s = ?, at_hour = ?,
+                  next_run_at = ?, updated_at = ?
+                WHERE name = ?
+                """,
+                (
+                    1 if enabled else 0,
+                    int(interval_s),
+                    str(at_hour or "").strip(),
+                    float(next_run_at),
+                    now,
+                    clean,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(f"scheduled task not found: {clean!r}")
+            self._insert_event(
+                conn,
+                "scheduled_task",
+                clean,
+                "scheduled_task.updated",
+                actor,
+                {
+                    "enabled": bool(enabled),
+                    "interval_s": int(interval_s),
+                    "at_hour": str(at_hour or "").strip(),
+                },
             )
         return self.require_scheduled_task(clean)
 

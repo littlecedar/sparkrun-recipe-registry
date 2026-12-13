@@ -74,6 +74,11 @@ urlpatterns = [
         views.scheduled_toggle,
         name="board_scheduled_toggle",
     ),
+    path(
+        "board/scheduled/<str:name>/update/",
+        views.scheduled_schedule,
+        name="board_scheduled_update",
+    ),
     path("board/receipts/refresh/", views.receipts_refresh, name="receipts-refresh"),
     path("board/prs/<str:number>/merge/", views.board_pr_merge, name="board_pr_merge"),
     path("board/graph/", views.board_graph, name="board_graph"),

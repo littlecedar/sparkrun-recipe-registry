@@ -13,15 +13,18 @@ next pass instead of replaying every window.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 import logging
 from pathlib import Path
 import threading
 import time
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 from autofactory.config import GcConfig, RegistrySyncConfig, RepoSyncConfig, SelfDeployConfig
 from autofactory.db import FactoryDB
+from autofactory.schedules import TaskSchedule, hour_minutes
 
 LOGGER = logging.getLogger(__name__)
 
@@ -36,7 +39,7 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "timeout_s": 120,
     },
     "discovery": {
-        "title": "Hourly Discovery sweep",
+        "title": "Nightly Discovery sweep",
         "interval_s": 3600,
         "timeout_s": 1800,
     },
@@ -138,6 +141,10 @@ class ScheduledContext:
     clock: Callable[[], float] = time.time
     started_at: float = 0.0
     gc: GcConfig = GcConfig()
+    # The merged ``[scheduler.tasks.<name>]`` + ``schedules.toml`` layer; config wins.
+    schedules: dict[str, TaskSchedule] = field(default_factory=dict)
+    # Fixed-hour schedules are computed in this IANA zone.
+    time_zone: str = "America/Detroit"
     # The operator clone the ``repo_sync`` task fast-forwards; disabled by default.
     repo_sync: RepoSyncConfig = RepoSyncConfig()
     # The registry clones the ``registry_sync`` task keeps current on every host.
@@ -272,6 +279,30 @@ def backoff_s(failures: int, interval_s: int) -> float:
     return min(interval, RETRY_BASE_S * (2 ** (count - 1)))
 
 
+def next_due(
+    at_hour: str, interval_s: int, now: float, tz: ZoneInfo
+) -> float:
+    """The next fire time: ``now + interval``, or the next local ``at_hour``.
+
+    A fixed-hour task is strictly after ``now``; a spring-forward gap resolves to
+    the first valid instant after the hour, and a fall-back ambiguity to the
+    first occurrence (``fold=0``). A missed hour never resolves to ``now``.
+    """
+    if not at_hour:
+        return float(now) + max(MIN_INTERVAL_S, int(interval_s))
+    hours, minutes = hour_minutes(at_hour)
+    local_now = datetime.fromtimestamp(float(now), tz)
+    for offset in (0, 1, 2):
+        day = (local_now + timedelta(days=offset)).date()
+        candidate = datetime(day.year, day.month, day.day, hours, minutes, tzinfo=tz)
+        moment = candidate.timestamp()
+        if moment > float(now):
+            return moment
+    # Two days is always far enough; this is a defensive floor, not a schedule.
+    day = local_now.date() + timedelta(days=2)
+    return datetime(day.year, day.month, day.day, hours, minutes, tzinfo=tz).timestamp()
+
+
 class ScheduledTaskRunner:
     """Claim due rows and run each handler on one worker thread.
 
@@ -296,11 +327,13 @@ class ScheduledTaskRunner:
         )
 
     def ensure_seeded(self) -> list[str]:
-        """Insert the seed rows whose handlers exist.
+        """Insert the seed rows whose handlers exist, then apply the schedule layers.
 
-        Operator edits stick, with one exception: the enabled flags of the tasks
-        whose config section is the host's opt-in/opt-out (``repo_sync``,
-        ``self-deploy``, ``registry_sync``) are re-applied from that section.
+        The seed is the baseline, ``config.toml`` overrides it per key, and
+        ``schedules.toml`` overrides both. A task named by either config layer is
+        re-applied on every start, so a deploy restores the operator's schedule
+        and a hand edit of the row is replaced. A newly created or newly enabled
+        fixed-hour task waits for its hour; its ``next_run_at`` is never 0.
         """
         created: list[str] = []
         available = self._registry()
@@ -309,6 +342,8 @@ class ScheduledTaskRunner:
             getattr(self._ctx, "registry_sync", None) or RegistrySyncConfig()
         )
         self_deploy_cfg = getattr(self._ctx, "self_deploy", None) or SelfDeployConfig()
+        merged = getattr(self._ctx, "schedules", None) or {}
+        tz = ZoneInfo(getattr(self._ctx, "time_zone", "America/Detroit"))
         for name, spec in TASK_SPECS.items():
             if name not in available:
                 continue
@@ -329,19 +364,59 @@ class ScheduledTaskRunner:
             if name == "registry_sync":
                 interval_s = max(MIN_INTERVAL_S, int(registry_sync_cfg.interval_s))
                 enabled = registry_sync_cfg.enabled
+            schedule = merged.get(name)
+            at_hour = ""
+            if schedule is not None:
+                if schedule.enabled is not None:
+                    enabled = schedule.enabled
+                if schedule.interval_s is not None:
+                    interval_s = max(MIN_INTERVAL_S, int(schedule.interval_s))
+                at_hour = schedule.at_hour or ""
             created_row = self._db.ensure_scheduled_task(
                 name,
                 str(spec["title"]),
                 interval_s=interval_s,
                 timeout_s=int(spec["timeout_s"]),
+                at_hour=at_hour,
                 enabled=enabled,
             )
             if created_row:
                 created.append(name)
-            elif name in {"repo_sync", "self-deploy", "registry_sync"}:
-                row = self._db.get_scheduled_task(name)
-                if row is not None and bool(row.enabled) != enabled:
+                if at_hour:
+                    self._db.set_scheduled_next_run(
+                        name,
+                        next_due(at_hour, interval_s, self._ctx.clock(), tz),
+                        actor="config",
+                        reason="fixed-hour schedule",
+                    )
+                continue
+            row = self._db.get_scheduled_task(name)
+            if row is None:
+                continue
+            if schedule is None:
+                if name in {"repo_sync", "self-deploy", "registry_sync"} and (
+                    bool(row.enabled) != enabled
+                ):
                     self._db.set_scheduled_task_enabled(name, enabled=enabled, actor="config")
+                continue
+            changed = (
+                bool(row.enabled) != enabled
+                or int(row.interval_s) != interval_s
+                or str(row.at_hour or "") != at_hour
+            )
+            if not changed:
+                continue
+            next_run = float(row.next_run_at)
+            if at_hour and (not bool(row.enabled) and enabled or row.at_hour != at_hour):
+                next_run = next_due(at_hour, interval_s, self._ctx.clock(), tz)
+            self._db.apply_scheduled_schedule(
+                name,
+                enabled=enabled,
+                interval_s=interval_s,
+                at_hour=at_hour,
+                next_run_at=next_run,
+                actor="config",
+            )
         return created
 
     def pass_due(self) -> list[str]:
@@ -420,19 +495,19 @@ class ScheduledTaskRunner:
     ) -> None:
         success = outcome in SUCCESS_OUTCOMES
         failures = 0 if success else task.failures + 1
-        delay = (
-            float(task.interval_s)
-            if success or not retry
-            else backoff_s(failures, task.interval_s)
-        )
         finished = self._ctx.clock()
+        if success or not retry:
+            tz = ZoneInfo(getattr(self._ctx, "time_zone", "America/Detroit"))
+            next_run_at = next_due(str(getattr(task, "at_hour", "") or ""), task.interval_s, finished, tz)
+        else:
+            next_run_at = finished + backoff_s(failures, task.interval_s)
         try:
             self._db.finish_scheduled_task(
                 name,
                 outcome=outcome,
                 detail=detail,
                 duration_s=max(0.0, finished - started),
-                next_run_at=finished + delay,
+                next_run_at=next_run_at,
                 failures=failures,
             )
         except Exception:  # noqa: BLE001 - a lost finish must not kill the worker

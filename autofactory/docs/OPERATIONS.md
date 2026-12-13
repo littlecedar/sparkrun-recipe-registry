@@ -644,6 +644,12 @@ and fast-forwards with `git merge --ff-only` only when **all** of these hold:
 - `git status --porcelain --untracked-files=no` is empty (untracked peer scratch is allowed),
 - HEAD is an ancestor of the fetched tip.
 
+The schedule itself is three layers: the `TASK_SPECS` seed, `config.toml`
+`[scheduler.tasks.<name>]`, and `<config_dir>/schedules.toml` overriding both per key. Every named
+task is re-applied on start, so a hand-edited row is replaced. A fixed-hour task runs once a day at
+its local `at_hour` in `[scheduler] time_zone`; it never catches up at startup, and `Run now` is the
+catch-up. Edit it from the Scheduled page or `autofactory scheduled set <name> --at-hour HH:MM`.
+
 Anything else is refused with the reason in the task's `last_detail` (shown on the Scheduled page
 and in `GET /api/scheduled-tasks`) and nothing is written:
 

@@ -88,6 +88,7 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `review` | `item_id` `--context CONTEXT` `--actor ACTOR` | write |
 | `roles` | `--set KEY=SLOT` `--refresh` `--actor ACTOR` `--json` | write |
 | `runs log` | `run_id` `--format LOG_FORMAT` `--follow` `--lines LINES` | read |
+| `scheduled set` | `name` `--enabled` `--disabled` `--at-hour AT_HOUR` `--interval INTERVAL_S` `--actor ACTOR` `--config-dir CONFIG_DIR` | write |
 | `scheduler limits` | `--set KEY=VALUE` `--reseed` `--apply` `--config-dir CONFIG_DIR` `--json` | write |
 | `scheduler pause` | `--actor ACTOR` | write |
 | `scheduler resume` | `--grant` `--instruction INSTRUCTION` `--ttl-s TTL_S` `--intent INTENT` | write |
@@ -240,6 +241,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/roles/save/` | `board_roles_save` | `roles_save` autofactory/webdjango/views.py::roles_save | required | write |
 | `/board/scheduled/<str:name>/run/` | `board_scheduled_run` | `scheduled_run` autofactory/webdjango/views.py::scheduled_run | required | write |
 | `/board/scheduled/<str:name>/toggle/` | `board_scheduled_toggle` | `scheduled_toggle` autofactory/webdjango/views.py::scheduled_toggle | required | write |
+| `/board/scheduled/<str:name>/update/` | `board_scheduled_update` | `scheduled_schedule` autofactory/webdjango/views.py::scheduled_schedule | required | write |
 | `/board/scheduled/` | `board_scheduled` | `scheduled_page` autofactory/webdjango/views.py::scheduled_page | — | read |
 | `/board/scheduler/toggle/` | `board_scheduler_toggle` | `scheduler_toggle` autofactory/webdjango/views.py::scheduler_toggle | required | write |
 | `/board/shipped/` | `board_shipped` | `shipped_page` autofactory/webdjango/views.py::shipped_page | — | read |
@@ -454,6 +456,8 @@ repository root unless the docstring says otherwise.
 | `tools/py-runtime-bench.py` | py-runtime-bench.py — how much of a serving loop is the interpreter? |
 | `tools/quality-battery.py` | Held-out quality battery for chat LLMs behind an OpenAI-compatible endpoint. |
 | `tools/qwen4-quality-eval.py` | W3 quality eval for the Qwen3.8-Flash-Next labquant export. |
+| `tools/recipe-census.json` | — |
+| `tools/recipe-census.py` | Generate or verify ``tools/recipe-census.json``. |
 | `tools/recipe-updates-accepted.json` | Recorded accepted recipe-updates findings (test fixture) |
 | `tools/recipe-updates.py` | Daily recipe-updates census: what about the shipped arms could move. |
 | `tools/refresh-sweep-accepted.json` | Recorded accepted refresh-sweep findings (test fixture) |
@@ -494,7 +498,9 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[omp]` | `default_model` | `@task` | Model when a stage/roles file pins none |
 | `[scheduler]` | `poll_interval_s` | `10.0` | Scheduler tick cadence |
 | `[scheduler]` | `fleet_probe_ttl_s` | `20.0` | How long a node probe stays fresh |
-| `[scheduler]` | `discovery_interval_s` | `21600.0` | Accepted but ignored; the hourly task drives discovery |
+| `[scheduler]` | `discovery_interval_s` | `21600.0` | Accepted but ignored; the nightly Discovery task drives discovery |
+| `[scheduler]` | `time_zone` | `America/Detroit` | IANA zone for fixed-hour schedules and the Scheduled page |
+| `[scheduler]` | `tasks` | ∅ | Per-task enabled/interval_s/at_hour layer; schedules.toml overrides it per key |
 | `[scheduler]` | `max_parallel_runs` | `4` | Production stage runs in flight |
 | `[scheduler]` | `pool_capacity` | `64` | Worker pool size and live-cap ceiling |
 | `[scheduler]` | `merge_lane_cap` | — | PRs preparing/merging at once |
@@ -521,7 +527,7 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[scheduler.intake]` | `per_tick` | `1` | Intake promotions per tick |
 | `[scheduler.intake]` | `per_day` | `8` | Intake promotions per day |
 | `[scheduler.intake]` | `max_in_flight` | `8` | Intake-promoted items in flight |
-| `[scheduler.intake]` | `kinds` | (model, runtime, combo, repin, maintenance) | Item kinds eligible for intake |
+| `[scheduler.intake]` | `kinds` | (model, runtime, combo) | Item kinds eligible for intake |
 | `[scheduler.intake]` | `min_age_s` | `3600.0` | Candidate age before intake |
 | `[scheduler.repin]` | `per_tick` | `0` | Re-pin promotions per tick |
 | `[scheduler.repin]` | `per_day` | `0` | Re-pin promotions per day |

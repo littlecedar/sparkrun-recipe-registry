@@ -2944,7 +2944,13 @@ def _render_scheduled(request: HttpRequest, *, status: int = 200, api_error: str
                 "title": task.get("title"),
                 "owner": task.get("owner"),
                 "enabled": bool(task.get("enabled")),
-                "cadence": _scheduled_cadence(task.get("interval_s") or 0),
+                "cadence": (
+                    f"daily at {task.get('at_hour')} local"
+                    if task.get("at_hour")
+                    else _scheduled_cadence(task.get("interval_s") or 0)
+                ),
+                "interval_s": int(task.get("interval_s") or 0),
+                "at_hour": str(task.get("at_hour") or ""),
                 "timeout": _scheduled_minutes(task.get("timeout_s")),
                 "last_run": _scheduled_stamp(
                     task.get("last_finished_at") or task.get("last_started_at")
@@ -2962,6 +2968,7 @@ def _render_scheduled(request: HttpRequest, *, status: int = 200, api_error: str
         status=status,
         api_error=api_error,
         tasks=tasks,
+        time_zone=str(payload.get("time_zone") or ""),
         deploy=_scheduled_deploy(payload.get("deploy")),
     )
 
@@ -2975,6 +2982,27 @@ def scheduled_run(request, name: str):
         return redirect("board_scheduled")
     try:
         _call("POST", "/api/scheduled-tasks/run", {"name": name, "actor": "web-ui"})
+    except BoardAPIError as exc:
+        return _render_scheduled(request, status=exc.status, api_error=exc.detail)
+    return redirect("board_scheduled")
+
+
+def scheduled_schedule(request, name: str):
+    """Save one task's schedule: the page posts the same partial body the API takes."""
+    if request.method != "POST":
+        return redirect("board_scheduled")
+    body: dict[str, Any] = {"name": name, "actor": "web-ui", "enabled": "enabled" in request.POST}
+    if "at_hour" in request.POST:
+        body["at_hour"] = str(request.POST.get("at_hour") or "").strip()
+    elif "interval_s" in request.POST:
+        try:
+            body["interval_s"] = int(str(request.POST.get("interval_s") or "").strip())
+        except ValueError:
+            return _render_scheduled(
+                request, status=400, api_error="interval_s must be a whole number of seconds"
+            )
+    try:
+        _call("POST", "/api/scheduled-tasks/update", body)
     except BoardAPIError as exc:
         return _render_scheduled(request, status=exc.status, api_error=exc.detail)
     return redirect("board_scheduled")
@@ -3087,11 +3115,15 @@ def discovery_run(request):
     form = forms.DiscoveryRunForm(request.POST)
     if not form.is_valid():
         return _render_discovery(request, status=400, form=form, api_error=_form_error(form))
-    hint = (form.cleaned_data.get("focus_hint") or "").strip()
+    text = str(form.cleaned_data.get("context") or "").strip()
+    if not text:
+        return _render_discovery(
+            request, status=400, form=form, api_error="a Discovery run needs a prompt or a URL"
+        )
     try:
-        _call("POST", "/api/discovery/run", {"focus_hint": hint} if hint else {})
+        _call("POST", "/api/discovery/run", {"mode": "targeted", "context": text})
     except BoardAPIError as exc:
-        return _render_discovery(request, status=400, form=form, api_error=exc.detail)
+        return _render_discovery(request, status=exc.status, form=form, api_error=exc.detail)
     return redirect(_next_target(request, "board_discovery"))
 
 

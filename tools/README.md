@@ -2029,3 +2029,11 @@ work to `tools/agent-worktree.py new <slug>`. `pre-commit` counts edits outside 
 the staged index is the commit being written; `pre-push` asks the guard, so it also refuses
 staged-but-uncommitted work. A linked worktree is untouched, a foreign hook is never overwritten or
 removed, and `--no-verify` is the owner's deliberate override.
+
+## recipe-census.py — the tracked inventory Discovery reads
+
+`python3 tools/recipe-census.py --write` regenerates `tools/recipe-census.json`; `--check` fails when
+the tracked snapshot no longer matches `recipes/` and `attic/` (headers, pins, metadata, families).
+The document has no timestamps and is deterministic, so two runs are byte-identical. Discovery reads
+it at sweep time and adds the live queue and unlanded arms; `source_commit` is informational and
+does not drift the check.

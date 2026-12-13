@@ -419,10 +419,12 @@ class WebdjangoBoardTests(unittest.TestCase):
         cls.api = FactoryAPI(
             cls.store,
             lease_manager=cls.lm,
-            discovery_trigger=lambda focus: {
+            schedules_dir=Path(cls._td.name),
+            discovery_trigger=lambda context="", mode="sweep": {
                 "queued": True,
                 "run_id": "disc-t9",
-                "focus_hint": focus,
+                "mode": mode,
+                "focus_hint": context,
             },
             review_trigger=lambda item_id, context, actor: {
                 "ok": True,
@@ -1506,12 +1508,15 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(json_accept.json(), {"ok": True})
         self.assertEqual(self.store.get_item(json_target.id).stage.value, "fit_assessment")
 
-        # The run trigger returns to the Discovery page, with or without next.
-        for payload in ({"next": "/board/discovery/"}, {}):
-            with self.subTest(payload=payload):
-                run = self.client.post("/board/discovery/run/", payload)
-                self.assertEqual(run.status_code, 302)
-                self.assertEqual(run["Location"], "/board/discovery/")
+        # A blank request is refused; a prompt returns to the Discovery page.
+        blank = self.client.post("/board/discovery/run/", {"next": "/board/discovery/"})
+        self.assertEqual(blank.status_code, 400)
+        run = self.client.post(
+            "/board/discovery/run/",
+            {"context": "check https://huggingface.co/org/new-model", "next": "/board/discovery/"},
+        )
+        self.assertEqual(run.status_code, 302)
+        self.assertEqual(run["Location"], "/board/discovery/")
 
     def test_discovery_controls_post_to_server_rendered_urls(self) -> None:
         page = self.client.get("/board/discovery/").content.decode("utf-8")
@@ -7154,12 +7159,12 @@ class CliTransportTests(unittest.TestCase):
         cls.server = LiveDjangoServer(create_application(api=cls.api)).start()
 
     @classmethod
-    def _trigger(cls, hint: str) -> dict:
+    def _trigger(cls, context: str = "", mode: str = "sweep") -> dict:
         queued = cls.db.append_event(
-            "discovery", "disc-cli", "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+            "discovery", "disc-cli", "discovery.queued", actor="discovery", payload={"focus_hint": context}
         )
         cls.db.append_event(
-            "discovery", "disc-cli", "discovery.started", actor="discovery", payload={"focus_hint": hint}
+            "discovery", "disc-cli", "discovery.started", actor="discovery", payload={"focus_hint": context}
         )
         cls.db.append_event(
             "discovery",
@@ -7186,7 +7191,8 @@ class CliTransportTests(unittest.TestCase):
             "queued": True,
             "run_id": "disc-cli",
             "event_id": queued.id,
-            "focus_hint": hint,
+            "mode": mode,
+            "focus_hint": context,
         }
 
     @classmethod

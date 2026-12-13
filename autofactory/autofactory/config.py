@@ -14,7 +14,9 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import schedules as schedule_store
 from .autonomy import POLICY_GATE_TYPES, default_auto_approve
 from .intake import DEFAULT_KINDS as INTAKE_DEFAULT_KINDS, IntakePolicy
 from .models import (
@@ -25,6 +27,7 @@ from .models import (
     NodeRole,
 )
 from .repin import DEFAULT_REPIN_LIMITS, REPIN_LIMIT_ENV, REPIN_LIMIT_KEYS, RepinLimits
+from .schedules import ScheduleError, TaskSchedule
 
 _NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _HOST_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]+$")
@@ -150,6 +153,8 @@ _SCHEDULER_KEYS = frozenset(
         "poll_interval_s",
         "fleet_probe_ttl_s",
         "discovery_interval_s",
+        "time_zone",
+        "tasks",
         "max_parallel_runs",
         "pool_capacity",
         "merge_lane_cap",
@@ -324,6 +329,10 @@ class SchedulerConfig:
     poll_interval_s: float = 10.0
     fleet_probe_ttl_s: float = 20.0
     discovery_interval_s: float = 21600.0
+    # Fixed-hour schedules and ``Run now`` render in this zone; validated at load.
+    time_zone: str = "America/Detroit"
+    # The ``[scheduler.tasks.<name>]`` layer, already merged with schedules.toml.
+    tasks: dict[str, TaskSchedule] = field(default_factory=dict)
     max_parallel_runs: int = 4
     # The worker pool is created at this size; live caps may rise to it without
     # a restart. Raising it is a config edit plus daemon restart.
@@ -1033,7 +1042,27 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
 
     grant_tbl = _optional_table(sched_tbl, "resume_grant", "scheduler.resume_grant")
     _check_keys(grant_tbl, {"ttl_s"}, "scheduler.resume_grant")
+    zone_name = _optional_str(sched_tbl, "time_zone", "America/Detroit", "scheduler")
+    try:
+        ZoneInfo(zone_name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ConfigError(f"scheduler.time_zone is not a known IANA zone: {zone_name!r}") from exc
+    from .scheduled import TASK_SPECS
+
+    try:
+        baseline = schedule_store.parse_layer(
+            _optional_table(sched_tbl, "tasks", "scheduler.tasks"),
+            known=TASK_SPECS,
+            label="scheduler.tasks",
+        )
+        overrides = schedule_store.read_document(
+            resolved.parent / schedule_store.FILE_NAME, known=TASK_SPECS
+        )
+    except ScheduleError as exc:
+        raise ConfigError(str(exc)) from exc
     scheduler = SchedulerConfig(
+        time_zone=zone_name,
+        tasks=schedule_store.merge([baseline, overrides]),
         poll_interval_s=_optional_float(
             sched_tbl, "poll_interval_s", 10.0, "scheduler", strictly_positive=True
         ),

@@ -97,6 +97,7 @@ from autofactory.workspace import IsolatedWorkspace, run_recipe_validate
 from autofactory.discovery_sources import DISCOVERY_SOURCES_FILE_NAME
 from autofactory.pipeline.discovery import (
     REVIEW_CONTEXT_LIMIT,
+    extract_operator_urls,
     REVIEW_STAGE,
     record_review_failure,
     review_request_of,
@@ -803,6 +804,8 @@ class FactoryRuntime:
             clock=time.time,
             started_at=self._started_at,
             gc=getattr(self.cfg.app, "gc", GcConfig()),
+            schedules=dict(getattr(scheduler_cfg, "tasks", {}) or {}),
+            time_zone=str(getattr(scheduler_cfg, "time_zone", "America/Detroit")),
             repo_sync=getattr(self.cfg.app, "repo_sync", RepoSyncConfig()),
             registry_sync=getattr(
                 self.cfg.app, "registry_sync", RegistrySyncConfig()
@@ -2358,26 +2361,34 @@ class FactoryRuntime:
     # ---- discovery & probing ----
     def trigger_discovery(
         self,
-        focus_hint: str = "",
+        context: str = "",
         *,
+        mode: str = "sweep",
+        focus_hint: str = "",
         run_id: str | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        """Run one sweep synchronously; a targeted run carries the operator's request."""
         self._last_discovery = time.time()
+        text = str(context or focus_hint or "")
+        mode = str(mode or "sweep").strip().lower()
         result = run_discovery_sweep(
             self.db,
             self.omp,
             repo_dir=self.cfg.app.paths.repo_dir,
             transcript_dir=self._sessions("discovery"),
             run_id=run_id or f"disc-{uuid.uuid4().hex[:12]}",
-            focus_hint=focus_hint,
+            focus_hint=focus_hint or text,
             actor="discovery",
             on_progress=on_progress,
             sources_path=Path(self.cfg.app.paths.state_dir)
             / DISCOVERY_SOURCES_FILE_NAME,
+            mode=mode,
+            context=text,
         )
         return {
             "ok": result.ok,
+            "mode": mode,
             "discovered": [it.id for it in result.discovered],
             "skipped_duplicates": list(result.skipped_duplicates),
             "screen_report": [row.to_dict() for row in result.screen_report],
@@ -2387,28 +2398,71 @@ class FactoryRuntime:
             "error_class": result.error_class,
         }
 
-    def request_discovery(self, focus_hint: str = "") -> dict[str, Any]:
-        """Queue a Discovery sweep on the worker pool so API callers never block on an omp turn."""
-        self._last_discovery = time.time()
-        run_id = f"disc-{uuid.uuid4().hex[:12]}"
-        event = self.db.append_event(
-            "discovery",
-            run_id,
-            "discovery.queued",
-            actor="discovery",
-            payload={"focus_hint": focus_hint},
-        )
-        self._pool.submit(self._discovery_guarded, run_id, focus_hint)
-        return {"queued": True, "run_id": run_id, "event_id": event.id, "focus_hint": focus_hint}
-
-    def _discovery_guarded(self, run_id: str, focus_hint: str) -> None:
+    def request_discovery(self, context: str = "", *, mode: str = "sweep") -> dict[str, Any]:
+        """Queue a Discovery turn; a second turn while one runs is refused ``discovery_running``."""
+        mode = str(mode or "sweep").strip().lower()
+        text = str(context or "")
+        if mode == "targeted":
+            if not text.strip():
+                raise ValueError("a targeted Discovery run needs a request")
+            if len(text) > 4000:
+                raise ValueError("the Discovery request exceeds 4000 characters")
+        if not hasattr(self, "_discovery_lock"):
+            self._discovery_lock = threading.Lock()
+        if not self._discovery_lock.acquire(blocking=False):
+            raise ConflictError(
+                "a Discovery turn is already running; wait for it to finish"
+            )
         try:
-            self.db.append_event(
+            self._last_discovery = time.time()
+            run_id = f"disc-{uuid.uuid4().hex[:12]}"
+            urls = extract_operator_urls(text) if mode == "targeted" else []
+            payload = {
+                "mode": mode,
+                "context": text,
+                "context_chars": len(text),
+                "operator_urls": urls,
+                "focus_hint": text,
+            }
+            event = self.db.append_event(
                 "discovery",
                 run_id,
-                "discovery.started",
+                "discovery.queued",
                 actor="discovery",
-                payload={"focus_hint": focus_hint},
+                payload=payload,
+            )
+            self._pool.submit(self._discovery_guarded, run_id, text, mode, urls)
+        except BaseException:
+            self._discovery_lock.release()
+            raise
+        return {
+            "queued": True,
+            "run_id": run_id,
+            "event_id": event.id,
+            "mode": mode,
+            "context_chars": len(text),
+            "operator_urls": urls,
+            "focus_hint": text,
+        }
+
+    def _discovery_guarded(
+        self,
+        run_id: str,
+        context: str,
+        mode: str = "sweep",
+        operator_urls: list[str] | None = None,
+    ) -> None:
+        operator_urls = list(operator_urls or [])
+        try:
+            payload = {
+                "mode": mode,
+                "context": context,
+                "context_chars": len(context),
+                "operator_urls": operator_urls,
+                "focus_hint": context,
+            }
+            self.db.append_event(
+                "discovery", run_id, "discovery.started", actor="discovery", payload=payload
             )
 
             def _progress(line: str) -> None:
@@ -2417,19 +2471,27 @@ class FactoryRuntime:
                     run_id,
                     "discovery.progress",
                     actor="discovery",
-                    payload={"line": str(line)[:2000]},
+                    payload={"line": str(line)[:2000], "mode": mode},
                 )
 
-            out = self.trigger_discovery(focus_hint, run_id=run_id, on_progress=_progress)
-            self.db.append_event("discovery", run_id, "discovery.finished", actor="discovery", payload=out)
+            out = self.trigger_discovery(
+                context, mode=mode, run_id=run_id, on_progress=_progress
+            )
+            self.db.append_event(
+                "discovery", run_id, "discovery.finished", actor="discovery", payload=out
+            )
         except Exception as exc:
             self.db.append_event(
                 "discovery",
                 run_id,
                 "discovery.failed",
                 actor="discovery",
-                payload={"error": f"{type(exc).__name__}: {exc}"},
+                payload={"error": f"{type(exc).__name__}: {exc}", "mode": mode},
             )
+        finally:
+            lock = getattr(self, "_discovery_lock", None)
+            if lock is not None and lock.locked():
+                lock.release()
 
     # A card review turns in the worker pool while the card stays queued, so its
     # claim is the only dedupe: a claim younger than the stage's own time cap

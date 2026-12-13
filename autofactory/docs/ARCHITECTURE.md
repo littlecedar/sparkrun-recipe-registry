@@ -155,7 +155,13 @@ Discovery page lists them with an accept action (`POST /api/items/{id}/promote`,
 candidate to `fit_assessment` / `queued`) and a reject action (`POST /api/items/{id}/cancel`, which
 retires it); the Work DAG shows them as cards under the Discovery source node. Discovery progress is written to the
 `events` table and streamed live over SSE, so the Web UI and `autofactory discover` follow a sweep as it
-runs.
+runs. A targeted run carries the operator's prompt/URLs as the whole scope and skips the sources
+file. The stage input carries `census`: the checked-in `tools/recipe-census.json` snapshot (recipes,
+attic, one row per family), the live queued Discovery cards and the authored-but-unlanded arms. Each
+candidate gets a deterministic `discovery_quality.score_candidate` score stored as
+`spec.quality`; >= 50 is refused `low_confidence`, and a same-family shipped match carrying an
+evidence/math/availability signal is refused `existing_better`. Exact `(family, size, quant,
+runtime)` equality is `duplicate_variant` and cannot be overridden.
 
 A candidate may supersede the live recipe it replaces (`spec.supersedes` = `recipe_path`,
 `served_model_name`, `why`). `discovery_screen.validate_supersede` checks the link when the card is
