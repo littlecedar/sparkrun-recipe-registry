@@ -6,7 +6,8 @@ custom-code architectures (`auto_map` → `trust_remote_code` required) with ven
 carrying LEAP quantization metadata.
 
 **One arm ships, booted and measured 2026-11-07.** `LFM3-1.7B` runs on llama.cpp from the
-vendor's Q4_K_M GGUF (§Arms, §Measurement): c1 137.51 tg t/s, house 93, and the boot was the
+vendor's Q4_K_M GGUF (§Arms, §Measurement): c1 143.27 tg t/s after the 2026-12-13 digest
+repin (137.51 at the original 2026-11-07 boot), house 93, and the boot was the
 engine-support test that mattered — the pinned image loads `lfm3`. A bf16 vLLM arm was authored
 and retired the same day, because the pinned vLLM predates the architecture (§Engine routes).
 The remaining collection members are frozen register rows in `mad-science/queue.json` (the live record is autofactory).
@@ -88,7 +89,7 @@ authored so far.
 
 | recipe | engine / pin | weights | result |
 |---|---|---|---|
-|[`liquidai-lfm3-1.7b-q4km-llamacpp.yaml`](liquidai-lfm3-1.7b-q4km-llamacpp.yaml)|llama.cpp — the registry's own arm64/sm_121 build at upstream `b80ec40` (rebuilt 2026-12-08 on CUDA 13.5.0), `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333…`, built by `llamacpp-engine` run 48011070837|vendor Q4_K_M GGUF, 1,099,627,808 B|**loaded and served `lfm3`** (no unknown-arch), ladder and house below|
+|[`liquidai-lfm3-1.7b-q4km-llamacpp.yaml`](liquidai-lfm3-1.7b-q4km-llamacpp.yaml)|llama.cpp — the registry's own arm64/sm_121 build at upstream `b80ec40` (rebuilt 2026-12-08 on CUDA 13.5.0), `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71…`, built by `llamacpp-engine` run 48011070837|vendor Q4_K_M GGUF, 1,099,627,808 B|**loaded and served `lfm3`** (no unknown-arch), ladder and house below|
 
 It ships as an **ordinary arm**, not eval-only: LFM Open License v1.0 (`license: other`) went to
 the owner rather than a lane, and the 2026-11-02 ruling (`mad-science/QUESTIONS.md` `#56`) is ship
@@ -514,3 +515,5 @@ the first forward, 5.17.0 fails at config load).
 **Repin measured 2026-12-13; speech cells 2026-11-07.** ABBA pair against the prior digest `sha256:54a20333…`, two healthy legs per side: candidate `sha256:e0eb69dc…` matched the baseline at C1 65.69 vs 65.08, C2 118.90 vs 119.43, and C5 245.27 vs 244.71 tg t/s (all inside the 5% tolerance), with identical quality axes (bfcl 1.0, contract 1.0, hard 0.5, house 0.5, needle 0.5; the 8192 depth truncates at 4096 completion tokens in both), OOM clean, ttr 13.3 s. The arm's actual deliverable is the audio probe, measured 2026-11-07: ASR WER 0.000, `/tts` 4.96 s WAV, round-trip WER 0.000. The digest change is performance-neutral and the audio cells are unchanged; this ships as a pin-line probe, so C1–C10 stay `—` (a text decode rate is not this arm's instrument).
 
 **Repin measured 2026-12-13; instrumented, all four ABBA legs healthy.** Candidate `sha256:e0eb69dc…` matched the prior digest `sha256:54a20333…` at C1 63.19 vs 63.84, C2 116.53 vs 114.67, C5 227.15 vs 218.44, and C10 309.72 vs 301.60 tg t/s (all inside the 5% tolerance), with identical quality axes (bfcl 0.0, contract 1.0, hard 0.5, house 0.5, needle 1.0; base weights, so this is a floor, not a chat claim), OOM clean, and ttr 12.09 s. Each cell aggregates two legs per side, and the Base revision stays pinned at `7bca5038…`. The recipe now serves `parallel: 10` at `ctx_size: 32768`, so this run's C2–C10 are batching cells and the §Control-arm 2026-11-07 text describing a `parallel: 1` arm (c10 37.48 t/s, queue time) is stale. This is the arm's first post-2026-11-08 measurement: compare it only with its ABBA baseline, not the 2026-11-07 uninstrumented cell.
+
+**Repin measured 2026-12-13; instrumented, all four ABBA legs healthy.** The `upstream-b80ec40` tag re-resolved after the 2026-12-08 rebuild, from `sha256:54a20333…` to `sha256:c6eddf71…`, so this arm was retested old digest against new, two legs per side, one Spark. At concurrency 1 the pair is 143.27 vs 143.19 tg t/s (0.05% delta, well inside the 5% tolerance), both legs OOM clean, with identical quality axes (bfcl 1.0, contract 1.0, hard 1.0, house 0.5, needle 1.0; the same two house misses on both sides). The recipe remains `parallel: 1`, so the root index's C2–C10 stay `—`: the retest's `c > 1` cells are 10-slot aggregates from the staged recipe on the separate `sha256:e0eb69dc…` digest, a different image resolution that does not fill this row. The 2026-11-07 ladder and house 93 remain the arm's measurement of record.
