@@ -697,29 +697,22 @@ def _gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str,
 
 
 def _decorate_graph(graph: dict[str, Any]) -> dict[str, Any]:
+    # Build fresh node dicts: the graph is the API's published snapshot and must
+    # never be mutated after publication. Budget ceilings travel on the node.
+    nodes: list[Any] = []
     for node in graph.get("nodes", []) or []:
         if not isinstance(node, dict):
+            nodes.append(node)
             continue
         kind = str(node.get("kind") or "")
         if kind == "source":
-            node["card"] = cards.source_card(node)
+            card = cards.source_card(node)
         elif kind == "drain":
-            node["card"] = cards.drain_card(node)
+            card = cards.drain_card(node)
         else:
-            try:
-                item = get_factory_api().db.get_item(str(node.get("id") or ""))
-            except Exception:  # noqa: BLE001 - the sidecar may not own a DB path
-                item = None
-            card_node = node
-            if item is not None:
-                ceiling = estimates.item_budget(item)
-                card_node = {
-                    **node,
-                    "allowed_h": ceiling["allowed_h"],
-                    "budget_usd": ceiling["allowed_usd"],
-                }
-            node["card"] = cards.graph_node_card(card_node)
-    return graph
+            card = cards.graph_node_card(node)
+        nodes.append({**node, "card": card})
+    return {**graph, "nodes": nodes}
 
 
 def _gated_block(exc: BoardAPIError) -> dict[str, Any] | None:

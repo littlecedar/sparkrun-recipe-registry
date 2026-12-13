@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -10,6 +11,7 @@ import logging
 import os
 import re
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path, PurePosixPath
@@ -435,6 +437,11 @@ class FactoryAPI:
         self._discovery_trigger = discovery_trigger
         self._review_trigger = review_trigger
         self._health_provider = health_provider
+        # Tick-refreshed board snapshot: GET /api/graph and the unscoped
+        # GET /api/gates serve one published dict; only the scheduler tick (or
+        # a cold cache) rebuilds it, never a request on TTL expiry.
+        self._board_lock = threading.Lock()
+        self._board_snap: dict[str, Any] | None = None
         self._gc_runner = gc_runner
         self._gap_cutover = gap_cutover
         self._watch_runner = watch_runner
@@ -594,7 +601,7 @@ class FactoryAPI:
         data = body or {}
 
         try:
-            return self._dispatch(method.upper(), path, qs, data, headers)
+            response = self._dispatch(method.upper(), path, qs, data, headers)
         except NotFoundError as exc:
             return APIResponse(404, {"error": "not_found", "detail": str(exc)})
         except (ConflictError, CycleError, LeasePolicyError) as exc:
@@ -611,6 +618,19 @@ class FactoryAPI:
         except Exception as exc:
             logging.getLogger(__name__).exception("unhandled API error: %s %s", method, path)
             return APIResponse(500, {"error": "internal_error", "detail": f"{type(exc).__name__}: {exc}"})
+
+        if method.upper() not in {"GET", "HEAD", "OPTIONS"} and response.status < 400:
+            # Writes are rare; rebuild the published snapshot before replying so
+            # the redirect's board read sees the decision without a request-thread
+            # rebuild. GETs stay plain dict reads.
+            try:
+                self.refresh_board_snapshot()
+            except Exception:  # noqa: BLE001 - a derived cache must never fail a committed write
+                logging.getLogger(__name__).exception(
+                    "board snapshot refresh failed after %s %s", method, path
+                )
+                self.invalidate_board_snapshot()
+        return response
 
     def _gate_payload(
         self,
@@ -788,6 +808,7 @@ class FactoryAPI:
         class_filter: str | None,
         active: bool,
         include_resolved: bool,
+        cache: dict[str, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         enriched: list[dict[str, Any]] = []
         totals_by_item: dict[str, dict[str, Any]] = {}
@@ -855,17 +876,21 @@ class FactoryAPI:
                 continue
             if gate.id in dead_ids:
                 continue
-            totals = totals_by_item.get(gate.item_id)
-            if totals is None and first_row.get(gate.item_id) != gate.id:
-                item = items.get(gate.item_id) or self.db.get_item(gate.item_id)
-                if item is not None:
-                    totals = estimates.item_totals(self.db, item)
-                    totals.pop("budget_usd", None)  # a reused cache never had one
-            payload = self._gate_payload(
-                gate,
-                totals=totals,
-                queue_provider=shared_queue,
-            )
+            cached_payload = None if cache is None else cache.get(gate.id)
+            if cached_payload is not None:
+                payload = copy.deepcopy(cached_payload)
+            else:
+                totals = totals_by_item.get(gate.item_id)
+                if totals is None and first_row.get(gate.item_id) != gate.id:
+                    item = items.get(gate.item_id) or self.db.get_item(gate.item_id)
+                    if item is not None:
+                        totals = estimates.item_totals(self.db, item)
+                        totals.pop("budget_usd", None)  # a reused cache never had one
+                payload = self._gate_payload(
+                    gate,
+                    totals=totals,
+                    queue_provider=shared_queue,
+                )
             totals_by_item.setdefault(
                 gate.item_id,
                 {
@@ -1683,6 +1708,7 @@ class FactoryAPI:
                         class_filter=class_filter,
                         active=active,
                         include_resolved=include_resolved,
+                        cache=self.board_gate_cache(),
                     )
                 },
             )
@@ -2978,7 +3004,7 @@ class FactoryAPI:
             return "Ready to ship."
         return "Queued for the next free slot."
 
-    def get_graph(self) -> dict[str, Any]:
+    def _build_graph(self) -> dict[str, Any]:
         items = self.db.list_items()
         by_id = {it.id: it for it in items}
         active_leases = self.db.list_active_leases()
@@ -3067,6 +3093,7 @@ class FactoryAPI:
                     if hold:
                         holds[it.id] = hold
 
+        ceilings = {it.id: estimates.item_budget(it) for it in live_items}
         nodes = []
         for it in live_items:
             w = compute_item_weight(self.db, it, items_by_id=by_id)
@@ -3122,6 +3149,8 @@ class FactoryAPI:
                     "target_lane": it.target_lane,
                     "priority_tier": it.priority_tier,
                     "estimate_h": it.estimate_h,
+                    "allowed_h": ceilings[it.id]["allowed_h"],
+                    "budget_usd": ceilings[it.id]["allowed_usd"],
                     "weight": round(w.weight, 3),
                     "node_cost": it.node_cost,
                     "retry_count": it.retry_count,
@@ -3225,6 +3254,59 @@ class FactoryAPI:
             "omitted_terminal": len(items) - len(live_items),
             "unreachable": unreachable,
         }
+
+    def board_gate_cache(self) -> dict[str, dict[str, Any]]:
+        """Published unscoped gate payloads keyed by id; empty on a cold cache."""
+        snap = self._board_snap
+        return snap["gates"] if snap is not None else {}
+
+    def board_snapshot_cached(self) -> dict[str, Any]:
+        """The published board snapshot; a cold cache builds the graph once."""
+        snap = self._board_snap
+        if snap is not None:
+            return snap
+        graph = self._build_graph()
+        with self._board_lock:
+            if self._board_snap is None:
+                self._board_snap = {"graph": graph, "gates": {}}
+            return self._board_snap
+
+    def refresh_board_snapshot(self) -> dict[str, Any]:
+        """Rebuild the graph and unscoped gate payloads, then publish both.
+
+        Called from the scheduler tick (off the request thread) and explicitly
+        by tests; a request never rebuilds an already-published snapshot.
+        """
+        graph = self._build_graph()
+        gates = {
+            payload["id"]: payload
+            for payload in self._filter_gates(
+                self.db.list_gates(),
+                class_filter=None,
+                active=False,
+                include_resolved=True,
+                cache={},
+            )
+        }
+        snap = {"graph": graph, "gates": gates}
+        with self._board_lock:
+            self._board_snap = snap
+        return snap
+
+    def invalidate_board_snapshot(self) -> None:
+        """Drop the published snapshot; the next read or tick rebuilds it.
+
+        Production reads never take this path (writes refresh and the tick
+        republishes); tests that seed the DB behind the API use it to keep one
+        test from observing another test's rows.
+        """
+        with self._board_lock:
+            self._board_snap = None
+
+    def get_graph(self) -> dict[str, Any]:
+        # Serve the published graph as-is: the board view decorates copies of its
+        # nodes, and every other caller only reads or serializes it.
+        return self.board_snapshot_cached()["graph"]
 
     def export_json(self) -> dict[str, Any]:
         return {
