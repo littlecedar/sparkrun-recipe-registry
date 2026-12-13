@@ -3,8 +3,8 @@ model: tencent/Hy-MT3-30B-A3B
 model_revision: e49cfa2853de9219845c81d3e96cb1010cacf133
 # HYV3ForCausalLM landed in vLLM 0.35.0; every other vLLM pin in this lane
 # predates it and cannot construct the config. Digest is the Docker Hub index
-# (arm64 child d23cd898706aaf511fe2bf57cd248c3685dbd8436c4a99b647e7ae287efe2152).
-container: vllm/vllm-openai:v0.35.0@sha256:d1fdd7c61c747b95f00d537e5209733025e207e32b6af81ab3028ccf424cbef0
+# (arm64 child 4f8ede6850009b356bbc25ef0844dbde8fe2583d2b754968ce9776eb4b16e55b).
+container: vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
@@ -42,6 +42,13 @@ defaults:
   # mirrored in the served command below instead of relying on vLLM's default.
   max_num_seqs: 10
 
+# Tool flags are live serve args, not optional: the bfcl axis sends
+# tool_choice: auto and vLLM returns HTTP 400 without them. hy_v3 is
+# HYV3ForCausalLM's parser (vLLM 0.35.0 ships it); the translation model emits
+# no tool call, so chat replies are unchanged. The metrics flags are what the
+# rollout guard requires of every vLLM arm. Keep every comment above this
+# block: inside a folded scalar a `#` line becomes a shell comment that swallows
+# the rest of the serve line.
 command: >
   vllm serve {model}
   --served-model-name {served_model_name}
@@ -53,7 +60,8 @@ command: >
   --gpu-memory-utilization {gpu_memory_utilization}
   --max-num-seqs {max_num_seqs}
   --enable-prefix-caching
-  # Usage and per-request metrics the rollout guard requires of every vLLM arm.
+  --enable-auto-tool-choice
+  --tool-call-parser hy_v3
   --enable-force-include-usage
   --enable-prompt-tokens-details
   --enable-per-request-metrics
