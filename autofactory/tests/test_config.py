@@ -136,6 +136,27 @@ class ConfigLoaderTests(unittest.TestCase):
         self.assertEqual(len(factory.fleet.worker_nodes), 2)
         self.assertFalse(factory.fleet.node_by_id("node-31").memory_risky_exclude)
 
+    def test_health_cache_seconds_defaults_and_refuses_a_negative(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            cfg_dir = root / "config"
+            cfg_dir.mkdir()
+            cfg = _write_minimal_config(cfg_dir, repo, root / "state")
+            base = cfg.read_text(encoding="utf-8")
+            self.assertEqual(load_app_config(cfg).server.health_cache_s, 5.0)
+            for value, expected in (("2.5", 2.5), ("0", 0.0)):
+                cfg.write_text(
+                    base + f"\n[server]\nhealth_cache_s = {value}\n", encoding="utf-8"
+                )
+                self.assertEqual(load_app_config(cfg).server.health_cache_s, expected)
+            cfg.write_text(
+                base + "\n[server]\nhealth_cache_s = -1\n", encoding="utf-8"
+            )
+            with self.assertRaises(ConfigError):
+                load_app_config(cfg)
+
     def test_load_explicit_overrides_and_env_config_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

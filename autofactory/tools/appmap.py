@@ -191,6 +191,7 @@ TUI_INFO = {
 CONFIG_INFO = {
     ("server", "host"): "Bind address of the HTTP/SSE daemon",
     ("server", "port"): "Port of the daemon",
+    ("server", "health_cache_s"): "Seconds one /api/status health sweep is shared (0 disables)",
     ("paths", "repo_dir"): "Tracked recipe registry the factory works in",
     ("paths", "state_dir"): "Out-of-tree state: DB, workspaces, receipts, logs, sessions",
     ("omp", "binary"): "omp executable the stage runner spawns",

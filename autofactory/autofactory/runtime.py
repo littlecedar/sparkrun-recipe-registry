@@ -530,6 +530,13 @@ class FactoryRuntime:
     _stopping: threading.Event = field(init=False, default_factory=threading.Event)
     _last_discovery: float = field(init=False, default=0.0)
     _last_lease_sweep: float = field(init=False, default=0.0)
+    # Request-path health cache: one sweep shared for [server].health_cache_s.
+    _health_lock: threading.Lock = field(init=False, default_factory=threading.Lock)
+    _health_sweep: threading.Event | None = field(init=False, default=None)
+    _health_error: BaseException | None = field(init=False, default=None)
+    _health_snap: dict[str, Any] | None = field(init=False, default=None)
+    _health_computed_wall: float = field(init=False, default=0.0)
+    _health_computed_mono: float = field(init=False, default=0.0)
     roles_store: RolesStore = field(init=False)
     budget_store: BudgetStore = field(init=False)
     _last_budget_revision: int = field(init=False, default=-1)
@@ -3058,6 +3065,68 @@ class FactoryRuntime:
             ).to_dict(),
             skip_reasons=self.scheduler.skip_reasons,
         )
+
+    def health_snapshot_cached(self, *, fresh: bool = False) -> dict[str, Any]:
+        """The request path's health read: one sweep shared for ``[server].health_cache_s``.
+
+        A concurrent caller joins the sweep already running instead of each
+        walking the store; ``fresh=True`` (``?fresh=1``) skips the TTL for a
+        human debugging.  Every copy stamps ``computed_at``/``computed_at_iso``
+        and its own ``cache_age_s``, so a reader can tell a shared snapshot from
+        a live one.  The live scheduler tick keeps calling ``health_snapshot``.
+        """
+        ttl = float(
+            getattr(getattr(self.cfg.app, "server", None), "health_cache_s", 5.0)
+        )
+        while True:
+            with self._health_lock:
+                stamp = time.monotonic()
+                if (
+                    not fresh
+                    and self._health_snap is not None
+                    and stamp - self._health_computed_mono < ttl
+                ):
+                    return self._health_copy(now=stamp)
+                event = self._health_sweep
+                if event is None:
+                    event = self._health_sweep = threading.Event()
+                    self._health_error = None
+                    break
+            event.wait()
+            with self._health_lock:
+                error = self._health_error
+                computed = self._health_snap is not None
+            if error is not None:
+                raise error
+            if computed:
+                return self._health_copy(now=time.monotonic())
+            # That sweep failed before any snapshot existed; join the next one.
+        try:
+            snap = self.health_snapshot()
+            with self._health_lock:
+                self._health_snap = snap
+                self._health_computed_wall = time.time()
+                self._health_computed_mono = time.monotonic()
+        except BaseException as exc:
+            with self._health_lock:
+                self._health_error = exc
+            raise
+        finally:
+            with self._health_lock:
+                self._health_sweep = None
+            event.set()
+        return self._health_copy(now=time.monotonic())
+
+    def _health_copy(self, *, now: float) -> dict[str, Any]:
+        snap = dict(self._health_snap or {})
+        snap["computed_at"] = self._health_computed_wall
+        snap["computed_at_iso"] = (
+            datetime.fromtimestamp(self._health_computed_wall, timezone.utc)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        snap["cache_age_s"] = round(max(0.0, now - self._health_computed_mono), 3)
+        return snap
 
     def sweep_stale_leases(self) -> StaleLeaseReapReport | None:
         """Run the verified stale-lease reap, at most once per ``STALE_LEASE_SWEEP_S``.
