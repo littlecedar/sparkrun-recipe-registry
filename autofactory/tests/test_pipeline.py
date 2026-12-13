@@ -1139,6 +1139,95 @@ class PipelineStagesTests(unittest.TestCase):
                 )
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
+    def test_preprod_blank_repin_card_persists_the_pin_and_downloads_it(self) -> None:
+        """A re-pin card with blank model fields still gates and downloads its new pin."""
+        from autofactory.runtime import make_head_asset_acquirer, make_head_asset_checker
+
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        ssh.add_handler(
+            _beegfs_snapshot_handler("missing", detail="snapshot directory absent")
+        )
+        old = "92741c5b07d085ff840e26fea8ce43110b87852f"
+        new = "0a1604157a6c659480e779361a61f809451d0d49"
+        item = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="Re-pin blank card",
+            target_lane="qwen4",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            recipe_path="recipes/qwen4/repin-arm.yaml",
+            spec={
+                "updates": {
+                    "deterministic": {
+                        "proposed_change": {
+                            "field": "model",
+                            "from": old,
+                            "to": new,
+                        }
+                    }
+                }
+            },
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            recipe = root / item.recipe_path
+            recipe.parent.mkdir(parents=True)
+            recipe.write_text(
+                f"model: gradium/phonon-31m-en\nmodel_revision: {old}\n",
+                encoding="utf-8",
+            )
+            cfg = SimpleNamespace(
+                fleet=fleet,
+                app=SimpleNamespace(paths=SimpleNamespace(repo_dir=str(root))),
+            )
+            checker = make_head_asset_checker(cfg, ssh)
+            res = run_preprod_stage(
+                self.db,
+                mock.Mock(),
+                item,
+                source_repo=root / "missing-src",
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                asset_checker=checker,
+            )
+            self.assertTrue(res.ok)
+            assert res.gate is not None
+            self.assertEqual(res.gate.gate_type, GateType.ASSET_ACQUISITION)
+            current = self.db.get_item(item.id)
+            self.assertEqual(current.model_repo, "gradium/phonon-31m-en")
+            self.assertEqual(current.model_revision, new)
+            self.assertEqual(res.gate.details["model_repo"], "gradium/phonon-31m-en")
+            downloads = [
+                requirement
+                for requirement in res.gate.details["requirements"]
+                if requirement["kind"] == "download"
+            ]
+            self.assertEqual(len(downloads), 1)
+            self.assertIn(f"gradium/phonon-31m-en@{new}", downloads[0]["summary"])
+
+            class _RecordingTransport:
+                def __init__(self) -> None:
+                    self.commands: list[str] = []
+
+                def run_head(self, command: str, timeout: float | None = None):
+                    self.commands.append(command)
+                    return SimpleNamespace(
+                        ok=True,
+                        returncode=0,
+                        stderr="",
+                        stdout="",
+                        transport_error="",
+                    )
+
+            recorder = _RecordingTransport()
+            acquirer = make_head_asset_acquirer(cfg, recorder)
+            acquirer(current, checker(current))
+            self.assertEqual(len(recorder.commands), 1)
+            self.assertIn("hf download gradium/phonon-31m-en", recorder.commands[0])
+            self.assertIn(f"--revision {new}", recorder.commands[0])
+
     def test_preprod_asset_gate_and_identical_error_streak_to_failure_triage(self) -> None:
         """Negative control: asset_acquisition gate pauses before download; identical validation errors open failure_triage."""
         item = self.db.create_item(

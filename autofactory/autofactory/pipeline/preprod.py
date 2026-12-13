@@ -250,6 +250,19 @@ def run_preprod_stage(
             summary=f"download={needs_dl}, container_build={needs_build}",
         )
     )
+    # A re-pin card is authored before its weight pin lands on the item; the
+    # checker resolves the card's pin, so record that pair here in the same
+    # transition that opens the gate and hand the refreshed item to the acquirer.
+    pair_repo = str((asset_info.details or {}).get("model_repo") or "").strip()
+    pair_revision = str((asset_info.details or {}).get("model_revision") or "").strip()
+    if pair_repo and not item.model_repo.strip():
+        pair_updates: dict[str, Any] = {"model_repo": pair_repo}
+        if pair_revision and not item.model_revision.strip():
+            pair_updates["model_revision"] = pair_revision
+        item = db.update_item(
+            item.id, expected_version=item.version, actor=actor, **pair_updates
+        )
+
     if (asset_info.needs_download or asset_info.needs_container_build) and not _has_approved_gate(
         db, item.id, GateType.ASSET_ACQUISITION
     ):
