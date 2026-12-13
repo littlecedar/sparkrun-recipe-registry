@@ -568,6 +568,48 @@ def _logs_url(cfg: Any) -> str:
     return f"http://{host}:{cfg.app.logs.port}"
 
 
+def empty_health_snapshot() -> dict[str, Any]:
+    """A full-shape health placeholder for a cache that was never published.
+
+    Every key ``/api/health`` and ``/api/status`` index is present so a cold
+    read cannot raise before the first background supervision tick.
+    """
+    return {
+        "generated_at": None,
+        "scheduler_paused": False,
+        "deploy": None,
+        "update_pending": {},
+        "unhealthy": False,
+        "banner": "health snapshot not yet computed",
+        "stalled_runs": [],
+        "silent_runs": [],
+        "starved_items": [],
+        "not_yet_admitted_items": [],
+        "parked_items": [],
+        "awaiting_without_owner_gate": [],
+        "duplicate_pending_gates": [],
+        "waiting_on_deploy": [],
+        "production_waiting_on_delegation": [],
+        "reservations": [],
+        "blocking": [],
+        "queue": {
+            "support_depth": 0,
+            "support_alert_depth": 0,
+            "depth_alert": False,
+            "support_oldest_wait_s": 0,
+            "production_depth": 0,
+            "not_yet_admitted_depth": 0,
+        },
+        "waiting_items": [],
+        "dag_unreachable": [],
+        "dag_dead_ends": [],
+        "stuck_gates": [],
+        "recent_actions": [],
+        "scheduler_limits": None,
+        "worktree": {"state": "unknown", "count": 0},
+    }
+
+
 @dataclass
 class FactoryRuntime:
     """Owns the worker pool and every stage handler registered on the scheduler."""
@@ -3183,7 +3225,16 @@ class FactoryRuntime:
         return snap
 
     def _health_copy(self, *, now: float) -> dict[str, Any]:
-        snap = dict(self._health_snap or {})
+        # Callers may already hold ``_health_lock`` (``health_snapshot_cached``
+        # reads under it), so this reads the published fields without locking.
+        stored = self._health_snap
+        if stored is None:
+            snap = empty_health_snapshot()
+            snap["computed_at"] = None
+            snap["computed_at_iso"] = None
+            snap["cache_age_s"] = None
+            return snap
+        snap = dict(stored)
         snap["computed_at"] = self._health_computed_wall
         snap["computed_at_iso"] = (
             datetime.fromtimestamp(self._health_computed_wall, timezone.utc)
