@@ -302,6 +302,7 @@ into one run, and failures back off 60 s doubling up to the interval.
 |---|---|---|---|---|---|
 | `deploy-check` | 3600s | `run_deploy_check` autofactory/deploycheck.py::run_deploy_check | deploycheck.run_deploy_check: compare HEAD with origin/main | no | no |
 | `discovery` | 3600s | `run_discovery` autofactory/scheduled.py::run_discovery | runtime discovery sweep: omp discovery turn + screening | yes | no |
+| `fence-keepalive` | 60s | `run_fence_keepalive` autofactory/scheduled.py::run_fence_keepalive | keepalive.keepalive_pass: probe a permanent fence, file a case, restart it | no | yes |
 | `gap-sweep` | 60s | `run_gap_sweep` autofactory/scheduled.py::run_gap_sweep | gaprunner.reconcile: open/close fence windows, restart workloads | no | yes |
 | `gc-sweep` | 3600s | `run_gc_sweep` autofactory/gc.py::run_gc_sweep | gc.run_gc_sweep: dismiss cards, expire receipts | no | no |
 | `recipe-updates` | 86400s | `run_recipe_updates` autofactory/scheduled.py::run_recipe_updates | pipeline.updates census: recipe lint + omp updates turn | yes | no |
@@ -405,6 +406,7 @@ repository root unless the docstring says otherwise.
 | `tools/agent-worktree.py` | Give every session its own checkout, so no worker branches this shared clone. |
 | `tools/agentic-battery.py` | Agentic coding battery: does a serve finish real multi-step code work, and how fast? |
 | `tools/agentic-horizon-probe.py` | Long-horizon agentic loop probe for the Ornith 1.5 35B SGLang lane (Plan C, C1/C3). |
+| `tools/aneda-serve-guard.py` | Read-only guard for the Aneda TP=4 serve: sample, verdict, dump, postmortem. |
 | `tools/audio-asr-tts-probe.py` | ASR + TTS probe for an audio arm served by llama-server. |
 | `tools/bash-ism-lint.py` | Flag bash-only syntax in shell that declares `sh`, `dash` or `/bin/sh`. |
 | `tools/bench-table-to-json.py` | bench-table-to-json.py — turn a llama-benchy printed table into a labelled JSON file. |

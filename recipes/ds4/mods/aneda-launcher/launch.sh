@@ -104,7 +104,7 @@ resolve_model() {
     refuse "pinned snapshot ${dir} is absent under the cache root ${hub}; refusing to serve another revision"
   printf '%s\n' "${dir}"
 }
-MODEL=$(resolve_model) || exit 2
+MODEL=$(resolve_model) || fail_container 2
 [[ -f "${MODEL}/tokenizer.json" ]] || refuse "${MODEL}/tokenizer.json missing"
 
 LOG="${ROOT}/logs/rank.${R}.log"
@@ -122,7 +122,7 @@ MIN_DISK_RECONVERT_GIB=78
 READY_S="${ANEDA_ENGINE_READY_S:-900}"
 
 log() { emit info "[aneda-launcher] $*" | tee -a "${LOG}"; }
-die() { emit fatal "FATAL: $*" | tee -a "${LOG}"; exit 2; }
+die() { emit fatal "FATAL: $*" | tee -a "${LOG}"; fail_container 2; }
 
 # One filter per stream, restarted after a crash (a restart loses only the gap's
 # bytes). A clean exit means the stream ended, so the loop stops with it.
@@ -135,7 +135,26 @@ stream() {  # src logfile
   done | tee -a "$2"
 }
 
+# A producer's filter runs as an ordinary background job on a named FIFO and is
+# recorded: inside `> >(stream ...)` `$!` is the *producer*, so a fatal path
+# could never wait on the filter that still owes the log its last lines. The
+# reader opens the FIFO first; the producer's write end is the only writer, so
+# its death EOFs the reader and the filter drains.
+open_stream() {  # src logfile -> FIFO
+  FIFO="${ROOT}/run/stream.${1}.fifo"
+  rm -f "${FIFO}" && mkfifo "${FIFO}" ||
+    die "rank ${R}: cannot create the ${1} stream FIFO ${FIFO}"
+  stream "$1" "$2" <"${FIFO}" & FILTER_PIDS+=($!)
+}
+
+# Log rotation tickers are recorded the same way; `& disown` hid them from
+# job control and a bare `wait` then waited on them forever.
+start_rotator() {  # file
+  ( while :; do sleep 60; rotate_live "$1"; done ) & ROT_SPIDS+=($!)
+}
+
 mkdir -p "${ROOT}"/{run,logs,weights,engram,spill}
+ROT_SPIDS=() FILTER_PIDS=() EPID="" FPID="" VLOOP=""
 
 # Retention: the live filename never changes; previous boots become .1…KEEP.
 # rotate() shifts whole boots at launch; the per-stream tickers below rotate_live()
@@ -167,6 +186,74 @@ rotate_live() {  # file: rotate a log a running process appends to, once past LO
 }
 rotate "${LOG}"
 if [[ "${R}" = 0 ]]; then rotate "${ROOT}/logs/front.log"; fi
+
+#####################################################################
+# Postmortem: a dead serve stages its own logs before the container ends
+#####################################################################
+# rotate() prunes the oldest generation at the next launch, so a crash's log
+# dies with the boot after it unless the fatal path copies it out first. The
+# staging root is the mounted host ext4 under ROOT — never /cache/huggingface —
+# and it is chowned to the cache owner before anything is written, because the
+# host-side guard runs as that user and must be able to pull it.
+CLUSTER="${ANEDA_CLUSTER_ID:-unknown}"
+POSTMORTEM_ROOT="${ROOT}/postmortem/${CLUSTER:-unknown}"
+
+stage_postmortem() {  # rc flush
+  local rc=$1 flush=$2 ts dir owner
+  ts=$(TZ=UTC0 printf '%(%Y%m%dT%H%M%SZ)T' -1)
+  dir="${POSTMORTEM_ROOT}/${ts}"
+  owner=$(stat -c %u:%g "${ROOT}" 2>/dev/null || echo 0:0)
+  mkdir -p "${dir}" 2>/dev/null || { emit error "rank ${R}: cannot create ${dir}"; return 0; }
+  chown "${owner}" "${dir}" 2>/dev/null || true
+  chmod 0750 "${dir}" 2>/dev/null || true
+  cp -f "${ROOT}/logs/rank.${R}.log"* "${dir}/" 2>/dev/null || true
+  if [[ "${R}" = 0 ]]; then
+    cp -f "${ROOT}/logs/front.log"* "${ROOT}/logs/vision.log"* "${dir}/" 2>/dev/null || true
+  fi
+  {
+    printf 'rank=%s rc=%s flush=%s at=%s node=%s\n' "${R}" "${rc}" "${flush}" "${ts}" "${NODE}"
+    # shellcheck disable=SC2013
+    for f in "${ROOT}/logs/rank.${R}.log"*; do
+      [[ -f "$f" ]] || continue
+      grep -h 'level=fatal' "$f" | tail -n 5
+    done
+  } > "${dir}/fatal.txt" 2>/dev/null || true
+  chown -R "${owner}" "${dir}" 2>/dev/null || true
+  chmod 0750 "${dir}" 2>/dev/null || true
+  find "${dir}" -type f -exec chmod 0640 {} + 2>/dev/null || true
+  # Newest 8 events per rank (one rank per node, so per node here).
+  ls -dt "${POSTMORTEM_ROOT}"/*/ 2>/dev/null | tail -n +9 | while read -r old; do
+    rm -rf -- "$old"
+  done
+  emit fatal "rank ${R}: postmortem staged in ${dir} (rc ${rc}, flush=${flush}, owner $(stat -c %u:%g "${dir}" 2>/dev/null || echo '?'))"
+}
+
+# A dead serve must end its container: PID 1 is this shell (ranks 1-3 no longer
+# `exec` the engine), so exiting here is the only signal docker acts on — a
+# keeper's SIGTERM to a namespace init is discarded, which is how a dead serve
+# kept reading `Up` for hours. Fatal paths only: never on_term, never the
+# vision loop's rc.
+fail_container() {  # rc
+  local rc=$1 flush=ok deadline pid
+  emit fatal "rank ${R}: ending the container after a fatal serve failure (rc ${rc})" 2>/dev/null || true
+  for pid in "${VLOOP:-}" "${FPID:-}" "${EPID:-}"; do
+    [[ -n "${pid}" ]] && kill -TERM "${pid}" 2>/dev/null || true
+  done
+  deadline=$((SECONDS + 10))
+  for pid in ${FILTER_PIDS[@]+"${FILTER_PIDS[@]}"} ${ROT_SPIDS[@]+"${ROT_SPIDS[@]}"}; do
+    while kill -0 "${pid}" 2>/dev/null; do
+      if (( SECONDS >= deadline )); then
+        flush=timeout
+        kill -KILL "${pid}" 2>/dev/null || true
+        break
+      fi
+      sleep 0.2
+    done
+  done
+  stage_postmortem "${rc}" "${flush}"
+  exit "${rc}"
+}
+
 # Auth off by default: this fleet serves behind an API proxy that sends no bearer,
 # and dsfront runs keyless (frontend/src/main.rs:120-121 warns, server.rs:215-216
 # skips the check). ANEDA_AUTH=1 restores the mod's key and `--api-key-file`.
@@ -367,12 +454,23 @@ require_rdma_devices
 
 if [[ "${R}" != 0 ]]; then
   log "rank ${R}: starting the engine (ring direct=${DSGB10_RING_DIRECT})"
-  # Background children survive exec, so the ticker outlives this shell.
-  ( while :; do sleep 60; rotate_live "${LOG}"; done ) & disown
-  exec > >(stream engine "${LOG}") 2>&1
-  exec dsgb10_rank --rank "${R}" --mode serve --fleet "${FLEET}" \
-    --socket "${SOCK}" --disk-dir "${ROOT}/spill" --disk-tag arm --keep-gib 0 \
-    "${EARGS[@]}"
+  # The engine is a child of this (pid 1) shell, never `exec`ed: a bare exec
+  # replaces the shell, the container's pid 1 dies with the engine, and no
+  # fatal path is left to drain the filters or stage the postmortem.
+  start_rotator "${LOG}"
+  open_stream engine "${LOG}"
+  engine >"${FIFO}" 2>&1 & EPID=$!
+  on_term() {
+    log "rank ${R}: stopping (SIGTERM)"
+    kill -TERM "${EPID}" 2>/dev/null || true
+    for pid in ${ROT_SPIDS[@]+"${ROT_SPIDS[@]}"} ${FILTER_PIDS[@]+"${FILTER_PIDS[@]}"}; do
+      kill -TERM "${pid}" 2>/dev/null || true
+    done
+    exit 0
+  }
+  trap on_term TERM INT
+  if wait "${EPID}"; then rc=0; else rc=$?; fi
+  fail_container "${rc}"
 fi
 
 #####################################################################
@@ -418,7 +516,7 @@ vision_loop() {
 if [[ "${VISION}" = 1 ]]; then
   log "rank 0: starting the vision encoder on 127.0.0.1:${VISION_PORT}"
   FRONT_VISION=(--vision-addr "127.0.0.1:${VISION_PORT}")
-  ( while :; do sleep 60; rotate_live "${ROOT}/logs/vision.log"; done ) & disown
+  start_rotator "${ROOT}/logs/vision.log"
   vision_loop > >(tee -a "${ROOT}/logs/vision.log") 2>&1 &
   VLOOP=$!
 fi
@@ -427,15 +525,19 @@ fi
 # `stats:` line (and the engine's other lines) in the container stdout sparkrun
 # captures — ranks 1-3 and dsfront take the same path. Same shape as the
 # rank != 0 branch above.
-( while :; do sleep 60; rotate_live "${LOG}"; done ) & disown
-engine > >(stream engine "${LOG}") 2>&1 &
+start_rotator "${LOG}"
+open_stream engine "${LOG}"
+engine >"${FIFO}" 2>&1 &
 EPID=$!
 on_term() {
   log "rank 0: stopping (SIGTERM)"
   [[ -n "${VLOOP}" ]] && kill -TERM "${VLOOP}" 2>/dev/null || true
   [[ -n "${FPID}" ]] && kill -TERM "${FPID}" 2>/dev/null || true
   kill -TERM "${EPID}" 2>/dev/null || true
-  wait 2>/dev/null || true
+  for pid in ${ROT_SPIDS[@]+"${ROT_SPIDS[@]}"} ${FILTER_PIDS[@]+"${FILTER_PIDS[@]}"}; do
+    kill -TERM "${pid}" 2>/dev/null || true
+  done
+  wait "${FPID:-0}" "${EPID}" 2>/dev/null || true
   exit 0
 }
 trap on_term TERM INT
@@ -469,7 +571,8 @@ MAX_TOKENS="${ANEDA_MAX_TOKENS:-262144}"
 HOLD_S="${ANEDA_HOLD_S:-600}"
 if [[ "${AUTH}" = 1 ]]; then AUTH_MODE="bearer required"; else AUTH_MODE="keyless"; fi
 log "rank 0: starting dsfront on ${LISTEN_IP}:${PORT} (served name ${SERVED}, max_tokens ${MAX_TOKENS}, hold_s ${HOLD_S}, auth ${AUTH_MODE})"
-( while :; do sleep 60; rotate_live "${ROOT}/logs/front.log"; done ) & disown
+( while :; do sleep 60; rotate_live "${ROOT}/logs/front.log"; done ) & ROT_SPIDS+=($!)
+open_stream front "${ROOT}/logs/front.log"
 dsfront serve \
   --listen "127.0.0.1:${PORT}" \
   --listen "${LISTEN_IP}:${PORT}" \
@@ -485,12 +588,11 @@ dsfront serve \
   "${FRONT_VISION[@]}" \
   "${STREAM_ARGS[@]}" \
   "${FARGS[@]}" \
-  > >(stream front "${ROOT}/logs/front.log") 2>&1 &
+  >"${FIFO}" 2>&1 &
 FPID=$!
 
-if wait -n; then rc=0; else rc=$?; fi
+# Only the serve processes decide the exit: the filters and rotators are
+# children too, and a bare `wait -n` would read a filter's death as a serve's.
+if wait -n "${EPID}" "${FPID}"; then rc=0; else rc=$?; fi
 log "rank 0: a serve process exited (rc ${rc}); stopping the rest"
-[[ -n "${FPID}" ]] && kill -TERM "${FPID}" 2>/dev/null
-kill -TERM "${EPID}" 2>/dev/null || true
-wait 2>/dev/null || true
-exit "${rc}"
+fail_container "${rc}"

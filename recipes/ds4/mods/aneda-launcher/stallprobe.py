@@ -21,8 +21,10 @@ a steady-state stall is a boot with `ANEDA_OEA=""`.
 from __future__ import annotations
 
 import argparse
+import datetime
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 import urllib.error
@@ -30,6 +32,11 @@ import urllib.request
 
 #: The stall probe's own verdict is a failure signal, not a crash.
 STALLED = 3
+
+#: A dump's gdb leg is the only one that can take long; everything else is bounded.
+GDB_TIMEOUT_S = 90.0
+DUMP_TIMEOUT_S = 20.0
+DUMP_OUTPUT_CAP = 2 << 20
 
 
 def _size(path: Path) -> int | None:
@@ -94,6 +101,100 @@ def report(
     )
 
 
+def _run(argv: list[str], timeout: float) -> tuple[int, str]:
+    """Run one bounded diagnostic command; a failure is text, never a raise."""
+    try:
+        done = subprocess.run(
+            argv, capture_output=True, text=True, timeout=timeout, check=False
+        )
+        return done.returncode, ((done.stdout or "") + (done.stderr or ""))[:DUMP_OUTPUT_CAP]
+    except (OSError, subprocess.SubprocessError) as exc:
+        return -1, f"{type(exc).__name__}: {exc}"
+
+
+def _aneda_container() -> str:
+    """The node's aneda container name (docker ps, newest first); ``""`` if none."""
+    rc, out = _run(
+        ["docker", "ps", "-a", "--format", "{{.Names}}|{{.Status}}|{{.Label \"sparkrun.recipe\"}}"],
+        DUMP_TIMEOUT_S,
+    )
+    if rc != 0:
+        return ""
+    for line in out.splitlines():
+        if "aneda" in line.lower():
+            return line.split("|", 1)[0]
+    return ""
+
+
+def _engine_pid(container: str) -> tuple[int, str]:
+    """The engine's pid *inside* the container, by exact command name."""
+    rc, out = _run(
+        ["docker", "exec", container, "sh", "-c", "pidof dsgb10_rank || pgrep -x dsgb10_rank"],
+        DUMP_TIMEOUT_S,
+    )
+    for word in out.split():
+        if word.isdigit():
+            return int(word), ""
+    return 0, f"no dsgb10_rank pid (rc {rc}): {out.strip()[:200]}"
+
+
+def _task_states(container: str, pid: int) -> str:
+    script = (
+        f'pid={pid}; [ -d /proc/$pid/task ] || {{ echo "no /proc/$pid/task"; exit 0; }}\n'
+        'for t in /proc/$pid/task/*; do '
+        'read -r _ comm state _ _ _ _ _ _ _ _ _ _ _ wchan < "$t/stat" 2>/dev/null || continue; '
+        'printf "%s pid=%s comm=%s state=%s wchan=%s\\n" "$(basename "$t")" "$pid" "$comm" "$state" "$wchan"; '
+        "done\n"
+    )
+    rc, out = _run(["docker", "exec", container, "sh", "-c", script], DUMP_TIMEOUT_S)
+    return out if out else f"task states unreadable (rc {rc})"
+
+
+def dump(root: Path, *, container: str = "", records: int = 200) -> Path:
+    """One wedged serve's stack, task states and last records into ``<root>/stalls/<ts>/``.
+
+    Everything this writes is under the mounted host ext4 (``root``), never the
+    HF cache. gdb runs inside the container on the engine's own pid: the host
+    user owns no ptrace rights over the container's root process.
+    """
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out = Path(root) / "stalls" / ts
+    out.mkdir(parents=True, exist_ok=True)
+    container = container or _aneda_container()
+    lines = [f"ts={ts} root={root} container={container or '<none>'}"]
+    (out / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if not container:
+        (out / "engine.txt").write_text("no aneda container on this node\n", encoding="utf-8")
+        print(f"dump: dir={out} files=2 bytes=0 container=none")
+        return out
+    rc, inspect = _run(["docker", "inspect", container], DUMP_TIMEOUT_S)
+    (out / "inspect.json").write_text(inspect or f"docker inspect rc={rc}\n", encoding="utf-8")
+    pid, why = _engine_pid(container)
+    (out / "engine.txt").write_text(f"container_pid={pid} {why}\n", encoding="utf-8")
+    if pid:
+        rc, bt = _run(
+            ["docker", "exec", container, "gdb", "-batch", "-p", str(pid),
+             "-ex", "thread apply all bt"],
+            GDB_TIMEOUT_S,
+        )
+        (out / "gdb.txt").write_text(
+            bt or f"gdb unavailable in the container (rc {rc})\n", encoding="utf-8"
+        )
+        (out / "tasks.txt").write_text(_task_states(container, pid), encoding="utf-8")
+    rc, smi = _run(["nvidia-smi"], DUMP_TIMEOUT_S)
+    (out / "nvidia-smi.txt").write_text(smi or f"nvidia-smi rc={rc}\n", encoding="utf-8")
+    log = Path(root) / "logs" / "rank.0.log"
+    if not log.exists():
+        candidates = sorted((Path(root) / "logs").glob("rank.*.log"))
+        log = candidates[0] if candidates else log
+    if log.exists():
+        tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-records:]
+        (out / "log-tail.txt").write_text("\n".join(tail) + "\n", encoding="utf-8")
+    total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
+    print(f"dump: dir={out} files={sum(1 for p in out.iterdir() if p.is_file())} bytes={total}")
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -108,7 +209,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=None,
                         help="dsfront's port; without it the endpoint is not asked")
     parser.add_argument("--interval", type=float, default=15.0)
+    parser.add_argument("--dump", action="store_true",
+                        help="capture the wedged engine's stack, task states and last records")
+    parser.add_argument("--container", default="",
+                        help="container to dump (default: the newest aneda-labeled one)")
+    parser.add_argument("--records", type=int, default=200)
     args = parser.parse_args(argv)
+    if args.dump:
+        dump(args.root, container=args.container, records=max(args.records, 1))
+        return 0
     log = args.log or args.root / "logs" / f"rank.{args.rank}.log"
     before = _size(log)
     time.sleep(max(args.interval, 0.0))

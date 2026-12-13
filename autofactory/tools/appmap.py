@@ -142,6 +142,11 @@ TASK_INFO = {
         "yes",
     ),
     "gap-sweep": ("gaprunner.reconcile: open/close fence windows, restart workloads", "no", "yes"),
+    "fence-keepalive": (
+        "keepalive.keepalive_pass: probe a permanent fence, file a case, restart it",
+        "no",
+        "yes",
+    ),
     "spend-rollups": ("spend.rollup_tick: refresh open and missing closed spend buckets", "no", "no"),
     "self-deploy": ("selfdeploy.run_self_deploy: deploy while the queue is paused", "no", "no"),
 }

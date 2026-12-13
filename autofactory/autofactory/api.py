@@ -2080,6 +2080,9 @@ class FactoryAPI:
                 "stop_command",
                 "gone_check",
                 "healthy_check",
+                # A recipe record's one legal extra: the served port makes the
+                # derived checks ask the endpoint, not `sparkrun status`.
+                "port",
             )
             allowed = set(editable) | {"reason", "actor", "recipe", "cluster", "apply"}
             refused = sorted(set(data) - allowed)
