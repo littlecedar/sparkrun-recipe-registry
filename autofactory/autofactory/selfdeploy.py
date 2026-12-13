@@ -1,11 +1,12 @@
-"""The paused-queue self-deploy: the ``self-deploy`` scheduled task.
+"""The self-deploy: the ``self-deploy`` scheduled task.
 
-When the scheduler is paused and ``deploy-pending.json`` says the running code is
-behind ``origin/main``, run the deployed checkout's ``autofactory-deploy
---apply`` so the factory updates and restarts itself with no outside
-intervention. The drain, fast-forward, restart, verification and pause rule all
-stay in that script; this task only decides when, how often, and records the
-outcome on its row.
+When ``deploy-pending.json`` says the running code is behind ``origin/main`` and
+the factory is either paused or idle (no live stage run), run the deployed
+checkout's ``autofactory-deploy --apply`` so the factory updates and restarts
+itself with no outside intervention. The drain, fast-forward, restart,
+verification and pause rule all stay in that script; this task only decides
+when, how often, and records the outcome on its row. It never pauses or resumes
+the scheduler: the script's own pause restores the state it found.
 
 The child runs as a transient systemd unit when the user manager is available:
 the deploy restarts ``autofactory.service``, and a child inside that unit's
@@ -178,6 +179,21 @@ def _default_runner(argv: list[str], unit: str) -> DeployLaunch:
     return DeployLaunch(unit=unit, started=True)
 
 
+def _live_stage_runs(db: Any) -> list[str]:
+    """The deploy script's own drain predicate, as run ids.
+
+    ``bin/autofactory-deploy`` ``live_runs`` counts ``stage_runs`` with status
+    ``running`` or ``triage``; a run that says ``interrupted`` but never got its
+    ``finished_at`` stamp is the same unfinished work. Read from the daemon's
+    own DB, the file the script reads.
+    """
+    return [
+        run.id
+        for run in db.list_stage_runs(status=("running", "triage", "interrupted"))
+        if run.status != "interrupted" or not run.finished_at
+    ]
+
+
 def _detail(now: float, attempt_at: str, phrase: str, deployed: str) -> str:
     return (
         f"checked {_iso(now)}; last attempt {attempt_at or 'never'}; "
@@ -186,7 +202,7 @@ def _detail(now: float, attempt_at: str, phrase: str, deployed: str) -> str:
 
 
 def run_self_deploy(ctx: Any) -> HandlerResult:
-    """One check: update and restart only when paused, pending and not exhausted."""
+    """One check: update and restart when pending and paused or idle."""
     cfg = getattr(ctx, "self_deploy", None) or SelfDeployConfig()
     now = float(ctx.clock())
     state_dir = Path(ctx.state_dir)
@@ -223,10 +239,18 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
 
     if not cfg.enabled:
         return done("refused", "refused: self-deploy is disabled")
-    if not paused:
-        return done("refused", "refused: the scheduler is not paused", retry=False)
     if not fence.pending:
         return done("in_sync", "no pending update", retry=False)
+    # The deploy script pauses, drains and restores the pause it found, so an
+    # unpaused factory is deployable exactly when its drain would not wait: the
+    # pending fence already halts dispatch, and in-flight runs finish first.
+    if not paused:
+        live = _live_stage_runs(ctx.db)
+        if live:
+            return done(
+                "refused",
+                f"refused: {len(live)} live stage run(s) ({', '.join(live)})",
+            )
 
     if target and not _same_head(state.get("head"), target):
         state = {"head": target}

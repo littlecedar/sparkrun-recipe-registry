@@ -713,13 +713,14 @@ fail closed: `registry-clone-unreadable` (head unreachable, `sparkrun` not on th
 runs for the ref's registry whether or not that registry is listed in `[registry_sync]`. A commit
 to a pinned recipe therefore blocks that fence's next start until the fence records the new sha.
 
-## 6f. Self-deploy while the queue is paused (`self-deploy`)
+## 6f. Self-deploy a paused or idle queue (`self-deploy`)
 
-A paused queue with a pending update deploys itself: the seeded `self-deploy` scheduled task
-(300 s interval, 3600 s timeout) runs the deployed checkout's `autofactory-deploy --apply` — the
-same audited command an operator runs — so no person or agent is needed to restart the factory after
-an aborted window leaves it paused. It ships **on**; a host can switch it off in its untracked
-`config.toml`:
+A paused queue, or an idle one with no live stage run, deploys itself when an update is pending: the
+seeded `self-deploy` scheduled task (300 s interval, 3600 s timeout) runs the deployed checkout's
+`autofactory-deploy --apply` — the same audited command an operator runs — so no person or agent is
+needed to restart the factory after an aborted window leaves it paused, or when the pending fence
+has stopped dispatch and nothing is running. It ships **on**; a host can switch it off in its
+untracked `config.toml`:
 
 ```toml
 [scheduler.self_deploy]
@@ -730,11 +731,15 @@ max_attempts_per_head = 3           # then it stops and records self_deploy_fail
 deploy_script = "bin/autofactory-deploy"  # relative to the running checkout's autofactory/
 ```
 
-An unknown key refuses start naming itself. All of the trigger conditions are required: the
-scheduler is paused, `deploy-pending.json` is present (the daemon's hourly `deploy-check` raised it),
-no live `deploy-in-progress.json` window holds the queue, and this head has attempts left and is
-past `retry_after_s` since the last one. A window killed hard leaves its marker with a dead pid; that
-marker (or, with no readable pid, one past its drain bound) does not block recovery.
+An unknown key refuses start naming itself. All of the trigger conditions are required:
+`deploy-pending.json` is present (the daemon's hourly `deploy-check` raised it), the scheduler is
+paused **or** no live stage run exists (the deploy script's own drain predicate: `stage_runs` with
+status `running` or `triage`, or an `interrupted` run that never finished), no live
+`deploy-in-progress.json` window holds the queue, and this head has attempts left and is past
+`retry_after_s` since the last one. An unpaused factory with live work is refused with the run ids
+named and retried on the next tick; a pending marker with no pending update is `in_sync`. A window
+killed hard leaves its marker with a dead pid; that marker (or, with no readable pid, one past its
+drain bound) does not block recovery.
 
 The child runs in a transient `systemd-run --user --scope` when the user manager is available:
 `autofactory-deploy` restarts `autofactory.service`, and a child inside that unit's cgroup would be

@@ -1,4 +1,4 @@
-"""``self-deploy``: update and restart a paused queue with no outside help.
+"""``self-deploy``: update and restart a paused or idle queue with no outside help.
 
 Every case stubs the unit launcher (``deploy_runner``) except the launcher's
 own tests, which put a fake ``systemd-run`` on ``PATH``; the assertions are the
@@ -21,6 +21,7 @@ from unittest import mock
 from autofactory.config import SelfDeployConfig
 from autofactory.db import FactoryDB
 from autofactory.deploy import DEPLOY_IN_PROGRESS_FILE_NAME, write_deploy_pending
+from autofactory.models import ItemKind, Stage
 from autofactory.scheduled import ScheduledContext, ScheduledTaskRunner
 from autofactory.selfdeploy import (
     NO_MANAGER_REASON,
@@ -111,6 +112,19 @@ class SelfDeployTests(unittest.TestCase):
             event_type="self_deploy_failed",
         )
 
+    def _live_run(self, status: str = "running") -> str:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="live turn", stage=Stage.PERFORMANCE_ASSESSMENT
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind="omp",
+            status=status,
+        )
+        return run.id
+
     def test_paused_and_pending_starts_one_unit_with_its_name_recorded(self) -> None:
         self._pending()
         child = _Launcher()
@@ -153,22 +167,46 @@ class SelfDeployTests(unittest.TestCase):
         self.assertEqual(self._state()["outcome"], "refused")
         self.assertNotIn("attempts", self._state())
 
-    def test_not_paused_does_not_invoke(self) -> None:
+    def test_pending_and_unpaused_with_no_live_run_launches_the_deploy(self) -> None:
         self._pending()
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(paused=False, child=child))
+
+        self.assertEqual(len(child.calls), 1)
+        argv, unit = child.calls[0]
+        self.assertEqual(argv, [str(self.script), "--apply"])
+        self.assertTrue(unit.startswith(UNIT_PREFIX))
+        self.assertEqual(result.outcome, "ok")
+        self.assertIn(f"started {unit}", result.detail)
+
+    def test_pending_and_unpaused_with_a_live_run_refuses_and_names_it(self) -> None:
+        self._pending()
+        run_id = self._live_run()
         child = _Launcher()
         result = run_self_deploy(self._ctx(paused=False, child=child))
 
         self.assertEqual(child.calls, [])
         self.assertEqual(result.outcome, "refused")
-        self.assertIn("not paused", result.detail)
+        self.assertIn(f"1 live stage run(s) ({run_id})", result.detail)
+        self.assertTrue(result.retry, "a live factory is retried on the next tick")
+
+    def test_pending_and_unpaused_with_an_unfinished_interrupted_run_refuses(self) -> None:
+        self._pending()
+        run_id = self._live_run(status="interrupted")
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(paused=False, child=child))
+
+        self.assertEqual(child.calls, [])
+        self.assertEqual(result.outcome, "refused")
+        self.assertIn(run_id, result.detail)
 
     def test_no_pending_does_not_invoke(self) -> None:
         child = _Launcher()
-        result = run_self_deploy(self._ctx(child=child))
-
+        for paused in (True, False):
+            result = run_self_deploy(self._ctx(paused=paused, child=child))
+            self.assertEqual(result.outcome, "in_sync")
+            self.assertIn("no pending update", result.detail)
         self.assertEqual(child.calls, [])
-        self.assertEqual(result.outcome, "in_sync")
-        self.assertIn("no pending update", result.detail)
 
     def test_a_live_deploy_window_blocks_the_attempt(self) -> None:
         self._pending()

@@ -295,12 +295,13 @@ class ResumeGrantConfig:
 
 @dataclass(frozen=True)
 class SelfDeployConfig:
-    """``[scheduler.self_deploy]``: update and restart while the queue is paused.
+    """``[scheduler.self_deploy]``: update and restart a paused or idle queue.
 
-    ``enabled`` defaults on because the owner asked for the behaviour: a paused
-    queue with a pending update must not need a person to deploy it. The script
-    is resolved against the running checkout's ``autofactory/`` project when
-    relative; the drain, backup, restart and pause rules stay in that script.
+    ``enabled`` defaults on because the owner asked for the behaviour: a pending
+    update must not need a person to deploy it, whether the queue is paused or
+    simply has no live stage run. The script is resolved against the running
+    checkout's ``autofactory/`` project when relative; the drain, backup,
+    restart and pause rules stay in that script.
     """
 
     enabled: bool = True
