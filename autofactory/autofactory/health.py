@@ -22,7 +22,6 @@ from autofactory.gates import (
     delegated_owner_gate,
     is_tier3_technical,
     pending_gate_duplicates,
-    support_items_awaiting_without_owner_gate,
 )
 from autofactory.models import (
     GateStatus,
@@ -466,9 +465,21 @@ def awaiting_without_owner_gate(db: Any) -> list[dict[str, Any]]:
     Production work carried by a delegated support item is a normal wait, not a
     violation; ``production_waiting_on_delegation`` reports those instead.
     """
+    # One scan feeds every item: a per-item gate read turned the health snapshot
+    # into one query per parked support item.
+    gates_by_item: dict[str, list[Any]] = {}
+    for gate in db.list_gates():
+        gates_by_item.setdefault(gate.item_id, []).append(gate)
     violations: list[dict[str, Any]] = []
-    for item in support_items_awaiting_without_owner_gate(db):
-        item_gates = db.list_gates(item_id=item.id)
+    for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL):
+        if item.track is not Track.SUPPORT:
+            continue
+        item_gates = gates_by_item.get(item.id, [])
+        if any(
+            gate.status is GateStatus.PENDING and classify_gate(gate) == "owner"
+            for gate in item_gates
+        ):
+            continue
         violations.append(
             {
                 "item_id": item.id,

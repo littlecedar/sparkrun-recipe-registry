@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Any
+from typing import Any, Iterable
 import urllib.request
 from urllib.parse import quote
 
@@ -1031,7 +1031,15 @@ def _render_fleet(
     message: str = "",
 ) -> HttpResponse:
     fleet = _call("GET", "/api/fleet")
-    titles = _item_titles(include_dismissed=True)
+    titles = _item_titles(
+        (
+            card_id
+            for key in ("leases", "reservations")
+            for row in fleet.get(key) or []
+            if (card_id := _card_id_for(row))
+        ),
+        include_dismissed=True,
+    )
     for key in ("leases", "reservations"):
         fleet[key] = _attach_card(fleet.get(key) or [], titles)
     submitted = set(request.POST.getlist("node_ids")) if request.method == "POST" else set()
@@ -1907,12 +1915,18 @@ def pull_requests_page(request):
     return _render_pull_requests(request)
 
 
-def _item_titles(*, include_dismissed: bool = False) -> dict[str, str]:
-    path = "/api/items?dismissed=1" if include_dismissed else "/api/items"
+def _item_titles(
+    ids: Iterable[str], *, include_dismissed: bool = False
+) -> dict[str, str]:
+    """Titles for exactly the cards a page renders, never the whole queue."""
+    wanted = sorted({str(item_id) for item_id in ids if item_id})
+    if not wanted:
+        return {}
+    path = "/api/item-titles?" + ("dismissed=1&" if include_dismissed else "")
+    path += "ids=" + quote(",".join(wanted), safe=",")
     return {
-        item.get("id"): str(item.get("title") or "")
-        for item in _call("GET", path).get("items", [])
-        if isinstance(item, dict)
+        str(item_id): str(title or "")
+        for item_id, title in _call("GET", path).get("titles", {}).items()
     }
 
 
@@ -1942,7 +1956,10 @@ def _render_receipts(request, *, status: int = 200, api_error: str = ""):
     for receipt in receipts:
         receipt["display_state"], receipt["badge_class"] = cards.receipt_display_state(receipt)
         counts[receipt["display_state"]] += 1
-    item_titles = _item_titles(include_dismissed=include_drained)
+    item_titles = _item_titles(
+        (receipt.get("item_id") for receipt in receipts),
+        include_dismissed=include_drained,
+    )
     return _render(
         request,
         "receipts.html",
@@ -2039,7 +2056,7 @@ def _render_pull_requests(request, *, status: int = 200, api_error: str = ""):
         )
     if unconfirmed:
         pr_summary += f", {unconfirmed} unconfirmed"
-    item_titles = _item_titles()
+    item_titles = _item_titles(pr.get("item_id") for pr in branches)
     branch_rows = [
         {
             "item_id": str(pr.get("item_id") or ""),
