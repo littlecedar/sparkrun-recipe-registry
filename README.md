@@ -273,6 +273,7 @@ Lane doc: [`recipes/liquidai/README.md`](recipes/liquidai/README.md).
 | Recipe | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s | Size | Mem% | API | TP | Model Cards |
 |:----------------------------------------------|:------|------------:|-------:|-------:|--------:|---------------------:|------:|---------------------:|---:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | liquidai-lfm3-1.7b-q4km-llamacpp | ✨🤏📜 | — | — | — | — | 1.10GB | — | /v1/chat/completions | 1 | [Model][LiquidAI/LFM3-1.7B-GGUF] |
+| zz-liquidai-lfm3-audio-2b-llamacpp | ✨🤏👂👄🎼📜 | — | — | — | — | 3.47GB + 0.57 mmproj | — | /v1/audio/transcriptions, /tts | 1 | [Model](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF) |
 
 * _Booted and measured 2026-11-07 at C1 137.51 ± 2.90 t/s on one slot; C2–C10 stay `—` because they time queuing, not concurrency._
 
