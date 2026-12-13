@@ -32,7 +32,6 @@ readiness:
 defaults:
   port: 8000
   host: 0.0.0.0
-  max_num_seqs: 32
 
 # The vllm-sr image's ENTRYPOINT starts the router/gateway and would consume the appended command. Keep user: root — the kill shim below writes /usr/local/bin, and the image's own uid-1000 user owns no PATH dir.
 executor_config:
