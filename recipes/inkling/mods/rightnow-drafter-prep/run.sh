@@ -28,11 +28,20 @@
 # FAIL-CLOSED: both snapshots must be staged with config AND weights. A missing
 # one means the launch would start a differently-configured server, so it aborts
 # instead.
+#
+# VOCAB CLAMP: vLLM 0.35.0rc1.dev597+ (nightly@sha256:2b0f027f...) asserts
+# `draft_vocab_size <= vocab_size` in its probabilistic dflash path, and the
+# prepared drafter is padded to the base's 201024-row table while the base
+# declares unpadded_vocab_size 200058. clamp_drafter_vocab.py slices the
+# prepared weights and config to 200058 before the directory is published; the
+# `.complete` sentinel's prep_version 2 forces every node holding a
+# prep_version-1 (201024-wide) directory to rebuild it.
 set -euo pipefail
 
 MOD_NAME="rightnow-drafter-prep"
 MOD_DESCRIPTION="Prepare IncoAI DFlash2 for Inkling-2-Mini as RightNow Mini's engine does"
 MOD_MAINTAINER="Little Cedar Group <sparkrun@littlecedar.net>"
+PREP_VERSION=2
 
 MOD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOGDIR="${MOD_LOGDIR:-/cache/runtime/modlogs}"
@@ -107,16 +116,19 @@ done
 # Prints one line saying why the sentinel is trustworthy or not; exit status is
 # the decision. Both revisions and the exact byte size must match.
 sentinel_verdict() {
-    python3 - "$OUT" "$DRAFTER_REV" "$MODEL_REV" <<'PY'
+    python3 - "$OUT" "$DRAFTER_REV" "$MODEL_REV" "$PREP_VERSION" <<'PY'
 import json, os, sys
 
-out, drafter_rev, model_rev = sys.argv[1:4]
+out, drafter_rev, model_rev, prep_version = sys.argv[1:5]
 try:
     with open(os.path.join(out, ".complete"), encoding="utf-8") as fh:
         meta = json.load(fh)
     size = os.stat(os.path.join(out, "model.safetensors")).st_size
 except (OSError, ValueError) as exc:
     print(f"sentinel unreadable: {exc}")
+    sys.exit(1)
+if meta.get("prep_version") != int(prep_version):
+    print(f"sentinel prep_version {meta.get('prep_version')!r} != {prep_version}")
     sys.exit(1)
 if meta.get("drafter_revision") != drafter_rev:
     print(f"sentinel drafter_revision {meta.get('drafter_revision')!r} != {drafter_rev!r}")
@@ -154,6 +166,11 @@ trap 'rm -rf "$TMP" "$OLD"' EXIT
 
 log "building prepared drafter into $TMP"
 python3 "$MOD_DIR/build_drafter.py" "$MODEL" "$DRAFTER" "$TMP"
+
+# Post-build clamp: the nightly's probabilistic dflash path refuses a drafter
+# whose vocab is wider than the base's unpadded width. A no-op for a base that
+# declares none.
+python3 "$MOD_DIR/clamp_drafter_vocab.py" "$MODEL" "$TMP"
 
 # build_drafter.py copies every non-.safetensors file from the drafter snapshot,
 # which includes its shard index. vLLM resolves that index over the single weight
@@ -204,16 +221,25 @@ PY
 
 # The sentinel is written LAST and only after the checks above, so its presence
 # means the sibling weight file was complete when the directory was published.
-python3 - "$TMP" "$DRAFTER_REV" "$MODEL_REV" <<'PY'
+python3 - "$TMP" "$DRAFTER_REV" "$MODEL_REV" "$PREP_VERSION" <<'PY'
 import json, os, sys, time
 
-tmp, drafter_rev, model_rev = sys.argv[1:4]
+tmp, drafter_rev, model_rev, prep_version = sys.argv[1:5]
+target = None
+try:
+    with open(os.path.join(tmp, ".vocab_clamp.json"), encoding="utf-8") as fh:
+        target = json.load(fh).get("target_vocab")
+except (OSError, ValueError):
+    target = None
 meta = {
+    "prep_version": int(prep_version),
     "drafter_revision": drafter_rev,
     "model_revision": model_rev,
     "bytes": os.stat(os.path.join(tmp, "model.safetensors")).st_size,
     "written_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
 }
+if target is not None:
+    meta["target_vocab"] = int(target)
 with open(os.path.join(tmp, ".complete"), "w", encoding="utf-8") as fh:
     json.dump(meta, fh, indent=1, sort_keys=True)
     fh.write("\n")
@@ -222,7 +248,9 @@ with open(os.path.join(tmp, ".complete"), "w", encoding="utf-8") as fh:
 PY
 
 # One rename publishes the whole directory; a half-written TMP is never visible
-# at $OUT, which is the path vLLM opens.
+# at $OUT, which is the path vLLM opens. The clamp sidecar is bookkeeping for
+# the sentinel above, not an artefact vLLM reads.
+rm -f "$TMP/.vocab_clamp.json"
 rm -rf "$OLD"
 if [ -e "$OUT" ]; then
     mv "$OUT" "$OLD"
