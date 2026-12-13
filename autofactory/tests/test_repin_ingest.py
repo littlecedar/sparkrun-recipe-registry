@@ -696,6 +696,8 @@ class ReconcileTests(unittest.TestCase):
         refreshed = self.db.get_item(item.id)
         self.assertEqual(refreshed.spec["repin"]["trigger"]["kind"], "improvement")
         self.assertIn("clears the 5%", refreshed.spec["repin"]["trigger"]["reason"])
+        note = refreshed.spec["repin"]["outcome"]["note"]
+        self.assertTrue(note.startswith("+6.00% at c1, above the 5% threshold"), note)
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
         self.assertEqual(self.db.get_gate(gate.id).details["recommendation"], "ship")
 
