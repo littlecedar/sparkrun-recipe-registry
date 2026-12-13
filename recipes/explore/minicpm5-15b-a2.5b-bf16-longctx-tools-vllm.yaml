@@ -17,6 +17,9 @@ description: >-
   are post-v0.34.0 vLLM main, hence the nightly pin. Upstream validation was
   on H800, so GB10/sm_121 MoE kernels and the gated-attention path are
   unproven until first boot; the GPTQ INT4 sibling is the memory fallback.
+  The served window is the Hub config's own max_position_embeddings, so the
+  deep-context needle ladder (32k through 524,288 tokens) needs no recipe
+  override and the harness self-clamps to the window it finds.
 
 metadata:
   model_url: https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B
@@ -42,6 +45,8 @@ defaults:
   served_model_name: openbmb/MiniCPM5-15B-A2.5B
   max_model_len: 524288
   gpu_memory_utilization: 0.78
+  # C10 ladder floor: 10 sequences at the served window would need ~140 GiB of
+  # KV, so long requests queue/preempt inside the pool rather than co-reside.
   max_num_seqs: 10
 
 command: >
