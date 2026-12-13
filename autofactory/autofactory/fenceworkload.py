@@ -308,7 +308,19 @@ def derive_workload(
         "cluster": cluster,
     }
     if spec.get("port") is not None:
-        effective["port"] = spec["port"]
+        # The API rank binds the recorded port, and it is the first fence host.
+        # The probe is the endpoint, never container state: the keeper is PID 1,
+        # so a dead serve still reads `Up` (plan, "Deleted candidate").
+        port = spec["port"]
+        host = host_list.split(",")[0] if host_list else "127.0.0.1"
+        endpoint = f"http://{host}:{port}/v1/models"
+        effective["port"] = port
+        effective["healthy_check"] = f"curl -fsS --max-time 5 {endpoint}"
+        # Positive gone-check: exit 0 with empty output only when the endpoint is
+        # down; an answer is printed, which the stop path reads as a holder.
+        effective["gone_check"] = (
+            f"curl -fsS --max-time 5 {endpoint} && printf 'endpoint answers\\n'; exit 0"
+        )
     return effective
 
 

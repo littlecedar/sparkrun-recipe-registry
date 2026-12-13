@@ -102,6 +102,12 @@ recipe covers the first boot; later boots start in minutes.
 A failed conversion exits non-zero, so sparkrun sees a dead arm instead of a serve that
 silently used a stale artifact.
 
+The sizes a completed stage left (`weights_bytes`, `engram_bytes` and the marker mtimes,
+in `staging.rank<r>.json`) are compared before the markers are trusted on the next boot:
+a short file beside a live marker is reported as a `PARTIAL artifact` at its measured
+size and the markers are dropped, so the stage re-runs loudly instead of serving the
+truncation. `staging_record.py` is the stdlib helper that writes and compares it.
+
 ## First boot after the fork
 
 The runtime-cache leaf is keyed by `model@revision`, so this arm has its own leaf; inside it
@@ -200,6 +206,14 @@ copy retries on the next tick. The live filename never changes.
 `front.start`, `front.stop`, `log.level`, `req.done`, `req.plan`, `req.refused`, `req.stop`, `stats`.
 `src=vision`: `vision.exit`, `vision.log`, `vision.start`. `src=launcher` / `src=mod` / the
 filter: `launcher.log`, `mod.log`, `log.line`.
+
+**Is it stalled?** `stallprobe.py` (stdlib, beside this README) decides a silent stall
+from two samples of the rank log's size plus the endpoint, in one line:
+`state=stalled` needs no growth **and** no answer from `/v1/models`; a growing log is
+progress whatever GPU utilisation reads (a 3.5-minute prefill at 96 % was normal). The
+line carries `oea=` — `ANEDA_OEA` `unset`, `""` or its value — because the documented
+falsifier for a steady-state stall is a boot with `ANEDA_OEA=""`. In rank 0's container:
+`python3 /workspace/mods/aneda-launcher/stallprobe.py --port <port>`.
 
 ## Patch series integrated (image side)
 

@@ -268,8 +268,30 @@ prepare_engram() {
   log "rank ${R}: Engram shards ready"
 }
 
+# Staging record: the sizes a completed stage left behind. A killed first boot
+# leaves a short artifact beside a live marker, which the marker path below
+# would trust; the record makes that a reported partial, not a silent serve.
+# The record lives under ROOT beside the artifacts (root-owned like them); the
+# mod's own `reown "${ANEDA_ROOT}"` hands the cache back on the next boot.
+record_rc=0
+python3 "${SCRIPT_DIR}/staging_record.py" check --root "${ROOT}" --rank "${R}" |
+  stream launcher "${LOG}" || record_rc=$?
+case "${record_rc}" in
+  0) ;;
+  3)
+    log "rank ${R}: re-staging: dropping the weight and Engram markers after the partial artifact above"
+    rm -f "${WEIGHTS}.ok" "${ENGRAM}/rank${R}.ok"
+    ;;
+  *)
+    log "WARN: staging record unreadable (rc ${record_rc}); trusting the markers"
+    ;;
+esac
+
 prepare_weights
 prepare_engram
+python3 "${SCRIPT_DIR}/staging_record.py" write --root "${ROOT}" --rank "${R}" |
+  stream launcher "${LOG}" ||
+  log "WARN: staging record not written; the next boot cannot compare the artifact sizes"
 
 #####################################################################
 # GB10 start conditions: page cache dropped, free memory checked
