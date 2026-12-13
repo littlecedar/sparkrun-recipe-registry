@@ -2755,16 +2755,10 @@ class FactoryAPI:
         return APIResponse(404, {"error": "not_found", "detail": f"unknown endpoint {method} {path}"})
 
     def get_status(self, *, fresh: bool = False) -> dict[str, Any]:
-        items = self.db.list_items()
-        stage_counts: dict[str, int] = {}
-        status_counts: dict[str, int] = {}
-        track_counts: dict[str, int] = {t.value: 0 for t in Track}
-        for it in items:
-            stage_counts[it.stage.value] = stage_counts.get(it.stage.value, 0) + 1
-            status_counts[it.status.value] = status_counts.get(it.status.value, 0) + 1
-            track_counts[it.track.value] += 1
-        pending_gates = self.db.list_gates(status=GateStatus.PENDING)
-        active_leases = self.db.list_active_leases()
+        counts = self.db.item_counts()
+        pending_gates = self.db.count_gates(status=GateStatus.PENDING)
+        active_leases, active_fences = self.db.count_active_leases()
+        shipped_recent = self.db.count_shipped()
         health_snap = self.get_health(fresh=fresh)
         return {
             "generated_at": utc_now_iso(),
@@ -2805,24 +2799,20 @@ class FactoryAPI:
                 if self.scheduler is not None
                 else []
             ),
-            "support_inflight": sum(
-                1
-                for item in items
-                if item.track is Track.SUPPORT and item.status is ItemStatus.RUNNING
-            ),
+            "support_inflight": counts["support_inflight"],
             "discovery_ready": self._discovery_trigger is not None,
             "review_ready": self._review_trigger is not None,
             # False on a fresh install: every step runs on its shipped ceiling,
             # which is finite, so the board can say so instead of implying "unlimited".
             "budgets_configured": self.budgets_configured,
-            "total_items": len(items),
-            "shipped_recent": len(self.db.list_shipped()),
-            "by_stage": stage_counts,
-            "by_status": status_counts,
-            "by_track": track_counts,
-            "pending_gates": len(pending_gates),
-            "active_leases": len(active_leases),
-            "active_fences": sum(1 for le in active_leases if le.permanent),
+            "total_items": counts["total"],
+            "shipped_recent": shipped_recent,
+            "by_stage": counts["by_stage"],
+            "by_status": counts["by_status"],
+            "by_track": counts["by_track"],
+            "pending_gates": pending_gates,
+            "active_leases": active_leases,
+            "active_fences": active_fences,
             "open_fds": open_fd_count(),
             "fd_soft_limit": fd_soft_limit(),
             "health": {

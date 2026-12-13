@@ -2887,6 +2887,56 @@ class FactoryDB:
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_item(r) for r in rows]
 
+    def item_counts(self) -> dict[str, Any]:
+        """Count-only item aggregates for the status payload.
+
+        One ``UNION ALL`` statement replaces loading every item row just to
+        count it.  ``by_track`` is seeded from ``Track`` so zero-valued tracks
+        stay in the payload; ``by_stage``/``by_status`` keep only observed values.
+        """
+        rows = self._conn().execute(
+            """
+            SELECT 'stage' AS kind, stage AS key, COUNT(*) AS n
+              FROM items WHERE dismissed_at = '' GROUP BY stage
+            UNION ALL
+            SELECT 'status', status, COUNT(*)
+              FROM items WHERE dismissed_at = '' GROUP BY status
+            UNION ALL
+            SELECT 'track', track, COUNT(*)
+              FROM items WHERE dismissed_at = '' GROUP BY track
+            UNION ALL
+            SELECT 'total', '', COUNT(*)
+              FROM items WHERE dismissed_at = ''
+            UNION ALL
+            SELECT 'support_inflight', '', COUNT(*)
+              FROM items WHERE dismissed_at = '' AND track = ? AND status = ?
+            """,
+            (Track.SUPPORT.value, ItemStatus.RUNNING.value),
+        ).fetchall()
+        by_stage: dict[str, int] = {}
+        by_status: dict[str, int] = {}
+        by_track: dict[str, int] = {t.value: 0 for t in Track}
+        total = 0
+        support_inflight = 0
+        for kind, value, n in rows:
+            if kind == "stage":
+                by_stage[value] = n
+            elif kind == "status":
+                by_status[value] = n
+            elif kind == "track":
+                by_track[value] = n
+            elif kind == "total":
+                total = n
+            elif kind == "support_inflight":
+                support_inflight = n
+        return {
+            "total": total,
+            "by_stage": by_stage,
+            "by_status": by_status,
+            "by_track": by_track,
+            "support_inflight": support_inflight,
+        }
+
     def acquire_merge_lock(
         self,
         holder: str,
@@ -3679,14 +3729,19 @@ class FactoryDB:
             "fix_item_id": str(merge.get("fix_item_id") or ""),
         }
 
+    @staticmethod
+    def _shipped_cutoff(within_days: float) -> str:
+        """The ISO-8601 retention cutoff shared by list_shipped and count_shipped."""
+        # ISO-8601 UTC strings from utc_now_iso() sort lexicographically.
+        return (datetime.now(timezone.utc) - timedelta(days=within_days)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ"
+        )
+
     def list_shipped(
         self, *, within_days: float = 7.0, include_dismissed: bool = False
     ) -> list[Item]:
         """Return items shipped within the retention window, newest first."""
-        # ISO-8601 UTC strings from utc_now_iso() sort lexicographically.
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=within_days)).strftime(
-            "%Y-%m-%dT%H:%M:%S.%fZ"
-        )
+        cutoff = self._shipped_cutoff(within_days)
         dismissed = "" if include_dismissed else "AND dismissed_at = '' "
         rows = self._conn().execute(
             "SELECT * FROM items WHERE stage = 'done' AND shipped_at != '' "
@@ -3694,6 +3749,19 @@ class FactoryDB:
             (cutoff,),
         ).fetchall()
         return [_row_to_item(r) for r in rows]
+
+    def count_shipped(
+        self, *, within_days: float = 7.0, include_dismissed: bool = False
+    ) -> int:
+        """Count items shipped within the retention window, matching list_shipped."""
+        cutoff = self._shipped_cutoff(within_days)
+        dismissed = "" if include_dismissed else "AND dismissed_at = '' "
+        row = self._conn().execute(
+            "SELECT COUNT(*) FROM items WHERE stage = 'done' AND shipped_at != '' "
+            f"{dismissed}AND shipped_at >= ?",
+            (cutoff,),
+        ).fetchone()
+        return int(row[0])
 
     # ------------------------------------------------------------------
     # Board dismissal (gc-sweep)
@@ -5204,6 +5272,19 @@ class FactoryDB:
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_gate(r) for r in rows]
 
+    def count_gates(self, *, status: GateStatus | str | None = None) -> int:
+        """Count gates, using the same ``status`` predicate as list_gates."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(GateStatus(status).value)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        row = self._conn().execute(
+            f"SELECT COUNT(*) FROM gates {where}", params
+        ).fetchone()
+        return int(row[0])
+
     def annotate_gate(
         self,
         gate_id: str,
@@ -5968,6 +6049,16 @@ class FactoryDB:
         sql = f"SELECT * FROM leases WHERE {' AND '.join(clauses)} ORDER BY acquired_at ASC, id ASC"
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_lease(r) for r in rows]
+
+    def count_active_leases(self, *, now: float | None = None) -> tuple[int, int]:
+        """Return (active leases, permanent fences) without loading lease rows."""
+        check_now = time.time() if now is None else float(now)
+        row = self._conn().execute(
+            "SELECT COUNT(*), COALESCE(SUM(permanent), 0) FROM leases "
+            "WHERE released_at = '' AND (permanent = 1 OR expires_at > ?)",
+            (check_now,),
+        ).fetchone()
+        return int(row[0]), int(row[1])
 
     def list_leases(self, *, include_released: bool = True) -> list[Lease]:
         where = "" if include_released else "WHERE released_at = ''"
