@@ -12,7 +12,7 @@ model: unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M
 model_revision: 8078d149286eec7193795413b9e0643da6d11fa1
 runtime: llama-cpp
 # Re-read anonymously from GHCR after the 2026-12-08 rebuild.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
 min_nodes: 1
 max_nodes: 1
 
