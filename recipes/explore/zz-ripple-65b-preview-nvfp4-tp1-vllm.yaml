@@ -1,30 +1,31 @@
 recipe_version: "2"
 model: ricursiveAI/Ripple-65B-Preview-NVFP4
-model_revision: b4b4e36de43b5401f95c8e467cb3d1a355fd1e9f
-# `nightly` is a moving tag, so the digest is the pin (resolved 2026-11-08 from
-# Docker Hub; manifest list, linux/arm64 child `sha256:0d69205f…`, 11.29 GB —
-# no node holds it, so the first boot of this lane pays that pull). This arm
-# needs vLLM >= 0.33.0 (unreleased as of the pin: `ricursive` support landed in
-# vllm-project/vllm#65745) plus the `ripple` reasoning/tool parsers, which only
-# the cu130 nightly wheel carries; the fleet's release pin (`vllm-openai:v0.32.0`)
-# cannot serve this architecture at all.
-container: vllm/vllm-openai:nightly@sha256:390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7
+model_revision: 99eea4477a001a41b86914e41feb4b2ed86105e5
+# `nightly` is a moving tag, so the digest is the pin (re-resolved 2026-12-11,
+# replacing the 2026-11-08 `390a656b…`; a nightly move, so the Ripple
+# discriminators — parsers, `RicursiveForCausalLM` without remote code, and the
+# ModelOpt NVFP4 cutlass/marlin kernel on sm_121 — must re-pass at boot). This
+# arm needs vLLM >= 0.33.0 (unreleased as of the first pin: `ricursive` support
+# landed in vllm-project/vllm#65745) plus the `ripple` reasoning/tool parsers,
+# which only the cu130 nightly wheel carries; the fleet's release pin
+# (`vllm-openai:v0.32.0`) cannot serve this architecture at all.
+container: vllm/vllm-openai:nightly@sha256:a1773c2269541e59501b576d7c1b38f0e1726166b8b1620a68bd62dc41457abb
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
 description: >-
-  TRIAL PROBE (zz-), not booted: Ripple-65B Preview NVFP4 on ONE DGX Spark
-  (TP=1), the vendor's own local-serving suggestion. 65B DENSE (not MoE),
+  TRIAL PROBE (zz-): Ripple-65B Preview NVFP4 on ONE DGX Spark
+  (TP=1), the vendor's own local-serving suggestion; booted 2026-11-20 (one
+  cell, C1 4.0 t/s) and re-pinned 2026-12-11 to the newer nightly digest, so
+  the next boot is the regression test. 65B DENSE (not MoE),
   thin-and-deep Gemma-3N-like: 80 layers, d_model 5120, FFN 40960, 80 Q / 8 KV
   heads at head_dim 128, gated attention, value residuals, global NoPE, 16
   full-attention layers among four 1024-token sliding ones, 2M positions
   claimed. The checkpoint is ModelOpt NVFP4 on the MLP layers only, attention,
   embeddings and head stay BF16. Card claim: 80.52 TerminalBench 2.1, Apache-2.0.
   Weights 57.2 GB (hub file sum; the card's "39.6B params" is the packed-fp4
-  counter, real total 64.78B), so ~53.3 GiB resident. Revision b4b4e36 changes
-  only README.md, generation_config.json and inference/local/model.py since the
-  99eea447 pin, so the weights and KV arithmetic are unchanged: ~32 GiB of BF16
-  KV at 524288 tokens, ~85 GiB total against the shipped util 0.78 cap.
+  counter, real total 64.78B), so ~53.3 GiB resident; 524288 tokens is ~32 GiB
+  of BF16 KV, which the shipped util 0.78 (not 0.90) leaves room for.
 metadata:
   model_url: https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
