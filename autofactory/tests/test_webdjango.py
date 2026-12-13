@@ -656,6 +656,23 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertLessEqual(receipt_items, 22)
         self.assertLessEqual(receipt_gates, 24)
 
+    def test_board_render_makes_one_call_per_surface(self) -> None:
+        """One render makes a fixed handful of API calls, never one per item or gate."""
+        from autofactory.webdjango import views
+
+        paths: list[str] = []
+        real_call = views._call
+
+        def counting(method, path, body=None, **kwargs):
+            paths.append(path)
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=counting):
+            self.assertEqual(self.client.get("/board/").status_code, 200)
+        # status, awaiting items, active gates, discovery items, spend, lanes, graph.
+        self.assertLessEqual(len(paths), 7, paths)
+        self.assertEqual(len(set(paths)), len(paths), paths)
+
     def test_fleet_reservation_form_renders_one_checkbox_per_node(self) -> None:
         body = self.client.get("/board/fleet/").content.decode("utf-8")
         self.assertEqual(body.count('class="node-picks"'), 2)
