@@ -4,14 +4,12 @@
 # python repo 3.12.16, autofactory 3.13.18 (the suites' own venvs)
 # note one process per unit, warm uv cache, measured durations
 # suite repo
-# suite autofactory
-7000	9	module	tests.test_aneda_serve_guard
-6000	5	module	tests.test_keepalive
 ms	tests	kind	unit
 2828	5	module	tests.test_agent_worktree
 6915	13	module	tests.test_agentic_battery
 240	9	module	tests.test_aneda_logprefix
 1117	6	module	tests.test_aneda_path_hygiene
+7000	9	module	tests.test_aneda_serve_guard
 85	6	module	tests.test_aneda_twins
 922	12	module	tests.test_bash_ism_lint
 164	5	module	tests.test_bench_table_to_json
@@ -176,6 +174,7 @@ ms	tests	kind	unit
 45	3	module	tests.test_ttr_ab_recipe_slots
 1322	18	module	tests.test_upgrade_picom
 43	8	module	tests.test_vllm_strict_sliding_window_patch
+# suite autofactory
 ms	tests	kind	unit
 30245	71	module	tests.test_api
 30044	58	class	tests.test_api.APIServerTests
@@ -255,6 +254,7 @@ ms	tests	kind	unit
 877	7	module	tests.test_health_cache
 7080	18	module	tests.test_intake
 554	16	module	tests.test_item_budget_gate
+6000	5	module	tests.test_keepalive
 443	28	module	tests.test_leases
 1608	4	module	tests.test_legacy_import
 393	8	module	tests.test_live_view
