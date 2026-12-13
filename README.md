@@ -309,6 +309,7 @@ Lane doc: [`recipes/inkling/README.md`](recipes/inkling/README.md).
 | inkling-2-mini-pi-adapted-lora       | 🧠     |      — |      — |      — |       — |              27.82GB |   — |  1 | [Adapter][harness-hub/Inkling-2-Mini-pi-adapted] |
 | inkling-2-mini-rightnow-dflash2-vllm | 🧠     |     99 |      — |      — |       — | 19.5GB + 1.9GB draft | 65% |  1 | [Model][thinkingmachines/Inkling-2-Mini] [Engine][RightNowAI/RightNow-Mini] |
 | zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm | 🧠 |  — |     — |      — |       — |             366.47GB |   — |  4 | [Model][thinkingmachines/Inkling-2-Small]      |
+| inkling-2-mini-q4km-llamacpp | — | 40 | 55 | 65 | 43 | 16.61GB | — | 1 | [Model][unsloth/Inkling-2-Mini-GGUF] |
 
 * _Both Mini base arms booted 2026-11-29. The SGLang dspark row is a flushed-cache ladder measured on a quiet `.30`_
   _(medians of seven runs per cell, 1,006-token prompt, 256-token outputs; decode rates exclude_
