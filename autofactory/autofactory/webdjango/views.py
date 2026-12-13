@@ -596,10 +596,22 @@ def _nav_menus(page: str, counts: dict[str, Any]) -> list[dict[str, Any]]:
     return menus
 
 
+def _board_page_snapshot() -> dict[str, Any] | None:
+    """The daemon's tick-published status/spend, when this process hosts it."""
+    try:
+        return get_factory_api().board_page_cached()
+    except Exception:  # noqa: BLE001 - a sidecar or bare router publishes none
+        return None
+
+
 def _base_context(
     request: HttpRequest, page: str, *, buckets: dict[str, list[dict[str, Any]]] | None = None
 ) -> dict[str, Any]:
-    status = _call("GET", "/api/status")
+    snapshot = _board_page_snapshot()
+    if snapshot is not None:
+        status = snapshot["status"]
+    else:
+        status = _call("GET", "/api/status")
     if buckets is None:
         buckets = _awaiting_buckets()
     discovery = _call("GET", "/api/items?stage=discovery").get("items", [])
@@ -609,11 +621,14 @@ def _base_context(
         review = spec.get("review_request")
         if isinstance(review, dict) and review.get("requested_at"):
             review["requested_display"] = _fmt_ts(review["requested_at"])
-    try:
-        spend_band = _call("GET", "/api/spend")
-    except BoardAPIError:
-        # A daemon that predates the spend surface must not break every page.
-        spend_band = None
+    if snapshot is not None and "spend" in snapshot:
+        spend_band = snapshot["spend"]
+    else:
+        try:
+            spend_band = _call("GET", "/api/spend")
+        except BoardAPIError:
+            # A daemon that predates the spend surface must not break every page.
+            spend_band = None
     context = {
         "page": page,
         "status": status,

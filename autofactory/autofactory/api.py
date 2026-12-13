@@ -3312,8 +3312,22 @@ class FactoryAPI:
                 self._board_snap = {"graph": graph, "gates": {}}
             return self._board_snap
 
+    def board_page_cached(self) -> dict[str, Any] | None:
+        """Tick-published status/spend for the board chrome; None on a cold cache.
+
+        The returned payload is the published snapshot: callers read it and
+        never mutate it.
+        """
+        snap = self._board_snap
+        if snap is None or "status" not in snap:
+            return None
+        page = {"status": snap["status"]}
+        if "spend" in snap:
+            page["spend"] = snap["spend"]
+        return page
+
     def refresh_board_snapshot(self) -> dict[str, Any]:
-        """Rebuild the graph and unscoped gate payloads, then publish both.
+        """Rebuild the graph, gates and board chrome, then publish them.
 
         Called from the scheduler tick (off the request thread) and explicitly
         by tests; a request never rebuilds an already-published snapshot.
@@ -3329,7 +3343,19 @@ class FactoryAPI:
                 cache={},
             )
         }
-        snap = {"graph": graph, "gates": gates}
+        # The board chrome reads these on every render; build them with the rest
+        # of the snapshot so the request path stays a dict read. A failure keeps
+        # the graph published (the view falls back to the live route).
+        page: dict[str, Any] = {}
+        try:
+            page["status"] = self.get_status()
+        except Exception:  # noqa: BLE001 - a derived cache must not drop the graph
+            logging.getLogger(__name__).exception("board status snapshot failed")
+        try:
+            page["spend"] = self.get_spend()
+        except Exception:  # noqa: BLE001 - a daemon without spend keeps the graph
+            logging.getLogger(__name__).exception("board spend snapshot failed")
+        snap = {"graph": graph, "gates": gates, **page}
         with self._board_lock:
             self._board_snap = snap
         return snap
