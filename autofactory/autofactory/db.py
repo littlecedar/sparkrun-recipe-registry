@@ -6159,14 +6159,17 @@ class FactoryDB:
         stop_command: str | None = None,
         gone_check: str | None = None,
         healthy_check: str | None = None,
+        port: int | None = None,
         reason: str,
         actor: str = "operator",
     ) -> Lease:
-        """Amend a fence's recorded workload name and commands, auditing before and after.
+        """Amend a fence's recorded workload name, commands and served port, auditing both sides.
 
         The hold, node set, workload kind and fence reason never change here: a
         fence's commands and its workload name are its operator intent, not its
-        placement.
+        placement. ``port`` is the one field a *recipe* record may take beside
+        its recipe: recorded, the derived checks ask the endpoint instead of
+        ``sparkrun status``, so a dead serve behind a live task row is caught.
         """
         clean_actor = actor.strip()
         clean_reason = reason.strip()
@@ -6174,7 +6177,7 @@ class FactoryDB:
             raise ValueError("a fence edit requires a non-empty actor")
         if not clean_reason:
             raise ValueError("a fence edit requires a non-empty reason")
-        edits: dict[str, str] = {}
+        edits: dict[str, Any] = {}
         provided = (
             ("name", name),
             ("start", start_command),
@@ -6190,10 +6193,14 @@ class FactoryDB:
             if not value.strip():
                 raise ValueError(f"fence {key} must not be empty")
             edits[key] = value.strip()
+        if port is not None:
+            if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+                raise ValueError("fence port must be an integer in 1..65535")
+            edits["port"] = port
         if not edits:
             raise ValueError(
                 "a fence edit requires at least one of name, start_command, "
-                "stop_command, gone_check or healthy_check"
+                "stop_command, gone_check, healthy_check or port"
             )
 
         with self.transaction() as conn:
@@ -6251,6 +6258,57 @@ class FactoryDB:
             )
             updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
             return _row_to_lease(updated)
+
+    def record_fence_keepalive(
+        self,
+        lease_id: str,
+        *,
+        actor: str,
+        reason: str,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        """Append one keeper restart attempt to the fence audit log and its events.
+
+        The log's ``action`` is the schema's ``edit`` (a keeper attempt is neither
+        a fence nor an unfence); the paired ``fence.keepalive_start`` event names
+        the semantic type, so a reader never has to infer it from the action.
+        """
+        clean_actor = actor.strip()
+        clean_reason = reason.strip()
+        if not clean_actor:
+            raise ValueError("a keepalive record requires a non-empty actor")
+        if not clean_reason:
+            raise ValueError("a keepalive record requires a non-empty reason")
+        payload = dict(detail or {})
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT node_ids_json, workload, released_at FROM leases WHERE id = ?",
+                (lease_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"lease not found: {lease_id!r}")
+            if row["released_at"]:
+                raise ConflictError(f"fence {lease_id!r} is already released")
+            conn.execute(
+                """
+                INSERT INTO fence_audit_log (
+                  ts, action, actor, node_ids_json, workload, reason, forced,
+                  lease_id, detail_json
+                ) VALUES (?, 'edit', ?, ?, ?, ?, 0, ?, ?)
+                """,
+                (
+                    utc_now_iso(),
+                    clean_actor,
+                    row["node_ids_json"],
+                    row["workload"],
+                    clean_reason,
+                    lease_id,
+                    _dump_json(payload),
+                ),
+            )
+            self._insert_event(
+                conn, "fence", lease_id, "fence.keepalive_start", clean_actor, payload
+            )
 
     def get_pending_cutover(self, lease_id: str) -> dict[str, Any]:
         """The recorded recipe replacement on one fence, or ``{}``."""

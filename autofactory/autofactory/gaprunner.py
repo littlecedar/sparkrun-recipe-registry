@@ -134,7 +134,7 @@ def _recipe_hosts(transport: SSHTransport, fence: Lease) -> list[str]:
     return hosts
 
 
-def _effective_spec(
+def effective_spec(
     transport: SSHTransport, fence: Lease, spec: dict[str, Any]
 ) -> dict[str, Any]:
     """A recipe record as the commands it stands for, on this fence's own hosts."""
@@ -303,7 +303,7 @@ def stop_workload(
     # A recipe record names no commands; derive them on this fence's own hosts.
     # Stopping never waits for the gate: a drifted serve still runs until its
     # window ends, and the gate refuses the next start, not this stop.
-    spec = _effective_spec(transport, fence, spec)
+    spec = effective_spec(transport, fence, spec)
     kind = str(spec.get("kind") or "")
     name = str(spec.get("name") or "")
     port = spec.get("port")
@@ -459,7 +459,7 @@ def start_workload(
         gate, state = _start_gate(repo_dir, fence, spec)
         if gate is not None:
             return gate
-        spec = _effective_spec(transport, fence, spec)
+        spec = effective_spec(transport, fence, spec)
         receipt = f"; recipe={state.path}@{state.revision}"
     kind = str(spec.get("kind") or "")
     targets = [transport.fleet_config.head_node] if kind == "sparkrun" else nodes

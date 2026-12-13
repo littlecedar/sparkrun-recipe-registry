@@ -33,7 +33,8 @@ node, and all four processes take the same argv except `--rank`.
 
 - rank 0: prepares rank 0's artifacts, starts the engine, waits for its socket, then
   runs `dsfront` in the foreground and stops the engine on `SIGTERM`;
-- ranks 1-3: prepare their artifacts and `exec` the engine.
+- ranks 1-3: prepare their artifacts and run the engine as a supervised child, ending
+  the container with its engine rc (a fatal path, never a keeper).
 
 ## The tail list assembles itself
 
@@ -208,12 +209,41 @@ copy retries on the next tick. The live filename never changes.
 filter: `launcher.log`, `mod.log`, `log.line`.
 
 **Is it stalled?** `stallprobe.py` (stdlib, beside this README) decides a silent stall
-from two samples of the rank log's size plus the endpoint, in one line:
-`state=stalled` needs no growth **and** no answer from `/v1/models`; a growing log is
-progress whatever GPU utilisation reads (a 3.5-minute prefill at 96 % was normal). The
-line carries `oea=` — `ANEDA_OEA` `unset`, `""` or its value — because the documented
-falsifier for a steady-state stall is a boot with `ANEDA_OEA=""`. In rank 0's container:
-`python3 /workspace/mods/aneda-launcher/stallprobe.py --port <port>`.
+from two samples of the rank log's size plus the endpoint, in one line. The predicate is
+two-signal: a byte-flat log **with no endpoint answer** is `state=stalled`; a byte-flat log
+**behind a 200** is `engine-wedged` (the shape the 2026-12-13 boot hid behind a live
+front-end); a flat run shorter than one interval is `state=quiet`; a growing log is progress
+whatever GPU utilisation reads (a 3.5-minute prefill at 96 % was normal). The line carries
+`oea=` — `ANEDA_OEA` `unset`, `""` or its value — because the documented falsifier for a
+steady-state stall is a boot with `ANEDA_OEA=""`. In rank 0's container:
+`python3 /workspace/mods/aneda-launcher/stallprobe.py --port <port>`. On the node (the guard
+ships the file, so it never drifts from this one):
+`python3 stallprobe.py --dump --root <host runtime dir>` captures the wedged engine's gdb
+backtrace, task states, `nvidia-smi` and last 200 records into `<root>/stalls/<ts>/`.
+
+**When a serve dies.** `fail_container()` ends the container with the failing process's rc
+on every fatal path (`die`, a non-zero engine/front exit; never `on_term`, never the vision
+loop, whose rc is a restart). Before exiting it TERMs the producers, drains the recorded
+filters on their FIFOs (10 s bound; `flush=timeout` when a producer will not release the
+pipe) and stages `rank.<r>.log*`, rank 0's `front.log*`/`vision.log*`, the fatal records and
+the `rc`/`flush=` marker into `${ROOT}/postmortem/<cluster-id>/<ts>/` — the mounted host
+ext4, never `/cache/huggingface`. The directory is chowned to the cache owner before
+anything is written, because the host guard pulls it as that user; mode 0750, newest 8 per
+node. Ranks 1-3 run the engine as a supervised child, so their container exits with it
+instead of staying `Up` on a dead serve.
+
+**The guard and the keeper.** `tools/aneda-serve-guard.py` samples every 30 s, runs the
+dump for a wedged engine, and pulls the staged postmortem into
+`.scratch/aneda-serve-guard/postmortem/<cluster>/<ts>/` with a verified manifest before any
+restart. `autofactory`'s `fence-keepalive` task asks the fence's own `healthy_check` on the
+head node: a recipe fence records its served **port** in the fence record (the API's one
+legal extra beside a recipe), and the derivation turns it into an endpoint `curl` — never
+`sparkrun status`, which a keeper PID 1 can keep green while the serve is dead. A failed
+probe records a deduplicated troubleshooting case, then stops and starts through the gap
+runner: single-flight, at most 3 starts in a rolling hour, 60/300/900 s backoff, and no
+start while the queue is paused or inside this fence's own gap window. A refused start (the
+recipe revision gate) marks the case `blocked` with the refusal; the first healthy probe
+closes it with the receipt.
 
 ## Patch series integrated (image side)
 

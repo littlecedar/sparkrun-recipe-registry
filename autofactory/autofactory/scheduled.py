@@ -98,6 +98,13 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "interval_s": 300,
         "timeout_s": 3600,
     },
+    # Sixty seconds: a permanent fence's only health signal is its own endpoint
+    # check, and a dead serve behind a live task row stays dead without it.
+    "fence-keepalive": {
+        "title": "Restart permanent fences whose endpoint is dead",
+        "interval_s": 60,
+        "timeout_s": 900,
+    },
 }
 
 # Outcomes that mean the handler finished its job; everything else is a failure
@@ -233,6 +240,13 @@ def run_spend_rollups(ctx: ScheduledContext) -> HandlerResult:
     return HandlerResult("ok", f"refreshed {report['buckets']} bucket row(s)")
 
 
+def run_fence_keepalive(ctx: ScheduledContext) -> HandlerResult:
+    """One keeper pass over every permanent fence (autofactory.keepalive)."""
+    from autofactory.keepalive import keepalive_pass
+
+    return keepalive_pass(ctx)
+
+
 def handler_registry() -> dict[str, Handler]:
     """Registered handlers, imported late so a handler module can import these types."""
     from autofactory.deploycheck import HANDLERS
@@ -245,7 +259,8 @@ def handler_registry() -> dict[str, Handler]:
             **REGISTRY_SYNC_HANDLERS, **SELF_DEPLOY_HANDLERS,
             "discovery": run_discovery,
             "recipe-updates": run_recipe_updates, "watch": run_watch,
-            "gap-sweep": run_gap_sweep, "spend-rollups": run_spend_rollups}
+            "gap-sweep": run_gap_sweep, "spend-rollups": run_spend_rollups,
+            "fence-keepalive": run_fence_keepalive}
 
 
 def backoff_s(failures: int, interval_s: int) -> float:
