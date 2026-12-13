@@ -510,3 +510,5 @@ usable patch with `sample_packing: false`; five other candidates are rejected wi
 recorded. The binding constraint is not the conv layers — it is that `lfm3` ships outside
 `transformers` entirely and its custom code needs `transformers>=5.18.0` (5.15/5.16 load but fail on
 the first forward, 5.17.0 fails at config load).
+
+**Repin measured 2026-12-13; speech cells 2026-11-07.** ABBA pair against the prior digest `sha256:54a20333…`, two healthy legs per side: candidate `sha256:e0eb69dc…` matched the baseline at C1 65.69 vs 65.08, C2 118.90 vs 119.43, and C5 245.27 vs 244.71 tg t/s (all inside the 5% tolerance), with identical quality axes (bfcl 1.0, contract 1.0, hard 0.5, house 0.5, needle 0.5; the 8192 depth truncates at 4096 completion tokens in both), OOM clean, ttr 13.3 s. The arm's actual deliverable is the audio probe, measured 2026-11-07: ASR WER 0.000, `/tts` 4.96 s WAV, round-trip WER 0.000. The digest change is performance-neutral and the audio cells are unchanged; this ships as a pin-line probe, so C1–C10 stay `—` (a text decode rate is not this arm's instrument).
