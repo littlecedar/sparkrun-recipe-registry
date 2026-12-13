@@ -32,9 +32,9 @@ import subprocess
 import time
 from typing import Any
 
-from autofactory.logs import read_tail
+from autofactory.logs import read_tail, read_tail_bytes
 from autofactory.models import classify_download_failure
-from autofactory.watchdog import SERVE_FATAL_RE
+from autofactory.watchdog import SERVE_FATAL_RE, fatal_line_match
 
 LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +50,8 @@ PASS_BYTES = 12 * 1024 * 1024
 MAX_LINES = 4000
 MAX_RAW_LINES = 5
 RAW_LINE_CHARS = 300
+# The verbatim line a failure text carries is longer than the dedupe key.
+LINE_CHARS = 2000
 ARTIFACT_DEPTH = 2
 JOURNAL_LINES = 5000
 JOURNAL_TIMEOUT_S = 20.0
@@ -138,6 +140,12 @@ def classify(line: str) -> tuple[str, str] | None:
         return match.group(1), normalize(match.group(2))
     if text.startswith("Traceback (most recent call last)"):
         return None
+    # The Aneda vocabulary names its own classes before the loose legacy words:
+    # a watchdog abort is a dead serve, an `aneda-launcher:` refusal an exited
+    # one, and `rc N` the launcher's own propagation of either.
+    entry = fatal_line_match(text)
+    if entry is not None:
+        return entry.cls, normalize(text)
     # SERVE_FATAL_RE is the gate (the probe and the log daemon use the same one),
     # but it was written to *trigger* a probe, not to name a signature: a progress
     # frame quoting the word "killed" is not a failure. Only its strong shapes
@@ -148,11 +156,11 @@ def classify(line: str) -> tuple[str, str] | None:
     return None
 
 
-def scan_text(text: str) -> list[dict[str, Any]]:
-    """Every fatal line in *text*, with its class, digest, raw line and clock."""
+def _hits(rows: list[tuple[int, str]]) -> list[dict[str, Any]]:
+    """Signature records for (byte offset, line) pairs, carrying the line's clock."""
     out: list[dict[str, Any]] = []
     clock: float | None = None
-    for raw in text.splitlines():
+    for offset, raw in rows:
         _, stamp = _stamp(raw)
         if stamp is not None:
             clock = stamp
@@ -166,13 +174,48 @@ def scan_text(text: str) -> list[dict[str, Any]]:
                 "message": message,
                 "digest": digest(exception, message),
                 "raw": " ".join(raw.split())[:RAW_LINE_CHARS],
+                "line": raw[:LINE_CHARS],
+                "offset": offset,
                 "ts": clock,
             }
         )
     return out
 
 
-def _merge(target: dict[tuple[str, str], dict[str, Any]], hits: list[dict[str, Any]]) -> None:
+def scan_text(text: str) -> list[dict[str, Any]]:
+    """Every fatal line in *text*, with its class, digest, raw line and clock."""
+    rows: list[tuple[int, str]] = []
+    offset = 0
+    for raw in text.splitlines():
+        rows.append((offset, raw))
+        offset += len(raw.encode("utf-8")) + 1
+    return _hits(rows)
+
+
+def scan_file(path: Path, *, max_bytes: int) -> list[dict[str, Any]]:
+    """Every fatal line in the file's last *max_bytes*, each with its byte offset.
+
+    The offset is the line's start in the file, so a failure text can point a
+    reader at the bytes rather than at a tail-relative index.
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return []
+    raw = read_tail_bytes(path, max_bytes)
+    rows: list[tuple[int, str]] = []
+    offset = max(0, size - len(raw))
+    for chunk in raw.splitlines(keepends=True):
+        rows.append((offset, chunk.decode("utf-8", errors="replace").rstrip("\r\n")))
+        offset += len(chunk)
+    return _hits(rows[-MAX_LINES:])
+
+
+def _merge(
+    target: dict[tuple[str, str], dict[str, Any]],
+    hits: list[dict[str, Any]],
+    path: Path | None = None,
+) -> None:
     """Fold this file's hits into one signature record per (class, digest)."""
     for hit in hits:
         key = (hit["exception"], hit["digest"])
@@ -186,6 +229,9 @@ def _merge(target: dict[tuple[str, str], dict[str, Any]], hits: list[dict[str, A
                 "first_at": hit["ts"],
                 "last_at": hit["ts"],
                 "raw_lines": [hit["raw"]],
+                "line": hit["line"],
+                "offset": hit["offset"],
+                "artifact": str(path) if path is not None else "",
             }
             continue
         held["count"] += 1
@@ -429,8 +475,7 @@ def collect(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
             snapshot["budget"]["used"] += consumed
             snapshot["budget"]["bytes"] -= consumed
             snapshot["budget"]["files"] += 1
-            lines = read_tail(path, MAX_LINES)
-            hits = scan_text("\n".join(lines))
+            hits = scan_file(path, max_bytes=_cap(path))
             try:
                 written = path.stat().st_mtime
             except OSError:
@@ -440,7 +485,7 @@ def collect(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
             for hit in hits:
                 if hit["ts"] is None:
                     hit["ts"] = written
-            _merge(merged, hits)
+            _merge(merged, hits, path)
             entry["artifacts"].append(str(path))
         entry["signatures"] = _annotate(_sig_list(merged))
         recorded = _mask(f"{entry['error_class']}\n{entry['error_detail']}").lower()

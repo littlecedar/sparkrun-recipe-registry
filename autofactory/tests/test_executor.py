@@ -15,9 +15,13 @@ from autofactory.executor import (
     ExecutionRequest,
     StagingError,
     _failure_detail_with_launch_tail,
+    apply_launch_overrides,
+    argv_differences,
+    argv_disagreement,
     assert_no_head_repo_reference,
     attribute_oom_verdict,
     parse_recipe_meta,
+    rendered_argv,
     rewrite_staged_recipe_shared_mods,
 )
 from autofactory.leases import LeaseManager
@@ -67,6 +71,51 @@ class RecipeMetaParseTests(unittest.TestCase):
         )
         self.assertEqual(meta.parallel, 10)
         self.assertEqual(meta.max_num_seqs, 2)
+
+
+class RecipeArgvTests(unittest.TestCase):
+    RECIPE = (
+        "model: org/test-model\n"
+        "model_revision: deadbeef1234567890deadbeef1234567890abcd\n"
+        "runtime: aneda\n"
+        "env:\n"
+        '  ANEDA_OEA: "4,12,9"\n'
+        "  ANEDA_ENGINE_ARGS: >-\n"
+        "    --slots 16\n"
+        "    --big-slots 4\n"
+        "defaults:\n"
+        "  port: 8000\n"
+        "  served_model_name: org/test-model\n"
+        "command: >\n"
+        "  bash /workspace/run.sh\n"
+        "  --model {model}\n"
+        "  --port {port}\n"
+    )
+
+    def test_the_render_resolves_placeholders_and_folds_blocks(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        self.assertEqual(
+            argv["command"], "bash /workspace/run.sh --model org/test-model --port 8000"
+        )
+        self.assertEqual(argv["env"]["ANEDA_OEA"], "4,12,9")
+        self.assertEqual(argv["env"]["ANEDA_ENGINE_ARGS"], "--slots 16 --big-slots 4")
+
+    def test_a_declared_value_override_is_recorded_but_not_refused(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        launched = apply_launch_overrides(argv, ("-o", "env.ANEDA_OEA="))
+        self.assertEqual(argv_differences(launched, argv), ["env.ANEDA_OEA"])
+        self.assertEqual(argv_disagreement(launched, argv), "")
+
+    def test_an_undeclared_env_key_names_the_flag_and_refuses(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        launched = apply_launch_overrides(argv, ("-o", "env.ANEDA_OEAA=x"))
+        self.assertIn("env.ANEDA_OEAA", argv_differences(launched, argv))
+        self.assertIn("ANEDA_OEAA", argv_disagreement(launched, argv))
+
+    def test_a_match_has_no_differences(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        self.assertEqual(argv_differences(argv, argv), [])
+        self.assertEqual(argv_disagreement(argv, argv), "")
 
 
 class ExecutorStagingAndSafetyTests(unittest.TestCase):

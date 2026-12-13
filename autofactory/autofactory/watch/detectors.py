@@ -45,7 +45,17 @@ LOG_DAEMON_CRITICAL_COUNT = 20
 LOG_SOURCE_STALE_S = 2 * 3600.0
 # A class that means the run is already gone, not merely noisy.
 CRITICAL_LOG_CLASSES = frozenset(
-    {"OOMKill", "Segmentation fault", "CUDA error", "OutOfMemoryError"}
+    {
+        "OOMKill",
+        "Segmentation fault",
+        "CUDA error",
+        "OutOfMemoryError",
+        # The Aneda vocabulary: each names a process that has already exited.
+        "WatchdogAbort",
+        "LauncherRefusal",
+        "ServeExited",
+        "EngineStart",
+    }
 )
 
 
@@ -803,6 +813,9 @@ def _log_evidence(logs: dict[str, Any], sig: dict[str, Any]) -> dict[str, Any]:
         "first_at": sig.get("first_at"),
         "last_at": sig.get("last_at"),
         "raw_lines": list(sig.get("raw_lines") or [])[:5],
+        "line": sig.get("line") or "",
+        "offset": sig.get("offset"),
+        "artifact": sig.get("artifact") or "",
         "window_s": logs.get("window_s"),
         "summary": f"{sig.get('exception')}: {sig.get('message')}"[:500],
     }

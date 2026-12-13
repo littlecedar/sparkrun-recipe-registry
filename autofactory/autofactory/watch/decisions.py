@@ -28,12 +28,14 @@ DEFAULT_PASS_BUDGET_USD = 1.00
 CANDIDATE_REPAIRS: dict[str, str] = {
     "stalled_item": "requeue_item",
     "dead_run": "fail_dead_run",
+    "log_run_fatal": "fail_fatal_run",
     "orphan_lease": "clear_orphan_lease",
     "cadence_broken": "fail_cadence",
 }
 _REPAIR_FUNCS = {
     "requeue_item": repairs.requeue_item,
     "fail_dead_run": repairs.fail_dead_run,
+    "fail_fatal_run": repairs.fail_fatal_run,
     "clear_orphan_lease": repairs.clear_orphan_lease,
     "fail_cadence": repairs.fail_cadence,
 }
