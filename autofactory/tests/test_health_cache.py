@@ -189,6 +189,21 @@ class HealthCacheTests(unittest.TestCase):
         self.rt.health_snapshot_cached()
         self.assertEqual(self.sweeps, 1)
 
+    def test_never_primed_cache_serves_a_full_placeholder(self) -> None:
+        real = self.rt.health_snapshot()
+        self._stub_sweep()
+        cold = self.rt.health_snapshot_cached()
+        self.assertEqual(self.sweeps, 0)
+        self.assertIsNone(cold["computed_at"])
+        self.assertIsNone(cold["computed_at_iso"])
+        self.assertIsNone(cold["cache_age_s"])
+        self.assertEqual(cold["banner"], "health snapshot not yet computed")
+        self.assertEqual(set(cold), set(real) | VOLATILE | {"worktree"})
+        api = FactoryAPI(self.db, health_provider=self.rt.health_snapshot_cached)
+        self.assertEqual(api.handle("GET", "/api/status").status, 200)
+        self.assertEqual(api.handle("GET", "/api/health").status, 200)
+        self.assertEqual(self.sweeps, 0)
+
 
 class HealthRouteTests(unittest.TestCase):
     """``?fresh=1`` reaches the cached provider; the default read does not."""
