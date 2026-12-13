@@ -2118,7 +2118,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(out["queued"])
         self.assertTrue(out["run_id"].startswith("disc-"))
         self.assertEqual(out["focus_hint"], "nvfp4")
-        pool.submit.assert_called_once_with(self.rt._discovery_guarded, out["run_id"], "nvfp4")
+        pool.submit.assert_called_once_with(
+            self.rt._discovery_guarded, out["run_id"], "nvfp4", "sweep", []
+        )
         events = self.db.list_events(entity_type="discovery", entity_id=out["run_id"])
         self.assertEqual([e.event_type for e in events], ["discovery.queued"])
         self.assertEqual(events[0].id, out["event_id"])

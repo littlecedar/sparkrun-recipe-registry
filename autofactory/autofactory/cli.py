@@ -420,6 +420,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="write the dispositions; omit for a dry-run that writes nothing",
     )
     p_rreconcile.add_argument("--actor", default="operator")
+    # scheduled (the schedules.toml document is the schedule authority)
+    p_schedc = sub.add_parser(
+        "scheduled", help="Edit a scheduled task's schedule document and apply it"
+    )
+    schedc_sub = p_schedc.add_subparsers(dest="scd_cmd", required=True)
+    p_scd = schedc_sub.add_parser("set", help="Write schedules.toml and apply the row")
+    p_scd.add_argument("name", help="Task name, e.g. discovery")
+    p_scd.add_argument(
+        "--enabled",
+        dest="schedule_enabled",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Enable the task (config-driven, applied at every start)",
+    )
+    p_scd.add_argument(
+        "--disabled",
+        dest="schedule_enabled",
+        action="store_const",
+        const=False,
+        help="Disable the task",
+    )
+    p_scd.add_argument("--at-hour", default=None, help="Fixed local hour, HH:MM")
+    p_scd.add_argument("--interval", dest="interval_s", type=int, default=None,
+                       help="Interval in seconds (>= 60)")
+    p_scd.add_argument("--actor", default="operator", help="Actor recorded on the event")
+    p_scd.add_argument("--config-dir", default=None, help="Override config directory")
 
     # scheduler
     p_sch = sub.add_parser("scheduler", help="Control scheduler loop")
@@ -1082,6 +1109,67 @@ def _watch_context(args: Any, *, initialize: bool):
     return db, ctx
 
 
+def _run_scheduled_set(args: Any) -> int:
+    """`scheduled set`: the schedules.toml write plus the live row, same as the page."""
+    from zoneinfo import ZoneInfo
+
+    from autofactory import schedules as schedule_store
+    from autofactory.config import load_factory_config
+    from autofactory.db import FactoryDB
+    from autofactory.scheduled import TASK_SPECS, next_due
+
+    if args.schedule_enabled is None and args.at_hour is None and args.interval_s is None:
+        raise CLIError("scheduled set needs at least one of --enabled/--disabled, --at-hour, --interval")
+    if args.interval_s is not None and args.interval_s < 60:
+        raise CLIError("--interval must be at least 60 seconds")
+    if args.interval_s is not None and args.at_hour is not None:
+        raise CLIError("choose --interval or --at-hour, not both")
+    cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+    path = schedule_store.schedules_path(Path(cfg.app.source_path).parent)
+    db = FactoryDB(cfg.db_path)
+    try:
+        try:
+            document = schedule_store.write_schedule(
+                path,
+                args.name,
+                schedule_store.TaskSchedule(
+                    enabled=args.schedule_enabled,
+                    interval_s=args.interval_s,
+                    at_hour=args.at_hour,
+                ),
+                db=db,
+                actor=args.actor,
+                known=TASK_SPECS,
+            )
+        except schedule_store.ScheduleError as exc:
+            raise CLIError(str(exc)) from exc
+        merged = document[args.name]
+        task = db.get_scheduled_task(args.name)
+        if task is not None:
+            enabled = task.enabled if merged.enabled is None else merged.enabled
+            interval_s = task.interval_s if merged.interval_s is None else merged.interval_s
+            at_hour = merged.at_hour or ""
+            next_run = float(task.next_run_at)
+            if at_hour and (str(task.at_hour or "") != at_hour or (enabled and not task.enabled)):
+                next_run = next_due(
+                    at_hour, interval_s, time.time(), ZoneInfo(cfg.app.scheduler.time_zone)
+                )
+            task = db.apply_scheduled_schedule(
+                args.name,
+                enabled=enabled,
+                interval_s=interval_s,
+                at_hour=at_hour,
+                next_run_at=next_run,
+                actor=args.actor,
+            )
+        _emit(task.to_dict() if task is not None else merged, as_json=args.as_json)
+        if not args.as_json:
+            print(f"{path} updated for {args.name}", flush=True)
+        return 0
+    finally:
+        db.close()
+
+
 def _watch_cli(args: Any) -> int:
     """`watch run|findings|escalate` against the live store (no daemon required)."""
     from autofactory.watch.handler import escalate_finding, run_watch
@@ -1682,6 +1770,8 @@ def main(argv: list[str] | None = None) -> int:
                 log_path=log_path,
                 health_provider=runtime.health_snapshot_cached,
                 state_dir=Path(cfg.app.paths.state_dir),
+                schedules_dir=Path(cfg.app.source_path).parent,
+                time_zone=str(cfg.app.scheduler.time_zone),
                 budget_store=runtime.budget_store,
                 roles_store=runtime.roles_store,
                 budgets_configured=bool(
@@ -1828,6 +1918,9 @@ def main(argv: list[str] | None = None) -> int:
                 for line in lines:
                     print(line, flush=True)
             return 0
+
+        if args.cmd == "scheduled":
+            return _run_scheduled_set(args)
 
         if args.cmd == "discover":
             data = client.request("POST", "/api/discovery/run", body={"focus_hint": args.focus})

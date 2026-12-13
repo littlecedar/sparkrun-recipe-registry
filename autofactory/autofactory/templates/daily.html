@@ -128,6 +128,27 @@
 </section>
 
 <section>
+  <h3>Discovery</h3>
+  {% if not report.discoveries.available %}
+  <p class="meta">Discovery results are unavailable: the newest 500 finished-sweep events were read, so this day's refused candidates may be incomplete.</p>
+  {% elif report.discoveries.sweeps == 0 %}
+  <p class="meta">No Discovery sweep finished on this UTC day.</p>
+  {% else %}
+  <p class="meta">{{ report.discoveries.sweeps }} sweep{{ report.discoveries.sweeps|pluralize }} · {{ report.discoveries.accepted }} candidate{{ report.discoveries.accepted|pluralize }} accepted · {{ report.discoveries.refused }} refused.</p>
+  {% if report.discoveries.by_reason %}
+  <table class="limits-table">
+    <thead><tr><th>Reason</th><th>Refused</th><th>Examples</th></tr></thead>
+    <tbody>
+      {% for group in report.discoveries.by_reason %}<tr><td><code>{{ group.reason }}</code></td><td>{{ group.count }}</td><td>{{ group.examples|join:"; " }}{% if group.more %} … {{ group.more }} more{% endif %}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="meta">Every candidate this day was accepted or no candidate was refused.</p>
+  {% endif %}
+  {% endif %}
+</section>
+
+<section>
   <h3>Gates</h3>
   {% if report.gates.decisions or report.gates.auto %}
   {% if report.gates.decisions %}

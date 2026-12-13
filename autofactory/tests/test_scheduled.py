@@ -8,6 +8,7 @@ clear-evidence disjunct makes one of these assertions fail.
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 import json
 from pathlib import Path
 import tempfile
@@ -27,9 +28,12 @@ from autofactory.scheduled import (
     ScheduledTaskRunner,
     backoff_s,
     handler_registry,
+    next_due,
     run_discovery,
 )
+from autofactory.schedules import TaskSchedule
 from autofactory.scheduler import SchedulerTickReport
+from zoneinfo import ZoneInfo
 
 DEPLOYED = "a" * 40
 ORIGIN = "b" * 40
@@ -662,15 +666,21 @@ class DeployCheckTests(unittest.TestCase):
 
 class ScheduledApiTests(unittest.TestCase):
     def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
         self.db = FactoryDB(":memory:")
         self.db.initialize()
         self.db.ensure_scheduled_task(
             "deploy-check", "Deployed code matches origin/main", interval_s=3600, timeout_s=120
         )
-        self.api = FactoryAPI(self.db, state_dir=Path(tempfile.gettempdir()))
+        self.api = FactoryAPI(
+            self.db,
+            state_dir=Path(self._td.name),
+            schedules_dir=Path(self._td.name),
+        )
 
     def tearDown(self) -> None:
         self.db.close()
+        self._td.cleanup()
 
     def test_list_run_and_update(self) -> None:
         listed = self.api.handle("GET", "/api/scheduled-tasks")
@@ -717,3 +727,91 @@ class ScheduledApiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class FixedHourScheduleTests(unittest.TestCase):
+    """The three-layer schedule authority and the fixed-hour due arithmetic."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        self.clock = _Clock(1_000_000.0)
+        self.ctx = ScheduledContext(
+            db=self.db,
+            state_dir=Path(self._td.name),
+            repo_dir=None,
+            remote="origin",
+            base_branch="main",
+            deployed_head=DEPLOYED,
+            origin_tip=lambda: ORIGIN,
+            worktree=lambda: dict(CLEAN),
+            discovery=None,
+            clock=self.clock,
+            started_at=0.0,
+            time_zone="America/Detroit",
+        )
+        self.runners: list[ScheduledTaskRunner] = []
+
+    def tearDown(self) -> None:
+        for runner in self.runners:
+            runner.stop()
+
+    def _runner(self, schedules: dict[str, TaskSchedule]) -> ScheduledTaskRunner:
+        runner = ScheduledTaskRunner(
+            self.db,
+            replace(self.ctx, schedules=schedules),
+            registry=lambda: {"discovery": lambda _ctx: HandlerResult("ok")},
+        )
+        self.runners.append(runner)
+        return runner
+
+    def test_next_due_spring_forward_and_fall_back(self) -> None:
+        tz = ZoneInfo("America/Detroit")
+        spring = datetime(2026, 3, 8, 1, 0, tzinfo=tz).timestamp()
+        due = next_due("02:30", 3600, spring, tz)
+        self.assertEqual(datetime.fromtimestamp(due, tz).strftime("%H:%M"), "03:30")
+        fall = datetime(2026, 11, 1, 0, 0, tzinfo=tz).timestamp()
+        due = next_due("01:30", 3600, fall, tz)
+        self.assertEqual(due - fall, 5400.0, "the first (EDT) occurrence")
+        self.assertEqual(next_due("", 120, 10.0, tz), 130.0)
+
+    def test_a_fixed_hour_never_fires_at_startup(self) -> None:
+        runner = self._runner({"discovery": TaskSchedule(enabled=True, at_hour="02:30")})
+        self.assertIn("discovery", runner.ensure_seeded())
+        task = self.db.get_scheduled_task("discovery")
+        self.assertEqual(task.at_hour, "02:30")
+        self.assertGreater(task.next_run_at, self.clock())
+        self.assertEqual(runner.pass_due(), [])
+
+    def test_a_hand_set_row_is_replaced_by_config(self) -> None:
+        self.db.ensure_scheduled_task(
+            "discovery", "Nightly Discovery sweep", interval_s=3600, timeout_s=1800
+        )
+        self.assertTrue(self.db.get_scheduled_task("discovery").enabled)
+        runner = self._runner({"discovery": TaskSchedule(enabled=False)})
+        runner.ensure_seeded()
+        self.assertFalse(self.db.get_scheduled_task("discovery").enabled)
+
+    def test_a_disabled_row_is_enabled_from_config(self) -> None:
+        self.db.ensure_scheduled_task(
+            "discovery", "Nightly Discovery sweep", interval_s=3600, timeout_s=1800,
+            enabled=False,
+        )
+        runner = self._runner({"discovery": TaskSchedule(enabled=True, at_hour="02:30")})
+        runner.ensure_seeded()
+        task = self.db.get_scheduled_task("discovery")
+        self.assertTrue(task.enabled)
+        self.assertEqual(task.at_hour, "02:30")
+        self.assertGreater(task.next_run_at, self.clock())
+
+    def test_an_interval_row_keeps_its_next_run(self) -> None:
+        self.db.ensure_scheduled_task(
+            "discovery", "Nightly Discovery sweep", interval_s=3600, timeout_s=1800
+        )
+        self.db.set_scheduled_next_run("discovery", 0.0)
+        runner = self._runner({"discovery": TaskSchedule(interval_s=3600)})
+        runner.ensure_seeded()
+        self.assertEqual(self.db.get_scheduled_task("discovery").next_run_at, 0.0)
+

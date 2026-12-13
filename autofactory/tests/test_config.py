@@ -785,9 +785,7 @@ class IntakeConfigTests(unittest.TestCase):
         self.assertEqual(policy.per_day, 8)
         self.assertEqual(policy.max_in_flight, 8)
         self.assertEqual(policy.min_age_s, 3600.0)
-        self.assertEqual(
-            policy.kinds, ("model", "runtime", "combo", "repin", "maintenance")
-        )
+        self.assertEqual(policy.kinds, ("model", "runtime", "combo"))
 
     def test_parses_the_intake_table(self) -> None:
         policy = self._load(
@@ -1031,3 +1029,50 @@ class SelfDeployConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class SchedulerScheduleLayerTests(unittest.TestCase):
+    """Seed -> config.toml [scheduler.tasks] -> schedules.toml, per key."""
+
+    def _load(self, scheduler_toml: str = "", schedules_toml: str | None = None):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        repo = root / "repo"
+        repo.mkdir()
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        path = _write_minimal_config(cfg_dir, repo, root / "state")
+        path.write_text(path.read_text() + scheduler_toml, encoding="utf-8")
+        if schedules_toml is not None:
+            (cfg_dir / "schedules.toml").write_text(schedules_toml, encoding="utf-8")
+        return load_app_config(path)
+
+    def test_defaults_zone_and_no_task_overrides(self) -> None:
+        app = self._load()
+        self.assertEqual(app.scheduler.time_zone, "America/Detroit")
+        self.assertEqual(app.scheduler.tasks, {})
+
+    def test_schedules_toml_overrides_config_per_key(self) -> None:
+        app = self._load(
+            "[scheduler.tasks.discovery]\nenabled = false\ninterval_s = 7200\n",
+            '[discovery]\nat_hour = "02:30"\n',
+        )
+        schedule = app.scheduler.tasks["discovery"]
+        self.assertFalse(schedule.enabled)
+        self.assertEqual(schedule.at_hour, "02:30")
+        self.assertIsNone(schedule.interval_s)
+
+    def test_unknown_zone_and_task_and_malformed_hour_are_refused(self) -> None:
+        with self.assertRaises(ConfigError):
+            self._load('[scheduler]\ntime_zone = "Mars/Olympus"\n')
+        with self.assertRaises(ConfigError):
+            self._load("[scheduler.tasks.not-a-task]\nenabled = true\n")
+        with self.assertRaises(ConfigError):
+            self._load('[scheduler.tasks.discovery]\nat_hour = "2:30"\n')
+        with self.assertRaises(ConfigError):
+            self._load(
+                "[scheduler.tasks.discovery]\ninterval_s = 3600\nat_hour = \"02:30\"\n"
+            )
+        with self.assertRaises(ConfigError):
+            self._load("", '[discovery]\ninterval_s = 60\nat_hour = "02:30"\n')
+

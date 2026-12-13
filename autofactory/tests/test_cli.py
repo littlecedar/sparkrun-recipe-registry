@@ -87,7 +87,10 @@ class CLIParityTests(unittest.TestCase):
             self.db,
             lease_manager=self.lm,
             scheduler=self.sched,
-            discovery_trigger=lambda focus: {"focus_hint": focus},
+            discovery_trigger=lambda context="", mode="sweep": {
+                "focus_hint": context,
+                "mode": mode,
+            },
         )
         self.srv = FactoryTestServer(self.api).start(background=True)
 
@@ -469,12 +472,12 @@ class CLIParityTests(unittest.TestCase):
         run_id = "disc-stream-1"
         focus = "vision models"
 
-        def trigger(hint: str) -> dict:
+        def trigger(context: str = "", mode: str = "sweep") -> dict:
             queued = self.db.append_event(
-                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": context}
             )
             self.db.append_event(
-                "discovery", run_id, "discovery.started", actor="discovery", payload={"focus_hint": hint}
+                "discovery", run_id, "discovery.started", actor="discovery", payload={"focus_hint": context}
             )
             self.db.append_event(
                 "discovery", run_id, "discovery.progress", actor="discovery", payload={"line": "scanning org/a"}
@@ -496,7 +499,7 @@ class CLIParityTests(unittest.TestCase):
                     "error": "",
                 },
             )
-            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": hint}
+            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": context}
 
         self.api._discovery_trigger = trigger
         rc, out = self._run_cli_text("discover", "--focus", focus)
@@ -511,9 +514,9 @@ class CLIParityTests(unittest.TestCase):
     def test_discover_finished_not_ok_exits_nonzero(self) -> None:
         run_id = "disc-fail-1"
 
-        def trigger(hint: str) -> dict:
+        def trigger(context: str = "", mode: str = "sweep") -> dict:
             queued = self.db.append_event(
-                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": context}
             )
             self.db.append_event(
                 "discovery",
@@ -529,7 +532,7 @@ class CLIParityTests(unittest.TestCase):
                     "error": "sweep aborted",
                 },
             )
-            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": hint}
+            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": context}
 
         self.api._discovery_trigger = trigger
         rc, out = self._run_cli_text("discover")

@@ -206,7 +206,14 @@ class PipelineStagesTests(unittest.TestCase):
                     "candidates": [
                         {"title": "Dup Repo", "kind": "model", "model_repo": "org/already-shipped", "rationale": "dup"},
                         {"title": "Dup DB", "kind": "model", "model_repo": "org/in-db", "rationale": "dup"},
-                        {"title": "Fresh Model", "kind": "model", "model_repo": "org/fresh-nvfp4", "rationale": "new"},
+                        {
+                            "title": "Fresh Model",
+                            "kind": "model",
+                            "model_repo": "org/fresh-nvfp4",
+                            "rationale": "NVFP4 weights fit one DGX Spark",
+                            "source_urls": ["https://huggingface.co/org/fresh-nvfp4"],
+                            "license": "apache-2.0",
+                        },
                     ]
                 },
             )
@@ -328,7 +335,10 @@ class PipelineStagesTests(unittest.TestCase):
                 "kind": "model",
                 "model_repo": "Qwen/Qwen4-35B-A3B",
                 "model_revision": "",
-                "rationale": "already shipped",
+                "rationale": "NVFP4 weights of the shipped model",
+                "source_urls": ["https://huggingface.co/Qwen/Qwen4-35B-A3B"],
+                "license": "apache-2.0",
+                "quantization": "nvfp4",
             }
             omp_bin = _make_scripted_omp(root / "omp-disc", {"candidates": [candidate]})
             lines: list[str] = []
@@ -377,7 +387,9 @@ class PipelineStagesTests(unittest.TestCase):
                 "kind": "model",
                 "model_repo": "org/retired-model",
                 "model_revision": "",
-                "rationale": "revival",
+                "rationale": "NVFP4 weights fit one DGX Spark",
+                "source_urls": ["https://huggingface.co/org/retired-model"],
+                "license": "apache-2.0",
             }
             omp_bin = _make_scripted_omp(root / "omp-disc", {"candidates": [candidate]})
             res = run_discovery_sweep(
@@ -407,7 +419,9 @@ class PipelineStagesTests(unittest.TestCase):
                 "model_revision": "",
                 "quantization": "nvfp4",
                 "why_not_duplicate": "NVFP4 quantization; the shipped arm is BF16.",
-                "rationale": "new quant",
+                "rationale": "NVFP4 weights fit one DGX Spark",
+                "source_urls": ["https://huggingface.co/org/Qwen4-35B-A3B-NVFP4"],
+                "license": "apache-2.0",
             }
             bare = {
                 "title": "Qwen4 35B A3B NVFP4 (mirror)",

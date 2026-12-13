@@ -126,6 +126,7 @@ ms	tests	kind	unit
 84	26	module	tests.test_qwen_image_omni_metrics_bridge
 96	15	module	tests.test_qwen_image_sigmas_resample
 48	4	module	tests.test_readme_links
+172	8	module	tests.test_recipe_census_tool
 190	17	module	tests.test_recipe_placeholder_resolution
 325	14	module	tests.test_recipe_updates
 280	62	module	tests.test_refresh_sweep
@@ -224,6 +225,7 @@ ms	tests	kind	unit
 425	21	module	tests.test_deploy_fence
 26185	16	module	tests.test_deploy_script
 26080	16	class	tests.test_deploy_script.DeployScriptTests
+239	14	module	tests.test_discovery_quality
 320	8	module	tests.test_discovery_review
 3470	10	module	tests.test_discovery_screen
 5710	12	module	tests.test_discovery_sources
@@ -305,6 +307,7 @@ ms	tests	kind	unit
 8278	34	module	tests.test_scheduled
 472	9	class	tests.test_scheduled.DeployCheckTests
 3604	9	class	tests.test_scheduled.DiscoveryTaskTests
+450	5	class	tests.test_scheduled.FixedHourScheduleTests
 3964	7	class	tests.test_scheduled.RunnerTests
 459	2	class	tests.test_scheduled.ScheduledApiTests
 1377	1	class	tests.test_scheduled.ScheduledStopTests

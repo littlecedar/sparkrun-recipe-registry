@@ -1081,6 +1081,7 @@ class ScheduledTask:
     title: str
     owner: str
     interval_s: int
+    at_hour: str
     enabled: bool
     timeout_s: int
     next_run_at: float
@@ -1102,6 +1103,7 @@ class ScheduledTask:
             "title": self.title,
             "owner": self.owner,
             "interval_s": self.interval_s,
+            "at_hour": self.at_hour,
             "enabled": self.enabled,
             "timeout_s": self.timeout_s,
             "next_run_at": self.next_run_at,

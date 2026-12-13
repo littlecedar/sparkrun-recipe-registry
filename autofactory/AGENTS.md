@@ -261,9 +261,28 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   CX7 fleet cannot build), `exceeds_tp6` (computed in `minimum_tp_nodes` from the parameter count at
   `FLEET_USABLE_GIB_PER_NODE`/4-bit weight density/`RUNTIME_OVERHEAD_FACTOR`, or a stated TP above
   6), `superseded_by` (a live recipe of the same family carries a higher version token; the reason
-  names the successor), and `deprecated_attic`. A rejected candidate writes no item, and an exact
-  published match cannot be overridden by `why_not_duplicate`; the family-level `why_not_duplicate`
-  judgement is otherwise unchanged.
+  names the successor), `duplicate_variant` (normalized `(family, size, quant, runtime)` equality
+  against a shipped arm, a queued card, or an unlanded authored arm; it cannot be overridden),
+  `low_confidence` (`discovery_quality.py::score_candidate` >= 50, naming every signal), 
+  `existing_better` (a same-family shipped arm plus an evidence/math/availability signal), and
+  `deprecated_attic`. A rejected candidate writes no item, and an exact published match cannot be
+  overridden by `why_not_duplicate`; the family-level `why_not_duplicate` judgement is otherwise
+  unchanged.
+- Every candidate carries a deterministic bullshit score (`discovery_quality.py`, weights in one
+  table: `no_sources`, `model_without_repo`, `model_without_hub_url`, `no_weights_signal`,
+  `claim_without_evidence`, `impossible_quant`, `quant_dtype_conflict`, `license_gap`,
+  `license_conflict`, `thin_novelty`; bands clean < 25, caution 25-49, suppressed >= 50). An
+  accepted card stores `spec.quality = {score, band, signals}` and the Discovery page renders it.
+- The sweep injects `census`: the tracked `tools/recipe-census.json` snapshot (recipes, attic, one
+  row per family), the live queued Discovery cards, and the authored-but-unlanded arms, replacing
+  the old 80-name sample. A snapshot whose `source_commit` differs from `HEAD` logs `census_stale`
+  once and is still injected, flagged. The review payload carries the same census and the card's
+  quality.
+- A targeted run (`POST /api/discovery/run {"mode":"targeted","context": …}`) is the operator's
+  request alone: the runtime extracts up to 20 URLs, the sweep skips the sources file, a blank
+  request is refused before any `omp` call, and the card stores `spec.discovery_mode`,
+  `spec.operator_request`, `spec.operator_urls`. One Discovery turn runs at a time; a second is
+  refused `409 discovery_running`.
 - A Discovery candidate may carry `supersedes {recipe_path, served_model_name, why}`.
   `discovery_screen.py::validate_supersede` checks it when the card is created; first match wins
   over `malformed`, `missing_reason`, `wrong_card_kind`, `same_path`, `missing_recipe`,
@@ -427,16 +446,27 @@ most `max_attempts_per_head`, then records a `self_deploy_failed` event naming t
 deploy's last lines; the restart kills the task, so the next daemon start records
 `updated <old>-><new>`, and an owner pause stays because the script's own resume rule applies).
 A row
-in `scheduled_tasks` carries `interval_s` (≥60), `timeout_s`, `enabled`, `next_run_at` and the last
+in `scheduled_tasks` carries `interval_s` (≥60), `at_hour` (a fixed local `HH:MM`, empty for an
+interval task), `timeout_s`, `enabled`, `next_run_at` and the last
 outcome; `events` carries history. `ScheduledTaskRunner.pass_due` claims due rows in one transaction
 (`claim_scheduled_task`: due test, live-signature test and claim write together; a live process
 signature is never displaced, a dead one is recovered at startup with `next_run_at=now`) and submits
 them to a single worker, so a tick never waits on a handler. The handler runs on a watcher-joined
 thread: on timeout the row finishes `timed_out` and the worker is freed (the abandoned thread is a
-documented limit). Success sets `next_run_at = finish + interval_s`; a failure retries at
-`min(interval_s, 60·2^(failures-1))`. Missed runs coalesce into one run on the next pass. Scheduled
-work is not gated on `scheduler.paused`. Seeding only writes names present in the handler registry;
-an unknown name finishes `failed` with "no handler registered" rather than raising.
+documented limit). Success sets `next_run_at` through `scheduled.py::next_due`: an interval task is
+`finish + interval_s`, a fixed-hour task the next local `at_hour` strictly after the finish (a
+failure retries at `min(interval_s, 60·2^(failures-1))`). Missed runs coalesce into one run on the
+next pass. Scheduled work is not gated on `scheduler.paused`. Seeding only writes names present in
+the handler registry; an unknown name finishes `failed` with "no handler registered" rather than
+raising.
+
+The schedule authority is three layers, lowest first: the `TASK_SPECS` seed, `config.toml`
+`[scheduler.tasks.<name>]`, then `<config_dir>/schedules.toml` overriding it per key. Every named
+task is re-applied on every start, so a hand-edited row is replaced and a deploy restores the
+operator's schedule; a fixed-hour task never catches up at startup and never gets
+`next_run_at = 0` (`Run now` is the catch-up). `[scheduler] time_zone` (IANA, default
+`America/Detroit`) is validated at load. The Scheduled page's per-task form and
+`autofactory scheduled set` write `schedules.toml` atomically and apply the row live.
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits

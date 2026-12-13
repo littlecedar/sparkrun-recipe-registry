@@ -15,6 +15,20 @@ named in `AGENTS.md`; PATCH releases do not.
   parity. Drift alone is report-only in the sweep and retires with `no_trigger`; a CVSS>7 security
   boot waits on the operator's plain-language authorization. `autofactory repin propose` creates a
   triggered card and `autofactory repin reconcile [--apply]` applies the policy to live cards.
+- Scheduled tasks carry a fixed local hour: `scheduled_tasks.at_hour` (schema v32) plus
+  `scheduled.py::next_due`, with the zone at `[scheduler] time_zone`. The three-layer schedule
+  authority (seed, `config.toml [scheduler.tasks.<name>]`, `<config_dir>/schedules.toml`) is
+  re-applied on every start, and the Scheduled page's per-task form plus `autofactory scheduled set`
+  write the document atomically.
+- Discovery has a targeted run: one textarea/prompt with URL extraction, a blank-request refusal
+  before any `omp` call, and a single-flight `409 discovery_running`.
+- `tools/recipe-census.json` (generated/checked by `tools/recipe-census.py`) replaces the sweep's
+  80-name sample; `autofactory/autofactory/recipe_census.py` adds the live queue and unlanded arms.
+- `discovery_quality.py` scores every candidate with a deterministic, explainable rubric; suppressed
+  cards and same-family candidates without evidence are refused `low_confidence`/`existing_better`,
+  and the daily report groups refused candidates by reason.
+- Intake admits only `model`, `runtime` and `combo` Discovery proposals; other sources and kinds
+  are refused `source_not_selected`.
 
 - A recipe fence that records a `port` derives its evidence from the endpoint instead of the task
   row: `curl -fsS --max-time 5 http://<first fence host>:<port>/v1/models` for health, and a gone

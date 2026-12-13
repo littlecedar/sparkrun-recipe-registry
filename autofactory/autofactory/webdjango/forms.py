@@ -419,7 +419,9 @@ class GapCancelForm(forms.Form):
 
 
 class DiscoveryRunForm(forms.Form):
-    focus_hint = forms.CharField(max_length=200, required=False)
+    """One box: a prompt, URLs, or both. The runtime extracts the URLs."""
+
+    context = forms.CharField(max_length=4000, required=True, strip=True)
 
 
 REVIEW_CONTEXT_MAX = 2000

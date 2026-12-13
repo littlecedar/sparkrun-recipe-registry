@@ -422,6 +422,8 @@ class FactoryAPI:
         log_path: Path | None = None,
         health_provider: Callable[..., dict[str, Any]] | None = None,
         state_dir: Path | None = None,
+        schedules_dir: Path | None = None,
+        time_zone: str = "America/Detroit",
         budget_store: budgets.BudgetStore | None = None,
         roles_store: roles.RolesStore | None = None,
         budgets_configured: bool = False,
@@ -449,6 +451,8 @@ class FactoryAPI:
         self.repo_dir = repo_dir
         self.log_path = log_path
         self.state_dir = Path(state_dir) if state_dir is not None else None
+        self.schedules_dir = Path(schedules_dir) if schedules_dir is not None else None
+        self.time_zone = str(time_zone or "America/Detroit")
         if budget_store is None:
             base = self.state_dir
             if base is None and str(db.db_path) != ":memory:":
@@ -2447,14 +2451,39 @@ class FactoryAPI:
             return APIResponse(200, {"removed": True, "source": record})
 
         if method == "POST" and path == "/api/discovery/run":
-            hint = str(data.get("focus_hint", ""))
-            if self._discovery_trigger is not None:
-                out = self._discovery_trigger(hint)
-                return APIResponse(200, {"ok": True, "result": out})
-            return APIResponse(
-                503,
-                {"error": "discovery_not_configured", "detail": "no Discovery stage handler is registered"},
-            )
+            mode = str(data.get("mode") or "sweep").strip().lower()
+            if mode not in {"sweep", "targeted"}:
+                raise ValueError("mode must be 'sweep' or 'targeted'")
+            context = str(data.get("context") or data.get("focus_hint") or "")
+            if mode == "targeted":
+                if not context.strip():
+                    return APIResponse(
+                        400,
+                        {
+                            "error": "discovery_context_required",
+                            "detail": "a targeted run needs a prompt, URLs, or both",
+                        },
+                    )
+                if len(context) > 4000:
+                    return APIResponse(
+                        400,
+                        {
+                            "error": "discovery_context_too_long",
+                            "detail": f"the request is {len(context)} characters; the cap is 4000",
+                        },
+                    )
+            if self._discovery_trigger is None:
+                return APIResponse(
+                    503,
+                    {"error": "discovery_not_configured", "detail": "no Discovery stage handler is registered"},
+                )
+            try:
+                out = self._discovery_trigger(context=context, mode=mode)
+            except ConflictError as exc:
+                return APIResponse(
+                    409, {"error": "discovery_running", "detail": str(exc)}
+                )
+            return APIResponse(200, {"ok": True, "result": out})
 
         if method == "POST" and path in ("/api/scheduler/pause", "/api/scheduler/resume"):
             if self.scheduler is None:
@@ -2535,6 +2564,7 @@ class FactoryAPI:
                 200,
                 {
                     "tasks": [t.to_dict() for t in self.db.list_scheduled_tasks()],
+                    "time_zone": self.time_zone,
                     "deploy": fence.to_dict() if fence.pending else None,
                 },
             )
@@ -2554,12 +2584,74 @@ class FactoryAPI:
             return APIResponse(200, {"task": updated.to_dict()})
 
         if method == "POST" and path == "/api/scheduled-tasks/update":
+            from zoneinfo import ZoneInfo
+
+            from autofactory import schedules as schedule_store
+            from autofactory.scheduled import TASK_SPECS, next_due
+
             name = str(data.get("name") or "").strip()
+            task = self.db.get_scheduled_task(name)
+            if task is None:
+                raise NotFoundError(f"scheduled task not found: {name!r}")
+            if not any(key in data for key in ("enabled", "interval_s", "at_hour")):
+                raise ValueError("body must carry enabled, interval_s or at_hour")
             enabled = data.get("enabled")
-            if not isinstance(enabled, bool):
-                raise ValueError("body must carry 'enabled' as true or false")
-            updated = self.db.set_scheduled_task_enabled(
-                name, enabled=enabled, actor=str(data.get("actor") or "operator")
+            if "enabled" in data and not isinstance(enabled, bool):
+                raise ValueError("'enabled' must be true or false")
+            interval_s = data.get("interval_s")
+            if "interval_s" in data and (
+                isinstance(interval_s, bool)
+                or not isinstance(interval_s, int)
+                or int(interval_s) < 60
+            ):
+                raise ValueError("'interval_s' must be an integer of at least 60")
+            at_hour = data.get("at_hour")
+            if "at_hour" in data:
+                try:
+                    at_hour = schedule_store.parse_hour(at_hour)
+                except schedule_store.ScheduleError as exc:
+                    raise ValueError(str(exc)) from exc
+            if interval_s is not None and at_hour is not None:
+                raise ValueError("choose interval_s or at_hour, not both")
+            if self.schedules_dir is None:
+                raise ConflictError(
+                    "this API instance has no config directory to persist schedules.toml"
+                )
+            actor = str(data.get("actor") or "operator")
+            try:
+                document = schedule_store.write_schedule(
+                    schedule_store.schedules_path(self.schedules_dir),
+                    name,
+                    schedule_store.TaskSchedule(
+                        enabled=enabled, interval_s=interval_s, at_hour=at_hour
+                    ),
+                    db=self.db,
+                    actor=actor,
+                    known=TASK_SPECS,
+                )
+            except schedule_store.ScheduleError as exc:
+                raise ValueError(str(exc)) from exc
+            merged = document[name]
+            resolved_enabled = task.enabled if merged.enabled is None else merged.enabled
+            resolved_interval = (
+                task.interval_s if merged.interval_s is None else merged.interval_s
+            )
+            resolved_hour = merged.at_hour or ""
+            next_run = float(task.next_run_at)
+            if resolved_hour and (
+                str(task.at_hour or "") != resolved_hour
+                or (resolved_enabled and not task.enabled)
+            ):
+                next_run = next_due(
+                    resolved_hour, resolved_interval, time.time(), ZoneInfo(self.time_zone)
+                )
+            updated = self.db.apply_scheduled_schedule(
+                name,
+                enabled=resolved_enabled,
+                interval_s=resolved_interval,
+                at_hour=resolved_hour,
+                next_run_at=next_run,
+                actor=actor,
             )
             return APIResponse(200, {"task": updated.to_dict()})
 
