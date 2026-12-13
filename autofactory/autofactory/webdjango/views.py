@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import copy
 from datetime import datetime, timezone
 import functools
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -19,12 +21,19 @@ import re
 import time
 from typing import Any, Iterable
 import urllib.request
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    JsonResponse,
+    QueryDict,
+    StreamingHttpResponse,
+)
 from django.shortcuts import redirect, render
+from django.urls import Resolver404, resolve
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import csrf_exempt
 
@@ -611,14 +620,10 @@ def _base_context(
         "update_pending": status.get("update_pending") or None,
         "scheduler_paused": bool(status.get("scheduler_paused")),
         "scheduler_badge_title": _scheduler_badge_title(status),
-        "gate_count": (
-            len(_waiting_entries(buckets))
-            + len(_handled_entries(buckets))
-            + len(_repair_entries(buckets))
-        ),
-        "support_count": len(_technical_entries(buckets)),
+        "gate_count": int(status.get("gate_count") or 0),
+        "support_count": int(status.get("support_count") or 0),
         "discovery_items": discovery,
-        "discovery_count": len(discovery),
+        "discovery_count": int(status.get("discovery_count") or 0),
         # Same daemon-side runner flag the discovery trigger uses; review_ready
         # lands with the review trigger and falls back so an older daemon still renders.
         "review_ready": bool(status.get("review_ready", status.get("discovery_ready", True))),
@@ -629,6 +634,179 @@ def _base_context(
     }
     context["nav_menus"] = _nav_menus(page, context)
     return context
+
+
+BOARD_LIVE_BASE_PAGES = frozenset({"board", "activity", "budget", "daily", "roles"})
+_VOID_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
+_LIVE_PAGE_BY_URL_NAME = {
+    str(link["url"]): str(link["page"]) for _, links in NAV_MENUS for link in links
+}
+_LIVE_PAGE_BY_URL_NAME["board"] = "board"
+
+
+def _live_context(request: HttpRequest, page: str) -> dict[str, Any]:
+    """Base-chrome context for one live update: status and spend only.
+
+    No page view runs here, so a ``/board/`` refresh never touches the DAG,
+    lanes, discovery, or active-gate endpoints; the counts come from the one
+    item scan inside ``get_status``.
+    """
+    try:
+        status = _call("GET", "/api/status")
+    except BoardAPIError:
+        status = {}
+    try:
+        spend_band = _call("GET", "/api/spend")
+    except BoardAPIError:
+        spend_band = None
+    context = {
+        "page": page,
+        "status": status,
+        "update_pending": status.get("update_pending") or None,
+        "scheduler_paused": bool(status.get("scheduler_paused")),
+        "scheduler_badge_title": _scheduler_badge_title(status),
+        "gate_count": int(status.get("gate_count") or 0),
+        "discovery_count": int(status.get("discovery_count") or 0),
+        "support_count": int(status.get("support_count") or 0),
+        "spend_band": spend_band,
+        "spend_status_word": SPEND_STATUS_WORDS.get(
+            str((spend_band or {}).get("status") or ""), ""
+        ),
+        **board_build_context(request),
+    }
+    context["nav_menus"] = _nav_menus(page, context)
+    return context
+
+
+class _LiveFragmentParser(HTMLParser):
+    """Collect the outerHTML of every id-bearing ``data-live`` element."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.fragments: dict[str, str] = {}
+        self._id = ""
+        self._depth = 0
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        text = self.get_starttag_text() or ""
+        if self._id:
+            if tag not in _VOID_TAGS:
+                self._depth += 1
+            self._parts.append(text)
+            return
+        attributes = dict(attrs)
+        if "data-live" in attributes and attributes.get("id"):
+            self._id = str(attributes["id"])
+            self._depth = 0
+            self._parts = [text]
+
+    def handle_startendtag(self, tag, attrs):
+        text = self.get_starttag_text() or ""
+        if self._id:
+            self._parts.append(text)
+            return
+        attributes = dict(attrs)
+        if "data-live" in attributes and attributes.get("id"):
+            self.fragments[str(attributes["id"])] = text
+
+    def handle_endtag(self, tag):
+        if not self._id:
+            return
+        text = f"</{tag}>"
+        if self._depth:
+            self._depth -= 1
+            self._parts.append(text)
+            return
+        self._parts.append(text)
+        self.fragments[self._id] = "".join(self._parts)
+        self._id = ""
+        self._parts = []
+
+    def handle_data(self, data):
+        if self._id:
+            self._parts.append(data)
+
+    def handle_entityref(self, name):
+        if self._id:
+            self._parts.append(f"&{name};")
+
+    def handle_charref(self, name):
+        if self._id:
+            self._parts.append(f"&#{name};")
+
+
+def board_live(request):
+    """JSON partial update for one board page; never a full-page render."""
+    url = str(request.GET.get("url") or "")
+    split = urlsplit(url)
+    path = split.path
+    if (
+        split.scheme
+        or split.netloc
+        or not path.startswith("/board/")
+        or path.startswith("/board/live/")
+    ):
+        return JsonResponse(
+            {"error": "bad_request", "detail": "local board path required"}, status=400
+        )
+    try:
+        match = resolve(path)
+    except Resolver404:
+        return JsonResponse(
+            {"error": "bad_request", "detail": "unknown board page"}, status=400
+        )
+    page = _LIVE_PAGE_BY_URL_NAME.get(str(match.url_name or ""))
+    if page is None:
+        return JsonResponse(
+            {"error": "bad_request", "detail": "unknown board page"}, status=400
+        )
+    if page in BOARD_LIVE_BASE_PAGES:
+        response = render(request, "base.html", _live_context(request, page))
+    else:
+        # The page view must see the page it was asked for, not this JSON route:
+        # a hidden ``next`` or a query filter has to match a fresh load exactly.
+        inner = copy.copy(request)
+        inner.path = path
+        inner.path_info = path
+        inner.META = {
+            **request.META,
+            "PATH_INFO": path,
+            "QUERY_STRING": split.query,
+        }
+        inner.GET = QueryDict(split.query)
+        response = match.func(inner, *match.args, **match.kwargs)
+    if not isinstance(response, HttpResponse):
+        return JsonResponse(
+            {"error": "bad_request", "detail": "not a board page"}, status=400
+        )
+    parser = _LiveFragmentParser()
+    parser.feed(response.content.decode(getattr(response, "charset", None) or "utf-8"))
+    parser.close()
+    return JsonResponse(
+        {
+            "page": url,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "fragments": parser.fragments,
+        }
+    )
 
 
 def _form_error(form) -> str:

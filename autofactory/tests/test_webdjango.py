@@ -502,6 +502,76 @@ class WebdjangoBoardTests(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, body)
 
+    def test_board_live_returns_status_counts_and_no_page_endpoints(self) -> None:
+        from autofactory.webdjango import views
+
+        real_call = views._call
+        paths: list[str] = []
+
+        def counting(method, path, body=None, **kwargs):
+            paths.append(path)
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=counting):
+            response = self.client.get("/board/live/", {"url": "/board/"})
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["page"], "/board/")
+        for fragment_id in (
+            "sched-badge",
+            "deploy-badge",
+            "spend-band",
+            "gate-count",
+            "discovery-count",
+            "support-count",
+        ):
+            self.assertIn(fragment_id, payload["fragments"])
+        roots = {path.split("?", 1)[0] for path in paths}
+        self.assertEqual(
+            roots,
+            {"/api/status", "/api/spend"},
+            f"a /board/ live update must read status and spend only: {paths}",
+        )
+
+    def test_board_live_fragments_match_a_fresh_render(self) -> None:
+        from autofactory.webdjango import views
+        import re
+
+        def normalize(fragment: str) -> str:
+            fragment = re.sub(r'title="[^"]*"', 'title=""', fragment)
+            return re.sub(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?", "", fragment)
+
+        live = self.client.get("/board/live/", {"url": "/board/"}).json()["fragments"]
+        fresh = self.client.get("/board/")
+        self.assertEqual(fresh.status_code, 200)
+        parser = views._LiveFragmentParser()
+        parser.feed(fresh.content.decode("utf-8"))
+        parser.close()
+        for fragment_id, fragment in live.items():
+            self.assertIn(fragment_id, parser.fragments)
+            self.assertEqual(
+                normalize(fragment),
+                normalize(parser.fragments[fragment_id]),
+                f"live fragment {fragment_id} diverged from the fresh page",
+            )
+
+    def test_board_live_keeps_content_page_fragments_fresh(self) -> None:
+        payload = self.client.get("/board/live/", {"url": "/board/fleet/"}).json()
+        self.assertIn("fleet-nodes", payload["fragments"])
+        self.assertIn("node-31", payload["fragments"]["fleet-nodes"])
+
+    def test_board_live_rejects_non_board_and_absolute_urls(self) -> None:
+        for url in (
+            "https://example.com/board/",
+            "//example.com/board/",
+            "/api/status",
+            "/board/live/",
+            "/board/live/?url=/board/",
+            "/board/../api/status",
+        ):
+            response = self.client.get("/board/live/", {"url": url})
+            self.assertEqual(response.status_code, 400, url)
+
     def test_fleet_page_resolves_card_titles_and_unknown_marker(self) -> None:
         self.store.create_reservation(
             holder="item:item-t9",

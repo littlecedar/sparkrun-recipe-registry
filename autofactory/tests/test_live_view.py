@@ -328,7 +328,7 @@ class LiveInputGuardTests(unittest.TestCase):
   let fetches = 0;
   globalThis.fetch = async () => {
     fetches += 1;
-    return { ok: true, text: async () => "<html></html>" };
+    return { ok: true, json: async () => ({ fragments: { "leases-list": '<div id="leases-list" data-live></div>' } }) };
   };
   mod.refreshLive();
   await flush();
@@ -378,7 +378,7 @@ class LiveInputGuardTests(unittest.TestCase):
   // The unfence confirmation box is unticked: not unsaved input, the card may refresh.
   const next = liveNode("leases-list");
   parsed.set("leases-list", next);
-  globalThis.fetch = async () => ({ ok: true, text: async () => "<html></html>" });
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ fragments: { "leases-list": '<div id="leases-list" data-live></div>' } }) });
   mod.refreshLive();
   await flush();
   assert.equal(live.replacedWith, next, "an unticked checkbox does not hold the swap");
@@ -452,7 +452,7 @@ class LiveInputGuardTests(unittest.TestCase):
   const newLive = liveNode("leases-list", [newForm]);
   newForm.parentNode = newLive;
   parsed.set("leases-list", newLive);
-  globalThis.fetch = async () => ({ ok: true, text: async () => "<html></html>" });
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ fragments: { "leases-list": '<div id="leases-list" data-live></div>' } }) });
 
   mod.refreshLive();
   await flush();
@@ -487,10 +487,43 @@ class LiveInputGuardTests(unittest.TestCase):
 
   const next = liveNode("leases-list");
   parsed.set("leases-list", next);
-  globalThis.fetch = async () => ({ ok: true, text: async () => "<html></html>" });
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ fragments: { "leases-list": '<div id="leases-list" data-live></div>' } }) });
   mod.refreshLive();
   await flush();
   assert.equal(live.replacedWith, next, "live updates resume after a submit");
+}
+"""
+        )
+
+
+    def test_five_minute_sse_burst_stays_on_the_partial_endpoint(self) -> None:
+        self.run_node(
+            r"""
+{
+  const live = liveNode("leases-list");
+  const { parsed } = wire({ controls: [], live: [live] });
+  mod.installLiveInputGuard();
+  const requested = [];
+  globalThis.fetch = async (url) => {
+    requested.push(url);
+    parsed.set("leases-list", liveNode("leases-list"));
+    return {
+      ok: true,
+      json: async () => ({ fragments: { "leases-list": '<div id="leases-list" data-live></div>' } }),
+    };
+  };
+  // Five minutes at the 400 ms debounce: 750 SSE bursts.
+  for (let i = 0; i < 750; i += 1) {
+    mod.refreshLive();
+    await flush();
+  }
+  assert.equal(requested.length, 750, "each burst asks for its fragments");
+  const page = globalThis.location.pathname + globalThis.location.search;
+  assert.equal(requested.includes(page), false, "no burst fetches the page HTML");
+  for (const url of requested) {
+    assert.ok(url.startsWith("/board/live/?url="), "every burst uses the live endpoint");
+    assert.equal(decodeURIComponent(url.split("?url=")[1]), page);
+  }
 }
 """
         )

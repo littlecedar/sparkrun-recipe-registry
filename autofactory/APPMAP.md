@@ -226,6 +226,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/lanes/create/` | `board_lane_create` | `lane_create` autofactory/webdjango/views.py::lane_create | required | write |
 | `/board/leases/<str:lease_id>/release/` | `board_lease_release` | `lease_release` autofactory/webdjango/views.py::lease_release | required | write |
 | `/board/leases/create/` | `board_lease_create` | `lease_create` autofactory/webdjango/views.py::lease_create | required | write |
+| `/board/live/` | `board_live` | `board_live` autofactory/webdjango/views.py::board_live | — | read |
 | `/board/prs/<str:number>/merge/` | `board_pr_merge` | `board_pr_merge` autofactory/webdjango/views.py::board_pr_merge | required | write |
 | `/board/pull-requests/` | `board_pull_requests` | `pull_requests_page` autofactory/webdjango/views.py::pull_requests_page | — | read |
 | `/board/receipts/` | `board_receipts` | `receipts_page` autofactory/webdjango/views.py::receipts_page | — | read |
