@@ -480,7 +480,7 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 |---|---|---|---|
 | `[server]` | `host` | `127.0.0.1` | Bind address of the HTTP/SSE daemon |
 | `[server]` | `port` | `8420` | Port of the daemon |
-| `[server]` | `health_cache_s` | `5.0` | Seconds one /api/status health sweep is shared (0 disables) |
+| `[server]` | `health_cache_s` | `5.0` | Accepted but ignored; the background supervisor publishes a snapshot each tick and requests serve it (?fresh=1 forces a sweep) |
 | `[paths]` | `repo_dir` | required | Tracked recipe registry the factory works in |
 | `[paths]` | `state_dir` | `~/.local/share/autofactory` | Out-of-tree state: DB, workspaces, receipts, logs, sessions |
 | `[omp]` | `binary` | `omp` | omp executable the stage runner spawns |

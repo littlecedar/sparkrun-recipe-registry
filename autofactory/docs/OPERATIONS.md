@@ -21,8 +21,8 @@ Never commit cluster IPs, hostnames, or tokens to git. Create `~/.config/autofac
 [server]
 host = "127.0.0.1"
 port = 8420
-# Seconds one health sweep is shared by every /api/status and /api/health
-# request (0 disables; ?fresh=1 always recomputes).
+# Accepted but ignored: the background supervisor publishes a health snapshot
+# each tick; /api/status and /api/health always serve it (?fresh=1 forces a sweep).
 health_cache_s = 5
 
 [paths]

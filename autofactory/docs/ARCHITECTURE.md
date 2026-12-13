@@ -790,7 +790,7 @@ Unresolved gates (`status IN ('pending', 'deferred')`) block any stage advance (
 Operator configuration resides outside the tracked git tree in `~/.config/autofactory/` (overrideable via `AUTOFACTORY_CONFIG_DIR`) and fails closed on missing files, malformed TOML, unknown keys, wrong types, or unsafe paths:
 
 - **`config.toml`**:
-  - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`), `health_cache_s` (default `5`; one health sweep is shared by every request for this many seconds, `0` disables it, and `?fresh=1` on `/api/status` or `/api/health` forces a live sweep).
+  - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`), `health_cache_s` (default `5`; accepted but ignored: the background supervisor publishes a health snapshot each tick, requests always serve the last one with `computed_at`/`cache_age_s`, and `?fresh=1` on `/api/status` or `/api/health` is the only forced sweep).
   - `[paths]`: `repo_dir` (required existing directory), `state_dir` (default `~/.local/share/autofactory`; refused if inside `repo_dir`). Derived paths: `factory.db`, `workspaces/`, `receipts/`, `logs/`, `sessions/`.
   - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting,backlog,researching,authoring,verifying,updates,watch}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s; support defaults: backlog $0.25/300 s, researching $0.75/900 s, authoring $2/900 s, verifying $0.75/600 s; the updates review is $0.50 / 600 s).
   - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).
