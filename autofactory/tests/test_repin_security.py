@@ -499,5 +499,136 @@ class ShipDeclarationTests(unittest.TestCase):
         self.assertIn(FRESH, readme)
 
 
+class AuthorizationGateTests(unittest.TestCase):
+    """A verified CVSS>7 security re-pin never reaches a node before the operator."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.repo = self.root / "repo"
+        (self.repo / "recipes" / "qwen4").mkdir(parents=True)
+        (self.repo / "recipes" / "qwen4" / "arm.yaml").write_text("model: org/m\n")
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _item(self, stage: Stage = Stage.PRE_PRODUCTION) -> object:
+        return self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="security re-pin",
+            model_repo="org/m",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/arm.yaml",
+            stage=stage,
+            status=ItemStatus.RUNNING,
+            spec={"repin": {
+                "pin": dict(PIN),
+                "trigger": {"kind": "security", "ref": [CVE], "reason": "advisory"},
+            }},
+        )
+
+    def test_preprod_opens_the_authorization_gate_before_any_boot(self) -> None:
+        from autofactory.pipeline.preprod import run_preprod_stage
+
+        _write_cache(self.root, 9.8)
+        item = self._item()
+        with mock.patch("autofactory.security._fetch_json", side_effect=_offline):
+            res = run_preprod_stage(
+                self.db, None, item,  # type: ignore[arg-type]
+                source_repo=self.repo,
+                workspaces_root=self.root / "ws",
+                transcript_dir=self.root / "t",
+            )
+        self.assertTrue(res.ok)
+        self.assertIsNotNone(res.gate)
+        details = res.gate.details
+        self.assertEqual(details["boundary"], "security")
+        self.assertEqual(details["cves"], [CVE])
+        self.assertEqual(details["max_cvss"], 9.8)
+        self.assertEqual(details["recipe_path"], "recipes/qwen4/arm.yaml")
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.db.list_gates(item_id=item.id, gate_type=GateType.POST_FIT), [])
+
+    def test_perf_refuses_the_boot_and_opens_the_same_gate(self) -> None:
+        from autofactory.leases import LeaseManager
+        from autofactory.pipeline.perf import run_perf_stage
+        from tests.support import make_test_fleet_config
+
+        _write_cache(self.root, 9.8)
+        fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(fleet)
+        item = self._item(Stage.PERFORMANCE_ASSESSMENT)
+        with mock.patch("autofactory.security._fetch_json", side_effect=_offline):
+            res = run_perf_stage(
+                self.db, fleet, LeaseManager(self.db, fleet), None, None,  # type: ignore[arg-type]
+                item,
+                repo_dir=self.repo,
+                receipts_root=self.root / "receipts",
+            )
+        self.assertTrue(res.ok)
+        self.assertTrue(res.deferred)
+        self.assertIsNotNone(res.gate)
+        self.assertEqual(res.gate.details["boundary"], "security")
+        self.assertEqual(self.db.list_receipts(item_id=item.id), [])
+
+    def test_fit_opens_the_gate_instead_of_the_post_fit_card(self) -> None:
+        from autofactory.pipeline.fit import _unknown_hf_info, run_fit_stage
+        from autofactory.omp_runner import OmpRunner
+        from tests.test_pipeline import _make_scripted_omp
+
+        _write_cache(self.root, 9.8)
+        item = self._item(Stage.FIT_ASSESSMENT)
+        omp_bin = _make_scripted_omp(
+            self.root / "omp-fit",
+            {
+                "fit": "yes", "target_lane": "qwen4", "node_cost": 1, "tp": 1, "pp": 1,
+                "memory_risky": False, "license_status": "permissive",
+                "license_notes": "", "estimate_h": 0.5, "needs_download": False,
+                "needs_container_build": False, "proposed_runtime": "sglang",
+                "rationale": "pin resolves",
+            },
+        )
+        with mock.patch("autofactory.security._fetch_json", side_effect=_offline):
+            res = run_fit_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                repo_dir=self.repo,
+                transcript_dir=self.root / "t",
+                hf_inspector=lambda repo, rev: _unknown_hf_info(repo, rev, "test"),
+            )
+        self.assertTrue(res.ok)
+        self.assertEqual([g.gate_type for g in res.opened_gates], [GateType.FAILURE_TRIAGE])
+        self.assertEqual(res.opened_gates[0].details["boundary"], "security")
+
+    def test_approval_records_the_authorization_on_the_card(self) -> None:
+        from autofactory.pipeline.preprod import run_preprod_stage
+
+        _write_cache(self.root, 9.8)
+        item = self._item()
+        with mock.patch("autofactory.security._fetch_json", side_effect=_offline):
+            res = run_preprod_stage(
+                self.db, None, item,  # type: ignore[arg-type]
+                source_repo=self.repo,
+                workspaces_root=self.root / "ws",
+                transcript_dir=self.root / "t",
+            )
+        self.db.resolve_gate(res.gate.id, GateStatus.APPROVED, actor="operator")
+        block = self.db.get_item(item.id).spec["repin"]["security_authorization"]
+        self.assertEqual(block["cves"], [CVE])
+        self.assertEqual(block["max_cvss"], 9.8)
+        self.assertEqual(block["gate"], res.gate.id)
+
+    def test_cvss_at_or_below_seven_needs_no_authorization(self) -> None:
+        _write_cache(self.root, 6.5)
+        item = self._item()
+        with mock.patch("autofactory.security._fetch_json", side_effect=_offline):
+            self.assertIsNone(repin.authorization_needed(self.db, item))
+
+
 if __name__ == "__main__":
     unittest.main()
