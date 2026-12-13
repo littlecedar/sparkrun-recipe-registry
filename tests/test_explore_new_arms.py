@@ -68,8 +68,9 @@ LAGUNA_M1 = "poolside-laguna-m1-nvfp4-vllm-tp2.yaml"
 # The 2026-11-08 Ripple probes (authored, not booted). The two NVFP4 cells
 # diverged on engine digest after the 2026-12-12 parity A/B; the DFlash2 cell
 # adopted the 2026-12-13 201cdf35 re-resolution, superseding the 2026-12-12
-# a1773c22 one. Each cell's pin is declared here so a silent drift fails the
-# guard; the BF16 cell keeps the relayed copy
+# a1773c22 one, and the no-drafter cell adopted the 2026-12-13 ce30ed09
+# re-resolution after its own parity check. Each cell's pin is declared here
+# so a silent drift fails the guard; the BF16 cell keeps the relayed copy
 # of the older child.
 RIPPLE_ARMS = (
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
@@ -89,7 +90,7 @@ RIPPLE_LOCAL_TAG = (
 RIPPLE_ENGINES = {
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml":
         "vllm/vllm-openai:nightly@sha256:"
-        "390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7",
+        "ce30ed09dd797dc3f846891fc6d87fafa2fe4251be4e2ed0d3d0f6fce1885026",
     RIPPLE_DFLASH:
         "vllm/vllm-openai:nightly@sha256:"
         "201cdf355f51b9d38c41d5ea88d0b49c5dca94dc96781fa03376fce4dfe3b336",
