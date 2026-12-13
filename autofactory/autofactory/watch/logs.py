@@ -63,6 +63,8 @@ _TS_BRACKET = re.compile(
 )
 _TS_DAEMON = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3}\s+")
 _TS_ISO = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s*")
+# The recipe's own `runtime:` key decides which vocabulary may name its lines.
+_RUNTIME_RE = re.compile(r"^runtime:\s*[\"']?([A-Za-z0-9_.-]+)", re.MULTILINE)
 _DAEMON_LINE = re.compile(
     r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3} (ERROR|WARNING) (\S+) \[[^\]]*\] (.*)$"
 )
@@ -121,8 +123,11 @@ def _stamp(line: str) -> tuple[str, float | None]:
     return line, None
 
 
-def classify(line: str) -> tuple[str, str] | None:
+def classify(line: str, *, runtime: str | None = None) -> tuple[str, str] | None:
     """(exception class, normalized message) for one fatal line, else None.
+
+    ``runtime`` is the run's recipe runtime where the caller can read it; an
+    ``aneda``-scoped line never matches another runtime's serve.
 
     The order matters: an explicit exception terminal wins over the engine's
     request wrapper, and the bare traceback header is skipped so its terminal
@@ -143,7 +148,7 @@ def classify(line: str) -> tuple[str, str] | None:
     # The Aneda vocabulary names its own classes before the loose legacy words:
     # a watchdog abort is a dead serve, an `aneda-launcher:` refusal an exited
     # one, and `rc N` the launcher's own propagation of either.
-    entry = fatal_line_match(text)
+    entry = fatal_line_match(text, runtime=runtime)
     if entry is not None:
         return entry.cls, normalize(text)
     # SERVE_FATAL_RE is the gate (the probe and the log daemon use the same one),
@@ -156,7 +161,7 @@ def classify(line: str) -> tuple[str, str] | None:
     return None
 
 
-def _hits(rows: list[tuple[int, str]]) -> list[dict[str, Any]]:
+def _hits(rows: list[tuple[int, str]], *, runtime: str | None = None) -> list[dict[str, Any]]:
     """Signature records for (byte offset, line) pairs, carrying the line's clock."""
     out: list[dict[str, Any]] = []
     clock: float | None = None
@@ -164,7 +169,7 @@ def _hits(rows: list[tuple[int, str]]) -> list[dict[str, Any]]:
         _, stamp = _stamp(raw)
         if stamp is not None:
             clock = stamp
-        hit = classify(raw)
+        hit = classify(raw, runtime=runtime)
         if hit is None:
             continue
         exception, message = hit
@@ -182,17 +187,19 @@ def _hits(rows: list[tuple[int, str]]) -> list[dict[str, Any]]:
     return out
 
 
-def scan_text(text: str) -> list[dict[str, Any]]:
+def scan_text(text: str, *, runtime: str | None = None) -> list[dict[str, Any]]:
     """Every fatal line in *text*, with its class, digest, raw line and clock."""
     rows: list[tuple[int, str]] = []
     offset = 0
     for raw in text.splitlines():
         rows.append((offset, raw))
         offset += len(raw.encode("utf-8")) + 1
-    return _hits(rows)
+    return _hits(rows, runtime=runtime)
 
 
-def scan_file(path: Path, *, max_bytes: int) -> list[dict[str, Any]]:
+def scan_file(
+    path: Path, *, max_bytes: int, runtime: str | None = None
+) -> list[dict[str, Any]]:
     """Every fatal line in the file's last *max_bytes*, each with its byte offset.
 
     The offset is the line's start in the file, so a failure text can point a
@@ -208,7 +215,7 @@ def scan_file(path: Path, *, max_bytes: int) -> list[dict[str, Any]]:
     for chunk in raw.splitlines(keepends=True):
         rows.append((offset, chunk.decode("utf-8", errors="replace").rstrip("\r\n")))
         offset += len(chunk)
-    return _hits(rows[-MAX_LINES:])
+    return _hits(rows[-MAX_LINES:], runtime=runtime)
 
 
 def _merge(
@@ -399,7 +406,35 @@ def collect(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     state_dir = Path(getattr(ctx, "state_dir", "") or ".")
     receipts = Path(getattr(paths, "receipts_dir", state_dir / "receipts"))
     logs_dir = Path(getattr(paths, "logs_dir", state_dir / "logs"))
+    repo_dir = Path(getattr(paths, "repo_dir", "") or ".")
     db = getattr(ctx, "db", None)
+    runtimes: dict[str, str] = {}
+
+    def runtime_for(run: Any) -> str:
+        """The run item's recipe runtime; '' when it cannot be read.
+
+        Only an ``aneda``-scoped fatal line needs this; a run whose item or recipe
+        is not visible falls back to the runtime-independent shapes.
+        """
+        item_id = str(getattr(run, "item_id", "") or "")
+        getter = getattr(db, "get_item", None)
+        if not item_id or not callable(getter):
+            return ""
+        try:
+            item = getter(item_id)
+        except Exception:  # noqa: BLE001 - a bad row is a source note, not a finding
+            return ""
+        recipe = str(getattr(item, "recipe_path", "") or "")
+        if not recipe:
+            return ""
+        if recipe not in runtimes:
+            try:
+                text = (repo_dir / recipe).read_text(encoding="utf-8")
+            except OSError:
+                text = ""
+            match = _RUNTIME_RE.search(text)
+            runtimes[recipe] = match.group(1) if match else ""
+        return runtimes[recipe]
 
     snapshot: dict[str, Any] = {
         "now": ts,
@@ -450,11 +485,13 @@ def collect(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
                 LOGGER.warning("watch: run row %s unreadable: %s", directory.name, exc)
         if run is not None:
             snapshot["coverage"]["run_rows"] += 1
+        runtime = runtime_for(run) if run is not None else ""
         entry: dict[str, Any] = {
             "run_id": directory.name,
             "item_id": str(getattr(run, "item_id", "") or ""),
             "stage": getattr(getattr(run, "stage", None), "value", "") or "",
             "status": str(getattr(run, "status", "") or ""),
+            "runtime": runtime,
             "open": bool(run is not None and not str(getattr(run, "finished_at", "") or "")),
             "error_class": str(getattr(run, "error_class", "") or ""),
             "error_detail": str(getattr(run, "error_detail", "") or ""),
@@ -475,7 +512,7 @@ def collect(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
             snapshot["budget"]["used"] += consumed
             snapshot["budget"]["bytes"] -= consumed
             snapshot["budget"]["files"] += 1
-            hits = scan_file(path, max_bytes=_cap(path))
+            hits = scan_file(path, max_bytes=_cap(path), runtime=runtime)
             try:
                 written = path.stat().st_mtime
             except OSError:
