@@ -747,6 +747,24 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertLessEqual(len(paths), 7, paths)
         self.assertEqual(len(set(paths)), len(paths), paths)
 
+    def test_board_reads_chrome_from_the_published_snapshot(self) -> None:
+        """Once the tick publishes it, the board chrome is a dict read."""
+        from autofactory.webdjango import services
+
+        services.configure(self.api)
+        self.addCleanup(services.reset)
+        self.api.refresh_board_snapshot()
+        with (
+            mock.patch.object(
+                self.api, "get_status", side_effect=AssertionError("status rebuilt")
+            ),
+            mock.patch.object(
+                self.api, "get_spend", side_effect=AssertionError("spend rebuilt")
+            ),
+        ):
+            response = self.client.get("/board/")
+        self.assertEqual(response.status_code, 200)
+
     def test_fleet_reservation_form_renders_one_checkbox_per_node(self) -> None:
         body = self.client.get("/board/fleet/").content.decode("utf-8")
         self.assertEqual(body.count('class="node-picks"'), 2)

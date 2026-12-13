@@ -3179,6 +3179,8 @@ class FactoryRuntime:
         ``computed_at_iso`` and its own ``cache_age_s``.  ``fresh=True``
         (``?fresh=1``) is the only path that sweeps here; concurrent callers
         join that single sweep, and its result becomes the served snapshot.
+        The live scheduler tick publishes its supervision sweep here, so the
+        board's status build reuses it instead of sweeping twice.
         """
         while True:
             with self._health_lock:
@@ -3287,6 +3289,13 @@ class FactoryRuntime:
     def supervise_stalls(self, *, now: float | None = None) -> dict[str, Any]:
         """Fail stale runs with recorded evidence and record why a queued item waits."""
         snap = self.health_snapshot(now=now)
+        # Publish this sweep so the board snapshot's status build, which runs
+        # later in the same tick, reuses it instead of sweeping health again.
+        with self._health_lock:
+            if self._health_sweep is None:
+                self._health_snap = snap
+                self._health_computed_wall = time.time()
+                self._health_computed_mono = time.monotonic()
         try:
             self.sweep_stale_leases()
         except Exception:  # noqa: BLE001 - supervision must not fail on a lease retry
