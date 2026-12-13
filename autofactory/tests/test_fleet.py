@@ -355,6 +355,11 @@ class FleetProbeAndClaimTests(unittest.TestCase):
         res_free = reconcile_dead_claims(ssh, target_hosts=["198.51.100.34"])
         self.assertTrue(res_free.ok)
         self.assertEqual(res_free.reconciled_owners, ("dead-owner-1",))
+        self.assertEqual(
+            [(c.owner, c.pid, c.resource) for c in res_free.reconciled_claims],
+            [("dead-owner-1", 99999, "*")],
+            "the release names the pid it removed",
+        )
         self.assertEqual(reconciled_calls, ["dead-owner-1"])
         self.assertEqual(
             set(res_free.skipped_unknown_owners),

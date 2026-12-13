@@ -1272,6 +1272,119 @@ class RecipeCutoverTests(GapRunnerTestBase):
             self.assertEqual(lease.pending_cutover["cluster"], "WOPR")
         finally:
             reopened.close()
+
+    def test_a_close_refused_on_a_dead_claim_releases_it_and_starts(self) -> None:
+        """Attempt 1 reaches the health loop; attempt 2's dead claim is released, not fatal."""
+        fence = self._fence(recipe_spec(ARM, self.rev1))
+        gap = self._gap(fence)
+        reconcile(self.db, self.transport, WINDOW[0], repo_dir=self.root)
+
+        claims: list[dict[str, Any]] = []
+        state = {"health_failures": 5, "starts": 0}
+
+        def dead_claim_and_failing_health(node, command: str, _stdin):
+            if "daemon resources list" in command:
+                return SSHResult(node.host, command, 0, json.dumps(claims), "")
+            if "daemon resources reconcile" in command:
+                claims.clear()
+                return SSHResult(node.host, command, 0, "", "")
+            if (
+                "sparkrun status" in command
+                and "grep -qF" in command
+                and state["health_failures"] > 0
+            ):
+                state["health_failures"] -= 1
+                return SSHResult(node.host, command, 1, "", "down")
+            return None
+
+        def refuse_the_second_start(node, command: str, _stdin):
+            if command.startswith("sparkrun run "):
+                state["starts"] += 1
+                if state["starts"] == 2:
+                    claims.append(
+                        {
+                            "owner": "dead-launch",
+                            "resource": "*",
+                            "process": {"pid": 4242, "boot": "boot-1", "created": "123"},
+                            "alive": False,
+                        }
+                    )
+                    return SSHResult(
+                        node.host,
+                        command,
+                        1,
+                        "",
+                        "Error: Execution resources are busy:\n"
+                        "  *: held by pid 4242, which has exited without releasing it.",
+                    )
+            return None
+
+        self.transport.handlers.insert(0, refuse_the_second_start)
+        self.transport.handlers.insert(0, dead_claim_and_failing_health)
+
+        first = reconcile(self.db, self.transport, WINDOW[1], repo_dir=self.root)
+        self.assertEqual(first.failed, (gap.id,))
+        second = reconcile(self.db, self.transport, WINDOW[1] + 60, repo_dir=self.root)
+
+        self.assertEqual(second.closed, (gap.id,))
+        self.assertEqual(state["starts"], 3, "attempt 1, the refused attempt 2, and its retry")
+        detail = [
+            entry.detail
+            for entry in self.db.list_gap_audit_log(gap_id=gap.id)
+            if entry.action is GapAuditAction.CLOSED
+        ][0]
+        self.assertIn("released dead claim dead-launch (pid 4242, *)", detail)
+
+    def test_a_close_refused_on_a_live_claim_is_not_retried(self) -> None:
+        fence = self._fence(recipe_spec(ARM, self.rev1))
+        gap = self._gap(fence)
+        reconcile(self.db, self.transport, WINDOW[0], repo_dir=self.root)
+
+        claims = [
+            {
+                "owner": "live-launch",
+                "resource": "*",
+                "process": {"pid": 4242, "boot": "boot-1", "created": "123"},
+                "alive": True,
+            }
+        ]
+        state = {"starts": 0}
+
+        def live_claim(node, command: str, _stdin):
+            if "daemon resources list" in command:
+                return SSHResult(node.host, command, 0, json.dumps(claims), "")
+            if "daemon resources reconcile" in command:
+                raise AssertionError("a live claim must never be reconciled")
+            return None
+
+        def refuse_the_start(node, command: str, _stdin):
+            if command.startswith("sparkrun run "):
+                state["starts"] += 1
+                return SSHResult(
+                    node.host,
+                    command,
+                    1,
+                    "",
+                    "Error: Execution resources are busy:\n"
+                    "  *: held by pid 4242; retry when it finishes",
+                )
+            return None
+
+        self.transport.handlers.insert(0, refuse_the_start)
+        self.transport.handlers.insert(0, live_claim)
+
+        report = reconcile(self.db, self.transport, WINDOW[1], repo_dir=self.root)
+
+        self.assertEqual(report.failed, (gap.id,))
+        self.assertEqual(state["starts"], 1, "a live claim is named, never retried")
+        updated = self.db.get_gap(gap.id)
+        assert updated is not None
+        self.assertIs(updated.state, GapState.CLOSING)
+        self.assertIn(
+            "claim still held by live-launch (pid 4242, *, alive)", updated.last_error
+        )
+
+
 class RegistryGateTests(GapRunnerTestBase):
     """A sparkrun start is gated on the head's clone carrying the recorded recipe."""
 

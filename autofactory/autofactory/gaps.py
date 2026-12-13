@@ -81,15 +81,17 @@ EDITABLE_WORKLOAD_KEYS: frozenset[str] = frozenset(
 def sparkrun_status_match(identity: str) -> str:
     """The ``sparkrun status`` label component that names this one workload.
 
-    ``sparkrun status`` prints each job's recipe path (the verified live line is
-    ``Job: /home/red/.local/share/autofactory-stage/run-…/recipes/decision/x.yaml``),
-    not the ``@registry/name`` ref a fence records.  The stable part is the
-    trailing ``<name>.yaml`` component; ``fleet.recipe_ref_matches`` (schema 388)
-    compares the same component for its container-label and status probes.
-    A recipe of the same name in another lane would match too -- status carries
-    no lane token -- so this is the narrowest form the label allows.
+    A launch by registry ref prints that ref verbatim (``Job:
+    @littlecedar/x  [id]``); a launch by staged path prints the path (``Job:
+    /home/…/recipes/lane/x.yaml``), whose stable part is the trailing
+    ``<name>.yaml``.  A ref carries no trailing separator of its own, so the
+    match keeps the space that ends the label: without it ``@littlecedar/arm``
+    would also match the ``@littlecedar/arm2`` line.
     """
-    name = identity.strip().rstrip("/").rsplit("/", 1)[-1]
+    text = identity.strip().rstrip("/")
+    if text.startswith("@"):
+        return f"{text} "
+    name = text.rsplit("/", 1)[-1]
     if not name.endswith(".yaml"):
         name += ".yaml"
     return f"/{name}"

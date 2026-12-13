@@ -124,6 +124,8 @@ class ClaimReconciliationResult:
     blocking_claims: tuple[SparkrunClaim, ...]
     skipped_unknown_owners: tuple[str, ...]
     error: str = ""
+    #: The rows actually released, so a caller can name the pid it removed.
+    reconciled_claims: tuple[SparkrunClaim, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -853,6 +855,7 @@ def reconcile_dead_claims(
     )
 
     reconciled: list[str] = []
+    released: list[SparkrunClaim] = []
     if not dry_run and dead_owners:
         env_prefix = pinned_sparkrun_env_prefix(transport.fleet_config)
         for owner in dead_owners:
@@ -863,6 +866,7 @@ def reconcile_dead_claims(
                     blocking_claims=(),
                     skipped_unknown_owners=tuple(unknown_owners),
                     error=f"refusing to reconcile unsafe owner id: {owner!r}",
+                    reconciled_claims=tuple(released),
                 )
             cmd = (
                 f"{env_prefix}; "
@@ -881,8 +885,10 @@ def reconcile_dead_claims(
                         f"failed to reconcile dead owner {owner!r} "
                         f"(rc={res.returncode}): {detail}"
                     ),
+                    reconciled_claims=tuple(released),
                 )
             reconciled.append(owner)
+            released.extend(claim for claim in claims if claim.owner == owner)
 
         # Re-read claims to verify every reconciled dead owner actually cleared.
         try:
@@ -894,6 +900,7 @@ def reconcile_dead_claims(
                 blocking_claims=(),
                 skipped_unknown_owners=tuple(unknown_owners),
                 error=f"cannot verify claim reconciliation: {exc}",
+                reconciled_claims=tuple(released),
             )
         remaining_reconciled = sorted(
             {c.owner for c in after_claims} & set(reconciled)
@@ -908,6 +915,7 @@ def reconcile_dead_claims(
                     "sparkrun daemon resources reconcile did not clear dead owner(s): "
                     + ", ".join(remaining_reconciled)
                 ),
+                reconciled_claims=tuple(released),
             )
         claims = after_claims
 
@@ -918,6 +926,7 @@ def reconcile_dead_claims(
         blocking_claims=tuple(blocking),
         skipped_unknown_owners=tuple(unknown_owners),
         error="",
+        reconciled_claims=tuple(released),
     )
 
 

@@ -20,7 +20,7 @@ import subprocess
 import time
 from typing import Any, Callable, Mapping, Sequence
 
-from autofactory.gaps import recipe_path_problem, recipe_ref
+from autofactory.gaps import recipe_path_problem, recipe_ref, sparkrun_status_match
 
 LOGGER = logging.getLogger(__name__)
 
@@ -286,10 +286,10 @@ def derive_workload(
     if host_list:
         flags = f" -H {host_list}"
     flags += f" --cluster {cluster}"
-    # ``sparkrun status`` prints the staged recipe path, which keeps the lane;
-    # matching the last two components proves this lane's arm, not a same-name
-    # arm in another lane.
-    match = shlex.quote("/" + "/".join(path.split("/")[-2:]))
+    # The derived start launches by registry ref, so ``sparkrun status`` prints
+    # that ref verbatim; a staged-path match would never match this fence's own
+    # serve (the live line is ``Job: @littlecedar/<name>  [id]``).
+    match = shlex.quote(sparkrun_status_match(ref))
     checks = {
         "gone_check": (
             'out=$(sparkrun status) || exit 1; '
