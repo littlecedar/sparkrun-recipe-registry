@@ -200,6 +200,7 @@ ms	tests	kind	unit
 138	1	module	tests.test_dagr_board
 1098	31	module	tests.test_daily_report
 953	79	module	tests.test_db
+261	2	class	tests.test_db.BoardOrderIndexTests
 259	1	class	tests.test_db.DelegatedSupportLookupTests
 270	1	class	tests.test_db.DismissedColumnUpgradeTests
 276	3	class	tests.test_db.EventRetentionTests
