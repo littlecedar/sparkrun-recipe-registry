@@ -23,6 +23,7 @@ from unittest import mock
 from autofactory.api import FactoryAPI
 from autofactory.autonomy import AutonomyStore
 from autofactory.budgets import BudgetStore
+from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
 from autofactory.limits import CapsView
 from autofactory.models import (
@@ -1123,6 +1124,111 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(marker, blob)
             for token in ('{"', "{'", "None", "True", "False"):
                 self.assertNotIn(token, blob)
+
+
+    async def test_a_title_change_repaints_without_moving_the_cursor_or_view(self) -> None:
+        items = [self._item(f"Item {index:02d}") for index in range(30)]
+        async with self._running(size=(100, 16)) as (app, pilot):
+            queue = app.screen
+            table = queue.query_one(DataTable)
+            await self.wait_for(pilot, lambda: table.row_count == 31)
+            # Settle the cursor's own scroll before choosing a viewport, so the
+            # recorded values are exactly what the operator left on screen.
+            table.move_cursor(row=20)
+            await pilot.pause()
+            table.scroll_to(y=8, animate=False, immediate=True)
+            await pilot.pause()
+            cursor = queue.current_item_id()
+            top = table.scroll_y
+            self.assertEqual(top, 8)
+            self.assertTrue(cursor)
+            self.db.update_item(items[0].id, title="Renamed item")
+            await pilot.press("r")
+            await self.wait_for(
+                pilot,
+                lambda: any("Renamed item" in row for row in self._rows(table)),
+            )
+            self.assertEqual(queue.current_item_id(), cursor)
+            self.assertEqual(table.scroll_y, top)
+
+    async def test_an_appended_item_keeps_the_cursor_and_the_top_row(self) -> None:
+        for index in range(30):
+            self._item(f"Item {index:02d}")
+        async with self._running(size=(100, 16)) as (app, pilot):
+            queue = app.screen
+            table = queue.query_one(DataTable)
+            await self.wait_for(pilot, lambda: table.row_count == 31)
+            table.move_cursor(row=20)
+            await pilot.pause()
+            table.scroll_to(y=8, animate=False, immediate=True)
+            await pilot.pause()
+            cursor = queue.current_item_id()
+            top = table.scroll_y
+            self.assertEqual(top, 8)
+            self._item("Appended item")
+            await pilot.press("r")
+            await self.wait_for(pilot, lambda: table.row_count == 32)
+            self.assertEqual(queue.current_item_id(), cursor)
+            self.assertEqual(table.scroll_y, top)
+
+    async def test_ticks_pause_under_a_modal_and_resume_with_one_fetch(self) -> None:
+        self._item("Work")
+        async with self._running() as (app, pilot):
+            queue = app.screen
+            table = queue.query_one(DataTable)
+            await self.wait_for(pilot, lambda: table.row_count == 2)
+            with mock.patch.object(
+                app.client, "request", wraps=app.client.request
+            ) as request:
+                def item_fetches() -> list:
+                    return [
+                        call
+                        for call in request.call_args_list
+                        if call.args[:2] == ("GET", "/api/items")
+                    ]
+
+                table.move_cursor(row=1)
+                await pilot.press("enter")
+                await self.wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+                await pilot.pause(2.3)
+                await pilot.pause(2.3)
+                self.assertEqual(item_fetches(), [])
+                # A due tick would race the resume; park the schedule so the
+                # only possible fetch is the one resume forces.
+                app._next_poll = {
+                    group: time.monotonic() + 300.0
+                    for group in ("items", "health", "status", "limits")
+                }
+                await pilot.press("escape")
+                await self.wait_for(pilot, lambda: app.screen is queue)
+                await self.wait_for(pilot, lambda: len(item_fetches()) == 1)
+                self.assertEqual(len(item_fetches()), 1)
+
+    async def test_one_endpoint_failure_survives_another_endpoints_success(self) -> None:
+        self._item("Work")
+        async with self._running() as (app, pilot):
+            await self.wait_for(
+                pilot, lambda: app.screen.query_one(DataTable).row_count == 2
+            )
+            app._fail("limits", CLIError("HTTP 500", status=500))
+            app._succeed("items")
+            await pilot.pause()
+            self.assertIn("HTTP 500", app.error_text)
+            self.assertIn("HTTP 500", app.screen.query_one("#health").content.plain)
+            app._items_ok_at = time.monotonic() - 11.0
+            app._succeed("limits")
+            await pilot.pause()
+            head = app.screen.query_one("#health").content.plain
+            self.assertNotIn("HTTP 500", head)
+            self.assertIn("queue stale ", head)
+
+    async def test_two_item_snapshots_keep_the_same_id_order(self) -> None:
+        created = [self._item(f"Item {index}") for index in range(6)]
+        client = FactoryClient(self.srv.base_url)
+        first = [str(row["id"]) for row in client.request("GET", "/api/items")["items"]]
+        second = [str(row["id"]) for row in client.request("GET", "/api/items")["items"]]
+        self.assertEqual(first, second)
+        self.assertEqual(first, [item.id for item in created])
 
 
 @unittest.skipUnless(HAVE_TEXTUAL, "install autofactory[tui]")
