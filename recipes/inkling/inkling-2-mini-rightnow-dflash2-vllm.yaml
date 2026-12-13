@@ -12,7 +12,7 @@ model: thinkingmachines/Inkling-2-Mini
 # differ only in README.md (all 14 other blobs, weights and tokenizer included,
 # share LFS oids), the shared pool carries c9d02830, and the boot receipt was
 # taken on it. Same bytes, so the wrapper's contract is unchanged.
-model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
+model_revision: 5703cc202c340ac1bfcaa761345d5fd4cfc1d21c
 # vllm/vllm-openai:nightly resolved 2026-12-13 to
 # vLLM 0.35.0rc1.dev597+g2ef14f90f. Its probabilistic dflash path asserts
 # draft_vocab_size <= vocab_size, so rightnow-drafter-prep clamps the prepared
