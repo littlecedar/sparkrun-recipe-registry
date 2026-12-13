@@ -462,12 +462,14 @@ class BackgroundLoops:
         probe_interval_s: float = 0.0,
         health_fn: Callable[[], Any] | None = None,
         scheduled_fn: Callable[[], Any] | None = None,
+        snapshot_fn: Callable[[], Any] | None = None,
     ) -> None:
         self.scheduler_tick = scheduler_tick
         self.maintenance_fn = maintenance_fn
         self.prober = prober
         self.health_fn = health_fn
         self.scheduled_fn = scheduled_fn
+        self.snapshot_fn = snapshot_fn
         self.db = db
         self.scheduler_interval_s = float(scheduler_interval_s)
         self.probe_interval_s = float(probe_interval_s)
@@ -514,6 +516,11 @@ class BackgroundLoops:
                         self.health_fn()
                     except Exception:
                         logger.exception("stall supervision failed")
+                if self.snapshot_fn is not None:
+                    try:
+                        self.snapshot_fn()
+                    except Exception:
+                        logger.exception("board snapshot refresh failed")
                 now = time.monotonic()
                 open_fds = open_fd_count()
                 soft = fd_soft_limit()
@@ -589,6 +596,8 @@ class FactoryRuntime:
     _health_snap: dict[str, Any] | None = field(init=False, default=None)
     _health_computed_wall: float = field(init=False, default=0.0)
     _health_computed_mono: float = field(init=False, default=0.0)
+    # Tick-driven board snapshot builder, set by the ASGI entrypoint.
+    _board_builder: Callable[[], Any] | None = field(init=False, default=None)
     roles_store: RolesStore = field(init=False)
     budget_store: BudgetStore = field(init=False)
     _last_budget_revision: int = field(init=False, default=-1)
@@ -774,6 +783,7 @@ class FactoryRuntime:
             db=self.db,
             health_fn=self.supervise_stalls,
             scheduled_fn=self._scheduled.pass_due,
+            snapshot_fn=self.refresh_board_snapshot,
         )
 
     def _budget_cap(self) -> int:
@@ -3182,6 +3192,16 @@ class FactoryRuntime:
         )
         snap["cache_age_s"] = round(max(0.0, now - self._health_computed_mono), 3)
         return snap
+
+    def set_board_builder(self, builder: Callable[[], Any] | None) -> None:
+        self._board_builder = builder
+
+    def refresh_board_snapshot(self) -> Any:
+        """Rebuild the request-path board snapshot off the request thread."""
+        builder = self._board_builder
+        if builder is None:
+            return None
+        return builder()
 
     def sweep_stale_leases(self) -> StaleLeaseReapReport | None:
         """Run the verified stale-lease reap, at most once per ``STALE_LEASE_SWEEP_S``.

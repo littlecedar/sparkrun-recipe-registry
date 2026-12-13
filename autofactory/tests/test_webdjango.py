@@ -213,6 +213,10 @@ class WebdjangoBoardTests(unittest.TestCase):
         # The sources file lives in the class-wide temp state dir; start each test clean.
         (Path(self._td.name) / "discovery-sources.json").unlink(missing_ok=True)
         (Path(self._td.name) / "budget.json").unlink(missing_ok=True)
+        # The board snapshot is tick-refreshed in production; these tests seed the
+        # shared store directly, so start each one cold instead of inheriting the
+        # rows another test published.
+        self.api.invalidate_board_snapshot()
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -5579,6 +5583,18 @@ class WebdjangoBoardTests(unittest.TestCase):
         stripped = [{key: value for key, value in node.items() if key != "card"} for node in graph["nodes"]]
         self.assertEqual(stripped, api_graph["nodes"])
 
+    def test_decorating_the_graph_copies_nodes_instead_of_mutating_the_snapshot(self) -> None:
+        from autofactory.webdjango.views import _decorate_graph
+
+        graph = self.api.get_graph()
+        decorated = _decorate_graph(graph)
+        self.assertIsNot(decorated, graph)
+        self.assertTrue(decorated["nodes"])
+        for node in decorated["nodes"]:
+            self.assertIn("card", node)
+        for node in self.api.get_graph()["nodes"]:
+            self.assertNotIn("card", node)
+
     def test_board_embeds_readiness_and_serves_state_css(self) -> None:
         body = self.client.get("/board/").content.decode("utf-8")
         match = re.search(
@@ -6324,7 +6340,10 @@ class RouteParityTests(unittest.TestCase):
         try:
             with frozen_clock():
                 frozen_bytes = api_a.handle("GET", "/api/graph").body
+                # The graph is a published snapshot, so rebuild it under the
+                # skewed clock before reading it back.
                 with mock.patch("autofactory.estimates.datetime", Skewed):
+                    api_a.refresh_board_snapshot()
                     skewed_bytes = api_a.handle("GET", "/api/graph").body
             self.assertNotEqual(
                 frozen_bytes, skewed_bytes,
@@ -7633,6 +7652,7 @@ class SchedulerWebAuditWiredTests(unittest.TestCase):
         self.assertRegex(page, r"at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
 
 
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
 class RolesPageTests(unittest.TestCase):
     """``/board/roles/``: three sections, one select per row, save and refresh."""
 

@@ -597,6 +597,55 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(node["troubleshooting_attempts"], 1)
         self.assertIn("last_error_sig", node)
 
+    def test_board_snapshot_serves_cached_reads(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Snapshot item",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.open_gate(item.id, GateType.POST_FIT, "snapshot gate")
+        before_graph = json.loads(self._req("GET", "/api/graph")[1])
+        before_gates = json.loads(self._req("GET", "/api/gates")[1])["gates"]
+        self.api.refresh_board_snapshot()
+        self.assertEqual(json.loads(self._req("GET", "/api/graph")[1]), before_graph)
+        self.assertEqual(json.loads(self._req("GET", "/api/gates")[1])["gates"], before_gates)
+        with (
+            mock.patch.object(self.db, "list_items", side_effect=AssertionError("rebuild")),
+            mock.patch.object(self.db, "list_events", side_effect=AssertionError("rebuild")),
+            mock.patch.object(FactoryAPI, "_gate_payload", side_effect=AssertionError("rebuild")),
+        ):
+            self.assertEqual(self._req("GET", "/api/graph")[0], 200)
+            self.assertEqual(self._req("GET", "/api/gates")[0], 200)
+
+    def test_gate_decision_refresh_keeps_board_reads_off_the_db(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Snapshot decision",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "snapshot decision")
+        self.assertEqual(self._req("GET", "/api/graph")[0], 200)
+        code, raw = self._req(
+            "POST", f"/api/gates/{gate.id}/approve", {"actor": "operator", "note": "ship it"}
+        )
+        self.assertEqual(code, 200, raw)
+
+        with (
+            mock.patch.object(self.db, "list_items", side_effect=AssertionError("rebuild")),
+            mock.patch.object(self.db, "list_events", side_effect=AssertionError("rebuild")),
+            mock.patch.object(FactoryAPI, "_gate_payload", side_effect=AssertionError("rebuild")),
+        ):
+            code, raw = self._req("GET", "/api/gates")
+            self.assertEqual(code, 200)
+            row = next(row for row in json.loads(raw)["gates"] if row["id"] == gate.id)
+            self.assertEqual(row["status"], "approved")
+            code, raw = self._req("GET", "/api/graph")
+            self.assertEqual(code, 200)
+            node = next(node for node in json.loads(raw)["nodes"] if node["id"] == item.id)
+            self.assertEqual(node["pending_gates"], [])
+
     def test_graph_exposes_machines_drain_and_ordered_critical_path(self) -> None:
         ids = []
         for title, estimate in (("A", 1.0), ("B", 2.0), ("C", 3.0)):
@@ -607,6 +656,9 @@ class APIServerTests(unittest.TestCase):
             code, _ = self._req("POST", "/api/dependencies", {"blocker_id": blocker, "blocked_id": blocked})
             self.assertEqual(code, 201)
         support = self.db.create_item(kind=ItemKind.MODEL, title="Support item", track="support")
+        # Direct DB seeds bypass the API write path, so publish them explicitly;
+        # a request never rebuilds the tick-refreshed snapshot.
+        self.api.refresh_board_snapshot()
 
         code, raw = self._req("GET", "/api/graph")
         self.assertEqual(code, 200)
@@ -751,6 +803,8 @@ class APIServerTests(unittest.TestCase):
         finally:
             raw_conn.close()
 
+        # Direct DB seeds bypass the API write path; publish them before reading.
+        self.api.refresh_board_snapshot()
         code, raw = self._req("GET", "/api/graph")
         self.assertEqual(code, 200)
         graph = json.loads(raw)
