@@ -232,7 +232,8 @@ def default_state_dir() -> Path:
 class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8420
-    # Seconds one health sweep is shared by every request; 0 disables caching.
+    # Accepted but ignored: the background supervisor publishes a health
+    # snapshot each tick; requests always serve it and ?fresh=1 forces a sweep.
     health_cache_s: float = 5.0
 
 

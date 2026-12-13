@@ -581,7 +581,8 @@ class FactoryRuntime:
     _stopping: threading.Event = field(init=False, default_factory=threading.Event)
     _last_discovery: float = field(init=False, default=0.0)
     _last_lease_sweep: float = field(init=False, default=0.0)
-    # Request-path health cache: one sweep shared for [server].health_cache_s.
+    # Request-path health cache: the last snapshot the background supervisor
+    # published; plain reads serve it as-is and ``?fresh=1`` forces a sweep.
     _health_lock: threading.Lock = field(init=False, default_factory=threading.Lock)
     _health_sweep: threading.Event | None = field(init=False, default=None)
     _health_error: BaseException | None = field(init=False, default=None)
@@ -3118,26 +3119,19 @@ class FactoryRuntime:
         )
 
     def health_snapshot_cached(self, *, fresh: bool = False) -> dict[str, Any]:
-        """The request path's health read: one sweep shared for ``[server].health_cache_s``.
+        """The request path's health read: the last published snapshot.
 
-        A concurrent caller joins the sweep already running instead of each
-        walking the store; ``fresh=True`` (``?fresh=1``) skips the TTL for a
-        human debugging.  Every copy stamps ``computed_at``/``computed_at_iso``
-        and its own ``cache_age_s``, so a reader can tell a shared snapshot from
-        a live one.  The live scheduler tick keeps calling ``health_snapshot``.
+        A plain read never sweeps.  It serves the snapshot the background
+        supervisor published on its last ``supervise_stalls`` tick (or the one
+        stored at startup), however old, stamped with ``computed_at``,
+        ``computed_at_iso`` and its own ``cache_age_s``.  ``fresh=True``
+        (``?fresh=1``) is the only path that sweeps here; concurrent callers
+        join that single sweep, and its result becomes the served snapshot.
         """
-        ttl = float(
-            getattr(getattr(self.cfg.app, "server", None), "health_cache_s", 5.0)
-        )
         while True:
             with self._health_lock:
-                stamp = time.monotonic()
-                if (
-                    not fresh
-                    and self._health_snap is not None
-                    and stamp - self._health_computed_mono < ttl
-                ):
-                    return self._health_copy(now=stamp)
+                if not fresh:
+                    return self._health_copy(now=time.monotonic())
                 event = self._health_sweep
                 if event is None:
                     event = self._health_sweep = threading.Event()
@@ -3154,10 +3148,7 @@ class FactoryRuntime:
             # That sweep failed before any snapshot existed; join the next one.
         try:
             snap = self.health_snapshot()
-            with self._health_lock:
-                self._health_snap = snap
-                self._health_computed_wall = time.time()
-                self._health_computed_mono = time.monotonic()
+            self._cache_health_snapshot(snap)
         except BaseException as exc:
             with self._health_lock:
                 self._health_error = exc
@@ -3167,6 +3158,19 @@ class FactoryRuntime:
                 self._health_sweep = None
             event.set()
         return self._health_copy(now=time.monotonic())
+
+    def _cache_health_snapshot(self, snap: dict[str, Any]) -> None:
+        with self._health_lock:
+            self._health_snap = snap
+            self._health_computed_wall = time.time()
+            self._health_computed_mono = time.monotonic()
+            self._health_error = None
+
+    def refresh_health_cache(self) -> dict[str, Any]:
+        """Sweep once and publish the result as the snapshot requests serve."""
+        snap = self.health_snapshot()
+        self._cache_health_snapshot(snap)
+        return snap
 
     def _health_copy(self, *, now: float) -> dict[str, Any]:
         snap = dict(self._health_snap or {})
@@ -3381,6 +3385,7 @@ class FactoryRuntime:
             )
         except Exception:  # noqa: BLE001 - the supervisor sweep must keep going
             logging.getLogger(__name__).exception("resolver sweep failed")
+        self._cache_health_snapshot(snap)
         return snap
 
     def reconcile_cluster(self) -> Any:
@@ -3396,6 +3401,11 @@ class FactoryRuntime:
             self._scheduled.pass_due()
         except Exception:  # noqa: BLE001 - the loop retries on its own cadence
             logging.getLogger(__name__).exception("scheduled startup pass failed")
+        # Warm the cache so the first request already has a snapshot to serve.
+        try:
+            self.refresh_health_cache()
+        except Exception:  # noqa: BLE001 - the loop retries on its own cadence
+            logging.getLogger(__name__).exception("health startup refresh failed")
         self._background.start()
 
     def stop_background_loops(self) -> None:
