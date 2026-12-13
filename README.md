@@ -275,6 +275,7 @@ Lane doc: [`recipes/liquidai/README.md`](recipes/liquidai/README.md).
 |:----------------------------------------------|:------|------------:|-------:|-------:|--------:|---------------------:|------:|---------------------:|---:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | liquidai-lfm3-1.7b-q4km-llamacpp | ✨🤏📜 | — | — | — | — | 1.10GB | — | /v1/chat/completions | 1 | [Model][LiquidAI/LFM3-1.7B-GGUF] |
 | zz-liquidai-lfm3-audio-2b-llamacpp | ✨🤏👂👄🎼📜 | — | — | — | — | 3.47GB + 0.57 mmproj | — | /v1/audio/transcriptions, /tts | 1 | [Model](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF) |
+| zz-liquidai-lfm3-1.7b-base-f16-llamacpp | 🤏📜 | 63.19 | 116.53 | 227.15 | 309.72 | 3.47GB | — | /v1/completions | 1 | [Model](https://huggingface.co/LiquidAI/LFM3-1.7B-Base) |
 
 * _Booted and measured 2026-11-07 at C1 137.51 ± 2.90 t/s on one slot; C2–C10 stay `—` because they time queuing, not concurrency._
 
