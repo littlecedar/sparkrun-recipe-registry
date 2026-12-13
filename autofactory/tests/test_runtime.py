@@ -591,16 +591,20 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
     def test_stale_conflict_error_never_settles_over_the_newer_run(self) -> None:
-        """A vN handler's CAS conflict must not preempt the vN+2 dispatch."""
+        """A vN handler's CAS conflict must not preempt the live newer dispatch."""
         item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        bumped = self.db.update_item(
+            item.id, expected_version=item.version, retry_count=1
+        )
+        newer_run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
 
         def stale_requeue(_it):
-            # The newer dispatch advanced the item twice while this turn ran.
-            bumped = self.db.update_item(
-                item.id, expected_version=item.version, retry_count=1
-            )
-            self.db.update_item(item.id, expected_version=bumped.version, retry_count=2)
-            raise ConflictError("CAS version mismatch on item: expected 2, actual 4")
+            raise ConflictError("CAS version mismatch on item")
 
         with mock.patch.object(self.rt, "_run_triage_turn") as turn:
             self.rt._run_guarded(stale_requeue, item)
@@ -610,10 +614,13 @@ class RuntimeTests(unittest.TestCase):
             (updated.stage, updated.status),
             (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.RUNNING),
         )
-        self.assertEqual(updated.version, item.version + 2)
+        self.assertEqual(updated.version, bumped.version)
+        self.assertEqual(self.db.get_stage_run(newer_run.id).finished_at, "")
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertFalse(self._events(item.id, "item.stale_turn_requeued"))
 
     def test_perf_requeue_conflict_returns_a_stale_result_and_never_requeues(self) -> None:
+        """perf.py's own stale retry result still settles as a requeue, not a strand."""
         root = self.tmp / "repo"
         recipe_rel = "recipes/explore/arm.yaml"
         (root / recipe_rel).parent.mkdir(parents=True)
@@ -664,10 +671,53 @@ class RuntimeTests(unittest.TestCase):
             )
         self.assertTrue(res.stale)
         self.assertFalse(res.deferred)
-        self.assertEqual(self.db.get_item(item.id).version, item.version + 2)
         with mock.patch.object(self.rt, "_begin_troubleshooting") as begin:
             self.rt._settle(item, res)
             begin.assert_not_called()
+        updated = self.db.get_item(item.id)
+        self.assertEqual(
+            (updated.stage, updated.status),
+            (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.QUEUED),
+        )
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertFalse(
+            [
+                run
+                for run in self.db.list_stage_runs(item_id=item.id)
+                if not run.finished_at
+            ]
+        )
+        self.assertEqual(len(self._events(item.id, "item.stale_turn_requeued")), 1)
+
+    def test_mid_turn_budget_write_requeues_the_stale_perf_turn(self) -> None:
+        """A spec write mid-turn bumps the version; the turn must not strand."""
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+
+        def budget_write_then_conflict(it):
+            self.db.set_item_budget(
+                it.id,
+                allowed_h=2.0,
+                allowed_usd=5.0,
+                actor="operator",
+                note="mid-turn",
+            )
+            # The handler's final write still carries the dispatched version.
+            self.db.update_item(it.id, expected_version=it.version, retry_count=1)
+
+        self.rt._run_guarded(budget_write_then_conflict, item)
+        updated = self.db.get_item(item.id)
+        self.assertEqual(
+            (updated.stage, updated.status),
+            (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.QUEUED),
+        )
+        self.assertEqual(updated.version, item.version + 2)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(self.db.list_active_leases(), [])
+        events = self._events(item.id, "item.stale_turn_requeued")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["dispatched_version"], item.version)
+        self.assertEqual(events[0].payload["current_version"], item.version + 1)
 
     def test_perf_max_retries_version_bump_still_enters_troubleshooting(self) -> None:
         """perf.py's max-retries branch bumps the version; _settle must still fail the item."""

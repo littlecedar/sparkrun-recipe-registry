@@ -146,6 +146,7 @@ class PerfStageResult:
     measured: bool = False
     deferred: bool = False
     stale: bool = False
+    origin_run_id: str = ""
     receipt: Receipt | None = None
     verdict: MeasuredVerdict | None = None
     execution: ExecutionResult | None = None
@@ -796,6 +797,7 @@ def run_perf_stage(
             item=db.get_item(item.id) or item,
             measured=False,
             stale=True,
+            origin_run_id=run.id,
             receipt=receipt,
             verdict=verdict,
             execution=exec_res,
