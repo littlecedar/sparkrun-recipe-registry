@@ -245,6 +245,17 @@ start while the queue is paused or inside this fence's own gap window. A refused
 recipe revision gate) marks the case `blocked` with the refusal; the first healthy probe
 closes it with the receipt.
 
+The guard is a detached job of the session that started it: it does not survive
+a workstation reboot or a logout. Re-arm it with
+
+    setsid nohup python3 -B tools/aneda-serve-guard.py \
+      --host red@<rank0> --host red@<rank1> --host red@<rank2> --host red@<rank3> \
+      --api http://<rank0>:8000/v1/models >> .scratch/anedafix/guard.out 2>&1 &
+
+`systemd-run --user --unit aneda-serve-guard --collect` with that argv is the
+durable form this workstation already uses for its scratch observer, and it
+re-arms across a reboot once the unit is enabled.
+
 ## Patch series integrated (image side)
 
 The image (see `recipes/ds4/Dockerfile.aneda-ds41f`) applies a tracked patch series over the
