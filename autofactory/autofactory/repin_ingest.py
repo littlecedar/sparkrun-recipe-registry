@@ -738,10 +738,23 @@ def reconcile_untriaged(
                 current = db.get_item(item.id) or item
                 updated = _spec(current)
                 repin_block = dict(updated.get("repin") or {})
-                repin_block["outcome"] = {**record, "verdict": "ship"}
-                updated["repin"] = repin_block
-                db.update_item(item.id, expected_version=current.version,
-                               spec=updated, actor=actor)
+                existing = (
+                    repin_block.get("outcome")
+                    if isinstance(repin_block.get("outcome"), dict)
+                    else {}
+                )
+                same = (
+                    existing.get("verdict") == "ship"
+                    and existing.get("note") == note
+                    and (existing.get("code") or "") == (outcome.code or "")
+                    and (existing.get("trigger") or {}).get("kind")
+                    == (trigger or {}).get("kind")
+                )
+                if not same:
+                    repin_block["outcome"] = {**record, "verdict": "ship"}
+                    updated["repin"] = repin_block
+                    db.update_item(item.id, expected_version=current.version,
+                                   spec=updated, actor=actor)
                 if gate is not None:
                     db.resolve_gate(
                         gate.id,
