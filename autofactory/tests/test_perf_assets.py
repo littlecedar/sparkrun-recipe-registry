@@ -70,6 +70,22 @@ class HeadAssetCheckerTests(unittest.TestCase):
             info.details["snapshot_path"].endswith(f"snapshots/{REVISION}")
         )
 
+    def test_repo_tier_selector_probes_the_bare_repo_snapshot(self) -> None:
+        item = Item(
+            id="item-selector-probe",
+            kind=ItemKind.MODEL,
+            title="selector probe",
+            model_repo="Aleph-Alpha/Kolibri-1.1:Mix-15.7G",
+            model_revision=REVISION,
+        )
+        info = self._checker("missing")(item)
+        self.assertEqual(info.details["model_repo"], "Aleph-Alpha/Kolibri-1.1")
+        self.assertTrue(
+            info.details["snapshot_path"].endswith(
+                f"models--Aleph-Alpha--Kolibri-1.1/snapshots/{REVISION}"
+            )
+        )
+
     def test_resident_snapshot_overrides_the_fit_download_hint(self) -> None:
         info = self._checker("ok")(self._item(needs_download=True))
         self.assertFalse(info.needs_download)
@@ -133,6 +149,24 @@ class HeadAssetCheckerTests(unittest.TestCase):
             f"model_revision: {REPIN_OLD_REVISION}\n",
             encoding="utf-8",
         )
+
+    def test_repin_resolution_strips_a_tier_selector_from_the_recipe_model(self) -> None:
+        from autofactory.runtime import _resolved_repin_model
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / RECIPE).parent.mkdir(parents=True)
+            (root / RECIPE).write_text(
+                "model: gradium/phonon-31m-en:Mix-15.7G\n"
+                f"model_revision: {REPIN_OLD_REVISION}\n",
+                encoding="utf-8",
+            )
+            cfg = SimpleNamespace(
+                fleet=self.fleet,
+                app=SimpleNamespace(paths=SimpleNamespace(repo_dir=str(root))),
+            )
+            resolved = _resolved_repin_model(cfg, self._repin_item())
+        self.assertEqual(resolved, ("gradium/phonon-31m-en", REPIN_NEW_REVISION))
 
     def test_blank_repin_card_probes_the_pin_pair_not_the_recipe_revision(self) -> None:
         with tempfile.TemporaryDirectory() as td:
