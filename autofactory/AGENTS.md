@@ -567,7 +567,12 @@ narrowest honest pair — `sparkrun status \| grep -qF -- /<name>.yaml` for heal
 probe that exits 0 only when the sweep itself succeeded and the recipe is absent. A fixed string on the
 recipe.s trailing `<name>.yaml` path component cannot match another arm of the same registry (a bare
 `@registry` prefix can; status prints paths, not refs), an unreadable sweep never reads as gone, and neither probe proves which ranks serve it,
-so a fence on a non-default cluster records its own `--cluster`/`-H` flags in both.
+so a fence on a non-default cluster records its own `--cluster`/`-H` flags in both. A record that
+also carries a `port` derives the endpoint pair instead — `curl -fsS --max-time 5
+http://<first fence host>:<port>/v1/models` for health, and the same probe for gone, which prints
+only when the endpoint answers. The endpoint is the evidence there because a keeper PID 1 keeps a
+dead serve's container `Up` with `RestartCount=0`; no port recorded keeps the status pair byte for
+byte.
 
 The recorded name and commands are amendable in place: `PATCH /api/fences/<id>` takes only `name`,
 `start_command`, `stop_command`, `gone_check`, `healthy_check` and `reason` (plus `actor`), refuses

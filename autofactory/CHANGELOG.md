@@ -9,6 +9,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- A recipe fence that records a `port` derives its evidence from the endpoint instead of the task
+  row: `curl -fsS --max-time 5 http://<first fence host>:<port>/v1/models` for health, and a gone
+  probe that prints `endpoint answers` (so the stop path sees a holder) and exits 0 silently only
+  when nothing answers. A keeper PID 1 keeps a dead serve's container `Up` and `RestartCount=0`, so
+  container state is never the evidence; a record without a port derives the status pair unchanged.
 - An interrupted gap open retries inside its live window instead of dying for the duration. A step
   whose ssh transport never answered (`SSHResult.no_probe`: exit 255, timeout — a deploy restart
   killing the in-flight command is the live case) records the failure with its attempt count and
