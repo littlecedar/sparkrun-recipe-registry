@@ -700,6 +700,11 @@ class ReconcileTests(unittest.TestCase):
         self.assertTrue(note.startswith("+6.00% at c1, above the 5% threshold"), note)
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
         self.assertEqual(self.db.get_gate(gate.id).details["recommendation"], "ship")
+        # A second tick re-reports the disposition without rewriting the card.
+        version = refreshed.version
+        second = reconcile_untriaged(self.db, apply=True, now=NOW + 60)
+        self.assertEqual(second["dispositions"][-1]["disposition"], "kept_measurement")
+        self.assertEqual(self.db.get_item(item.id).version, version)
 
     def test_a_repair_card_is_left_to_measure(self) -> None:
         finding = {
