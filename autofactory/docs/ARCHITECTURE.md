@@ -790,7 +790,7 @@ Unresolved gates (`status IN ('pending', 'deferred')`) block any stage advance (
 Operator configuration resides outside the tracked git tree in `~/.config/autofactory/` (overrideable via `AUTOFACTORY_CONFIG_DIR`) and fails closed on missing files, malformed TOML, unknown keys, wrong types, or unsafe paths:
 
 - **`config.toml`**:
-  - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`).
+  - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`), `health_cache_s` (default `5`; one health sweep is shared by every request for this many seconds, `0` disables it, and `?fresh=1` on `/api/status` or `/api/health` forces a live sweep).
   - `[paths]`: `repo_dir` (required existing directory), `state_dir` (default `~/.local/share/autofactory`; refused if inside `repo_dir`). Derived paths: `factory.db`, `workspaces/`, `receipts/`, `logs/`, `sessions/`.
   - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting,backlog,researching,authoring,verifying,updates,watch}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s; support defaults: backlog $0.25/300 s, researching $0.75/900 s, authoring $2/900 s, verifying $0.75/600 s; the updates review is $0.50 / 600 s).
   - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).
@@ -912,7 +912,7 @@ Both the board UI (`autofactory/webdjango/templates/` with assets in `autofactor
 
 | Domain | REST / SSE Endpoints | CLI Subcommands |
 |---|---|---|
-| Live status & stream | `GET /api/status`, `GET /api/events` (SSE; optional `entity_type` / `entity_id` filters) | `autofactory status [--watch] [--json]` |
+| Live status & stream | `GET /api/status` (`?fresh=1` recomputes the health sweep instead of serving the cached one), `GET /api/health` (same `fresh`), `GET /api/events` (SSE; optional `entity_type` / `entity_id` filters) | `autofactory status [--watch] [--json]` |
 | Queue & items | `GET/POST /api/items` (`?dismissed=1` opts past the dismissal filter), `GET/PATCH /api/items/{id}`, `POST /api/items/{id}/{retry,park,cancel,retest,promote,advance,reassess,dismiss,undismiss}`, `GET /api/shipped` (done items shipped in the last 7 days, newest first), `GET /api/gc/state`, `POST /api/gc/sweep` | `autofactory queue list\|add\|show\|priority\|retry\|park\|cancel\|promote\|advance\|reassess`, `autofactory gc status\|run [--dry-run]` |
 | Lane registry | `GET/POST /api/lanes` | Web UI lane picker (dirs under `paths.repo_dir/recipes/` ∪ registered lanes ∪ item lanes; `POST` scaffolds `recipes/<lane>/README.md`, never overwriting, and registers the name) |
 | Dependency & holder graph | `GET /api/graph` (single connected work graph: `source:discovery`/`source:operator`/`source:maintenance` nodes feeding their cards, `kind` on nodes and edges (`blocker` for dependency edges), nodes with `readiness` (`blocked`/`ready`/`shippable`)/`target_lane`/`critical_path`, leaf cards flowing into the `drain:shipped` **Shipped** drain; terminal `done`/`retired` items excluded), `POST/DELETE /api/dependencies` | `autofactory graph`, `autofactory queue deps add\|rm` |

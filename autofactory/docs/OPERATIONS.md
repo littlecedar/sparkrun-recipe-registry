@@ -21,6 +21,9 @@ Never commit cluster IPs, hostnames, or tokens to git. Create `~/.config/autofac
 [server]
 host = "127.0.0.1"
 port = 8420
+# Seconds one health sweep is shared by every /api/status and /api/health
+# request (0 disables; ?fresh=1 always recomputes).
+health_cache_s = 5
 
 [paths]
 repo_dir = "/absolute/path/to/sparkrun-recipe-registry"

@@ -139,7 +139,7 @@ _TROUBLESHOOTING_KEYS = frozenset(
         "dispatcher",
     }
 )
-_SERVER_KEYS = frozenset({"host", "port"})
+_SERVER_KEYS = frozenset({"host", "port", "health_cache_s"})
 _PATHS_KEYS = frozenset({"repo_dir", "state_dir"})
 _OMP_KEYS = frozenset({"binary", "default_model", "stages"})
 _OMP_STAGE_KEYS = frozenset({"model", "max_cost_usd", "max_time_s"})
@@ -232,6 +232,8 @@ def default_state_dir() -> Path:
 class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8420
+    # Seconds one health sweep is shared by every request; 0 disables caching.
+    health_cache_s: float = 5.0
 
 
 @dataclass(frozen=True)
@@ -914,6 +916,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
             _optional_str(server_tbl, "host", "127.0.0.1", "server"), "server.host"
         ),
         port=_optional_int(server_tbl, "port", 8420, "server", min_value=1, max_value=65535),
+        health_cache_s=_optional_float(
+            server_tbl, "health_cache_s", 5.0, "server", min_value=0.0
+        ),
     )
 
     paths_tbl = _require_table(data, "paths", "paths")

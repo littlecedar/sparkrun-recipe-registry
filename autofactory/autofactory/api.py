@@ -418,7 +418,7 @@ class FactoryAPI:
         review_trigger: Callable[[str, str, str], Any] | None = None,
         repo_dir: Path | None = None,
         log_path: Path | None = None,
-        health_provider: Callable[[], dict[str, Any]] | None = None,
+        health_provider: Callable[..., dict[str, Any]] | None = None,
         state_dir: Path | None = None,
         budget_store: budgets.BudgetStore | None = None,
         roles_store: roles.RolesStore | None = None,
@@ -991,10 +991,10 @@ class FactoryAPI:
     ) -> APIResponse:
         # ---- Status ----
         if method == "GET" and path == "/api/status":
-            return APIResponse(200, self.get_status())
+            return APIResponse(200, self.get_status(fresh=_flag(qs.get("fresh", [""])[0])))
 
         if method == "GET" and path == "/api/health":
-            return APIResponse(200, self.get_health())
+            return APIResponse(200, self.get_health(fresh=_flag(qs.get("fresh", [""])[0])))
 
         if method == "GET" and path == "/api/events/recent":
             try:
@@ -2695,7 +2695,7 @@ class FactoryAPI:
 
         return APIResponse(404, {"error": "not_found", "detail": f"unknown endpoint {method} {path}"})
 
-    def get_status(self) -> dict[str, Any]:
+    def get_status(self, *, fresh: bool = False) -> dict[str, Any]:
         items = self.db.list_items()
         stage_counts: dict[str, int] = {}
         status_counts: dict[str, int] = {}
@@ -2706,7 +2706,7 @@ class FactoryAPI:
             track_counts[it.track.value] += 1
         pending_gates = self.db.list_gates(status=GateStatus.PENDING)
         active_leases = self.db.list_active_leases()
-        health_snap = self.get_health()
+        health_snap = self.get_health(fresh=fresh)
         return {
             "generated_at": utc_now_iso(),
             "version": __version__,
@@ -2780,6 +2780,9 @@ class FactoryAPI:
                 "stuck_gates": len(health_snap["stuck_gates"]),
                 "support_queue_depth": health_snap["queue"]["support_depth"],
                 "queue_depth_alert": health_snap["queue"]["depth_alert"],
+                # Stamped by the cached provider; absent on a bare router.
+                "computed_at": health_snap.get("computed_at"),
+                "cache_age_s": health_snap.get("cache_age_s"),
             },
         }
 
@@ -2794,10 +2797,12 @@ class FactoryAPI:
             return False
         return state["status"] == "stop"
 
-    def get_health(self) -> dict[str, Any]:
+    def get_health(self, *, fresh: bool = False) -> dict[str, Any]:
         """Stalled runs, starved items, stuck gates, the worktree state, and supervisor actions."""
         if self._health_provider is not None:
-            snap = dict(self._health_provider())
+            snap = dict(
+                self._health_provider(fresh=fresh) if fresh else self._health_provider()
+            )
         else:
             cfg = SchedulerConfig()
             snap = health.snapshot(
