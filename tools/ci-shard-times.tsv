@@ -255,7 +255,7 @@ ms	tests	kind	unit
 554	16	module	tests.test_item_budget_gate
 443	28	module	tests.test_leases
 1608	4	module	tests.test_legacy_import
-101	1	module	tests.test_live_view
+393	8	module	tests.test_live_view
 11080	18	module	tests.test_logdaemon
 7072	12	class	tests.test_logdaemon.LogDaemonTests
 4374	6	class	tests.test_logdaemon.RunLogHeartbeatTests
