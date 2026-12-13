@@ -29,7 +29,11 @@ from autofactory.benchmarks.media import (
     run_media_smoke,
 )
 from autofactory.benchmarks.pooling import run_pooling_ladder
-from autofactory.benchmarks.receipts import MeasuredVerdict, record_verified_receipt
+from autofactory.benchmarks.receipts import (
+    MeasuredVerdict,
+    boot_failure_class,
+    record_verified_receipt,
+)
 from autofactory.benchmarks.throughput import measured_decode_tps, run_throughput_benchmark
 from autofactory.config import FleetConfig, NodeConfig
 from autofactory import gates, repin, security
@@ -597,6 +601,12 @@ def run_perf_stage(
         image_digest=resolved.get("digest", ""),
         model_revision=resolved.get("model_revision", "") or item.model_revision,
         ttr_s=ttr_s,
+        failure_class=boot_failure_class(
+            status=exec_res.status,
+            verdict=exec_res.watchdog.verdict if exec_res.watchdog is not None else "",
+            fatal_line=exec_res.fatal_line,
+            oom_verdict=exec_res.oom_verdict,
+        ),
         boot_verdict=boot_verdict,
         oom_verdict=exec_res.oom_verdict,
         runtime_name=runtime_name,

@@ -53,11 +53,77 @@ from .models import AutofactoryError
 from .ssh import SSHTransport
 
 SERVE_PATTERN = "dsgb10_rank|dsfront|tensorfold|llama-server|sglang|vllm|python3|python"
-# One shared fatal-evidence pattern: the in-container probe grep and the logging
-# daemon's streamed lines both use it.
-SERVE_FATAL_PATTERN = (
+
+
+@dataclass(frozen=True)
+class FatalLine:
+    """One fatal line an emitter writes, the class a receipt names it by, and its source."""
+
+    cls: str
+    pattern: str
+    source: str
+
+
+# The Aneda fatal vocabulary, one pattern per emitter line, each read out of the
+# emitter in ``source`` (plan step 1). Probe, log daemon and the receipt log scan
+# share it. Nothing here matches routine progress (`req.done`, stats, turn/batch,
+# prefill lines): only a terminal line or an exit the launcher propagates.
+ANEDA_FATAL_LINES: tuple[FatalLine, ...] = (
+    FatalLine(
+        "WatchdogAbort",
+        r"event=watchdog\.abort\b",
+        "aneda src/engine/server/cmd.cpp (Watchdog::Watchdog _exit(3))",
+    ),
+    FatalLine(
+        "LauncherRefusal",
+        r'msg="aneda-launcher: ',
+        "recipes/ds4/mods/aneda-launcher/launch.sh (refuse, exit 2)",
+    ),
+    FatalLine(
+        "ServeExited",
+        r"a serve process exited \(rc [1-9]\d*\)",
+        "recipes/ds4/mods/aneda-launcher/launch.sh (wait -n rc propagation)",
+    ),
+    FatalLine(
+        "Fatal",
+        r"\blevel=fatal\b",
+        "aneda src/engine/common/log.h + check.h die(), src/frontend/src/log.rs, "
+        "src/tools/vision/vision_encoder.py, launch.sh die()",
+    ),
+    FatalLine(
+        "Fatal",
+        r"traceback \(most recent call last\)",
+        "aneda engine/front Python traceback",
+    ),
+    FatalLine("EngineStart", r"\bNCCL\b", "aneda engine start (plan section 4)"),
+    FatalLine("EngineStart", r"\bCUDA error\b", "aneda engine start (plan section 4)"),
+    FatalLine(
+        "EngineStart",
+        r"\brank [0-9]+ .*\b(?:missing|timeout)\b",
+        "aneda rank rendezvous (plan section 4)",
+    ),
+)
+_ANEDA_FATAL_RES = tuple(
+    (entry, re.compile(entry.pattern, re.IGNORECASE)) for entry in ANEDA_FATAL_LINES
+)
+
+
+def fatal_line_match(text: str) -> FatalLine | None:
+    """The one Aneda vocabulary entry this line is fatal under, else None."""
+    for entry, compiled in _ANEDA_FATAL_RES:
+        if compiled.search(text):
+            return entry
+    return None
+
+
+# One shared fatal-evidence pattern: the in-container probe grep, the logging
+# daemon's streamed lines, and the receipt log scan all use it.
+_LEGACY_FATAL_PATTERN = (
     "traceback \\(most recent|notimplementederror|cuda error|received sigquit|"
     "killed|runtimeerror|assertionerror|segmentation fault|out of memory"
+)
+SERVE_FATAL_PATTERN = "|".join(
+    [entry.pattern for entry in ANEDA_FATAL_LINES] + [_LEGACY_FATAL_PATTERN]
 )
 SERVE_FATAL_RE = re.compile(SERVE_FATAL_PATTERN, re.IGNORECASE)
 PID_SKIP: tuple[str, ...] = ("pgrep", "boot-watchdog", '"sh -c"', '"sh -s"', "logprefix")

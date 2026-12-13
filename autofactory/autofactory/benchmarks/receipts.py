@@ -34,6 +34,79 @@ from typing import Any
 from autofactory.db import FactoryDB
 from autofactory.models import Receipt, utc_now_iso
 
+# The seven ways a boot fails, named from its own evidence (plan step 4). A
+# receipt written before the field existed carries the empty default.
+FAILURE_CLASSES = (
+    "launcher",
+    "staging",
+    "engine_start",
+    "watchdog_abort",
+    "readiness",
+    "steady_state",
+    "oom",
+)
+
+
+def receipt_failure_class(payload: dict[str, Any]) -> str:
+    """The receipt's failure class; ``""`` for a receipt written before the field."""
+    value = str(payload.get("failure_class") or "").strip()
+    if not value:
+        return ""
+    if value not in FAILURE_CLASSES:
+        raise ValueError(f"unknown receipt failure_class {value!r}")
+    return value
+
+
+def boot_failure_class(
+    *,
+    status: str = "",
+    verdict: str = "",
+    fatal_line: str = "",
+    oom_verdict: str = "",
+) -> str:
+    """The seven-way class for one boot's evidence, ``""`` when it did not fail."""
+    text = str(fatal_line or "")
+    lowered = text.lower()
+    if str(oom_verdict or "") not in {"", "unknown", "clean"} or "out of memory" in lowered:
+        return "oom"
+    if "watchdog.abort" in text:
+        return "watchdog_abort"
+    if (
+        verdict == "launcher_exited"
+        or "aneda-launcher:" in text
+        or "serve process exited" in text
+    ):
+        return "launcher"
+    if verdict in {"timeout", "stalled"} or status == "appear_timeout":
+        return "readiness"
+    if status in {"boot_failed", "watchdog_failed"}:
+        return "steady_state" if text else "engine_start"
+    if status in {
+        "preflight_failed",
+        "staging_failed",
+        "claim_busy",
+        "placement_refused",
+        "slots_insufficient",
+        "cache_unhealthy",
+        "guardrail_failed",
+        "port_conflict",
+        "daemon_down",
+        "daemon_unreadable",
+        "claim_error",
+    }:
+        return "staging"
+    if status in {"job_died", "callback_error"} or verdict == "dead":
+        return "steady_state"
+    return ""
+
+
+def _existing_receipt(receipt_dir: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads((receipt_dir / "receipt.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
 
 @dataclass(frozen=True)
 class MeasuredVerdict:
@@ -295,6 +368,7 @@ def evaluate_measured(
 
 def write_receipt_json(receipt_dir: Path, payload: dict[str, Any]) -> Path:
     """Atomically write ``receipt.json`` into ``receipt_dir`` via tmp + ``os.replace``."""
+    receipt_failure_class(payload)
     receipt_dir.mkdir(parents=True, exist_ok=True)
     target = receipt_dir / "receipt.json"
     tmp = receipt_dir / f".receipt.json.tmp.{os.getpid()}"
@@ -321,6 +395,8 @@ def record_verified_receipt(
     image_digest: str = "",
     model_revision: str = "",
     ttr_s: float | None = None,
+    failure_class: str = "",
+    rendered_argv: dict[str, Any] | None = None,
     throughput: dict[str, Any] | None = None,
     quality: dict[str, Any] | None = None,
     metrics_status: dict[str, Any] | None = None,
@@ -330,6 +406,8 @@ def record_verified_receipt(
     actor: str = "perf",
 ) -> tuple[Receipt, MeasuredVerdict, Path]:
     """Evaluate field predicates, write atomic ``receipt.json``, and persist into SQLite."""
+    failure_class = receipt_failure_class({"failure_class": failure_class})
+    prior = _existing_receipt(receipt_dir)
     metrics = dict(metrics_status or {})
     oom_no_source_reason = ""
     if oom_verdict == "unknown" and not has_oom_source(runtime_name):
@@ -380,6 +458,10 @@ def record_verified_receipt(
         "image_digest": image_digest,
         "model_revision": model_revision,
         "ttr_s": ttr_s,
+        "failure_class": failure_class,
+        # The pre-launch write records the argv; the final receipt keeps it.
+        "rendered_argv": rendered_argv or prior.get("rendered_argv") or {},
+        "argv_differences": list(prior.get("argv_differences") or []),
         "boot_verdict": boot_verdict,
         "oom_verdict": oom_verdict,
         "oom_no_source_reason": oom_no_source_reason,

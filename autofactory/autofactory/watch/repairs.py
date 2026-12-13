@@ -9,8 +9,11 @@ refusal returns the reason instead of acting on a guess.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+from pathlib import Path
 from typing import Any
 
+from autofactory.logs import tail_capped
 from autofactory.models import (
     TERMINAL_STAGES,
     ConflictError,
@@ -21,7 +24,13 @@ from autofactory.models import (
 from autofactory.watch.detectors import Finding
 from autofactory.watch.evidence import epoch
 
-REPAIRS = ("requeue_item", "fail_dead_run", "clear_orphan_lease", "fail_cadence")
+REPAIRS = (
+    "requeue_item",
+    "fail_dead_run",
+    "fail_fatal_run",
+    "clear_orphan_lease",
+    "fail_cadence",
+)
 
 
 @dataclass(frozen=True)
@@ -211,6 +220,94 @@ def fail_cadence(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairR
     return RepairResult("fail_cadence", True, detail)
 
 
+def _stamp_receipt(run_dir: str, *, line: str, offset: Any) -> None:
+    """Record the fatal evidence in a receipt already on disk; never creates one."""
+    from autofactory.benchmarks.receipts import (
+        boot_failure_class,
+        receipt_failure_class,
+        write_receipt_json,
+    )
+
+    path = Path(run_dir) / "receipt.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(payload, dict):
+        return
+    payload["fatal_line"] = line
+    payload["fatal_offset"] = offset
+    try:
+        known = receipt_failure_class(payload)
+    except ValueError:
+        known = ""
+    if not known:
+        payload["failure_class"] = boot_failure_class(fatal_line=line)
+    try:
+        write_receipt_json(Path(run_dir), payload)
+    except OSError:
+        return
+
+
+def fail_fatal_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairResult:
+    """Fail an open run on a fatal line in its own log; nothing is booted or stopped.
+
+    The line and its byte offset go into the run's failure text and, when a
+    receipt is already on disk, into its failure class. A second pass refuses:
+    the run is no longer open, so the repair is idempotent.
+    """
+    run_id = str(finding.evidence.get("run_id") or "")
+    line = str(finding.evidence.get("line") or "").strip()
+    if not line:
+        return _refuse("fail_fatal_run", f"finding on {run_id or '?'} carries no fatal line")
+    run = next(
+        (row for row in snapshot.get("runs", []) if str(row.get("id") or "") == run_id), None
+    )
+    getter = getattr(db, "get_stage_run", None)
+    current = getter(run_id) if callable(getter) else None
+    if (
+        run is None
+        or run.get("finished_at")
+        or (current is not None and current.finished_at)
+    ):
+        return _refuse("fail_fatal_run", f"run {run_id} is not open")
+    artifact = str(finding.evidence.get("artifact") or "")
+    offset = finding.evidence.get("offset")
+    where = f"{artifact}+{offset}" if artifact else f"offset {offset}"
+    reason = tail_capped(f"fatal line at {where}: {line}", max_lines=4, max_chars=2000)
+    item_id = str(run.get("item_id") or "")
+    db.finish_stage_run(
+        run_id,
+        status="failed",
+        error_class="watch_fatal_line",
+        error_detail=reason,
+        actor="watch",
+    )
+    logs = snapshot.get("logs") if isinstance(snapshot.get("logs"), dict) else {}
+    run_dir = str(((logs.get("runs") or {}).get(run_id) or {}).get("path") or "")
+    if run_dir:
+        _stamp_receipt(run_dir, line=line, offset=offset)
+    item = _item_row(snapshot, item_id)
+    if (
+        item is not None
+        and str(item.get("status")) == "running"
+        and str(item.get("stage")) not in TERMINAL_STAGES
+    ):
+        try:
+            db.transition_item(
+                item_id,
+                to_stage=Stage(str(item.get("stage"))),
+                to_status=ItemStatus.QUEUED,
+                actor="watch",
+                reason=f"watch: run {run_id} carried a fatal line; re-queued at {item.get('stage')}",
+            )
+        except (ConflictError, InvalidTransitionError):
+            pass
+    detail = f"run {run_id} failed on a fatal line: {line[:300]}"
+    _record(db, finding, "fail_fatal_run", detail)
+    return RepairResult("fail_fatal_run", True, detail)
+
+
 def apply_allowlist(
     db: Any, finding: Finding, snapshot: dict[str, Any]
 ) -> RepairResult | None:
@@ -219,6 +316,8 @@ def apply_allowlist(
         return requeue_item(db, finding, snapshot)
     if finding.detector == "dead_run" and finding.state == "open":
         return fail_dead_run(db, finding, snapshot)
+    if finding.detector == "log_run_fatal" and finding.state == "open":
+        return fail_fatal_run(db, finding, snapshot)
     if finding.detector == "orphan_lease":
         return clear_orphan_lease(db, finding, snapshot)
     if finding.detector == "cadence_broken":
