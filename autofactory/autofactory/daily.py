@@ -1,4 +1,4 @@
-"""One UTC day of factory work: money, ships, re-pins, failures, gates, boots.
+"""One UTC day of factory work: money, ships, re-pins, security re-pins, failures, gates, boots.
 
 Read-only by construction: every number is a stored record read through an
 existing accessor, the money total is ``spend.budget_state`` (one computation,
@@ -87,6 +87,7 @@ def report(
         "money": _money(db, budget_store, runs, day_start, day_end, anchor),
         "ships": ships,
         "repins": _repins(db, items, ships),
+        "security": _security(items, ships),
         "failures": _failures(runs, db.list_watch_findings(), day_start, day_end),
         "gates": _gates(db, day_start, day_end),
         "boots": _boots(db, day_start, day_end),
@@ -306,6 +307,70 @@ def _repins(db: Any, items: list[Any], ships: list[dict[str, Any]]) -> dict[str,
         item = by_id.get(ship["item_id"])
         if item is not None:
             rows.append(_repin_row(db, item, ship))
+    return {"rows": rows}
+
+
+# ---------------------------------------------------------------------------
+# Security re-pins
+# ---------------------------------------------------------------------------
+
+
+def _cve_rows(block: dict[str, Any]) -> list[dict[str, Any]]:
+    """The verified CVEs the ship recorded; an unverified claim has no entry."""
+    rows = []
+    for entry in block.get("evidence") or []:
+        if not isinstance(entry, dict) or not str(entry.get("cve") or "").strip():
+            continue
+        rows.append(
+            {
+                "id": str(entry["cve"]),
+                "cvss": entry.get("cvss"),
+                "kev": bool(entry.get("kev")),
+            }
+        )
+    return rows
+
+
+def _security(items: list[Any], ships: list[dict[str, Any]]) -> dict[str, Any]:
+    """Security-tolerated re-pins: the recorded regression block is the evidence.
+
+    The ship writes ``spec.security`` from the verified block, so a declared but
+    unverified CVE never carries a ``regression`` block and never appears here.
+    """
+    by_id = {item.id: item for item in items}
+    rows = []
+    for ship in ships:
+        item = by_id.get(ship["item_id"])
+        if item is None:
+            continue
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        block = spec.get("security") if isinstance(spec.get("security"), dict) else {}
+        regression = (
+            block.get("regression") if isinstance(block.get("regression"), dict) else None
+        )
+        if regression is None:
+            continue
+        retest = spec.get("retest") if isinstance(spec.get("retest"), dict) else {}
+        rows.append(
+            {
+                "item_id": item.id,
+                "title": item.title,
+                "recipe_path": str(retest.get("original") or item.recipe_path),
+                "pin": regression.get("pin") or repin.pin_of(item),
+                "cves": _cve_rows(block),
+                "max_cvss": block.get("max_cvss"),
+                "kev": bool(block.get("kev")),
+                "metric": str(regression.get("metric") or ""),
+                "cell": str(regression.get("cell") or ""),
+                "measured": regression.get("measured"),
+                "baseline": regression.get("baseline"),
+                "delta_pct": regression.get("delta_pct"),
+                "tolerated_pct": regression.get("tolerated_pct"),
+                "receipt_id": str(regression.get("receipt_id") or ""),
+                "pr_number": regression.get("pr_number") or ship["pr_number"],
+                "shipped_at": ship["shipped_at"],
+            }
+        )
     return {"rows": rows}
 
 

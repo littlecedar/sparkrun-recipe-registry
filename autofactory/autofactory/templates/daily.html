@@ -83,6 +83,24 @@
 </section>
 
 <section>
+  <h3>Security re-pins</h3>
+  {% for row in report.security.rows %}
+  <div class="field">
+    <span class="field-label"><a href="/board/items/{{ row.item_id }}/detail/">{{ row.title }}</a></span>
+    <span class="field-value">
+      {% if row.pin %}{{ row.pin.field }}: {{ row.pin.from }} → {{ row.pin.to }} · {% endif %}{{ row.recipe_path }} · PR #{{ row.pr_number }}{% if row.receipt_id %} · receipt <a href="{% url 'board_receipts' %}">{{ row.receipt_id }}</a>{% endif %}
+    </span>
+  </div>
+  <p class="meta">
+    {% for cve in row.cves %}{{ cve.id }}{% if cve.cvss %} CVSS {{ cve.cvss }}{% endif %}{% if cve.kev %} KEV{% endif %}{% if not forloop.last %} · {% endif %}{% endfor %}
+    · {{ row.metric }} {{ row.cell }}: {{ row.measured }} vs {{ row.baseline }} ({{ row.delta_pct }}% within a {{ row.tolerated_pct }}% band) · shipped {{ row.shipped_at }}
+  </p>
+  {% empty %}
+  <p class="meta">No security-tolerated regression was shipped on this day.</p>
+  {% endfor %}
+</section>
+
+<section>
   <h3>Failures</h3>
   {% if not report.failures.runs and not report.failures.findings %}
   <p class="meta">No failed run and no watch finding was recorded.</p>

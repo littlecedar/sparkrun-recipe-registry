@@ -223,6 +223,32 @@ class DailyFixture(unittest.TestCase):
             },
         )
 
+    def _security_item(self, *, security: dict | None = None):
+        """A re-pin card whose workspace probe is ``zz-``; the shipped path is the original."""
+        spec: dict = {
+            "updates": {
+                "deterministic": {
+                    "proposed_change": {
+                        "field": "container",
+                        "from": OLD_REF,
+                        "to": NEW_REF,
+                    }
+                }
+            },
+            "retest": {
+                "original": "recipes/3d/arm.yaml",
+                "pin": {"field": "container", "from": OLD_REF, "to": NEW_REF},
+            },
+        }
+        if security is not None:
+            spec["security"] = security
+        return self._item(
+            kind="repin",
+            title="security re-pin",
+            recipe_path="recipes/3d/zz-arm-retest.yaml",
+            spec=spec,
+        )
+
     def _finding(self, key: str, detector: str, severity: str, first_seen: str, last_seen: str | None = None):
         self.db.upsert_watch_finding(
             key=key,
@@ -397,6 +423,41 @@ class DailyReportTests(DailyFixture):
             )
         self._merge_job(item)
         self.assertEqual(self._report()["repins"]["rows"][0]["decision"], "")
+
+    def test_declared_but_unverified_cve_never_appears_as_a_security_ship(self) -> None:
+        declared_only = self._security_item(security={"cves": ["CVE-2026-2222"]})
+        self._merge_job(declared_only, number=401)
+        partial = self._security_item(
+            security={
+                "cves": ["CVE-2026-1111", "CVE-2026-2222"],
+                "max_cvss": 9.8,
+                "kev": False,
+                "evidence": [
+                    {
+                        "cve": "CVE-2026-1111",
+                        "cvss": 9.8,
+                        "kev": False,
+                        "source": "https://api.github.com/advisories",
+                        "fetched_at": f"{DAY.isoformat()}T09:00:00.000000Z",
+                    }
+                ],
+                "regression": {
+                    "pin": {"field": "container", "from": OLD_REF, "to": NEW_REF},
+                    "metric": "decode",
+                    "cell": "tg128",
+                    "measured": 100.0,
+                    "baseline": 110.0,
+                    "delta_pct": 9.09,
+                    "tolerated_pct": 12.0,
+                    "receipt_id": "rcpt-sec",
+                    "pr_number": 402,
+                },
+            }
+        )
+        self._merge_job(partial, number=402)
+        rows = self._report()["security"]["rows"]
+        self.assertEqual([row["item_id"] for row in rows], [partial.id])
+        self.assertEqual([cve["id"] for cve in rows[0]["cves"]], ["CVE-2026-1111"])
 
     def test_failed_runs_group_by_stage_and_class_and_cap(self) -> None:
         item = self._item()
@@ -592,6 +653,60 @@ class DailyPageTests(DailyFixture):
         self._merge_job(item)
         html = self._page(f"?date={DAY.isoformat()}")
         self.assertIn("no ship decision is recorded for this item", html)
+
+    def test_security_tolerated_ship_renders_one_row_with_cves_cvss_kev_band_and_receipt(self) -> None:
+        item = self._security_item(
+            security={
+                "cves": ["CVE-2026-1111"],
+                "max_cvss": 9.8,
+                "kev": True,
+                "evidence": [
+                    {
+                        "cve": "CVE-2026-1111",
+                        "cvss": 9.8,
+                        "kev": True,
+                        "source": "https://api.github.com/advisories",
+                        "fetched_at": f"{DAY.isoformat()}T09:00:00.000000Z",
+                    }
+                ],
+                "regression": {
+                    "pin": {"field": "container", "from": OLD_REF, "to": NEW_REF},
+                    "metric": "decode",
+                    "cell": "tg128",
+                    "measured": 100.0,
+                    "baseline": 110.0,
+                    "delta_pct": 9.09,
+                    "tolerated_pct": 12.0,
+                    "receipt_id": "rcpt-sec",
+                    "pr_number": 399,
+                },
+            }
+        )
+        self._merge_job(item)
+        rows = self._report()["security"]["rows"]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["recipe_path"], "recipes/3d/arm.yaml")
+        self.assertEqual(row["cves"], [{"id": "CVE-2026-1111", "cvss": 9.8, "kev": True}])
+        self.assertEqual(row["max_cvss"], 9.8)
+        self.assertTrue(row["kev"])
+        self.assertEqual(row["tolerated_pct"], 12.0)
+        self.assertEqual(row["receipt_id"], "rcpt-sec")
+        self.assertEqual(row["shipped_at"], f"{DAY.isoformat()}T19:45:00.000000Z")
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("Security re-pins", html)
+        self.assertIn("CVE-2026-1111 CVSS 9.8 KEV", html)
+        self.assertIn("within a 12.0% band", html)
+        self.assertIn("rcpt-sec", html)
+        self.assertIn("recipes/3d/arm.yaml", html)
+        self.assertNotIn("zz-arm-retest", html)
+
+    def test_day_without_a_security_tolerated_ship_renders_the_sentence(self) -> None:
+        item = self._repin_item()
+        self._merge_job(item)
+        self.assertEqual(self._report()["security"]["rows"], [])
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("No security-tolerated regression was shipped on this day.", html)
 
     def test_failures_and_gates_and_boots_render(self) -> None:
         item = self._item(title="failing card")
