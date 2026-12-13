@@ -42,13 +42,13 @@ RECIPE = (REPO_ROOT / "recipes" / "explore"
           / "mellum2.1-12b-a2.5b-q4km-thinking-llamacpp.yaml")
 
 # The GGUF sibling of the lane's bf16 arm. Revision read from the Hub 2026-10-16
-# (attic/explore/MELLUM-21.md §5) and moved 2026-11-07 to 4159d684 with the whole
-# family — that revision's shipped quants are byte-identical at blob level and it
-# adds the MTP BF16/draft GGUFs; `general.architecture = mellum` re-verified by
-# a Range-read of the Q4_K_M header 2026-10-17 (mad-science/LLAMACPP-GGUF.md §2).
+# (attic/explore/MELLUM-21.md §5), moved 2026-11-07 to 4159d684 and re-pinned
+# 2026-12-11 to 42f68c5f: only README.md changed, the Q4_K_M blob is byte-identical
+# (ABBA receipt in recipes/explore/README.md). `general.architecture = mellum`
+# re-verified by a Q4_K_M header Range-read 2026-10-17 (LLAMACPP-GGUF.md §2).
 MODEL = "JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF"
 QUANT = "Q4_K_M"
-MODEL_REVISION = "4159d684ffdb09ba89dc2a58feb3e75c54eef036"
+MODEL_REVISION = "42f68c5f53975b7b88bd6dca61161ae88dc3c149"
 
 # Tag AND digest: `b10549-cu131` is what the digest contains, `:latest` is the
 # same bytes today and not tomorrow.
