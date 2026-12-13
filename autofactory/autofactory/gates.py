@@ -1469,3 +1469,151 @@ def reclassify_pending_gates(
         counts["failed"],
     )
     return report
+
+
+# ---------------------------------------------------------------------------
+# Awaiting-approval placement: the partition the board pages and the live nav
+# counts share.  Keeping it here lets ``FactoryAPI.get_status`` count the same
+# buckets the pages render without a second item scan.
+# ---------------------------------------------------------------------------
+
+AWAITING_STATUS = "awaiting_approval"
+RETIRED_SUPPORT_STATUSES = frozenset({"retired"})
+
+
+def _gate_class(gate: dict[str, Any]) -> str:
+    explicit = str(gate.get("class") or gate.get("support_class") or "")
+    if explicit in {"owner", "technical"}:
+        return explicit
+    return classify_gate(gate)
+
+
+def _gate_state(gate: dict[str, Any]) -> str:
+    explicit = str(gate.get("state") or "")
+    if explicit:
+        return explicit
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    handling = (
+        details.get("agent_handling")
+        if isinstance(details.get("agent_handling"), dict)
+        else {}
+    )
+    return str(handling.get("state") or gate.get("status") or "")
+
+
+def _support_of(gate: dict[str, Any]) -> dict[str, Any]:
+    support = gate.get("support_item")
+    return support if isinstance(support, dict) else {}
+
+
+def _support_live(gate: dict[str, Any]) -> bool:
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    handling = (
+        details.get("agent_handling")
+        if isinstance(details.get("agent_handling"), dict)
+        else {}
+    )
+    support = _support_of(gate)
+    support_id = str(
+        support.get("id")
+        or handling.get("support_item_id")
+        or gate.get("support_item_id")
+        or ""
+    )
+    if not support_id:
+        return False
+    if support:
+        return str(support.get("status") or "") not in RETIRED_SUPPORT_STATUSES
+    return True
+
+
+def _support_retired(gate: dict[str, Any]) -> bool:
+    support = _support_of(gate)
+    return bool(support) and str(support.get("status") or "") == "retired"
+
+
+def _owner_handled_gate(gate: dict[str, Any]) -> bool:
+    if _gate_class(gate) != "owner" or _support_retired(gate):
+        return False
+    return _support_live(gate) or _gate_state(gate) in {"active", "waiting"}
+
+
+def placement_buckets(
+    items: list[dict[str, Any]], gates: list[dict[str, Any]]
+) -> dict[str, list[dict[str, Any]]]:
+    """Partition every awaiting-approval item into exactly one page bucket."""
+    from autofactory.webdjango.cards import actionable_owner_gate
+
+    by_item: dict[str, list[dict[str, Any]]] = {}
+    for gate in gates:
+        if isinstance(gate, dict) and gate.get("item_id"):
+            by_item.setdefault(str(gate["item_id"]), []).append(gate)
+    buckets: dict[str, list[dict[str, Any]]] = {
+        "waiting": [],
+        "handled": [],
+        "technical": [],
+        "repair": [],
+    }
+    for item in items:
+        if not isinstance(item, dict) or str(item.get("status") or "") != AWAITING_STATUS:
+            continue
+        live = [
+            gate
+            for gate in by_item.get(str(item.get("id")), [])
+            if str(gate.get("status") or "") in {"pending", "deferred"}
+        ]
+        waiting = [
+            gate
+            for gate in live
+            if _gate_class(gate) == "owner"
+            and str(gate.get("status") or "") == "pending"
+            and actionable_owner_gate(gate)
+        ]
+        handled = [
+            gate for gate in live if gate not in waiting and _owner_handled_gate(gate)
+        ]
+        technical = [
+            gate
+            for gate in live
+            if gate not in waiting
+            and gate not in handled
+            and (
+                _gate_class(gate) == "technical"
+                or gate_tier(gate) >= 3
+                or _gate_state(gate) == "escalated"
+            )
+        ]
+        entry = {"item": item, "gates": live}
+        if waiting:
+            buckets["waiting"].extend({**entry, "gate": gate} for gate in waiting)
+        elif handled:
+            buckets["handled"].extend({**entry, "gate": gate} for gate in handled)
+        elif technical:
+            buckets["technical"].extend({**entry, "gate": gate} for gate in technical)
+        else:
+            buckets["repair"].append({**entry, "gate": None})
+    awaiting_ids = {
+        str(entry["item"].get("id"))
+        for entries in buckets.values()
+        for entry in entries
+    }
+    for item_id, item_gates in by_item.items():
+        if item_id in awaiting_ids:
+            continue
+        for gate in item_gates:
+            if (
+                str(gate.get("status") or "") in {"pending", "deferred"}
+                and _owner_handled_gate(gate)
+                and not actionable_owner_gate(gate)
+            ):
+                item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
+                buckets["handled"].append(
+                    {
+                        "item": item
+                        or {"id": item_id, "title": gate.get("item_title") or item_id},
+                        "gate": gate,
+                        "gates": item_gates,
+                    }
+                )
+                break
+    return buckets

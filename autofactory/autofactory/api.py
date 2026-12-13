@@ -2794,6 +2794,44 @@ class FactoryAPI:
             total_items += n
             if row["track"] == Track.SUPPORT.value and row["status"] == ItemStatus.RUNNING.value:
                 support_inflight += n
+        pending_gates = self.db.list_gates(status=GateStatus.PENDING)
+        deferred_gates = self.db.list_gates(status=GateStatus.DEFERRED)
+        open_gates = [*pending_gates, *deferred_gates]
+        # Resolve only the ids the dead-gate filter reads: each open gate's own
+        # item and its delegated support holder, never the full item list.
+        by_id = self.db.get_items_by_id(
+            [gate.item_id for gate in open_gates]
+            + [gates.support_item_id(gate) for gate in open_gates]
+        )
+
+        def dead(gate: Any) -> bool:
+            """A pending gate whose item or support holder is already retired."""
+            item = by_id.get(gate.item_id)
+            if item is not None and (
+                item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED
+            ):
+                return True
+            holder_id = gates.support_item_id(gate)
+            if not holder_id:
+                return False
+            holder = by_id.get(holder_id)
+            return holder is None or (
+                holder.stage is Stage.RETIRED or holder.status is ItemStatus.RETIRED
+            )
+
+        placeholder_buckets = gates.placement_buckets(
+            [
+                item.to_dict()
+                for item in self.db.list_items(status=ItemStatus.AWAITING_APPROVAL)
+            ],
+            [gate.to_dict() for gate in open_gates if not dead(gate)],
+        )
+        gate_count = (
+            len(placeholder_buckets["waiting"])
+            + len(placeholder_buckets["handled"])
+            + len(placeholder_buckets["repair"])
+        )
+        support_count = len(placeholder_buckets["technical"])
         health_snap = self.get_health(fresh=fresh)
         lease_count, fence_count = self.db.lease_counts()
         return {
@@ -2842,6 +2880,9 @@ class FactoryAPI:
             # which is finite, so the board can say so instead of implying "unlimited".
             "budgets_configured": self.budgets_configured,
             "total_items": total_items,
+            "gate_count": gate_count,
+            "discovery_count": stage_counts.get("discovery", 0),
+            "support_count": support_count,
             "shipped_recent": self.db.count_shipped(),
             "by_stage": stage_counts,
             "by_status": status_counts,

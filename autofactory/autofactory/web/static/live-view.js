@@ -255,23 +255,31 @@ export function refreshLive() {
     setLivePaused(true);
     return;
   }
-  fetch(location.pathname + location.search, { headers: { Accept: "text/html" } })
-    .then((response) => (response.ok ? response.text() : Promise.reject(new Error("http"))))
-    .then((html) => {
+  const target = location.pathname + location.search;
+  fetch("/board/live/?url=" + encodeURIComponent(target), {
+    headers: { Accept: "application/json" },
+  })
+    .then((response) => (response.ok ? response.json() : Promise.reject(new Error("http"))))
+    .then((payload) => {
       // The operator can type while the fetch is in flight; check again before destroying it.
       if (hasUnsavedInput(document)) {
         setLivePaused(true);
         return;
       }
       setLivePaused(false);
+      const fragments = (payload && payload.fragments) || {};
       const active = document.activeElement;
       const activeLive = active && active.closest ? active.closest("[data-live]") : null;
       const focus = activeLive ? captureFocus(active, activeLive) : null;
       const scrollX = window.scrollX;
       const scrollY = window.scrollY;
-      const parsed = new DOMParser().parseFromString(html, "text/html");
+      const parsed = new DOMParser().parseFromString(
+        Object.values(fragments).join(""),
+        "text/html",
+      );
       let focusRoot = null;
       for (const current of document.querySelectorAll("[data-live]")) {
+        if (!Object.prototype.hasOwnProperty.call(fragments, current.id)) continue;
         const next = parsed.getElementById(current.id);
         if (!next) continue;
         if (current === activeLive) focusRoot = next;

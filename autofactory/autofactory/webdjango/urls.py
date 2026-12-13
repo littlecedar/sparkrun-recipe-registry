@@ -17,6 +17,7 @@ urlpatterns = [
     path("healthz", views.healthz, name="healthz"),
     path("admin/", admin.site.urls),
     path("board/", views.board, name="board"),
+    path("board/live/", views.board_live, name="board_live"),
     path("board/activity/", views.activity_page, name="board_activity"),
     path("board/gates/", views.gates_page, name="board_gates"),
     path("board/budget/", views.budget_page, name="board_budget"),
