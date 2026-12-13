@@ -102,7 +102,6 @@ from autofactory.pipeline.discovery import (
 )
 from autofactory.pipeline.fit import run_fit_stage
 from autofactory.pipeline.inclusion import (
-    RETEST_CAP,
     apply_inclusion_decision,
     retests_consumed,
     run_inclusion_assessment,
@@ -658,6 +657,9 @@ class FactoryRuntime:
             spend_store=self.budget_store,
             intake=getattr(scheduler_cfg, "intake", None),
             repin_limits=getattr(scheduler_cfg, "repin", None),
+            retest_allowance_fn=lambda: int(
+                self.budget_store.retest_allowance()["value"]
+            ),
             repair_batch=getattr(scheduler_cfg, "repair_batch", None),
             intake_repo_dir=Path(self.cfg.app.paths.repo_dir),
             intake_usable_nodes=sum(
@@ -2093,11 +2095,13 @@ class FactoryRuntime:
                     item,
                     repo_dir=self.cfg.app.paths.repo_dir,
                     transcript_dir=self._sessions("inclusion"),
+                    retest_allowance=int(self.budget_store.retest_allowance()["value"]),
                 )
             decision = str(auto["payload"].get("recommendation") or "")
         if decision == "retest":
-            if retests_consumed(self.db, item.id) >= RETEST_CAP:
-                # The one-retest budget is spent: reassess on the fresh receipt and
+            allowance = int(self.budget_store.retest_allowance()["value"])
+            if retests_consumed(self.db, item.id) >= allowance:
+                # The budget row is spent: reassess on the fresh receipt and
                 # let only an explicit ship/retire decision close the gate.
                 return run_inclusion_assessment(
                     self.db,
@@ -2105,7 +2109,7 @@ class FactoryRuntime:
                     item,
                     repo_dir=self.cfg.app.paths.repo_dir,
                     transcript_dir=self._sessions("inclusion"),
-                    retest_allowed=False,
+                    retest_allowance=allowance,
                 )
             return self.db.transition_item(
                 item.id,

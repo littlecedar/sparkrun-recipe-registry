@@ -442,7 +442,7 @@ TRACK_TRANSITIONS: dict[Track, dict[Stage, frozenset[Stage]]] = {
             {Stage.INCLUSION_ASSESSMENT, Stage.PRE_PRODUCTION, Stage.RETIRED}
         ),
         Stage.INCLUSION_ASSESSMENT: frozenset(
-            {Stage.DONE, Stage.RETIRED, Stage.PERFORMANCE_ASSESSMENT}
+            {Stage.DONE, Stage.RETIRED, Stage.PERFORMANCE_ASSESSMENT, Stage.FIT_ASSESSMENT}
         ),
         Stage.DONE: frozenset({Stage.PERFORMANCE_ASSESSMENT}),
         Stage.RETIRED: frozenset(),

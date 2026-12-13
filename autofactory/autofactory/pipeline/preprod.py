@@ -397,26 +397,50 @@ def run_preprod_stage(
     )
     ws.clone()
 
-    # A re-pin card names the exact pin its recipe must carry. Apply it here,
-    # before the authoring turn reads the file, so the booted arm is the new pin;
-    # a card whose file cannot be rewritten deterministically hands the pin to
-    # the authoring turn instead (it is in the context below) and the check after
-    # validation refuses a recipe that lost it.
+    # A re-pin card names the exact pin its recipe must carry. Stage it as a
+    # workspace-only zz- probe beside the shipped file: the authoring turn reads
+    # the probe, the boot measures it, and the shipped recipe is never edited
+    # here. A pin the factory cannot place is terminal — it never guesses a line.
     pin = repin.pin_of(item)
+    retest: dict[str, Any] | None = None
     if pin:
         target = ws.path / item.recipe_path
         if target.is_file():
             original = target.read_text(encoding="utf-8", errors="replace")
-            updated = repin.apply_pin(original, pin)
-            if updated is not None and updated != original:
-                target.write_text(updated, encoding="utf-8")
-                db.append_event(
-                    "item",
-                    item.id,
-                    "preprod.pin_applied",
-                    actor=actor,
-                    payload={"recipe_path": item.recipe_path, **pin},
+            probe = repin.retest_probe(item.recipe_path, original, pin)
+            if probe is None:
+                detail = (
+                    f"[repin-pin-not-applied] {item.recipe_path} has no single line "
+                    f"carrying {pin['from']!r}; the factory never guesses a pin line"
                 )
+                db.finish_stage_run(
+                    run.id,
+                    status="failed",
+                    error_class="repin_pin_not_applied",
+                    error_detail=detail[:400],
+                    actor=actor,
+                )
+                return _handle_preprod_failure(
+                    db,
+                    item,
+                    err_sig="repin-pin-not-applied",
+                    detail=detail,
+                    validation=None,
+                    max_retries=max_retries,
+                    clock=clock,
+                    actor=actor,
+                    terminal=True,
+                )
+            probe_rel, probe_text = probe
+            (ws.path / probe_rel).write_text(probe_text, encoding="utf-8")
+            retest = {"original": item.recipe_path, "probe": probe_rel, "pin": dict(pin)}
+            db.append_event(
+                "item",
+                item.id,
+                "preprod.retest_probe_staged",
+                actor=actor,
+                payload={"original": item.recipe_path, "probe": probe_rel, **pin},
+            )
 
     prev_errors = item.spec.get("last_validation_errors", [])
     context = {
@@ -435,7 +459,7 @@ def run_preprod_stage(
         "previous_validation_errors": prev_errors,
     }
     if pin:
-        context["repin"] = {"pin": pin}
+        context["repin"] = {"pin": pin, **({"retest": retest} if retest else {})}
     if link is not None:
         context["supersede"] = supersede_gate_detail(link)
 
@@ -476,6 +500,10 @@ def run_preprod_stage(
 
     payload = omp_res.payload
     recipe_path = str(payload["recipe_path"]).strip()
+    if retest is not None:
+        # The factory handed the probe; the turn's transcription of a path is
+        # not a second recipe. Validate and boot exactly the staged probe.
+        recipe_path = str(retest["probe"])
     mod_paths = tuple(str(m).strip() for m in payload.get("mod_paths", []) if str(m).strip())
 
     # 3. Deterministic validation: spec match, sparkrun recipe validate --json, run -n, bash -n, py_compile, hygiene.
@@ -700,6 +728,8 @@ def run_preprod_stage(
     next_spec["commit_sha"] = commit_sha
     next_spec["changed_files"] = changed_files
     next_spec["mod_paths"] = list(mod_paths)
+    if retest is not None:
+        next_spec["retest"] = retest
 
     advanced = db.transition_item(
         item.id,
