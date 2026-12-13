@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from autofactory.db import FactoryDB
-from autofactory.models import ItemKind, ItemStatus, RunnerKind, Stage
+from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, RunnerKind, Stage
 from autofactory.pipeline.updates import land_findings
 from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
 from autofactory.repin_ingest import promote_repin_discovery
@@ -336,8 +336,20 @@ class IngestTests(unittest.TestCase):
                 "repin": {"pin": pin, "group": {"owner": "item-owner", "pin": pin}},
             },
         )
+        # A ship gate opened before the link was removed is stale: the requeue
+        # voids it instead of deadlocking on a decision nobody can make.
+        gate = self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship",
+            details={"recommendation": "ship"},
+        )
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
         report = self._promote()
         self.assertEqual(report["requeued"], [item.id])
+        voided = self.db.get_gate(gate.id)
+        self.assertEqual(voided.status, GateStatus.REJECTED)
+        self.assertTrue(voided.details.get("voided"))
         requeued = self.db.get_item(item.id)
         self.assertEqual(requeued.stage, Stage.FIT_ASSESSMENT)
         self.assertNotIn("group", requeued.spec["repin"])

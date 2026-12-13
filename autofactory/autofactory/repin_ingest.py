@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from . import estimates, repin, spend
-from .models import Item, ItemKind, ItemStatus, Stage
+from .models import GateStatus, GateType, Item, ItemKind, ItemStatus, Stage
 from .repin import DEFAULT_REPIN_LIMITS, RepinLimits
 
 LOGGER = logging.getLogger(__name__)
@@ -206,14 +206,29 @@ def requeue_unmeasured(db: Any, *, actor: str = "repin-ingest") -> list[str]:
             **{key: value for key, value in block.items() if key != "group"},
             "former_group": dict(group),
         }
+        # The ship card on this item was opened against evidence the card no
+        # longer has; it is stale, not a decision. Void it so the requeue is not
+        # blocked by a gate nobody can approve.
+        for gate in db.list_gates(
+            item_id=item.id,
+            gate_type=GateType.SHIP_OR_RETIRE,
+            status=GateStatus.PENDING,
+        ):
+            db.void_gate(
+                gate.id,
+                reason="re-pin inheritance removed: the card is requeued for its own measurement",
+                actor=actor,
+            )
+        current = db.get_item(item.id) or item
         db.transition_item(
             item.id,
             to_stage=Stage.FIT_ASSESSMENT,
             to_status=ItemStatus.QUEUED,
-            expected_version=item.version,
+            expected_version=current.version,
             updates={"spec": spec},
             actor=actor,
             reason="re-pin inheritance removed: this card gets its own boot",
+            allow_pending_gates=True,
         )
         db.append_event(
             "item",
