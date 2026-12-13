@@ -7366,6 +7366,7 @@ class FactoryDB:
         *,
         item_id: str | None = None,
         stage: Stage | str | None = None,
+        status: str | Iterable[str] | None = None,
         since: str | None = None,
         until: str | None = None,
     ) -> list[StageRun]:
@@ -7377,6 +7378,10 @@ class FactoryDB:
         if stage is not None:
             clauses.append("stage = ?")
             params.append(Stage(stage).value)
+        if status is not None:
+            statuses = (status,) if isinstance(status, str) else tuple(status)
+            clauses.append(f"status IN ({', '.join('?' for _ in statuses)})")
+            params.extend(statuses)
         # ISO-8601 UTC strings compare lexicographically; half-open [since, until).
         if since is not None:
             clauses.append("started_at >= ?")

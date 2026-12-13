@@ -395,6 +395,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- The `self-deploy` task updates an idle factory, not only a paused one. With a pending marker
+  raised it refused forever unless a person paused the scheduler, while the marker itself kept
+  dispatch halted — so an idle factory never deployed. It now runs `autofactory-deploy --apply`
+  when the scheduler is paused or when no stage run is live (the script's drain predicate:
+  `running`/`triage` status, or an `interrupted` run without its finish stamp); live work refuses
+  with the run ids named and is retried on the next tick. No pending marker is `in_sync` rather
+  than a refusal, and the task still never pauses or resumes the scheduler.
 - A sparkrun fence whose workload identity is a registry recipe now proves it stopped from
   evidence instead of failing in the reaper. `stop_workload` resolves what the fence protects
   from its recorded stop/start commands (the commands that actually act on the workload; the

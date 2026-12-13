@@ -148,6 +148,13 @@ the board show `update pending: <deployed> → <main>` from `update_pending`; a 
 closed and its read error is named in health. A deploy that a new daemon process proves clears it;
 no worker may resume or clear it by hand.
 
+**The seeded `self-deploy` task is what acts on a pending marker with no operator.** It needs no
+pause: it runs `autofactory-deploy --apply` when the factory is paused, or when it is unpaused and
+no stage run is live (the script's own drain predicate — `stage_runs` with status `running` or
+`triage`, or an `interrupted` run that never finished). Live work refuses the attempt with the run
+ids named and is retried on the next tick. The task never pauses or resumes the scheduler; the
+script's own pause covers the drain and restores the state it found (see OPERATIONS.md §6f).
+
 ### One answer to "is an update pending"
 
 `autofactory.deploy.update_pending(state_dir, repo_dir, refresh=...)` is the only comparison:
