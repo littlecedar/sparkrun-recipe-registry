@@ -255,7 +255,7 @@ def run_preprod_stage(
     # transition that opens the gate and hand the refreshed item to the acquirer.
     pair_repo = str((asset_info.details or {}).get("model_repo") or "").strip()
     pair_revision = str((asset_info.details or {}).get("model_revision") or "").strip()
-    if pair_repo and not item.model_repo.strip():
+    if pair_repo and pair_repo != item.model_repo.strip():
         pair_updates: dict[str, Any] = {"model_repo": pair_repo}
         if pair_revision and not item.model_revision.strip():
             pair_updates["model_revision"] = pair_revision

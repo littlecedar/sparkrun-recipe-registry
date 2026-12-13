@@ -581,11 +581,12 @@ files.
 
 **Arm 6's tier A/B control (TP=1), shipped 2026-10-24 as its own recipe** — the `#12` ruling's
 `:Mix-13G` control with the same engine pin, `mmproj` and in-file MTP head as the 15.7G arm; every
-default except the `model:` tier suffix and the `model_dtype` estimator key is identical.
+default except the `model_revision` pin, the `model:` tier suffix and the `model_dtype` estimator
+key is identical.
 
 - Model: [orcarouter/OrcaCyber-Nano-1.0] `OrcaCyber-Nano-1.0-AI-Defense-Mix-13G.gguf` —
   **12,993,304,352 B (12.10 GiB) at 3.80 bpw** (IQ4_XS 199 · Q6_K 96 · IQ3_S 122 · IQ3_XXS 39 ·
-  IQ2_S 24 · Q5_K 17 · Q4_K 8), same commit pin `1af1635a…` as the 15.7G arm. Control tier, never a
+  IQ2_S 24 · Q5_K 17 · Q4_K 8), commit pin `1af1635a…`. Control tier, never a
   default serve.
 - **Ladder (2026-10-24, `.35`, warm, task auto-stopped, 0 containers after).** Decode rows from
   `~/benchmarks/tp2-queue-20261024/ladder-13g.json` (5 runs per cell): **C1 28.09 ± 1.26 · C2 46.32

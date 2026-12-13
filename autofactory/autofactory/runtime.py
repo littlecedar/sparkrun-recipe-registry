@@ -158,6 +158,11 @@ class _StageFailure:
     origin_run_id: str = ""
 
 
+def _hf_repo_id(value: str) -> str:
+    """The bare HF repo id, dropping a llama.cpp ``repo:tier`` selector."""
+    return value.strip().split(":", 1)[0].strip()
+
+
 def make_head_asset_checker(
     cfg: FactoryConfig, transport: SSHTransport
 ) -> Callable[[Item], AssetCheckResult]:
@@ -173,9 +178,8 @@ def make_head_asset_checker(
             if isinstance(fitted_build, dict)
             else {}
         )
-        model_repo = item.model_repo.strip()
+        model_repo = _hf_repo_id(item.model_repo)
         model_revision = item.model_revision.strip()
-        resolved_details: dict[str, str] = {}
         if not model_repo:
             # A re-pin card is authored before its weight pin is recorded on the
             # item: resolve the card's pin against the recipe's top-level model
@@ -189,10 +193,10 @@ def make_head_asset_checker(
                     details=build_details or None,
                 )
             model_repo, model_revision = resolved
-            resolved_details = {
-                "model_repo": model_repo,
-                "model_revision": model_revision,
-            }
+        resolved_details = {
+            "model_repo": model_repo,
+            "model_revision": model_revision,
+        }
         snap_path = snapshot_dir_for_model(
             cfg.fleet.cluster.beegfs_hf_hub, model_repo, model_revision
         )
@@ -240,7 +244,7 @@ def _resolved_repin_model(
     revision = str(pin.get("to") or "").strip()
     if _REVISION_TOKEN.match(revision) is None:
         return None
-    repo = item.model_repo.strip()
+    repo = _hf_repo_id(item.model_repo)
     if not repo:
         if not item.recipe_path:
             return None
@@ -253,7 +257,7 @@ def _resolved_repin_model(
         match = _RECIPE_MODEL_LINE.search(text)
         if match is None:
             return None
-        repo = match.group(1).strip()
+        repo = _hf_repo_id(match.group(1))
     if not repo:
         return None
     return repo, revision
@@ -400,7 +404,7 @@ def make_head_asset_acquirer(
         if not item.model_repo.strip():
             raise AssetAcquisitionError("asset download approved but item has no model_repo")
         hub = cfg.fleet.cluster.beegfs_hf_hub
-        cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(item.model_repo)}"
+        cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(_hf_repo_id(item.model_repo))}"
         if item.model_revision.strip():
             cmd += f" --revision {shlex.quote(item.model_revision)}"
         res = transport.run_head(cmd, timeout=6 * 3600.0)
