@@ -65,9 +65,9 @@ GGUF_ARMS = ("kolibri-1-apex-24bpw-llamacpp.yaml",)
 GGUF_QUANT = "APEX-2.4bpw"
 LAGUNA_M1 = "poolside-laguna-m1-nvfp4-vllm-tp2.yaml"
 
-# The 2026-11-08 Ripple probes (authored, not booted). The two NVFP4 cells
-# diverged on engine digest after the 2026-12-12 parity A/B: the DFlash2 cell
-# needs the newer nightly. Each cell's pin is declared here so a silent drift
+# The 2026-11-08 Ripple probes (authored, not booted). The plain NVFP4 cell
+# re-pinned to a1773c22 on 2026-12-13; the DFlash2 cell stays 61491ab1 after
+# the 2026-12-12 parity A/B. Each cell's pin is declared here so a silent drift
 # fails the guard; the BF16 cell keeps the relayed copy of the older child.
 RIPPLE_ARMS = (
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
@@ -87,7 +87,7 @@ RIPPLE_LOCAL_TAG = (
 RIPPLE_ENGINES = {
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml":
         "vllm/vllm-openai:nightly@sha256:"
-        "390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7",
+        "a1773c2269541e59501b576d7c1b38f0e1726166b8b1620a68bd62dc41457abb",
     RIPPLE_DFLASH:
         "vllm/vllm-openai:nightly@sha256:"
         "61491ab159c9dfb39994afc38e6994804bd849a2def3430406f630ba375559dc",
