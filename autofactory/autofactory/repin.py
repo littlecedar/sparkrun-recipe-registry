@@ -962,11 +962,22 @@ class Outcome:
         return out
 
     def note(self) -> str:
-        """The one line a retirement shows: the measured delta or the refusal sentence."""
+        """The one line a disposition shows: the measured delta or the refusal sentence."""
+        threshold = float(self.threshold_pct or TOLERANCE_PCT)
         if self.metric == "performance" and self.delta_pct is not None:
+            if self.delta_pct >= threshold:
+                return (
+                    f"{self.delta_pct:+.2f}% at c{self.cell}, above the "
+                    f"{threshold:g}% threshold"
+                )
             return (
                 f"neutral: {self.delta_pct:+.2f}% at c{self.cell}, inside the "
-                f"{float(self.threshold_pct or TOLERANCE_PCT):g}% threshold"
+                f"{threshold:g}% threshold"
+            )
+        if self.metric == "quality" and self.delta_pct is not None:
+            return (
+                f"cell {self.cell} gained {self.delta_pct:+.3f} over its "
+                f"{float(self.noise_floor or 0.0):g} noise floor"
             )
         return self.detail or self.code or self.verdict
 
