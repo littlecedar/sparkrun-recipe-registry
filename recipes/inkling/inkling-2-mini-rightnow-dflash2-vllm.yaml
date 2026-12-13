@@ -14,11 +14,11 @@ model: thinkingmachines/Inkling-2-Mini
 # taken on it. Same bytes, so the wrapper's contract is unchanged.
 model_revision: 5703cc202c340ac1bfcaa761345d5fd4cfc1d21c
 # vllm/vllm-openai:nightly resolved 2026-12-13 to
-# vLLM 0.35.0rc1.dev597+g2ef14f90f. Its probabilistic dflash path asserts
+# vLLM 0.35.0rc1.dev714+ga7969e711 (previous pin 2b0f027f =
+# 0.35.0rc1.dev597+g2ef14f90f). Its probabilistic dflash path asserts
 # draft_vocab_size <= vocab_size, so rightnow-drafter-prep clamps the prepared
-# drafter to the base's unpadded 200058-row vocab; the previous nightly
-# (sha256:3f80650e..., vLLM nightly-94e09ea8) booted this recipe without it.
-container: vllm/vllm-openai:nightly@sha256:2b0f027f0f18b1fe2c3ac6347d15e07d097fce95f00d3d9303efe3a35f8b7a03
+# drafter to the base's unpadded 200058-row vocab.
+container: vllm/vllm-openai:nightly@sha256:a1773c2269541e59501b576d7c1b38f0e1726166b8b1620a68bd62dc41457abb
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
