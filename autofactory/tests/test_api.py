@@ -406,6 +406,61 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(raw)["gates"][0]["item"]["model_repo"], "")
 
+    def test_active_gate_list_builds_one_payload_per_live_gate(self) -> None:
+        """Resolved rows are filtered before payloads, and never change the live ones."""
+        live_ids: list[str] = []
+        # The resolved gate is the first row of its item, so it seeds the totals
+        # cache the live gate then reads; both views must report the same numbers.
+        shared = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Gate Cache Order Model",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        resolved = self.db.open_gate(shared.id, GateType.LICENSE_UNLOCK, "resolved first")
+        self.db.resolve_gate(resolved.id, GateStatus.APPROVED, actor="operator")
+        live_ids.append(self.db.open_gate(shared.id, GateType.POST_FIT, "live second").id)
+        for n in range(3):
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title=f"Gate Resolved Only {n}",
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+            )
+            gate = self.db.open_gate(item.id, GateType.LICENSE_UNLOCK, f"resolved {n}")
+            self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator")
+        for n in range(2):
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title=f"Gate Live Only {n}",
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+            )
+            live_ids.append(self.db.open_gate(item.id, GateType.POST_FIT, f"live {n}").id)
+
+        with mock.patch.object(
+            FactoryAPI, "_gate_payload", autospec=True, side_effect=FactoryAPI._gate_payload
+        ) as payload:
+            code, raw = self._req("GET", "/api/gates?active=1")
+        self.assertEqual(code, 200)
+        active = json.loads(raw)["gates"]
+        self.assertEqual(sorted(gate["id"] for gate in active), sorted(live_ids))
+        # One payload per live gate: a payload built for a filtered row (or one
+        # per row in the table) would blow this count.
+        self.assertEqual(payload.call_count, len(active))
+        unfiltered = {
+            gate["id"]: gate for gate in json.loads(self._req("GET", "/api/gates")[1])["gates"]
+        }
+        for gate in active:
+            for field in (
+                "budget_usd",
+                "estimate_h",
+                "recorded_h",
+                "recorded_usd",
+                "remaining_budget_usd",
+            ):
+                self.assertEqual(gate[field], unfiltered[gate["id"]][field], (gate["id"], field))
+
     def test_sse_events_stream(self) -> None:
         # Create an item so there is an event to stream.
         code, raw = self._req("POST", "/api/items", {"title": "SSE Item", "model_repo": "org/sse"})

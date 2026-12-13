@@ -612,8 +612,19 @@ class FactoryAPI:
             logging.getLogger(__name__).exception("unhandled API error: %s %s", method, path)
             return APIResponse(500, {"error": "internal_error", "detail": f"{type(exc).__name__}: {exc}"})
 
-    def _gate_payload(self, gate: Any, *, totals: dict[str, Any] | None = None) -> dict[str, Any]:
-        """One gate with its class, tier/state, agent history and item estimates."""
+    def _gate_payload(
+        self,
+        gate: Any,
+        *,
+        totals: dict[str, Any] | None = None,
+        queue_provider: Any = None,
+    ) -> dict[str, Any]:
+        """One gate with its class, tier/state, agent history and item estimates.
+
+        ``queue_provider`` lets a list caller share one ``queue_waits`` sweep:
+        every gate still needed its own pass over all items to find one card's
+        queue position.
+        """
         payload = gate.to_dict()
         classification = gates.classify_gate(gate)
         details = gate.details if isinstance(gate.details, dict) else {}
@@ -657,8 +668,9 @@ class FactoryAPI:
             # binding reason; a stale holder still shows where it sits.
             from autofactory.health import queue_waits
 
+            waits = queue_provider() if queue_provider is not None else queue_waits(self.db)
             position = 0
-            for index, wait in enumerate(queue_waits(self.db), start=1):
+            for index, wait in enumerate(waits, start=1):
                 if wait.track != "support":
                     continue
                 position += 1
@@ -789,27 +801,70 @@ class FactoryAPI:
                 if holder_id:
                     wanted.add(holder_id)
         items = self.db.get_items_by_id(wanted)
+
+        def dead(gate: Any) -> bool:
+            """A pending gate whose item or support holder is already retired."""
+            if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+                return False
+            item = items.get(gate.item_id)
+            # Fail-safe: a gate left pending on a retired item is dead weight,
+            # never a live decision the inbox should render.
+            if item is not None and (
+                item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED
+            ):
+                return True
+            holder_id = gates.support_item_id(gate)
+            if not holder_id:
+                return False
+            holder = items.get(holder_id)
+            # Fail-safe for a legacy race the retirement sweep missed.
+            return holder is None or (
+                holder.stage is Stage.RETIRED or holder.status is ItemStatus.RETIRED
+            )
+
+        dead_ids = {gate.id for gate in rows if dead(gate)}
+        # The totals cache is seeded by the first payload of an item and carries
+        # no budget_usd, so every later gate for that item reports 0.0. Filters
+        # run before payloads now, so remember which row seeded the cache.
+        first_row: dict[str, str] = {}
         for gate in rows:
-            if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED):
-                item = items.get(gate.item_id)
-                retired = item is not None and (
-                    item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED
-                )
-                # Fail-safe: a gate left pending on a retired item is dead weight,
-                # never a live decision the inbox should render.
-                if retired:
-                    continue
-                holder_id = gates.support_item_id(gate)
-                if holder_id:
-                    holder = items.get(holder_id)
-                    # Fail-safe for a legacy race the retirement sweep missed.
-                    if holder is None or (
-                        holder.stage is Stage.RETIRED
-                        or holder.status is ItemStatus.RETIRED
-                    ):
-                        continue
+            if gate.id not in dead_ids:
+                first_row.setdefault(gate.item_id, gate.id)
+        queue: list[Any] | None = None
+
+        def shared_queue() -> list[Any]:
+            nonlocal queue
+            if queue is None:
+                from autofactory.health import queue_waits
+
+                queue = queue_waits(self.db)
+            return queue
+
+        for gate in rows:
+            # Status and class filters need nothing from the payload, so apply
+            # them first: the active view builds payloads for a handful of gates
+            # instead of every resolved row in the table.
+            if not include_resolved and gate.status in (
+                GateStatus.APPROVED,
+                GateStatus.REJECTED,
+            ):
+                continue
+            if active and gate.status in (GateStatus.APPROVED, GateStatus.REJECTED):
+                continue
+            if class_filter is not None and gates.classify_gate(gate) != class_filter:
+                continue
+            if gate.id in dead_ids:
+                continue
+            totals = totals_by_item.get(gate.item_id)
+            if totals is None and first_row.get(gate.item_id) != gate.id:
+                item = items.get(gate.item_id) or self.db.get_item(gate.item_id)
+                if item is not None:
+                    totals = estimates.item_totals(self.db, item)
+                    totals.pop("budget_usd", None)  # a reused cache never had one
             payload = self._gate_payload(
-                gate, totals=totals_by_item.get(gate.item_id)
+                gate,
+                totals=totals,
+                queue_provider=shared_queue,
             )
             totals_by_item.setdefault(
                 gate.item_id,
@@ -820,15 +875,6 @@ class FactoryAPI:
                     "remaining_budget_usd": payload["remaining_budget_usd"],
                 },
             )
-            if not include_resolved and gate.status in (
-                GateStatus.APPROVED,
-                GateStatus.REJECTED,
-            ):
-                continue
-            if class_filter is not None and payload["class"] != class_filter:
-                continue
-            if active and gate.status in (GateStatus.APPROVED, GateStatus.REJECTED):
-                continue
             enriched.append(payload)
         return enriched
 
