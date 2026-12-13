@@ -404,10 +404,15 @@ class ScheduledTaskRunner:
                 or int(row.interval_s) != interval_s
                 or str(row.at_hour or "") != at_hour
             )
-            if not changed:
+            missed = bool(at_hour) and float(row.next_run_at) <= self._ctx.clock()
+            if not changed and not missed:
                 continue
             next_run = float(row.next_run_at)
-            if at_hour and (not bool(row.enabled) and enabled or row.at_hour != at_hour):
+            if at_hour and (
+                not bool(row.enabled) and enabled or row.at_hour != at_hour or missed
+            ):
+                # A fixed-hour task never catches up at startup: a window missed
+                # while the daemon was down is skipped, not replayed.
                 next_run = next_due(at_hour, interval_s, self._ctx.clock(), tz)
             self._db.apply_scheduled_schedule(
                 name,

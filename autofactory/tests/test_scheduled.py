@@ -806,6 +806,23 @@ class FixedHourScheduleTests(unittest.TestCase):
         self.assertEqual(task.at_hour, "02:30")
         self.assertGreater(task.next_run_at, self.clock())
 
+    def test_a_missed_fixed_hour_is_skipped_at_startup(self) -> None:
+        self.db.ensure_scheduled_task(
+            "discovery", "Nightly Discovery sweep", interval_s=3600, timeout_s=1800
+        )
+        self.db.apply_scheduled_schedule(
+            "discovery",
+            enabled=True,
+            interval_s=3600,
+            at_hour="02:30",
+            next_run_at=self.clock() - 3600.0,
+        )
+        runner = self._runner({"discovery": TaskSchedule(enabled=True, at_hour="02:30")})
+        runner.ensure_seeded()
+        task = self.db.get_scheduled_task("discovery")
+        self.assertGreater(task.next_run_at, self.clock())
+        self.assertEqual(runner.pass_due(), [])
+
     def test_an_interval_row_keeps_its_next_run(self) -> None:
         self.db.ensure_scheduled_task(
             "discovery", "Nightly Discovery sweep", interval_s=3600, timeout_s=1800
