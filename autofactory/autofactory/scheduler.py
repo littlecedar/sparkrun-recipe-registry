@@ -2842,6 +2842,7 @@ class FactoryScheduler:
         intake_repo_dir: Path | None = None,
         intake_usable_nodes: int | None = None,
         repin_limits: RepinLimits | None = None,
+        retest_allowance_fn: Callable[[], int] | None = None,
         repair_batch: RepairBatchConfig | None = None,
     ) -> None:
         self._db = db
@@ -2877,6 +2878,9 @@ class FactoryScheduler:
         # Re-pin ceilings from [scheduler.repin] / env; the loader already
         # refused an invalid one, so nothing here clamps.
         self._repin_limits = repin_limits or DEFAULT_REPIN_LIMITS
+        # The one budget row bounds how many times a card may be retested; the
+        # scheduler reads it through this callable so a live edit applies.
+        self._retest_allowance_fn = retest_allowance_fn
         self._repair_batch = repair_batch or RepairBatchConfig()
         self._last_intake: dict[str, Any] = {}
         if state_path is not None:
@@ -3223,6 +3227,11 @@ class FactoryScheduler:
         if not class_on:
             return
         try:
+            allowance = (
+                int(self._retest_allowance_fn())
+                if self._retest_allowance_fn is not None
+                else None
+            )
             report = repin_ingest.promote_repin_discovery(
                 self._db,
                 class_on=True,
@@ -3231,17 +3240,18 @@ class FactoryScheduler:
                 recipe_validator=self._recipe_validator,
                 limits=self._repin_limits,
                 budget=budget,
+                retest_allowance=allowance,
                 now=self._clock(),
                 actor="repin-ingest",
             )
         except Exception:  # noqa: BLE001 - one bad card must not stop the tick
             LOGGER.exception("repin ingest pass failed")
             return
-        if report["promoted"] or report["linked"]:
+        if report["promoted"] or report["requeued"]:
             LOGGER.info(
-                "repin ingest: promoted %d measurement(s), linked %d card(s)",
+                "repin ingest: promoted %d card(s), requeued %d unmeasured card(s)",
                 len(report["promoted"]),
-                len(report["linked"]),
+                len(report["requeued"]),
             )
 
     def _resolve_gates_pass(self, budget: Mapping[str, Any] | None = None) -> None:

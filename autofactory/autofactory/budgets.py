@@ -91,6 +91,9 @@ _FACTORY_KEYS = frozenset({"allowed_h", "allowed_usd", "turn_usd", "turn_time_s"
 _STREAM_KEYS = frozenset({"allowed_h", "allowed_usd", "turn_usd", "turn_time_s"})
 _STEP_KEYS = frozenset({"max_cost_usd", "max_time_s"})
 _WATCH_KEYS = frozenset(WATCH_DEFAULTS)
+#: The one retest allowance: how many boot attempts a card's pin may spend.
+RETEST_DEFAULT: dict[str, Any] = {"per_item": 1}
+_RETEST_KEYS = frozenset(RETEST_DEFAULT)
 _DEFAULT_TURN_USD = max(cost for cost, _ in OMP_STAGE_DEFAULTS.values())
 _DEFAULT_TURN_TIME_S = max(seconds for _, seconds in OMP_STAGE_DEFAULTS.values())
 
@@ -215,6 +218,19 @@ def _step_rows(raw: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _retest_row(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise BudgetsError("levels.retest must be a JSON object")
+    _keys(raw, _RETEST_KEYS, "levels.retest")
+    return {
+        "per_item": _int(
+            raw.get("per_item", RETEST_DEFAULT["per_item"]),
+            "levels.retest.per_item",
+            minimum=0,
+        )
+    }
+
+
 def _watch_row(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise BudgetsError("levels.watch must be a JSON object")
@@ -271,7 +287,7 @@ def parse_budgets(payload: Any, *, max_cap: int = limits_mod.MAX_LIMIT) -> dict[
     raw_levels = payload.get("levels", {})
     if not isinstance(raw_levels, Mapping):
         raise BudgetsError("levels must be a JSON object")
-    _keys(raw_levels, frozenset({"factory", "stream", "step", "watch"}), "levels")
+    _keys(raw_levels, frozenset({"factory", "stream", "step", "watch", "retest"}), "levels")
     factory = _factory_row(raw_levels.get("factory", {}))
     # The retired spend key is accepted as a factory alias, never stored.
     raw_item_default = payload.get("item_default_budget")
@@ -299,6 +315,7 @@ def parse_budgets(payload: Any, *, max_cap: int = limits_mod.MAX_LIMIT) -> dict[
             "stream": _stream_rows(raw_levels.get("stream", {})),
             "step": _step_rows(raw_levels.get("step", {})),
             "watch": _watch_row(raw_levels.get("watch", {})),
+            "retest": _retest_row(raw_levels.get("retest", {})),
         },
     }
     return document
@@ -387,6 +404,7 @@ def seed_document(
                 },
                 "step": steps,
                 "watch": watch,
+                "retest": dict(RETEST_DEFAULT),
             },
         },
         max_cap=max_cap,
@@ -450,6 +468,11 @@ def _watch_resolved(document: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     return {key: _value(row[key], "watch") for key in _WATCH_KEYS}
 
 
+def _retest_resolved(document: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    row = document["levels"]["retest"]
+    return {"per_item": _value(row["per_item"], "levels.retest.per_item")}
+
+
 def _resolved(document: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "factory": _factory_resolved(document),
@@ -458,6 +481,7 @@ def _resolved(document: Mapping[str, Any]) -> dict[str, Any]:
             stage: _step_resolved(document, stage) for stage in OMP_STAGE_DEFAULTS
         },
         "watch": _watch_resolved(document),
+        "retest": _retest_resolved(document),
     }
 
 
@@ -585,6 +609,10 @@ class BudgetStore:
     def resolve_watch(self) -> dict[str, dict[str, Any]]:
         return _watch_resolved(self.document())
 
+    def retest_allowance(self) -> dict[str, Any]:
+        """``{value, source}`` for ``levels.retest.per_item``: the only read of it."""
+        return _retest_resolved(self.document())["per_item"]
+
     def resolved(self) -> dict[str, Any]:
         return _resolved(self.document())
 
@@ -682,6 +710,11 @@ class BudgetStore:
             merged["levels"]["watch"] = {
                 **merged["levels"]["watch"],
                 **levels["watch"],
+            }
+        if "retest" in levels:
+            merged["levels"]["retest"] = {
+                **merged["levels"]["retest"],
+                **levels["retest"],
             }
         if "step" in levels:
             steps = merged["levels"]["step"]

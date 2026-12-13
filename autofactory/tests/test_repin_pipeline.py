@@ -22,7 +22,7 @@ from autofactory.executor import (
     WatchdogResult,
 )
 from autofactory.leases import LeaseManager
-from autofactory.models import GateType, ItemKind, ItemStatus, Stage
+from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.inclusion import apply_inclusion_decision
 from autofactory.pipeline.perf import run_perf_stage
@@ -227,7 +227,7 @@ class PreprodPinTests(unittest.TestCase):
             spec={"repin": {"pin": PIN}},
         )
 
-    def test_preprod_applies_the_card_pin_before_authoring(self) -> None:
+    def test_preprod_stages_the_pin_as_a_workspace_probe(self) -> None:
         omp = _make_scripted_omp(
             self.root / "omp-pre",
             {
@@ -249,33 +249,53 @@ class PreprodPinTests(unittest.TestCase):
             asset_checker=lambda _i: AssetCheckResult(False, False),
         )
         self.assertTrue(res.ok, res.error)
-        workspace = Path(str(res.item.spec["workspace_path"]))
-        self.assertIn(NEW_REF, (workspace / "recipes/qwen4/repin-arm.yaml").read_text())
+        item = self.db.get_item("item-repin")
+        # The probe is the booted recipe; the shipped file is untouched.
+        self.assertEqual(item.recipe_path, "recipes/qwen4/zz-repin-arm-retest.yaml")
+        self.assertEqual(item.spec["retest"]["original"], "recipes/qwen4/repin-arm.yaml")
+        self.assertEqual(item.spec["retest"]["pin"], PIN)
+        workspace = Path(str(item.spec["workspace_path"]))
+        self.assertIn(NEW_REF, (workspace / item.recipe_path).read_text())
+        self.assertIn(OLD_REF, (workspace / "recipes/qwen4/repin-arm.yaml").read_text())
 
-    def test_preprod_refuses_a_recipe_that_lost_the_pin(self) -> None:
+    def test_an_ambiguous_pin_line_fails_the_stage_instead_of_writing(self) -> None:
+        import subprocess
+
+        target = self.src / "recipes" / "qwen4" / "repin-arm.yaml"
+        target.write_text(_recipe(OLD_REF) + f"container: {OLD_REF}\n")
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "dup"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
         omp = _make_scripted_omp(
-            self.root / "omp-pre-bad",
+            self.root / "omp-pre-dup",
             {
                 "recipe_path": "recipes/qwen4/repin-arm.yaml",
                 "mod_paths": [],
                 "model_repo": "org/e2e-nvfp4",
                 "model_revision": "a" * 40,
-                "notes": "rewrote the recipe without the pin",
+                "notes": "never reached",
             },
-            write_recipe=("recipes/qwen4/repin-arm.yaml", _recipe(OLD_REF)),
         )
         res = run_preprod_stage(
             self.db,
             OmpRunner(omp_bin=str(omp)),
             self._item(),
             source_repo=self.src,
-            workspaces_root=self.root / "ws-bad",
+            workspaces_root=self.root / "ws-dup",
             transcript_dir=self.root / "t",
             sparkrun_bin=str(self.fake_sr),
             asset_checker=lambda _i: AssetCheckResult(False, False),
         )
         self.assertFalse(res.ok)
         self.assertIn("repin-pin-not-applied", res.error)
+        item = self.db.get_item("item-repin")
+        self.assertEqual(item.retry_count, 1)
+        self.assertEqual(item.status, ItemStatus.RUNNING)
+        self.assertNotIn("retest", item.spec)
 
 
     def test_a_pinned_recipe_failing_validation_goes_to_troubleshooting_with_the_error(self) -> None:
@@ -287,7 +307,7 @@ class PreprodPinTests(unittest.TestCase):
                         "severity": "error",
                         "code": "british-spelling",
                         "line": 24,
-                        "message": "non-American spelling 'license' in recipes/qwen4/repin-arm.yaml",
+                        "message": "non-American spelling 'license' in recipes/qwen4/zz-repin-arm-retest.yaml",
                     }
                 ]
             },
@@ -321,7 +341,7 @@ class PreprodPinTests(unittest.TestCase):
         self.assertEqual(item.retry_count, 1)
         failure = item.spec["repin"]["validation_failure"]
         self.assertEqual(failure["error_code"], "british-spelling")
-        self.assertEqual(failure["path"], "recipes/qwen4/repin-arm.yaml")
+        self.assertEqual(failure["path"], "recipes/qwen4/zz-repin-arm-retest.yaml")
         self.assertEqual(failure["line"], 24)
         self.assertEqual(failure["pin"], PIN)
         retries = [
@@ -502,7 +522,7 @@ class PerfPairTests(unittest.TestCase):
         self.assertEqual([row["class"] for row in report["resolved"]], ["repin"])
         self.assertEqual(self.db.get_gate(gate.id).status.value, "approved")
 
-    def test_a_quality_regression_refuses_at_the_gate(self) -> None:
+    def test_a_quality_regression_is_rejected_and_retires_the_card(self) -> None:
         executor = _LegExecutor()
         res = self._perf(
             executor,
@@ -520,14 +540,15 @@ class PerfPairTests(unittest.TestCase):
         )
         classes = {"repin": True}
         policy = {"post_fit": True, "ship_or_retire": True}
-        self.assertEqual(resolve_owner_gates(self.db, policy, classes)["resolved"], [])
-        reasons = [
-            event.payload.get("reason")
-            for event in self.db.list_recent_events(
-                entity_type="gate", entity_id=gate.id, event_type="gate.auto_resolve_skipped"
-            )
-        ]
-        self.assertTrue(any(str(r).startswith(repin.QUALITY_REGRESSION) for r in reasons))
+        report = resolve_owner_gates(self.db, policy, classes)
+        self.assertEqual([row["class"] for row in report["resolved"]], ["repin"])
+        resolved = self.db.get_gate(gate.id)
+        self.assertEqual(resolved.status, GateStatus.REJECTED)
+        self.assertEqual(
+            resolved.details["repin"]["refusal"]["code"], repin.QUALITY_REGRESSION
+        )
+        self.assertIn(repin.QUALITY_REGRESSION, resolved.decision_note)
+        self.assertEqual(self.db.get_item(res.item.id).stage, Stage.RETIRED)
 
     def test_a_media_lane_text_arm_measures_as_chat_with_the_media_note(self) -> None:
         recipe = (
@@ -649,19 +670,8 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class _NoBootExecutor:
-    """A linked card must never reach the fleet: any boot is the test failing."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def execute(self, req: ExecutionRequest) -> ExecutionResult:  # pragma: no cover - tripwire
-        self.calls += 1
-        raise AssertionError(f"linked card booted {req.run_id}")
-
-
-class LinkedGroupTests(unittest.TestCase):
-    """One pin move, one measurement: the owner boots, the links ride its receipts."""
+class RetestProbeTests(unittest.TestCase):
+    """A re-pin boots its own zz- probe; the shipped file only takes the pin line."""
 
     def setUp(self) -> None:
         self.db = FactoryDB(":memory:")
@@ -674,17 +684,28 @@ class LinkedGroupTests(unittest.TestCase):
         self.root = Path(self._td.name)
         self.workspace = self.root / "ws"
         (self.workspace / "recipes" / "qwen4").mkdir(parents=True)
-        for name in ("repin-arm.yaml", "repin-b.yaml", "repin-c.yaml"):
-            (self.workspace / "recipes" / "qwen4" / name).write_text(_recipe(NEW_REF))
+        (self.workspace / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(OLD_REF))
+        (self.workspace / "recipes" / "qwen4" / "zz-repin-arm-retest.yaml").write_text(
+            _recipe(NEW_REF)
+        )
+        self.bare, self.src = _init_bare_and_source(self.root)
+        (self.src / "recipes" / "qwen4").mkdir(parents=True, exist_ok=True)
+        (self.src / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(OLD_REF))
+        import subprocess
+
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "pin"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
 
     def tearDown(self) -> None:
         self.db.close()
         self._td.cleanup()
 
-    def _card(self, item_id: str, recipe: str, *, group: dict | None = None, pin: dict = PIN):
-        spec: dict = {"repin": {"pin": dict(pin)}, "workspace_path": str(self.workspace)}
-        if group is not None:
-            spec["repin"]["group"] = group
+    def _item(self, item_id: str = "item-probe", recipe: str = "repin-arm.yaml"):
         return self.db.create_item(
             item_id=item_id,
             kind=ItemKind.REPIN,
@@ -692,21 +713,19 @@ class LinkedGroupTests(unittest.TestCase):
             model_repo="org/e2e-nvfp4",
             model_revision="a" * 40,
             target_lane="qwen4",
-            recipe_path=f"recipes/qwen4/{recipe}",
+            recipe_path=f"recipes/qwen4/zz-{Path(recipe).stem}-retest.yaml",
             stage=Stage.PERFORMANCE_ASSESSMENT,
             status=ItemStatus.RUNNING,
-            spec=spec,
+            spec={
+                "repin": {"pin": dict(PIN)},
+                "retest": {
+                    "original": f"recipes/qwen4/{recipe}",
+                    "probe": f"recipes/qwen4/zz-{Path(recipe).stem}-retest.yaml",
+                    "pin": dict(PIN),
+                },
+                "workspace_path": str(self.workspace),
+            },
         )
-
-    def _owner(self):
-        return self._card(
-            "item-owner",
-            "repin-arm.yaml",
-            group={"pin": PIN, "members": ["item-link-b", "item-link-c"]},
-        )
-
-    def _link(self, item_id: str, recipe: str, owner: str = "item-owner", **kwargs):
-        return self._card(item_id, recipe, group={"owner": owner, "pin": PIN}, **kwargs)
 
     def _bench(self, tg: float = 100.0):
         order = ["a1", "b1", "b2", "a2"]
@@ -715,7 +734,7 @@ class LinkedGroupTests(unittest.TestCase):
         def run(_it, _ctx, _tr, _lk):
             label = order[min(calls["n"], 3)]
             calls["n"] += 1
-            quality = {
+            return {"ok": True, "cells": [_cell(tg)]}, {
                 "axes": {
                     "contract": QUALITY["axes"]["contract"],
                     "house": {
@@ -726,389 +745,131 @@ class LinkedGroupTests(unittest.TestCase):
                     },
                 }
             }
-            return {"ok": True, "cells": [_cell(tg)]}, quality
 
         return run
 
-    def _measure(self, item, executor, tg: float = 100.0):
-        return run_perf_stage(
+    def test_the_probe_receipt_names_the_shipped_recipe_and_the_new_pin(self) -> None:
+        res = run_perf_stage(
             self.db,
             self.fleet,
             self.lm,
-            executor,  # type: ignore[arg-type]
+            _LegExecutor(),  # type: ignore[arg-type]
             self.ssh,
-            item,
+            self._item(),
             repo_dir=self.workspace,
             receipts_root=self.root / "receipts",
-            benchmark_runner=self._bench(tg),
+            benchmark_runner=self._bench(),
         )
-
-    def test_one_pin_one_measurement_and_a_ship_gate_per_recipe(self) -> None:
-        owner_res = self._measure(self._owner(), _LegExecutor())
-        self.assertTrue(owner_res.measured, owner_res.detail)
-        owner_receipt = owner_res.receipt
-        link_executor = _NoBootExecutor()
-        links = [
-            self._measure(self._link("item-link-b", "repin-b.yaml"), link_executor),
-            self._measure(self._link("item-link-c", "repin-c.yaml"), link_executor),
-        ]
-        self.assertEqual(link_executor.calls, 0)
-        for res in links:
-            self.assertTrue(res.measured, res.detail)
-            self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
-            self.assertEqual(res.receipt.id, owner_receipt.id)
-
-        recipes = {owner_res.item.recipe_path}
-        for res in [owner_res, *links]:
-            recipes.add(res.item.recipe_path)
-            gate = self.db.open_gate(
-                res.item.id,
-                GateType.SHIP_OR_RETIRE,
-                "ship",
-                details={"recommendation": "ship"},
-            )
-            block = gate.details["repin"]
-            self.assertEqual(block["boot_receipt"], owner_receipt.id)
-            self.assertEqual(
-                block["performance"]["candidate_receipt"], owner_receipt.id
-            )
-        self.assertEqual(len(recipes), 3)
-        report = resolve_owner_gates(
-            self.db,
-            {"post_fit": True, "ship_or_retire": True},
-            {"repin": True},
-        )
-        self.assertEqual([row["class"] for row in report["resolved"]], ["repin"] * 3)
-
-    def test_a_solo_owner_with_a_group_and_no_owner_measures_itself(self) -> None:
-        owner = self._owner()
-        self.assertFalse(repin.is_linked(owner))
-        executor = _LegExecutor()
-        res = self._measure(owner, executor)
         self.assertTrue(res.measured, res.detail)
-        self.assertNotEqual(res.error, repin.LINK_PIN_MISMATCH)
-        self.assertEqual(len(executor.run_ids), 4)
-        self.assertGreater(executor.calls, 0)
-        gate = self.db.open_gate(
-            res.item.id,
-            GateType.SHIP_OR_RETIRE,
-            "ship",
-            details={"recommendation": "ship"},
-        )
-        block = gate.details["repin"]
-        self.assertNotIn(repin.LINK_PIN_MISMATCH, block)
-        self.assertEqual(block["boot_receipt"], res.receipt.id)
-        self.assertEqual(block["performance"]["candidate_receipt"], res.receipt.id)
+        self.assertEqual(res.receipt.recipe_path, "recipes/qwen4/repin-arm.yaml")
+        self.assertEqual(res.receipt.image_digest, NEW_DIGEST)
+        self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
 
-    def test_a_solo_promoted_card_measures_its_own_pin(self) -> None:
-        # A promoted owner card carries {"pin", "members"} and no "owner": it owns
-        # its measurement and must boot, not read as a link with an empty owner.
-        solo = self._card(
-            "item-solo", "repin-arm.yaml", group={"pin": PIN, "members": []}
+    def test_two_cards_on_one_pin_each_boot_their_own_pair(self) -> None:
+        first = _LegExecutor()
+        second = _LegExecutor()
+        one = run_perf_stage(
+            self.db, self.fleet, self.lm, first, self.ssh, self._item("item-one"),
+            repo_dir=self.workspace, receipts_root=self.root / "receipts",
+            benchmark_runner=self._bench(),
         )
-        self.assertFalse(repin.is_linked(solo))
-        res = self._measure(solo, _LegExecutor())
+        two = run_perf_stage(
+            self.db, self.fleet, self.lm, second, self.ssh, self._item("item-two"),
+            repo_dir=self.workspace, receipts_root=self.root / "receipts",
+            benchmark_runner=self._bench(),
+        )
+        self.assertTrue(one.measured and two.measured)
+        self.assertEqual((len(first.recipes), len(second.recipes)), (4, 4))
+        self.assertNotEqual(one.receipt.id, two.receipt.id)
+        self.assertEqual(len(self.db.list_receipts(item_id="item-one")), 2)
+        self.assertEqual(len(self.db.list_receipts(item_id="item-two")), 2)
+
+    def test_a_probe_ship_rewrites_only_the_pin_line(self) -> None:
+        item = self.db.create_item(
+            item_id="item-probe-ship",
+            kind=ItemKind.REPIN,
+            title="re-pin probe ship",
+            model_repo="org/e2e-nvfp4",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/zz-repin-arm-retest.yaml",
+            pr_url="https://github.com/littlecedar/registry/pull/400",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            spec={
+                "repin": {"pin": dict(PIN)},
+                "retest": {
+                    "original": "recipes/qwen4/repin-arm.yaml",
+                    "probe": "recipes/qwen4/zz-repin-arm-retest.yaml",
+                    "pin": dict(PIN),
+                },
+                "workspace_path": str(self.workspace),
+            },
+        )
+        self.db.append_event(
+            "item",
+            item.id,
+            GATE_BYPASS_EVENT,
+            actor="autonomy",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "class": "repin",
+                "decision": "approve",
+                "recommendation": "ship",
+                "evidence": {"repin": {"pin": dict(PIN)}},
+                "details": {},
+                "policy": {"auto_approve": True, "class": "repin"},
+                "from_stage": Stage.PERFORMANCE_ASSESSMENT.value,
+                "to_stage": Stage.INCLUSION_ASSESSMENT.value,
+                "to_status": ItemStatus.RUNNING.value,
+            },
+        )
+        res = apply_inclusion_decision(
+            self.db,
+            item,
+            decision="ship",
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-ship",
+            push_branch=False,
+            open_pr=False,
+        )
         self.assertTrue(res.ok, res.error)
-        self.assertTrue(res.measured, res.detail)
-        self.assertIsNotNone(res.receipt)
-        block = repin.evidence(self.db, res.item)
-        self.assertNotIn(repin.LINK_PIN_MISMATCH, block)
-        self.assertEqual(block["boot_receipt"], res.receipt.id)
-        gate = self.db.open_gate(
-            res.item.id,
-            GateType.SHIP_OR_RETIRE,
-            "ship",
-            details={"recommendation": "ship"},
-        )
-        self.assertEqual(gate.details["repin"]["boot_receipt"], res.receipt.id)
+        self.assertEqual(res.item.stage, Stage.DONE)
+        texts = [
+            path.read_text()
+            for path in (self.root / "ws-ship").glob("*/recipes/qwen4/repin-arm.yaml")
+        ]
+        self.assertTrue(texts and all(NEW_REF in text for text in texts))
+        probes = list((self.root / "ws-ship").glob("*/recipes/qwen4/zz-*.yaml"))
+        self.assertEqual(probes, [])
 
-    def test_a_linked_card_waits_without_booting_until_the_owner_measured(self) -> None:
-        self._owner()
-        executor = _NoBootExecutor()
-        res = self._measure(self._link("item-link-b", "repin-b.yaml"), executor)
-        self.assertTrue(res.deferred, res.error)
-        self.assertFalse(res.measured)
-        self.assertEqual(executor.calls, 0)
-        self.assertEqual(res.item.stage, Stage.PERFORMANCE_ASSESSMENT)
-
-    def test_an_owner_card_measures_itself_and_evidences_its_own_receipt(self) -> None:
-        owner = self._card(
-            "item-owner",
-            "repin-arm.yaml",
-            group={"pin": PIN, "members": ["item-link-b"]},
-        )
-        executor = _LegExecutor()
-        res = self._measure(owner, executor)
-        self.assertTrue(res.ok, res.detail)
-        self.assertTrue(res.measured, res.detail)
-        self.assertTrue(executor.recipes)
-        self.assertEqual(res.receipt.item_id, "item-owner")
-        self.assertFalse(
-            [
-                event
-                for event in self.db.list_recent_events(event_type="item.repin_link_broken")
-                if event.entity_id == "item-owner"
-            ]
-        )
-        block = repin.evidence(self.db, self.db.get_item("item-owner"))
-        self.assertNotIn("link_pin_mismatch", block)
-        self.assertEqual(block["boot_receipt"], res.receipt.id)
-        self.assertEqual(block["performance"]["candidate_receipt"], res.receipt.id)
-
-        link_executor = _NoBootExecutor()
-        link_res = self._measure(
-            self._link("item-link-b", "repin-b.yaml"), link_executor
-        )
-        self.assertTrue(link_res.measured, link_res.detail)
-        self.assertEqual(link_executor.calls, 0)
-        self.assertEqual(link_res.receipt.id, res.receipt.id)
-
-    def test_a_linked_card_whose_owner_left_unmeasured_fails_loudly(self) -> None:
-        owner = self._owner()
+    def test_a_repin_retire_closes_the_card_without_atticking(self) -> None:
+        item = self._item("item-retire")
         self.db.transition_item(
-            owner.id,
-            to_stage=Stage.RETIRED,
-            to_status=ItemStatus.RETIRED,
-            expected_version=owner.version,
+            item.id,
+            to_stage=Stage.INCLUSION_ASSESSMENT,
+            to_status=ItemStatus.QUEUED,
+            expected_version=item.version,
             actor="test",
         )
-        executor = _NoBootExecutor()
-        res = self._measure(self._link("item-link-b", "repin-b.yaml"), executor)
-        self.assertFalse(res.ok)
-        self.assertEqual(res.error, "linked_owner_closed")
-        self.assertEqual(executor.calls, 0)
-
-    def test_a_linked_card_whose_pin_drifted_is_refused_by_perf_and_by_the_gate(self) -> None:
-        owner_res = self._measure(self._owner(), _LegExecutor())
-        self.assertTrue(owner_res.measured)
-        link = self._link("item-link-b", "repin-b.yaml")
-        drifted = {"field": "container", "from": OLD_REF, "to": NEW_REF[:-2] + "ff"}
-        self.db.update_item(
-            link.id,
-            expected_version=link.version,
-            spec={**link.spec, "repin": {**link.spec["repin"], "pin": drifted}},
-            actor="test",
-        )
-        executor = _NoBootExecutor()
-        res = self._measure(self.db.get_item(link.id), executor)
-        self.assertFalse(res.ok)
-        self.assertEqual(res.error, repin.LINK_PIN_MISMATCH)
-        self.assertEqual(executor.calls, 0)
-
-        drifted_item = self.db.get_item(link.id)
-        gate = self.db.open_gate(
-            drifted_item.id,
-            GateType.SHIP_OR_RETIRE,
-            "ship",
-            details={"recommendation": "ship"},
-        )
-        self.assertEqual(
-            gate.details["repin"]["link_pin_mismatch"]["owner"], "item-owner"
-        )
-        report = resolve_owner_gates(
-            self.db, {"post_fit": True, "ship_or_retire": True}, {"repin": True}
-        )
-        self.assertEqual(report["resolved"], [])
-        reasons = [
-            str(event.payload.get("reason"))
-            for event in self.db.list_recent_events(
-                entity_type="gate", entity_id=gate.id, event_type="gate.auto_resolve_skipped"
-            )
-        ]
-        self.assertTrue(any(r.startswith(repin.LINK_PIN_MISMATCH) for r in reasons))
-
-    def test_an_owner_card_carrying_a_members_list_measures_and_has_no_mismatch(self) -> None:
-        # The owner's group block has no "owner" key: it is the measurement owner,
-        # not a linked card, and must measure rather than refuse.
-        owner = self._card(
-            "item-owner",
-            "repin-arm.yaml",
-            group={"pin": PIN, "members": ["item-link-b"]},
-        )
-        executor = _LegExecutor()
-        res = self._measure(owner, executor)
-        self.assertTrue(res.measured, res.detail)
-        self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
-        self.assertEqual(len(executor.run_ids), 4)
-        self.assertIsNotNone(res.receipt)
-        self.assertEqual(
-            self.db.list_recent_events(
-                entity_type="item",
-                entity_id=owner.id,
-                event_type="item.repin_link_broken",
-            ),
-            [],
-        )
-        self.assertNotIn(
-            "link_pin_mismatch", repin.evidence(self.db, self.db.get_item(owner.id))
-        )
-        gate = self.db.open_gate(
-            res.item.id,
-            GateType.SHIP_OR_RETIRE,
-            "ship",
-            details={"recommendation": "ship"},
-        )
-        block = gate.details["repin"]
-        self.assertNotIn("link_pin_mismatch", block)
-        self.assertEqual(block["boot_receipt"], res.receipt.id)
-        self.assertEqual(block["performance"]["candidate_receipt"], res.receipt.id)
-
-        # The member named by the owner's group block rides that receipt
-        # without booting a second measurement.
-        link_executor = _NoBootExecutor()
-        link_res = self._measure(
-            self._link("item-link-b", "repin-b.yaml"), link_executor
-        )
-        self.assertTrue(link_res.measured, link_res.detail)
-        self.assertEqual(link_executor.calls, 0)
-        self.assertEqual(link_res.receipt.id, res.receipt.id)
-
-    def test_a_linked_card_whose_owner_is_missing_is_refused_by_perf_and_by_the_gate(
-        self,
-    ) -> None:
-        executor = _NoBootExecutor()
-        res = self._measure(
-            self._link("item-link-b", "repin-b.yaml", owner="item-ghost"), executor
-        )
-        self.assertFalse(res.ok)
-        self.assertEqual(res.error, repin.LINK_PIN_MISMATCH)
-        self.assertEqual(executor.calls, 0)
-        gate = self.db.open_gate(
-            res.item.id,
-            GateType.SHIP_OR_RETIRE,
-            "ship",
-            details={"recommendation": "ship"},
-        )
-        self.assertEqual(
-            gate.details["repin"]["link_pin_mismatch"]["owner"], "item-ghost"
-        )
-    def test_an_owner_card_with_an_empty_group_boots_once(self) -> None:
-        # Ingest's owner shape carries no "owner" key, so the card owns its boot.
-        owner = self._card(
-            "item-owner", "repin-arm.yaml", group={"pin": PIN, "members": []}
-        )
-        executor = _LegExecutor()
-        res = self._measure(owner, executor)
-        self.assertTrue(res.ok, res.error or res.detail)
-        self.assertTrue(res.measured, res.detail)
-        self.assertEqual(len(executor.run_ids), 4)
-        self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
-
-    def test_an_owner_card_with_members_boots_once_and_records_its_own_evidence(self) -> None:
-        owner = self._card(
-            "item-owner",
-            "repin-arm.yaml",
-            group={"pin": PIN, "members": ["item-link-b"]},
-        )
-        executor = _LegExecutor()
-        res = self._measure(owner, executor)
-        self.assertTrue(res.measured, res.detail)
-        self.assertEqual(len(executor.run_ids), 4)
-        block = repin.evidence(self.db, self.db.get_item(owner.id))
-        self.assertNotIn("link_pin_mismatch", block)
-        self.assertEqual(block["boot_receipt"], res.receipt.id)
-
-    def test_a_promoted_card_with_members_but_no_owner_measures_on_its_own_receipts(self) -> None:
-        item = self._card(
-            "item-promoted",
-            "repin-b.yaml",
-            group={"pin": PIN, "members": ["item-link-b"]},
-        )
-        self.assertIsNone(repin.group_of(item))
-        self.assertFalse(repin.is_linked(item))
-        executor = _LegExecutor()
-        res = self._measure(item, executor)
-        self.assertTrue(res.measured, res.detail)
-        self.assertEqual(len(executor.run_ids), 4)
-
-        gate = self.db.open_gate(
-            res.item.id,
-            GateType.SHIP_OR_RETIRE,
-            "ship",
-            details={"recommendation": "ship"},
-        )
-        block = gate.details["repin"]
-        self.assertNotIn("link_pin_mismatch", block)
-        self.assertEqual(block["boot_receipt"], res.receipt.id)
-        self.assertEqual(block["performance"]["candidate_receipt"], res.receipt.id)
-        report = resolve_owner_gates(
+        item = self.db.get_item("item-retire")
+        res = apply_inclusion_decision(
             self.db,
-            {"post_fit": True, "ship_or_retire": True},
-            {"repin": True},
+            item,
+            decision="retire",
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-retire",
+            push_branch=False,
+            open_pr=False,
         )
-        self.assertEqual([row["class"] for row in report["resolved"]], ["repin"])
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(res.item.stage, Stage.RETIRED)
+        self.assertEqual(res.item.status, ItemStatus.RETIRED)
+        self.assertFalse((self.src / "attic" / "qwen4").exists())
+        self.assertIsNone(res.pr)
 
-    def test_a_linked_card_cannot_be_retired(self) -> None:
-        self._owner()
-        link = self._link("item-link-b", "repin-b.yaml")
-        with self.assertRaises(WorkspaceError) as caught:
-            apply_inclusion_decision(
-                self.db,
-                link,
-                decision="retire",
-                source_repo=self.root / "src",
-                workspaces_root=self.root / "ws",
-            )
-        self.assertIn("item-owner", str(caught.exception))
-        self.assertIn("shipping its own PR", str(caught.exception))
 
-    def test_the_group_spends_four_boots_where_two_pins_spend_eight(self) -> None:
-        shared = _LegExecutor()
-        owner_res = self._measure(self._owner(), shared)
-        self.assertTrue(owner_res.measured, owner_res.detail)
-        link_res = self._measure(
-            self._link("item-link-b", "repin-b.yaml"), _NoBootExecutor()
-        )
-        self.assertTrue(link_res.measured, link_res.detail)
-        self.assertEqual(len(shared.run_ids), 4)
 
-        # Negative control: the same two cards on different pins would each boot.
-        other_pin = {"field": "container", "from": OLD_REF, "to": NEW_REF[:-2] + "ab"}
-        (self.workspace / "recipes" / "qwen4" / "repin-c.yaml").write_text(
-            _recipe(other_pin["to"])
-        )
-        separate = _LegExecutor()
-        other_res = self._measure(
-            self._card("item-other", "repin-c.yaml", pin=other_pin), separate
-        )
-        self.assertTrue(other_res.measured, other_res.detail)
-        self.assertEqual(len(separate.run_ids), 4)
-        self.assertEqual(len(shared.run_ids) + len(separate.run_ids), 8)
-
-    def test_the_promoted_owner_carrying_a_group_boots_like_any_owner(self) -> None:
-        # repin_ingest promotes the owner with pin+members and deliberately no
-        # "owner" key; that card must not be treated as a link.
-        owner = self._card("item-owner", "repin-arm.yaml", group={"pin": PIN, "members": []})
-        executor = _LegExecutor()
-        res = self._measure(owner, executor)
-        self.assertTrue(res.measured, res.detail)
-        self.assertEqual(len(executor.run_ids), 4)  # one same-window pair, like any owner
-        broken = [
-            e
-            for e in self.db.list_events(entity_type="item", entity_id=owner.id)
-            if e.event_type == "item.repin_link_broken"
-        ]
-        self.assertEqual(broken, [])
-
-    def test_the_promoted_owners_ship_gate_carries_its_own_receipts(self) -> None:
-        owner = self._card("item-owner", "repin-arm.yaml", group={"pin": PIN, "members": []})
-        res = self._measure(owner, _LegExecutor())
-        self.assertTrue(res.measured, res.detail)
-        gate = self.db.open_gate(
-            owner.id,
-            GateType.SHIP_OR_RETIRE,
-            "ship",
-            details={"recommendation": "ship"},
-        )
-        block = gate.details["repin"]
-        self.assertNotIn("link_pin_mismatch", block)
-        self.assertEqual(block["boot_receipt"], res.receipt.id)
-        report = resolve_owner_gates(
-            self.db,
-            {"post_fit": True, "ship_or_retire": True},
-            {"repin": True},
-        )
-        self.assertEqual([row["class"] for row in report["resolved"]], ["repin"])
 
 
 class AutoApprovedShipTests(unittest.TestCase):

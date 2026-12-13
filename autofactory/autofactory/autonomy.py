@@ -22,8 +22,13 @@ pending because only the owner may grant them. A ``failure_triage``
 gate whose owner boundary authorizes spend or outside access also stays
 pending: that answer is the operator's, and auto-approving it fabricates the
 answer, executes nothing and re-asks the same question each cycle. ``ship_or_retire``
-approves only the ship/retire recommendation the gate itself carries. A gate
-whose decision cannot be determined stays pending and records one
+approves only the ship/retire recommendation the gate itself carries. A re-pin
+ship card is its own ``repin`` class: the class is on by default and the rule is
+the owner's own — ``repin.decide`` approves a resolved pin whose receipts prove
+a healthy boot on the new pin, a quality cell inside its band and a paired
+baseline inside the (security-widened) tolerance, and every other outcome is a
+terminal ``REJECTED`` carrying the refusal code on the gate. A gate whose
+decision cannot be determined stays pending and records one
 ``gate.auto_resolve_skipped`` event. Technical/delegated gates, discovery
 candidates and every type outside :data:`POLICY_GATE_TYPES` are never touched.
 """
@@ -127,17 +132,17 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
     "repin": {
         "label": "Re-pin",
         "risk": "medium",
-        "default": False,
+        "default": True,
         "executable": True,
         "enables": (
             "promotes executable re-pin cards from Discovery and ships one whose "
             "receipts prove boot, quality and no paired-baseline regression"
         ),
         "note": (
-            "Fail-closed: a card without a resolved pin is refused on the card as "
-            "needs_agent, and a ship card without a healthy boot receipt on the new "
-            "pin, a passing quality cell or a same-window paired benchmark stays "
-            "for you."
+            "The owner's rule: a pin move that boots healthy on the new pin, keeps "
+            "its quality cell and stays inside its paired-baseline band ships "
+            "itself; any missing or failing piece is a terminal refusal with its "
+            "code on the card. No per-card approval step."
         ),
     },
     "supersede": {
@@ -1117,6 +1122,18 @@ def creation_decision(
         repin.decide(db, gate) if subject == repin.REPIN_CLASS else gate_decision(gate)
     )
     if decision is None:
+        if subject == repin.REPIN_CLASS:
+            # The evidence rule is the decision: a refused re-pin is terminal.
+            # The gate row is still written (bypass stays false) and the next
+            # resolver pass records this same refusal on it.
+            block = details.get("repin") if isinstance(details.get("repin"), Mapping) else {}
+            return CreationDecision(
+                enabled=True,
+                subject=subject,
+                decision=GateStatus.REJECTED,
+                details={"repin": {**dict(block), "refusal": repin.refusal_block(reason)}},
+                reason=reason,
+            )
         return CreationDecision(enabled=True, subject=subject, reason=reason)
     if decision is GateStatus.REJECTED:
         next_stage, next_status = rejection_transition(db, gate)
@@ -1300,6 +1317,15 @@ def resolve_owner_gates(
         decision, extra_details, reason = (
             repin.decide(db, gate) if subject == repin.REPIN_CLASS else gate_decision(gate)
         )
+        note = "auto-approved by gate autonomy policy"
+        if decision is None and subject == repin.REPIN_CLASS:
+            # A re-pin refusal is terminal: the code lands on the gate and the
+            # item retires when this is its last blocker.
+            block = gate.details.get("repin") if isinstance(gate.details.get("repin"), Mapping) else {}
+            refusal = repin.refusal_block(reason)
+            extra_details = {"repin": {**dict(block), "refusal": refusal}}
+            decision = GateStatus.REJECTED
+            note = f"auto-rejected by the re-pin evidence rule: {refusal['code']}"
         if decision is None:
             _record_skip(db, gate, reason, actor=actor)
             report["skipped"].append(
@@ -1320,7 +1346,7 @@ def resolve_owner_gates(
                 gate.id,
                 decision,
                 actor=actor,
-                note="auto-approved by gate autonomy policy",
+                note=note,
                 next_item_stage=next_stage,
                 next_item_status=next_status,
                 details=extra_details,

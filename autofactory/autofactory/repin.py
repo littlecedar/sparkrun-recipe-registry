@@ -8,6 +8,9 @@ a recorded receipt, never inferred:
   recorded in its resolved image/model line;
 - **quality**: the arm's own cell scored inside its recorded band, or the lane
   recorded that no quality cell applies to this arm;
+- **security**: a declared CVE patch is verified against GitHub advisories and
+  the CISA KEV catalog; a verified critical CVE widens the band, capped at 15 %,
+  and a declared CVE with no resolved advisory is a refusal, never a claim;
 - **performance**: a decode cell compared against a same-window paired baseline
   (ABBA or interleaved) inside the recorded tolerance. A cross-window comparison
   is refused: that is how a re-pin looks faster or slower when nothing changed.
@@ -17,18 +20,23 @@ already record at gate-open time. ``decide()`` refuses with one of the stable
 reason codes below, which the inbox card shows verbatim.
 
 The helpers that make the receipts producible without an agent live here too:
-``apply_pin`` moves a recipe onto the card's new pin (Pre-Production, before the
-authoring turn), ``resolved_pin`` reads the pin a booted recipe actually names,
-``aggregate_cells`` means the two legs of a pair into one measured payload, and
-``banded_quality`` turns the baseline's own scores into the candidate's bands.
+``apply_pin`` moves a recipe onto the card's new pin, ``retest_probe`` stages
+that pin as a workspace-only ``zz-`` probe (Pre-Production, before the authoring
+turn), ``resolved_pin`` reads the pin a booted recipe actually names,
+``aggregate_cells`` means the two legs of a pair into one measured payload,
+``banded_quality`` turns the baseline's own scores into the candidate's bands,
+and ``declare_security`` writes the shipped declaration beside the pin.
 """
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
+from . import security
 from .models import Gate, GateStatus, GateType
 
 REPIN_CLASS = "repin"
@@ -39,16 +47,18 @@ MISSING_QUALITY_CELL = "missing_quality_cell"
 QUALITY_REGRESSION = "quality_regression"
 MISSING_PAIRED_BASELINE = "missing_paired_baseline"
 PERFORMANCE_REGRESSION = "performance_regression"
-LINK_PIN_MISMATCH = "link_pin_mismatch"
+MISSING_SECURITY_EVIDENCE = "missing_security_evidence"
+SECURITY_TOLERANCE_EXCEEDED = "security_tolerance_exceeded"
 REFUSAL_REASONS: tuple[str, ...] = (
     MISSING_PIN_DIFF,
     MISSING_BOOT_RECEIPT,
     BOOT_UNHEALTHY,
     MISSING_QUALITY_CELL,
     QUALITY_REGRESSION,
+    MISSING_SECURITY_EVIDENCE,
+    SECURITY_TOLERANCE_EXCEEDED,
     MISSING_PAIRED_BASELINE,
     PERFORMANCE_REGRESSION,
-    LINK_PIN_MISMATCH,
 )
 PAIRED_DESIGNS = frozenset({"abba", "interleaved"})
 #: The factory's stated re-pin tolerance, applied to the decode cell and to each
@@ -56,6 +66,9 @@ PAIRED_DESIGNS = frozenset({"abba", "interleaved"})
 #: and receipt so the band is visible where it is used; an item that states its
 #: own ``spec.repin.tolerance_pct`` overrides it.
 TOLERANCE_PCT = 5.0
+#: A verified security patch widens the band, never past this ceiling.
+SECURITY_TOLERANCE_CEILING_PCT = 15.0
+_SECURITY_BLOCK_KEYS = ("cves", "max_cvss", "kev", "evidence", "regression")
 _SHA_TOKEN = re.compile(r"sha256:[0-9a-f]{64}|\b[0-9a-f]{40,64}\b")
 _CONTAINER_LINE = re.compile(
     r"^(?P<prefix>[ \t]*container:[ \t]*)(?P<value>\S+)[ \t]*$", re.MULTILINE
@@ -63,6 +76,7 @@ _CONTAINER_LINE = re.compile(
 _MODEL_REVISION_LINE = re.compile(
     r"^(?P<prefix>[ \t]*model_revision:[ \t]*)(?P<value>\S+)[ \t]*$", re.MULTILINE
 )
+_YAML_NEEDS_QUOTE = re.compile(r"^[\s\-?:,\[\]{}#&*!|>'\"%@`]|: | #")
 
 
 REPIN_LIMIT_KEYS: tuple[str, ...] = ("per_tick", "per_day", "max_in_flight")
@@ -184,29 +198,51 @@ def pin_key(pin: Mapping[str, Any] | None) -> tuple[str, str, str] | None:
     return (str(pin.get("field") or "").strip(), old, new)
 
 
-def group_of(item: Any) -> dict[str, Any] | None:
-    """The measurement group a card is linked into, if any."""
-    spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
-    block = spec.get("repin") if isinstance(spec.get("repin"), Mapping) else {}
-    group = block.get("group") if isinstance(block.get("group"), Mapping) else None
-    if not group or not str(group.get("owner") or "").strip():
-        return None
-    return dict(group)
-
-
-def is_linked(item: Any) -> bool:
-    """True when another card owns this pin's measurement."""
-    return group_of(item) is not None
-
-
-def tolerance_pct(item: Any) -> float:
-    """The stated tolerance: the item's own when it names one, else the factory's."""
+def base_tolerance_pct(item: Any) -> float:
+    """The stated tolerance before security: the item's own, else the factory's."""
     spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
     block = spec.get("repin") if isinstance(spec.get("repin"), Mapping) else {}
     value = block.get("tolerance_pct")
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
         return float(value)
     return TOLERANCE_PCT
+
+
+def security_tolerance(block: Mapping[str, Any] | None) -> float:
+    """The band a verified security block licenses, floored at 5 and capped at 15.
+
+    Only resolved evidence counts: an unverified CVE is absent from ``evidence``
+    and adds nothing. A KEV hit adds five points on top of the CVSS curve.
+    """
+    band = TOLERANCE_PCT
+    evidence = block.get("evidence") if isinstance(block, Mapping) else None
+    for entry in evidence if isinstance(evidence, list) else []:
+        if not isinstance(entry, Mapping):
+            continue
+        cvss = entry.get("cvss")
+        if isinstance(cvss, bool) or not isinstance(cvss, (int, float)):
+            continue
+        score = float(cvss)
+        kev = bool(entry.get("kev"))
+        if score >= 7.0:
+            band = max(band, TOLERANCE_PCT + 2.0 + (score - 7.0) + (5.0 if kev else 0.0))
+        elif kev:
+            band = max(band, 10.0)
+    return min(band, SECURITY_TOLERANCE_CEILING_PCT)
+
+
+def tolerance_pct(item: Any) -> float:
+    """The band actually used: the item's own or the factory's, widened by verified security."""
+    spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
+    block = spec.get("security") if isinstance(spec.get("security"), Mapping) else None
+    return max(base_tolerance_pct(item), security_tolerance(block))
+
+
+def retest_of(item: Any) -> dict[str, Any] | None:
+    """The workspace probe a re-pin card carries: ``{original, pin}``."""
+    spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
+    block = spec.get("retest")
+    return dict(block) if isinstance(block, Mapping) else None
 
 
 def apply_pin(text: str, pin: Mapping[str, str]) -> str | None:
@@ -248,6 +284,23 @@ def pin_present(text: str, pin: Mapping[str, str]) -> bool:
     """True when the file carries the card's new pin value."""
     new = str(pin.get("to") or "").strip()
     return bool(new) and new in text
+
+
+def retest_probe(
+    recipe_rel: str, text: str, pin: Mapping[str, str]
+) -> tuple[str, str] | None:
+    """The workspace-only probe: the recipe with the new pin, beside the original."""
+    updated = apply_pin(text, pin)
+    if updated is None or updated == text:
+        return None
+    path = Path(recipe_rel)
+    return str(path.with_name(f"zz-{path.stem}-retest{path.suffix}")), updated
+
+
+def refusal_block(reason: str) -> dict[str, str]:
+    """Split a ``decide`` refusal into its stable code and the card's sentence."""
+    code, _, detail = str(reason).partition(": ")
+    return {"code": code, "detail": detail}
 
 
 def resolved_pin(text: str) -> dict[str, str]:
@@ -392,6 +445,153 @@ def banded_quality(
     return out
 
 
+def _yaml_scalar(value: Any) -> str:
+    """A YAML scalar that reads back as the same value; JSON quoting is valid YAML."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return f"{float(value):g}" if isinstance(value, float) else str(value)
+    text = str(value)
+    if not text:
+        return '""'
+    if _YAML_NEEDS_QUOTE.search(text) or text != text.strip():
+        return json.dumps(text)
+    return text
+
+
+def _security_lines(block: Mapping[str, Any]) -> list[str]:
+    """The ``metadata.security`` sub-block as YAML lines relative to ``security:``."""
+    out: list[str] = []
+    cves = [str(cve).strip() for cve in block.get("cves") or [] if str(cve).strip()]
+    if cves:
+        out.append("cves:")
+        out.extend(f"  - {_yaml_scalar(cve)}" for cve in cves)
+    else:
+        out.append("cves: []")
+    max_cvss = block.get("max_cvss")
+    if isinstance(max_cvss, (int, float)) and not isinstance(max_cvss, bool):
+        out.append(f"max_cvss: {_yaml_scalar(float(max_cvss))}")
+    out.append(f"kev: {'true' if block.get('kev') else 'false'}")
+    evidence = [e for e in block.get("evidence") or [] if isinstance(e, Mapping)]
+    if evidence:
+        out.append("evidence:")
+        for entry in evidence:
+            out.append(f"  - cve: {_yaml_scalar(entry.get('cve', ''))}")
+            out.append(f"    cvss: {_yaml_scalar(float(entry.get('cvss') or 0.0))}")
+            out.append(f"    kev: {'true' if entry.get('kev') else 'false'}")
+            out.append(f"    source: {_yaml_scalar(entry.get('source', ''))}")
+            out.append(f"    fetched_at: {_yaml_scalar(entry.get('fetched_at', ''))}")
+    regression = block.get("regression")
+    if isinstance(regression, Mapping):
+        out.append("regression:")
+        pin = regression.get("pin")
+        if isinstance(pin, Mapping):
+            out.append("  pin:")
+            for key in ("field", "from", "to"):
+                if pin.get(key):
+                    out.append(f"    {key}: {_yaml_scalar(pin[key])}")
+        for key in (
+            "metric",
+            "cell",
+            "measured",
+            "baseline",
+            "delta_pct",
+            "tolerated_pct",
+            "receipt_id",
+            "pr_number",
+        ):
+            value = regression.get(key)
+            if value is not None and value != "":
+                out.append(f"  {key}: {_yaml_scalar(value)}")
+    return out
+
+
+def declare_security(text: str, block: Mapping[str, Any]) -> str | None:
+    """Rewrite ``metadata.security`` in a recipe's text; ``None`` when the shape is ambiguous.
+
+    Autofactory is stdlib-only, so this is text surgery beside ``apply_pin``: a
+    single top-level ``metadata:`` mapping with no ``security:`` child gets one
+    inserted, an existing child is replaced, and anything else (an inline
+    mapping, two ``metadata`` keys, a nested ``security``) is refused rather
+    than guessed.
+    """
+    rendered = _security_lines(block)
+    lines = text.splitlines()
+    metadata = [i for i, line in enumerate(lines) if re.match(r"^metadata:\s*(#.*)?$", line)]
+    if len(metadata) > 1:
+        return None
+    if any(re.match(r"^metadata:\s*\S", line) for line in lines):
+        return None
+    if not metadata:
+        body = "\n".join(["metadata:", "  security:", *(f"    {line}" for line in rendered)])
+        return text.rstrip("\n") + "\n\n" + body + "\n"
+    start = metadata[0]
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if lines[i] and not lines[i][0].isspace():
+            end = i
+            break
+    children = [
+        i for i in range(start + 1, end) if re.match(r"^  security:\s*(#.*)?$", lines[i])
+    ]
+    if len(children) > 1:
+        return None
+    if any(
+        re.match(r"^\s+security:", lines[i]) and not re.match(r"^  security:", lines[i])
+        for i in range(start + 1, end)
+    ):
+        return None
+    if any(re.match(r"^  security:\s*\S", lines[i]) for i in range(start + 1, end)):
+        return None
+    new = ["  security:", *(f"    {line}" for line in rendered)]
+    if children:
+        first = children[0]
+        stop = end
+        for i in range(first + 1, end):
+            if lines[i].strip() and not lines[i].startswith("    "):
+                stop = i
+                break
+        lines[first:stop] = new
+    else:
+        lines[start + 1 : start + 1] = new
+    return "\n".join(lines) + "\n"
+
+
+def paired_regression(db: Any, block: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The paired cell's regression below the factory band, if it regressed.
+
+    Only a security-widened band can let such a card ship, so a non-``None``
+    result is exactly the tolerated regression the recipe and lane README declare.
+    """
+    performance = block.get("performance") if isinstance(block, Mapping) else None
+    if not isinstance(performance, Mapping):
+        return None
+    cell = performance.get("cell")
+    candidate = db.get_receipt(str(performance.get("candidate_receipt") or ""))
+    baseline = db.get_receipt(str(performance.get("baseline_receipt") or ""))
+    if candidate is None or baseline is None:
+        return None
+    cand_tp = candidate.throughput if isinstance(candidate.throughput, Mapping) else {}
+    base_tp = baseline.throughput if isinstance(baseline.throughput, Mapping) else {}
+    measured = _cell_tg(cand_tp, cell)
+    base = _cell_tg(base_tp, cell)
+    if measured is None or base is None or base <= 0:
+        return None
+    delta = (measured - base) / base * 100.0
+    if delta >= -TOLERANCE_PCT:
+        return None
+    tolerance = performance.get("tolerance_pct")
+    return {
+        "metric": _cell_unit(cand_tp, cell),
+        "cell": cell,
+        "measured": round(measured, 3),
+        "baseline": round(base, 3),
+        "delta_pct": round(delta, 2),
+        "tolerated_pct": float(tolerance) if isinstance(tolerance, (int, float)) else TOLERANCE_PCT,
+        "receipt_id": candidate.id,
+    }
+
+
 def _boot_block(receipts: list[Any]) -> dict[str, str] | None:
     for receipt in reversed(receipts):
         if str(receipt.boot_verdict or "").strip():
@@ -440,32 +640,21 @@ def _performance_block(receipts: list[Any]) -> dict[str, Any] | None:
 def evidence(db: Any, item: Any) -> dict[str, Any]:
     """The evidence block the producer records on a re-pin's ship card.
 
-    A linked card owns no boots: its block is the measurement owner's receipts,
-    and only once the two pins are asserted equal in every field. A mismatch is
-    recorded in the block so the gate refuses by name instead of guessing. A
-    card that carries a group but owns it (``is_linked`` false) is the
-    measurement owner and reports its own receipts.
+    Everything is read off the item's own receipts and spec: no card inherits
+    another card's boot. The verified security block and both bands ride along
+    so the decision can recompute the policy band from the recorded facts.
     """
     spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
     block: dict[str, Any] = {}
     pin = _pin_diff(spec)
     if pin:
         block["pin"] = pin
-    group = group_of(item)
-    if group and is_linked(item):
-        owner_id = str(group.get("owner") or "").strip()
-        owner = db.get_item(owner_id) if owner_id else None
-        owner_pin = pin_of(owner) if owner is not None else None
-        if owner is None or pin_key(pin) is None or pin_key(pin) != pin_key(owner_pin):
-            block["link_pin_mismatch"] = {
-                "owner": owner_id,
-                "card_pin": pin,
-                "owner_pin": owner_pin,
-            }
-            return block
-        receipts = db.list_receipts(item_id=owner.id)
-    else:
-        receipts = db.list_receipts(item_id=item.id)
+    block["base_tolerance_pct"] = base_tolerance_pct(item)
+    block["tolerance_pct"] = tolerance_pct(item)
+    declared = security.declared(spec.get("security"))
+    if declared:
+        block["security"] = dict(spec["security"])
+    receipts = db.list_receipts(item_id=item.id)
     boot = _boot_block(receipts)
     if boot:
         block["boot_receipt"] = boot["receipt"]
@@ -476,6 +665,14 @@ def evidence(db: Any, item: Any) -> dict[str, Any]:
     if performance:
         block["performance"] = performance
     return block
+
+
+def _state_dir(db: Any) -> Path | None:
+    """The daemon state dir beside ``factory.db``; ``None`` for an in-memory DB."""
+    path = getattr(db, "db_path", None)
+    if path is None or str(path) == ":memory:":
+        return None
+    return Path(path).parent
 
 
 def _pin_token(value: str) -> str:
@@ -513,14 +710,6 @@ def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | Non
     new = str(pin.get("to") or "").strip()
     if not old or not new or old == new:
         return None, None, _refuse(MISSING_PIN_DIFF, "the pin diff is not resolved")
-
-    mismatch = block.get("link_pin_mismatch")
-    if isinstance(mismatch, Mapping):
-        return None, None, _refuse(
-            LINK_PIN_MISMATCH,
-            f"linked measurement owner {mismatch.get('owner')!r} carries a different pin "
-            f"(card {mismatch.get('card_pin')}, owner {mismatch.get('owner_pin')})",
-        )
 
     boot_id = str(block.get("boot_receipt") or "").strip()
     boot = db.get_receipt(boot_id) if boot_id else None
@@ -577,6 +766,39 @@ def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | Non
         if isinstance(block.get("performance"), Mapping)
         else {}
     )
+    item = db.get_item(gate.item_id)
+    declared = security.declared(block.get("security"))
+    if not declared and item is not None:
+        spec = item.spec if isinstance(item.spec, Mapping) else {}
+        declared = security.declared(spec.get("security"))
+    base_band = block.get("base_tolerance_pct")
+    if isinstance(base_band, bool) or not isinstance(base_band, (int, float)):
+        base_band = base_tolerance_pct(item) if item is not None else TOLERANCE_PCT
+    verified: dict[str, Any] = {}
+    if declared:
+        verified = security.verify(_state_dir(db), declared)
+        if not verified.get("evidence"):
+            reasons = ", ".join(
+                f"{row.get('cve')} ({row.get('reason')})"
+                for row in verified.get("unverified") or []
+            )
+            return None, None, _refuse(
+                MISSING_SECURITY_EVIDENCE,
+                f"{len(declared)} declared CVE(s) resolved to no advisory: {reasons}"[:400],
+            )
+        policy_band = max(float(base_band), security_tolerance(verified))
+    else:
+        policy_band = float(base_band)
+    recorded = performance.get("tolerance_pct")
+    if isinstance(recorded, bool) or not isinstance(recorded, (int, float)):
+        recorded = block.get("tolerance_pct")
+    if isinstance(recorded, (int, float)) and not isinstance(recorded, bool):
+        if float(recorded) > policy_band + 1e-9:
+            return None, None, _refuse(
+                SECURITY_TOLERANCE_EXCEEDED,
+                f"the recorded band {float(recorded):g}% is above the policy band "
+                f"{policy_band:g}%",
+            )
     design = str(performance.get("design") or "").strip().lower()
     baseline_id = str(performance.get("baseline_receipt") or "").strip()
     candidate_id = str(performance.get("candidate_receipt") or "").strip()
@@ -619,20 +841,19 @@ def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | Non
             f"{unit} {cand_tg:.2f} is below the paired baseline "
             f"{base_tg:.2f} {unit} minus {float(tolerance):g}%",
         )
-    return (
-        GateStatus.APPROVED,
-        {
-            "repin": {
-                "pin": {"field": pin.get("field", ""), "from": old, "to": new},
-                "boot_receipt": boot.id,
-                "performance": {
-                    "candidate_receipt": candidate_id,
-                    "baseline_receipt": baseline_id,
-                    "design": design,
-                    "cell": cell,
-                    "tolerance_pct": float(tolerance),
-                },
-            }
+    approval: dict[str, Any] = {
+        "pin": {"field": pin.get("field", ""), "from": old, "to": new},
+        "boot_receipt": boot.id,
+        "base_tolerance_pct": float(base_band),
+        "tolerance_pct": float(recorded if isinstance(recorded, (int, float)) else tolerance),
+        "performance": {
+            "candidate_receipt": candidate_id,
+            "baseline_receipt": baseline_id,
+            "design": design,
+            "cell": cell,
+            "tolerance_pct": float(tolerance),
         },
-        "",
-    )
+    }
+    if verified:
+        approval["security"] = verified
+    return GateStatus.APPROVED, {"repin": approval}, ""

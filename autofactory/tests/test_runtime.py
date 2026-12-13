@@ -1991,7 +1991,7 @@ class RuntimeTests(unittest.TestCase):
         with mock.patch("autofactory.runtime.run_inclusion_assessment") as assess:
             self.rt.handle_inclusion(item)
             assess.assert_called_once()
-            self.assertFalse(assess.call_args.kwargs["retest_allowed"])
+            self.assertEqual(assess.call_args.kwargs["retest_allowance"], 1)
         self.assertNotEqual(self.db.get_item(item.id).stage, Stage.PERFORMANCE_ASSESSMENT)
 
     def test_dispatch_is_capped_by_the_resolved_global(self) -> None:

@@ -23,7 +23,7 @@ and each row is::
 
 ``document(fields) -> dict`` turns submitted ``field -> text`` pairs back into a
 partial document for ``BudgetStore.update`` (brake scalars, a complete ``limits``
-map when limit rows are present, factory and step keys merged per key, and
+map when limit rows are present, factory, step and retest keys merged per key, and
 ``levels.stream`` replaced wholesale so a cleared stream pair inherits). A
 stream override is a pair: both hours and USD must be present or the row is
 dropped. Round-trips with ``rows``: a form built from ``rows`` and saved through
@@ -84,6 +84,7 @@ def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     streams = levels.get("stream") or {}
     steps = levels.get("step") or {}
 
+    retest_row = ((report.get("resolved") or {}).get("retest") or {}).get("per_item") or {}
     every_card = [
         _row(
             "factory.allowed_h",
@@ -100,6 +101,14 @@ def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
             factory.get("allowed_usd"),
             "factory",
             "money",
+        ),
+        _row(
+            "retest.per_item",
+            "Retests per item",
+            (levels.get("retest") or {}).get("per_item"),
+            retest_row.get("value"),
+            str(retest_row.get("source") or ""),
+            "count",
         ),
     ]
 
@@ -232,6 +241,7 @@ def document(fields: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     factory: dict[str, Any] = {}
     steps: dict[str, dict[str, Any]] = {}
+    retest: dict[str, Any] = {}
     streams: dict[str, dict[str, Any]] = {}
     thresholds: dict[str, Any] = {}
     limits: dict[str, Any] = {}
@@ -244,6 +254,8 @@ def document(fields: Mapping[str, Any]) -> dict[str, Any]:
             factory["allowed_h"] = float(value)
         elif field == "factory.allowed_usd" and value:
             factory["allowed_usd"] = float(value)
+        elif field == "retest.per_item" and value:
+            retest["per_item"] = int(float(value))
         elif field.startswith("step."):
             _, stage, key = field.split(".", 2)
             if key in {"max_cost_usd", "max_time_s"} and value:
@@ -280,6 +292,8 @@ def document(fields: Mapping[str, Any]) -> dict[str, Any]:
         levels["factory"] = factory
     if steps:
         levels["step"] = steps
+    if retest:
+        levels["retest"] = retest
     if streams or saw_streams:
         # Both keys are required; a half-filled stream row is dropped to inherit.
         levels["stream"] = {

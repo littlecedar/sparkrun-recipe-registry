@@ -8,11 +8,15 @@ the operator spend budget's remaining money covers each item's expected cost and
 stops when it does not (or when no budget total is set, so ``remaining`` is
 unknown). ``[scheduler.repin]`` ceilings still exist but ship at ``0`` = no cap.
 
-Cards that resolve to the same pin move (every field equal) are one measurement:
-the owner takes the boots, the others are linked into it (``spec.repin.group``)
-and each still ships its own recipe PR against the owner's receipts. Promotions
-and the in-flight cap count measurements, not cards, because a link spends no
-fleet capacity.
+Cards that resolve to the same pin move (every field equal) are still separate
+measurements: no card inherits another card's boot. Each is promoted on its own
+and boots its own ``zz-`` probe, so a ship card's evidence is always its own.
+The in-flight cap counts cards, not measurements.
+
+A card left at `inclusion_assessment` by the old link mechanism carries
+``spec.repin.group`` and no receipt of its own; ``requeue_unmeasured`` moves it
+back to `fit_assessment` once (the group kept as ``spec.repin.former_group`` for
+display), so it gets its own boot instead of refusing `missing_boot_receipt`.
 
 Promotion targets `fit_assessment`: it is the production track's first stage
 (`models.TRACK_TRANSITIONS`), it resolves lane/node shape and opens the post_fit
@@ -32,6 +36,9 @@ code — never silently skipped and never parked at the ship gate later:
   refusal detail carries ``remaining_usd``;
 - `nodes_unavailable` — no free node can hold it (a doomed boot is not spent);
 - `cap_in_flight` — too many re-pin items are already being processed;
+- `retest_budget_spent` — the card already dispatched its own Performance
+  Assessment, so ``levels.retest.per_item`` allows no second boot of this pin
+  (``0`` refuses every pin boot);
 - `validation_failed` — the tracked recipe fails the Pre-Production screen now
   (``sparkrun recipe validate`` plus the tracked-text guards); the refusal carries
   ``error_code``, ``path`` and ``line`` so the queue says what to fix instead of
@@ -163,7 +170,7 @@ def _promoted_today(db: Any, now: float) -> int:
 
 
 def _in_flight(db: Any) -> int:
-    """Measurements in flight: a linked card owns no boots, so it is not counted."""
+    """Re-pin cards being processed: each one owns its own boot, so all count."""
     return sum(
         1
         for item in db.list_items()
@@ -171,24 +178,53 @@ def _in_flight(db: Any) -> int:
         and item.stage not in _TERMINAL_STAGES
         and item.stage is not Stage.DISCOVERY
         and item.status not in _TERMINAL_STATUSES
-        and not repin.is_linked(item)
     )
 
 
-def _live_owners(db: Any, candidates: set[str]) -> dict[tuple[str, str, str], str]:
-    """Pin → the id of a card already measuring it (a candidate to link into)."""
-    owners: dict[tuple[str, str, str], str] = {}
-    for other in db.list_items():
-        if other.id in candidates or other.status in _TERMINAL_STATUSES:
+def requeue_unmeasured(db: Any, *, actor: str = "repin-ingest") -> list[str]:
+    """Move every grouped card with no receipt of its own back to ``fit_assessment``.
+
+    The old link mechanism let a card ride an owner's measurement; nothing reads
+    ``spec.repin.group`` for a decision any more, so such a card would refuse
+    ``missing_boot_receipt`` at its ship gate. It gets its own boot instead, and
+    the group is kept as ``spec.repin.former_group`` for display only.
+    """
+    requeued: list[str] = []
+    for item in db.list_items():
+        if item.kind is not ItemKind.REPIN or item.stage is not Stage.INCLUSION_ASSESSMENT:
             continue
-        if other.stage in _TERMINAL_STAGES or other.stage is Stage.DISCOVERY:
+        if item.status in _TERMINAL_STATUSES:
             continue
-        if repin.is_linked(other):
+        block = _repin_spec(item)
+        group = block.get("group") if isinstance(block.get("group"), Mapping) else None
+        if not isinstance(group, Mapping):
             continue
-        key = repin.pin_key(repin.pin_of(other))
-        if key:
-            owners.setdefault(key, other.id)
-    return owners
+        if db.list_receipts(item_id=item.id):
+            continue
+        spec = _spec(item)
+        spec["repin"] = {
+            **{key: value for key, value in block.items() if key != "group"},
+            "former_group": dict(group),
+        }
+        db.transition_item(
+            item.id,
+            to_stage=Stage.FIT_ASSESSMENT,
+            to_status=ItemStatus.QUEUED,
+            expected_version=item.version,
+            updates={"spec": spec},
+            actor=actor,
+            reason="re-pin inheritance removed: this card gets its own boot",
+        )
+        db.append_event(
+            "item",
+            item.id,
+            "item.repin_requeued_unmeasured",
+            actor=actor,
+            payload={"former_group": dict(group)},
+        )
+        requeued.append(item.id)
+        LOGGER.info("repin ingest requeued unmeasured card %s", item.id)
+    return requeued
 
 
 def promote_repin_discovery(
@@ -200,19 +236,27 @@ def promote_repin_discovery(
     recipe_validator: Callable[[str], Sequence[Any]] | None = None,
     limits: RepinLimits | None = None,
     budget: Mapping[str, Any] | None = None,
+    retest_allowance: int | None = None,
     now: float | None = None,
     actor: str = "repin-ingest",
 ) -> dict[str, Any]:
-    """Promote executable re-pin cards from Discovery; record every refusal."""
+    """Promote executable re-pin cards from Discovery; record every refusal.
+
+    ``retest_allowance`` is ``BudgetStore.retest_allowance()["value"]``: a card
+    that already dispatched its own Performance Assessment is refused
+    ``retest_budget_spent`` when that count is spent. ``None`` means the budget
+    is not wired (tests); the scheduler always supplies it.
+    """
     report: dict[str, Any] = {
         "promoted": [],
-        "linked": [],
+        "requeued": [],
         "refused": [],
         "class_on": bool(class_on),
     }
     if not class_on:
         return report
     stamp = float(now) if now is not None else datetime.now(timezone.utc).timestamp()
+    report["requeued"] = requeue_unmeasured(db, actor=actor)
     ceilings = limits or DEFAULT_REPIN_LIMITS
     remaining = spend.remaining_usd(budget or {})
     report["limits"] = ceilings.effective(remaining)
@@ -279,14 +323,23 @@ def promote_repin_discovery(
             open_pins.setdefault((other.recipe_path, pin["to"]), other.id)
 
     free_nodes = available_nodes() if available_nodes is not None else None
-    live_owners = _live_owners(db, {c.id for c in candidates})
     handled: set[str] = set()
     spent_this_tick = 0.0
+
+    def retests_spent(item: Item) -> int:
+        """The card's own Performance Assessment dispatches: one boot is one retest."""
+        return sum(
+            1
+            for run in db.list_stage_runs(
+                item_id=item.id, stage=Stage.PERFORMANCE_ASSESSMENT
+            )
+            if run.run_kind == "stage"
+        )
 
     def screen(
         item: Item, pin: dict[str, str], *, needs_nodes: bool
     ) -> tuple[str, str, dict[str, Any]] | None:
-        """The checks every member of a group must pass; a refusal code or ``None``."""
+        """The checks every executable card must pass; a refusal code or ``None``."""
         validation_error: Any = None
         if recipe_validator is not None:
             try:
@@ -326,6 +379,14 @@ def promote_repin_discovery(
                 "budget_exceeded",
                 "the card's own time or money allowance is already spent",
                 {},
+            )
+        if retest_allowance is not None and retests_spent(item) >= int(retest_allowance):
+            return (
+                "retest_budget_spent",
+                f"levels.retest.per_item={int(retest_allowance)} allows "
+                f"{int(retest_allowance)} boot(s) of this pin and the card already "
+                f"dispatched {retests_spent(item)}",
+                {"allowance": int(retest_allowance)},
             )
         if needs_nodes and free_nodes is not None and free_nodes < item.node_cost:
             return (
@@ -372,45 +433,6 @@ def promote_repin_discovery(
             )
             report["refused"].append({"item_id": item.id, "code": "needs_agent"})
             handled.add(item.id)
-            continue
-        key = repin.pin_key(pin)
-        owner_id = live_owners.get(key) if key else None
-        if owner_id:
-            # This pin is already being measured: link instead of paying for a
-            # second four-boot measurement of the same image change. The card's
-            # own recipe still needs its own edit, so a same-recipe card is a
-            # duplicate rather than a link.
-            same_recipe = open_pins.get((item.recipe_path, pin["to"]))
-            if same_recipe and same_recipe != owner_id:
-                _record_refusal(
-                    db,
-                    item,
-                    "duplicate_pin",
-                    f"{same_recipe} already carries this pin",
-                    now=stamp,
-                    actor=actor,
-                )
-                report["refused"].append({"item_id": item.id, "code": "duplicate_pin"})
-                handled.add(item.id)
-                continue
-            refusal = screen(item, pin, needs_nodes=False)
-            if refusal is not None:
-                code, detail, extra = refusal
-                _record_refusal(db, item, code, detail, now=stamp, actor=actor, extra=extra)
-                report["refused"].append(_refused_row(item, code, extra))
-                handled.add(item.id)
-                continue
-            promote(item, block, pin, group={"owner": owner_id, "pin": pin})
-            db.append_event(
-                "item",
-                item.id,
-                "item.repin_linked",
-                actor=actor,
-                payload={"owner": owner_id, "pin": pin, "at": _iso(stamp)},
-            )
-            report["linked"].append({"item_id": item.id, "owner": owner_id})
-            handled.add(item.id)
-            LOGGER.info("repin ingest linked %s to live owner %s", item.id, owner_id)
             continue
 
         if slots is not None and slots <= 0:
@@ -467,35 +489,7 @@ def promote_repin_discovery(
             handled.add(item.id)
             continue
 
-        # The group: every other queued card resolving to the identical pin move.
-        links: list[Item] = []
-        for other in candidates:
-            if other.id == item.id or other.id in handled:
-                continue
-            other_pin = repin.pin_of(other)
-            if repin.pin_key(other_pin) != key:
-                continue
-            if _repin_spec(other).get("preparation"):
-                continue
-            other_refusal = screen(other, other_pin, needs_nodes=False)
-            if other_refusal is not None:
-                code, detail, extra = other_refusal
-                _record_refusal(db, other, code, detail, now=stamp, actor=actor, extra=extra)
-                report["refused"].append(_refused_row(other, code, extra))
-                handled.add(other.id)
-                continue
-            links.append(other)
-
-        promote(
-            item,
-            block,
-            pin,
-            **(
-                {"group": {"pin": pin, "members": [link.id for link in links]}}
-                if links
-                else {}
-            ),
-        )
+        promote(item, block, pin)
         db.append_event(
             "item",
             item.id,
@@ -505,7 +499,6 @@ def promote_repin_discovery(
                 "recipe_path": item.recipe_path,
                 "pin": pin,
                 "to_stage": Stage.FIT_ASSESSMENT.value,
-                "linked": [link.id for link in links],
                 "at": _iso(stamp),
             },
         )
@@ -516,21 +509,8 @@ def promote_repin_discovery(
             slots -= 1
         spent_this_tick += expected
         LOGGER.info(
-            "repin ingest promoted %s (%s) with %d linked card(s)",
+            "repin ingest promoted %s (%s)",
             item.id,
             item.recipe_path,
-            len(links),
         )
-        for link in links:
-            promote(link, _repin_spec(link), pin, group={"owner": item.id, "pin": pin})
-            db.append_event(
-                "item",
-                link.id,
-                "item.repin_linked",
-                actor=actor,
-                payload={"owner": item.id, "pin": pin, "at": _iso(stamp)},
-            )
-            report["linked"].append({"item_id": link.id, "owner": item.id})
-            handled.add(link.id)
-            open_pins[(link.recipe_path, pin["to"])] = link.id
     return report

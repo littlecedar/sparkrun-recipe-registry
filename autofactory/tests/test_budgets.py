@@ -116,6 +116,35 @@ class SeedTests(unittest.TestCase):
             self.assertEqual(again["document"]["levels"]["factory"]["allowed_h"], 12.0)
 
 
+class RetestBudgetTests(unittest.TestCase):
+    def test_the_shipped_row_is_one_and_the_accessor_names_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BudgetStore(Path(tmp) / "budget.json", cfg=_cfg())
+            self.assertEqual(
+                store.retest_allowance(),
+                {"value": 1, "source": "levels.retest.per_item"},
+            )
+            rows = {
+                row["field"]: row
+                for section in budgetpage.rows(store.report())
+                for row in section["rows"]
+            }
+            self.assertEqual(rows["retest.per_item"]["effective"], "1")
+            store.update(budgetpage.document({"retest.per_item": "2"}), actor="test")
+            self.assertEqual(store.retest_allowance()["value"], 2)
+            store.update(budgetpage.document({"retest.per_item": "0"}), actor="test")
+            self.assertEqual(store.retest_allowance()["value"], 0)
+            self.assertEqual(store.document()["levels"]["retest"]["per_item"], 0)
+
+    def test_a_negative_or_non_integer_row_is_refused(self) -> None:
+        with self.assertRaises(BudgetsError):
+            parse_budgets({"levels": {"retest": {"per_item": -1}}})
+        with self.assertRaises(BudgetsError):
+            parse_budgets({"levels": {"retest": {"per_item": 1.5}}})
+        with self.assertRaises(BudgetsError):
+            parse_budgets({"levels": {"retest": {"other": 1}}})
+
+
 class ParseTests(unittest.TestCase):
     def test_unknown_keys_and_bad_rows_are_refused(self) -> None:
         with self.assertRaises(BudgetsError):

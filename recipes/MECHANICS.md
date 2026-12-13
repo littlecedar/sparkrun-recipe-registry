@@ -108,6 +108,14 @@ under `runtime_config:` so it reads as intentional.
   value is a **suggestion** (`recipe-metadata`), never a launch blocker
   (`core/validation.py:1794-1798`). Metadata is excluded from the workload fingerprint
   (`orchestration/job_metadata.py:351-356`).
+- **`metadata.security`** — display-only declaration of the CVEs a pin patches, written by the
+  factory's re-pin ship (`repin.declare_security`) and never read by the serve command. Keys:
+  `cves` (list of CVE ids), `max_cvss`, `kev`, `evidence` (list of `{cve, cvss, kev, source,
+  fetched_at}`) and, only when a security-tolerated regression shipped, `regression` (`pin`,
+  `metric`, `cell`, `measured`, `baseline`, `delta_pct`, `tolerated_pct`, `receipt_id`). Like
+  every `metadata` key it is excluded from the workload fingerprint
+  (`orchestration/job_metadata.py:351-356`), so it cannot change what is served or a cache
+  identity.
 - **`maintainer`** — no top-level form. The constructor reads `metadata.maintainer`
   only (`core/recipe.py:1384`) and export writes it back there
   (`core/recipe.py:2606-2607`); a top-level `maintainer:` is not in `_KNOWN_KEYS` and is

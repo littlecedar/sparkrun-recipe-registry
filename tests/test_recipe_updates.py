@@ -382,6 +382,24 @@ class ReportTests(unittest.TestCase):
     def _lint_clean(*_args):
         return 0, json.dumps({"issues": []}), ""
 
+    def test_the_census_carries_the_declared_cves_without_a_fetch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git_repo(
+                root,
+                {
+                    "recipes/x/arm.yaml": recipe_text()
+                    + "metadata:\n  security:\n    cves:\n      - CVE-2024-1111\n"
+                },
+            )
+            # No security URL has a fixture: check H must never fetch.
+            code, report = run_tool(
+                root, clean_rules(container_digest=NEW_DIGEST), ["--only", "A,H"]
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(report["findings"][0]["security"], {"cves": ["CVE-2024-1111"]})
+        self.assertEqual(report["coverage"]["H"]["state"], "ran")
+
     def test_every_check_carries_coverage(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

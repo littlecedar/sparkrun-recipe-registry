@@ -341,6 +341,29 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Changed
 
+- A re-pin ships itself under the owner's rule, with no per-card approval step. The `repin` class
+  ships on by default; `repin.decide` approves a resolved pin whose own receipts prove a healthy
+  boot on the new pin, a quality cell inside its band and a same-window paired cell inside the
+  item's tolerance, and every other outcome is now terminal: the gate resolves `REJECTED` with
+  `details.repin.refusal = {code, detail}`, the note names the code, and the card retires when the
+  gate is its last blocker. Inheritance is gone — no card boots another card's pin: cards on one
+  pin each promote and each run their own ABBA pair, a card left at `inclusion_assessment` with a
+  `spec.repin.group` and no receipt is requeued to `fit_assessment` once by
+  `repin_ingest.requeue_unmeasured`, and `link_pin_mismatch` no longer exists. Pre-Production
+  stages the pin as a workspace-only `zz-<stem>-retest.yaml` probe (recorded as `spec.retest`),
+  the boot and the receipt follow the probe while the receipt names the shipped path, and the
+  ship PR edits the shipped recipe's pin line only. `levels.retest.per_item` (default 1, `0`
+  allowed) replaces `RETEST_CAP` and bounds a card's own boots; a spent allowance refuses
+  `retest_budget_spent`. A refused pin's census key is kept, so it never re-lands.
+- A re-pin can declare the CVEs its pin patches and have them verified. `metadata.security.cves`
+  is carried onto the card by census check H (no fetch); `security.py::verify` resolves each CVE
+  against GitHub advisories (`cvss.score`) and the CISA KEV catalog with a 24-hour,
+  source-and-field-stamped cache beside `factory.db`, and only verified evidence widens the
+  regression band — `2 + (cvss - 7)` at CVSS >= 7.0, 5 more for a KEV hit, ceiling 15%, base 5%
+  otherwise. A declared CVE with no resolved advisory refuses `missing_security_evidence`, and a
+  recorded band above the recomputed policy band refuses `security_tolerance_exceeded`. A shipped
+  security-tolerated regression writes `metadata.security` (with `evidence[]` and `regression`)
+  and a `## Security re-pins` bullet in the lane README.
 - The merge-repair cap is optional and no longer shipped. `scheduler-limits.json` may omit
   `merge_repair` or set it to `null` for unlimited (the fresh-install default), a positive integer
   still caps repair starts with skip reason `at_repair_limit`, and `0` still stops them so an older
