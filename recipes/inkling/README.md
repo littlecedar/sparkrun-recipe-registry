@@ -228,6 +228,15 @@ this image. Single-stream decode **99.3 t/s** (three samples, 256 tokens, `ignor
 0), drafter accept length **3.43 of 7** over the run (2,915 accepted of 5,943 drafted). No ladder,
 no prefill cell.
 
+**Drafter vocab clamp for the 0.35.0rc1.dev597+ nightly.** The card's
+`vllm/vllm-openai:nightly@sha256:2b0f027f…` asserts `draft_vocab_size <= vocab_size` in its
+probabilistic dflash path. This base declares `text_config.vocab_size` 201024 but
+`unpadded_vocab_size` 200058, and the prepared drafter was 201024 rows wide, so both legs died in
+EngineCore warmup on that digest (the previous nightly, `3f80650e…`, booted this recipe). The mod
+now clamps the prepared drafter's vocab-shaped tensors and `config.json` to 200058 and stamps
+`.complete` with `prep_version: 2` and `target_vocab: 200058`, so a node holding a pre-clamp
+directory rebuilds it on the next launch instead of serving the stale 201024-wide drafter.
+
 **It composes with the PI LoRA — and the two numbers are different mechanisms.** The same boot also
 registered `harness-hub/Inkling-2-Mini-pi-adapted@4e775038/vllm` as a LoRA (`--enable-lora
 --max-lora-rank 32 --lora-modules inkling-pi=…`): `/v1/models` listed `rightnow-mini` and its child
