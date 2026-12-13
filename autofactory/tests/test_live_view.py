@@ -224,6 +224,7 @@ function wire({ controls = [], live = [], note = { hidden: true } } = {}) {
 """
 
 
+@unittest.skipUnless(shutil.which("node"), "node runtime required")
 class LiveInputGuardTests(unittest.TestCase):
     """The live view must never replace a node holding unsaved operator input."""
 
