@@ -4,6 +4,8 @@
 # python repo 3.12.16, autofactory 3.13.18 (the suites' own venvs)
 # note one process per unit, warm uv cache, measured durations
 # suite repo
+6000	5	module	autofactory.tests.test_keepalive
+7000	9	module	tests.test_aneda_serve_guard
 ms	tests	kind	unit
 2828	5	module	tests.test_agent_worktree
 6915	13	module	tests.test_agentic_battery
