@@ -23,7 +23,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from .config import FleetConfig
 from . import repin
@@ -90,7 +90,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -1705,8 +1705,16 @@ class FactoryDB:
                 )
             # An existing items table gains the column just above, so this index
             # is created here: _SCHEMA_SQL runs before these migrations.
+            # The composite subsumes the old (dismissed_at) index and serves the
+            # board's ORDER BY without a temp B-tree; gates order by
+            # (requested_at, id) for the same reason.
+            c.execute("DROP INDEX IF EXISTS idx_items_dismissed")
             c.execute(
-                "CREATE INDEX IF NOT EXISTS idx_items_dismissed ON items(dismissed_at)"
+                "CREATE INDEX IF NOT EXISTS idx_items_board_order "
+                "ON items(dismissed_at, priority_tier, created_at, id)"
+            )
+            c.execute(
+                "CREATE INDEX IF NOT EXISTS idx_gates_requested ON gates(requested_at, id)"
             )
             receipt_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(receipts)").fetchall()
@@ -1965,6 +1973,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (30, now_iso, "add leases.pending_cutover_json for fence recipe cutovers"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (31, now_iso, "index the board's item and gate orderings"),
             )
 
     def close_thread_connection(self) -> None:
@@ -2786,16 +2801,48 @@ class FactoryDB:
         row = self._conn().execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
         return None if row is None else _row_to_item(row)
 
+    def get_items_by_id(self, item_ids: Iterable[str]) -> dict[str, Item]:
+        """One read for a batch of ids; board pages resolve every gate's item.
+
+        A per-id read behind a gate list is the same query N times, so callers
+        that already hold the ids fetch them together and index the result.
+        """
+        clean = list(dict.fromkeys(str(i) for i in item_ids if i))
+        if not clean:
+            return {}
+        placeholders = ",".join("?" for _ in clean)
+        rows = self._conn().execute(
+            f"SELECT * FROM items WHERE id IN ({placeholders})", clean
+        ).fetchall()
+        return {str(row["id"]): _row_to_item(row) for row in rows}
+
+    def item_titles(
+        self, item_ids: Iterable[str], *, include_dismissed: bool = False
+    ) -> dict[str, str]:
+        """Titles for a batch of ids without the per-item weight recursion."""
+        clean = list(dict.fromkeys(str(i) for i in item_ids if i))
+        if not clean:
+            return {}
+        where = "" if include_dismissed else "dismissed_at = '' AND "
+        placeholders = ",".join("?" for _ in clean)
+        rows = self._conn().execute(
+            f"SELECT id, title FROM items WHERE {where}id IN ({placeholders})", clean
+        ).fetchall()
+        return {str(row["id"]): str(row["title"]) for row in rows}
+
     def find_delegated_support_item(self, gate_id: str) -> Item | None:
         """The support item delegated from a gate, read in one query.
 
         Board pages resolve this for every active gate, so a full support-track
         scan per gate turned a page render into thousands of row conversions.
         """
+        # The unary plus keeps the planner on idx_items_delegated_gate: the
+        # board-order index would otherwise satisfy ORDER BY by scanning every
+        # item and evaluating the JSON path once per row.
         row = self._conn().execute(
             "SELECT * FROM items WHERE dismissed_at = '' AND track = 'support' "
             "AND json_extract(spec_json, '$.delegation.source_gate_id') = ? "
-            "ORDER BY priority_tier ASC, created_at ASC, id ASC LIMIT 1",
+            "ORDER BY +priority_tier ASC, created_at ASC, id ASC LIMIT 1",
             (gate_id,),
         ).fetchone()
         return None if row is None else _row_to_item(row)

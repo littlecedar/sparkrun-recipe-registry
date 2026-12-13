@@ -1959,6 +1959,106 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual((fresh.stage, fresh.status), (Stage.BACKLOG, ItemStatus.BLOCKED))
         self.assertEqual(health.awaiting_without_owner_gate(self.db), [])
 
+    def test_awaiting_without_owner_gate_reads_gates_in_one_scan(self) -> None:
+        from autofactory import health
+
+        def parked(item_id: str, *, track: str = "support") -> None:
+            self.db.create_item(
+                kind="model",
+                title=f"parked {item_id}",
+                item_id=item_id,
+                track=track,
+                stage="backlog" if track == "support" else None,
+                actor="test",
+            )
+            self.db._conn().execute(
+                "UPDATE items SET status = 'awaiting_approval', version = version + 1 "
+                "WHERE id = ?",
+                (item_id,),
+            )
+
+        parked("item-parked-a")
+        parked("item-parked-b")
+        parked("item-parked-c")
+        parked("item-parked-prod", track="production")
+        self.db.open_gate(
+            "item-parked-c",
+            GateType.FAILURE_TRIAGE,
+            "owner decision pending",
+            details={"support_class": "owner"},
+            actor="operator",
+        )
+        self.db._conn().execute(
+            "UPDATE items SET status = 'awaiting_approval', version = version + 1 "
+            "WHERE id = 'item-parked-c'"
+        )
+
+        wanted = self.db.list_items(status=ItemStatus.AWAITING_APPROVAL)
+        every_gate = self.db.list_gates()
+
+        class FakeDB:
+            list_items = mock.Mock(return_value=wanted)
+            list_gates = mock.Mock(return_value=every_gate)
+
+        fake = FakeDB()
+        rows = health.awaiting_without_owner_gate(fake)
+        self.assertEqual(fake.list_gates.call_count, 1)
+        self.assertEqual(fake.list_items.call_count, 1)
+        self.assertEqual(
+            sorted(row["item_id"] for row in rows),
+            ["item-parked-a", "item-parked-b"],
+        )
+
+    def test_filter_gates_resolves_items_in_one_batch(self) -> None:
+        item = self.db.create_item(
+            kind="model",
+            title="gated item",
+            item_id="item-gated",
+            stage="fit_assessment",
+            actor="test",
+        )
+        gate = self.db.open_gate(
+            item.id, GateType.POST_FIT, "review the fit", actor="operator"
+        )
+
+        class FakeDB:
+            def __init__(self) -> None:
+                self.batches: list[set[str]] = []
+
+            def get_items_by_id(self, ids):
+                self.batches.append(set(ids))
+                return {item.id: item}
+
+            def get_item(self, item_id):
+                raise AssertionError(f"per-gate item read for {item_id}")
+
+        api = FactoryAPI(self.db)
+        api.db = FakeDB()
+        payload = {
+            "class": "owner",
+            "estimate_h": 0.0,
+            "recorded_h": 0.0,
+            "recorded_usd": 0.0,
+            "remaining_budget_usd": 0.0,
+        }
+        with mock.patch.object(api, "_gate_payload", return_value=payload):
+            rows = api._filter_gates(
+                [gate], class_filter=None, active=True, include_resolved=False
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(api.db.batches, [{item.id}])
+
+    def test_item_titles_route_returns_only_the_requested_ids(self) -> None:
+        self.db.create_item(
+            kind="model", title="wanted", item_id="item-wanted", actor="test"
+        )
+        self.db.create_item(
+            kind="model", title="unwanted", item_id="item-unwanted", actor="test"
+        )
+        code, raw = self._req("GET", "/api/item-titles?ids=item-wanted")
+        self.assertEqual(code, 200, raw)
+        self.assertEqual(json.loads(raw)["titles"], {"item-wanted": "wanted"})
+
 
     def test_card_shows_the_capacity_hold_with_its_numbers(self) -> None:
         item = self.db.create_item(

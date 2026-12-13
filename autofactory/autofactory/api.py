@@ -779,29 +779,34 @@ class FactoryAPI:
     ) -> list[dict[str, Any]]:
         enriched: list[dict[str, Any]] = []
         totals_by_item: dict[str, dict[str, Any]] = {}
-        retired_items: dict[str, bool] = {}
-        dead_support: dict[str, bool] = {}
+        # The retired/dead-support probes only ask whether a row exists, so one
+        # batched read serves every gate instead of a lookup per gate.
+        wanted: set[str] = set()
         for gate in rows:
             if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED):
-                if gate.item_id not in retired_items:
-                    item = self.db.get_item(gate.item_id)
-                    retired_items[gate.item_id] = item is not None and (
-                        item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED
-                    )
+                wanted.add(gate.item_id)
+                holder_id = gates.support_item_id(gate)
+                if holder_id:
+                    wanted.add(holder_id)
+        items = self.db.get_items_by_id(wanted)
+        for gate in rows:
+            if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED):
+                item = items.get(gate.item_id)
+                retired = item is not None and (
+                    item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED
+                )
                 # Fail-safe: a gate left pending on a retired item is dead weight,
                 # never a live decision the inbox should render.
-                if retired_items[gate.item_id]:
+                if retired:
                     continue
                 holder_id = gates.support_item_id(gate)
                 if holder_id:
-                    if holder_id not in dead_support:
-                        holder = self.db.get_item(holder_id)
-                        dead_support[holder_id] = holder is None or (
-                            holder.stage is Stage.RETIRED
-                            or holder.status is ItemStatus.RETIRED
-                        )
+                    holder = items.get(holder_id)
                     # Fail-safe for a legacy race the retirement sweep missed.
-                    if dead_support[holder_id]:
+                    if holder is None or (
+                        holder.stage is Stage.RETIRED
+                        or holder.status is ItemStatus.RETIRED
+                    ):
                         continue
             payload = self._gate_payload(
                 gate, totals=totals_by_item.get(gate.item_id)
@@ -1041,6 +1046,14 @@ class FactoryAPI:
             )
 
         # ---- Items / Queue ----
+        if method == "GET" and path == "/api/item-titles":
+            include_dismissed = _flag(qs.get("dismissed", ["0"])[0])
+            ids = [i for i in (qs.get("ids", [None])[0] or "").split(",") if i]
+            return APIResponse(
+                200,
+                {"titles": self.db.item_titles(ids, include_dismissed=include_dismissed)},
+            )
+
         if method == "GET" and path == "/api/items":
             stage = qs.get("stage", [None])[0]
             status = qs.get("status", [None])[0]

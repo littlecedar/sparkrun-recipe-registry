@@ -529,6 +529,48 @@ class WebdjangoBoardTests(unittest.TestCase):
     def test_fleet_page_card_lookup_is_one_batch(self) -> None:
         from autofactory.webdjango import views
 
+        self.store.create_reservation(
+            holder="item:item-t9",
+            reason="card title reservation",
+            expires_at=time.time() + 3600,
+            node_ids=["node-34"],
+            reservation_id="res-card-batch",
+        )
+        self.store.create_lease(
+            holder="item:item-missing",
+            purpose="manual",
+            node_ids=["node-35"],
+            lease_id="lease-card-batch",
+            reason="missing card lease",
+            expires_at=time.time() + 3600,
+        )
+        real_call = views._call
+        paths: list[str] = []
+
+        def counting(method, path, body=None, **kwargs):
+            paths.append(path)
+            return real_call(method, path, body, **kwargs)
+
+        try:
+            with mock.patch.object(views, "_call", side_effect=counting):
+                response = self.client.get("/board/fleet/")
+            self.assertEqual(response.status_code, 200)
+        finally:
+            self.store.release_lease("lease-card-batch", actor="test", reason="cleanup")
+            self.store.release_reservation("res-card-batch", actor="test", reason="cleanup")
+        item_lookups = [path for path in paths if path.startswith("/api/items")]
+        title_looks = [path for path in paths if path.startswith("/api/item-titles?")]
+        self.assertEqual(len(title_looks), 1)
+        self.assertTrue(title_looks[0].startswith("/api/item-titles?dismissed=1&ids="))
+        self.assertIn("item-t9", title_looks[0])
+        self.assertIn("item-missing", title_looks[0])
+        self.assertEqual(
+            [path for path in item_lookups if not path.startswith("/api/items?")], []
+        )
+
+    def test_receipts_page_looks_up_only_its_own_titles(self) -> None:
+        from autofactory.webdjango import views
+
         real_call = views._call
         paths: list[str] = []
 
@@ -537,11 +579,82 @@ class WebdjangoBoardTests(unittest.TestCase):
             return real_call(method, path, body, **kwargs)
 
         with mock.patch.object(views, "_call", side_effect=counting):
-            response = self.client.get("/board/fleet/")
+            response = self.client.get("/board/receipts/")
         self.assertEqual(response.status_code, 200)
-        item_lookups = [path for path in paths if path.startswith("/api/items")]
-        self.assertEqual(item_lookups.count("/api/items?dismissed=1"), 1)
-        self.assertEqual([path for path in item_lookups if not path.startswith("/api/items?")], [])
+        title_looks = [path for path in paths if path.startswith("/api/item-titles?ids=")]
+        self.assertEqual(len(title_looks), 1)
+        self.assertIn("item-t9", title_looks[0])
+        self.assertNotIn("item-disc", title_looks[0])
+
+    def test_board_render_query_counts_stay_bounded(self) -> None:
+        """One render reads items/gates a handful of times, never once per row."""
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        db = FactoryDB(Path(td.name) / "bounded.db")
+        db.initialize()
+        self.addCleanup(db.close)
+        for n in range(60):
+            item_id = f"item-bounded-parked-{n}"
+            db.create_item(
+                kind="model",
+                title=f"bounded parked {n}",
+                item_id=item_id,
+                track="support",
+                stage="backlog",
+                actor="test",
+            )
+            db._conn().execute(
+                "UPDATE items SET status = 'awaiting_approval', version = version + 1 "
+                "WHERE id = ?",
+                (item_id,),
+            )
+        for n in range(1):
+            item_id = f"item-bounded-card-{n}"
+            db.create_item(
+                kind="model",
+                title=f"bounded card {n}",
+                item_id=item_id,
+                stage="fit_assessment",
+                actor="test",
+            )
+            db.open_gate(
+                item_id,
+                "post_fit",
+                f"bounded gate {n}",
+                gate_id=f"gate-bounded-{n}",
+                actor="operator",
+            )
+
+        server = FactoryTestServer(FactoryAPI(db)).start(background=True)
+        self.addCleanup(server.stop)
+        old_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
+        os.environ["AUTOFACTORY_BOARD_API_URL"] = server.base_url
+
+        def restore() -> None:
+            if old_url is None:
+                os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+            else:
+                os.environ["AUTOFACTORY_BOARD_API_URL"] = old_url
+
+        self.addCleanup(restore)
+        with (
+            mock.patch.object(db, "list_items", wraps=db.list_items) as items_call,
+            mock.patch.object(db, "list_gates", wraps=db.list_gates) as gates_call,
+        ):
+            self.assertEqual(self.client.get("/board/").status_code, 200)
+            board_items, board_gates = items_call.call_count, gates_call.call_count
+            items_call.reset_mock()
+            gates_call.reset_mock()
+            self.assertEqual(self.client.get("/board/receipts/").status_code, 200)
+            receipt_items = items_call.call_count
+            receipt_gates = gates_call.call_count
+
+        # Measured 17 items / 20 gate reads with 61 rows: every scan is one
+        # query, so a per-row read reappearing would blow this ceiling.
+        self.assertLessEqual(board_items, 22)
+        self.assertLessEqual(board_gates, 24)
+        self.assertLessEqual(receipt_items, 22)
+        self.assertLessEqual(receipt_gates, 24)
 
     def test_fleet_reservation_form_renders_one_checkbox_per_node(self) -> None:
         body = self.client.get("/board/fleet/").content.decode("utf-8")

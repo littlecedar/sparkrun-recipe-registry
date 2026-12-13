@@ -129,6 +129,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | GET | `/api/gc/state` | autofactory/api.py::_dispatch | no |
 | GET | `/api/graph` | autofactory/api.py::_dispatch | no |
 | GET | `/api/health` | autofactory/api.py::_dispatch | no |
+| GET | `/api/item-titles` | autofactory/api.py::_dispatch | no |
 | GET | `/api/items/{id}` | autofactory/api.py::_dispatch[items] | no |
 | GET | `/api/items` | autofactory/api.py::_dispatch | no |
 | GET | `/api/lanes` | autofactory/api.py::_dispatch | no |
@@ -358,11 +359,11 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | `discovery` | `/board/discovery/` | `discovery_page` autofactory/webdjango/views.py::discovery_page | Discovered candidates and the source list | Work: Discovery | `GET /api/discovery/sources` | read |
 | `support` | `/board/support/` | `technical_page` autofactory/webdjango/views.py::technical_page | Technical support queue and its episodes | Work: Technical Support | `GET /api/items?track=support` | read |
 | `shipped` | `/board/shipped/` | `shipped_page` autofactory/webdjango/views.py::shipped_page | Recently shipped and retired items | Ship: Shipped | `GET /api/items?track=support`, `GET /api/shipped` | read |
-| `pull_requests` | `/board/pull-requests/` | `pull_requests_page` autofactory/webdjango/views.py::pull_requests_page | Open factory PRs, CI state and merge readiness | Ship: Pull Requests | `GET /api/prs`, `GET /api/prs/live?persist=1` | read |
-| `fleet` | `/board/fleet/` | `fleet_page` autofactory/webdjango/views.py::fleet_page | Node inventory, leases, reservations, fences and gaps | Operate: WOPR Fleet | `GET /api/fleet`, `GET /api/recipes` | read |
+| `pull_requests` | `/board/pull-requests/` | `pull_requests_page` autofactory/webdjango/views.py::pull_requests_page | Open factory PRs, CI state and merge readiness | Ship: Pull Requests | `GET /api/item-titles?…`, `GET /api/prs`, `GET /api/prs/live?persist=1` | read |
+| `fleet` | `/board/fleet/` | `fleet_page` autofactory/webdjango/views.py::fleet_page | Node inventory, leases, reservations, fences and gaps | Operate: WOPR Fleet | `GET /api/fleet`, `GET /api/item-titles?…`, `GET /api/recipes` | read |
 | `scheduled` | `/board/scheduled/` | `scheduled_page` autofactory/webdjango/views.py::scheduled_page | Scheduled task rows: cadence, last outcome, controls | Operate: Scheduled | `GET /api/scheduled-tasks` | read |
 | `watch` | `/board/watch/` | `watch_page` autofactory/webdjango/views.py::watch_page | Persisted watch findings, suppressions and escalations | Operate: Watch | `GET /api/watch?state=…` | read |
-| `receipts` | `/board/receipts/` | `receipts_page` autofactory/webdjango/views.py::receipts_page | Performance receipts and their log tails | Operate: Receipts | `GET /api/receipts?include_drained=…` | read |
+| `receipts` | `/board/receipts/` | `receipts_page` autofactory/webdjango/views.py::receipts_page | Performance receipts and their log tails | Operate: Receipts | `GET /api/item-titles?…`, `GET /api/receipts?include_drained=…` | read |
 | `daily` | `/board/spend/daily/` | `daily_page` autofactory/webdjango/views.py::daily_page | One UTC day: money, ships, re-pins, failures, gates, boots | Spend: Daily report | `GET /api/report/daily?date=…` | read |
 | `roles` | `/board/roles/` | `roles_page` autofactory/webdjango/views.py::roles_page | Per-worker model slots and the effective slot list | Spend: Model roles | `GET /api/roles` | read |
 | `budget` | `/board/budget/` | `budget_page` autofactory/webdjango/views.py::budget_page | Spend windows, limits and per-item allowance defaults | Spend: Budget | `GET /api/budget`, `GET /api/spend/history?range=…` | read |
