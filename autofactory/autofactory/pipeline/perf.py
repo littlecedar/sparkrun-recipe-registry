@@ -208,6 +208,10 @@ def _default_benchmark_runner(
         # Explicit perf-stage budget: the 4x5 chat ladder can exceed 30 minutes on an
         # arm whose n-gram table is read from disk each step. Under the 7200 s lease.
         timeout=4800.0,
+        # A repin A/B probe compares pin digests on an arm that may deliberately
+        # serve one slot; the waived ladder records the limit in its detail
+        # instead of refusing before launch. Non-repin cards keep the refusal.
+        allow_few_slots=repin.pin_of(item) is not None,
     )
     tp_payload = tp.to_dict()
     # The token budget is fixed; the deadline follows this arm's own measured
