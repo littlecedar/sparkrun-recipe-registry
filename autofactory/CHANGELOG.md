@@ -425,6 +425,10 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- An `omp` stage prompt rides on the child's stdin instead of argv. The discovery sweep's census
+  injection outgrew `ARG_MAX`, so every sweep died `exec_error` with `[Errno 7] Argument list too
+  long` before omp started; a 2 MB prompt now reaches the turn byte-identically and only flags ride
+  in the argv.
 - A deploy window now owns its fence, its record and its deadline. The drain and the post-restart
   audit count dispatches, not handler-spawned turns: a `run_kind='watch'` decision turn neither
   holds the drain nor aborts the window, and the audit names it as a non-fatal note. A
