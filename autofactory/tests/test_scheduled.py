@@ -412,6 +412,87 @@ class RunnerTests(unittest.TestCase):
             loops.stop()
 
 
+class BudgetWatchTimeoutTests(unittest.TestCase):
+    """The watch row's timeout is the budget document's, re-applied every start."""
+
+    class _Store:
+        def __init__(self, task_timeout_s: int) -> None:
+            self.task_timeout_s = task_timeout_s
+
+        def resolve_watch(self):
+            return {
+                "timeout_s": {"value": 900, "source": "watch"},
+                "task_timeout_s": {"value": self.task_timeout_s, "source": "watch"},
+            }
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        self.clock = _Clock(1_000_000.0)
+        self.ctx = ScheduledContext(
+            db=self.db,
+            state_dir=Path(self._td.name),
+            repo_dir=None,
+            remote="origin",
+            base_branch="main",
+            deployed_head=DEPLOYED,
+            origin_tip=lambda: ORIGIN,
+            worktree=lambda: dict(CLEAN),
+            clock=self.clock,
+            started_at=0.0,
+            budget_store=self._Store(1260),
+        )
+        self.runners: list[ScheduledTaskRunner] = []
+
+    def tearDown(self) -> None:
+        for runner in self.runners:
+            runner.stop()
+
+    def _runner(self) -> ScheduledTaskRunner:
+        runner = ScheduledTaskRunner(
+            self.db,
+            self.ctx,
+            registry=lambda: {
+                "watch": lambda _ctx: HandlerResult("ok"),
+                "deploy-check": lambda _ctx: HandlerResult("ok"),
+            },
+        )
+        self.runners.append(runner)
+        return runner
+
+    def test_the_store_value_seeds_the_watch_row(self) -> None:
+        runner = self._runner()
+        self.assertIn("watch", runner.ensure_seeded())
+        self.assertEqual(self.db.get_scheduled_task("watch").timeout_s, 1260)
+        self.assertEqual(self.db.get_scheduled_task("deploy-check").timeout_s, 120)
+
+    def test_a_stale_row_is_restored_and_other_rows_are_left_alone(self) -> None:
+        runner = self._runner()
+        runner.ensure_seeded()
+        self.db.apply_scheduled_schedule(
+            "watch",
+            enabled=True,
+            interval_s=300,
+            at_hour="",
+            next_run_at=0.0,
+            timeout_s=300,
+        )
+        self.db.apply_scheduled_schedule(
+            "deploy-check",
+            enabled=True,
+            interval_s=600,
+            at_hour="",
+            next_run_at=0.0,
+            timeout_s=90,
+        )
+        runner.ensure_seeded()
+        self.assertEqual(self.db.get_scheduled_task("watch").timeout_s, 1260)
+        self.assertEqual(self.db.get_scheduled_task("deploy-check").timeout_s, 90)
+
+
 class DiscoveryTaskTests(unittest.TestCase):
     """The hourly Discovery task is the sole driver and its claim spans the sweep."""
 

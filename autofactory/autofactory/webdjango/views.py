@@ -1653,7 +1653,9 @@ def _budget_sections(report: dict[str, Any]) -> list[dict[str, Any]]:
     sections = budgetpage.rows(report)
     for section in sections:
         for row in section["rows"]:
-            row["note"] = _budget_note(section["key"], row)
+            # A row model that already carries a note (a time row's cost
+            # equivalent) keeps it; the inheritance sentence only fills blanks.
+            row["note"] = row.get("note") or _budget_note(section["key"], row)
     return sections
 
 
@@ -1824,7 +1826,8 @@ def _budget_fields(request: HttpRequest, report: dict[str, Any]) -> dict[str, An
     }
     for section in budgetpage.rows(report):
         for row in section["rows"]:
-            fields.setdefault(row["field"], row["value"])
+            if row["field"]:
+                fields.setdefault(row["field"], row["value"])
     for scope, amount in zip(
         request.POST.getlist("limit_scope"), request.POST.getlist("limit_usd")
     ):

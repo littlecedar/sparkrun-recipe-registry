@@ -308,11 +308,172 @@ class PreprodPinTests(unittest.TestCase):
             asset_checker=lambda _i: AssetCheckResult(False, False),
         )
         self.assertFalse(res.ok)
-        self.assertIn("repin-pin-not-applied", res.error)
+        self.assertIn("repin-pin-line-missing", res.error)
         item = self.db.get_item("item-repin")
         self.assertEqual(item.retry_count, 1)
         self.assertEqual(item.status, ItemStatus.RUNNING)
         self.assertNotIn("retest", item.spec)
+
+    def test_pin_not_applied_rewrites_the_existing_model_revision_line(self) -> None:
+        # The turn rewrites the staged probe from scratch and drops the pin; the
+        # deterministic rewrite block puts it back on the existing line.
+        omp = _make_scripted_omp(
+            self.root / "omp-pre-revision",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "rewrote the probe without the pin",
+            },
+            write_recipe=("recipes/qwen4/zz-repin-arm-retest.yaml", _recipe(OLD_REF)),
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self._item(),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-revision",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(self.fake_sr),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertTrue(res.ok, res.error)
+        fresh = self.db.get_item("item-repin")
+        workspace = Path(str(fresh.spec["workspace_path"]))
+        text = (workspace / fresh.recipe_path).read_text()
+        self.assertIn(NEW_REF, text)
+        self.assertNotIn(OLD_REF, text)
+
+    def test_pin_already_present_skips_the_probe(self) -> None:
+        import subprocess
+
+        target = self.src / "recipes" / "qwen4" / "repin-arm.yaml"
+        target.write_text(_recipe(NEW_REF))
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "pin"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
+        omp = _make_scripted_omp(
+            self.root / "omp-pre-present",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "already carries the pin",
+            },
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self._item(),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-present",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(self.fake_sr),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertTrue(res.ok, res.error)
+        item = self.db.get_item("item-repin")
+        self.assertNotIn("retest", item.spec)
+        self.assertEqual(item.recipe_path, "recipes/qwen4/repin-arm.yaml")
+        events = [
+            event
+            for event in self.db.list_recent_events(
+                entity_type="item", entity_id=item.id
+            )
+            if event.event_type == "preprod.pin_already_present"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["to"], NEW_REF)
+        workspace = Path(str(item.spec["workspace_path"]))
+        self.assertIn(NEW_REF, (workspace / item.recipe_path).read_text())
+
+    def test_pin_line_missing_names_the_old_value(self) -> None:
+        import subprocess
+
+        unknown = (
+            "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:"
+            + "77" * 32
+        )
+        target = self.src / "recipes" / "qwen4" / "repin-arm.yaml"
+        target.write_text(_recipe(unknown))
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "drift"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
+        omp = _make_scripted_omp(
+            self.root / "omp-pre-missing",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "never reached",
+            },
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self._item(),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-missing",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(self.fake_sr),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertFalse(res.ok)
+        self.assertIn("repin-pin-line-missing", res.error)
+        self.assertIn(OLD_REF, res.error)
+        item = self.db.get_item("item-repin")
+        self.assertEqual(item.retry_count, 1)
+        self.assertNotIn("retest", item.spec)
+
+    def test_pin_not_applied_caps_retry_count_at_the_budget(self) -> None:
+        import subprocess
+
+        target = self.src / "recipes" / "qwen4" / "repin-arm.yaml"
+        target.write_text(_recipe(OLD_REF) + f"container: {OLD_REF}\n")
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "dup"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
+        item = self._item()
+        self.db.update_item(
+            item.id, expected_version=item.version, retry_count=3, actor="test"
+        )
+        omp = _make_scripted_omp(
+            self.root / "omp-pre-cap",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "never reached",
+            },
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self.db.get_item(item.id),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-cap",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(self.fake_sr),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(self.db.get_item(item.id).retry_count, 3)
 
 
     def test_a_pinned_recipe_failing_validation_goes_to_troubleshooting_with_the_error(self) -> None:

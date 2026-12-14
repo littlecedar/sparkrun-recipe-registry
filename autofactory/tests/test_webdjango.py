@@ -2319,6 +2319,36 @@ class WebdjangoBoardTests(unittest.TestCase):
         over = self.client.get("/board/budget/").content.decode("utf-8")
         self.assertIn("over budget — spend approvals paused", over)
 
+    def test_budget_page_shows_the_budget_owned_watch_task_timeout(self) -> None:
+        self.store.ensure_scheduled_task(
+            "watch", "Headless board watch", interval_s=300, timeout_s=960
+        )
+        (Path(self._td.name) / "budget.json").write_text(
+            json.dumps({"version": 1, "node_hour_usd": 3.0}), encoding="utf-8"
+        )
+        page = self.client.get("/board/budget/").content.decode("utf-8")
+        self.assertIn("Per task", page)
+        form = page[page.index("Per task") :]
+        self.assertIn("Headless board watch — task timeout (s)", form)
+        self.assertIn('name="budget.watch.task_timeout_s"', form)
+        self.assertIn("Cost equivalent", form)
+        self.assertIn("node_hour_usd 3", form)
+        saved = self.client.post(
+            "/board/budget/update/",
+            {
+                "budget.window": "",
+                "budget.total_usd": "",
+                "budget.node_hour_usd": "3",
+                "budget.pause_classes": "",
+                "budget.watch.task_timeout_s": "1200",
+                "limit_scope": [],
+                "limit_usd": [],
+            },
+        )
+        self.assertEqual(saved.status_code, 303)
+        document = json.loads((Path(self._td.name) / "budget.json").read_text())
+        self.assertEqual(document["levels"]["watch"]["task_timeout_s"], 1200)
+
     def test_budget_page_renders_the_spend_history_selector_and_series(self) -> None:
         page = self.client.get("/board/budget/?range=month").content.decode("utf-8")
         self.assertIn("Spend over time", page)

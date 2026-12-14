@@ -81,11 +81,11 @@
           <td class="value-cell">{{ row.effective|default:"—" }}</td>
           <td class="source-cell">{{ row.source }}</td>
           <td>
-            {% if row.kind == "text" or row.kind == "list" %}
+            {% if row.field %}{% if row.kind == "text" or row.kind == "list" %}
             <input name="budget.{{ row.field }}" value="{{ row.value }}" aria-label="{{ row.label }}" />
             {% else %}
             <input name="budget.{{ row.field }}" type="number" step="any" min="0" value="{{ row.value }}" aria-label="{{ row.label }}" />
-            {% endif %}
+            {% endif %}{% endif %}
           </td>
         </tr>
         {% if row.note %}

@@ -40,6 +40,7 @@ from autofactory.watch.detectors import (
     detectors,
     dirty_teardown,
     loop,
+    loop_with_defect,
     orphan_lease,
     repeat_failure,
     role_default_fallback,
@@ -204,6 +205,52 @@ class DetectorFixtures(unittest.TestCase):
         # Mutation: a terminal item is not looping.
         done = snapshot(items=[item(stage="done", status="done")], runs=three["runs"])
         self.assertEqual(loop(done), [])
+
+    def test_loop_with_defect(self):
+        looping = dict(
+            item(),
+            track="production",
+            retry_count=3,
+            last_error_sig="repin-pin-not-applied",
+        )
+        voided = {"id": "g1", "item_id": "item-1", "status": "rejected",
+                  "details": {"voided": True}}
+        positive = snapshot(items=[looping], gates=[voided], runs=[run()])
+        fired = loop_with_defect(positive)
+        self.assertEqual([f.detector for f in fired], ["loop_with_defect"])
+        self.assertEqual(fired[0].severity, "critical")
+        self.assertEqual(
+            fired[0].signature, "fit_assessment|tool_error|repin-pin-not-applied"
+        )
+        self.assertEqual(fired[0].evidence["budget"], 3)
+        self.assertEqual(fired[0].evidence["voided_gate_ids"], ["g1"])
+        self.assertEqual(fired[0].evidence["failed_run_ids"], ["run-1"])
+        # A delegated card's retire verdict rides the evidence for the repair.
+        support = dict(item("item-support"), track="support",
+                       spec={"repin": {"outcome": {"verdict": "retire",
+                                                   "code": "no_trigger"}}})
+        delegated = {"id": "g2", "item_id": "item-1", "status": "rejected",
+                     "requested_at": iso(NOW - 60),
+                     "details": {"voided": True,
+                                 "agent_handling": {"support_item_id": "item-support"}}}
+        with_verdict = loop_with_defect(
+            snapshot(items=[looping, support], gates=[delegated], runs=[run()])
+        )
+        self.assertEqual(with_verdict[0].evidence["support_item_id"], "item-support")
+        self.assertEqual(
+            with_verdict[0].evidence["terminal_verdict"]["code"], "no_trigger"
+        )
+        # Negative: below the retry budget.
+        below = snapshot(items=[dict(looping, retry_count=2)], gates=[voided],
+                         runs=[run()])
+        self.assertEqual(loop_with_defect(below), [])
+        # Negative: at the budget but with no voided gate and no repeat failure.
+        quiet = snapshot(items=[looping], gates=[], runs=[run()])
+        self.assertEqual(loop_with_defect(quiet), [])
+        # Negative: support rows are not the fixer's business.
+        support_row = snapshot(items=[dict(looping, track="support")], gates=[voided],
+                               runs=[run()])
+        self.assertEqual(loop_with_defect(support_row), [])
 
     def test_orphan_lease(self):
         lease = {"id": "l1", "item_id": "item-1", "released_at": "",
@@ -1362,6 +1409,384 @@ class RepairTests(_DBTestCase):
         self.assertGreater(task.next_run_at, 100.0)
 
 
+class TerminalVerdictRepairTests(_DBTestCase):
+    """The watch repair closes a looping item on its delegated card's verdict."""
+
+    OUTCOME = {
+        "verdict": "retire",
+        "code": "no_trigger",
+        "note": "the card names no trigger",
+        "detail": "no trigger propagated",
+        "trigger": {},
+    }
+
+    def _fixture(self, *, verdict=True):
+        parent = self.db.create_item(
+            item_id="item-parent",
+            kind=ItemKind.MODEL,
+            title="Looping re-pin",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.update_item(
+            parent.id, expected_version=parent.version, retry_count=3, actor="test"
+        )
+        support = self.db.create_item(
+            item_id="item-support",
+            kind=ItemKind.MODEL,
+            title="Delegated re-pin",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.update_item(
+            support.id,
+            expected_version=support.version,
+            spec={"repin": {"outcome": self.OUTCOME}} if verdict else {},
+            actor="test",
+        )
+        gate = self.db.open_gate(
+            parent.id,
+            GateType.FAILURE_TRIAGE,
+            "technical support is still working",
+            gate_id="gate-defect",
+            details={
+                "agent_handling": {"state": "waiting", "support_item_id": support.id}
+            },
+            pause_item=False,
+        )
+        self.db.void_gate(gate.id, reason="delegated support retired", actor="test")
+        return self.db.get_item(parent.id), self.db.get_item(support.id)
+
+    def _snapshot(self):
+        return {
+            "now": time.time(),
+            "items": [row.to_dict() for row in self.db.list_items()],
+            "runs": [row.to_dict() for row in self.db.list_stage_runs()],
+            "open_runs": [],
+            "gates": [gate.to_dict() for gate in self.db.list_gates()],
+            "leases": [lease.to_dict() for lease in self.db.list_leases()],
+        }
+
+    def _finding(self, parent, support, verdict=None):
+        return Finding(
+            "loop_with_defect",
+            "critical",
+            f"item:{parent.id}",
+            "sig",
+            {
+                "item_id": parent.id,
+                "support_item_id": support.id if support is not None else "",
+                "terminal_verdict": dict(
+                    self.OUTCOME if verdict is None else verdict
+                ),
+            },
+        )
+
+    def test_it_retires_the_item_on_the_card_verdict(self):
+        parent, support = self._fixture()
+        result = repairs.apply_terminal_verdict(
+            self.db, self._finding(parent, support), self._snapshot()
+        )
+        self.assertTrue(result.applied, result.refusal)
+        fresh = self.db.get_item(parent.id)
+        self.assertEqual(
+            (fresh.stage, fresh.status), (Stage.RETIRED, ItemStatus.RETIRED)
+        )
+        self.assertEqual(fresh.spec["repin"]["outcome"]["code"], "no_trigger")
+        events = self.db.list_recent_events(entity_type="item", entity_id=parent.id)
+        not_required = [
+            event for event in events if event.event_type == "item.repin_not_required"
+        ]
+        self.assertEqual(len(not_required), 1)
+        self.assertEqual(
+            not_required[0].payload["source_support_item_id"], support.id
+        )
+        blocked = [
+            event
+            for event in events
+            if event.event_type == "item.transitioned"
+            and str((event.payload or {}).get("to_status") or "") == "blocked"
+        ]
+        self.assertEqual(blocked, [])
+        self.assertIn("apply_terminal_verdict", repairs.REPAIRS)
+
+    def test_it_refuses_without_a_retire_verdict(self):
+        parent, support = self._fixture(verdict=False)
+        result = repairs.apply_terminal_verdict(
+            self.db, self._finding(parent, support, verdict={}), self._snapshot()
+        )
+        self.assertFalse(result.applied)
+        self.assertIn("no retire verdict", result.refusal)
+        self.assertEqual(self.db.get_item(parent.id).status, ItemStatus.QUEUED)
+
+    def test_it_refuses_while_a_gate_is_open(self):
+        parent, support = self._fixture()
+        self.db.open_gate(
+            parent.id, GateType.POST_FIT, "owner decision", pause_item=False
+        )
+        result = repairs.apply_terminal_verdict(
+            self.db, self._finding(parent, support), self._snapshot()
+        )
+        self.assertFalse(result.applied)
+        self.assertIn("open gate", result.refusal)
+        self.assertEqual(self.db.get_item(parent.id).status, ItemStatus.QUEUED)
+
+    def test_it_refuses_a_missing_support_and_a_terminal_item(self):
+        parent, support = self._fixture()
+        missing = Finding(
+            "loop_with_defect",
+            "critical",
+            f"item:{parent.id}",
+            "sig",
+            {
+                "item_id": parent.id,
+                "support_item_id": "item-ghost",
+                "terminal_verdict": dict(self.OUTCOME),
+            },
+        )
+        refused = repairs.apply_terminal_verdict(
+            self.db, missing, self._snapshot()
+        )
+        self.assertFalse(refused.applied)
+        self.assertIn("missing", refused.refusal)
+        self.db.transition_item(
+            parent.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor="test",
+            reason="already retired",
+        )
+        refused = repairs.apply_terminal_verdict(
+            self.db, self._finding(parent, support), self._snapshot()
+        )
+        self.assertFalse(refused.applied)
+        self.assertIn("terminal", refused.refusal)
+
+
+class LoopWithDefectHandlerTests(_DBTestCase):
+    """The pass escalates the defect, and the timer closes it on the verdict."""
+
+    def _ctx(self):
+        return _Ctx(self.db, self.root, lambda: time.time(), _CFG(self.root))
+
+    def _looping_item(self):
+        item = self.db.create_item(
+            item_id="item-loop",
+            kind=ItemKind.MODEL,
+            title="Looping re-pin",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.update_item(
+            item.id,
+            expected_version=item.version,
+            retry_count=3,
+            last_error_sig="repin-pin-not-applied",
+            actor="test",
+        )
+        support = self.db.create_item(
+            item_id="item-support",
+            kind=ItemKind.MODEL,
+            title="Delegated re-pin",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.update_item(
+            support.id,
+            expected_version=support.version,
+            spec={
+                "repin": {
+                    "outcome": {
+                        "verdict": "retire",
+                        "code": "no_trigger",
+                        "note": "no trigger",
+                    }
+                }
+            },
+            actor="test",
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "technical support is still working",
+            gate_id="gate-loop",
+            details={
+                "agent_handling": {"state": "waiting", "support_item_id": support.id}
+            },
+            pause_item=False,
+        )
+        self.db.void_gate(gate.id, reason="delegated support retired", actor="test")
+        return self.db.get_item(item.id), self.db.get_item(support.id)
+
+    def test_escalation_carries_the_finding_signature(self):
+        item, _support = self._looping_item()
+        result = run_watch(
+            self._ctx(), dry_run=False, apply_repairs=False, escalate=True
+        )
+        finding = next(
+            row for row in result.findings if row["detector"] == "loop_with_defect"
+        )
+        outcome = next(
+            row for row in result.escalations if row["key"] == finding["key"]
+        )
+        self.assertTrue(outcome["escalated"])
+        from autofactory.resolver import case_spec
+
+        case = self.db.get_item(outcome["case_item_id"])
+        evidence = case_spec(case)["evidence"][0]
+        self.assertEqual(evidence["signature"], finding["evidence"]["signature"])
+        self.assertEqual(evidence["item_id"], item.id)
+
+    def test_the_timer_applies_the_verdict_and_never_blocks(self):
+        item, support = self._looping_item()
+        result = run_watch(
+            self._ctx(), dry_run=False, apply_repairs=True, escalate=False
+        )
+        applied = [
+            row
+            for row in result.repairs
+            if row["repair"] == "apply_terminal_verdict" and row["applied"]
+        ]
+        self.assertEqual(len(applied), 1)
+        fresh = self.db.get_item(item.id)
+        self.assertEqual(
+            (fresh.stage, fresh.status), (Stage.RETIRED, ItemStatus.RETIRED)
+        )
+        self.assertEqual(fresh.spec["repin"]["outcome"]["code"], "no_trigger")
+        self.assertEqual(
+            [row for row in self.db.list_items() if row.status is ItemStatus.BLOCKED],
+            [],
+        )
+
+
+class _PassStore:
+    def __init__(self, limit: float) -> None:
+        self.limit = limit
+
+    def resolve_watch(self):
+        return {
+            "timeout_s": {"value": self.limit, "source": "watch"},
+            "task_timeout_s": {"value": self.limit + 60, "source": "watch"},
+        }
+
+
+class _SleepyRunner(_FakeRunner):
+    def __init__(self, payload, *, delay: float, limit: float) -> None:
+        super().__init__(payload)
+        self.delay = delay
+        self.budget_store = _PassStore(limit)
+
+    def run_stage(self, stage, **kwargs):
+        time.sleep(self.delay)
+        return super().run_stage(stage, **kwargs)
+
+
+class _StepClock:
+    def __init__(self, start: float = 1000.0, step: float = 0.0) -> None:
+        self.value = start
+        self.step = step
+
+    def __call__(self) -> float:
+        now = self.value
+        self.value += self.step
+        return now
+
+
+class WatchPassDeadlineTests(_DBTestCase):
+    """The pass is bounded by the budget store's watch limit."""
+
+    def _blocked(self, item_id: str):
+        item = self.db.create_item(
+            item_id=item_id,
+            kind=ItemKind.MODEL,
+            title=item_id,
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.BLOCKED,
+        )
+        self._age_item(item.id)
+        return item
+
+    def test_a_slow_decision_stops_the_pass_at_the_deadline(self):
+        self._blocked("item-a")
+        self._blocked("item-b")
+        runner = _SleepyRunner(
+            lambda finding: {
+                "finding_key": finding.get("key"),
+                "action": "decline",
+                "reason": "not this pass",
+                "evidence_keys": [],
+                "confidence": "low",
+            },
+            delay=0.6,
+            limit=0.5,
+        )
+        ctx = _Ctx(
+            self.db, self.root, lambda: time.time(), _CFG(self.root), omp=runner
+        )
+        result = run_watch(ctx, dry_run=False, apply_repairs=True, escalate=False)
+        self.assertEqual(result.decisions_stopped, "pass_deadline")
+        self.assertEqual(len(result.decisions), 1)
+        self.assertGreaterEqual(result.decisions_rows_left, 1)
+
+    def test_a_deterministic_repair_is_skipped_past_the_deadline(self):
+        self._blocked("item-a")
+        self._blocked("item-b")
+        clock = _StepClock(start=time.time())
+        ctx = _Ctx(self.db, self.root, clock, _CFG(self.root))
+        real = repairs.requeue_item
+
+        def bump(db, finding, snapshot):
+            result = real(db, finding, snapshot)
+            clock.value += 5000.0  # the pass runs past its limit after one repair
+            return result
+
+        with mock.patch.object(repairs, "requeue_item", bump):
+            result = run_watch(
+                ctx, dry_run=False, apply_repairs=True, escalate=False
+            )
+        repaired = [
+            row
+            for row in result.repairs
+            if row["repair"] == "requeue_item" and row["applied"]
+        ]
+        self.assertEqual(len(repaired), 1)
+        self.assertEqual(result.decisions_stopped, "pass_deadline")
+        self.assertEqual(result.decisions_rows_left, 1)
+        statuses = sorted(
+            row.status.value
+            for row in self.db.list_items()
+            if row.id in {"item-a", "item-b"}
+        )
+        self.assertEqual(statuses, ["blocked", "queued"])
+
+    def test_a_decision_never_exceeds_the_pass_time_that_remains(self):
+        item = self._blocked("item-a")
+        ctx = _Ctx(
+            self.db,
+            self.root,
+            lambda: time.time(),
+            _CFG(self.root),
+            omp=_FakeRunner({}),
+        )
+        finding = Finding(
+            "stalled_item", "warn", f"item:{item.id}", "sig",
+            {"item_id": item.id, "age_s": 3600},
+        )
+        snap = {"items": [item.to_dict()], "gates": [], "open_runs": []}
+        decisions.decide(
+            ctx, finding, snap, report_run_id="watch-test", max_time_s=5
+        )
+        self.assertEqual(ctx.omp.calls[-1]["max_time_s"], 5.0)
+        decisions.decide(
+            ctx, finding, snap, report_run_id="watch-test", max_time_s=100000
+        )
+        self.assertEqual(ctx.omp.calls[-1]["max_time_s"], 900.0)
+        decisions.decide(ctx, finding, snap, report_run_id="watch-test")
+        self.assertEqual(ctx.omp.calls[-1]["max_time_s"], 900.0)
+
+
 class HandlerTests(_DBTestCase):
     def _ctx(self, now: float | None = None):
         return _Ctx(self.db, self.root, lambda: now or time.time(), _CFG(self.root))
@@ -1964,7 +2389,10 @@ class DecisionTests(_DBTestCase):
         runner, result = self._act(self._payload(row, action="decline"), cost_usd=0.11)
         self.assertEqual(len(runner.calls), 1)
         self.assertEqual(runner.calls[0]["max_cost_usd"], 0.25)
-        self.assertEqual(runner.calls[0]["max_time_s"], 900)
+        # Bounded by the pass's remaining time: the configured 900 s less the
+        # fraction the pass already spent.
+        self.assertLessEqual(runner.calls[0]["max_time_s"], 900)
+        self.assertGreater(runner.calls[0]["max_time_s"], 880)
         self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
         self.assertEqual(result.decisions[0]["action"], "decline")

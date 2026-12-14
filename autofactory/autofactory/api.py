@@ -1646,7 +1646,11 @@ class FactoryAPI:
 
         # ---- Budget document ----
         if method == "GET" and path == "/api/budget":
-            return APIResponse(200, self.budget_store.report())
+            report = self.budget_store.report()
+            report["scheduled"] = [
+                task.to_dict() for task in self.db.list_scheduled_tasks()
+            ]
+            return APIResponse(200, report)
 
         if method == "PUT" and path == "/api/budget":
             actor = str(data.get("actor") or "operator")

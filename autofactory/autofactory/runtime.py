@@ -802,6 +802,7 @@ class FactoryRuntime:
             worktree=lambda: health.worktree_status(repo_dir),
             discovery=lambda: self.maybe_scheduled_discovery(force=True),
             omp=self.omp,
+            budget_store=self.budget_store,
             clock=time.time,
             started_at=self._started_at,
             gc=getattr(self.cfg.app, "gc", GcConfig()),
