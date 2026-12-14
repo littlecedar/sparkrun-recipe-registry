@@ -275,6 +275,46 @@ class PreprodPinTests(unittest.TestCase):
         self.assertIn(NEW_REF, (workspace / item.recipe_path).read_text())
         self.assertIn(OLD_REF, (workspace / "recipes/qwen4/repin-arm.yaml").read_text())
 
+    def test_an_already_pinned_recipe_skips_the_probe_and_boots_the_shipped_file(self) -> None:
+        import subprocess
+
+        target = self.src / "recipes" / "qwen4" / "repin-arm.yaml"
+        target.write_text(_recipe(NEW_REF))
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "pinned"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
+        omp = _make_scripted_omp(
+            self.root / "omp-pre-pinned",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "already pinned",
+            },
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self._item(),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-pinned",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(self.fake_sr),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertTrue(res.ok, res.error)
+        item = self.db.get_item("item-repin")
+        self.assertEqual(item.recipe_path, "recipes/qwen4/repin-arm.yaml")
+        self.assertNotIn("retest", item.spec)
+        workspace = Path(str(item.spec["workspace_path"]))
+        self.assertEqual(list(workspace.glob("recipes/qwen4/zz-*")), [])
+        self.assertIn(NEW_REF, (workspace / item.recipe_path).read_text())
+
     def test_an_ambiguous_pin_line_fails_the_stage_instead_of_writing(self) -> None:
         import subprocess
 

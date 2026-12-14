@@ -421,6 +421,8 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Pre-production boots a re-pin card whose recipe already carries the card's target pin, instead of
+  failing `repin_pin_not_applied` because the stale `from` line is no longer present.
 - The `self-deploy` task updates an idle factory, not only a paused one. With a pending marker
   raised it refused forever unless a person paused the scheduler, while the marker itself kept
   dispatch halted — so an idle factory never deployed. It now runs `autofactory-deploy --apply`

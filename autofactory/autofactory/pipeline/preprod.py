@@ -419,50 +419,61 @@ def run_preprod_stage(
     )
     ws.clone()
 
-    # A re-pin card names the exact pin its recipe must carry. Stage it as a
-    # workspace-only zz- probe beside the shipped file: the authoring turn reads
-    # the probe, the boot measures it, and the shipped recipe is never edited
-    # here. A pin the factory cannot place is terminal — it never guesses a line.
+    # A re-pin card names the exact pin its recipe must carry. When the shipped
+    # file already carries it (a replayed card, or a pin landed out of band),
+    # boot that file as-is and stage no probe. Otherwise stage a workspace-only
+    # zz- probe beside the shipped file: the authoring turn reads the probe, the
+    # boot measures it, and the shipped recipe is never edited here. A pin the
+    # factory cannot place is terminal — it never guesses a line.
     pin = repin.pin_of(item)
     retest: dict[str, Any] | None = None
     if pin:
         target = ws.path / item.recipe_path
         if target.is_file():
             original = target.read_text(encoding="utf-8", errors="replace")
-            probe = repin.retest_probe(item.recipe_path, original, pin)
-            if probe is None:
-                detail = (
-                    f"[repin-pin-not-applied] {item.recipe_path} has no single line "
-                    f"carrying {pin['from']!r}; the factory never guesses a pin line"
-                )
-                db.finish_stage_run(
-                    run.id,
-                    status="failed",
-                    error_class="repin_pin_not_applied",
-                    error_detail=detail[:400],
+            if repin.pin_present(original, pin):
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.pin_already_present",
                     actor=actor,
+                    payload={"recipe_path": item.recipe_path, **pin},
                 )
-                return _handle_preprod_failure(
-                    db,
-                    item,
-                    err_sig="repin-pin-not-applied",
-                    detail=detail,
-                    validation=None,
-                    max_retries=max_retries,
-                    clock=clock,
+            else:
+                probe = repin.retest_probe(item.recipe_path, original, pin)
+                if probe is None:
+                    detail = (
+                        f"[repin-pin-not-applied] {item.recipe_path} has no single line "
+                        f"carrying {pin['from']!r}; the factory never guesses a pin line"
+                    )
+                    db.finish_stage_run(
+                        run.id,
+                        status="failed",
+                        error_class="repin_pin_not_applied",
+                        error_detail=detail[:400],
+                        actor=actor,
+                    )
+                    return _handle_preprod_failure(
+                        db,
+                        item,
+                        err_sig="repin-pin-not-applied",
+                        detail=detail,
+                        validation=None,
+                        max_retries=max_retries,
+                        clock=clock,
+                        actor=actor,
+                        terminal=True,
+                    )
+                probe_rel, probe_text = probe
+                (ws.path / probe_rel).write_text(probe_text, encoding="utf-8")
+                retest = {"original": item.recipe_path, "probe": probe_rel, "pin": dict(pin)}
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.retest_probe_staged",
                     actor=actor,
-                    terminal=True,
+                    payload={"original": item.recipe_path, "probe": probe_rel, **pin},
                 )
-            probe_rel, probe_text = probe
-            (ws.path / probe_rel).write_text(probe_text, encoding="utf-8")
-            retest = {"original": item.recipe_path, "probe": probe_rel, "pin": dict(pin)}
-            db.append_event(
-                "item",
-                item.id,
-                "preprod.retest_probe_staged",
-                actor=actor,
-                payload={"original": item.recipe_path, "probe": probe_rel, **pin},
-            )
 
     prev_errors = item.spec.get("last_validation_errors", [])
     context = {
