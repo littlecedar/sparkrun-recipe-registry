@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: orcarouter/Qwen3.8-27B-Uncensored-NVFP4
-model_revision: d350e02d82203d5bf07a1e203c997581f235f407
+model_revision: 94643e8c46f43f41f79b1422f15e66dc8ecd1855
 runtime: sglang
 container: lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4
 
