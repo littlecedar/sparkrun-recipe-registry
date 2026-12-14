@@ -19,7 +19,15 @@ from typing import Any, Callable
 
 from autofactory import repin
 from autofactory.db import FactoryDB
-from autofactory.models import GateStatus, GateType, ItemKind, ItemSource, ItemStatus, Stage
+from autofactory.models import (
+    GateStatus,
+    GateType,
+    ItemKind,
+    ItemSource,
+    ItemStatus,
+    Track,
+    holding_stage_for,
+)
 from autofactory.omp_runner import OmpRunner
 
 TOP_FINDINGS = 15
@@ -315,7 +323,8 @@ def land_findings(
             recipe_path=str(finding["recipe_path"]),
             priority_tier=30 if declined else 10,
             estimate_h=ESTIMATE_H.get(severity, 2.0),
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=holding_stage_for(CARD_KIND.get(update_kind, ItemKind.MAINTENANCE)),
             status=ItemStatus.QUEUED,
             source=ItemSource.MAINTENANCE,
             spec={

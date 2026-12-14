@@ -108,7 +108,7 @@ def status_tone(status: Any) -> str:
 def stage_progress(stage: Any, status: Any, track: Any = "production") -> dict[str, Any] | None:
     """Honest stage bar: stages completed over the track's stage list.
 
-    Discovery is a holding stage with nothing started, so it reports 0 of N.
+    A discovery holding stage has nothing started, so it reports 0 of N.
     An unknown stage returns None and the card simply omits the bar.
     """
     key = str(track or "production")
@@ -134,7 +134,7 @@ def stage_progress(stage: Any, status: Any, track: Any = "production") -> dict[s
             "label": f"{done} of {total} {unit}s done · now at {human_stage(current)}",
             "tone": status_tone(status) or "queued",
         }
-    if current == "discovery":
+    if current in {"intake_new", "intake_repin", "discovery"}:
         return {
             "done": 0,
             "total": total,

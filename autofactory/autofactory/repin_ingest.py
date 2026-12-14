@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from . import estimates, repin, spend
-from .models import GateStatus, GateType, Item, ItemKind, ItemStatus, Stage
+from .models import GateStatus, GateType, HOLDING_STAGES, Item, ItemKind, ItemStatus, Stage, Track
 from .repin import DEFAULT_REPIN_LIMITS, RepinLimits
 
 LOGGER = logging.getLogger(__name__)
@@ -176,7 +176,7 @@ def _in_flight(db: Any) -> int:
         for item in db.list_items()
         if item.kind is ItemKind.REPIN
         and item.stage not in _TERMINAL_STAGES
-        and item.stage is not Stage.DISCOVERY
+        and item.stage not in HOLDING_STAGES
         and item.status not in _TERMINAL_STATUSES
     )
 
@@ -297,7 +297,7 @@ def promote_repin_discovery(
         (
             item
             for item in db.list_items(status=ItemStatus.QUEUED)
-            if item.kind is ItemKind.REPIN and item.stage is Stage.DISCOVERY
+            if item.kind is ItemKind.REPIN and item.stage is Stage.INTAKE_REPIN
         ),
         key=_sort_key,
     )
@@ -427,12 +427,14 @@ def promote_repin_discovery(
         spec["repin"].pop("refusal", None)
         db.transition_item(
             item.id,
+            to_track=Track.PRODUCTION,
             to_stage=Stage.FIT_ASSESSMENT,
             to_status=ItemStatus.QUEUED,
+            expected_stage=Stage.INTAKE_REPIN,
             expected_version=item.version,
             updates={"spec": spec},
             actor=actor,
-            reason="repin class on: promoted from discovery by the ingest pass",
+            reason="repin class on: promoted from intake_repin by the ingest pass",
         )
 
     for item in candidates:

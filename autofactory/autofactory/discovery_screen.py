@@ -289,7 +289,7 @@ def _item_in_pipeline(item: Item) -> bool:
     stage = getattr(getattr(item, "stage", None), "value", "")
     spec = item.spec if isinstance(item.spec, dict) else {}
     return bool(
-        stage in {"discovery", "pre_production", "inclusion_assessment"}
+        stage in {"intake_new", "intake_repin", "pre_production", "inclusion_assessment"}
         or str(getattr(item, "recipe_path", "") or spec.get("recipe_path") or "").strip()
     )
 

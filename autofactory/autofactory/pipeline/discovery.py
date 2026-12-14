@@ -1,10 +1,10 @@
 """Stage 1: Discovery — bounded read-only MCP sweep with deterministic deduplication.
 
-Novel candidates land in the ``Stage.DISCOVERY`` holding stage as ``queued``; the scheduler never
-dispatches that stage, so a survivor moves to ``fit_assessment`` by an explicit operator promote or
-by the ``[scheduler.intake]`` policy (``enabled``, ``per_tick``, ``per_day``, ``kinds``,
-``min_age_s``, ``max_in_flight``; off until a human enables it), which records every decision on
-the item under ``spec.intake``.
+Novel candidates land on the discovery track's ``intake_new`` holding stage as ``queued``; the
+scheduler never dispatches that stage, so a survivor moves to production ``fit_assessment`` by an
+explicit operator promote or by the ``[scheduler.intake]`` policy (``enabled``, ``per_tick``,
+``per_day``, ``kinds``, ``min_age_s``, ``max_in_flight``; off until a human enables it), which
+records every decision on the item under ``spec.intake``.
 """
 
 from __future__ import annotations
@@ -30,6 +30,8 @@ from autofactory.models import (
     ItemStatus,
     RunnerKind,
     Stage,
+    Track,
+    holding_stage_for,
     http_urls,
     utc_now_iso,
 )
@@ -338,7 +340,8 @@ def run_discovery_sweep(
             model_repo=model_repo,
             model_revision=str(cand.get("model_revision") or "").strip(),
             runtime_name=str(cand.get("runtime_name") or "").strip(),
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=holding_stage_for(cand["kind"]),
             status=ItemStatus.QUEUED,
             source=ItemSource.DISCOVERY,
             spec={
@@ -484,7 +487,7 @@ def run_discovery_review(
     run_id = db.new_run_id()
     run = db.create_stage_run(
         item_id=item.id,
-        stage=Stage.DISCOVERY,
+        stage=item.stage,
         attempt=attempt,
         runner_kind=RunnerKind.OMP,
         run_id=run_id,

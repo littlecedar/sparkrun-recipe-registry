@@ -1,10 +1,11 @@
-"""Policy-driven intake: promote queue cards out of the ``discovery`` holding stage.
+"""Policy-driven intake: promote queue cards out of the discovery holding stages.
 
-New candidates land at ``Stage.DISCOVERY`` / ``queued`` (``pipeline/discovery.py``) and the
-scheduler never dispatches that stage, because ``REQUIRED_PIPELINE_STAGES`` starts at
-``fit_assessment``.  Left alone the pool grows while the worker pool sits idle.  The
-``[scheduler.intake]`` policy turns that pool into work on a human-set budget; it ships
-disabled, so nothing moves until an operator writes ``enabled = true``.
+New candidates land at ``intake_new`` / ``intake_repin`` (``pipeline/discovery.py``,
+``pipeline/updates.py``) on the discovery track, and the scheduler never dispatches
+those stages: ``REQUIRED_PIPELINE_STAGES`` starts at ``fit_assessment``.  Left alone
+the pool grows while the worker pool sits idle.  The ``[scheduler.intake]`` policy
+turns that pool into work on a human-set budget; it ships disabled, so nothing moves
+until an operator writes ``enabled = true``.
 
 Every decision is recorded on the item itself under ``spec.intake`` (actor
 ``scheduler:intake``) so the board can explain a queue, and each promotion also appends
@@ -22,7 +23,9 @@ import logging
 import time
 
 from .models import (
+    CROSS_TRACK_TRANSITIONS,
     GateStatus,
+    HOLDING_STAGES,
     Item,
     ItemKind,
     ItemSource,
@@ -52,11 +55,11 @@ DISCOVERY_KINDS = frozenset(DEFAULT_KINDS)
 TERMINAL_STATUSES = frozenset({ItemStatus.DONE, ItemStatus.RETIRED})
 
 # The stage that begins each kind's pipeline.  A production discovery card has exactly
-# one legal exit — ``fit_assessment`` (``TRACK_TRANSITIONS``, enforced by
-# ``db.transition_item``) — so every production kind enters there; for a repin the fit
-# turn re-confirms the license/size/node shape of the new revision.  Support work has no
-# discovery stage (the ``items`` table CHECK forbids it), so a maintenance card found in
-# discovery is refused instead of moved across tracks.
+# one legal cross-track exit — ``fit_assessment`` (``CROSS_TRACK_TRANSITIONS``, enforced
+# by ``db.transition_item``) — so every production kind enters there; for a repin the
+# fit turn re-confirms the license/size/node shape of the new revision.  Support work
+# has no discovery holding stage, so a maintenance card found there is refused instead
+# of moved across tracks.
 PROMOTION_STAGE: dict[ItemKind, tuple[Track, Stage]] = {
     ItemKind.MODEL: (Track.PRODUCTION, Stage.FIT_ASSESSMENT),
     ItemKind.RUNTIME: (Track.PRODUCTION, Stage.FIT_ASSESSMENT),
@@ -183,7 +186,12 @@ def _blocked_reason(
     if item.kind is ItemKind.MERGE_PR or isinstance(spec.get("merge_fix"), dict):
         return "merge_lane"  # never touched: the merge lane has its own queue
     mapping = PROMOTION_STAGE.get(item.kind)
-    if mapping is None or mapping[0] is not item.track:
+    if mapping is None or (
+        item.track,
+        item.stage,
+        mapping[0],
+        mapping[1],
+    ) not in CROSS_TRACK_TRANSITIONS:
         return "wrong_track"
     if ts - _epoch(item.created_at) < float(policy.min_age_s):
         return "too_young"
@@ -245,7 +253,7 @@ def _write_decision(
     return True
 
 
-def _promote(db: "FactoryDB", item: Item, target_stage: Stage) -> bool:
+def _promote(db: "FactoryDB", item: Item, target_track: Track, target_stage: Stage) -> bool:
     spec = _spec(item)
     intake = _intake_entry(item)
     now = utc_now_iso()
@@ -258,7 +266,7 @@ def _promote(db: "FactoryDB", item: Item, target_stage: Stage) -> bool:
             "at": now,
             "actor": INTAKE_ACTOR,
             "target_stage": target_stage.value,
-            "promoted_from": Stage.DISCOVERY.value,
+            "promoted_from": item.stage.value,
             "promoted_at": now,
             "history": history[-HISTORY_DEPTH:],
         }
@@ -267,13 +275,14 @@ def _promote(db: "FactoryDB", item: Item, target_stage: Stage) -> bool:
     try:
         db.transition_item(
             item.id,
+            to_track=target_track,
             to_stage=target_stage,
             to_status=ItemStatus.QUEUED,
-            expected_stage=Stage.DISCOVERY,
+            expected_stage=item.stage,
             expected_status=ItemStatus.QUEUED,
             expected_version=item.version,
             actor=INTAKE_ACTOR,
-            reason=f"intake policy: {Stage.DISCOVERY.value} -> {target_stage.value}",
+            reason=f"intake policy: {item.stage.value} -> {target_stage.value}",
             updates={"spec": spec, "next_retry_at": 0.0},
         )
     except Exception:  # noqa: BLE001 - a gate or CAS race is a refusal, not a crash
@@ -310,7 +319,7 @@ def run_intake(
         (
             item
             for item in items
-            if item.stage is Stage.DISCOVERY and item.status is ItemStatus.QUEUED
+            if item.stage in HOLDING_STAGES and item.status is ItemStatus.QUEUED
         ),
         key=lambda item: (int(item.priority_tier), str(item.created_at), item.id),
     )
@@ -320,7 +329,7 @@ def run_intake(
     for item in items:
         if item.status in TERMINAL_STATUSES:
             continue
-        if item.stage is Stage.DISCOVERY and item.status is ItemStatus.QUEUED:
+        if item.stage in HOLDING_STAGES and item.status is ItemStatus.QUEUED:
             continue
         key = subject_key(item)
         if key:
@@ -360,9 +369,8 @@ def run_intake(
             bucket = reason.split(":", 1)[0]
             report.counts[bucket] = report.counts.get(bucket, 0) + 1
             continue
-        mapping = PROMOTION_STAGE[item.kind]
-        target_stage = mapping[1]
-        if not _promote(db, item, target_stage):
+        target_track, target_stage = PROMOTION_STAGE[item.kind]
+        if not _promote(db, item, target_track, target_stage):
             _write_decision(db, item, decision="refused", reason="race", target_stage=None)
             report.refused[item.id] = "race"
             report.counts["race"] = report.counts.get("race", 0) + 1

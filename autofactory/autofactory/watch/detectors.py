@@ -14,6 +14,7 @@ import hashlib
 import re
 from typing import Any
 
+from autofactory.models import HOLDING_STAGE_VALUES
 from autofactory.roles import GLOBAL_ONLY, ROLE_TRACKS
 
 TERMINAL_STAGES = frozenset({"done", "retired"})
@@ -149,7 +150,7 @@ def stalled_item(snapshot: dict[str, Any]) -> list[Finding]:
         if (
             not item_id
             or stage in TERMINAL_STAGES
-            or stage == "discovery"  # the operator's holding queue; never dispatched
+            or stage in HOLDING_STAGE_VALUES  # the operator's holding queue
             or status not in ACTIVE_STATUSES
         ):
             continue
