@@ -1532,15 +1532,15 @@ def _gate_for_escalation(
         return _open_owner_card(
             db, item, gate_type, summary, details=details, actor=actor
         )
-    gates.self_repair_item(
+    gate = gates.open_technical_gate(
         db,
         item,
-        f"{summary} {evidence}",
+        GateType.FAILURE_TRIAGE,
+        summary,
+        details=details,
         actor=actor,
-        instruction=question or evidence,
     )
-    rows = db.list_gates(item_id=item.id)
-    return rows[-1] if rows else None
+    return gate
 
 
 def _workspace_for(

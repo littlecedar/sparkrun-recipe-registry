@@ -679,7 +679,7 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(report["skipped"], [])
         self.assertIs(self.db.get_gate(deferred.id).status, GateStatus.DEFERRED)
         self.assertIs(self.db.get_gate(stamped_gate.id).status, GateStatus.PENDING)
-        self.assertIs(self.db.get_gate(support_gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_gate(support_gate.id).status, GateStatus.REJECTED)
         self.assertIs(self.db.get_gate(crash_gate.id).status, GateStatus.PENDING)
 
     def test_discovery_candidates_and_deferred_owner_gates_are_untouched(self) -> None:
