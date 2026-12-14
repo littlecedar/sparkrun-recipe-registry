@@ -259,14 +259,18 @@ class ResolverTests(unittest.TestCase):
         tier_item = self._affected()
         from autofactory import gates as gates_mod
 
-        gates_mod.open_technical_escalation(
-            self.db,
+        # A legacy tier-3 technical card: no new code path opens one, but the
+        # resolver still has to recognise the rows already on disk.
+        self.db.open_gate(
             tier_item.id,
             GateType.FAILURE_TRIAGE,
             "technical escalation",
-            agent_reason="exhausted",
-            question="Retry or retire?",
-            options=["retry", "retire"],
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "escalated", "tier": 3},
+                "agent_reason": "exhausted",
+                "question": "Retry or retire?",
+            },
             actor="test",
         )
         stuck = self.db.create_item(

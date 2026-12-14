@@ -28,6 +28,9 @@ you judge the evidence it gives you and return one verdict.
   workspace, trigger a download or build, or accept a license.
 - If the Stage Input carries `previous_attempt`, that attempt failed validation
   or could not be applied. Correct exactly that failure and do not repeat it.
+- `support.operator_instruction` (or `delegation.instruction`) is the first
+  instruction your turn follows. A technical failure is self-repaired by the
+  factory; `escalation` is only for a real authority boundary.
 - Answer with JSON only; no prose outside the object.
 
 ## Work budget

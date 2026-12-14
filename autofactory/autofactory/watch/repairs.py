@@ -13,10 +13,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+from autofactory import failure_classes, gates
 from autofactory.logs import tail_capped
 from autofactory.models import (
     TERMINAL_STAGES,
     ConflictError,
+    GateStatus,
     InvalidTransitionError,
     ItemStatus,
     Stage,
@@ -30,6 +32,7 @@ REPAIRS = (
     "fail_fatal_run",
     "clear_orphan_lease",
     "fail_cadence",
+    "self_repair_failure",
 )
 
 
@@ -308,6 +311,58 @@ def fail_fatal_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> Repai
     return RepairResult("fail_fatal_run", True, detail)
 
 
+def self_repair_failure(
+    db: Any, finding: Finding, snapshot: dict[str, Any]
+) -> RepairResult:
+    """Self-repair every affected item of one class; refuse on owner work or no class."""
+    cls = failure_classes.by_name(str(finding.evidence.get("class") or ""))
+    if cls is None:
+        return _refuse("self_repair_failure", "finding names no known failure class")
+    entries = (
+        finding.evidence.get("items")
+        if isinstance(finding.evidence.get("items"), list)
+        else []
+    )
+    if not entries:
+        return _refuse("self_repair_failure", "finding carries no affected items")
+    targets: list[tuple[Any, dict[str, Any]]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        item_id = str(entry.get("item_id") or "")
+        item = db.get_item(item_id)
+        if item is None:
+            return _refuse("self_repair_failure", f"item {item_id} is missing")
+        if item.stage in TERMINAL_STAGES or item.status in {
+            ItemStatus.DONE,
+            ItemStatus.RETIRED,
+        }:
+            return _refuse("self_repair_failure", f"item {item_id} is terminal")
+        live = [
+            gate
+            for gate in db.list_gates(item_id=item_id)
+            if gate.status in {GateStatus.PENDING, GateStatus.DEFERRED}
+        ]
+        if any(gates.classify_gate(gate) == "owner" for gate in live):
+            return _refuse("self_repair_failure", f"item {item_id} has an owner gate")
+        if not live and item.status is ItemStatus.QUEUED:
+            return _refuse("self_repair_failure", f"item {item_id} is already queued")
+        targets.append((item, entry))
+    if not targets:
+        return _refuse("self_repair_failure", "finding carries no usable item")
+    for item, entry in targets:
+        gates.self_repair_item(
+            db,
+            item,
+            cls.name,
+            actor="watch",
+            instruction=str(entry.get("instruction") or cls.instruction),
+        )
+    detail = f"self-repaired {len(targets)} item(s) for {cls.name}"
+    _record(db, finding, "self_repair_failure", detail)
+    return RepairResult("self_repair_failure", True, detail)
+
+
 def apply_allowlist(
     db: Any, finding: Finding, snapshot: dict[str, Any]
 ) -> RepairResult | None:
@@ -322,4 +377,6 @@ def apply_allowlist(
         return clear_orphan_lease(db, finding, snapshot)
     if finding.detector == "cadence_broken":
         return fail_cadence(db, finding, snapshot)
+    if finding.detector == "technical_failure":
+        return self_repair_failure(db, finding, snapshot)
     return None

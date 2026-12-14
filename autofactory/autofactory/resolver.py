@@ -305,7 +305,7 @@ def _exhaust(
         "stage": "backlog",
     }
     try:
-        gate = gates_mod.open_technical_escalation(
+        gate = gates_mod.open_owner_escalation(
             db,
             target_id,
             GateType.FAILURE_TRIAGE,

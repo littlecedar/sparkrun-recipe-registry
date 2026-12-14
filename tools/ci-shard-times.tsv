@@ -234,6 +234,7 @@ ms	tests	kind	unit
 1881	5	module	tests.test_escalation
 119	6	module	tests.test_estimates
 1421	21	module	tests.test_executor
+30	6	module	tests.test_failure_classes
 6005	2	module	tests.test_fd_budget
 136	14	module	tests.test_fenceworkload
 796	13	module	tests.test_fleet

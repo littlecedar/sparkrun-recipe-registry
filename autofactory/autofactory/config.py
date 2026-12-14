@@ -89,9 +89,17 @@ _RESOLVER_KEYS = frozenset(
         "repeat_n",
     }
 )
-_GATES_KEYS = frozenset({"auto_approve"})
+_GATES_KEYS = frozenset(
+    {
+        "auto_approve",
+        "technical_self_resolve",
+        "technical_max_self_repairs",
+        "technical_park_on_exhaustion",
+    }
+)
 _WATCH_KEYS = frozenset(
     {
+        "auto_repair",
         "shared_checkout_path",
         "boot_silence_s",
         "absence_grace_s",
@@ -445,6 +453,9 @@ class GatesConfig:
     """
 
     auto_approve: dict[str, bool] = field(default_factory=default_auto_approve)
+    technical_self_resolve: bool = True
+    technical_max_self_repairs: int = 3
+    technical_park_on_exhaustion: bool = True
 
 
 @dataclass(frozen=True)
@@ -500,6 +511,9 @@ class WatchDecisionsConfig:
 class WatchConfig:
     """The shared operator clone the off-main detector watches."""
 
+    # Deterministic class repairs run inside the watch timer; model decisions
+    # stay explicit (never in CANDIDATE_REPAIRS).
+    auto_repair: bool = True
     shared_checkout_path: Path = field(
         default_factory=lambda: Path("~/src/sparkrun-recipe-registry").expanduser()
     )
@@ -1241,7 +1255,18 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         gate_type: _optional_bool(auto_tbl, gate_type, True, "gates.auto_approve")
         for gate_type in POLICY_GATE_TYPES
     }
-    gates_config = GatesConfig(auto_approve=auto_approve)
+    gates_config = GatesConfig(
+        auto_approve=auto_approve,
+        technical_self_resolve=_optional_bool(
+            gates_tbl, "technical_self_resolve", True, "gates"
+        ),
+        technical_max_self_repairs=_optional_int(
+            gates_tbl, "technical_max_self_repairs", 3, "gates", min_value=1
+        ),
+        technical_park_on_exhaustion=_optional_bool(
+            gates_tbl, "technical_park_on_exhaustion", True, "gates"
+        ),
+    )
 
     budget_tbl = _optional_table(data, "budget", "budget")
     _check_keys(budget_tbl, _BUDGET_KEYS, "budget")
@@ -1322,6 +1347,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         pass_budget_usd=pass_budget,
     )
     watch_config = WatchConfig(
+        auto_repair=_optional_bool(watch_tbl, "auto_repair", True, "watch"),
         shared_checkout_path=Path(
             _optional_str(
                 watch_tbl,

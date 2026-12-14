@@ -54,8 +54,8 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `gates approve` | `gate_id` `--note NOTE` `--actor ACTOR` | write |
 | `gates defer` | `gate_id` `--note NOTE` `--actor ACTOR` | write |
 | `gates list` | `--status STATUS` `--type GATE_TYPE` | read |
-| `gates reclassify` | `--dry-run` `--apply` `--actor ACTOR` | write |
 | `gates reject` | `gate_id` `--note NOTE` `--actor ACTOR` | write |
+| `gates selfresolve` | `--dry-run` `--apply` `--actor ACTOR` | write |
 | `gates show` | `gate_id` | read |
 | `gc run` | `--dry-run` | write |
 | `gc status` | — | read |
@@ -165,7 +165,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | POST | `/api/fleet/probe` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/gaps` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/gates/autonomy` | autofactory/api.py::_dispatch | yes |
-| POST | `/api/gates/reclassify` | autofactory/api.py::_dispatch | yes |
+| POST | `/api/gates/selfresolve` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/gates/{id}/support/{action}` | autofactory/api.py::_dispatch[gates] | yes |
 | POST | `/api/gates/{id}/{action}` | autofactory/api.py::_dispatch[gates] | yes |
 | POST | `/api/gc/sweep` | autofactory/api.py::_dispatch | yes |
@@ -565,6 +565,9 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[logs]` | `reconnect_max_s` | `15.0` | Backoff ceiling for reconnects |
 | `[logs]` | `heartbeat_s` | `60.0` | Keepalive interval |
 | `[gates]` | `auto_approve` | `asset_acquisition=True, failure_triage=True, license_unlock=True, post_fit=True, ship_or_retire=True` | Initial per-gate-type autonomy; gate-autonomy.json overrides |
+| `[gates]` | `technical_self_resolve` | `True` | Self-repair technical failures instead of opening an owner card |
+| `[gates]` | `technical_max_self_repairs` | `3` | Self-repairs per item before it parks with a reason |
+| `[gates]` | `technical_park_on_exhaustion` | `True` | Park at the repair bound instead of retrying forever |
 | `[resolver]` | `turn_cost_usd` | `5.0` | Fallback resolver turn cost ceiling (budget store wins) |
 | `[resolver]` | `turn_time_s` | `14400` | Fallback resolver turn wall-clock ceiling (budget store wins) |
 | `[resolver]` | `grace_s` | `900.0` | Silence before a case is checked |
@@ -580,6 +583,7 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[gc]` | `shipped_card_grace_s` | `10800.0` | Shipped-card retention |
 | `[gc]` | `reclaim_grace_hours` | `24.0` | Superseded artifact retention |
 | `[gc]` | `dry_run` | `False` | Report without deleting |
+| `[watch]` | `auto_repair` | `True` | Apply deterministic class repairs inside the watch timer |
 | `[watch]` | `shared_checkout_path` | `~/src/sparkrun-recipe-registry` | Shared clone the off-main detector reads |
 | `[watch]` | `boot_silence_s` | `150.0` | Boot silence that marks a child stalled |
 | `[watch]` | `absence_grace_s` | `900.0` | Never-seen run before the warning |

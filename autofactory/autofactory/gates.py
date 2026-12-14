@@ -10,9 +10,11 @@ to the owner.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
+from . import failure_classes
 from .models import (
     ConflictError,
     Gate,
@@ -42,7 +44,25 @@ OWNER_BOUNDARIES: frozenset[str] = frozenset(
     }
 )
 SUPPORT_CLASSES: frozenset[str] = frozenset({"owner", "technical"})
+OWNER_DECISION_KINDS: frozenset[str] = frozenset(
+    {
+        "ship_or_retire",
+        "ship",
+        "retire",
+        "licence",
+        "license",
+        "spend",
+        "budget",
+        "production",
+        "operator_request",
+        "external_access",
+        "credentials",
+        "structural_change",
+    }
+)
 MAX_TIER = 3
+# The default bound when the database carries no config override.
+MAX_SELF_REPAIRS = 3
 
 # A requirement's kind names the decision it implies; a cost never does.
 # Downloads and builds are asset acquisition, verify/retry of a failed stage or
@@ -149,8 +169,10 @@ def owner_boundary(details: Mapping[str, Any]) -> bool:
         return True
     if details.get("requires_owner_authority"):
         kind = str(details.get("boundary_kind") or "").strip().lower()
-        return kind in OWNER_BOUNDARIES
-    return False
+        if kind in OWNER_BOUNDARIES:
+            return True
+    decision_kind = str(details.get("decision_kind") or "").strip().lower()
+    return decision_kind in OWNER_DECISION_KINDS
 
 
 def support_item_id(gate: Gate | Mapping[str, Any]) -> str:
@@ -238,11 +260,15 @@ def owner_question(
 
 
 def classify_gate(gate: Gate | Mapping[str, Any]) -> str:
-    """Return ``owner`` or ``technical``; an explicit creation stamp always wins."""
+    """Return ``owner`` or ``technical``; a real boundary beats a technical stamp."""
     details = _details(gate)
     explicit = str(details.get("support_class") or "").strip().lower()
-    if explicit in SUPPORT_CLASSES:
-        return explicit
+    if explicit == "owner":
+        return "owner"
+    if owner_boundary(details):
+        return "owner"
+    if explicit == "technical":
+        return "technical"
     gate_type = _gate_type(gate)
     if gate_type in OWNER_GATE_TYPES:
         return "owner"
@@ -523,26 +549,31 @@ def open_technical_gate(
         details=merged,
         actor=actor,
         pause_item=pause_item,
-        # A support item's own failure stays on that item: there is nothing to
-        # delegate to, so the card is owner-pending instead of deferred.
-        initial_status=GateStatus.PENDING if support_source else GateStatus.DEFERRED,
+        # A support item's own failure self-repairs on that item: there is
+        # nothing to delegate to, so its gate never waits for the owner.
+        initial_status=GateStatus.DEFERRED,
     )
     if gate is None:  # a technical gate is never auto-approved at creation
         raise RuntimeError("a technical gate is never bypassed by gate autonomy")
     if support_source:
-        db.annotate_gate(
-            gate.id,
-            "agent_handling",
-            {
-                "state": "waiting",
-                "tier": resolved_tier,
-                "waiting_reason": "support item's own failure; no delegated child",
-            },
+        self_repair_item(
+            db,
+            item,
+            _gate_failure_text(gate),
             actor=actor,
+            instruction=str(merged.get("agent_reason") or merged.get("question") or ""),
         )
         return db.get_gate(gate.id) or gate
     try:
-        delegated = create_delegated_item(db, item, gate, tier=resolved_tier, actor=actor)
+        _delegate_self_repair(
+            db,
+            item,
+            gate,
+            text=failure_classes.instruction_for(_gate_failure_text(gate), summary),
+            actor=actor,
+            now=now,
+            origin="technical_gate",
+        )
     except Exception as exc:  # noqa: BLE001 - defer anyway; the next pass retries the create
         LOGGER.warning("could not create a delegated item for gate %s: %s", gate.id, exc)
         db.annotate_gate(
@@ -550,17 +581,11 @@ def open_technical_gate(
             "agent_handling",
             {
                 "state": "waiting",
+                "tier": resolved_tier,
                 "waiting_reason": f"delegation create failed: {exc}"[:2000],
             },
             actor=actor,
         )
-        return db.get_gate(gate.id) or gate
-    db.annotate_gate(
-        gate.id,
-        "agent_handling",
-        {"support_item_id": delegated.id, "waiting_reason": ""},
-        actor=actor,
-    )
     return db.get_gate(gate.id) or gate
 
 
@@ -628,6 +653,16 @@ def open_budget_overage_gate(
         "on_decline": "No further stage turns run for this item.",
         "cost_usd": round(extension_usd, 6),
         "duration_h": round(extension_h, 3),
+        "story": failure_classes.owner_story(
+            what=(
+                f"{item.title} used more of its item budget than allowed: "
+                f"{' and '.join(spent) or 'the measured budget'}."
+            ),
+            tried=(
+                f"The {waiting_stage} turn ran to the item budget without finishing."
+            ),
+            decide=question,
+        ),
     }
     gate = open_gate(
         db,
@@ -660,7 +695,7 @@ def open_budget_overage_gate(
     return gate
 
 
-def open_technical_escalation(
+def open_owner_escalation(
     db: Any,
     item_id: str,
     gate_type: GateType | str,
@@ -673,16 +708,9 @@ def open_technical_escalation(
     tier_history: Iterable[Any] | None = None,
     actor: str = "system",
 ) -> Gate:
-    """Open an escalated technical gate (tier 3, pending) that needs a decision."""
+    """Open an owner escalation (tier 3, pending); a technical failure never lands here."""
     merged = dict(details or {})
     now = utc_now_iso()
-    merged["support_class"] = "technical"
-    merged["agent_handling"] = {
-        "state": "escalated",
-        "tier": MAX_TIER,
-        "started_at": now,
-        "waiting_reason": agent_reason[:2000],
-    }
     if agent_reason:
         merged["agent_reason"] = agent_reason[:2000]
     if question:
@@ -690,6 +718,30 @@ def open_technical_escalation(
     if options is not None:
         merged["agent_options"] = [str(opt)[:500] for opt in list(options)[:10]]
     merged["tier_history"] = list(tier_history or [])
+    if classify_gate(
+        {"gate_type": GateType(gate_type).value, "details": merged}
+    ) != "owner":
+        raise ValueError(
+            "owner escalation needs an owner boundary, decision kind and question"
+        )
+    merged["support_class"] = "owner"
+    merged["agent_handling"] = {
+        "state": "escalated",
+        "tier": MAX_TIER,
+        "started_at": now,
+        "waiting_reason": agent_reason[:2000],
+    }
+    history = list(tier_history or [])
+    tried = (
+        f"{len(history)} earlier attempt(s) were tried."
+        if history
+        else str(merged.get("agent_reason") or "")
+    )
+    merged["story"] = failure_classes.owner_story(
+        what=summary,
+        tried=tried,
+        decide=str(merged.get("question") or ""),
+    )
     gate = db.open_gate(
         item_id,
         gate_type,
@@ -698,9 +750,336 @@ def open_technical_escalation(
         actor=actor,
         pause_item=True,
     )
-    if gate is None:  # a tier-3 technical escalation is never auto-approved
-        raise RuntimeError("a technical escalation is never bypassed by gate autonomy")
+    if gate is None:  # an owner escalation is never auto-approved
+        raise RuntimeError("an owner escalation is never bypassed by gate autonomy")
     return gate
+
+
+def _gate_failure_text(gate: Gate | Mapping[str, Any]) -> str:
+    """Every failure-bearing field of a gate, in one string for classification."""
+    details = _details(gate)
+    summary = gate.summary if isinstance(gate, Gate) else gate.get("summary")
+    return " ".join(
+        str(part)
+        for part in (
+            summary,
+            details.get("evidence"),
+            details.get("agent_reason"),
+            details.get("exec_detail"),
+            details.get("error"),
+            details.get("question"),
+        )
+        if part
+    )
+
+
+def _live_technical_gates(db: Any, item_id: str) -> list[Gate]:
+    return [
+        gate
+        for gate in db.list_gates(item_id=item_id)
+        if gate.status in {GateStatus.PENDING, GateStatus.DEFERRED}
+        and classify_gate(gate) == "technical"
+    ]
+
+
+def _self_repair_limit(db: Any) -> int:
+    try:
+        return max(1, int(getattr(db, "self_repair_limit", MAX_SELF_REPAIRS)))
+    except (TypeError, ValueError):
+        return MAX_SELF_REPAIRS
+
+
+def _self_repair_text(cls: failure_classes.FailureClass | None, instruction: str) -> str:
+    """The turn's instruction: the explicit context, then the class's own repair."""
+    text = " ".join(str(instruction or "").split())
+    if cls is None:
+        return text[:4000]
+    if not text or text == cls.instruction:
+        return cls.instruction
+    return f"{text}\n\n{cls.instruction}"[:4000]
+
+
+def _self_repair_spec(
+    item: Item,
+    *,
+    cls: failure_classes.FailureClass | None,
+    text: str,
+    now: str,
+) -> dict[str, Any]:
+    """The item spec after one self-repair: instruction history, count, state edits."""
+    spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+    support = (
+        dict(spec.get("support")) if isinstance(spec.get("support"), dict) else {}
+    )
+    if text:
+        history = list(support.get("operator_instructions") or [])[-4:]
+        history.append({"instruction": text[:4000], "at": now})
+        support["operator_instruction"] = text[:4000]
+        support["operator_instructions"] = history
+    support["self_repairs"] = int(support.get("self_repairs") or 0) + 1
+    if cls is not None:
+        support["failure_class"] = cls.name
+    spec["support"] = support
+    if cls is not None and cls.reset_workspace:
+        spec.pop("workspace_path", None)
+    if cls is not None and cls.clear_merge_fix_head:
+        merge_fix = spec.get("merge_fix")
+        if isinstance(merge_fix, Mapping):
+            spec["merge_fix"] = {
+                key: value for key, value in merge_fix.items() if key != "head_sha"
+            }
+    return spec
+
+
+def _resolve_live_technical_gates(
+    db: Any, item_id: str, *, parked: bool, note: str, actor: str
+) -> None:
+    """Close the item's own technical gates: self-repair approved, exhaustion rejected."""
+    for gate in _live_technical_gates(db, item_id):
+        details: dict[str, Any] = {
+            "outcome": "parked" if parked else "self_repair",
+        }
+        if parked:
+            details["parked"] = True
+            details["park_reason"] = note[:500]
+        try:
+            db.resolve_gate(
+                gate.id,
+                GateStatus.REJECTED if parked else GateStatus.APPROVED,
+                actor=actor,
+                note=(note if parked else f"self-repair: {note}")[:300],
+                details=details,
+            )
+        except (ConflictError, ValueError):
+            continue
+
+
+def _delegate_self_repair(
+    db: Any,
+    item: Item,
+    gate: Gate,
+    *,
+    text: str,
+    actor: str,
+    now: str,
+    origin: str = "self_repair",
+) -> Item:
+    """One delegated support child carries a production item's class instruction."""
+    child = support_item_for_gate(db, gate)
+    if child is None:
+        child = create_delegated_item(
+            db, item, gate, tier=2, actor=actor, origin=origin
+        )
+    spec = dict(child.spec) if isinstance(child.spec, dict) else {}
+    delegation = dict(spec.get("delegation") or {})
+    current = str(delegation.get("instruction") or "").strip()
+    if text and not current.endswith(text):
+        delegation["instruction"] = f"{current}\n\n{text}".strip()[:8000]
+    delegation["tier"] = 2
+    delegation["self_repair"] = True
+    delegation["updated_at"] = now
+    spec["delegation"] = delegation
+    updates: dict[str, Any] = {
+        "spec": spec,
+        "retry_count": 0,
+        "last_error_sig": "",
+        "next_retry_at": 0.0,
+    }
+    refreshed = db.get_item(child.id) or child
+    if refreshed.status is ItemStatus.QUEUED:
+        refreshed = db.update_item(
+            refreshed.id, expected_version=refreshed.version, **updates
+        )
+    else:
+        try:
+            refreshed = db.transition_item(
+                refreshed.id,
+                to_status=ItemStatus.QUEUED,
+                expected_version=refreshed.version,
+                updates=updates,
+                actor=actor,
+                reason="self-repair: delegated support requeued"[:300],
+                allow_pending_gates=True,
+            )
+        except (ConflictError, InvalidTransitionError):
+            refreshed = db.update_item(
+                refreshed.id, expected_version=refreshed.version, **updates
+            )
+    handling = {
+        "state": "waiting",
+        "tier": 2,
+        "support_item_id": refreshed.id,
+        "started_at": now,
+        "waiting_reason": "",
+    }
+    gate_details = {"support_class": "technical", "agent_handling": handling}
+    if gate.status is GateStatus.PENDING:
+        try:
+            db.defer_gate(
+                gate.id,
+                actor=actor,
+                details=gate_details,
+                event_payload={
+                    "from_status": "pending",
+                    "to_status": "deferred",
+                    "class": "technical",
+                    "tier": 2,
+                    "support_item_id": refreshed.id,
+                    "reason": "self-repair: technical gate delegated to support",
+                },
+            )
+        except ConflictError:
+            db.annotate_gate(gate.id, "agent_handling", handling, actor=actor)
+    else:
+        db.annotate_gate(gate.id, "agent_handling", handling, actor=actor)
+    return refreshed
+
+
+def self_repair_item(
+    db: Any,
+    item: Item,
+    failure: Any,
+    *,
+    actor: str,
+    instruction: str = "",
+    park: bool = False,
+) -> Item:
+    """Retry, repair stored state, delegate, or park one technical failure.
+
+    A support item's own failure self-repairs on that item and closes its gate;
+    a production item's failure keeps one delegated support child and a deferred
+    gate, and the production item itself is never requeued. Exhaustion or an
+    unknown class parks the item with a reason instead of opening an owner card.
+    """
+    cls = failure_classes.classify(failure, instruction)
+    now = utc_now_iso()
+    text = _self_repair_text(cls, instruction)
+    item = db.get_item(item.id) or item
+    spec = _self_repair_spec(item, cls=cls, text=text, now=now)
+    support = spec["support"]
+    prior = int(support.get("self_repairs") or 1) - 1
+    limit = _self_repair_limit(db)
+    enabled = bool(getattr(db, "technical_self_resolve", True))
+    park_on_exhaustion = bool(getattr(db, "technical_park_on_exhaustion", True))
+    exhausted = prior >= limit and park_on_exhaustion
+    should_park = park or cls is None or not enabled or exhausted
+    if should_park:
+        if park:
+            reason = "the support episode bound is spent; a new turn would repeat it"
+        elif cls is None:
+            reason = "the failure did not match a known class; a person must name the cause"
+        elif not enabled:
+            reason = "technical self-resolution is disabled"
+        else:
+            reason = f"self-repair bound reached ({limit}) for {cls.name}"
+        support["park_reason"] = reason[:500]
+        spec["support"] = support
+        updates: dict[str, Any] = {
+            "spec": spec,
+            "retry_count": 0,
+            "last_error_sig": "",
+            "next_retry_at": 0.0,
+        }
+        refreshed = db.get_item(item.id) or item
+        if refreshed.status is ItemStatus.PARKED:
+            refreshed = db.update_item(
+                refreshed.id, expected_version=refreshed.version, **updates
+            )
+        else:
+            try:
+                refreshed = db.transition_item(
+                    refreshed.id,
+                    to_status=ItemStatus.PARKED,
+                    expected_version=refreshed.version,
+                    updates=updates,
+                    actor=actor,
+                    reason=reason[:300],
+                    allow_pending_gates=True,
+                )
+            except (ConflictError, InvalidTransitionError):
+                refreshed = db.update_item(
+                    refreshed.id, expected_version=refreshed.version, **updates
+                )
+        _resolve_live_technical_gates(
+            db, refreshed.id, parked=True, note=reason, actor=actor
+        )
+        return db.get_item(refreshed.id) or refreshed
+
+    refreshed = db.get_item(item.id) or item
+    if refreshed.track is Track.SUPPORT:
+        updates = {
+            "spec": spec,
+            "retry_count": 0,
+            "last_error_sig": "",
+            "next_retry_at": (
+                time.time() + cls.backoff_s
+                if cls is not None and cls.backoff_s
+                else 0.0
+            ),
+        }
+        if refreshed.status is ItemStatus.QUEUED:
+            refreshed = db.update_item(
+                refreshed.id, expected_version=refreshed.version, **updates
+            )
+        else:
+            try:
+                refreshed = db.transition_item(
+                    refreshed.id,
+                    to_status=ItemStatus.QUEUED,
+                    expected_version=refreshed.version,
+                    updates=updates,
+                    actor=actor,
+                    reason=f"self-repair: {cls.name}"[:300],
+                    allow_pending_gates=True,
+                )
+            except (ConflictError, InvalidTransitionError):
+                refreshed = db.update_item(
+                    refreshed.id, expected_version=refreshed.version, **updates
+                )
+        _resolve_live_technical_gates(
+            db,
+            refreshed.id,
+            parked=False,
+            note=text or (cls.name if cls is not None else "technical failure"),
+            actor=actor,
+        )
+        return db.get_item(refreshed.id) or refreshed
+
+    refreshed = db.update_item(
+        refreshed.id, expected_version=refreshed.version, spec=spec
+    )
+    for gate in _live_technical_gates(db, refreshed.id):
+        _delegate_self_repair(db, refreshed, gate, text=text, actor=actor, now=now)
+    return db.get_item(refreshed.id) or refreshed
+
+
+def selfresolve_gate(db: Any, gate: Gate, *, actor: str = "system") -> str:
+    """Resolve one technical gate by self-repair; returns leave/self_repair/delegate/park."""
+    if classify_gate(gate) != "technical":
+        return "leave"
+    if gate.status not in {GateStatus.PENDING, GateStatus.DEFERRED}:
+        return "leave"
+    item = db.get_item(gate.item_id)
+    if item is None:
+        return "leave"
+    if item.stage in {Stage.DONE, Stage.RETIRED} or item.status in {
+        ItemStatus.DONE,
+        ItemStatus.RETIRED,
+    }:
+        return "leave"
+    failure = _gate_failure_text(gate)
+    details = _details(gate)
+    instruction = str(details.get("agent_reason") or details.get("question") or "")
+    cls = failure_classes.classify(failure, instruction)
+    support = item.spec.get("support") if isinstance(item.spec, dict) else None
+    prior = int(support.get("self_repairs") or 0) if isinstance(support, Mapping) else 0
+    park = cls is None or prior >= _self_repair_limit(db)
+    self_repair_item(
+        db, item, failure, actor=actor, instruction=instruction, park=park
+    )
+    if park:
+        return "park"
+    return "self_repair" if item.track is Track.SUPPORT else "delegate"
 
 
 def _delegated_item_for_gate(db: Any, gate: Gate) -> Item | None:
@@ -1289,18 +1668,67 @@ def cap_formula_tiers(
     return changes
 
 
-def reclassify_pending_gates(
+def _owner_story_from_gate(gate: Gate, item: Item) -> str:
+    """The plain-language story for an owner gate, from its measured fields."""
+    details = _details(gate)
+    spent: list[str] = []
+    try:
+        if details.get("measured_usd") is not None and details.get("allowed_usd") is not None:
+            spent.append(
+                f"${float(details['measured_usd']):.2f} of "
+                f"${float(details['allowed_usd']):.2f}"
+            )
+    except (TypeError, ValueError):
+        pass
+    try:
+        if details.get("measured_h") is not None and details.get("allowed_h") is not None:
+            spent.append(
+                f"{float(details['measured_h']):.2f} h of "
+                f"{float(details['allowed_h']):.2f} h"
+            )
+    except (TypeError, ValueError):
+        pass
+    attempts = details.get("attempts")
+    tried = (
+        f"{len(attempts)} earlier attempt(s) were tried."
+        if isinstance(attempts, list) and attempts
+        else ""
+    )
+    question = str(details.get("question") or "").strip()
+    return failure_classes.owner_story(
+        what=(
+            f"{item.title} needs your decision: "
+            f"{' and '.join(spent) or str(gate.summary or '').strip()}"
+        ),
+        tried=tried,
+        decide=question or "Approve the next step or decline; nothing else is asked.",
+    )
+
+
+def _planned_selfresolve(db: Any, gate: Gate, item: Item) -> str:
+    """What the pass would do for one technical gate, without writing."""
+    details = _details(gate)
+    instruction = str(details.get("agent_reason") or details.get("question") or "")
+    cls = failure_classes.classify(_gate_failure_text(gate), instruction)
+    support = item.spec.get("support") if isinstance(item.spec, dict) else None
+    prior = int(support.get("self_repairs") or 0) if isinstance(support, Mapping) else 0
+    if cls is None or prior >= _self_repair_limit(db):
+        return "park"
+    return "self_repair" if item.track is Track.SUPPORT else "delegate"
+
+
+def selfresolve_technical_gates(
     db: Any,
     *,
     dry_run: bool = True,
     actor: str = "operator",
     max_gates: int = 200,
 ) -> dict[str, Any]:
-    """Move legacy technical pending gates into delegated support, idempotently.
+    """Resolve every live technical gate once: self-repair, delegate, or park.
 
-    Owner gates are never touched.  A technical gate is deferred and gets (or
-    reuses) one delegated support item; the second pass creates nothing and
-    writes no events.
+    Owner gates are never touched; the pass only backfills their plain-language
+    story. A technical gate is never left pending. The second pass sees no live
+    technical gate it has not already handled, so it creates and writes nothing.
     """
     pending = [
         gate
@@ -1314,31 +1742,55 @@ def reclassify_pending_gates(
         "owner": 0,
         "technical": 0,
         "delegated": 0,
+        "self_repair": 0,
+        "parked": 0,
+        "story_backfilled": 0,
         "skipped": 0,
         "failed": 0,
         "support_source": 0,
     }
     for gate in pending[: max(0, int(max_gates))]:
         details = _details(gate)
-        if details.get("agent_handling") and not _needs_retry(gate):
-            counts["skipped"] += 1
-            continue
         classification = classify_gate(gate)
+        item = db.get_item(gate.item_id)
         if classification == "owner":
             counts["owner"] += 1
+            entry = {
+                "id": gate.id,
+                "gate_type": gate.gate_type.value,
+                "class": "owner",
+                "action": "leave",
+                "reason": "owner gate; left pending",
+                "applied": False,
+            }
+            if item is not None and not str(details.get("story") or "").strip():
+                story = _owner_story_from_gate(gate, item)
+                entry["story"] = story
+                if dry_run:
+                    entry["would_backfill_story"] = True
+                else:
+                    try:
+                        db.annotate_gate(gate.id, "story", story, actor=actor)
+                        counts["story_backfilled"] += 1
+                        entry["story_backfilled"] = True
+                    except (ConflictError, ValueError):
+                        entry["reason"] = "owner gate changed while backfilling its story"
+            results.append(entry)
+            continue
+        counts["technical"] += 1
+        if details.get("agent_handling") and not _needs_retry(gate):
+            counts["skipped"] += 1
             results.append(
                 {
                     "id": gate.id,
                     "gate_type": gate.gate_type.value,
-                    "class": "owner",
-                    "reason": "owner gate; left pending",
-                    "would_delegate": False,
+                    "class": "technical",
+                    "action": "leave",
+                    "reason": "already handled by a live delegated turn",
                     "applied": False,
                 }
             )
             continue
-        counts["technical"] += 1
-        item = db.get_item(gate.item_id)
         if item is None:
             counts["failed"] += 1
             results.append(
@@ -1346,105 +1798,58 @@ def reclassify_pending_gates(
                     "id": gate.id,
                     "gate_type": gate.gate_type.value,
                     "class": "technical",
+                    "action": "leave",
                     "reason": "source item is missing",
-                    "would_delegate": False,
                     "applied": False,
                 }
             )
             continue
         if item.track is Track.SUPPORT:
-            # An item already on the support track must never be turned into a
-            # nested "Delegated support: ..." twin; leave its gate owner-pending.
             counts["support_source"] += 1
-            results.append(
-                {
-                    "id": gate.id,
-                    "gate_type": gate.gate_type.value,
-                    "class": "technical",
-                    "reason": "source item is already on the support track; left owner-pending",
-                    "would_delegate": False,
-                    "applied": False,
-                }
-            )
-            continue
-        tier = _technical_tier(db, item.id, gate.gate_type, details)
-        existing = _delegated_item_for_gate(db, gate)
+        action = _planned_selfresolve(db, gate, item)
         entry = {
             "id": gate.id,
             "gate_type": gate.gate_type.value,
             "class": "technical",
+            "action": action,
             "reason": "agent-stamped technical failure, not an owner decision",
-            "tier": tier,
-            "support_item_id": existing.id if existing is not None else "",
-            "would_delegate": True,
+            "tier": _technical_tier(db, item.id, gate.gate_type, details),
+            "support_item_id": "",
             "applied": False,
         }
         if dry_run:
+            counts[
+                {"self_repair": "self_repair", "delegate": "delegated", "park": "parked"}[
+                    action
+                ]
+            ] += 1
             results.append(entry)
-            counts["delegated"] += 1
             continue
-
-        delegated = existing
-        waiting_reason = ""
-        if delegated is None:
-            try:
-                delegated = create_delegated_item(
-                    db,
-                    item,
-                    gate,
-                    tier=tier,
-                    actor=actor,
-                    origin="reclassified",
-                )
-                counts["delegated"] += 1
-            except Exception as exc:  # noqa: BLE001 - never leave a technical gate pending
-                LOGGER.warning("reclassify %s: delegation create failed: %s", gate.id, exc)
-                waiting_reason = f"delegation create failed: {exc}"[:2000]
-                counts["failed"] += 1
-        else:
-            counts["delegated"] += 1
-        now = utc_now_iso()
-        handling = {
-            "state": "waiting",
-            "tier": tier,
-            "support_item_id": delegated.id if delegated is not None else "",
-            "started_at": now,
-            "waiting_reason": waiting_reason,
-        }
         try:
-            if gate.status is GateStatus.DEFERRED:
-                # Repair a previous delegation-create failure without re-deferring.
-                db.annotate_gate(
-                    gate.id,
-                    "agent_handling",
-                    handling,
-                    actor=actor,
-                )
-            else:
-                db.defer_gate(
-                    gate.id,
-                    actor=actor,
-                    details={
-                        "support_class": "technical",
-                        "agent_handling": handling,
-                    },
-                    event_payload={
-                        "from_status": "pending",
-                        "to_status": "deferred",
-                        "class": "technical",
-                        "tier": tier,
-                        "support_item_id": delegated.id if delegated is not None else "",
-                        "reason": "reclassified: technical gate delegated to support",
-                    },
-                )
-        except Exception as exc:  # noqa: BLE001 - a concurrent resolution wins
-            LOGGER.warning("reclassify %s: defer failed: %s", gate.id, exc)
+            applied_action = selfresolve_gate(db, gate, actor=actor)
+        except Exception as exc:  # noqa: BLE001 - one bad gate never blocks the rest
+            LOGGER.warning("selfresolve %s failed: %s", gate.id, exc)
             counts["failed"] += 1
-            entry["reason"] = f"defer failed: {exc}"
+            entry["reason"] = f"self-repair failed: {exc}"
+            results.append(entry)
+            continue
+        entry["action"] = applied_action
+        if applied_action == "leave":
+            counts["skipped"] += 1
             results.append(entry)
             continue
         counts["reclassified"] += 1
-        entry["support_item_id"] = delegated.id if delegated is not None else ""
+        counts[
+            {
+                "self_repair": "self_repair",
+                "delegate": "delegated",
+                "park": "parked",
+            }.get(applied_action, "skipped")
+        ] += 1
+        refreshed = db.get_gate(gate.id)
+        if refreshed is not None:
+            entry["status"] = refreshed.status.value
+            entry["support_item_id"] = support_item_id(refreshed)
         entry["applied"] = True
         results.append(entry)
 
@@ -1458,12 +1863,15 @@ def reclassify_pending_gates(
         "tier_caps": tier_caps,
     }
     LOGGER.info(
-        "gates reclassify%s: reclassified=%d owner=%d technical=%d delegated=%d tier_capped=%d skipped=%d failed=%d",
+        "gates selfresolve%s: resolved=%d owner=%d technical=%d delegated=%d self_repair=%d parked=%d story_backfilled=%d tier_capped=%d skipped=%d failed=%d",
         " (dry-run)" if dry_run else "",
         counts["reclassified"],
         counts["owner"],
         counts["technical"],
         counts["delegated"],
+        counts["self_repair"],
+        counts["parked"],
+        counts["story_backfilled"],
         counts["tier_capped"],
         counts["skipped"],
         counts["failed"],

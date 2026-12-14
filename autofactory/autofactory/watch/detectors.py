@@ -1433,6 +1433,107 @@ def gap_state(snapshot: dict[str, Any]) -> list[Finding]:
     return out
 
 
+def technical_failure(snapshot: dict[str, Any]) -> list[Finding]:
+    """Technical failures grouped by class: one finding per class, never owner work.
+
+    Live gates and failed runs are classified with the shared table. Owner gates,
+    terminal items and items carrying a pending owner gate are skipped: those are
+    the owner's decisions, not a repair the watcher may apply.
+    """
+    from autofactory import failure_classes
+    from autofactory.gates import classify_gate
+
+    items = {
+        str(row.get("id") or ""): row
+        for row in snapshot.get("items", [])
+        if isinstance(row, dict)
+    }
+    owner_gated = {
+        str(row.get("item_id") or "")
+        for row in snapshot.get("gates", [])
+        if isinstance(row, dict)
+        and str(row.get("status") or "") in {"pending", "deferred"}
+        and classify_gate(row) == "owner"
+    }
+    terminal = {
+        item_id
+        for item_id, row in items.items()
+        if str(row.get("stage") or "") in TERMINAL_STAGES
+        or str(row.get("status") or "") in {"done", "retired"}
+    }
+    groups: dict[str, dict[str, Any]] = {}
+
+    def note(item_id: str, gate_id: str, text: str) -> None:
+        if not item_id or item_id in terminal or item_id in owner_gated:
+            return
+        cls = failure_classes.classify(text)
+        if cls is None:
+            return
+        entry = groups.setdefault(
+            cls.name, {"class": cls, "items": {}}
+        )["items"].setdefault(
+            item_id,
+            {"item_id": item_id, "gate_ids": [], "instruction": cls.instruction},
+        )
+        if gate_id and gate_id not in entry["gate_ids"]:
+            entry["gate_ids"].append(gate_id)
+
+    for gate in snapshot.get("gates", []):
+        if not isinstance(gate, dict):
+            continue
+        if str(gate.get("status") or "") not in {"pending", "deferred"}:
+            continue
+        if classify_gate(gate) != "technical":
+            continue
+        details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+        text = " ".join(
+            str(part)
+            for part in (
+                gate.get("summary"),
+                details.get("evidence"),
+                details.get("agent_reason"),
+                details.get("exec_detail"),
+                details.get("error"),
+                details.get("question"),
+            )
+            if part
+        )
+        note(str(gate.get("item_id") or ""), str(gate.get("id") or ""), text)
+
+    for run in snapshot.get("runs", []):
+        if not isinstance(run, dict) or str(run.get("status") or "") != "failed":
+            continue
+        text = " ".join(
+            str(part)
+            for part in (run.get("error_class"), run.get("error_detail"))
+            if part
+        )
+        note(str(run.get("item_id") or ""), "", text)
+
+    out: list[Finding] = []
+    for cls in failure_classes.CLASSES:
+        group = groups.get(cls.name)
+        if not group:
+            continue
+        entries = list(group["items"].values())
+        out.append(
+            Finding(
+                detector="technical_failure",
+                severity="warn",
+                subject=f"class:{cls.name}",
+                signature="open",
+                evidence={
+                    "class": cls.name,
+                    "instruction": cls.instruction,
+                    "item_id": entries[0]["item_id"],
+                    "items": entries,
+                    "reason": f"{len(entries)} item(s) failed with {cls.name}",
+                },
+            )
+        )
+    return out
+
+
 DETECTORS = (
     stalled_item,
     dead_run,
@@ -1455,6 +1556,7 @@ DETECTORS = (
     role_default_fallback,
     role_default_missing,
     stage_budgets_unconfigured,
+    technical_failure,
     gap_state,
 )
 

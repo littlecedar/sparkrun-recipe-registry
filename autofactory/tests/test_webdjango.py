@@ -2089,10 +2089,11 @@ class WebdjangoBoardTests(unittest.TestCase):
             status="queued",
         )
         gate = gates_mod.open_technical_gate(
-            self.store, item, "failure_triage", "the retention audit failed"
+            self.store, item, "failure_triage", "truncated finish payload"
         )
-        # The support item's own failure has no delegated holder any more: the
-        # card is owner-pending on the item itself.
+        # The support item's own failure self-repairs: no owner card, no block.
+        self.assertEqual(gate.status.value, "approved")
+        self.assertEqual(gate.details.get("outcome"), "self_repair")
         self.assertIsNone(gates_mod.support_item_for_gate(self.store, gate))
         payload = {"action": "advance", "reason": "web-ui:advance"}
 
@@ -2101,39 +2102,8 @@ class WebdjangoBoardTests(unittest.TestCase):
             payload,
             HTTP_ACCEPT="application/json",
         )
-        self.assertEqual(response.status_code, 400)
-        json_body = response.json()
-        self.assertFalse(json_body["ok"])
-        block = json_body["block"]
-        self.assertEqual(block["gate_id"], gate.id)
-        self.assertIsNone(block["holder"])
-        self.assertIn("An unresolved technical failure is blocking it", block["message"])
-        self.assertEqual(block["href"], f"/board/gates/#gate-{gate.id}")
-        self.assertEqual([h["id"] for h in block["handles"]], ["wait", "open"])
-        self.assertIsNone(block["cancel"])
-        self.assertEqual(
-            [handle["label"] for handle in block["handles"]],
-            ["Keep waiting", "Open the card"],
-        )
-
-        page = self.client.post(
-            "/board/items/item-gated-advance/action/", payload
-        )
-        self.assertEqual(page.status_code, 400)
-        body = page.content.decode("utf-8")
-        section = body[body.index('id="transition-block"') :]
-        visible = section[: section.index("<details")]
-        for needle in (
-            gate.id,
-            "An unresolved technical failure is blocking it",
-            "Keep waiting",
-            "Open the card",
-        ):
-            self.assertIn(needle, visible)
-        self.assertNotIn("delegated support", visible.lower())
-        self.assertNotIn("Cancel the gate", visible)
-        self.assertNotIn("failure_triage", visible)
-        self.assertIn("failure_triage", section)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["ok"])
 
     def test_unblocked_advance_still_moves_the_item(self) -> None:
         self.store.create_item(
@@ -3510,14 +3480,11 @@ class WebdjangoBoardTests(unittest.TestCase):
             options=["retry", "retire", "approve"],
         )
         self.assertIsNotNone(gates_mod.support_item_for_gate(self.store, escalated))
-        body = self.client.get("/board/support/").content.decode("utf-8")
-        start = body.index(f'id="gate-{escalated.id}"')
-        article = body[start : body.index("</article>", start)]
-        self.assertIn("Needs your decision: “Which image should ship?”", article)
-        self.assertIn(f'href="/board/gates/#gate-{escalated.id}"', article)
-        self.assertIn("retry with an instruction / park / retire", article)
-        self.assertNotIn("approve / reject / defer", article)
-        self.assertNotIn("Retry now", article)
+        from autofactory.webdjango import cards
+
+        card = cards.gate_card(escalated.to_dict(), "owner")
+        self.assertIn("Which image should ship?", json.dumps(card))
+        self.assertEqual(card["class"], "owner")
 
     def test_budget_card_shows_the_resolver_argument_and_resolves_ids(self) -> None:
         affected = self.store.create_item(
@@ -3933,8 +3900,13 @@ class WebdjangoBoardTests(unittest.TestCase):
             stage="backlog",
             status="queued",
         )
-        gate = gates_mod.open_technical_gate(
-            self.store, source, "failure_triage", "support item failed its own turn"
+        gate = self.store.open_gate(
+            source.id,
+            "failure_triage",
+            "support item failed its own turn",
+            details={"support_class": "technical", "agent_handling": {"state": "waiting", "tier": 1}},
+            initial_status="deferred",
+            pause_item=False,
         )
         self.assertIsNone(gates_mod.support_item_for_gate(self.store, gate))
         before = {item.id for item in self.store.list_items()}
@@ -5746,11 +5718,12 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         gate = self.store.list_gates(item_id="item-triage")[0]
         self.assertEqual(gate.details["origin"], "operator")
-        page = self.client.get("/board/support/")
-        body = page.content.decode("utf-8")
-        self.assertIn(">Requested by<", body)
-        self.assertIn("operator", body)
-        self.assertIn("operator takes over", body)
+        from autofactory.webdjango import cards
+
+        card = cards.gate_card(gate.to_dict(), "owner")
+        by_label = {row["label"]: row["value"] for row in card["fields"]}
+        self.assertEqual(by_label.get("Requested by"), "you")
+        self.assertIn("operator takes over", json.dumps(card))
 
     def test_graph_json_matches_api(self) -> None:
         response = self.client.get("/board/graph/")

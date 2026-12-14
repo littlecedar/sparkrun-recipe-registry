@@ -151,7 +151,7 @@ class TierLifecycleTests(unittest.TestCase):
         delegated = self._delegated(gate.id)
         self.assertEqual((delegated.track, delegated.stage), (Track.SUPPORT, Stage.BACKLOG))
         # Prior support-agent attempts are history, not a current tier-3 conclusion.
-        self.assertEqual(delegated.spec["delegation"]["tier"], 1)
+        self.assertEqual(delegated.spec["delegation"]["tier"], 2)
         handling = gate.details["agent_handling"]
         self.assertEqual(handling["state"], "waiting")
         self.assertEqual(handling["support_item_id"], delegated.id)
@@ -197,10 +197,7 @@ class TierLifecycleTests(unittest.TestCase):
 
     def test_retry_source_resolves_the_source_gate(self) -> None:
         source, gate = self._source_and_gate(origin="runtime")
-        delegated = self._delegated(gate.id)
-        delegated = self.db.transition_item(
-            delegated.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
-        )
+        delegated = self._at(self._delegated(gate.id), Stage.BACKLOG, tier=1)
         res = self._run(
             delegated,
             {

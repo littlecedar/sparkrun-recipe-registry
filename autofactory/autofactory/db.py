@@ -1263,6 +1263,11 @@ class FactoryDB:
         # The live gate autonomy policy, read when a gate is about to be written
         # (see autonomy.creation_decision). None keeps today's pending-gate path.
         self.gate_creation_policy: Any = None
+        # Technical self-repair policy; FactoryRuntime.from_config overrides these
+        # from [gates], and a bare FactoryDB keeps the documented defaults.
+        self.technical_self_resolve = True
+        self.self_repair_limit = 3
+        self.technical_park_on_exhaustion = True
         self._local = threading.local()
         self._conn_lock = threading.Lock()
         self._connections: set[sqlite3.Connection] = set()

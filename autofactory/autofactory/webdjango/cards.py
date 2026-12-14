@@ -2551,8 +2551,11 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
     cost = _cost_text(details.get("cost_usd"), details.get("duration_h"))
     if cost:
         curated.append(field("Cost", cost))
+    story = " ".join(str(details.get("story") or "").split())
     gate_why = _reason_phrase(str(details.get("why") or gate.get("summary") or "").replace("=", ": "))
-    if gate_why and not _repeats(gate_why, action_text):
+    if story:
+        curated.append(field("Why", _short(story, 900)))
+    elif gate_why and not _repeats(gate_why, action_text):
         curated.append(field("Why", gate_why))
     approval = str(details.get("on_approval") or "")
     if approval:
