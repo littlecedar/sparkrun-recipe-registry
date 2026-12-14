@@ -858,6 +858,7 @@ class QueueScreen(Screen[None]):
         Binding("b", "budgets", "Budgets"),
         Binding("m", "roles", "Roles"),
         Binding("a", "autonomy", "Autonomy"),
+        Binding("e", "evict", "Evict to resolver"),
     ]
 
     def __init__(self) -> None:
@@ -1061,6 +1062,11 @@ class QueueScreen(Screen[None]):
     def action_open_receipts(self) -> None:
         self.note = ""
         self.app.push_screen(ReceiptScreen(self.app.receipt_roots))
+
+    def action_evict(self) -> None:
+        item_id = self.current_item_id()
+        if item_id:
+            self.app.begin_evict(item_id)
 
     def on_screen_resume(self) -> None:
         # Ticks are suspended while a modal covers the queue; returning takes a
