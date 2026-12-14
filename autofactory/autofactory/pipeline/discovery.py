@@ -36,9 +36,11 @@ from autofactory.models import (
 from autofactory.discovery_quality import score_candidate
 from autofactory.omp_runner import OmpRunner, format_omp_progress
 from autofactory.recipe_census import (
+    CENSUS_BUDGET_CHARS,
     live_census,
     load_snapshot,
     snapshot_source_commit,
+    summarised_census,
 )
 from autofactory.recipe_index import match_candidate, scan_recipe_arms
 from autofactory.workspace import scan_text_hygiene
@@ -57,6 +59,11 @@ _URL_RE = re.compile(r"http[s]://[^\s<>\"']+")
 _URL_TRAILING = ".,;:!?)]}'\""
 TARGETED_URL_CAP = 20
 TARGETED_CONTEXT_MAX = 4000
+# The census is capped at CENSUS_BUDGET_CHARS; the rest of the stage prompt
+# (template, wall clock, sources, live arms, known models) gets this headroom.
+# Total stays far inside the model context because the prompt rides on stdin.
+DISCOVERY_PROMPT_HEADROOM_CHARS = 30_000
+DISCOVERY_PROMPT_BUDGET_CHARS = CENSUS_BUDGET_CHARS + DISCOVERY_PROMPT_HEADROOM_CHARS
 
 
 def extract_operator_urls(text: str, limit: int = TARGETED_URL_CAP) -> list[str]:
@@ -200,7 +207,11 @@ def run_discovery_sweep(
             "census_stale: tools/recipe-census.json was generated at "
             f"{snapshot_source_commit(snapshot) or 'an unknown commit'}"
         )
-    census = live_census(snapshot, db.list_items(include_dismissed=True), stale=stale)
+    census = summarised_census(
+        live_census(snapshot, db.list_items(include_dismissed=True), stale=stale)
+    )
+    if "summarised" in census:
+        emit(str(census["summarised"]["marker"]))
     operator_request = {
         "mode": mode,
         "operator_request": request_text,
@@ -227,6 +238,7 @@ def run_discovery_sweep(
         transcript_dir=transcript_dir,
         run_id=run_id,
         on_output=lambda raw_line: emit(format_omp_progress(raw_line)),
+        max_prompt_chars=DISCOVERY_PROMPT_BUDGET_CHARS,
     )
     if not res.ok:
         return DiscoverySweepResult(
@@ -497,7 +509,9 @@ def run_discovery_review(
         "card": card,
         "operator_context": str(context or "")[:REVIEW_CONTEXT_LIMIT],
         "live_arms": live_arms,
-        "census": live_census(snapshot, db.list_items(include_dismissed=True), stale=stale),
+        "census": summarised_census(
+            live_census(snapshot, db.list_items(include_dismissed=True), stale=stale)
+        ),
         "quality": spec.get("quality") if isinstance(spec.get("quality"), dict) else None,
     }
     res = omp.run_stage(
@@ -507,6 +521,7 @@ def run_discovery_review(
         transcript_dir=transcript_dir,
         run_id=run.id,
         item_id=item.id,
+        max_prompt_chars=DISCOVERY_PROMPT_BUDGET_CHARS,
     )
     if not res.ok:
         db.finish_stage_run(

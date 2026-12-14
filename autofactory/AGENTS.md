@@ -277,7 +277,11 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   row per family), the live queued Discovery cards, and the authored-but-unlanded arms, replacing
   the old 80-name sample. A snapshot whose `source_commit` differs from `HEAD` logs `census_stale`
   once and is still injected, flagged. The review payload carries the same census and the card's
-  quality.
+  quality. The census is capped at `recipe_census.CENSUS_BUDGET_CHARS` (120,000 chars; the prompt
+  rides on stdin, so the model context is the limit): over budget it keeps the newest
+  `CENSUS_KEEP_ENTRIES` rows per list, keeps per-family/quant counts for the rest, and names the
+  omitted count in `census.summarised.marker`. `OmpRunner.run_stage(max_prompt_chars=…)` refuses a
+  prompt that is still over the discovery budget with `prompt_over_budget` and the measured size.
 - A targeted run (`POST /api/discovery/run {"mode":"targeted","context": …}`) is the operator's
   request alone: the runtime extracts up to 20 URLs, the sweep skips the sources file, a blank
   request is refused before any `omp` call, and the card stores `spec.discovery_mode`,

@@ -1902,6 +1902,7 @@ class OmpRunner:
         on_output: Callable[[str], None] | None = None,
         prompt_vars: dict[str, str] | None = None,
         item_id: str = "",
+        max_prompt_chars: int | None = None,
     ) -> OmpRunResult:
         """Spawn a single isolated ``omp`` turn, persist its transcript, and validate JSON output."""
         spec = self._specs.get(stage)
@@ -1921,6 +1922,20 @@ class OmpRunner:
             f"your answer.\n\n"
             f"## Stage Input\n\n{context_block.strip()}\n"
         )
+        if max_prompt_chars is not None and len(full_prompt) > max_prompt_chars:
+            # The prompt travels on stdin, so this is a context limit, not argv;
+            # refuse rather than send a turn the model cannot read.
+            return OmpRunResult(
+                ok=False,
+                stage=stage,
+                returncode=None,
+                transcript_path=str(self.transcript_path(stage, run_id, transcript_dir)),
+                error_class="prompt_over_budget",
+                error_detail=(
+                    f"assembled prompt is {len(full_prompt)} chars, over the "
+                    f"{max_prompt_chars}-char budget"
+                ),
+            )
 
         transcript_dir.mkdir(parents=True, exist_ok=True)
         session_dir = transcript_dir / f"omp-session-{run_id}"

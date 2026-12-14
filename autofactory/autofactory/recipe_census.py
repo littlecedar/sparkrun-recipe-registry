@@ -18,6 +18,16 @@ from autofactory.recipe_index import normalize_family, normalize_quant, normaliz
 CENSUS_PATH = "tools/recipe-census.json"
 CENSUS_VERSION = 1
 
+# The Discovery prompt reaches omp on its stdin (the runner never puts it in
+# argv), so ARG_MAX is not the limit: the model context is. The census is the
+# one unbounded block in that prompt, so cap it here and keep the assembled
+# prompt well inside the context window with room for the stage template.
+CENSUS_BUDGET_CHARS = 120_000
+# Rows kept per list when the census has to be summarised (the newest first).
+CENSUS_KEEP_ENTRIES = 40
+# Family/quant names kept per aggregate; the rest collapse into a count.
+CENSUS_AGGREGATE_ENTRIES = 50
+
 # The stage a Discovery card waits at, and the stages an authored arm sits in.
 QUEUED_STAGES = frozenset({"discovery"})
 UNLANDED_STAGES = frozenset({"pre_production", "inclusion_assessment"})
@@ -151,6 +161,7 @@ def unlanded_row(item: Any) -> dict[str, Any]:
         "family": normalize_family(item.title or item.model_repo),
         "quant": str(spec.get("quantization") or ""),
         "runtime": str(getattr(item, "runtime_name", "") or ""),
+        "created_at": item.created_at,
     }
 
 
@@ -177,7 +188,7 @@ def live_census(
         elif is_unlanded(item):
             unlanded.append(unlanded_row(item))
     queued.sort(key=lambda row: (row["created_at"], row["id"]))
-    unlanded.sort(key=lambda row: row["id"])
+    unlanded.sort(key=lambda row: (row["created_at"], row["id"]))
     return {
         "snapshot": snapshot,
         "queued": queued,
@@ -189,6 +200,106 @@ def live_census(
         },
         "stale": bool(stale),
     }
+
+
+def _census_size(document: dict[str, Any]) -> int:
+    """The census's size inside the stage block the runner serialises (indent two)."""
+    return len(json.dumps({"census": document}, indent=2, sort_keys=True))
+
+
+def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Counts by family and quantization for rows dropped from the injected detail."""
+    by_family: dict[str, int] = {}
+    by_quant: dict[str, int] = {}
+    for row in rows:
+        family = str(row.get("family") or "")
+        quant = str(row.get("quant") or "")
+        if family:
+            by_family[family] = by_family.get(family, 0) + 1
+        if quant:
+            by_quant[quant] = by_quant.get(quant, 0) + 1
+
+    def ranked(counts: dict[str, int]) -> dict[str, int]:
+        ordered = sorted(counts.items(), key=lambda entry: (-entry[1], entry[0]))
+        return dict(ordered[:CENSUS_AGGREGATE_ENTRIES])
+
+    return {
+        "omitted": len(rows),
+        "families": len(by_family),
+        "by_family": ranked(by_family),
+        "by_quant": ranked(by_quant),
+    }
+
+
+def _newest(rows: list[dict[str, Any]], keep: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The ``keep`` newest rows (the lists are oldest-first) and the rest."""
+    if len(rows) <= keep:
+        return rows, []
+    if keep <= 0:
+        return [], rows
+    return rows[-keep:], rows[:-keep]
+
+
+def _shrink(
+    census: dict[str, Any], keep: int, *, compact_families: bool
+) -> dict[str, Any]:
+    """The census with every list cut to ``keep`` rows and a marker naming the rest."""
+    snapshot = dict(census.get("snapshot") or {})
+    queued, dropped_queued = _newest(list(census.get("queued") or []), keep)
+    unlanded, dropped_unlanded = _newest(list(census.get("unlanded") or []), keep)
+    recipes = list(snapshot.get("recipes") or [])
+    recipes_kept, dropped_recipes = recipes[:keep], recipes[keep:]
+    snapshot["recipes"] = recipes_kept
+    if compact_families:
+        # Family coverage survives as a name and its shipped/attic counts; the
+        # quants, runtimes, sizes and shipped path per family do not.
+        snapshot["families"] = [
+            {
+                "family": str(row.get("family") or ""),
+                "shipped": int(row.get("shipped") or 0),
+                "attic": int(row.get("attic") or 0),
+            }
+            for row in snapshot.get("families") or []
+        ]
+    summarised = {
+        "marker": (
+            "census over budget: omitted "
+            f"{len(dropped_queued)} of {len(queued) + len(dropped_queued)} queued, "
+            f"{len(dropped_unlanded)} of {len(unlanded) + len(dropped_unlanded)} unlanded, "
+            f"{len(dropped_recipes)} of {len(recipes)} recipes rows; per-family and "
+            "per-quant counts kept in `summarised`"
+        ),
+        "queued": _aggregate(dropped_queued),
+        "unlanded": _aggregate(dropped_unlanded),
+        "recipes": _aggregate(dropped_recipes),
+    }
+    return {
+        **census,
+        "snapshot": snapshot,
+        "queued": queued,
+        "unlanded": unlanded,
+        "summarised": summarised,
+    }
+
+
+def summarised_census(
+    census: dict[str, Any],
+    *,
+    budget: int = CENSUS_BUDGET_CHARS,
+    keep: int = CENSUS_KEEP_ENTRIES,
+) -> dict[str, Any]:
+    """Bound the injected census; over budget, aggregate rows and name what was dropped.
+
+    Deterministic: the same census always yields the same kept rows, aggregates
+    and marker. Under budget the document is returned unchanged (no marker).
+    """
+    if _census_size(census) <= budget:
+        return census
+    while True:
+        document = _shrink(census, keep, compact_families=keep <= 0)
+        if _census_size(document) <= budget or keep <= 0:
+            return document
+        keep //= 2
 
 
 def snapshot_source_commit(snapshot: dict[str, Any]) -> str:
