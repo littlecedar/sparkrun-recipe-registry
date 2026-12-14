@@ -38,6 +38,7 @@ from autofactory.models import (
     ItemKind,
     ItemSource,
     ItemStatus,
+    NotFoundError,
     RunnerKind,
     Stage,
     Track,
@@ -93,15 +94,22 @@ def is_case(item: Item) -> bool:
     return bool(case_spec(item))
 
 
-def _turn_settings(cfg: FactoryConfig, omp: Any = None) -> tuple[float, int]:
-    """The resolver turn's money and wall clock; the live budget store wins."""
-    store = getattr(omp, "budget_store", None)
-    if store is not None:
-        row = store.resolve_step("resolver")
+def _turn_ceiling(budget_store: Any = None) -> tuple[float, int]:
+    """The resolver step's live per-turn money and wall clock, else the shipped defaults."""
+    if budget_store is not None:
+        row = budget_store.resolve_step("resolver")
         return (
             float(row["max_cost_usd"]["value"]),
             int(row["max_time_s"]["value"]),
         )
+    return TURN_COST_USD, TURN_TIME_S
+
+
+def _turn_settings(cfg: FactoryConfig, omp: Any = None) -> tuple[float, int]:
+    """The resolver turn's money and wall clock; the live budget store wins."""
+    store = getattr(omp, "budget_store", None)
+    if store is not None:
+        return _turn_ceiling(store)
     resolver_cfg = getattr(cfg.app, "resolver", None)
     return (
         float(getattr(resolver_cfg, "turn_cost_usd", TURN_COST_USD)),
@@ -355,11 +363,11 @@ def _anomaly_symptom(candidate: Mapping[str, Any]) -> str:
     return f"{candidate.get('kind', 'anomaly')} anomaly {candidate.get('key', '')}"[:500]
 
 
-def _code_head(cfg: FactoryConfig) -> str:
+def _code_head(repo_dir: Path | str | None) -> str:
     value = identity.code_identity()
     if value:
         return value
-    repo = Path(getattr(cfg.app.paths, "repo_dir", ""))
+    repo = Path(repo_dir or "")
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), "rev-parse", "HEAD"],
@@ -381,19 +389,60 @@ def _recent_event(db: FactoryDB, item_id: str, event: str, *, within_s: float) -
     return False
 
 
+def _case_target(
+    db: FactoryDB, key: str
+) -> tuple[str, Item | None, str, bool, bool]:
+    """Where ``key`` lands: the case id, the live case holding it, the retired
+    prior case and whether it forces an owner card, and a ceiling suppression."""
+    base_id = case_id_for(key)
+    held = db.get_item(base_id)
+    if held is not None and held.stage is not Stage.RETIRED:
+        return held.id, held, "", False, False
+    prior_case = ""
+    force_owner = False
+    if held is not None:
+        prior = case_spec(held)
+        outcome = str(prior.get("outcome") or "")
+        if outcome.startswith("turn_ceiling_exhausted"):
+            return base_id, None, "", False, True
+        prior_case = held.id
+        force_owner = outcome == "wrong_diagnosis"
+        suffix = 1
+        while True:
+            candidate_id = f"{base_id}-r{suffix}"
+            nxt = db.get_item(candidate_id)
+            if nxt is None:
+                return candidate_id, None, prior_case, force_owner, False
+            if nxt.stage is not Stage.RETIRED:
+                return nxt.id, nxt, prior_case, force_owner, False
+            suffix += 1
+    return base_id, None, "", False, False
+
+
 def ensure_case(
-    db: FactoryDB, candidate: Mapping[str, Any], *, cfg: FactoryConfig, actor: str = "resolver"
+    db: FactoryDB,
+    candidate: Mapping[str, Any],
+    *,
+    repo_dir: Path | str | None = None,
+    actor: str = "resolver",
 ) -> Item | None:
     """Create or fold one anomaly into its case item, or return None when suppressed."""
     key = str(candidate.get("key") or "").strip()
     if not key:
         return None
     family = str(candidate.get("family") or "").strip()
-    base_id = case_id_for(key)
-    held = db.get_item(base_id)
-    prior_case = ""
-    force_owner = False
-    if held is not None and held.stage is not Stage.RETIRED:
+    base_id, held, prior_case, force_owner, suppressed = _case_target(db, key)
+    if suppressed:
+        if not _recent_event(db, base_id, "resolver.suppressed", within_s=DEDUPE_S):
+            _record(
+                db,
+                base_id,
+                "resolver.suppressed",
+                {"key": key, "reason": "owner was told a turn ceiling was exhausted"},
+                actor=actor,
+            )
+        return None
+    if held is not None:
         if not _recent_event(db, held.id, "resolver.deduped", within_s=DEDUPE_S):
             _record(
                 db,
@@ -403,33 +452,6 @@ def ensure_case(
                 actor=actor,
             )
         return held
-    if held is not None:
-        prior = case_spec(held)
-        outcome = str(prior.get("outcome") or "")
-        if outcome.startswith("turn_ceiling_exhausted"):
-            if not _recent_event(db, held.id, "resolver.suppressed", within_s=DEDUPE_S):
-                _record(
-                    db,
-                    held.id,
-                    "resolver.suppressed",
-                    {"key": key, "reason": "owner was told a turn ceiling was exhausted"},
-                    actor=actor,
-                )
-            return None
-        prior_case = held.id
-        force_owner = outcome == "wrong_diagnosis"
-        suffix = 1
-        while True:
-            candidate_id = f"{base_id}-r{suffix}"
-            nxt = db.get_item(candidate_id)
-            if nxt is None:
-                base_id = candidate_id
-                break
-            if nxt.stage is not Stage.RETIRED:
-                if not _recent_event(db, nxt.id, "resolver.deduped", within_s=DEDUPE_S):
-                    _record(db, nxt.id, "resolver.deduped", {"key": key}, actor=actor)
-                return nxt
-            suffix += 1
     if family:
         for other in db.list_items(track=Track.SUPPORT):
             if other.stage is Stage.RETIRED or other.id == base_id:
@@ -475,7 +497,7 @@ def ensure_case(
         "outcome": "",
         "prior_case": prior_case,
         "force_owner": force_owner,
-        "base_sha": _code_head(cfg),
+        "base_sha": _code_head(repo_dir),
         "created_at": utc_now_iso(),
     }
     created = db.create_item(
@@ -492,6 +514,183 @@ def ensure_case(
     )
     _record(db, created.id, "resolver.case_opened", {"key": key, "family": family}, actor=actor)
     return created
+
+
+@dataclass(frozen=True)
+class EvictPreview:
+    """The exact handoff a confirmed eviction performs, and why it cannot."""
+
+    allowed: bool
+    reason: str
+    case_id: str
+    case_exists: bool
+    turn_cost_usd: float
+    turn_time_s: int
+    resolver_enabled: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "allowed": self.allowed,
+            "reason": self.reason,
+            "case_id": self.case_id,
+            "case_exists": self.case_exists,
+            "turn": {"cost_usd": self.turn_cost_usd, "time_s": self.turn_time_s},
+            "resolver_enabled": self.resolver_enabled,
+        }
+
+
+def _evict_refusal(
+    db: FactoryDB, item: Item, *, enabled: bool, suppressed: bool
+) -> str:
+    """Why this item cannot be handed to the resolver right now; empty when it can."""
+    if is_case(item):
+        return f"{item.id} is a resolver case; a case cannot be evicted into a case"
+    if item.stage is Stage.RETIRED or item.status in {
+        ItemStatus.DONE,
+        ItemStatus.RETIRED,
+    }:
+        return f"{item.id} is already {item.status.value}; there is nothing to evict"
+    live = [run for run in db.list_stage_runs(item_id=item.id) if not run.finished_at]
+    if live or item.status in {ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING}:
+        where = (
+            f"stage run {live[-1].id} on {live[-1].stage.value}"
+            if live
+            else f"its {item.stage.value} turn"
+        )
+        return f"{item.id} is {item.status.value} ({where}); evict after it settles"
+    for gate in db.list_gates(item_id=item.id):
+        # An unanswered row stores resolved_at as the empty string, not NULL;
+        # only a real stamp (the half-resolved writer) counts as answered.
+        if gate.status in {GateStatus.PENDING, GateStatus.DEFERRED} and not gate.resolved_at:
+            return (
+                f"{item.id} holds {gate.gate_type.value} gate {gate.id} "
+                f"({gate.status.value}); answer or dismiss it first, or resolving it "
+                "would requeue the item out of the handoff"
+            )
+    if not enabled:
+        return "the resolver is switched off; turn it on in Autonomy first"
+    if suppressed:
+        return (
+            f"{item.id}'s prior case exhausted its turn ceiling; an owner card holds "
+            "that decision, so the resolver will not open another case"
+        )
+    return ""
+
+
+def evict_preview(
+    db: FactoryDB,
+    item: Item,
+    *,
+    budget_store: Any = None,
+    enabled: bool = True,
+) -> EvictPreview:
+    """What ``evict`` would do, computed without writes; the TUI's modal text."""
+    cost_usd, time_s = _turn_ceiling(budget_store)
+    case_id, held, _prior, _force, suppressed = _case_target(db, f"operator:{item.id}")
+    reason = _evict_refusal(db, item, enabled=enabled, suppressed=suppressed)
+    return EvictPreview(
+        allowed=not reason,
+        reason=reason,
+        case_id=case_id,
+        case_exists=held is not None,
+        turn_cost_usd=cost_usd,
+        turn_time_s=time_s,
+        resolver_enabled=enabled,
+    )
+
+
+def evict(
+    db: FactoryDB,
+    item: Item,
+    *,
+    actor: str,
+    reason: str,
+    repo_dir: Path | str | None = None,
+    budget_store: Any = None,
+    enabled: bool = True,
+) -> tuple[Item, Item, EvictPreview]:
+    """Park one item and open the resolver case that repairs it.
+
+    The case row and the PARKED transition land in one transaction, so no tick
+    can dispatch the item between the handoff and the case opening. A live case
+    holding this item's key is reused; an already-parked handoff writes nothing
+    but the deduped event.
+    """
+    preview = evict_preview(db, item, budget_store=budget_store, enabled=enabled)
+    if not preview.allowed:
+        raise ConflictError(preview.reason)
+    key = f"operator:{item.id}"
+    with db.transaction():
+        current = db.get_item(item.id)
+        if current is None:
+            raise NotFoundError(f"item not found: {item.id!r}")
+        _case_id, _held, _prior, _force, suppressed = _case_target(db, key)
+        refusal = _evict_refusal(db, current, enabled=enabled, suppressed=suppressed)
+        if refusal:
+            raise ConflictError(refusal)
+        case = ensure_case(
+            db,
+            {
+                "key": key,
+                "family": "",
+                "kind": "operator_evict",
+                "item_id": current.id,
+                "evidence": {
+                    "summary": f"operator evicted {current.id}: {reason}"[:500],
+                    "reason": reason,
+                    "actor": actor,
+                },
+            },
+            repo_dir=repo_dir,
+            actor=actor,
+        )
+        if case is None:
+            raise ConflictError(
+                f"{current.id}'s prior case exhausted its turn ceiling; the resolver "
+                "will not open another"
+            )
+        marker = current.spec.get("resolver_evict") if isinstance(current.spec, dict) else None
+        already = (
+            current.status is ItemStatus.PARKED
+            and isinstance(marker, dict)
+            and str(marker.get("case_item_id") or "") == case.id
+        )
+        if already:
+            saved = current
+        else:
+            spec = dict(current.spec) if isinstance(current.spec, dict) else {}
+            spec["resolver_evict"] = {
+                "case_item_id": case.id,
+                "at": utc_now_iso(),
+                "actor": actor,
+                "reason": reason,
+            }
+            saved = db.transition_item(
+                current.id,
+                to_status=ItemStatus.PARKED,
+                expected_version=current.version,
+                updates={"spec": spec},
+                actor=actor,
+                reason=f"evicted to resolver case {case.id}: {reason}"[:300],
+            )
+        _record(
+            db,
+            saved.id,
+            "resolver.evicted",
+            {
+                "case_item_id": case.id,
+                "key": key,
+                "deduped": already,
+                "actor": actor,
+                "reason": reason,
+            },
+            actor=actor,
+        )
+    return (
+        saved,
+        case,
+        evict_preview(db, saved, budget_store=budget_store, enabled=enabled),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -953,7 +1152,7 @@ def _run_iteration(
             error_class="paused",
             exec_status="paused",
         )
-    head = _code_head(cfg)
+    head = _code_head(repo_dir)
     if head and case.get("base_sha") and head != case.get("base_sha"):
         case["base_sha"] = head
         item = _save(db, item, case, actor=actor)
@@ -1550,10 +1749,11 @@ def _anomaly_clear(db: FactoryDB, cfg: FactoryConfig, case: Mapping[str, Any]) -
     """True when the trigger that opened the case no longer holds."""
     key = str(case.get("key") or "")
     family = str(case.get("family") or "")
-    if key.startswith("watch:") or family.startswith("watch:"):
-        # The watch injects a case outside the daemon's four triggers, so the
-        # candidate list cannot speak for it: the watch closes it (a never-started
-        # case whose finding stopped firing) and the pair owns it after that.
+    if key.startswith(("watch:", "operator:")) or family.startswith("watch:"):
+        # The watch and the operator evict inject cases outside the daemon's
+        # four triggers, so the candidate list cannot speak for them: the watch
+        # closes its own never-started case, and an evicted case iterates until
+        # it is verified, rejected, or a ceiling opens an owner card.
         return False
     resolver_cfg = getattr(cfg.app, "resolver", None)
     candidates = health.resolver_candidates(
@@ -1606,7 +1806,7 @@ def _case_gate(db: FactoryDB, case: Mapping[str, Any]) -> Gate | None:
 def _contains(cfg: FactoryConfig, sha: str) -> bool:
     if not sha:
         return False
-    head = _code_head(cfg)
+    head = _code_head(cfg.app.paths.repo_dir)
     if not head:
         return False
     if head == sha:
@@ -1929,7 +2129,7 @@ def sweep(
         repeat_n=int(getattr(resolver_cfg, "repeat_n", REPEAT_N)),
     )
     for candidate in candidates:
-        created = ensure_case(db, candidate, cfg=cfg, actor=actor)
+        created = ensure_case(db, candidate, repo_dir=cfg.app.paths.repo_dir, actor=actor)
         if created is not None:
             report["created"].append(created.id)
             break

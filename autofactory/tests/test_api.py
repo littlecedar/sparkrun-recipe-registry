@@ -14,7 +14,8 @@ import urllib.error
 import urllib.request
 
 from autofactory.api import FactoryAPI
-from autofactory import fenceworkload, gates
+from autofactory import fenceworkload, gates, resolver
+from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager, reservation_priority
 from autofactory.models import GateStatus, GateType, ItemKind, ItemSource, ItemStatus, LeasePurpose, Stage, Track
@@ -2326,6 +2327,189 @@ class APIServerTests(unittest.TestCase):
         self.assertTrue(rows[fence_id]["fence"])
         self.assertEqual(rows[fence_id]["blocking_nodes"], ["node-32"])
         self.assertEqual(rows[fence_id]["blocked_reason"], "blocked-by:node-32:worker")
+
+
+class ItemEvictAPITests(unittest.TestCase):
+    """The operator handoff route: preview, one case, idempotency, the 409 matrix."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.autonomy = AutonomyStore(self.root / "gate-autonomy.json")
+        self.sched = FactoryScheduler(self.db, autonomy_store=self.autonomy)
+        self.api = FactoryAPI(self.db, scheduler=self.sched)
+        self.srv = FactoryTestServer(self.api).start(background=True)
+
+    def tearDown(self) -> None:
+        self.srv.stop()
+        self.db.close()
+        self._td.cleanup()
+
+    def _req(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+    ) -> tuple[int, str]:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        sent = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(
+            f"{self.srv.base_url}{path}", data=data, headers=sent, method=method
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                return resp.status, resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8")
+
+    def _item(self, title: str = "Evict me", **kwargs) -> object:
+        return self.db.create_item(
+            kind=ItemKind.MODEL, title=title, stage=Stage.FIT_ASSESSMENT, **kwargs
+        )
+
+    def _cases(self) -> list:
+        return [it for it in self.db.list_items() if resolver.is_case(it)]
+
+    def _assert_no_handoff(self, item) -> None:
+        self.assertEqual(self.db.get_item(item.id).status, item.status)
+        self.assertIsNone(self.db.get_item(resolver.case_id_for(f"operator:{item.id}")))
+        self.assertEqual(
+            [
+                event
+                for event in self.db.list_recent_events(entity_type="item", limit=200)
+                if event.entity_id == item.id and event.event_type == "resolver.evicted"
+            ],
+            [],
+        )
+
+    def test_post_creates_one_case_and_is_idempotent(self) -> None:
+        item = self._item()
+        status, body = self._req(
+            "POST", f"/api/items/{item.id}/evict", {"actor": "tester", "reason": "diagnose it"}
+        )
+        self.assertEqual(status, 200, body)
+        payload = json.loads(body)
+        case_id = resolver.case_id_for(f"operator:{item.id}")
+        self.assertEqual(payload["case"]["id"], case_id)
+        self.assertTrue(payload["preview"]["allowed"])
+        self.assertTrue(payload["preview"]["case_exists"])
+        parked = self.db.get_item(item.id)
+        self.assertIs(parked.status, ItemStatus.PARKED)
+        self.assertEqual(parked.spec["resolver_evict"]["case_item_id"], case_id)
+        self.assertEqual(parked.spec["resolver_evict"]["actor"], "tester")
+        self.assertEqual(
+            resolver.case_spec(self.db.get_item(case_id))["key"], f"operator:{item.id}"
+        )
+        self.assertEqual(len(self._cases()), 1)
+
+        status, body = self._req(
+            "POST", f"/api/items/{item.id}/evict", {"actor": "tester", "reason": "again"}
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["case"]["id"], case_id)
+        self.assertEqual(len(self._cases()), 1)
+        self.assertEqual(self.db.get_item(item.id).version, parked.version)
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="item", limit=200)
+            if event.entity_id == item.id and event.event_type == "resolver.evicted"
+        ]
+        self.assertEqual(len(events), 2)
+        self.assertFalse(events[0].payload["deduped"])
+        self.assertTrue(events[-1].payload["deduped"])
+
+    def test_get_preview_reports_allowed_reason_and_ceiling(self) -> None:
+        item = self._item()
+        status, body = self._req("GET", f"/api/items/{item.id}/evict")
+        self.assertEqual(status, 200, body)
+        payload = json.loads(body)
+        preview = payload["preview"]
+        step = self.api.budget_store.resolve_step("resolver")
+        self.assertEqual(payload["item"]["id"], item.id)
+        self.assertTrue(preview["allowed"])
+        self.assertEqual(preview["reason"], "")
+        self.assertEqual(preview["case_id"], resolver.case_id_for(f"operator:{item.id}"))
+        self.assertFalse(preview["case_exists"])
+        self.assertTrue(preview["resolver_enabled"])
+        self.assertEqual(
+            preview["turn"],
+            {
+                "cost_usd": float(step["max_cost_usd"]["value"]),
+                "time_s": int(step["max_time_s"]["value"]),
+            },
+        )
+        self._assert_no_handoff(item)
+
+    def test_running_item_is_refused_and_named(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Busy", stage=Stage.PRE_PRODUCTION
+        )
+        item = self.db.transition_item(item.id, to_status=ItemStatus.RUNNING)
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PRE_PRODUCTION,
+            attempt=1,
+            runner_kind="omp",
+            run_id="run-evict-live",
+            actor="test",
+        )
+        status, body = self._req("POST", f"/api/items/{item.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn("run-evict-live", json.loads(body)["detail"])
+        self._assert_no_handoff(item)
+
+    def test_open_gate_is_refused(self) -> None:
+        item = self._item()
+        gate = self.db.open_gate(item.id, GateType.FAILURE_TRIAGE, "decide", pause_item=False)
+        self.assertEqual(self.db.get_gate(gate.id).resolved_at, "")
+        status, body = self._req("POST", f"/api/items/{item.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn(gate.id, json.loads(body)["detail"])
+        self._assert_no_handoff(item)
+
+    def test_pending_gate_with_a_resolution_stamp_is_evictable(self) -> None:
+        item = self._item("Half-resolved gate")
+        gate = self.db.open_gate(item.id, GateType.FAILURE_TRIAGE, "decide", pause_item=False)
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE gates SET resolved_at = ? WHERE id = ?",
+                ("2026-12-13T00:00:00Z", gate.id),
+            )
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertEqual(self.db.get_gate(gate.id).resolved_at, "2026-12-13T00:00:00Z")
+        status, body = self._req("POST", f"/api/items/{item.id}/evict", {"actor": "tester"})
+        self.assertEqual(status, 200, body)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.PARKED)
+        self.assertEqual(len(self._cases()), 1)
+
+    def test_resolver_case_terminal_item_and_switch_off_are_refused(self) -> None:
+        case = resolver.ensure_case(
+            self.db,
+            {"key": "sig:backlog:ValueError:boom", "family": "", "kind": "repeat", "evidence": {}},
+            repo_dir=self.root,
+        )
+        status, body = self._req("POST", f"/api/items/{case.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn("resolver case", json.loads(body)["detail"])
+
+        done = self.db.create_item(
+            kind=ItemKind.MODEL, title="Shipped", stage=Stage.DONE, status=ItemStatus.DONE
+        )
+        status, body = self._req("POST", f"/api/items/{done.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn("nothing to evict", json.loads(body)["detail"])
+
+        idle = self._item("Switch off")
+        self.sched.update_resolver(False, actor="test")
+        try:
+            status, body = self._req("POST", f"/api/items/{idle.id}/evict", {})
+            self.assertEqual(status, 409, body)
+            self.assertIn("switched off", json.loads(body)["detail"])
+            self._assert_no_handoff(idle)
+        finally:
+            self.sched.update_resolver(True, actor="test")
 
 
 class DiscoveryReviewAPITests(unittest.TestCase):

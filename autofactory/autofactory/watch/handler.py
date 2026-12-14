@@ -559,7 +559,9 @@ def escalate_finding(ctx: Any, finding: Any, *, actor: str = REPORT_ACTOR) -> di
         "evidence": {**evidence, "summary": f"{finding.detector}: {summary}"[:500]},
     }
     paused = _scheduler_paused(ctx)
-    case = resolver.ensure_case(db, candidate, cfg=cfg, actor=actor)
+    case = resolver.ensure_case(
+        db, candidate, repo_dir=cfg.app.paths.repo_dir, actor=actor
+    )
     if case is None:
         return {"key": key, "escalated": False, "refusal": "resolver suppressed the case"}
     action = f"escalated to resolver pair {case.id}"

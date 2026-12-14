@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, failure_classes, gates, gc, repin, repin_ingest, roles, spend
+from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, failure_classes, gates, gc, repin, repin_ingest, resolver, roles, spend
 from autofactory import fenceworkload
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
@@ -471,6 +471,16 @@ class FactoryAPI:
         if getattr(db, "item_budget_provider", None) is None:
             db.item_budget_provider = lambda track: self.budget_store.card_default(track)
         self.worktree = health.worktree_status(repo_dir)
+
+    def _resolver_enabled(self) -> bool:
+        """The live resolver kill switch; on when this process has no policy store."""
+        store = getattr(self.scheduler, "autonomy", None) if self.scheduler is not None else None
+        if store is None:
+            return True
+        try:
+            return bool(store.resolver())
+        except Exception:  # noqa: BLE001 - a broken switch must refuse, as the sweep does
+            return False
 
     def _discovery_sources_path(self) -> Path:
         state_dir = self.state_dir or self.db.db_path.parent
@@ -1351,6 +1361,20 @@ class FactoryAPI:
                 )
                 return APIResponse(200, {"item": updated.to_dict()})
 
+            if len(parts) == 4 and parts[3] == "evict" and method == "GET":
+                item = self.db.get_item(item_id)
+                if item is None:
+                    raise NotFoundError(f"item not found: {item_id!r}")
+                preview = resolver.evict_preview(
+                    self.db,
+                    item,
+                    budget_store=self.budget_store,
+                    enabled=self._resolver_enabled(),
+                )
+                return APIResponse(
+                    200, {"item": item.to_dict(), "preview": preview.to_dict()}
+                )
+
             if len(parts) == 4 and method == "POST":
                 action = parts[3]
                 actor = str(data.get("actor", "operator"))
@@ -1358,6 +1382,24 @@ class FactoryAPI:
                 item = self.db.get_item(item_id)
                 if item is None:
                     raise NotFoundError(f"item not found: {item_id!r}")
+                if action == "evict":
+                    subject, case, preview = resolver.evict(
+                        self.db,
+                        item,
+                        actor=actor,
+                        reason=reason,
+                        repo_dir=self.repo_dir,
+                        budget_store=self.budget_store,
+                        enabled=self._resolver_enabled(),
+                    )
+                    return APIResponse(
+                        200,
+                        {
+                            "item": subject.to_dict(),
+                            "case": case.to_dict(),
+                            "preview": preview.to_dict(),
+                        },
+                    )
                 if action == "budget":
                     updated = self.db.set_item_budget(
                         item_id,

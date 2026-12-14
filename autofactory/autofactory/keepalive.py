@@ -175,7 +175,7 @@ def _open_case(ctx: Any, fence: Lease, evidence: dict) -> Any:
     return resolver.ensure_case(
         ctx.db,
         {"key": _case_key(fence), "family": FAMILY, "kind": "keepalive", "evidence": evidence},
-        cfg=ctx.cfg,
+        repo_dir=ctx.cfg.app.paths.repo_dir,
         actor="keepalive",
     )
 

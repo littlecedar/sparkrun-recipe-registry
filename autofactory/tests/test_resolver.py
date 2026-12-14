@@ -358,7 +358,7 @@ class ResolverTests(unittest.TestCase):
     def _case(self, *, key: str = "sig:backlog:ValueError:boom"):
         item = self._affected()
         case_item = resolver.ensure_case(
-            self.db, self._candidate(item, key), cfg=self.cfg, actor="test"
+            self.db, self._candidate(item, key), repo_dir=self.cfg.app.paths.repo_dir, actor="test"
         )
         assert case_item is not None
         return item, case_item
@@ -907,7 +907,7 @@ class ResolverTests(unittest.TestCase):
     def test_dedup_and_family_merge(self) -> None:
         affected, case_item = self._case()
         again = resolver.ensure_case(
-            self.db, self._candidate(affected), cfg=self.cfg, actor="test"
+            self.db, self._candidate(affected), repo_dir=self.cfg.app.paths.repo_dir, actor="test"
         )
         self.assertEqual(again.id, case_item.id)
         other = self.db.create_item(
@@ -919,7 +919,7 @@ class ResolverTests(unittest.TestCase):
         merged = resolver.ensure_case(
             self.db,
             self._candidate(other, key="sig:backlog:ValueError:other"),
-            cfg=self.cfg,
+            repo_dir=self.cfg.app.paths.repo_dir,
             actor="test",
         )
         self.assertEqual(merged.id, case_item.id)
@@ -939,7 +939,7 @@ class ResolverTests(unittest.TestCase):
             actor="test",
         )
         successor = resolver.ensure_case(
-            self.db, self._candidate(affected), cfg=self.cfg, actor="test"
+            self.db, self._candidate(affected), repo_dir=self.cfg.app.paths.repo_dir, actor="test"
         )
         self.assertEqual(successor.id, f"{case_item.id}-r1")
         successor_case = resolver.case_spec(successor)
@@ -960,7 +960,7 @@ class ResolverTests(unittest.TestCase):
             actor="test",
         )
         self.assertIsNone(
-            resolver.ensure_case(self.db, self._candidate(affected), cfg=self.cfg, actor="test")
+            resolver.ensure_case(self.db, self._candidate(affected), repo_dir=self.cfg.app.paths.repo_dir, actor="test")
         )
 
     # 8. Board renders the case blocks and the iteration history.
@@ -1030,6 +1030,69 @@ class ResolverTests(unittest.TestCase):
         resolver_text = json.dumps(card["resolver"])
         self.assertIn("Recent iterations", resolver_text)
         self.assertIn("#1", resolver_text)
+
+
+class OperatorEvictTests(unittest.TestCase):
+    """The operator handoff: one case, idempotent, and it survives a sweep."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.cfg = _cfg(self.root)
+        self.db = FactoryDB(self.root / "state" / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _evict(self, item, reason: str = "diagnose the failure"):
+        return resolver.evict(
+            self.db,
+            item,
+            actor="operator",
+            reason=reason,
+            repo_dir=self.cfg.app.paths.repo_dir,
+        )
+
+    def test_operator_case_survives_sweep(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Evict me", stage=Stage.FIT_ASSESSMENT, actor="test"
+        )
+        subject, case, preview = self._evict(item)
+        key = f"operator:{item.id}"
+        self.assertEqual(case.id, resolver.case_id_for(key))
+        self.assertEqual(resolver.case_spec(case)["key"], key)
+        self.assertIs(case.track, Track.SUPPORT)
+        self.assertIs(subject.status, ItemStatus.PARKED)
+        self.assertEqual(subject.spec["resolver_evict"]["case_item_id"], case.id)
+        self.assertTrue(preview.allowed)
+        self.assertTrue(preview.case_exists)
+
+        report = resolver.sweep(self.db, self.cfg, {})
+        self.assertEqual(report["cleared"], [])
+        survivor = self.db.get_item(case.id)
+        self.assertEqual(resolver.case_spec(survivor)["state"], "new")
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.PARKED)
+        self.assertFalse(
+            resolver._anomaly_clear(self.db, self.cfg, resolver.case_spec(survivor))
+        )
+        unknown = {"key": "sig:backlog:ValueError:boom", "family": ""}
+        self.assertTrue(resolver._anomaly_clear(self.db, self.cfg, unknown))
+
+    def test_evict_reuses_the_live_case_and_writes_no_second_transition(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Evict me", stage=Stage.FIT_ASSESSMENT, actor="test"
+        )
+        _subject, case, _preview = self._evict(item, reason="first")
+        parked = self.db.get_item(item.id)
+        again, same_case, preview = self._evict(parked, reason="second")
+        self.assertEqual(same_case.id, case.id)
+        self.assertTrue(preview.case_exists)
+        self.assertEqual(again.version, parked.version)
+        self.assertEqual(
+            [it.id for it in self.db.list_items() if resolver.is_case(it)], [case.id]
+        )
 
 
 if __name__ == "__main__":

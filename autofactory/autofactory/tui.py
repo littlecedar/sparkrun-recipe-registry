@@ -238,6 +238,28 @@ def state_text(item: dict[str, Any]) -> Text:
     return Text(clean(human_status(status), 40), style=TONE_STYLES.get(tone, ""))
 
 
+def _evict_message(item: dict[str, Any], preview: dict[str, Any]) -> str:
+    """The confirmation text: exactly what the POST will do, from the preview."""
+    turn = preview.get("turn") or {}
+    cost_usd = float(turn.get("cost_usd") or 0.0)
+    minutes = max(int(turn.get("time_s") or 0), 0) // 60
+    hours, rest = divmod(minutes, 60)
+    case_id = clean(preview.get("case_id"), 60)
+    case_note = "folds into the open case" if preview.get("case_exists") else "new"
+    return (
+        f"Evict {clean(item.get('title'), 80)} to the resolver?\n"
+        f"{clean(human_track(item.get('track')), 40)} · "
+        f"{clean(human_stage(item.get('stage')), 40)} · "
+        f"{clean(human_status(item.get('status')), 40)}\n"
+        f"case: {case_id} ({case_note})\n"
+        f"resolver turn ceiling: ${cost_usd:.2f} and {hours}h{rest:02d}m per turn "
+        "(budget step resolver); iterates until verified, rejected, or a ceiling "
+        "opens an owner card\n"
+        "parks until the case's fix deploys, then requeues\n"
+        "undo: cancel the case card, then retry"
+    )
+
+
 class FactoryTui(App[None]):
     """The viewer: one queue screen, modal detail/log/limits/confirm screens."""
 
@@ -518,6 +540,64 @@ class FactoryTui(App[None]):
 
     def open_detail(self, item_id: str) -> None:
         self.fetch_detail(item_id)
+
+    def begin_evict(self, item_id: str) -> None:
+        self.fetch_evict_preview(item_id)
+
+    @work(thread=True, exclusive=True, group="evict")
+    def fetch_evict_preview(self, item_id: str) -> None:
+        try:
+            payload = self.client.request(
+                "GET", f"/api/items/{quote(item_id, safe='')}/evict"
+            )
+        except CLIError as exc:
+            self._ui(self._fail, "evict", exc)
+            return
+        self._ui(self._succeed, "evict")
+        self._ui(self._ask_evict, payload)
+
+    def _ask_evict(self, payload: dict[str, Any]) -> None:
+        preview = payload.get("preview") or {}
+        item = payload.get("item") or {}
+        if not preview.get("allowed"):
+            self._pop_detail()
+            self._note(str(preview.get("reason") or "the resolver refused this eviction"))
+            return
+        item_id = str(item.get("id") or "")
+        self.ask(
+            _evict_message(item, preview), lambda: self.send_evict(item_id)
+        )
+
+    @work(thread=True, exclusive=True, group="evict")
+    def send_evict(self, item_id: str) -> None:
+        try:
+            payload = self.client.request(
+                "POST",
+                f"/api/items/{quote(item_id, safe='')}/evict",
+                body={"actor": "tui", "reason": "evicted from the item detail pane"},
+            )
+        except CLIError as exc:
+            self._ui(self._fail, "evict", exc)
+            self._ui(self._pop_detail)
+            return
+        self._ui(self._succeed, "evict")
+        self._ui(self._evicted, payload)
+
+    def _evicted(self, payload: dict[str, Any]) -> None:
+        self._pop_detail()
+        item = payload.get("item") or {}
+        case = payload.get("case") or {}
+        self._note(
+            f"evicted {clean(item.get('title'), 60)} → {clean(case.get('id'), 40)}"
+        )
+        self.refresh_all()
+
+    def _pop_detail(self) -> None:
+        """Dismiss the detail pane: the row it describes just changed."""
+        for screen in reversed(self.screen_stack):
+            if isinstance(screen, DetailScreen):
+                screen.dismiss()
+                return
 
     @work(thread=True, exclusive=True, group="open-log")
     def fetch_run_for_log(self, item_id: str) -> None:
@@ -996,7 +1076,10 @@ class QueueScreen(Screen[None]):
 
 
 class DetailScreen(ModalScreen[None]):
-    BINDINGS = [Binding("escape", "close", "Close")]
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("e", "evict", "Evict to resolver"),
+    ]
 
     def __init__(
         self,
@@ -1021,6 +1104,11 @@ class DetailScreen(ModalScreen[None]):
 
     def action_close(self) -> None:
         self.dismiss()
+
+    def action_evict(self) -> None:
+        item_id = str((self.payload.get("item") or {}).get("id") or "")
+        if item_id:
+            self.app.begin_evict(item_id)
 
     def _decision_block(
         self, gate: dict[str, Any], rows: list[dict[str, str]], text: Text
