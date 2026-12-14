@@ -39,6 +39,13 @@ kernel half of that PR to the image's
 The foreground/blocked work is unchanged: a query with no visible keys still
 emits zeros, matching the PR's own reference test.
 
+The split-KV 3D dispatch is removed outright: after the reduce-kernel guards
+the script forces `use_3d = False`, so every prefill and decode step runs the
+single 2D tile-loop kernel and `kernel_reduce_segments_diffkv` is never
+launched. That is the load-bearing change; the guards above keep the 2D
+epilogue free of 0/0 on a fully masked row. The 3D path, not the guard, is
+what still returned exactly-zero attention in rcpt-93ca985f7032.
+
 Fail-closed: the script refuses to write unless every anchor matches exactly
 once, so an upstream rewrite of the kernel fails the launch instead of running
 unpatched. Re-anchor (and drop this mod once the image carries #70586).
@@ -142,8 +149,23 @@ NEW_ACC = """\
     acc = tl.where(overall_expsum > 0.0, acc_sum / safe_expsum, 0.0)
 """
 
+# (5) Launcher: never dispatch the split-KV 3D path or its reduce kernel.
+OLD_FORCE = """\
+        or is_batch_invariant
+    )
+"""
+
+NEW_FORCE = """\
+        or is_batch_invariant
+    )
+    # %(marker)s: the 3D split-KV reduction zeroes attention on this geometry;
+    # run the 2D tile-loop kernel for every prefill and decode batch instead.
+    use_3d = False
+""" % {"marker": MARKER}
+
 REPLACEMENTS = [
     (OLD_2D, NEW_2D),
+    (OLD_FORCE, NEW_FORCE),
     (OLD_PAD, NEW_PAD),
     (OLD_REDUCE, NEW_REDUCE),
     (OLD_ACC, NEW_ACC),

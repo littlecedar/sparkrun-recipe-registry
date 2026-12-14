@@ -62,5 +62,7 @@ grep -F -q 'valid_segment = (' "${TARGET}" \
   || die "empty-segment filter absent from ${TARGET}"
 grep -F -q 'if seq_len <= 0:' "${TARGET}" \
   || die "graph-padding guard absent from ${TARGET}"
+grep -F -q 'use_3d = False' "${TARGET}" \
+  || die "forced 2D dispatch absent from ${TARGET}"
 
 log "${MOD_NAME} done"
