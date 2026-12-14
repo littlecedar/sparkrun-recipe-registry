@@ -3,6 +3,7 @@
 <div class="panel-header">
   <h2>WOPR 6-Node Occupancy, Leases &amp; Fences</h2>
 </div>
+{% if message %}<p class="status-ok" role="status">{{ message }}</p>{% endif %}
 <div id="fleet-nodes" class="node-grid" data-live>
   {% for node in fleet.nodes %}
   <div class="card">
@@ -41,6 +42,11 @@
     {% csrf_token %}
     <input type="hidden" name="next" value="{{ request.path }}" />
     <h3>Permanent Production Fence</h3>
+    {% if catalog_error %}
+    <p class="catalog-error" role="alert">Recipe catalog unavailable: {{ catalog_error }}</p>
+    <p class="meta">The shipped-recipe menu cannot be read, so this form is
+    disabled until sparkrun answers; no filesystem scan stands in for it.</p>
+    {% endif %}
     <fieldset class="node-picks">
       <legend>Nodes</legend>
       {% for node in fleet_node_rows %}
@@ -49,7 +55,9 @@
       <p class="meta">No fleet nodes recorded; probe the fleet first.</p>
       {% endfor %}
     </fieldset>
-    <input name="workload" placeholder="workload (e.g. production-serve)" required />
+    <input name="workload" placeholder="workload (free text, e.g. production-serve)" />
+    <input name="recipe" list="recipe-menu" placeholder="or pick a shipped recipe (@littlecedar/…)" />
+    <input name="cluster" placeholder="sparkrun cluster (required with a recipe)" />
     <input name="reason" placeholder="reason" required />
     <select name="workload_kind" title="typed workload a gap stops and restarts">
       <option value="">no gap workload record</option>
@@ -63,13 +71,18 @@
     <input name="workload_start" placeholder="start command" />
     <input name="workload_healthy_check" placeholder="command proving it is healthy" />
     <input name="workload_port" type="number" min="1" max="65535" placeholder="port (optional)" />
-    <button type="submit">Fence Nodes</button>
+    <button type="submit"{% if catalog_error %} disabled{% endif %}>Fence Nodes</button>
     <p class="meta">A fence from this page is <strong>operator-class</strong> while it
     waits for busy nodes: it outranks every agent hold. That class records intent,
     not authority — any process running as the same user can post to the loopback
     API, so it is not a security boundary.</p>
   </form>
 </div>
+
+<datalist id="recipe-menu">
+  {% for recipe in recipe_menu %}<option value="{{ recipe.name }}">{{ recipe.description|truncatechars:80 }}</option>
+  {% endfor %}
+</datalist>
 
 <h3>Active Reservations</h3>
 <div id="reservations-list" class="stack" data-live>
@@ -89,11 +102,57 @@
   <div class="card">
     <strong>{% if lease.permanent %}FENCE{% else %}LEASE{% endif %} {{ lease.id }} · {{ lease.node_ids|join:", " }}</strong>
     <div class="meta">holder={% if lease.card %}{% include "_card_ref.html" with card=lease.card %}{% else %}{{ lease.holder }}{% endif %} · purpose={{ lease.purpose }} · workload={{ lease.workload|default:"-" }} · {{ lease.reason }}</div>
+    {% if lease.permanent and lease.recipe_status and not lease.recipe_status.ok %}
+    <div class="gate-warning" role="alert">
+      <strong>{{ cutover_gate_text }}</strong>
+      <p class="meta">{{ lease.recipe_status.detail }}</p>
+      <form method="post" action="{% url 'board_fence_cutover' lease.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <input name="recipe" list="recipe-menu" value="{{ lease.pending_cutover.recipe }}" placeholder="@littlecedar/…" required />
+        <input name="cluster" value="{{ lease.workload_spec.cluster }}" placeholder="sparkrun cluster" required />
+        <input name="reason" value="record a recipe replacement" required />
+        {% if lease.pending_cutover %}
+        <p class="meta">recorded replacement: {{ lease.pending_cutover.recipe }} ({{ lease.pending_cutover.apply }})</p>
+        <button type="submit" name="apply" value="now"{% if catalog_error %} disabled{% endif %}>Now</button>
+        <button type="submit" name="apply" value="next_gap"{% if catalog_error %} disabled{% endif %}>Next Gap</button>
+        {% else %}
+        <button type="submit" name="apply" value="next_gap"{% if catalog_error %} disabled{% endif %}>Record replacement</button>
+        {% endif %}
+      </form>
+    </div>
+    {% endif %}
     <form method="post" action="{% if lease.permanent %}{% url 'board_fence_unfence' lease.id %}{% else %}{% url 'board_lease_release' lease.id %}{% endif %}">
       {% csrf_token %}
       <input type="hidden" name="next" value="{{ request.path }}" />
-      <button type="submit">{% if lease.permanent %}Unfence (force){% else %}Release{% endif %}</button>
+      {% if lease.removal_needs_confirmation %}
+      <label class="meta"><input type="checkbox" name="confirm" value="1" required /> this fence holds a shipped-recipe serve or booked gap windows</label>
+      {% endif %}
+      <button type="submit">{% if lease.permanent %}Unfence{% else %}Release{% endif %}</button>
     </form>
+    {% if lease.permanent and not lease.recipe %}
+    <details class="fence-edit">
+      <summary>Edit recorded workload name, checks and commands</summary>
+      <form method="post" action="{% url 'board_fence_edit' lease.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <label for="fence-name-{{ lease.id }}">Recorded workload name (recipe ref, unit or container)</label>
+        <input id="fence-name-{{ lease.id }}" name="name" value="{{ lease.workload_spec.name }}" required />
+        <label for="fence-start-{{ lease.id }}">Recorded start command</label>
+        <input id="fence-start-{{ lease.id }}" name="start_command" value="{{ lease.workload_spec.start }}" required />
+        <label for="fence-stop-{{ lease.id }}">Recorded stop command</label>
+        <input id="fence-stop-{{ lease.id }}" name="stop_command" value="{{ lease.workload_spec.stop }}" required />
+        <label for="fence-gone-{{ lease.id }}">Recorded gone check (exit 0 when the workload is absent)</label>
+        <input id="fence-gone-{{ lease.id }}" name="gone_check" value="{{ lease.workload_spec.gone_check }}" required />
+        <label for="fence-healthy-{{ lease.id }}">Recorded healthy check (exit 0 when the workload is serving)</label>
+        <input id="fence-healthy-{{ lease.id }}" name="healthy_check" value="{{ lease.workload_spec.healthy_check }}" required />
+        <label for="fence-reason-{{ lease.id }}">Reason for the change</label>
+        <input id="fence-reason-{{ lease.id }}" name="reason" value="amend recorded workload" required />
+        <button type="submit">Save workload record</button>
+        <p class="meta">The node set, workload kind, label and hold are unchanged; each changed field is recorded in the fence audit log with its before and after values.</p>
+      </form>
+    </details>
+    {% endif %}
   </div>
   {% empty %}
   <div class="meta">No active leases or fences.</div>

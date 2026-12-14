@@ -1,4 +1,4 @@
-"""``self-deploy``: update and restart a paused queue with no outside help.
+"""``self-deploy``: update and restart a paused or idle queue with no outside help.
 
 Every case stubs the unit launcher (``deploy_runner``) except the launcher's
 own tests, which put a fake ``systemd-run`` on ``PATH``; the assertions are the
@@ -21,6 +21,7 @@ from unittest import mock
 from autofactory.config import SelfDeployConfig
 from autofactory.db import FactoryDB
 from autofactory.deploy import DEPLOY_IN_PROGRESS_FILE_NAME, write_deploy_pending
+from autofactory.models import ItemKind, Stage
 from autofactory.scheduled import ScheduledContext, ScheduledTaskRunner
 from autofactory.selfdeploy import (
     NO_MANAGER_REASON,
@@ -111,6 +112,38 @@ class SelfDeployTests(unittest.TestCase):
             event_type="self_deploy_failed",
         )
 
+    def _record(self, head: str) -> None:
+        (self.root / "deploy-state.json").write_text(
+            json.dumps({"deployed_head": head, "recorded_at": "2026-12-14T05:00:00Z"}),
+            encoding="utf-8",
+        )
+
+    def _cached_remote(self, head: str) -> None:
+        (self.root / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": head, "checked_at": "2026-12-14T05:30:00Z"}),
+            encoding="utf-8",
+        )
+
+    def _stale_events(self) -> list:
+        return self.db.list_recent_events(
+            entity_type="scheduled_task",
+            entity_id="self-deploy",
+            event_type="self_deploy_record_stale",
+        )
+
+    def _live_run(self, status: str = "running") -> str:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="live turn", stage=Stage.PERFORMANCE_ASSESSMENT
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind="omp",
+            status=status,
+        )
+        return run.id
+
     def test_paused_and_pending_starts_one_unit_with_its_name_recorded(self) -> None:
         self._pending()
         child = _Launcher()
@@ -153,22 +186,76 @@ class SelfDeployTests(unittest.TestCase):
         self.assertEqual(self._state()["outcome"], "refused")
         self.assertNotIn("attempts", self._state())
 
-    def test_not_paused_does_not_invoke(self) -> None:
+    def test_pending_and_unpaused_with_no_live_run_launches_the_deploy(self) -> None:
         self._pending()
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(paused=False, child=child))
+
+        self.assertEqual(len(child.calls), 1)
+        argv, unit = child.calls[0]
+        self.assertEqual(argv, [str(self.script), "--apply"])
+        self.assertTrue(unit.startswith(UNIT_PREFIX))
+        self.assertEqual(result.outcome, "ok")
+        self.assertIn(f"started {unit}", result.detail)
+
+    def test_pending_and_unpaused_with_a_live_run_refuses_and_names_it(self) -> None:
+        self._pending()
+        run_id = self._live_run()
         child = _Launcher()
         result = run_self_deploy(self._ctx(paused=False, child=child))
 
         self.assertEqual(child.calls, [])
         self.assertEqual(result.outcome, "refused")
-        self.assertIn("not paused", result.detail)
+        self.assertIn(f"1 live stage run(s) ({run_id})", result.detail)
+        self.assertTrue(result.retry, "a live factory is retried on the next tick")
+
+    def test_pending_and_unpaused_with_an_unfinished_interrupted_run_refuses(self) -> None:
+        self._pending()
+        run_id = self._live_run(status="interrupted")
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(paused=False, child=child))
+
+        self.assertEqual(child.calls, [])
+        self.assertEqual(result.outcome, "refused")
+        self.assertIn(run_id, result.detail)
 
     def test_no_pending_does_not_invoke(self) -> None:
         child = _Launcher()
-        result = run_self_deploy(self._ctx(child=child))
-
+        for paused in (True, False):
+            result = run_self_deploy(self._ctx(paused=paused, child=child))
+            self.assertEqual(result.outcome, "in_sync")
+            self.assertIn("no pending update", result.detail)
         self.assertEqual(child.calls, [])
+
+    def test_a_cleared_marker_with_a_stale_record_still_deploys(self) -> None:
+        """The 05:36 window cleared the marker before the head was recorded."""
+        (self.root / "deploy-state.json").write_text(
+            json.dumps({"deployed_head": DEPLOYED, "recorded_at": "2026-12-14T05:00:00Z"}),
+            encoding="utf-8",
+        )
+        (self.root / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": MAIN, "checked_at": "2026-12-14T05:30:00Z"}),
+            encoding="utf-8",
+        )
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(child=child))
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(result.outcome, "ok")
+        self.assertIn(f"({DEPLOYED[:12]}->{MAIN[:12]})", result.detail)
+
+    def test_an_equal_revision_with_no_marker_is_in_sync(self) -> None:
+        (self.root / "deploy-state.json").write_text(
+            json.dumps({"deployed_head": MAIN, "recorded_at": "2026-12-14T05:00:00Z"}),
+            encoding="utf-8",
+        )
+        (self.root / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": MAIN, "checked_at": "2026-12-14T05:30:00Z"}),
+            encoding="utf-8",
+        )
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(child=child))
         self.assertEqual(result.outcome, "in_sync")
-        self.assertIn("no pending update", result.detail)
+        self.assertEqual(child.calls, [])
 
     def test_a_live_deploy_window_blocks_the_attempt(self) -> None:
         self._pending()
@@ -288,6 +375,8 @@ class SelfDeployTests(unittest.TestCase):
 
     def test_a_landed_deploy_is_recorded_after_the_restart(self) -> None:
         self._pending()
+        self._record(MAIN)
+        self._cached_remote(MAIN)
         (self.root / "self-deploy.json").write_text(
             json.dumps(
                 {
@@ -316,6 +405,64 @@ class SelfDeployTests(unittest.TestCase):
             ),
             logs.output,
         )
+
+    def test_the_early_return_with_a_stale_record_launches_instead_of_returning(
+        self,
+    ) -> None:
+        # The window restarted onto MAIN and died before the script recorded it:
+        # the state says updated, the record still names the old head, and the
+        # script's already-at-main branch is the only repair.
+        self._record(DEPLOYED)
+        self._cached_remote(MAIN)
+        (self.root / "self-deploy.json").write_text(
+            json.dumps({"head": MAIN, "old_head": DEPLOYED, "outcome": "updated"}),
+            encoding="utf-8",
+        )
+        child = _Launcher()
+        first = run_self_deploy(self._ctx(child=child, deployed=MAIN))
+
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(child.calls[0][0], [str(self.script), "--apply"])
+        self.assertEqual(first.outcome, "ok")
+        self.assertIn("attempt 1/3", first.detail)
+        self.assertNotIn("updated ", first.detail)
+        events = self._stale_events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(
+            events[0].payload,
+            {
+                "running_head": MAIN,
+                "recorded_head": DEPLOYED,
+                "target_head": MAIN,
+                "reason": "the running head has no matching deploy-state record",
+            },
+        )
+
+        # The next tick backs off the started unit; the guard fired once.
+        second = run_self_deploy(self._ctx(child=child, deployed=MAIN))
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(second.outcome, "refused")
+        self.assertIn("backing off until", second.detail)
+        self.assertNotIn("updated ", second.detail)
+        self.assertEqual(len(self._stale_events()), 1)
+
+    def test_a_clean_record_returns_without_launching(self) -> None:
+        # The fence still says pending; the record and the cache prove the
+        # running head is deployed, so the landed update is reported, not run.
+        self._pending()
+        self._record(MAIN)
+        self._cached_remote(MAIN)
+        (self.root / "self-deploy.json").write_text(
+            json.dumps({"head": MAIN, "old_head": DEPLOYED, "outcome": "updated"}),
+            encoding="utf-8",
+        )
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(child=child, deployed=MAIN))
+
+        self.assertEqual(child.calls, [])
+        self.assertEqual(result.outcome, "ok")
+        self.assertIn("updated aaaaaaaaaaaa->bbbbbbbbbbbb", result.detail)
+        self.assertEqual(self._stale_events(), [])
 
     def test_a_missing_script_is_refused(self) -> None:
         self._pending()

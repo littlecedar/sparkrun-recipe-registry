@@ -56,7 +56,9 @@ from .fleet import (
 )
 from .guardrails import GuardrailError, GuardrailProof, prove_waiver
 from .leases import LeaseManager, StaleLeaseReapReport, is_memory_risky_shape
-from .models import AutofactoryError
+from .models import AutofactoryError, utc_now_iso
+from .benchmarks.receipts import write_receipt_json
+from .registrysync import ensure_current, head_target
 from .ssh import (
     SSHTransport,
     remote_shell_path,
@@ -110,6 +112,9 @@ class RecipeMeta:
     min_nodes: int = 1
     max_num_seqs: int | None = None
     mods: tuple[str, ...] = ()
+    served_model_name: str = ""
+    command: str = ""
+    env: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -447,6 +452,12 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
     min_nodes = 1
     max_num_seqs: int | None = None
     mods: list[str] = []
+    served_model_name = ""
+    command = ""
+    env: dict[str, str] = {}
+    env_pending = ""
+    env_indent = 0
+    _BLOCK = {"", ">", ">-", "|", "|-", ">+", "|+"}
 
     section: str | None = None
     for raw_line in yaml_text.splitlines():
@@ -457,6 +468,7 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
 
         if indent == 0:
             section = None
+            env_pending = ""
             key, sep, rest = stripped.partition(":")
             if not sep:
                 continue
@@ -479,6 +491,34 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
                         item = _unquote_yaml_scalar(part)
                         if item:
                             mods.append(item)
+            elif k == "env":
+                section = "env"
+                env_indent = 0
+            elif k == "command":
+                section = "command"
+                if val not in _BLOCK:
+                    command = val
+            continue
+
+        # `command: >` and `KEY: >-` are folded into one space-joined line: the
+        # argv check compares what sparkrun would pass, not the YAML layout.
+        if section == "command":
+            command = f"{command} {stripped}".strip()
+            continue
+        if section == "env":
+            key, sep, rest = stripped.partition(":")
+            if sep and (env_indent == 0 or indent <= env_indent):
+                env_indent = indent
+                k = key.strip()
+                val = _unquote_yaml_scalar(rest)
+                if val in _BLOCK:
+                    env_pending = k
+                    env.setdefault(k, "")
+                else:
+                    env_pending = ""
+                    env[k] = val
+            elif env_pending:
+                env[env_pending] = f"{env[env_pending]} {stripped}".strip()
             continue
 
         if section == "defaults":
@@ -489,6 +529,8 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
             val = _unquote_yaml_scalar(rest)
             if k == "port" and val.isdigit():
                 port = int(val)
+            elif k == "served_model_name":
+                served_model_name = val
             elif k == "parallel" and val.isdigit():
                 # llama.cpp grants slots with `parallel`; vLLM's `max_num_seqs`
                 # is a serving cap recorded separately, not a launch grant.
@@ -516,7 +558,75 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
         min_nodes=min_nodes,
         max_num_seqs=max_num_seqs,
         mods=tuple(mods),
+        served_model_name=served_model_name,
+        command=command,
+        env=tuple(env.items()),
     )
+
+
+def rendered_argv(meta: RecipeMeta) -> dict[str, Any]:
+    """The container command and env the recipe declares, its placeholders resolved."""
+    values = {
+        "model": meta.model,
+        "model_revision": meta.model_revision,
+        "served_model_name": meta.served_model_name,
+        "port": str(meta.port),
+    }
+    command = meta.command
+    for key, value in values.items():
+        command = command.replace("{" + key + "}", value)
+    return {"command": command, "env": dict(meta.env)}
+
+
+def apply_launch_overrides(
+    argv: dict[str, Any], sparkrun_opts: tuple[str, ...]
+) -> dict[str, Any]:
+    """The argv a run actually launches: the recipe render plus ``-o`` overrides."""
+    launched = {
+        "command": str(argv.get("command") or ""),
+        "env": dict(argv.get("env") or {}),
+    }
+    for index, token in enumerate(sparkrun_opts):
+        candidate = ""
+        if token in {"-o", "--option"} and index + 1 < len(sparkrun_opts):
+            candidate = sparkrun_opts[index + 1]
+        elif token.startswith("env.") or token.startswith("port="):
+            candidate = token
+        key, sep, value = candidate.partition("=")
+        if not sep:
+            continue
+        if key.startswith("env."):
+            launched["env"][key[len("env.") :]] = value
+        elif key == "port":
+            launched["command"] = re.sub(r"--port \S+", f"--port {value}", launched["command"])
+    return launched
+
+
+def argv_differences(launched: dict[str, Any], declared: dict[str, Any]) -> list[str]:
+    """Keys whose launched value differs from the recipe's declaration."""
+    launched_env = launched.get("env") or {}
+    declared_env = declared.get("env") or {}
+    out = [
+        f"env.{key}"
+        for key in sorted(set(launched_env) | set(declared_env))
+        if launched_env.get(key) != declared_env.get(key)
+    ]
+    if str(launched.get("command") or "") != str(declared.get("command") or ""):
+        out.append("command")
+    return out
+
+
+def argv_disagreement(launched: dict[str, Any], declared: dict[str, Any]) -> str:
+    """Why a rendered argv names a flag the recipe does not declare; ``""`` when it agrees."""
+    declared_env = declared.get("env") or {}
+    unknown = [
+        key[len("env.") :]
+        for key in argv_differences(launched, declared)
+        if key.startswith("env.") and key[len("env.") :] not in declared_env
+    ]
+    if not unknown:
+        return ""
+    return f"rendered argv names env keys the recipe does not declare: {', '.join(unknown)}"
 
 
 def rewrite_staged_recipe_shared_mods(
@@ -880,23 +990,26 @@ class ArmExecutor:
                 f"{upload_res.transport_error or upload_res.stderr.strip()}"
             )
 
-        # Refresh head's registry cache when already-merged shared mods are referenced.
+        # Keep the head's registry clone current when already-merged shared mods
+        # are referenced. One policy owns the clone: behind is fast-forwarded,
+        # current is in_sync, and dirty or diverged refuses the staging so no
+        # boot launches stale shared content.
         if uses_merged:
-            env_prefix = pinned_sparkrun_env_prefix(self._fleet_config)
-            upd_cmd = (
-                f"{env_prefix}; {shlex.quote(self._sparkrun_bin)} registry update "
-                f"{shlex.quote(request.registry_name)}"
+            target = head_target(
+                self._fleet_config,
+                request.registry_name,
+                self._transport,
+                sparkrun_bin=self._sparkrun_bin,
             )
-            assert_no_head_repo_reference(upd_cmd)
-            upd_res = self._transport.run_head(upd_cmd, timeout=90.0)
-            if not upd_res.ok:
+            fact = ensure_current(target)
+            if fact["outcome"] not in {"ok", "in_sync"}:
                 try:
                     self._cleanup_remote_stage_dir(remote_stage_dir)
                 except Exception:
                     pass
                 raise StagingError(
-                    f"sparkrun registry update {request.registry_name} failed on head: "
-                    f"{upd_res.transport_error or upd_res.stderr.strip() or upd_res.stdout.strip()}"
+                    f"registry clone {fact['path'] or request.registry_name} on head "
+                    f"is not current: {fact['outcome']} {fact['detail']}".strip()
                 )
 
         remote_recipe_path = f"{remote_stage_dir}/{recipe_posix.as_posix()}"
@@ -1326,6 +1439,24 @@ class ArmExecutor:
             """Internal control-flow signal so every exit path builds result after finally."""
 
         try:
+            # The rendered argv is on disk before any container starts, so a
+            # wrong flag is visible without a boot; an undeclared env key refuses
+            # the run here, inside the try, so its staged bundle is still cleaned.
+            declared = rendered_argv(bundle.recipe_meta)
+            launched = apply_launch_overrides(declared, request.sparkrun_opts)
+            disagreement = argv_disagreement(launched, declared)
+            write_receipt_json(
+                request.local_receipt_dir,
+                {
+                    "run_id": request.run_id,
+                    "rendered_argv": launched,
+                    "argv_differences": argv_differences(launched, declared),
+                    "failure_class": "staging" if disagreement else "",
+                    "written_at": utc_now_iso(),
+                },
+            )
+            if disagreement:
+                raise StagingError(disagreement)
             if request.logs_url:
                 try:
                     streamer = LogSubscription(

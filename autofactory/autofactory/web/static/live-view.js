@@ -136,6 +136,164 @@ function humanLabel(value) {
   return words[text] || text.replaceAll("_", " ");
 }
 
+// ---------------------------------------------------------------- live input guard
+// A swap replaces a whole [data-live] node, so anything typed into one is lost. The
+// baseline is the value each control had when it entered the page.
+const INPUT_SELECTOR = "input, textarea, select, [contenteditable]";
+const PASSIVE_INPUT_TYPES = new Set(["hidden", "submit", "button", "reset"]);
+const inputBaselines = new WeakMap();
+
+function controlValue(el) {
+  if (el.hasAttribute && el.hasAttribute("contenteditable")) return el.textContent ?? "";
+  if (el.type === "checkbox" || el.type === "radio") return el.checked;
+  if (el.selectedOptions) {
+    return Array.from(el.selectedOptions, (option) => option.value).join("\u0000");
+  }
+  return el.value ?? "";
+}
+
+export function captureInputBaseline(root) {
+  for (const el of root.querySelectorAll(INPUT_SELECTOR)) inputBaselines.set(el, controlValue(el));
+}
+
+export function hasUnsavedInput(root) {
+  for (const el of root.querySelectorAll(INPUT_SELECTOR)) {
+    if (PASSIVE_INPUT_TYPES.has(String(el.type || "").toLowerCase())) continue;
+    const value = controlValue(el);
+    if (!inputBaselines.has(el)) inputBaselines.set(el, value);
+    else if (inputBaselines.get(el) !== value) return true;
+  }
+  return false;
+}
+
+function domPath(el, root) {
+  const path = [];
+  let node = el;
+  while (node && node !== root) {
+    const parent = node.parentNode;
+    if (!parent) return null;
+    path.unshift(Array.prototype.indexOf.call(parent.children, node));
+    node = parent;
+  }
+  return node === root ? path : null;
+}
+
+function captureFocus(el, root) {
+  const path = domPath(el, root);
+  if (!path) return null;
+  let start = null;
+  let end = null;
+  try {
+    start = el.selectionStart;
+    end = el.selectionEnd;
+  } catch {
+    /* input types without a selection (number, file) throw on the getter */
+  }
+  return { path, tag: el.tagName, start, end };
+}
+
+function restoreFocus(root, saved) {
+  let target = root;
+  for (const index of saved.path) {
+    target = target.children && target.children[index];
+    if (!target) return;
+  }
+  if (saved.tag && target.tagName !== saved.tag) return;
+  if (typeof target.focus !== "function") return;
+  target.focus();
+  if (typeof saved.start === "number" && typeof target.setSelectionRange === "function") {
+    const max = String(target.value ?? "").length;
+    target.setSelectionRange(Math.min(saved.start, max), Math.min(saved.end ?? saved.start, max));
+  }
+}
+
+function captureScrolls(root) {
+  const state = [];
+  for (const el of [root, ...root.querySelectorAll("*")]) {
+    if (!el.scrollTop && !el.scrollLeft) continue;
+    const path = domPath(el, root);
+    if (path) state.push([path, el.scrollTop, el.scrollLeft]);
+  }
+  return state;
+}
+
+function restoreScrolls(root, state) {
+  for (const [path, top, left] of state) {
+    let target = root;
+    for (const index of path) {
+      target = target.children && target.children[index];
+      if (!target) break;
+    }
+    if (!target) continue;
+    target.scrollTop = top;
+    target.scrollLeft = left;
+  }
+}
+
+function setLivePaused(paused) {
+  const note = document.getElementById("live-paused-note");
+  if (note) note.hidden = !paused;
+}
+
+export function installLiveInputGuard() {
+  captureInputBaseline(document);
+  document.addEventListener(
+    "submit",
+    (event) => {
+      // A normal post reloads the page; a fetch-based submit does not, and either way
+      // the values just sent are no longer unsaved input.
+      const form = event.target;
+      if (form && form.querySelectorAll) captureInputBaseline(form);
+      setLivePaused(hasUnsavedInput(document));
+    },
+    true,
+  );
+}
+
+export function refreshLive() {
+  if (hasUnsavedInput(document)) {
+    setLivePaused(true);
+    return;
+  }
+  const target = location.pathname + location.search;
+  fetch("/board/live/?url=" + encodeURIComponent(target), {
+    headers: { Accept: "application/json" },
+  })
+    .then((response) => (response.ok ? response.json() : Promise.reject(new Error("http"))))
+    .then((payload) => {
+      // The operator can type while the fetch is in flight; check again before destroying it.
+      if (hasUnsavedInput(document)) {
+        setLivePaused(true);
+        return;
+      }
+      setLivePaused(false);
+      const fragments = (payload && payload.fragments) || {};
+      const active = document.activeElement;
+      const activeLive = active && active.closest ? active.closest("[data-live]") : null;
+      const focus = activeLive ? captureFocus(active, activeLive) : null;
+      const scrollX = window.scrollX;
+      const scrollY = window.scrollY;
+      const parsed = new DOMParser().parseFromString(
+        Object.values(fragments).join(""),
+        "text/html",
+      );
+      let focusRoot = null;
+      for (const current of document.querySelectorAll("[data-live]")) {
+        if (!Object.prototype.hasOwnProperty.call(fragments, current.id)) continue;
+        const next = parsed.getElementById(current.id);
+        if (!next) continue;
+        if (current === activeLive) focusRoot = next;
+        const scrolls = captureScrolls(current);
+        current.replaceWith(next);
+        restoreScrolls(next, scrolls);
+      }
+      captureInputBaseline(document);
+      if (focus && focusRoot) restoreFocus(focusRoot, focus);
+      if (window.scrollTo) window.scrollTo(scrollX, scrollY);
+    })
+    .catch(() => {});
+}
+
 // ---------------------------------------------------------------- drawer
 export function installDrawer() {
   const drawer = document.getElementById("item-drawer");
@@ -780,21 +938,7 @@ export function installDrawer() {
   });
 
   // Global SSE: badges + [data-live] refresh + feed fan-out.
-  const refreshLive = () => {
-    if (!drawer.classList.contains("hidden")) return;
-    const active = document.activeElement;
-    if (active && active.closest && active.closest("[data-live]")) return;
-    fetch(location.pathname + location.search, { headers: { Accept: "text/html" } })
-      .then((response) => (response.ok ? response.text() : Promise.reject(new Error("http"))))
-      .then((html) => {
-        const parsed = new DOMParser().parseFromString(html, "text/html");
-        for (const current of document.querySelectorAll("[data-live]")) {
-          const next = parsed.getElementById(current.id);
-          if (next) current.replaceWith(next);
-        }
-      })
-      .catch(() => {});
-  };
+  installLiveInputGuard();
   let timer = 0;
   const schedule = (event) => {
     let parsed = null;
@@ -805,7 +949,9 @@ export function installDrawer() {
     }
     if (parsed && String(parsed.event_type || "").endsWith(".progress")) return;
     clearTimeout(timer);
-    timer = setTimeout(refreshLive, 400);
+    timer = setTimeout(() => {
+      if (drawer.classList.contains("hidden")) refreshLive();
+    }, 400);
   };
   const events = new EventSource("/board/events/");
   window.factoryEvents = events;

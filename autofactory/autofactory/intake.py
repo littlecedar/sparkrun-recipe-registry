@@ -21,7 +21,16 @@ from typing import TYPE_CHECKING, Any, Mapping
 import logging
 import time
 
-from .models import GateStatus, Item, ItemKind, ItemStatus, Stage, Track, utc_now_iso
+from .models import (
+    GateStatus,
+    Item,
+    ItemKind,
+    ItemSource,
+    ItemStatus,
+    Stage,
+    Track,
+    utc_now_iso,
+)
 
 if TYPE_CHECKING:  # db imports config, so importing db here would close a cycle
     from .db import FactoryDB
@@ -36,9 +45,10 @@ DEFAULT_KINDS: tuple[str, ...] = (
     ItemKind.MODEL.value,
     ItemKind.RUNTIME.value,
     ItemKind.COMBO.value,
-    ItemKind.REPIN.value,
-    ItemKind.MAINTENANCE.value,
 )
+# Only a Discovery proposal of one of these kinds may be lifted; anything else
+# arrived from another source or belongs to the support lane.
+DISCOVERY_KINDS = frozenset(DEFAULT_KINDS)
 TERMINAL_STATUSES = frozenset({ItemStatus.DONE, ItemStatus.RETIRED})
 
 # The stage that begins each kind's pipeline.  A production discovery card has exactly
@@ -163,6 +173,10 @@ def _blocked_reason(
     gated: set[str],
 ) -> str:
     """The first standing reason this card cannot be promoted now, else ``""``."""
+    if item.source is not ItemSource.DISCOVERY:
+        return "source_not_selected"
+    if item.kind not in DISCOVERY_KINDS:
+        return "source_not_selected"
     if not policy.selects(item.kind):
         return "kind_not_selected"
     spec = _spec(item)

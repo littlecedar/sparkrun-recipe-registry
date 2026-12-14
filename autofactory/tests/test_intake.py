@@ -197,7 +197,7 @@ class RefusalTests(IntakeTestCase):
         self.assertEqual(report.promoted, [runtime.id])
         self.assertEqual(report.refused[model.id], "kind_not_selected")
 
-    def test_missing_recipe_is_refused_and_present_recipe_promotes(self) -> None:
+    def test_repin_cards_are_refused_by_source(self) -> None:
         missing = self.candidate(
             "repin missing", kind=ItemKind.REPIN, recipe_path="recipes/x/gone.yaml"
         )
@@ -209,8 +209,9 @@ class RefusalTests(IntakeTestCase):
 
         report = self.run_pass(self.policy(per_tick=5))
 
-        self.assertEqual(report.promoted, [present.id])
-        self.assertEqual(report.refused[missing.id], "recipe_missing")
+        self.assertEqual(report.promoted, [])
+        self.assertEqual(report.refused[missing.id], "source_not_selected")
+        self.assertEqual(report.refused[present.id], "source_not_selected")
 
     def test_node_capacity_refuses_a_shape_the_fleet_cannot_hold(self) -> None:
         too_big = self.candidate("six nodes", model_repo="org/big", node_cost=6)
@@ -257,7 +258,7 @@ class RefusalTests(IntakeTestCase):
         self.assertEqual(report.promoted, [])
         self.assertEqual(report.refused[waiting.id], "deploy_pending")
 
-    def test_merge_cards_are_never_promoted(self) -> None:
+    def test_maintenance_cards_never_enter_through_intake(self) -> None:
         repair = self.candidate(
             "merge repair",
             kind=ItemKind.MAINTENANCE,
@@ -268,10 +269,10 @@ class RefusalTests(IntakeTestCase):
         report = self.run_pass(self.policy(per_tick=5))
 
         self.assertEqual(report.promoted, [])
-        self.assertEqual(report.refused[repair.id], "merge_lane")
-        # Discovery only exists on the production track; support work is refused,
-        # never moved across tracks.
-        self.assertEqual(report.refused[support_card.id], "wrong_track")
+        # Intake admits only model, runtime and combo discovery proposals, even
+        # when the config's kinds names maintenance.
+        self.assertEqual(report.refused[repair.id], "source_not_selected")
+        self.assertEqual(report.refused[support_card.id], "source_not_selected")
 
     def test_too_young_waits_for_min_age(self) -> None:
         item = self.candidate("fresh", model_repo="org/fresh")

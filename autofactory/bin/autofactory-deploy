@@ -109,8 +109,11 @@ try:
     db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
     # A triage turn is live work too: it holds the item and the omp process, and
     # it is exactly what a restart cut on 2026-12-09 (run triage-9f84ea7b45b0).
+    # A watch decision turn holds no item transition: its finding is re-decided
+    # by the next pass, so it never holds the drain.
     print(db.execute(
-        "select count(*) from stage_runs where status in ('running', 'triage')"
+        "select count(*) from stage_runs where status in ('running', 'triage') "
+        "and run_kind <> 'watch'"
     ).fetchone()[0])
 except Exception:
     print("unknown")
@@ -119,15 +122,19 @@ PY
 
 # Runs that STARTED after the pause: proof the dispatch fence did not hold.
 # Prints "0", or the count followed by one line per run with its identity.
+# The second argument picks the family: `dispatch` (stage and triage runs, the
+# default) or `watch` (handler-spawned decision turns, reported not fatal).
 fence_breach() {
-  python3 - "$STATE_DIR/factory.db" "$1" <<'PY' 2>/dev/null || echo unknown
+  python3 - "$STATE_DIR/factory.db" "$1" "${2:-dispatch}" <<'PY' 2>/dev/null || echo unknown
 import sqlite3, sys
+kind = "run_kind = 'watch'" if sys.argv[3] == "watch" else "run_kind <> 'watch'"
 try:
     db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
     rows = db.execute(
         "select id, item_id, stage, started_at from stage_runs "
         "where started_at is not null and julianday(started_at) > julianday(?) "
-        "and status in ('running', 'triage', 'interrupted') order by started_at",
+        "and status in ('running', 'triage', 'interrupted') and " + kind +
+        " order by started_at",
         (sys.argv[2],),
     ).fetchall()
 except Exception as exc:
@@ -292,15 +299,31 @@ do_drain() {
 }
 
 # After the restart, a post-pause run that came back interrupted was killed by
-# the stop: report its identity instead of letting the history hide it.
+# the stop: report its identity instead of letting the history hide it.  A
+# watch decision turn is not a dispatch breach; it is named and the audit
+# passes, so the residual check-then-spawn race stays visible in the log.
 post_restart_audit() {
-  [ "$SELF" -eq 1 ] && return 0
-  local breach
+  if [ "$SELF" -eq 1 ]; then
+    if [ "${SELF_POST_AUDIT_BREACH:-0}" -eq 1 ]; then
+      say "  fence breach: run=self-post item=self-item stage=verifying started=self"
+      return 2
+    fi
+    return 0
+  fi
+  local breach watches
   breach=$(fence_breach "$FENCE")
-  [ "$breach" = 0 ] && return 0
-  printf '%s\n' "$breach" | tail -n +2
-  say "FAIL: a stage run started after the pause and was cut by the restart; the fence is a bug, scheduler left paused"
-  return 2
+  if [ "$breach" != 0 ]; then
+    printf '%s\n' "$breach" | tail -n +2
+    say "FAIL: a stage run started after the pause and was cut by the restart; the fence is a bug, scheduler left paused"
+    return 2
+  fi
+  watches=$(fence_breach "$FENCE" watch)
+  case "$watches" in
+    unknown|0) return 0 ;;
+  esac
+  printf '%s\n' "$watches" | tail -n +2
+  say "note: ${watches%%$'\n'*} watch decision turn(s) started after the pause (not a dispatch breach)"
+  return 0
 }
 
 do_fast_forward() {
@@ -511,6 +534,14 @@ plan_apply() {
   do_sync || { say "FAIL: uv sync failed; scheduler left paused"; return 1; }
   do_restart || { say "FAIL: restart failed; scheduler left paused"; return 1; }
   if ! post_restart_audit; then
+    # The new head is live: record it, then restore the pause state found.  The
+    # audit already printed the finding lines; return 1 keeps the failure.
+    say "warning: post-restart audit failed after ${NEW:0:12} went live; recording the activated head and restoring the pause state found"
+    if record_deploy_state "$NEW"; then
+      do_resume || true
+    else
+      say "FAIL: could not record the deployed head; scheduler left paused"
+    fi
     return 1
   fi
   if do_verify "$NEW"; then
@@ -534,10 +565,11 @@ plan_apply() {
 self_check() {
   local rc=0
   run_case() {
-    local name=$1 prior=$2 noresume=$3 lock=$4 breach=$5 want=$6 own=${7:-0} got
+    local name=$1 prior=$2 noresume=$3 lock=$4 breach=$5 want=$6 own=${7:-0} postaudit=${8:-0} got
     ACTIONS=(); SELF=1; PRIOR_PAUSED=$prior; NO_RESUME=$noresume
     LEFT_OWN_PAUSE=$own
     LOCK_CHANGED=$lock; SELF_FENCE_BREACH=$breach
+    SELF_POST_AUDIT_BREACH=$postaudit
     OLD=aaaaaaaaaaaa; NEW=bbbbbbbbbbbb
     plan_apply >/dev/null || true
     got="${ACTIONS[*]}"
@@ -554,7 +586,10 @@ self_check() {
   run_case "no-resume-flag" false 1 no 0 "pause drain fast-forward restart verify record-state"
   run_case "lock-change-sync-order" false 0 yes 0 "pause drain fast-forward sync restart verify record-state resume"
   run_case "fence-breach-aborts-before-restart" false 0 no 1 "pause"
-  SELF=0; SELF_FENCE_BREACH=0
+  run_case "post-restart-audit-records-and-resumes" false 0 no 0 "pause drain fast-forward restart record-state resume" 0 1
+  run_case "post-restart-audit-prior-paused" true 0 no 0 "pause drain fast-forward restart record-state" 0 1
+  run_case "post-restart-audit-no-resume" false 1 no 0 "pause drain fast-forward restart record-state" 0 1
+  SELF=0; SELF_FENCE_BREACH=0; SELF_POST_AUDIT_BREACH=0
   return "$rc"
 }
 

@@ -137,6 +137,7 @@ class GateDecisionForm(forms.Form):
             ("defer", "defer"),
             ("ship", "ship"),
             ("retire", "retire"),
+            ("retest", "retest"),
             ("other", "other"),
         )
     )
@@ -158,10 +159,16 @@ class LeaseReserveForm(_NodePicksForm):
 
 class ReleaseForm(forms.Form):
     reason = forms.CharField(max_length=500, required=False)
+    # The daemon decides whether removal needs it; the board only renders it.
+    confirm = forms.BooleanField(required=False)
 
 
 class FenceForm(_NodePicksForm):
-    workload = forms.CharField(max_length=200)
+    workload = forms.CharField(max_length=200, required=False)
+    # A shipped recipe from sparkrun's catalog; the daemon derives the record.
+    recipe = forms.CharField(max_length=300, required=False)
+    # The sparkrun cluster the derived launch must name; required with a recipe.
+    cluster = forms.CharField(max_length=100, required=False)
     reason = forms.CharField(max_length=500)
     # Optional typed workload record: what a gap must stop and restart.
     workload_kind = forms.ChoiceField(
@@ -175,6 +182,19 @@ class FenceForm(_NodePicksForm):
     workload_start = forms.CharField(max_length=500, required=False)
     workload_healthy_check = forms.CharField(max_length=500, required=False)
     workload_port = forms.IntegerField(required=False, min_value=1, max_value=65535)
+
+    def clean(self):
+        cleaned = super().clean()
+        recipe = str(cleaned.get("recipe") or "").strip()
+        if not str(cleaned.get("workload") or "").strip() and not recipe:
+            self.add_error("workload", "name the workload or pick a shipped recipe")
+        if recipe and not str(cleaned.get("cluster") or "").strip():
+            self.add_error(
+                "cluster",
+                "a recipe fence must name its sparkrun cluster, or the launch "
+                "would fan out on an anonymous cluster",
+            )
+        return cleaned
 
     def workload_spec(self) -> dict[str, object] | None:
         kind = str(self.cleaned_data.get("workload_kind") or "").strip()
@@ -195,6 +215,26 @@ class FenceForm(_NodePicksForm):
                 else {}
             ),
         }
+
+
+class FenceCutoverForm(forms.Form):
+    """Record a shipped recipe replacement, then apply it now or at the next gap."""
+
+    recipe = forms.CharField(max_length=300)
+    cluster = forms.CharField(max_length=100)
+    apply = forms.ChoiceField(choices=(("next_gap", "Next Gap"), ("now", "Now")))
+    reason = forms.CharField(max_length=500, initial="record a recipe replacement")
+
+
+class FenceEditForm(forms.Form):
+    """Amend a fence's recorded workload name and commands; the hold is not a field."""
+
+    name = forms.CharField(max_length=200)
+    start_command = forms.CharField(max_length=2000)
+    stop_command = forms.CharField(max_length=2000)
+    gone_check = forms.CharField(max_length=2000)
+    healthy_check = forms.CharField(max_length=2000)
+    reason = forms.CharField(max_length=500, initial="amend recorded workload")
 
 
 class GapForm(forms.Form):
@@ -379,7 +419,22 @@ class GapCancelForm(forms.Form):
 
 
 class DiscoveryRunForm(forms.Form):
-    focus_hint = forms.CharField(max_length=200, required=False)
+    """One box: a prompt, URLs, or both. The runtime extracts the URLs."""
+
+    context = forms.CharField(max_length=4000, required=True, strip=True)
+
+
+REVIEW_CONTEXT_MAX = 2000
+
+
+class DiscoveryReviewForm(forms.Form):
+    """The card's review request: the operator's context, capped rather than refused."""
+
+    context = forms.CharField(required=False)
+
+    def clean_context(self) -> str:
+        return str(self.cleaned_data.get("context") or "")[:REVIEW_CONTEXT_MAX]
+
 
 
 class ItemActionForm(forms.Form):

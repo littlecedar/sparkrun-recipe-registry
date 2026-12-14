@@ -20,16 +20,26 @@ _STAGE_OMP_NAMES: dict[str, str] = {
     Stage.AUTHORING.value: "authoring",
     Stage.VERIFYING.value: "verifying",
 }
-_STAGE_TIME_BUDGET_S: dict[str, float] = {
-    value: float(OMP_STAGE_DEFAULTS[name][1])
-    for value, name in _STAGE_OMP_NAMES.items()
-    if name in OMP_STAGE_DEFAULTS
-}
-_STAGE_USD_BUDGET: dict[str, float] = {
-    value: float(OMP_STAGE_DEFAULTS[name][0])
-    for value, name in _STAGE_OMP_NAMES.items()
-    if name in OMP_STAGE_DEFAULTS
-}
+def _step_budget(store: Any, stage: str) -> tuple[float, float]:
+    """One step's per-turn money and wall clock: the budget store, else the shipped pair."""
+    if store is not None:
+        resolved = store.resolve_step(stage)
+        return (
+            float(resolved["max_cost_usd"]["value"]),
+            float(resolved["max_time_s"]["value"]),
+        )
+    cost, seconds = OMP_STAGE_DEFAULTS[stage]
+    return float(cost), float(seconds)
+
+
+def _stage_usd(store: Any, stage: str) -> float:
+    name = _STAGE_OMP_NAMES.get(stage)
+    return _step_budget(store, name)[0] if name in OMP_STAGE_DEFAULTS else 0.0
+
+
+def _stage_seconds(store: Any, stage: str) -> float:
+    name = _STAGE_OMP_NAMES.get(stage)
+    return _step_budget(store, name)[1] if name in OMP_STAGE_DEFAULTS else 0.0
 
 
 def _parse_ts(text: str) -> datetime | None:
@@ -66,24 +76,21 @@ def _explicit_budget(item: Any) -> dict[str, Any]:
     return budget if isinstance(budget, dict) else {}
 
 
-def _derived_budget(item: Any) -> dict[str, float]:
-    """The track's declared stage budgets summed for the item (the pre-item-budget base)."""
+def _derived_budget(item: Any, store: Any = None) -> dict[str, float]:
+    """The track's declared step budgets summed for the item (the pre-item-budget base)."""
     stages = TRACK_STAGES[Track(getattr(item, "track", Track.PRODUCTION))]
     return {
-        "allowed_usd": round(
-            sum(_STAGE_USD_BUDGET.get(stage.value, 0.0) for stage in stages), 6
-        ),
+        "allowed_usd": round(sum(_stage_usd(store, stage.value) for stage in stages), 6),
         "allowed_h": round(
-            sum(_STAGE_TIME_BUDGET_S.get(stage.value, 0.0) for stage in stages) / 3600.0,
-            3,
+            sum(_stage_seconds(store, stage.value) for stage in stages) / 3600.0, 3
         ),
     }
 
 
-def item_budget(item: Any) -> dict[str, float]:
-    """The card's own allowance: an explicit spec pair wins, else the derived track base."""
+def item_budget(item: Any, store: Any = None) -> dict[str, float]:
+    """The card's own allowance: an explicit spec pair wins, else the derived step base."""
     explicit = _explicit_budget(item)
-    derived = _derived_budget(item)
+    derived = _derived_budget(item, store)
     out: dict[str, float] = {}
     for key, label in (("allowed_usd", "allowed_usd"), ("allowed_h", "allowed_h")):
         raw = explicit.get(key)
@@ -98,14 +105,14 @@ def item_budget(item: Any) -> dict[str, float]:
     return out
 
 
-def budget_usd(item: Any) -> float:
+def budget_usd(item: Any, store: Any = None) -> float:
     """The card's money ceiling: its explicit ``spec.budget.allowed_usd`` or the derived base."""
-    return item_budget(item)["allowed_usd"]
+    return item_budget(item, store)["allowed_usd"]
 
 
-def remaining_budget_usd(item: Any, recorded_usd: float = 0.0) -> float:
+def remaining_budget_usd(item: Any, recorded_usd: float = 0.0, store: Any = None) -> float:
     """The track's stage-budget envelope (plus grants) minus what the item recorded."""
-    total = budget_usd(item) + item_budget_grants(item)["usd_extension"]
+    total = budget_usd(item, store) + item_budget_grants(item)["usd_extension"]
     return round(max(0.0, total - float(recorded_usd)), 6)
 
 
@@ -121,25 +128,27 @@ def item_budget_grants(item: Any) -> dict[str, Any]:
     }
 
 
-def time_envelope_s(item: Any) -> float:
+def time_envelope_s(item: Any, store: Any = None) -> float:
     """The card's time ceiling in seconds: its explicit ``allowed_h`` or the derived base."""
-    return item_budget(item)["allowed_h"] * 3600.0
+    return item_budget(item, store)["allowed_h"] * 3600.0
 
 
-def next_stage_budget(item: Any) -> tuple[float, float, Stage]:
-    """The first declared stage budget at or after the item's stage: (usd, seconds, stage)."""
+def next_stage_budget(item: Any, store: Any = None) -> tuple[float, float, Stage]:
+    """The first declared step budget at or after the item's stage: (usd, seconds, stage)."""
     stages = TRACK_STAGES[Track(getattr(item, "track", Track.PRODUCTION))]
     stage = getattr(item, "stage", None)
     start = stages.index(stage) if stage in stages else 0
     for candidate in stages[start:]:
-        usd = _STAGE_USD_BUDGET.get(candidate.value, 0.0)
-        seconds = _STAGE_TIME_BUDGET_S.get(candidate.value, 0.0)
+        usd = _stage_usd(store, candidate.value)
+        seconds = _stage_seconds(store, candidate.value)
         if usd > 0 or seconds > 0:
             return round(usd, 6), float(seconds), candidate
     return 0.0, 0.0, stage if isinstance(stage, Stage) else Stage.DONE
 
 
-def budget_overage(db: Any, item: Any, *, now: Any = None) -> dict[str, Any] | None:
+def budget_overage(
+    db: Any, item: Any, *, now: Any = None, store: Any = None
+) -> dict[str, Any] | None:
     """The item's genuine overage against its own allowance, or ``None``.
 
     The allowance is the card's explicit ``spec.budget.allowed_h/allowed_usd``
@@ -152,9 +161,9 @@ def budget_overage(db: Any, item: Any, *, now: Any = None) -> dict[str, Any] | N
     """
     totals = item_totals(db, item)
     grants = item_budget_grants(item)
-    base_usd = budget_usd(item)
+    base_usd = budget_usd(item, store)
     allowed_usd = round(base_usd + grants["usd_extension"], 6)
-    allowed_h = round(time_envelope_s(item) / 3600.0 + grants["h_extension"], 3)
+    allowed_h = round(time_envelope_s(item, store) / 3600.0 + grants["h_extension"], 3)
     measured_usd = float(totals["recorded_usd"])
     measured_h = float(totals["recorded_h"])
     over_usd = round(measured_usd - allowed_usd, 6)
@@ -167,7 +176,7 @@ def budget_overage(db: Any, item: Any, *, now: Any = None) -> dict[str, Any] | N
         answered_h = float(answered.get("measured_h") or 0.0)
         if measured_usd <= answered_usd and measured_h <= answered_h:
             return None
-    extension_usd, extension_s, waiting_stage = next_stage_budget(item)
+    extension_usd, extension_s, waiting_stage = next_stage_budget(item, store)
     if extension_usd <= 0 and extension_s <= 0:
         return None
     return {

@@ -101,7 +101,8 @@ class EndToEndFiveStageTests(unittest.TestCase):
                             "runtime_name": "sglang",
                             "license": "apache-2.0",
                             "quantization": "nvfp4",
-                            "rationale": "Fits 1x Spark.",
+                            "source_urls": ["https://huggingface.co/org/e2e-nvfp4"],
+                            "rationale": "NVFP4 weights fit 1x Spark.",
                         }
                     ]
                 },

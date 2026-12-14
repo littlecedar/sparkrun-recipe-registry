@@ -18,6 +18,7 @@ from typing import Any, Callable, Mapping
 from autofactory.benchmarks.decision import run_decision_ladder
 from autofactory.benchmarks.eval_runner import (
     DEFAULT_MAX_TOKENS,
+    parse_needle_depths,
     quality_request_timeout,
     run_eval_suite,
 )
@@ -28,10 +29,14 @@ from autofactory.benchmarks.media import (
     run_media_smoke,
 )
 from autofactory.benchmarks.pooling import run_pooling_ladder
-from autofactory.benchmarks.receipts import MeasuredVerdict, record_verified_receipt
+from autofactory.benchmarks.receipts import (
+    MeasuredVerdict,
+    boot_failure_class,
+    record_verified_receipt,
+)
 from autofactory.benchmarks.throughput import measured_decode_tps, run_throughput_benchmark
 from autofactory.config import FleetConfig, NodeConfig
-from autofactory import gates, repin
+from autofactory import gates, repin, security
 from autofactory.db import FactoryDB
 from autofactory.executor import (
     ArmExecutor,
@@ -48,6 +53,7 @@ from autofactory.models import (
     Gate,
     GateType,
     Item,
+    ItemKind,
     ItemStatus,
     Lease,
     LeasePurpose,
@@ -145,6 +151,7 @@ class PerfStageResult:
     measured: bool = False
     deferred: bool = False
     stale: bool = False
+    origin_run_id: str = ""
     receipt: Receipt | None = None
     verdict: MeasuredVerdict | None = None
     execution: ExecutionResult | None = None
@@ -217,117 +224,18 @@ def _default_benchmark_runner(
         return tp_payload, {}
     decode_tps = measured_decode_tps(tp_payload) or prior_decode_tps
     ev = run_eval_suite(
-        ctx.endpoint, timeout=quality_request_timeout(DEFAULT_MAX_TOKENS, decode_tps)
+        ctx.endpoint,
+        timeout=quality_request_timeout(DEFAULT_MAX_TOKENS, decode_tps),
+        # A deep-context cell is a per-run request (`spec.needle_depths`), never
+        # a code change; absent, the frozen (2048, 8192) ladder is sent.
+        needle_depths=parse_needle_depths(
+            item.spec.get("needle_depths") if isinstance(item.spec, dict) else None
+        ),
     )
     return tp_payload, ev.to_dict()
 
 
-def _linked_measurement(
-    db: FactoryDB,
-    item: Item,
-    group: dict[str, Any],
-    *,
-    receipts_root: Path,
-    actor: str,
-) -> PerfStageResult:
-    """A grouped card's Performance Assessment: the owner's receipts, no boot.
 
-    Grouping exists because several recipes can move onto one identical image
-    pin; measuring it once is the point. The card waits (deferred, no retry
-    spent) until the owner has a measured receipt, and a pin that drifted after
-    linking fails loudly instead of borrowing another pin's evidence.
-    """
-    owner_id = str(group.get("owner") or "").strip()
-    owner = db.get_item(owner_id) if owner_id else None
-    card_pin = repin.pin_of(item)
-    owner_pin = repin.pin_of(owner) if owner is not None else None
-    if (
-        owner is None
-        or repin.pin_key(card_pin) is None
-        or repin.pin_key(card_pin) != repin.pin_key(owner_pin)
-    ):
-        detail = (
-            f"linked owner {owner_id or '?'} is missing or carries a different pin "
-            f"(card {card_pin}, owner {owner_pin})"
-        )
-        db.append_event(
-            "item",
-            item.id,
-            "item.repin_link_broken",
-            actor=actor,
-            payload={"owner": owner_id, "card_pin": card_pin, "owner_pin": owner_pin},
-        )
-        return PerfStageResult(
-            ok=False,
-            item=item,
-            error=repin.LINK_PIN_MISMATCH,
-            detail=detail,
-            exec_status="link_pin_mismatch",
-        )
-    measured = [r for r in db.list_receipts(item_id=owner.id) if r.measured]
-    if not measured and owner.stage in {Stage.DONE, Stage.RETIRED}:
-        # The owner left the board without a measurement: this card can never
-        # borrow one, so say so instead of waiting on a receipt that will not come.
-        db.append_event(
-            "item",
-            item.id,
-            "item.repin_link_orphaned",
-            actor=actor,
-            payload={"owner": owner.id, "owner_stage": owner.stage.value},
-        )
-        return PerfStageResult(
-            ok=False,
-            item=item,
-            error="linked_owner_closed",
-            detail=(
-                f"linked owner {owner.id} left the board at {owner.stage.value} "
-                "without a measured receipt"
-            ),
-            exec_status="linked_owner_closed",
-        )
-    if not measured:
-        return PerfStageResult(
-            ok=True,
-            item=item,
-            deferred=True,
-            error=f"linked to {owner.id}; its measurement is not in yet",
-        )
-    receipt = measured[-1]
-    run_id = db.new_run_id()
-    receipt_dir = receipts_root / item.id / run_id
-    receipt_dir.mkdir(parents=True, exist_ok=True)
-    run = db.create_stage_run(
-        item_id=item.id,
-        stage=Stage.PERFORMANCE_ASSESSMENT,
-        attempt=item.retry_count + 1,
-        runner_kind=RunnerKind.SSH_EXEC,
-        run_id=run_id,
-        log_path=str(receipt_dir / "run.log"),
-        actor=actor,
-    )
-    db.finish_stage_run(
-        run.id,
-        status="succeeded",
-        output={
-            "measured": True,
-            "linked_owner": owner.id,
-            "receipt_id": receipt.id,
-            "deduped": True,
-        },
-        log_path=str(receipt_dir / "receipt.json"),
-        actor=actor,
-    )
-    advanced = db.transition_item(
-        item.id,
-        to_stage=Stage.INCLUSION_ASSESSMENT,
-        to_status=ItemStatus.QUEUED,
-        expected_version=item.version,
-        updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
-        actor=actor,
-        reason=f"linked to {owner.id}: measured receipt {receipt.id} covers this pin",
-    )
-    LOGGER.info("perf: %s linked to %s, reusing receipt %s", item.id, owner.id, receipt.id)
-    return PerfStageResult(ok=True, item=advanced, measured=True, receipt=receipt)
 
 
 def run_perf_stage(
@@ -353,6 +261,22 @@ def run_perf_stage(
     port_prober: Callable[[tuple[NodeConfig, ...], int], list[PortConflict]] | None = None,
 ) -> PerfStageResult:
     """Execute Performance Assessment deterministically for ``item``."""
+    if item.kind is ItemKind.REPIN:
+        # Last gate before a boot: a CVSS>7 security pin with no recorded
+        # authorization never reaches a node.
+        needed = repin.authorization_needed(db, item)
+        if needed is not None:
+            gate = repin.open_security_authorization_gate(
+                db, item, needed[0], needed[1], actor=actor
+            )
+            return PerfStageResult(
+                ok=True,
+                item=db.get_item(item.id) or item,
+                deferred=True,
+                gate=gate,
+                error="security authorization required before boot",
+                detail="CVSS>7 security re-pin has no recorded operator authorization",
+            )
     if not item.recipe_path.strip():
         return PerfStageResult(
             ok=False,
@@ -360,10 +284,6 @@ def run_perf_stage(
             error="missing recipe_path",
             detail="Performance Assessment missing recipe_path",
         )
-
-    group = repin.group_of(item)
-    if group and repin.is_linked(item):
-        return _linked_measurement(db, item, group, receipts_root=receipts_root, actor=actor)
 
     effective_repo = Path(str(item.spec.get("workspace_path") or repo_dir))
     recipe_file = effective_repo / item.recipe_path
@@ -429,6 +349,21 @@ def run_perf_stage(
     lane_kind = infer_lane_kind(item.target_lane)
     measure_kind = measured_lane_kind(lane_kind, runtime_name)
     pin = repin.pin_of(item)
+    # The arm's declared CVEs are verified here, once, before any boot: the
+    # verified block lands on the item so the widened band is what every cell
+    # and the paired baseline record. An unverified claim records the base band.
+    spec = dict(item.spec) if isinstance(item.spec, Mapping) else {}
+    declared = security.declared(spec.get("security"))
+    if declared:
+        verified = security.verify(
+            None if str(db.db_path) == ":memory:" else db.db_path.parent, declared
+        )
+        if verified:
+            spec["security"] = verified
+            db.update_item(
+                item.id, expected_version=item.version, spec=spec, actor=actor
+            )
+            item = db.get_item(item.id) or item
     tolerance = repin.tolerance_pct(item)
 
     prior_decode_tps: float | None = None
@@ -666,6 +601,7 @@ def run_perf_stage(
     boot_verdict = exec_res.watchdog.verdict if exec_res.watchdog is not None else exec_res.status
     ttr_s = exec_res.watchdog.elapsed_s if exec_res.watchdog is not None else None
     resolved = _resolved_pin_text(effective_repo, item.recipe_path)
+    retest = repin.retest_of(item) or {}
     receipt, verdict, _json_path = record_verified_receipt(
         db,
         item_id=item.id,
@@ -674,12 +610,20 @@ def run_perf_stage(
         # A media-lane arm measured as text has no axes by the lane's own rule;
         # every other chat receipt still has to carry a scored contract axis.
         require_quality=(measure_kind == lane_kind),
-        recipe_path=item.recipe_path,
+        # A zz- probe is workspace-only: the receipt names the shipped file it
+        # proves, never the probe path, so the merge job's join finds it.
+        recipe_path=str(retest.get("original") or item.recipe_path),
         hosts=lease.node_ids,
         sparkrun_task_id=exec_res.task_id,
         image_digest=resolved.get("digest", ""),
         model_revision=resolved.get("model_revision", "") or item.model_revision,
         ttr_s=ttr_s,
+        failure_class=boot_failure_class(
+            status=exec_res.status,
+            verdict=exec_res.watchdog.verdict if exec_res.watchdog is not None else "",
+            fatal_line=exec_res.fatal_line,
+            oom_verdict=exec_res.oom_verdict,
+        ),
         boot_verdict=boot_verdict,
         oom_verdict=exec_res.oom_verdict,
         runtime_name=runtime_name,
@@ -689,6 +633,7 @@ def run_perf_stage(
         quality=candidate_ql,
         metrics_status={
             "resolved_pin": resolved,
+            "security": spec.get("security") if isinstance(spec.get("security"), Mapping) else None,
             "pair": (
                 {
                     "design": "abba",
@@ -879,6 +824,7 @@ def run_perf_stage(
             item=db.get_item(item.id) or item,
             measured=False,
             stale=True,
+            origin_run_id=run.id,
             receipt=receipt,
             verdict=verdict,
             execution=exec_res,

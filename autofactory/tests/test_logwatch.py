@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import tempfile
 import time
 import types
@@ -19,7 +20,7 @@ import unittest
 
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind, ItemStatus, Stage, Track
-from autofactory.watch import logs
+from autofactory.watch import logs, repairs
 from autofactory.watch.detectors import (
     Finding,
     log_daemon_signature,
@@ -29,6 +30,7 @@ from autofactory.watch.detectors import (
     suppression_reason,
 )
 from autofactory.watch.handler import run_watch
+from autofactory.watchdog import ANEDA_FATAL_LINES, SERVE_FATAL_RE as fatal_re
 from tests.support import make_test_fleet_config
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "logwatch"
@@ -256,8 +258,7 @@ class _Cfg:
     def __init__(self, root: Path):
         self.app = types.SimpleNamespace(
             resolver=types.SimpleNamespace(
-                turn_cost_usd=5.0, turn_time_s=14400, turn_start=20,
-                turn_growth=1.5, turn_cap=200,
+                turn_cost_usd=5.0, turn_time_s=14400,
             ),
             paths=types.SimpleNamespace(
                 repo_dir=str(root), receipts_dir=root / "receipts", logs_dir=root / "logs"
@@ -436,6 +437,248 @@ class HandlerTests(_DBTestCase):
         self.assertEqual(
             resolver.case_spec(self.db.get_item(second["case_item_id"]))["prior_case"],
             first["case_item_id"],
+        )
+
+
+# One real line per emitter entry. The watchdog, launcher-exit, launcher-refusal,
+# `level=fatal` and rank lines are the plan's own quoted text (or the emitter's
+# literal format); NCCL and CUDA error are the plan's section-4 discriminator.
+_QUOTED_FATAL = (
+    'ts=2026-12-13T06:54:54.037Z level=fatal node=spark-d325 rank=0 src=engine '
+    'event=watchdog.abort timeout_s=120 msg="rank 0 proxy: next_post 7351194"',
+    'ts=2026-12-13T06:54:55.270Z level=info node=spark-d325 rank=0 src=launcher '
+    'event=launcher.log msg="[aneda-launcher] rank 0: a serve process exited (rc 3); '
+    'stopping the rest"',
+    'ts=2026-12-13T05:00:00.000Z level=error node=spark-d325 rank=0 src=launcher '
+    'event=launcher.log msg="aneda-launcher: pinned snapshot /mnt/beegfs/hub is absent; '
+    'refusing to serve another revision"',
+    'ts=2026-12-13T04:47:10.284Z level=fatal node=spark-d325 rank=1 src=engine '
+    'event=fatal msg="engine/cuda.cu:12: CUDA_CHECK(x): CUDA error: invalid argument"',
+    "Traceback (most recent call last):",
+    'ts=2026-12-13T04:47:10.284Z level=info node=spark-d325 rank=2 src=engine '
+    'event=log.line msg="NCCL error: unhandled system error"',
+    'ts=2026-12-13T04:47:10.284Z level=error node=spark-d325 rank=2 src=engine '
+    'event=log.line msg="CUDA error: device-side assert triggered"',
+    'ts=2026-12-13T04:47:10.284Z level=info node=spark-d325 rank=2 src=engine '
+    'event=log.line msg="rank 2 missing from the rendezvous after 600s timeout"',
+)
+
+# Routine progress captured from the same serve: never a death. The three NCCL
+# lines are verbatim from the healthy Inkling-2-Small TP4 vLLM serve log
+# (receipts/item-a040fb100de4/run-cd474141bffe/legs/a1/..._node_0.log:23-24).
+_ROUTINE_PROGRESS = (
+    'ts=2026-12-13T07:51:54.001Z level=info node=spark-d325 rank=0 src=front event=req.done '
+    'id=42 reused=467577 prompt=12 tokens=345',
+    'ts=2026-12-13T07:51:54.002Z level=info node=spark-d325 rank=0 src=engine event=moe.oea '
+    'keep_top=4 prefer_top=12 min_rows=9',
+    'ts=2026-12-13T07:51:54.003Z level=info node=spark-d325 rank=0 src=engine event=turn '
+    'slot=0 n=1',
+    'ts=2026-12-13T07:51:54.004Z level=info node=spark-d325 rank=0 src=engine event=batch '
+    'slot=0 rows=9',
+    'ts=2026-12-13T07:51:54.005Z level=info node=spark-d325 rank=0 src=engine event=prefill '
+    'chunks=3 tokens=16384',
+    'ts=2026-12-13T07:51:54.006Z level=info node=spark-d325 rank=0 src=launcher '
+    'event=launcher.log msg="[aneda-launcher] rank 0: front ready on :8000"',
+)
+
+# The healthy serve's own lines, verbatim from disk: the vLLM TP4 log
+# (receipts/item-a040fb100de4/run-cd474141bffe/legs/a1/..._node_0.log:23-24)
+# and the GLM tensorfold log. The private rank address is masked, as tracked
+# files must not carry one (test_tracked_address_hygiene).
+_VLLM_PROGRESS = (
+    '(Worker pid=335) INFO 12-13 12:30:29 [parallel_state.py:1978] world_size=4 rank=0 '
+    'local_rank=0 distributed_init_method=tcp://<addr>:25000 backend=nccl',
+    '(Worker pid=335) INFO 12-13 12:30:53 [pynccl.py:148] vLLM is using nccl==2.31.2',
+    "[tensorfold] all-gathers up to 1024 KiB over RoCE (rank 1 over roceP2p1s0f0+rocep1s0f0; "
+    "rank 2 over roceP2p1s0f0+rocep1s0f0; rank 3 over roceP2p1s0f0+rocep1s0f0; b12x's "
+    "RoCEnante transport), larger ones over NCCL",
+)
+
+
+class FatalVocabularyTests(unittest.TestCase):
+    def test_every_pattern_matches_a_quoted_fatal_line(self):
+        for entry in ANEDA_FATAL_LINES:
+            with self.subTest(entry.pattern):
+                self.assertTrue(
+                    any(re.search(entry.pattern, line, re.IGNORECASE)
+                        for line in _QUOTED_FATAL),
+                    f"{entry.pattern} ({entry.source}) matches none of the quoted lines",
+                )
+
+    def test_no_pattern_matches_routine_progress(self):
+        for line in _ROUTINE_PROGRESS:
+            with self.subTest(line):
+                self.assertIsNone(logs.fatal_line_match(line))
+                self.assertIsNone(logs.classify(line))
+
+    def test_a_healthy_serve_banner_never_matches(self):
+        for line in _VLLM_PROGRESS:
+            with self.subTest(line):
+                self.assertIsNone(fatal_re.search(line), "composite probe pattern matched")
+                self.assertIsNone(logs.fatal_line_match(line))
+                self.assertIsNone(logs.fatal_line_match(line, runtime="vllm"))
+                self.assertIsNone(logs.classify(line, runtime="vllm"))
+                self.assertIsNone(logs.classify(line, runtime="aneda"))
+
+    def test_a_real_nccl_error_still_matches(self):
+        line = '2026-12-13 12:31:10,000 ERROR [engine.py] NCCL error: unhandled system error'
+        hit = logs.classify(line, runtime="vllm")
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertEqual(hit[0], "EngineStart")
+
+    def test_the_vocabulary_names_its_classes(self):
+        expected = {
+            0: "WatchdogAbort",
+            1: "ServeExited",
+            2: "LauncherRefusal",
+            3: "Fatal",
+            5: "EngineStart",
+            6: "EngineStart",
+        }
+        for index, cls in expected.items():
+            with self.subTest(_QUOTED_FATAL[index]):
+                hit = logs.classify(_QUOTED_FATAL[index])
+                self.assertIsNotNone(hit)
+                assert hit is not None
+                self.assertEqual(hit[0], cls)
+
+    def test_the_rank_rendezvous_line_is_aneda_scoped(self):
+        line = _QUOTED_FATAL[7]
+        self.assertIsNone(logs.classify(line), "unknown runtime must not guess aneda")
+        self.assertIsNone(logs.classify(line, runtime="vllm"))
+        hit = logs.classify(line, runtime="aneda")
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertEqual(hit[0], "EngineStart")
+
+
+class FatalRunDetectorTests(_DBTestCase):
+    LINE = _QUOTED_FATAL[0]
+    PREAMBLE = "boot start\n"
+
+    def _finding(self):
+        item = self.db.create_item(
+            item_id="item-fatal",
+            kind=ItemKind.MODEL,
+            title="Aneda fatal line",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=item.stage,
+            attempt=1,
+            runner_kind="ssh_exec",
+            run_id="run-fatal1",
+        )
+        self.receipt("run-fatal1", text=self.PREAMBLE + self.LINE + "\n")
+        snap = logs.collect(self.ctx(), now=time.time())
+        self.assertIn("run-fatal1", snap["runs"])
+        findings = log_run_fatal({"now": time.time(), "logs": snap, "suppress": False})
+        self.assertEqual(len(findings), 1, findings)
+        return snap, findings[0]
+
+    def test_a_synthetic_watchdog_abort_line_is_a_critical_finding(self):
+        _snap, finding = self._finding()
+        self.assertEqual(finding.severity, "critical")
+        self.assertEqual(finding.evidence["run_id"], "run-fatal1")
+        self.assertEqual(finding.evidence["line"], self.LINE)
+        self.assertEqual(finding.evidence["offset"], len(self.PREAMBLE))
+        self.assertIn("run-fatal1", finding.evidence["artifact"])
+
+
+class FatalRunRepairTests(_DBTestCase):
+    LINE = _QUOTED_FATAL[0]
+
+    def _open_run(self):
+        item = self.db.create_item(
+            item_id="item-fatal",
+            kind=ItemKind.MODEL,
+            title="Aneda fatal line",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        directory = self.receipt(run.id, text="boot start\n" + self.LINE + "\n")
+        (directory / "receipt.json").write_text('{"receipt_id": "rcpt-1"}\n', encoding="utf-8")
+        snap = logs.collect(self.ctx(), now=time.time())
+        findings = log_run_fatal({"now": time.time(), "logs": snap, "suppress": False})
+        self.assertEqual(len(findings), 1, findings)
+        repair_snapshot = {
+            "now": time.time(),
+            "runs": [run.to_dict()],
+            "items": [item.to_dict()],
+            "logs": snap,
+        }
+        return item, run, directory, findings[0], repair_snapshot
+
+    def test_the_run_fails_with_the_line_and_offset_and_is_never_restarted(self):
+        item, run, directory, finding, snap = self._open_run()
+        result = repairs.apply_allowlist(self.db, finding, snap)
+        self.assertTrue(result.applied, result.refusal)
+        failed = self.db.get_stage_run(run.id)
+        self.assertEqual(failed.status, "failed")
+        self.assertEqual(failed.error_class, "watch_fatal_line")
+        self.assertIn(self.LINE, failed.error_detail)
+        self.assertIn(f"+{finding.evidence['offset']}", failed.error_detail)
+        # The repair states the failure; it never dispatches a replacement run.
+        self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
+        receipt = json.loads((directory / "receipt.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["failure_class"], "watchdog_abort")
+        self.assertEqual(receipt["fatal_line"], self.LINE)
+        self.assertEqual(receipt["fatal_offset"], finding.evidence["offset"])
+        # Idempotent: the run is no longer open, so a second pass changes nothing.
+        again = repairs.apply_allowlist(self.db, finding, snap)
+        self.assertFalse(again.applied)
+        self.assertIn("not open", again.refusal)
+        self.assertEqual(self.db.get_stage_run(run.id).error_detail, failed.error_detail)
+        self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
+
+
+class RuntimeScopeTests(_DBTestCase):
+    def _run_with(self, runtime: str, text: str) -> None:
+        item = self.db.create_item(
+            item_id=f"item-{runtime}",
+            kind=ItemKind.MODEL,
+            title=f"{runtime} arm",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            recipe_path=f"recipes/{runtime}.yaml",
+        )
+        recipe = self.root / "recipes" / f"{runtime}.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(f"runtime: {runtime}\n", encoding="utf-8")
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=item.stage,
+            attempt=1,
+            runner_kind="ssh_exec",
+            run_id=f"run-{runtime}",
+        )
+        self.receipt(f"run-{runtime}", text=text)
+
+    def test_a_healthy_vllm_boot_is_not_a_fatal_run(self):
+        self._run_with("vllm", "\n".join(_VLLM_PROGRESS) + "\n")
+        snap = logs.collect(self.ctx(), now=time.time())
+        self.assertEqual(snap["runs"]["run-vllm"]["runtime"], "vllm")
+        self.assertEqual(snap["runs"]["run-vllm"]["signatures"], [])
+        self.assertEqual(
+            log_run_fatal({"now": time.time(), "logs": snap, "suppress": False}), []
+        )
+
+    def test_the_rank_rendezvous_line_only_fires_on_aneda(self):
+        self._run_with("vllm", _QUOTED_FATAL[7] + "\n")
+        self.assertEqual(
+            logs.collect(self.ctx(), now=time.time())["runs"]["run-vllm"]["signatures"], []
+        )
+        self._run_with("aneda", _QUOTED_FATAL[7] + "\n")
+        snap = logs.collect(self.ctx(), now=time.time())
+        self.assertEqual(
+            [sig["exception"] for sig in snap["runs"]["run-aneda"]["signatures"]],
+            ["EngineStart"],
         )
 
 

@@ -9,7 +9,7 @@ model: LiquidAI/d1-Omni-2B-GGUF:Q8_0
 model_revision: 36707287af55fc9ab03e34bda6a6cc82075499b1
 runtime: llama-cpp
 max_nodes: 1
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
 # The audio/vision projector the decision endpoint loads media through; sparkrun resolves it beside
 # the weights and injects `--mmproj`. Q8_0 matches the quantised body — the projector is the
 # 0.33 GB tier of the same release.
@@ -57,7 +57,10 @@ defaults:
   # One decision is one prefill batch; the card's run line uses 8192-token batches and a picture or
   # a clip may take up to half of `-ub`.
   ctx_size: 8192
-  parallel: 1
+  # Ten slots for the C10 bar; `--kv-unified` below keeps the 8192-token window whole instead of
+  # dividing it ten ways. The d1 path serialises anyway (`no_batching = is_lfm3_d1()`), so the
+  # extra slots queue, never batch.
+  parallel: 10
   n_gpu_layers: 999
 command: >
   llama-server -hf {model}
@@ -68,6 +71,7 @@ command: >
   -b 8192
   -ub 8192
   -np {parallel}
+  --kv-unified
   --n-gpu-layers {n_gpu_layers}
   --no-webui
   --load-mode none

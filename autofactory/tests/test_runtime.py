@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -10,7 +12,12 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from autofactory.config import OmpConfig, OmpStageBudget, SchedulerConfig
+from autofactory.config import (
+    OmpConfig,
+    OmpStageBudget,
+    SchedulerConfig,
+    SelfDeployConfig,
+)
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult
 from autofactory.fleet import ClaimReconciliationResult, LauncherStopResult, ReapResult
@@ -21,13 +28,14 @@ from autofactory.models import (
     GateStatus,
     GateType,
     ItemKind,
+    ItemSource,
     ItemStatus,
     LeasePurpose,
     RunnerKind,
     Stage,
     Track,
 )
-from autofactory.omp_runner import OmpRunner
+from autofactory.omp_runner import DEFAULT_STAGE_SPECS, OmpRunner
 from autofactory.pipeline.discovery import DiscoverySweepResult
 from autofactory.pipeline.perf import PerfStageResult, run_perf_stage
 from autofactory.pipeline.support import PAUSE_REQUEUE_REASON
@@ -41,7 +49,11 @@ from autofactory.runtime import (
 )
 from autofactory.ssh import SSHResult
 from autofactory.scheduler import DispatchPaused
+from autofactory.selfdeploy import DeployLaunch
 from tests.support import FakeSSHTransport, make_test_fleet_config
+
+DEPLOYED = "a" * 40
+MAIN = "b" * 40
 
 
 def _cfg(
@@ -61,7 +73,12 @@ def _cfg(
     omp = OmpConfig(
         binary="omp",
         default_model=model,
-        stages={"fit": OmpStageBudget(model=model, max_cost_usd=0.25, max_time_s=42)},
+        stages={
+            "fit": OmpStageBudget(model=model, max_cost_usd=0.25, max_time_s=42),
+            "discovery_review": OmpStageBudget(
+                model="@task", max_cost_usd=0.50, max_time_s=600
+            ),
+        },
     )
     app = SimpleNamespace(
         paths=paths,
@@ -120,9 +137,10 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(info.needs_container_build)
         self.assertEqual(info.details["container_build"], block)
     def test_scheduled_discovery_is_the_single_driver(self) -> None:
-        self.assertIsNone(
-            self.rt._background.maintenance_fn,
-            "the legacy discovery interval must not run a second sweep",
+        # The interval hook only re-materialises inherited budgets; the legacy
+        # discovery sweep must not run a second time from it.
+        self.assertEqual(
+            self.rt._background.maintenance_fn.__name__, "_budget_maintenance"
         )
         self.assertIsNotNone(self.rt._background.scheduled_fn)
         task = self.db.get_scheduled_task("discovery")
@@ -182,6 +200,80 @@ class RuntimeTests(unittest.TestCase):
         restarted = self._restarted()
         self.assertEqual(restarted.startup_recovery(), [])
         self.assertTrue(restarted.scheduler.paused)
+
+    def _reconcile_runtime(self, calls: list) -> tuple[FactoryRuntime, Path]:
+        """A restarted runtime whose forced self-deploy starts a stub launcher."""
+        script = self.tmp / "bin" / "autofactory-deploy"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+        def launcher(argv, unit):
+            calls.append((list(argv), unit))
+            return DeployLaunch(unit=unit, started=True)
+
+        rt = self._restarted()
+        rt.scheduled_context = replace(
+            rt.scheduled_context,
+            deploy_runner=launcher,
+            self_deploy=SelfDeployConfig(deploy_script=str(script)),
+        )
+        return rt, script
+
+    def _stale_record_events(self) -> list:
+        return self.db.list_recent_events(
+            entity_type="deploy",
+            entity_id="startup-reconcile",
+            event_type="deploy.record_stale",
+        )
+
+    def test_startup_reconciles_a_stale_deploy_record(self) -> None:
+        state_dir = Path(self.cfg.app.paths.state_dir)
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "deploy-state.json").write_text(
+            json.dumps(
+                {"deployed_head": DEPLOYED, "recorded_at": "2026-12-14T05:00:00Z"}
+            ),
+            encoding="utf-8",
+        )
+        (state_dir / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": MAIN, "checked_at": "2026-12-14T05:30:00Z"}),
+            encoding="utf-8",
+        )
+        calls: list = []
+        with mock.patch("autofactory.runtime.code_identity", return_value=MAIN):
+            restarted, script = self._reconcile_runtime(calls)
+            restarted.startup_recovery()
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], [str(script), "--apply"])
+        events = self._stale_record_events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["running_head"], MAIN)
+        self.assertEqual(events[0].payload["recorded_head"], DEPLOYED)
+        self.assertIn("cached origin/main", events[0].payload["reason"])
+
+    def test_startup_leaves_a_fresh_unpaused_pair_alone(self) -> None:
+        self.rt.scheduler.resume(actor="operator", reason="fleet window open")
+        state_dir = Path(self.cfg.app.paths.state_dir)
+        (state_dir / "deploy-state.json").write_text(
+            json.dumps(
+                {"deployed_head": MAIN, "recorded_at": "2026-12-14T05:00:00Z"}
+            ),
+            encoding="utf-8",
+        )
+        (state_dir / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": MAIN, "checked_at": "2026-12-14T05:30:00Z"}),
+            encoding="utf-8",
+        )
+        calls: list = []
+        with mock.patch("autofactory.runtime.code_identity", return_value=MAIN):
+            restarted, _script = self._reconcile_runtime(calls)
+            restarted.startup_recovery()
+
+        self.assertEqual(calls, [])
+        self.assertEqual(self._stale_record_events(), [])
+        self.assertFalse(restarted.scheduler.paused)
+        self.assertFalse(restarted.scheduler.persisted_state()["paused"])
 
     def test_startup_makes_the_deploy_check_due_under_the_new_build(self) -> None:
         # The card must not keep reporting a pre-deploy verdict until the hour
@@ -584,16 +676,20 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
     def test_stale_conflict_error_never_settles_over_the_newer_run(self) -> None:
-        """A vN handler's CAS conflict must not preempt the vN+2 dispatch."""
+        """A vN handler's CAS conflict must not preempt the live newer dispatch."""
         item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        bumped = self.db.update_item(
+            item.id, expected_version=item.version, retry_count=1
+        )
+        newer_run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
 
         def stale_requeue(_it):
-            # The newer dispatch advanced the item twice while this turn ran.
-            bumped = self.db.update_item(
-                item.id, expected_version=item.version, retry_count=1
-            )
-            self.db.update_item(item.id, expected_version=bumped.version, retry_count=2)
-            raise ConflictError("CAS version mismatch on item: expected 2, actual 4")
+            raise ConflictError("CAS version mismatch on item")
 
         with mock.patch.object(self.rt, "_run_triage_turn") as turn:
             self.rt._run_guarded(stale_requeue, item)
@@ -603,10 +699,13 @@ class RuntimeTests(unittest.TestCase):
             (updated.stage, updated.status),
             (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.RUNNING),
         )
-        self.assertEqual(updated.version, item.version + 2)
+        self.assertEqual(updated.version, bumped.version)
+        self.assertEqual(self.db.get_stage_run(newer_run.id).finished_at, "")
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertFalse(self._events(item.id, "item.stale_turn_requeued"))
 
     def test_perf_requeue_conflict_returns_a_stale_result_and_never_requeues(self) -> None:
+        """perf.py's own stale retry result still settles as a requeue, not a strand."""
         root = self.tmp / "repo"
         recipe_rel = "recipes/explore/arm.yaml"
         (root / recipe_rel).parent.mkdir(parents=True)
@@ -657,10 +756,53 @@ class RuntimeTests(unittest.TestCase):
             )
         self.assertTrue(res.stale)
         self.assertFalse(res.deferred)
-        self.assertEqual(self.db.get_item(item.id).version, item.version + 2)
         with mock.patch.object(self.rt, "_begin_troubleshooting") as begin:
             self.rt._settle(item, res)
             begin.assert_not_called()
+        updated = self.db.get_item(item.id)
+        self.assertEqual(
+            (updated.stage, updated.status),
+            (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.QUEUED),
+        )
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertFalse(
+            [
+                run
+                for run in self.db.list_stage_runs(item_id=item.id)
+                if not run.finished_at
+            ]
+        )
+        self.assertEqual(len(self._events(item.id, "item.stale_turn_requeued")), 1)
+
+    def test_mid_turn_budget_write_requeues_the_stale_perf_turn(self) -> None:
+        """A spec write mid-turn bumps the version; the turn must not strand."""
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+
+        def budget_write_then_conflict(it):
+            self.db.set_item_budget(
+                it.id,
+                allowed_h=2.0,
+                allowed_usd=5.0,
+                actor="operator",
+                note="mid-turn",
+            )
+            # The handler's final write still carries the dispatched version.
+            self.db.update_item(it.id, expected_version=it.version, retry_count=1)
+
+        self.rt._run_guarded(budget_write_then_conflict, item)
+        updated = self.db.get_item(item.id)
+        self.assertEqual(
+            (updated.stage, updated.status),
+            (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.QUEUED),
+        )
+        self.assertEqual(updated.version, item.version + 2)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(self.db.list_active_leases(), [])
+        events = self._events(item.id, "item.stale_turn_requeued")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["dispatched_version"], item.version)
+        self.assertEqual(events[0].payload["current_version"], item.version + 1)
 
     def test_perf_max_retries_version_bump_still_enters_troubleshooting(self) -> None:
         """perf.py's max-retries branch bumps the version; _settle must still fail the item."""
@@ -1984,7 +2126,7 @@ class RuntimeTests(unittest.TestCase):
         with mock.patch("autofactory.runtime.run_inclusion_assessment") as assess:
             self.rt.handle_inclusion(item)
             assess.assert_called_once()
-            self.assertFalse(assess.call_args.kwargs["retest_allowed"])
+            self.assertEqual(assess.call_args.kwargs["retest_allowance"], 1)
         self.assertNotEqual(self.db.get_item(item.id).stage, Stage.PERFORMANCE_ASSESSMENT)
 
     def test_dispatch_is_capped_by_the_resolved_global(self) -> None:
@@ -2061,17 +2203,163 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(out["queued"])
         self.assertTrue(out["run_id"].startswith("disc-"))
         self.assertEqual(out["focus_hint"], "nvfp4")
-        pool.submit.assert_called_once_with(self.rt._discovery_guarded, out["run_id"], "nvfp4")
+        pool.submit.assert_called_once_with(
+            self.rt._discovery_guarded, out["run_id"], "nvfp4", "sweep", []
+        )
         events = self.db.list_events(entity_type="discovery", entity_id=out["run_id"])
         self.assertEqual([e.event_type for e in events], ["discovery.queued"])
         self.assertEqual(events[0].id, out["event_id"])
         self.assertEqual(events[0].payload["focus_hint"], "nvfp4")
 
-    def test_omp_runner_applies_budgets_and_per_stage_model_roles(self) -> None:
+    def _discovery_card(self):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="review me",
+            stage=Stage.DISCOVERY,
+            status=ItemStatus.QUEUED,
+            source=ItemSource.DISCOVERY,
+            spec={
+                "source": "discovery",
+                "rationale": "why it was proposed",
+                "source_urls": ["https://example.test/model"],
+            },
+        )
+
+    def test_review_request_claims_the_card_and_submits_one_worker(self) -> None:
+        card = self._discovery_card()
+        with mock.patch.object(self.rt, "_pool") as pool:
+            out = self.rt.request_discovery_review(card.id, "does it fit?", actor="alice")
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["review_ready"])
+        self.assertEqual(out["item_id"], card.id)
+        pool.submit.assert_called_once()
+        submitted = pool.submit.call_args.args
+        self.assertEqual(submitted[0].__name__, "_discovery_review_guarded")
+        self.assertEqual(submitted[1].id, card.id)
+        self.assertEqual(submitted[2:], ("does it fit?", "alice"))
+        updated = self.db.get_item(card.id)
+        request = updated.spec["review_request"]
+        self.assertEqual(request["state"], "running")
+        self.assertEqual(request["requested_by"], "alice")
+        events = self.db.list_recent_events(
+            entity_type="item", event_type="discovery.review_requested", limit=5
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["requested_by"], "alice")
+        self.assertEqual(events[0].payload["context"], "does it fit?")
+
+    def test_second_request_while_a_review_runs_is_refused_by_the_claim(self) -> None:
+        card = self._discovery_card()
+        with mock.patch.object(self.rt, "_pool"):
+            self.rt.request_discovery_review(card.id, actor="alice")
+            with self.assertRaises(ValueError) as ctx:
+                self.rt.request_discovery_review(card.id, actor="bob")
+        message = str(ctx.exception)
+        self.assertIn("alice", message)
+        self.assertIn("still running", message)
+        self.assertEqual(
+            self.db.get_item(card.id).spec["review_request"]["requested_by"], "alice"
+        )
+
+    def test_a_claim_past_the_time_cap_plus_five_minutes_does_not_wedge_the_card(self) -> None:
+        card = self._discovery_card()
+        spec = dict(card.spec)
+        spec["review_request"] = {
+            "state": "running",
+            "requested_by": "bob",
+            "requested_at": "2020-01-01T00:00:00Z",
+            "verdict": None,
+            "reason": "",
+            "error": "",
+            "count": 2,
+        }
+        self.db.update_item(card.id, spec=spec, actor="test")
+        card = self.db.get_item(card.id)
+        with mock.patch.object(self.rt, "_pool") as pool:
+            out = self.rt.request_discovery_review(card.id, actor="alice")
+        self.assertTrue(out["ok"])
+        pool.submit.assert_called_once()
+        request = self.db.get_item(card.id).spec["review_request"]
+        self.assertEqual(request["requested_by"], "alice")
+        self.assertEqual(request["count"], 2)
+
+    def test_a_scheduler_tick_never_reviews_a_queued_discovery_card(self) -> None:
+        card = self._discovery_card()
+        self.rt.scheduler.resume(actor="operator", reason="test")
+        with mock.patch.object(self.rt.omp, "run_stage") as run:
+            self.rt.scheduler.tick()
+        run.assert_not_called()
+        self.assertEqual(self.db.list_stage_runs(item_id=card.id), [])
+        self.assertNotIn("review_request", self.db.get_item(card.id).spec)
+
+    def test_orphan_sweep_skips_a_discovery_review_but_closes_a_stale_fit_run(self) -> None:
+        card = self._discovery_card()
+        review_run = self.db.create_stage_run(
+            item_id=card.id, stage=Stage.DISCOVERY, attempt=1, runner_kind=RunnerKind.OMP
+        )
+        fit_item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="stale fit",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        fit_run = self.db.create_stage_run(
+            item_id=fit_item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        closed = self.rt.finish_orphan_stage_runs(min_age_s=0.0)
+        self.assertIn(fit_run.id, closed)
+        self.assertNotIn(review_run.id, closed)
+        self.assertEqual(self.db.get_stage_run(review_run.id).finished_at, "")
+        self.assertTrue(self.db.get_stage_run(fit_run.id).finished_at)
+
+    def test_a_failed_budget_push_down_is_retried_on_the_next_tick(self) -> None:
+        from autofactory import budgets as budgets_mod
+        import autofactory.runtime as runtime_mod
+
+        calls: list[int] = []
+        real = budgets_mod.apply_levels
+
+        def flaky(db, store, **kwargs):
+            calls.append(1)
+            if len(calls) < 3:
+                raise RuntimeError("database is locked")
+            return real(db, store, **kwargs)
+
+        with mock.patch.object(
+            runtime_mod.budgets_mod, "apply_levels", side_effect=flaky
+        ):
+            self.rt.budget_store.update({"total_usd": 5.0})
+            revision = self.rt.budget_store.revision()
+            # The write stands; its cascade failed and the revision is unapplied.
+            self.assertEqual(self.rt.budget_store.document()["total_usd"], 5.0)
+            self.assertNotEqual(self.rt._last_budget_revision, revision)
+            self.rt._budget_maintenance()  # second failure: recorded, still unapplied
+            self.assertNotEqual(self.rt._last_budget_revision, revision)
+            self.rt._budget_maintenance()  # third attempt applies
+            self.assertEqual(self.rt._last_budget_revision, revision)
+        self.assertEqual(len(calls), 3)
+        failures = [
+            event
+            for event in self.db.list_events(
+                entity_type="budget", entity_id="document", limit=50
+            )
+            if event.event_type == "budget.pushdown_failed"
+        ]
+        self.assertEqual(len(failures), 2)
+        self.assertEqual(failures[-1].payload["revision"], revision)
+
+    def test_omp_runner_applies_model_roles_and_resolves_ceilings_live(self) -> None:
         runner = build_omp_runner(self.cfg)
         self.assertIsInstance(runner, OmpRunner)
-        self.assertEqual(runner._specs["fit"].max_cost_usd, 0.25)
-        self.assertEqual(runner._specs["fit"].max_time_s, 42)
+        # Ceilings are not baked in at start: they resolve from the store per turn.
+        self.assertEqual(runner._specs["fit"].max_cost_usd, DEFAULT_STAGE_SPECS["fit"].max_cost_usd)
+        # The runtime's store carries the config pair as the seeded step row.
+        self.assertEqual(runner.ceiling_for("fit")[0], DEFAULT_STAGE_SPECS["fit"].max_cost_usd)
+        runner.budget_store = self.rt.budget_store
+        self.assertEqual(runner.ceiling_for("fit"), (0.25, 42))
         # `omp --model @role` is accepted by the installed binary; keep it.
         self.assertEqual(runner._model, "@task")
         self.assertEqual(runner._specs["fit"].model, "@task")

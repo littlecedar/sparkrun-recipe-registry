@@ -11,7 +11,7 @@ pairs scored) and the request contract differs per mode — a plain
 form and ``/v2/embed`` apply the checkpoint's own instruction
 (``recipes/embed/README.md`` §Serving the encoder correctly).
 
-Nothing is measured here.  ``tools/pooling-bench.py`` is the instrument: it owns
+Nothing is measured here.  ``plugins/tools/pooling-bench.py`` is the instrument: it owns
 the request shapes, the correctness checks a 200 OK cannot satisfy, and the
 receipts the embed/rerank lanes publish.  This module is the adapter that lets a
 *profile* ask sparkrun to run it, so a pooling sweep gets what every other lane
@@ -40,6 +40,21 @@ sparkrun::
       enabled:
         pooling_bench_framework: true
 
+The instrument and its ``synthetic_png.py`` fixture live beside this file in
+``plugins/tools/`` and are resolved package-first.  That placement is what makes
+a managed ``sparkrun plugins add`` install work: the engine copies the plugin's
+``source`` directory recursively (``core/plugin_store.py``:222-224), so
+``plugins/tools/`` ships inside the payload under
+``payload/sparkrun_recipe_registry_plugins/tools/``.  The root
+``tools/pooling-bench.py`` and ``tools/synthetic_png.py`` paths are thin
+wrappers over the same files, kept for the docs and the existing callers.
+
+Layout options, for the record: (a) ship the instrument under ``plugins/tools/``
+and resolve it package-first — chosen; (b) widen ``plugin.toml`` ``source`` to
+the repo root so the whole tree is copied — rejected, the copy would carry
+every recipe; (c) leave the manifest alone and rely on the named prerequisite
+refusal — retained as the fallback for a payload trimmed of ``tools/``.
+
 Installed integrations are loaded only by the ``sparkrun benchmark`` process
 (the head that drives the sweep), never onto the serving nodes.  Re-run the
 install after ``sparkrun update``: a git-channel update reinstalls the tool and
@@ -67,11 +82,18 @@ from sparkrun.core.benchmark_profiles import BenchmarkError
 #: without it (``core/registration.py``: "missing API declaration").
 SPARKRUN_PLUGIN_API_VERSION = 1
 
-#: The instrument, resolved from this file's sibling ``tools/`` directory.  The
-#: plugin is a thin adapter, so shipping one without the other means the
-#: editable install left this clone — not a supported state, and
+#: The instrument.  Resolved package-first: a managed ``sparkrun plugins add``
+#: payload copies ``plugins/`` recursively, so ``plugins/tools/pooling-bench.py``
+#: ships beside this module and is the first candidate.  The checkout fallback
+#: is the root wrapper at ``tools/pooling-bench.py``.  The plugin is a thin
+#: adapter, so a payload trimmed of either file is not a supported state, and
 #: ``check_prerequisites`` says so by name before anything is launched.
-INSTRUMENT = Path(__file__).resolve().parent.parent / "tools" / "pooling-bench.py"
+_PLUGIN_DIR = Path(__file__).resolve().parent
+_INSTRUMENT_CANDIDATES = (
+    _PLUGIN_DIR / "tools" / "pooling-bench.py",
+    _PLUGIN_DIR.parent / "tools" / "pooling-bench.py",
+)
+INSTRUMENT = next((path for path in _INSTRUMENT_CANDIDATES if path.is_file()), _INSTRUMENT_CANDIDATES[0])
 
 KINDS = ("embed", "rerank")
 
@@ -138,7 +160,7 @@ def _format_cell(value: Any, column: ProgressColumn) -> str:
 
 
 class PoolingBenchFramework(BenchmarkingPlugin):
-    """Drives ``tools/pooling-bench.py`` — the pooling lanes' measurement instrument."""
+    """Drives ``plugins/tools/pooling-bench.py`` — the pooling lanes' measurement instrument."""
 
     framework_name = "pooling-bench"
     categories = ("pooling",)
@@ -156,7 +178,13 @@ class PoolingBenchFramework(BenchmarkingPlugin):
     def check_prerequisites(self) -> list[str]:
         if INSTRUMENT.is_file():
             return []
-        return [f"{INSTRUMENT} is missing — install plugins/ editable from this clone (`uv pip install -e <clone>/plugins`)"]
+        searched = ", ".join(str(path) for path in _INSTRUMENT_CANDIDATES)
+        return [
+            f"pooling-bench.py is missing next to this plugin (looked for {searched}). "
+            "A managed payload must ship plugins/tools/; to run pooling lanes from a "
+            "checkout install it editable instead: `uv pip install -e <clone>/plugins` "
+            "with `--config-settings editable_mode=compat`"
+        ]
 
     # --- Task list ---------------------------------------------------------
 
@@ -230,7 +258,7 @@ class PoolingBenchFramework(BenchmarkingPlugin):
         args: dict[str, Any],
         result_file: str | None = None,
     ) -> list[str]:
-        """Render ``python3 tools/pooling-bench.py <kind> --base-url ... --json-out ...``.
+        """Render ``python3 plugins/tools/pooling-bench.py <kind> --base-url ... --json-out ...``.
 
         ``target_url`` arrives with sparkrun's ``/v1`` suffix
         (``api/_benchmark.py`` builds ``http://host:port/v1``); the instrument

@@ -39,7 +39,7 @@ export RUNTIME_DIR="${PHONON_RUNTIME_DIR:-${CACHEDIR}/phonon}"
 export VENV_DIR="${RUNTIME_DIR}/venv"
 export MODEL_DIR="${RUNTIME_DIR}/model"
 export MODEL_REPO="/cache/huggingface/hub/models--gradium--phonon-31m-en"
-export REVISION="${PHONON_REVISION:-}"
+export REVISION="${PHONON_REVISION:-${SPARKRUN_MODEL_REVISION:-}}"
 export PTTS_REQ="${PHONON_PTTS_REQ:-ptts==0.4.1}"
 export USER_UID="$(stat -c '%u' /cache/runtime)"
 export USER_GID="$(stat -c '%g' /cache/runtime)"
@@ -73,11 +73,12 @@ log "${MOD_NAME} - ${MOD_DESCRIPTION}"
 if [[ -e "${MOD_DIR}/server.py" ]]; then log "gate OK: server.py"; else log "gate MISSING: server.py"; exit 1; fi
 if [[ -d "${MODEL_REPO}" ]]; then log "gate OK: ${MODEL_REPO}"; else log "gate MISSING: ${MODEL_REPO}"; exit 1; fi
 
-# Resolve the revision: an explicit env wins, else the single staged snapshot.
+# Resolve the revision: an explicit env wins, then the engine-exported recipe
+# pin, else the single staged snapshot.
 if [[ -z "${REVISION}" ]]; then
   snapshots=("${MODEL_REPO}"/snapshots/*/)
   if [[ ${#snapshots[@]} -ne 1 ]]; then
-    log "gate FAILED: expected exactly one staged snapshot, found ${#snapshots[@]}; set PHONON_REVISION"
+    log "gate FAILED: expected exactly one staged snapshot, found ${#snapshots[@]}; set PHONON_REVISION or SPARKRUN_MODEL_REVISION"
     exit 1
   fi
   REVISION="$(basename "${snapshots[0]}")"
