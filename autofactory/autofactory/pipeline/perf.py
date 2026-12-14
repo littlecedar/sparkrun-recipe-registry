@@ -29,7 +29,11 @@ from autofactory.benchmarks.media import (
     run_media_smoke,
 )
 from autofactory.benchmarks.pooling import run_pooling_ladder
-from autofactory.benchmarks.receipts import MeasuredVerdict, record_verified_receipt
+from autofactory.benchmarks.receipts import (
+    MeasuredVerdict,
+    boot_failure_class,
+    record_verified_receipt,
+)
 from autofactory.benchmarks.throughput import measured_decode_tps, run_throughput_benchmark
 from autofactory.config import FleetConfig, NodeConfig
 from autofactory import gates, repin, security
@@ -49,6 +53,7 @@ from autofactory.models import (
     Gate,
     GateType,
     Item,
+    ItemKind,
     ItemStatus,
     Lease,
     LeasePurpose,
@@ -208,6 +213,10 @@ def _default_benchmark_runner(
         # Explicit perf-stage budget: the 4x5 chat ladder can exceed 30 minutes on an
         # arm whose n-gram table is read from disk each step. Under the 7200 s lease.
         timeout=4800.0,
+        # A repin A/B probe compares pin digests on an arm that may deliberately
+        # serve one slot; the waived ladder records the limit in its detail
+        # instead of refusing before launch. Non-repin cards keep the refusal.
+        allow_few_slots=repin.pin_of(item) is not None,
     )
     tp_payload = tp.to_dict()
     # The token budget is fixed; the deadline follows this arm's own measured
@@ -256,6 +265,22 @@ def run_perf_stage(
     port_prober: Callable[[tuple[NodeConfig, ...], int], list[PortConflict]] | None = None,
 ) -> PerfStageResult:
     """Execute Performance Assessment deterministically for ``item``."""
+    if item.kind is ItemKind.REPIN:
+        # Last gate before a boot: a CVSS>7 security pin with no recorded
+        # authorization never reaches a node.
+        needed = repin.authorization_needed(db, item)
+        if needed is not None:
+            gate = repin.open_security_authorization_gate(
+                db, item, needed[0], needed[1], actor=actor
+            )
+            return PerfStageResult(
+                ok=True,
+                item=db.get_item(item.id) or item,
+                deferred=True,
+                gate=gate,
+                error="security authorization required before boot",
+                detail="CVSS>7 security re-pin has no recorded operator authorization",
+            )
     if not item.recipe_path.strip():
         return PerfStageResult(
             ok=False,
@@ -597,6 +622,12 @@ def run_perf_stage(
         image_digest=resolved.get("digest", ""),
         model_revision=resolved.get("model_revision", "") or item.model_revision,
         ttr_s=ttr_s,
+        failure_class=boot_failure_class(
+            status=exec_res.status,
+            verdict=exec_res.watchdog.verdict if exec_res.watchdog is not None else "",
+            fatal_line=exec_res.fatal_line,
+            oom_verdict=exec_res.oom_verdict,
+        ),
         boot_verdict=boot_verdict,
         oom_verdict=exec_res.oom_verdict,
         runtime_name=runtime_name,

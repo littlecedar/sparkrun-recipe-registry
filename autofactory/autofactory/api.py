@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -10,13 +11,14 @@ import logging
 import os
 import re
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, gates, gc, roles, spend
+from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, failure_classes, gates, gc, repin, repin_ingest, resolver, roles, spend
 from autofactory import fenceworkload
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
@@ -420,9 +422,12 @@ class FactoryAPI:
         log_path: Path | None = None,
         health_provider: Callable[..., dict[str, Any]] | None = None,
         state_dir: Path | None = None,
+        schedules_dir: Path | None = None,
+        time_zone: str = "America/Detroit",
         budget_store: budgets.BudgetStore | None = None,
         roles_store: roles.RolesStore | None = None,
         budgets_configured: bool = False,
+        factory_config: Any = None,
         gc_runner: Callable[[bool], dict[str, Any]] | None = None,
         gap_cutover: Callable[[str], dict[str, Any]] | None = None,
         watch_runner: Callable[..., Any] | None = None,
@@ -435,13 +440,21 @@ class FactoryAPI:
         self._discovery_trigger = discovery_trigger
         self._review_trigger = review_trigger
         self._health_provider = health_provider
+        # Tick-refreshed board snapshot: GET /api/graph and the unscoped
+        # GET /api/gates serve one published dict; only the scheduler tick (or
+        # a cold cache) rebuilds it, never a request on TTL expiry.
+        self._board_lock = threading.Lock()
+        self._board_snap: dict[str, Any] | None = None
         self._gc_runner = gc_runner
         self._gap_cutover = gap_cutover
         self._watch_runner = watch_runner
         self._watch_escalator = watch_escalator
+        self._factory_config = factory_config
         self.repo_dir = repo_dir
         self.log_path = log_path
         self.state_dir = Path(state_dir) if state_dir is not None else None
+        self.schedules_dir = Path(schedules_dir) if schedules_dir is not None else None
+        self.time_zone = str(time_zone or "America/Detroit")
         if budget_store is None:
             base = self.state_dir
             if base is None and str(db.db_path) != ":memory:":
@@ -460,6 +473,16 @@ class FactoryAPI:
         if getattr(db, "item_budget_provider", None) is None:
             db.item_budget_provider = lambda track: self.budget_store.card_default(track)
         self.worktree = health.worktree_status(repo_dir)
+
+    def _resolver_enabled(self) -> bool:
+        """The live resolver kill switch; on when this process has no policy store."""
+        store = getattr(self.scheduler, "autonomy", None) if self.scheduler is not None else None
+        if store is None:
+            return True
+        try:
+            return bool(store.resolver())
+        except Exception:  # noqa: BLE001 - a broken switch must refuse, as the sweep does
+            return False
 
     def _discovery_sources_path(self) -> Path:
         state_dir = self.state_dir or self.db.db_path.parent
@@ -594,7 +617,7 @@ class FactoryAPI:
         data = body or {}
 
         try:
-            return self._dispatch(method.upper(), path, qs, data, headers)
+            response = self._dispatch(method.upper(), path, qs, data, headers)
         except NotFoundError as exc:
             return APIResponse(404, {"error": "not_found", "detail": str(exc)})
         except (ConflictError, CycleError, LeasePolicyError) as exc:
@@ -611,6 +634,19 @@ class FactoryAPI:
         except Exception as exc:
             logging.getLogger(__name__).exception("unhandled API error: %s %s", method, path)
             return APIResponse(500, {"error": "internal_error", "detail": f"{type(exc).__name__}: {exc}"})
+
+        if method.upper() not in {"GET", "HEAD", "OPTIONS"} and response.status < 400:
+            # Writes are rare; rebuild the published snapshot before replying so
+            # the redirect's board read sees the decision without a request-thread
+            # rebuild. GETs stay plain dict reads.
+            try:
+                self.refresh_board_snapshot()
+            except Exception:  # noqa: BLE001 - a derived cache must never fail a committed write
+                logging.getLogger(__name__).exception(
+                    "board snapshot refresh failed after %s %s", method, path
+                )
+                self.invalidate_board_snapshot()
+        return response
 
     def _gate_payload(
         self,
@@ -788,6 +824,7 @@ class FactoryAPI:
         class_filter: str | None,
         active: bool,
         include_resolved: bool,
+        cache: dict[str, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         enriched: list[dict[str, Any]] = []
         totals_by_item: dict[str, dict[str, Any]] = {}
@@ -855,17 +892,21 @@ class FactoryAPI:
                 continue
             if gate.id in dead_ids:
                 continue
-            totals = totals_by_item.get(gate.item_id)
-            if totals is None and first_row.get(gate.item_id) != gate.id:
-                item = items.get(gate.item_id) or self.db.get_item(gate.item_id)
-                if item is not None:
-                    totals = estimates.item_totals(self.db, item)
-                    totals.pop("budget_usd", None)  # a reused cache never had one
-            payload = self._gate_payload(
-                gate,
-                totals=totals,
-                queue_provider=shared_queue,
-            )
+            cached_payload = None if cache is None else cache.get(gate.id)
+            if cached_payload is not None:
+                payload = copy.deepcopy(cached_payload)
+            else:
+                totals = totals_by_item.get(gate.item_id)
+                if totals is None and first_row.get(gate.item_id) != gate.id:
+                    item = items.get(gate.item_id) or self.db.get_item(gate.item_id)
+                    if item is not None:
+                        totals = estimates.item_totals(self.db, item)
+                        totals.pop("budget_usd", None)  # a reused cache never had one
+                payload = self._gate_payload(
+                    gate,
+                    totals=totals,
+                    queue_provider=shared_queue,
+                )
             totals_by_item.setdefault(
                 gate.item_id,
                 {
@@ -1177,6 +1218,12 @@ class FactoryAPI:
                         "an item admitted at `verifying` needs "
                         "spec.support.verification_boot with a recipe_path or legs"
                     )
+            if ItemKind(data.get("kind", "model")) is ItemKind.REPIN:
+                trigger_code = repin.trigger_error(spec_payload)
+                if trigger_code:
+                    raise ValueError(
+                        f"a re-pin item needs a trigger: {repin.trigger_detail(trigger_code)}"
+                    )
             item = self.db.create_item(
                 kind=ItemKind(data.get("kind", "model")),
                 title=str(data["title"]),
@@ -1199,6 +1246,57 @@ class FactoryAPI:
                 actor=str(data.get("actor", "operator")),
             )
             return APIResponse(201, {"item": item.to_dict()})
+
+        if method == "POST" and path == "/api/repin/propose":
+            kind = str(data.get("kind") or "operator").strip().lower()
+            ref = data.get("ref")
+            refs = [str(r).strip() for r in ref] if isinstance(ref, list) else [str(ref or "").strip()]
+            pin = {
+                "field": str(data.get("field") or "container").strip(),
+                "from": str(data.get("from") or "").strip(),
+                "to": str(data.get("to") or "").strip(),
+            }
+            spec = {
+                "repin": {
+                    "pin": pin,
+                    "trigger": {
+                        "kind": kind,
+                        "ref": refs[0] if len(refs) == 1 else [r for r in refs if r],
+                        "reason": str(data.get("reason") or "").strip(),
+                    },
+                }
+            }
+            code = repin.trigger_error(spec)
+            if code:
+                raise ValueError(f"cannot propose this re-pin: {repin.trigger_detail(code)}")
+            if not pin["from"] or not pin["to"] or pin["from"] == pin["to"]:
+                raise ValueError("a proposal needs a resolved old -> new pin")
+            recipe = str(data.get("recipe_path") or "").strip()
+            if not recipe or not (Path(self.repo_dir) / recipe).is_file():
+                raise ValueError(f"recipe_path is not a tracked recipe: {recipe!r}")
+            lane = str(data.get("target_lane") or "").strip()
+            if not lane and "/" in recipe:
+                lane = recipe.split("/")[1]
+            item = self.db.create_item(
+                kind=ItemKind.REPIN,
+                title=str(data.get("title") or f"re-pin {recipe}")[:200],
+                recipe_path=recipe,
+                target_lane=lane,
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+                source=ItemSource.OPERATOR,
+                spec=spec,
+                actor=str(data.get("actor", "operator")),
+            )
+            return APIResponse(201, {"item": item.to_dict()})
+
+        if method == "POST" and path == "/api/repin/reconcile":
+            report = repin_ingest.reconcile_untriaged(
+                self.db,
+                actor=str(data.get("actor") or "operator"),
+                apply=bool(data.get("apply", False)),
+            )
+            return APIResponse(200, report)
 
         # ---- Lanes ----
         if method == "GET" and path == "/api/lanes":
@@ -1265,6 +1363,20 @@ class FactoryAPI:
                 )
                 return APIResponse(200, {"item": updated.to_dict()})
 
+            if len(parts) == 4 and parts[3] == "evict" and method == "GET":
+                item = self.db.get_item(item_id)
+                if item is None:
+                    raise NotFoundError(f"item not found: {item_id!r}")
+                preview = resolver.evict_preview(
+                    self.db,
+                    item,
+                    budget_store=self.budget_store,
+                    enabled=self._resolver_enabled(),
+                )
+                return APIResponse(
+                    200, {"item": item.to_dict(), "preview": preview.to_dict()}
+                )
+
             if len(parts) == 4 and method == "POST":
                 action = parts[3]
                 actor = str(data.get("actor", "operator"))
@@ -1272,6 +1384,24 @@ class FactoryAPI:
                 item = self.db.get_item(item_id)
                 if item is None:
                     raise NotFoundError(f"item not found: {item_id!r}")
+                if action == "evict":
+                    subject, case, preview = resolver.evict(
+                        self.db,
+                        item,
+                        actor=actor,
+                        reason=reason,
+                        repo_dir=self.repo_dir,
+                        budget_store=self.budget_store,
+                        enabled=self._resolver_enabled(),
+                    )
+                    return APIResponse(
+                        200,
+                        {
+                            "item": subject.to_dict(),
+                            "case": case.to_dict(),
+                            "preview": preview.to_dict(),
+                        },
+                    )
                 if action == "budget":
                     updated = self.db.set_item_budget(
                         item_id,
@@ -1438,6 +1568,10 @@ class FactoryAPI:
                         if e.event_type == "troubleshooting.action"
                     ]
                     summary = f"operator stopped troubleshooting for {item.title} at {item.stage.value}"
+                    question = (
+                        f"Automatic troubleshooting was stopped for {item.title} at "
+                        f"{item.stage.value}. Retry with an instruction, park, or retire it."
+                    )
                     try:
                         gate = self.db.open_gate(
                             item_id,
@@ -1446,9 +1580,21 @@ class FactoryAPI:
                             details={
                                 "stage": item.stage.value,
                                 "origin": "operator",
+                                "support_class": "owner",
+                                "decision_kind": "operator_request",
+                                "question": question,
                                 "agent_reason": reason[:2000],
                                 "attempts": attempts,
                                 "attempt_count": len(attempts),
+                                "story": failure_classes.owner_story(
+                                    what=summary,
+                                    tried=(
+                                        f"{len(attempts)} troubleshooting attempt(s) ran."
+                                        if attempts
+                                        else ""
+                                    ),
+                                    decide=question,
+                                ),
                             },
                             actor=actor,
                             pause_item=True,
@@ -1544,7 +1690,11 @@ class FactoryAPI:
 
         # ---- Budget document ----
         if method == "GET" and path == "/api/budget":
-            return APIResponse(200, self.budget_store.report())
+            report = self.budget_store.report()
+            report["scheduled"] = [
+                task.to_dict() for task in self.db.list_scheduled_tasks()
+            ]
+            return APIResponse(200, report)
 
         if method == "PUT" and path == "/api/budget":
             actor = str(data.get("actor") or "operator")
@@ -1683,17 +1833,19 @@ class FactoryAPI:
                         class_filter=class_filter,
                         active=active,
                         include_resolved=include_resolved,
+                        cache=self.board_gate_cache(),
                     )
                 },
             )
 
-        if method == "POST" and path == "/api/gates/reclassify":
+        if method == "POST" and path == "/api/gates/selfresolve":
             try:
                 max_gates = int(data.get("max_gates", 200))
             except (TypeError, ValueError):
                 max_gates = 200
-            report = gates.reclassify_pending_gates(
+            report = gates.selfresolve_technical_gates(
                 self.db,
+                cfg=self._factory_config,
                 dry_run=bool(data.get("dry_run", True)),
                 actor=str(data.get("actor", "operator")),
                 max_gates=max(0, min(max_gates, 2000)),
@@ -1780,6 +1932,7 @@ class FactoryAPI:
                 "defer",
                 "ship",
                 "retire",
+                "retest",
             }:
                 decision_map = {
                     "approve": GateStatus.APPROVED,
@@ -1791,11 +1944,22 @@ class FactoryAPI:
                 if gate is None:
                     raise NotFoundError(f"gate not found: {gate_id!r}")
                 extra_details: dict[str, Any] | None = None
-                if verb == "approve" and gate.details.get("retest_cap_exhausted"):
+                if verb in {"approve", "retest"} and gate.details.get("retest_cap_exhausted"):
                     raise ConflictError(
                         "retest budget is spent for this item; choose ship or retire explicitly"
                     )
-                if verb in {"ship", "retire"}:
+                if verb == "retest":
+                    # An explicit retest keeps the recommendation the inclusion
+                    # agent recorded; the item requeues for its own assessment.
+                    if gate.gate_type is not GateType.SHIP_OR_RETIRE:
+                        raise ValueError(
+                            "decision 'retest' only applies to ship_or_retire gates"
+                        )
+                    if str(gate.details.get("recommendation") or "").strip().lower() != "retest":
+                        raise ConflictError("gate carries no retest recommendation")
+                    decision = GateStatus.APPROVED
+                    extra_details = {"recommendation": "retest"}
+                elif verb in {"ship", "retire"}:
                     # The operator overrides the inclusion recommendation on the
                     # gate; the runtime then publishes the matching PR.
                     if gate.gate_type is not GateType.SHIP_OR_RETIRE:
@@ -2054,6 +2218,9 @@ class FactoryAPI:
                 "stop_command",
                 "gone_check",
                 "healthy_check",
+                # A recipe record's one legal extra: the served port makes the
+                # derived checks ask the endpoint, not `sparkrun status`.
+                "port",
             )
             allowed = set(editable) | {"reason", "actor", "recipe", "cluster", "apply"}
             refused = sorted(set(data) - allowed)
@@ -2349,14 +2516,39 @@ class FactoryAPI:
             return APIResponse(200, {"removed": True, "source": record})
 
         if method == "POST" and path == "/api/discovery/run":
-            hint = str(data.get("focus_hint", ""))
-            if self._discovery_trigger is not None:
-                out = self._discovery_trigger(hint)
-                return APIResponse(200, {"ok": True, "result": out})
-            return APIResponse(
-                503,
-                {"error": "discovery_not_configured", "detail": "no Discovery stage handler is registered"},
-            )
+            mode = str(data.get("mode") or "sweep").strip().lower()
+            if mode not in {"sweep", "targeted"}:
+                raise ValueError("mode must be 'sweep' or 'targeted'")
+            context = str(data.get("context") or data.get("focus_hint") or "")
+            if mode == "targeted":
+                if not context.strip():
+                    return APIResponse(
+                        400,
+                        {
+                            "error": "discovery_context_required",
+                            "detail": "a targeted run needs a prompt, URLs, or both",
+                        },
+                    )
+                if len(context) > 4000:
+                    return APIResponse(
+                        400,
+                        {
+                            "error": "discovery_context_too_long",
+                            "detail": f"the request is {len(context)} characters; the cap is 4000",
+                        },
+                    )
+            if self._discovery_trigger is None:
+                return APIResponse(
+                    503,
+                    {"error": "discovery_not_configured", "detail": "no Discovery stage handler is registered"},
+                )
+            try:
+                out = self._discovery_trigger(context=context, mode=mode)
+            except ConflictError as exc:
+                return APIResponse(
+                    409, {"error": "discovery_running", "detail": str(exc)}
+                )
+            return APIResponse(200, {"ok": True, "result": out})
 
         if method == "POST" and path in ("/api/scheduler/pause", "/api/scheduler/resume"):
             if self.scheduler is None:
@@ -2437,6 +2629,7 @@ class FactoryAPI:
                 200,
                 {
                     "tasks": [t.to_dict() for t in self.db.list_scheduled_tasks()],
+                    "time_zone": self.time_zone,
                     "deploy": fence.to_dict() if fence.pending else None,
                 },
             )
@@ -2456,12 +2649,74 @@ class FactoryAPI:
             return APIResponse(200, {"task": updated.to_dict()})
 
         if method == "POST" and path == "/api/scheduled-tasks/update":
+            from zoneinfo import ZoneInfo
+
+            from autofactory import schedules as schedule_store
+            from autofactory.scheduled import TASK_SPECS, next_due
+
             name = str(data.get("name") or "").strip()
+            task = self.db.get_scheduled_task(name)
+            if task is None:
+                raise NotFoundError(f"scheduled task not found: {name!r}")
+            if not any(key in data for key in ("enabled", "interval_s", "at_hour")):
+                raise ValueError("body must carry enabled, interval_s or at_hour")
             enabled = data.get("enabled")
-            if not isinstance(enabled, bool):
-                raise ValueError("body must carry 'enabled' as true or false")
-            updated = self.db.set_scheduled_task_enabled(
-                name, enabled=enabled, actor=str(data.get("actor") or "operator")
+            if "enabled" in data and not isinstance(enabled, bool):
+                raise ValueError("'enabled' must be true or false")
+            interval_s = data.get("interval_s")
+            if "interval_s" in data and (
+                isinstance(interval_s, bool)
+                or not isinstance(interval_s, int)
+                or int(interval_s) < 60
+            ):
+                raise ValueError("'interval_s' must be an integer of at least 60")
+            at_hour = data.get("at_hour")
+            if "at_hour" in data:
+                try:
+                    at_hour = schedule_store.parse_hour(at_hour)
+                except schedule_store.ScheduleError as exc:
+                    raise ValueError(str(exc)) from exc
+            if interval_s is not None and at_hour is not None:
+                raise ValueError("choose interval_s or at_hour, not both")
+            if self.schedules_dir is None:
+                raise ConflictError(
+                    "this API instance has no config directory to persist schedules.toml"
+                )
+            actor = str(data.get("actor") or "operator")
+            try:
+                document = schedule_store.write_schedule(
+                    schedule_store.schedules_path(self.schedules_dir),
+                    name,
+                    schedule_store.TaskSchedule(
+                        enabled=enabled, interval_s=interval_s, at_hour=at_hour
+                    ),
+                    db=self.db,
+                    actor=actor,
+                    known=TASK_SPECS,
+                )
+            except schedule_store.ScheduleError as exc:
+                raise ValueError(str(exc)) from exc
+            merged = document[name]
+            resolved_enabled = task.enabled if merged.enabled is None else merged.enabled
+            resolved_interval = (
+                task.interval_s if merged.interval_s is None else merged.interval_s
+            )
+            resolved_hour = merged.at_hour or ""
+            next_run = float(task.next_run_at)
+            if resolved_hour and (
+                str(task.at_hour or "") != resolved_hour
+                or (resolved_enabled and not task.enabled)
+            ):
+                next_run = next_due(
+                    resolved_hour, resolved_interval, time.time(), ZoneInfo(self.time_zone)
+                )
+            updated = self.db.apply_scheduled_schedule(
+                name,
+                enabled=resolved_enabled,
+                interval_s=resolved_interval,
+                at_hour=resolved_hour,
+                next_run_at=next_run,
+                actor=actor,
             )
             return APIResponse(200, {"task": updated.to_dict()})
 
@@ -2755,17 +3010,59 @@ class FactoryAPI:
         return APIResponse(404, {"error": "not_found", "detail": f"unknown endpoint {method} {path}"})
 
     def get_status(self, *, fresh: bool = False) -> dict[str, Any]:
-        items = self.db.list_items()
         stage_counts: dict[str, int] = {}
         status_counts: dict[str, int] = {}
         track_counts: dict[str, int] = {t.value: 0 for t in Track}
-        for it in items:
-            stage_counts[it.stage.value] = stage_counts.get(it.stage.value, 0) + 1
-            status_counts[it.status.value] = status_counts.get(it.status.value, 0) + 1
-            track_counts[it.track.value] += 1
+        total_items = 0
+        support_inflight = 0
+        for row in self.db.item_rollup():
+            n = int(row["n"])
+            stage_counts[row["stage"]] = stage_counts.get(row["stage"], 0) + n
+            status_counts[row["status"]] = status_counts.get(row["status"], 0) + n
+            track_counts[row["track"]] = track_counts.get(row["track"], 0) + n
+            total_items += n
+            if row["track"] == Track.SUPPORT.value and row["status"] == ItemStatus.RUNNING.value:
+                support_inflight += n
         pending_gates = self.db.list_gates(status=GateStatus.PENDING)
-        active_leases = self.db.list_active_leases()
+        deferred_gates = self.db.list_gates(status=GateStatus.DEFERRED)
+        open_gates = [*pending_gates, *deferred_gates]
+        # Resolve only the ids the dead-gate filter reads: each open gate's own
+        # item and its delegated support holder, never the full item list.
+        by_id = self.db.get_items_by_id(
+            [gate.item_id for gate in open_gates]
+            + [gates.support_item_id(gate) for gate in open_gates]
+        )
+
+        def dead(gate: Any) -> bool:
+            """A pending gate whose item or support holder is already retired."""
+            item = by_id.get(gate.item_id)
+            if item is not None and (
+                item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED
+            ):
+                return True
+            holder_id = gates.support_item_id(gate)
+            if not holder_id:
+                return False
+            holder = by_id.get(holder_id)
+            return holder is None or (
+                holder.stage is Stage.RETIRED or holder.status is ItemStatus.RETIRED
+            )
+
+        placeholder_buckets = gates.placement_buckets(
+            [
+                item.to_dict()
+                for item in self.db.list_items(status=ItemStatus.AWAITING_APPROVAL)
+            ],
+            [gate.to_dict() for gate in open_gates if not dead(gate)],
+        )
+        gate_count = (
+            len(placeholder_buckets["waiting"])
+            + len(placeholder_buckets["handled"])
+            + len(placeholder_buckets["repair"])
+        )
+        support_count = len(placeholder_buckets["technical"])
         health_snap = self.get_health(fresh=fresh)
+        lease_count, fence_count = self.db.lease_counts()
         return {
             "generated_at": utc_now_iso(),
             "version": __version__,
@@ -2805,24 +3102,23 @@ class FactoryAPI:
                 if self.scheduler is not None
                 else []
             ),
-            "support_inflight": sum(
-                1
-                for item in items
-                if item.track is Track.SUPPORT and item.status is ItemStatus.RUNNING
-            ),
+            "support_inflight": support_inflight,
             "discovery_ready": self._discovery_trigger is not None,
             "review_ready": self._review_trigger is not None,
             # False on a fresh install: every step runs on its shipped ceiling,
             # which is finite, so the board can say so instead of implying "unlimited".
             "budgets_configured": self.budgets_configured,
-            "total_items": len(items),
-            "shipped_recent": len(self.db.list_shipped()),
+            "total_items": total_items,
+            "gate_count": gate_count,
+            "discovery_count": stage_counts.get("discovery", 0),
+            "support_count": support_count,
+            "shipped_recent": self.db.count_shipped(),
             "by_stage": stage_counts,
             "by_status": status_counts,
             "by_track": track_counts,
-            "pending_gates": len(pending_gates),
-            "active_leases": len(active_leases),
-            "active_fences": sum(1 for le in active_leases if le.permanent),
+            "pending_gates": self.db.count_gates(status=GateStatus.PENDING),
+            "active_leases": lease_count,
+            "active_fences": fence_count,
             "open_fds": open_fd_count(),
             "fd_soft_limit": fd_soft_limit(),
             "health": {
@@ -2978,7 +3274,7 @@ class FactoryAPI:
             return "Ready to ship."
         return "Queued for the next free slot."
 
-    def get_graph(self) -> dict[str, Any]:
+    def _build_graph(self) -> dict[str, Any]:
         items = self.db.list_items()
         by_id = {it.id: it for it in items}
         active_leases = self.db.list_active_leases()
@@ -3067,6 +3363,7 @@ class FactoryAPI:
                     if hold:
                         holds[it.id] = hold
 
+        ceilings = {it.id: estimates.item_budget(it) for it in live_items}
         nodes = []
         for it in live_items:
             w = compute_item_weight(self.db, it, items_by_id=by_id)
@@ -3122,6 +3419,8 @@ class FactoryAPI:
                     "target_lane": it.target_lane,
                     "priority_tier": it.priority_tier,
                     "estimate_h": it.estimate_h,
+                    "allowed_h": ceilings[it.id]["allowed_h"],
+                    "budget_usd": ceilings[it.id]["allowed_usd"],
                     "weight": round(w.weight, 3),
                     "node_cost": it.node_cost,
                     "retry_count": it.retry_count,
@@ -3225,6 +3524,85 @@ class FactoryAPI:
             "omitted_terminal": len(items) - len(live_items),
             "unreachable": unreachable,
         }
+
+    def board_gate_cache(self) -> dict[str, dict[str, Any]]:
+        """Published unscoped gate payloads keyed by id; empty on a cold cache."""
+        snap = self._board_snap
+        return snap["gates"] if snap is not None else {}
+
+    def board_snapshot_cached(self) -> dict[str, Any]:
+        """The published board snapshot; a cold cache builds the graph once."""
+        snap = self._board_snap
+        if snap is not None:
+            return snap
+        graph = self._build_graph()
+        with self._board_lock:
+            if self._board_snap is None:
+                self._board_snap = {"graph": graph, "gates": {}}
+            return self._board_snap
+
+    def board_page_cached(self) -> dict[str, Any] | None:
+        """Tick-published status/spend for the board chrome; None on a cold cache.
+
+        The returned payload is the published snapshot: callers read it and
+        never mutate it.
+        """
+        snap = self._board_snap
+        if snap is None or "status" not in snap:
+            return None
+        page = {"status": snap["status"]}
+        if "spend" in snap:
+            page["spend"] = snap["spend"]
+        return page
+
+    def refresh_board_snapshot(self) -> dict[str, Any]:
+        """Rebuild the graph, gates and board chrome, then publish them.
+
+        Called from the scheduler tick (off the request thread) and explicitly
+        by tests; a request never rebuilds an already-published snapshot.
+        """
+        graph = self._build_graph()
+        gates = {
+            payload["id"]: payload
+            for payload in self._filter_gates(
+                self.db.list_gates(),
+                class_filter=None,
+                active=False,
+                include_resolved=True,
+                cache={},
+            )
+        }
+        # The board chrome reads these on every render; build them with the rest
+        # of the snapshot so the request path stays a dict read. A failure keeps
+        # the graph published (the view falls back to the live route).
+        page: dict[str, Any] = {}
+        try:
+            page["status"] = self.get_status()
+        except Exception:  # noqa: BLE001 - a derived cache must not drop the graph
+            logging.getLogger(__name__).exception("board status snapshot failed")
+        try:
+            page["spend"] = self.get_spend()
+        except Exception:  # noqa: BLE001 - a daemon without spend keeps the graph
+            logging.getLogger(__name__).exception("board spend snapshot failed")
+        snap = {"graph": graph, "gates": gates, **page}
+        with self._board_lock:
+            self._board_snap = snap
+        return snap
+
+    def invalidate_board_snapshot(self) -> None:
+        """Drop the published snapshot; the next read or tick rebuilds it.
+
+        Production reads never take this path (writes refresh and the tick
+        republishes); tests that seed the DB behind the API use it to keep one
+        test from observing another test's rows.
+        """
+        with self._board_lock:
+            self._board_snap = None
+
+    def get_graph(self) -> dict[str, Any]:
+        # Serve the published graph as-is: the board view decorates copies of its
+        # nodes, and every other caller only reads or serializes it.
+        return self.board_snapshot_cached()["graph"]
 
     def export_json(self) -> dict[str, Any]:
         return {

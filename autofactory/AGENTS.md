@@ -54,14 +54,18 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `ship_or_retire` approves only its own `details.recommendation` when it is ship/retire (a
   `retest`/absent recommendation stays pending with one deduplicated `gate.auto_resolve_skipped`
   event, as does a boundary triage with no explicit action). An enabled class whose evidence
-  refuses (a re-pin without a boot receipt) writes the pending gate with that refusal. The live
+  refuses (a re-pin without a boot receipt) writes the pending gate with that refusal.
+  A re-pin ships only from a recorded `spec.repin.trigger` (`security`, `improvement`
+  above +5 % at the paired cell, `repair`, or `operator`); drift alone retires from
+  Discovery with `no_trigger`, and a verified CVSS>7 security boot waits on the
+  `security` class (off by default, never auto-approved). The live
   switch is one boolean per
   gate type in `<state_dir>/gate-autonomy.json`
   (`gate-autonomy.json` wins over `[gates.auto_approve]` defaults, missing entry = true, atomic write,
   malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`
   reads it and flips one type (`gate.autonomy_updated`). The same document's `decision_classes` map
   holds one stable switch per derived class (`post_fit`, `model_download`, `spend`,
-  `container_build`, `failure_triage`, `repin`, `ship_or_retire`, `external_access`, `credentials`,
+  `container_build`, `failure_triage`, `repin`, `security`, `ship_or_retire`, `external_access`, `credentials`,
   `licence`, `ambiguity`):
   `autonomy.decision_class()` derives the class from the gate's requirement kinds first — build is
   `container_build`, download `model_download`, verify/retry `failure_triage` — then its
@@ -257,9 +261,32 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   CX7 fleet cannot build), `exceeds_tp6` (computed in `minimum_tp_nodes` from the parameter count at
   `FLEET_USABLE_GIB_PER_NODE`/4-bit weight density/`RUNTIME_OVERHEAD_FACTOR`, or a stated TP above
   6), `superseded_by` (a live recipe of the same family carries a higher version token; the reason
-  names the successor), and `deprecated_attic`. A rejected candidate writes no item, and an exact
-  published match cannot be overridden by `why_not_duplicate`; the family-level `why_not_duplicate`
-  judgement is otherwise unchanged.
+  names the successor), `duplicate_variant` (normalized `(family, size, quant, runtime)` equality
+  against a shipped arm, a queued card, or an unlanded authored arm; it cannot be overridden),
+  `low_confidence` (`discovery_quality.py::score_candidate` >= 50, naming every signal), 
+  `existing_better` (a same-family shipped arm plus an evidence/math/availability signal), and
+  `deprecated_attic`. A rejected candidate writes no item, and an exact published match cannot be
+  overridden by `why_not_duplicate`; the family-level `why_not_duplicate` judgement is otherwise
+  unchanged.
+- Every candidate carries a deterministic bullshit score (`discovery_quality.py`, weights in one
+  table: `no_sources`, `model_without_repo`, `model_without_hub_url`, `no_weights_signal`,
+  `claim_without_evidence`, `impossible_quant`, `quant_dtype_conflict`, `license_gap`,
+  `license_conflict`, `thin_novelty`; bands clean < 25, caution 25-49, suppressed >= 50). An
+  accepted card stores `spec.quality = {score, band, signals}` and the Discovery page renders it.
+- The sweep injects `census`: the tracked `tools/recipe-census.json` snapshot (recipes, attic, one
+  row per family), the live queued Discovery cards, and the authored-but-unlanded arms, replacing
+  the old 80-name sample. A snapshot whose `source_commit` differs from `HEAD` logs `census_stale`
+  once and is still injected, flagged. The review payload carries the same census and the card's
+  quality. The census is capped at `recipe_census.CENSUS_BUDGET_CHARS` (120,000 chars; the prompt
+  rides on stdin, so the model context is the limit): over budget it keeps the newest
+  `CENSUS_KEEP_ENTRIES` rows per list, keeps per-family/quant counts for the rest, and names the
+  omitted count in `census.summarised.marker`. `OmpRunner.run_stage(max_prompt_chars=…)` refuses a
+  prompt that is still over the discovery budget with `prompt_over_budget` and the measured size.
+- A targeted run (`POST /api/discovery/run {"mode":"targeted","context": …}`) is the operator's
+  request alone: the runtime extracts up to 20 URLs, the sweep skips the sources file, a blank
+  request is refused before any `omp` call, and the card stores `spec.discovery_mode`,
+  `spec.operator_request`, `spec.operator_urls`. One Discovery turn runs at a time; a second is
+  refused `409 discovery_running`.
 - A Discovery candidate may carry `supersedes {recipe_path, served_model_name, why}`.
   `discovery_screen.py::validate_supersede` checks it when the card is created; first match wins
   over `malformed`, `missing_reason`, `wrong_card_kind`, `same_path`, `missing_recipe`,
@@ -377,7 +404,7 @@ unattributed boot pause, never an attributed one.
 
 A separate deploy-pending fence covers the gap where `main` moves past the deployed checkout:
 `bin/autofactory-deploy --apply` records the activated head in `<state_dir>/deploy-state.json` and
-clears `<state_dir>/deploy-pending.json`. The daemon's own hourly `deploy-check` scheduled task
+clears `<state_dir>/deploy-pending.json`. The daemon's own ten-minute `deploy-check` scheduled task
 (`scheduled.py` + `deploycheck.py`, seeded at upgrade) compares its pinned `code_identity()` with
 `git ls-remote origin refs/heads/main` and the worktree state: a dirty worktree or a head that is not
 the branch tip raises the marker (`behind`); an unreachable origin or unknown worktree finishes
@@ -409,8 +436,8 @@ per-node freed bytes and the pool `df` delta. `autofactory gc run --dry-run` pri
 candidate, its reference scan and the estimated bytes; no separate timer exists.
 
 Scheduled tasks are in-daemon periodic work, never systemd timers and never a shell command. The
-seeded rows are `deploy-check` (hourly), `discovery` (hourly, the sole Discovery driver),
-`gc-sweep` (hourly, `[gc]`-seeded), `recipe-updates` (daily, 3600 s timeout, due at startup)
+seeded rows are `deploy-check` (ten minutes, its own worker), `discovery` (hourly, the sole
+Discovery driver), `gc-sweep` (hourly, `[gc]`-seeded), `recipe-updates` (daily, 3600 s timeout, due at startup)
 `watch` (300 s, 300 s timeout, due at startup; report-only until a live pass is compared) and
 `repo_sync` (600 s, `[repo_sync]`-seeded, disabled until a host sets `enabled`; returns a clean
 clone to the configured branch with `git switch` — `restored-from:<name>` — and never touches an
@@ -421,18 +448,35 @@ while the scheduler is paused and `deploy-pending.json` is pending it runs the d
 `autofactory-deploy --apply` in a transient systemd scope, once per head per `retry_after_s`, at
 most `max_attempts_per_head`, then records a `self_deploy_failed` event naming the head and the
 deploy's last lines; the restart kills the task, so the next daemon start records
-`updated <old>-><new>`, and an owner pause stays because the script's own resume rule applies).
+`updated <old>-><new>` only once `deploy-state.json` agrees with the running head — a record that
+disagrees records a `self_deploy_record_stale` event and the launch falls through to the script's
+already-at-main branch (the record's only writer, and the only owner of its drain pause), which the
+startup reconcile also forces once with a `deploy.record_stale` event. An owner pause stays because
+the script's own resume rule applies).
 A row
-in `scheduled_tasks` carries `interval_s` (≥60), `timeout_s`, `enabled`, `next_run_at` and the last
+in `scheduled_tasks` carries `interval_s` (≥60), `at_hour` (a fixed local `HH:MM`, empty for an
+interval task), `timeout_s`, `enabled`, `next_run_at` and the last
 outcome; `events` carries history. `ScheduledTaskRunner.pass_due` claims due rows in one transaction
 (`claim_scheduled_task`: due test, live-signature test and claim write together; a live process
 signature is never displaced, a dead one is recovered at startup with `next_run_at=now`) and submits
-them to a single worker, so a tick never waits on a handler. The handler runs on a watcher-joined
+them to a shared worker, except `deploy-check` on a dedicated one, so a tick never waits on a
+handler and a stuck pass cannot delay the deploy check. The handler runs on a watcher-joined
 thread: on timeout the row finishes `timed_out` and the worker is freed (the abandoned thread is a
-documented limit). Success sets `next_run_at = finish + interval_s`; a failure retries at
-`min(interval_s, 60·2^(failures-1))`. Missed runs coalesce into one run on the next pass. Scheduled
-work is not gated on `scheduler.paused`. Seeding only writes names present in the handler registry;
-an unknown name finishes `failed` with "no handler registered" rather than raising.
+documented limit; `ctx.deadline_at` carries the row's own deadline so a handler loop can stop).
+Success sets `next_run_at` through `scheduled.py::next_due`: an interval task is
+`finish + interval_s`, a fixed-hour task the next local `at_hour` strictly after the finish (a
+failure retries at `min(interval_s, 60·2^(failures-1))`). Missed runs coalesce into one run on the
+next pass. Scheduled work is not gated on `scheduler.paused`. Seeding only writes names present in
+the handler registry; an unknown name finishes `failed` with "no handler registered" rather than
+raising.
+
+The schedule authority is three layers, lowest first: the `TASK_SPECS` seed, `config.toml`
+`[scheduler.tasks.<name>]`, then `<config_dir>/schedules.toml` overriding it per key. Every named
+task is re-applied on every start, so a hand-edited row is replaced and a deploy restores the
+operator's schedule; a fixed-hour task never catches up at startup and never gets
+`next_run_at = 0` (`Run now` is the catch-up). `[scheduler] time_zone` (IANA, default
+`America/Detroit`) is validated at load. The Scheduled page's per-task form and
+`autofactory scheduled set` write `schedules.toml` atomically and apply the row live.
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
@@ -563,11 +607,17 @@ A fence can also book **gaps**, windows in which its nodes may be handed to queu
 workload record (kind, name, stop/start commands, gone/healthy evidence, optional port) is what the
 sweep stops and restarts, and a gap cannot be created without one (`no-workload`). A sparkrun
 record may leave `gone_check`/`healthy_check` blank: `gaps.sparkrun_checks` fills them with the
-narrowest honest pair — `sparkrun status \| grep -qF -- /<name>.yaml` for health, and a gone
-probe that exits 0 only when the sweep itself succeeded and the recipe is absent. A fixed string on the
-recipe.s trailing `<name>.yaml` path component cannot match another arm of the same registry (a bare
-`@registry` prefix can; status prints paths, not refs), an unreadable sweep never reads as gone, and neither probe proves which ranks serve it,
-so a fence on a non-default cluster records its own `--cluster`/`-H` flags in both.
+narrowest honest pair — `sparkrun status \| grep -qF -- <identity>` for health, and a gone
+probe that exits 0 only when the sweep itself succeeded and the recipe is absent. The identity is
+what the launch prints: a registry ref verbatim plus the space that ends its label
+(`'@littlecedar/arm '`), or a staged path's trailing `/<name>.yaml`. The trailing space keeps
+`@littlecedar/arm` off the `@littlecedar/arm2` line; an unreadable sweep never reads as gone, and neither probe proves which ranks serve it,
+so a fence on a non-default cluster records its own `--cluster`/`-H` flags in both. A record that
+also carries a `port` derives the endpoint pair instead — `curl -fsS --max-time 5
+http://<first fence host>:<port>/v1/models` for health, and the same probe for gone, which prints
+only when the endpoint answers. The endpoint is the evidence there because a keeper PID 1 keeps a
+dead serve's container `Up` with `RestartCount=0`; no port recorded keeps the status pair byte for
+byte.
 
 The recorded name and commands are amendable in place: `PATCH /api/fences/<id>` takes only `name`,
 `start_command`, `stop_command`, `gone_check`, `healthy_check` and `reason` (plus `actor`), refuses
@@ -624,7 +674,7 @@ Module map:
 | `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
 | `gaps.py` | Pure gap logic: one-time and weekday recurrence (cross-midnight, documented `fold=0` DST policy), the lift rule, missed-window detection, and fail-closed validation of a gap and of the fence workload record with named refusal reasons |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
-| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
+| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, a shared worker plus a dedicated one for the deploy check, with timeout and interval backoff; the seeded ten-minute `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |

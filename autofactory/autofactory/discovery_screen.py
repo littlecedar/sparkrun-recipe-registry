@@ -25,10 +25,13 @@ import re
 from typing import Any, Iterable, Mapping, Sequence
 
 from autofactory.models import Item, ItemSource, TERMINAL_STAGES
+from autofactory.recipe_census import normalize_variant
 from autofactory.recipe_index import (
     RecipeArm,
+    match_candidate,
     normalize_family,
     scan_recipe_arms,
+    size_token,
     strip_org,
 )
 
@@ -240,34 +243,118 @@ def _stated_tp(candidate: Mapping[str, Any]) -> int:
     return max(claims, default=0)
 
 
+# Signals that mean a same-family candidate has not shown it is better than the
+# arm that ships: no evidence, impossible math, or unavailable weights.
+EVIDENCE_SIGNALS = frozenset(
+    {
+        "claim_without_evidence",
+        "impossible_quant",
+        "quant_dtype_conflict",
+        "no_weights_signal",
+        "model_without_hub_url",
+        "model_without_repo",
+    }
+)
+
+
+def _candidate_variant(candidate: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
+    return normalize_variant(
+        normalize_family(str(candidate.get("title") or candidate.get("model_repo") or "")),
+        size_token(str(candidate.get("title") or ""), str(candidate.get("model_repo") or "")),
+        str(candidate.get("quantization") or ""),
+        str(candidate.get("runtime_name") or ""),
+    )
+
+
+def _arm_variant(arm: RecipeArm) -> tuple[str, str, str, str] | None:
+    return normalize_variant(
+        arm.family,
+        size_token(arm.model, arm.path),
+        arm.quant,
+        arm.runtime,
+    )
+
+
+def _item_variant(item: Item) -> tuple[str, str, str, str] | None:
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    return normalize_variant(
+        normalize_family(item.title or item.model_repo),
+        size_token(item.title, item.model_repo),
+        str(spec.get("quantization") or ""),
+        str(getattr(item, "runtime_name", "") or spec.get("runtime_name") or ""),
+    )
+
+
+def _item_in_pipeline(item: Item) -> bool:
+    stage = getattr(getattr(item, "stage", None), "value", "")
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    return bool(
+        stage in {"discovery", "pre_production", "inclusion_assessment"}
+        or str(getattr(item, "recipe_path", "") or spec.get("recipe_path") or "").strip()
+    )
+
+
+def _shipped_family_match(candidate: Mapping[str, Any], live: Sequence[RecipeArm]) -> RecipeArm | None:
+    """The best shipped arm the candidate's family already covers (token containment)."""
+    return next((arm for arm in match_candidate(candidate, live) if not arm.archived), None)
+
+
 def screen_candidate(
     candidate: Mapping[str, Any],
     *,
     arms: Iterable[RecipeArm],
     items: Iterable[Item] = (),
+    census: Mapping[str, Any] | None = None,
+    quality: Mapping[str, Any] | None = None,
 ) -> ScreenVerdict:
     """Return the first deterministic reason this candidate must not be queued."""
     arms = list(arms)
+    items = list(items)
     keys = _candidate_keys(candidate)
     model_repo = str(candidate.get("model_repo") or "").strip()
-    if not model_repo:
-        return ScreenVerdict(accepted=True)  # repo-less runtimes keep the URL dedupe
-
     live = [arm for arm in arms if not arm.archived]
     archived = [arm for arm in arms if arm.archived]
 
-    for arm in live:
-        if keys & _arm_keys(arm):
-            return ScreenVerdict(reason="already_published", detail=f"live recipe: {arm.path}")
+    # A repo-less runtime keeps the URL dedupe; its quality score still applies.
+    if model_repo:
+        for arm in live:
+            if keys & _arm_keys(arm):
+                return ScreenVerdict(
+                    reason="already_published", detail=f"live recipe: {arm.path}"
+                )
 
-    for item in items:
-        if item.stage in TERMINAL_STAGES:
-            continue
-        if keys & _item_keys(item):
-            return ScreenVerdict(
-                reason="in_pipeline",
-                detail=f"item {item.id} is at {item.stage.value}/{item.status.value}",
-            )
+        for item in items:
+            if item.stage in TERMINAL_STAGES:
+                continue
+            if keys & _item_keys(item):
+                return ScreenVerdict(
+                    reason="in_pipeline",
+                    detail=f"item {item.id} is at {item.stage.value}/{item.status.value}",
+                )
+
+    why = str(candidate.get("why_not_duplicate") or "").strip()
+    family_arm = _shipped_family_match(candidate, live)
+    if family_arm is not None and not why:
+        return ScreenVerdict(
+            reason="already_published", detail=f"already ships in {family_arm.path}"
+        )
+
+    variant = _candidate_variant(candidate)
+    if variant is not None:
+        for arm in live:
+            if _arm_variant(arm) == variant:
+                return ScreenVerdict(
+                    reason="duplicate_variant",
+                    detail=f"same family/size/quant/runtime as {arm.path}",
+                )
+        for item in items:
+            if item.stage in TERMINAL_STAGES or not _item_in_pipeline(item):
+                continue
+            if _item_variant(item) == variant:
+                return ScreenVerdict(
+                    reason="duplicate_variant",
+                    detail=f"same family/size/quant/runtime as item {item.id}",
+                )
 
     if _RING_RE.search(_candidate_text(candidate)):
         return ScreenVerdict(
@@ -310,6 +397,27 @@ def screen_candidate(
             return ScreenVerdict(
                 reason="superseded_by",
                 detail=f"superseded_by {successor} (existing: {model})",
+            )
+
+    signals = {
+        str(signal.get("code"))
+        for signal in (quality or {}).get("signals") or []
+        if isinstance(signal, Mapping)
+    }
+    if (quality or {}).get("band") == "suppressed":
+        return ScreenVerdict(
+            reason="low_confidence",
+            detail="score "
+            f"{(quality or {}).get('score')} suppressed: {', '.join(sorted(signals))}",
+        )
+    if signals & EVIDENCE_SIGNALS:
+        if family_arm is not None:
+            return ScreenVerdict(
+                reason="existing_better",
+                detail=(
+                    f"{family_arm.path} already ships this family and the candidate "
+                    f"does not prove it is better: {', '.join(sorted(signals & EVIDENCE_SIGNALS))}"
+                ),
             )
 
     candidate_family = normalize_family(name)

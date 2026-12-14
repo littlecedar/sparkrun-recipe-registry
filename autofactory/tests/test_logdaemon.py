@@ -462,6 +462,49 @@ def status_report(*, up: list[str] = (), down: dict[str, str] | None = None, con
     }
 
 
+class RunIdShapeTests(unittest.TestCase):
+    """A perf leg id (``run-<id>-a1``) is a real run id; malformed shapes stay rejected."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.fleet = make_test_fleet_config()
+        app = SimpleNamespace(
+            logs=LogsConfig(port=0, idle_ttl_s=30.0, persist_bytes=1 << 20, grace_s=0.05, heartbeat_s=0.15),
+            paths=SimpleNamespace(state_dir=self.root, logs_dir=self.root / "logs"),
+            sparkrun=SimpleNamespace(binary="sparkrun"),
+        )
+        self.cfg = SimpleNamespace(app=app, fleet=self.fleet)
+        self.daemon = LogDaemon(self.cfg, StreamTransport(self.fleet, HELP_FULL))
+        self.addCleanup(self._td.cleanup)
+
+    def test_perf_leg_run_id_creates_a_channel_with_its_own_log(self) -> None:
+        from autofactory.logdaemon import ChannelError
+
+        run_id = "run-abc-a1"
+        info = self.daemon.create_channel(
+            {
+                "run_id": run_id,
+                "remote_stage_dir": f"{self.fleet.cluster.remote_stage_dir.rstrip('/')}/{run_id}",
+                "node_ids": ["node-31"],
+            }
+        )
+        self.addCleanup(
+            self.daemon.delete_channel,
+            str(info.get("channel") or ""),
+            str(info.get("key") or ""),
+        )
+        self.assertTrue(info.get("channel"))
+        self.assertEqual(
+            self.daemon._validate_persist(None, run_id),
+            (self.root / "logs" / "channels" / f"{run_id}.log").resolve(),
+        )
+        for bad in ("run-ABC", "run-a_b", "../run-abc", "run-abc/../x", "run-abc."):
+            with self.assertRaises(ChannelError) as ctx:
+                self.daemon.create_channel({"run_id": bad})
+            self.assertIn("invalid run_id", str(ctx.exception))
+
+
 class RunLogHeartbeatTests(unittest.TestCase):
     """The run artifact: heartbeat frames, resume offsets, claim, probe-derived node state."""
 

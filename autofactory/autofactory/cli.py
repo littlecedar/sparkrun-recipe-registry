@@ -273,7 +273,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("AUTOFACTORY_URL", DEFAULT_API_URL),
         help="autofactoryd base URL (default: http://127.0.0.1:8420)",
     )
-    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit raw JSON output")
+    parser.add_argument(
+        "--json",
+        "--as-json",
+        action="store_true",
+        dest="as_json",
+        help="Emit raw JSON output",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -393,6 +399,61 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_rev.add_argument("--actor", default="operator", help="Actor recorded on the request")
 
+    # repin
+    p_repin = sub.add_parser("repin", help="Propose a re-pin card or reconcile the live ones")
+    r_sub = p_repin.add_subparsers(dest="r_cmd", required=True)
+    p_rpropose = r_sub.add_parser("propose", help="Propose one re-pin with its trigger")
+    p_rpropose.add_argument("--recipe", required=True, help="Tracked recipe path")
+    p_rpropose.add_argument("--field", default="container", help="The pin's YAML field")
+    p_rpropose.add_argument("--from", dest="pin_from", required=True, help="Old pin value")
+    p_rpropose.add_argument("--to", dest="pin_to", required=True, help="New pin value")
+    p_rpropose.add_argument(
+        "--kind", required=True, choices=["security", "improvement", "repair", "operator"]
+    )
+    p_rpropose.add_argument(
+        "--ref", action="append", default=[],
+        help="CVE/GHSA id (security), receipt id/finding key; repeatable",
+    )
+    p_rpropose.add_argument("--reason", required=True)
+    p_rpropose.add_argument("--title", default="")
+    p_rpropose.add_argument("--lane", default="")
+    p_rpropose.add_argument("--actor", default="operator")
+    p_rreconcile = r_sub.add_parser(
+        "reconcile", help="Apply the re-pin policy to every queued/awaiting re-pin card"
+    )
+    p_rreconcile.add_argument(
+        "--apply", action="store_true",
+        help="write the dispositions; omit for a dry-run that writes nothing",
+    )
+    p_rreconcile.add_argument("--actor", default="operator")
+    # scheduled (the schedules.toml document is the schedule authority)
+    p_schedc = sub.add_parser(
+        "scheduled", help="Edit a scheduled task's schedule document and apply it"
+    )
+    schedc_sub = p_schedc.add_subparsers(dest="scd_cmd", required=True)
+    p_scd = schedc_sub.add_parser("set", help="Write schedules.toml and apply the row")
+    p_scd.add_argument("name", help="Task name, e.g. discovery")
+    p_scd.add_argument(
+        "--enabled",
+        dest="schedule_enabled",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Enable the task (config-driven, applied at every start)",
+    )
+    p_scd.add_argument(
+        "--disabled",
+        dest="schedule_enabled",
+        action="store_const",
+        const=False,
+        help="Disable the task",
+    )
+    p_scd.add_argument("--at-hour", default=None, help="Fixed local hour, HH:MM")
+    p_scd.add_argument("--interval", dest="interval_s", type=int, default=None,
+                       help="Interval in seconds (>= 60)")
+    p_scd.add_argument("--actor", default="operator", help="Actor recorded on the event")
+    p_scd.add_argument("--config-dir", default=None, help="Override config directory")
+
     # scheduler
     p_sch = sub.add_parser("scheduler", help="Control scheduler loop")
     sch_sub = p_sch.add_subparsers(dest="sch_cmd", required=True)
@@ -511,13 +572,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_gs = g_sub.add_parser("show", help="Show one gate")
     p_gs.add_argument("gate_id")
     p_gr = g_sub.add_parser(
-        "reclassify", help="Delegate legacy technical pending gates to support"
+        "selfresolve",
+        help="Self-repair, delegate or park every live technical gate",
     )
     p_gr.add_argument(
         "--dry-run", action="store_true", dest="dry_run", help="Report only (default)"
     )
     p_gr.add_argument(
-        "--apply", action="store_false", dest="dry_run", help="Apply the reclassification"
+        "--apply", action="store_false", dest="dry_run", help="Apply the self-resolution"
     )
     p_gr.add_argument("--actor", default="operator")
     p_gr.set_defaults(dry_run=True)
@@ -1054,6 +1116,67 @@ def _watch_context(args: Any, *, initialize: bool):
     return db, ctx
 
 
+def _run_scheduled_set(args: Any) -> int:
+    """`scheduled set`: the schedules.toml write plus the live row, same as the page."""
+    from zoneinfo import ZoneInfo
+
+    from autofactory import schedules as schedule_store
+    from autofactory.config import load_factory_config
+    from autofactory.db import FactoryDB
+    from autofactory.scheduled import TASK_SPECS, next_due
+
+    if args.schedule_enabled is None and args.at_hour is None and args.interval_s is None:
+        raise CLIError("scheduled set needs at least one of --enabled/--disabled, --at-hour, --interval")
+    if args.interval_s is not None and args.interval_s < 60:
+        raise CLIError("--interval must be at least 60 seconds")
+    if args.interval_s is not None and args.at_hour is not None:
+        raise CLIError("choose --interval or --at-hour, not both")
+    cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+    path = schedule_store.schedules_path(Path(cfg.app.source_path).parent)
+    db = FactoryDB(cfg.db_path)
+    try:
+        try:
+            document = schedule_store.write_schedule(
+                path,
+                args.name,
+                schedule_store.TaskSchedule(
+                    enabled=args.schedule_enabled,
+                    interval_s=args.interval_s,
+                    at_hour=args.at_hour,
+                ),
+                db=db,
+                actor=args.actor,
+                known=TASK_SPECS,
+            )
+        except schedule_store.ScheduleError as exc:
+            raise CLIError(str(exc)) from exc
+        merged = document[args.name]
+        task = db.get_scheduled_task(args.name)
+        if task is not None:
+            enabled = task.enabled if merged.enabled is None else merged.enabled
+            interval_s = task.interval_s if merged.interval_s is None else merged.interval_s
+            at_hour = merged.at_hour or ""
+            next_run = float(task.next_run_at)
+            if at_hour and (str(task.at_hour or "") != at_hour or (enabled and not task.enabled)):
+                next_run = next_due(
+                    at_hour, interval_s, time.time(), ZoneInfo(cfg.app.scheduler.time_zone)
+                )
+            task = db.apply_scheduled_schedule(
+                args.name,
+                enabled=enabled,
+                interval_s=interval_s,
+                at_hour=at_hour,
+                next_run_at=next_run,
+                actor=args.actor,
+            )
+        _emit(task.to_dict() if task is not None else merged, as_json=args.as_json)
+        if not args.as_json:
+            print(f"{path} updated for {args.name}", flush=True)
+        return 0
+    finally:
+        db.close()
+
+
 def _watch_cli(args: Any) -> int:
     """`watch run|findings|escalate` against the live store (no daemon required)."""
     from autofactory.watch.handler import escalate_finding, run_watch
@@ -1572,6 +1695,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"(deployed {fence.deployed_head[:12]}, main {fence.main_head[:12]})"
             )
             return 1
+        if not fence.deployed_head:
+            # A live deploy window owns the fence; there is nothing to compare.
+            print("deploy check: deploy window in progress; nothing checked")
+            return 2
         print(
             "deploy check: up to date "
             f"(deployed {fence.deployed_head[:12]} = origin/main)"
@@ -1615,21 +1742,27 @@ def main(argv: list[str] | None = None) -> int:
                     "recovered %d interrupted item(s) after launch reconcile", len(recovered)
                 )
             try:
-                from autofactory.gates import reclassify_pending_gates
+                from autofactory.gates import selfresolve_technical_gates
 
-                report = reclassify_pending_gates(db, dry_run=False, actor="startup")
+                report = selfresolve_technical_gates(
+                    db, cfg=cfg, dry_run=False, actor="startup"
+                )
                 logger.info(
-                    "startup gate reclassify: reclassified=%d owner=%d technical=%d delegated=%d tier_capped=%d skipped=%d failed=%d",
+                    "startup gate selfresolve: resolved=%d owner=%d technical=%d delegated=%d self_repair=%d parked=%d escalated=%d story_backfilled=%d tier_capped=%d skipped=%d failed=%d",
                     report["reclassified"],
                     report["owner"],
                     report["technical"],
                     report["delegated"],
+                    report["self_repair"],
+                    report["parked"],
+                    report["escalated"],
+                    report["story_backfilled"],
                     report["tier_capped"],
                     report["skipped"],
                     report["failed"],
                 )
             except Exception as exc:  # noqa: BLE001 - surfaced in the log, never fatal
-                logger.info("startup gate reclassify failed: %s", exc)
+                logger.info("startup gate selfresolve failed: %s", exc)
 
             def _startup_reconcile() -> None:
                 try:
@@ -1654,11 +1787,14 @@ def main(argv: list[str] | None = None) -> int:
                 log_path=log_path,
                 health_provider=runtime.health_snapshot_cached,
                 state_dir=Path(cfg.app.paths.state_dir),
+                schedules_dir=Path(cfg.app.source_path).parent,
+                time_zone=str(cfg.app.scheduler.time_zone),
                 budget_store=runtime.budget_store,
                 roles_store=runtime.roles_store,
                 budgets_configured=bool(
                     getattr(cfg.app.omp, "configured_budgets", frozenset())
                 ),
+                factory_config=cfg,
                 gc_runner=lambda dry: gc.sweep(
                     db,
                     state_dir=Path(cfg.app.paths.state_dir),
@@ -1800,6 +1936,9 @@ def main(argv: list[str] | None = None) -> int:
                 for line in lines:
                     print(line, flush=True)
             return 0
+
+        if args.cmd == "scheduled":
+            return _run_scheduled_set(args)
 
         if args.cmd == "discover":
             data = client.request("POST", "/api/discovery/run", body={"focus_hint": args.focus})
@@ -2058,6 +2197,33 @@ def main(argv: list[str] | None = None) -> int:
             _emit(client.request("GET", "/api/graph"), as_json=args.as_json)
             return 0
 
+        if args.cmd == "repin":
+            if args.r_cmd == "propose":
+                data = client.request(
+                    "POST",
+                    "/api/repin/propose",
+                    body={
+                        "recipe_path": args.recipe,
+                        "field": args.field,
+                        "from": args.pin_from,
+                        "to": args.pin_to,
+                        "kind": args.kind,
+                        "ref": list(args.ref),
+                        "reason": args.reason,
+                        "title": args.title,
+                        "target_lane": args.lane,
+                        "actor": args.actor,
+                    },
+                )
+            else:
+                data = client.request(
+                    "POST",
+                    "/api/repin/reconcile",
+                    body={"apply": bool(args.apply), "actor": args.actor},
+                )
+            _emit(data, as_json=args.as_json)
+            return 0
+
         if args.cmd == "gates":
             if args.g_cmd == "list":
                 qs = urllib.parse.urlencode(
@@ -2066,10 +2232,10 @@ def main(argv: list[str] | None = None) -> int:
                 data = client.request("GET", f"/api/gates?{qs}" if qs else "/api/gates")
             elif args.g_cmd == "show":
                 data = client.request("GET", f"/api/gates/{urllib.parse.quote(args.gate_id, safe='')}")
-            elif args.g_cmd == "reclassify":
+            elif args.g_cmd == "selfresolve":
                 data = client.request(
                     "POST",
-                    "/api/gates/reclassify",
+                    "/api/gates/selfresolve",
                     body={"dry_run": bool(args.dry_run), "actor": args.actor},
                 )
             else:

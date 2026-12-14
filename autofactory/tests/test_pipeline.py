@@ -206,7 +206,14 @@ class PipelineStagesTests(unittest.TestCase):
                     "candidates": [
                         {"title": "Dup Repo", "kind": "model", "model_repo": "org/already-shipped", "rationale": "dup"},
                         {"title": "Dup DB", "kind": "model", "model_repo": "org/in-db", "rationale": "dup"},
-                        {"title": "Fresh Model", "kind": "model", "model_repo": "org/fresh-nvfp4", "rationale": "new"},
+                        {
+                            "title": "Fresh Model",
+                            "kind": "model",
+                            "model_repo": "org/fresh-nvfp4",
+                            "rationale": "NVFP4 weights fit one DGX Spark",
+                            "source_urls": ["https://huggingface.co/org/fresh-nvfp4"],
+                            "license": "apache-2.0",
+                        },
                     ]
                 },
             )
@@ -328,7 +335,10 @@ class PipelineStagesTests(unittest.TestCase):
                 "kind": "model",
                 "model_repo": "Qwen/Qwen4-35B-A3B",
                 "model_revision": "",
-                "rationale": "already shipped",
+                "rationale": "NVFP4 weights of the shipped model",
+                "source_urls": ["https://huggingface.co/Qwen/Qwen4-35B-A3B"],
+                "license": "apache-2.0",
+                "quantization": "nvfp4",
             }
             omp_bin = _make_scripted_omp(root / "omp-disc", {"candidates": [candidate]})
             lines: list[str] = []
@@ -377,7 +387,9 @@ class PipelineStagesTests(unittest.TestCase):
                 "kind": "model",
                 "model_repo": "org/retired-model",
                 "model_revision": "",
-                "rationale": "revival",
+                "rationale": "NVFP4 weights fit one DGX Spark",
+                "source_urls": ["https://huggingface.co/org/retired-model"],
+                "license": "apache-2.0",
             }
             omp_bin = _make_scripted_omp(root / "omp-disc", {"candidates": [candidate]})
             res = run_discovery_sweep(
@@ -407,7 +419,9 @@ class PipelineStagesTests(unittest.TestCase):
                 "model_revision": "",
                 "quantization": "nvfp4",
                 "why_not_duplicate": "NVFP4 quantization; the shipped arm is BF16.",
-                "rationale": "new quant",
+                "rationale": "NVFP4 weights fit one DGX Spark",
+                "source_urls": ["https://huggingface.co/org/Qwen4-35B-A3B-NVFP4"],
+                "license": "apache-2.0",
             }
             bare = {
                 "title": "Qwen4 35B A3B NVFP4 (mirror)",
@@ -691,7 +705,10 @@ class PipelineStagesTests(unittest.TestCase):
         item = self.db.create_item(
             kind=ItemKind.REPIN,
             title="Repin sglang image",
-            spec={"repin": {"pin": {"field": "container", "from": old_ref, "to": new_ref}}},
+            spec={"repin": {
+                "pin": {"field": "container", "from": old_ref, "to": new_ref},
+                "trigger": {"kind": "improvement", "ref": "receipt", "reason": "paired win"},
+            }},
             stage=Stage.FIT_ASSESSMENT,
             status=ItemStatus.RUNNING,
         )
@@ -1228,6 +1245,84 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertIn("hf download gradium/phonon-31m-en", recorder.commands[0])
             self.assertIn(f"--revision {new}", recorder.commands[0])
 
+    def test_preprod_repairs_a_populated_colon_selector_row(self) -> None:
+        """A persisted llama.cpp `repo:tier` selector self-heals to the bare HF id."""
+        from autofactory.runtime import make_head_asset_acquirer, make_head_asset_checker
+
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        ssh.add_handler(
+            _beegfs_snapshot_handler("missing", detail="snapshot directory absent")
+        )
+        revision = "ca34079a45aac40475cd1b1fcd3e68797f2b094f"
+        item = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="Re-pin selector row",
+            target_lane="cybersec",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            recipe_path="recipes/cybersec/selector-arm.yaml",
+            model_repo="Org/Name:Mix-15.7G",
+            model_revision=revision,
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            recipe = root / item.recipe_path
+            recipe.parent.mkdir(parents=True)
+            recipe.write_text(
+                f"model: Org/Name:Mix-15.7G\nmodel_revision: {revision}\n",
+                encoding="utf-8",
+            )
+            cfg = SimpleNamespace(
+                fleet=fleet,
+                app=SimpleNamespace(paths=SimpleNamespace(repo_dir=str(root))),
+            )
+            checker = make_head_asset_checker(cfg, ssh)
+            current = self.db.get_item(item.id)
+            info = checker(current)
+            self.assertEqual(info.details["model_repo"], "Org/Name")
+            self.assertTrue(
+                info.details["snapshot_path"].endswith(
+                    f"models--Org--Name/snapshots/{revision}"
+                )
+            )
+            res = run_preprod_stage(
+                self.db,
+                mock.Mock(),
+                current,
+                source_repo=root / "missing-src",
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                asset_checker=checker,
+            )
+            self.assertTrue(res.ok)
+            current = self.db.get_item(item.id)
+            self.assertEqual(current.model_repo, "Org/Name")
+            self.assertEqual(current.model_revision, revision)
+
+            class _RecordingTransport:
+                def __init__(self) -> None:
+                    self.commands: list[str] = []
+
+                def run_head(self, command: str, timeout: float | None = None):
+                    self.commands.append(command)
+                    return SimpleNamespace(
+                        ok=True,
+                        returncode=0,
+                        stderr="",
+                        stdout="",
+                        transport_error="",
+                    )
+
+            recorder = _RecordingTransport()
+            acquirer = make_head_asset_acquirer(cfg, recorder)
+            acquirer(current, checker(current))
+            self.assertEqual(len(recorder.commands), 1)
+            self.assertIn("hf download Org/Name", recorder.commands[0])
+            self.assertIn(f"--revision {revision}", recorder.commands[0])
+            self.assertNotIn("Org/Name:", recorder.commands[0])
+
     def test_preprod_asset_gate_and_identical_error_streak_to_failure_triage(self) -> None:
         """Negative control: asset_acquisition gate pauses before download; identical validation errors open failure_triage."""
         item = self.db.create_item(
@@ -1739,6 +1834,137 @@ class PipelineStagesTests(unittest.TestCase):
             for e in self.db.list_events(entity_type="item", entity_id=item.id)
         ]
         self.assertIn("preprod.model_revision_normalized", events)
+
+    def test_preprod_refreshes_a_stale_empty_tool_call_parser_from_the_hub(self) -> None:
+        """A fit record predating the MiniCPM5 detector must not suppress the flags."""
+        revision = "7" * 40
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="MiniCPM5 Tools",
+            model_repo="org/minicpm5",
+            model_revision=revision,
+            target_lane="explore",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={
+                "needs_download": False,
+                "needs_container_build": False,
+                "hf_checkpoint": {
+                    "model_repo": "org/minicpm5",
+                    "revision": revision,
+                    "tool_call_parser": "",
+                },
+            },
+        )
+        inspected = HFCheckpointInfo(
+            model_repo="org/minicpm5",
+            revision=revision,
+            total_size_bytes=None,
+            gated=False,
+            license_name="apache-2.0",
+            license_status=LicenseStatus.PERMISSIVE,
+            tool_call_parser="minicpm5",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            rel = "recipes/explore/minicpm5-tools.yaml"
+            body = (
+                "model: org/minicpm5\n"
+                f"model_revision: {revision}\n"
+                "runtime: vllm\n"
+                "command: >\n"
+                "  vllm serve {model}\n"
+            )
+            omp_bin = _make_scripted_omp(
+                root / "omp-tools",
+                {
+                    "recipe_path": rel,
+                    "mod_paths": [],
+                    "model_repo": "org/minicpm5",
+                    "model_revision": revision,
+                    "notes": "",
+                },
+                write_recipe=(rel, body),
+            )
+            inspector = mock.Mock(return_value=inspected)
+            res = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+                hf_inspector=inspector,
+            )
+            inspector.assert_called_once_with("org/minicpm5", revision)
+            self.assertTrue(res.ok, res.detail)
+            assert res.validation is not None
+            self.assertEqual([e.code for e in res.validation.errors], [])
+            authored = (Path(res.workspace_path) / rel).read_text(encoding="utf-8")
+        self.assertIn("--enable-auto-tool-choice --tool-call-parser minicpm5", authored)
+        events = [
+            e.event_type
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+        ]
+        self.assertIn("preprod.tool_call_parser_refreshed", events)
+        self.assertIn("preprod.tool_choice_flags_added", events)
+
+    def test_preprod_does_not_inspect_the_hub_for_a_non_vllm_recipe(self) -> None:
+        """Only a vLLM serve command can need the parser refresh; plain arms stay offline."""
+        revision = "8" * 40
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="GGUF Arm",
+            model_repo="org/gguf",
+            model_revision=revision,
+            target_lane="llamacpp",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            rel = "recipes/llamacpp/gguf.yaml"
+            body = (
+                "model: org/gguf\n"
+                f"model_revision: {revision}\n"
+                "runtime: llamacpp\n"
+                "command: >\n"
+                "  llama-server -m {model}\n"
+            )
+            omp_bin = _make_scripted_omp(
+                root / "omp-gguf",
+                {
+                    "recipe_path": rel,
+                    "mod_paths": [],
+                    "model_repo": "org/gguf",
+                    "model_revision": revision,
+                    "notes": "",
+                },
+                write_recipe=(rel, body),
+            )
+            inspector = mock.Mock()
+            res = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+                hf_inspector=inspector,
+            )
+            inspector.assert_not_called()
+            self.assertTrue(res.ok, res.detail)
+            assert res.validation is not None
+            self.assertEqual([e.code for e in res.validation.errors], [])
 
     def test_preprod_advances_after_asset_acquirer_bumps_version(self) -> None:
         """The acquirer's db.update_item version bump must not drop the turn as stale."""

@@ -2,7 +2,8 @@
 
 Every cognitive stage invokes ``omp -p --mode=json --no-context-files
 --no-extensions --no-skills --no-tools --tools <allowlist> --max-cost <usd>
---max-time <sec>`` in an isolated working directory, persists full JSONL
+--max-time <sec>`` in an isolated working directory, hands the stage prompt over
+on stdin (an argv prompt can outgrow ARG_MAX), persists full JSONL
 session transcripts and spend metrics, and validates the extracted JSON
 payload strictly against its stage contract.
 """
@@ -1757,7 +1758,6 @@ class OmpRunner:
         *,
         cwd: Path,
         session_dir: Path,
-        prompt_text: str,
         max_cost_usd: float | None = None,
         max_time_s: int | None = None,
         tools: tuple[str, ...] | None = None,
@@ -1766,10 +1766,11 @@ class OmpRunner:
         cost = spec.max_cost_usd if max_cost_usd is None else max_cost_usd
         max_t = spec.max_time_s if max_time_s is None else max_time_s
         allowlist = spec.tools if tools is None else tools
+        # The prompt is not in this argv: a stage input can outgrow ARG_MAX, so
+        # _pump feeds it on stdin.  -p with no message makes omp read stdin.
         cmd: list[str] = [
             self._omp_bin,
             "-p",
-            prompt_text,
             "--mode=json",
             "--no-context-files",
             "--no-extensions",
@@ -1811,9 +1812,14 @@ class OmpRunner:
         on_output: Callable[[str], None] | None,
         max_time_s: int,
         run_id: str,
+        prompt_text: str,
         pid_path: Path | None = None,
     ) -> tuple[int | None, list[str], bool]:
         """Run one ``omp`` process, tee its stream into the transcript, and return its exit.
+
+        The prompt goes to the child's stdin, never argv: a large stage input
+        (the discovery census) exceeds ARG_MAX as a single argument.  A writer
+        thread feeds it so a chatty child cannot deadlock the reader.
 
         The turn is bounded by omp's own ``--max-time``/``--max-cost`` only; there
         is no agent-turn allowance to count or kill on.
@@ -1821,6 +1827,7 @@ class OmpRunner:
         proc = subprocess.Popen(
             list(cmd),
             cwd=str(cwd),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1834,6 +1841,16 @@ class OmpRunner:
         stream = proc.stdout
         assert stream is not None
         stdout_lines: list[str] = []
+
+        def _write_prompt() -> None:
+            stdin = proc.stdin
+            if stdin is None:
+                return
+            try:
+                with stdin:
+                    stdin.write(prompt_text)
+            except OSError:
+                pass  # the child exited before reading it; its exit status decides
 
         def _read() -> None:
             with stream:
@@ -1852,6 +1869,8 @@ class OmpRunner:
 
         reader = threading.Thread(target=_read, name=f"omp-reader-{run_id}", daemon=True)
         reader.start()
+        writer = threading.Thread(target=_write_prompt, name=f"omp-stdin-{run_id}", daemon=True)
+        writer.start()
         timed_out = False
         try:
             try:
@@ -1862,6 +1881,7 @@ class OmpRunner:
                 proc.wait()
         finally:
             reader.join()
+            writer.join()
             if pid_path is not None:
                 try:
                     pid_path.unlink()
@@ -1882,6 +1902,7 @@ class OmpRunner:
         on_output: Callable[[str], None] | None = None,
         prompt_vars: dict[str, str] | None = None,
         item_id: str = "",
+        max_prompt_chars: int | None = None,
     ) -> OmpRunResult:
         """Spawn a single isolated ``omp`` turn, persist its transcript, and validate JSON output."""
         spec = self._specs.get(stage)
@@ -1901,6 +1922,20 @@ class OmpRunner:
             f"your answer.\n\n"
             f"## Stage Input\n\n{context_block.strip()}\n"
         )
+        if max_prompt_chars is not None and len(full_prompt) > max_prompt_chars:
+            # The prompt travels on stdin, so this is a context limit, not argv;
+            # refuse rather than send a turn the model cannot read.
+            return OmpRunResult(
+                ok=False,
+                stage=stage,
+                returncode=None,
+                transcript_path=str(self.transcript_path(stage, run_id, transcript_dir)),
+                error_class="prompt_over_budget",
+                error_detail=(
+                    f"assembled prompt is {len(full_prompt)} chars, over the "
+                    f"{max_prompt_chars}-char budget"
+                ),
+            )
 
         transcript_dir.mkdir(parents=True, exist_ok=True)
         session_dir = transcript_dir / f"omp-session-{run_id}"
@@ -1911,7 +1946,6 @@ class OmpRunner:
             spec,
             cwd=cwd,
             session_dir=session_dir,
-            prompt_text=full_prompt,
             max_cost_usd=effective_cost,
             max_time_s=effective_time,
         )
@@ -1942,6 +1976,7 @@ class OmpRunner:
                     on_output,
                     effective_time,
                     run_id,
+                    full_prompt,
                     pid_path,
                 )
             except OSError as exc:
@@ -1981,7 +2016,6 @@ class OmpRunner:
                         spec,
                         cwd=cwd,
                         session_dir=session_dir,
-                        prompt_text=FINISH_PROMPT,
                         max_cost_usd=max_cost_usd,
                         max_time_s=FINISH_TURN_MAX_TIME_S,
                         tools=(),
@@ -1995,6 +2029,7 @@ class OmpRunner:
                             on_output,
                             FINISH_TURN_MAX_TIME_S,
                             run_id,
+                            FINISH_PROMPT,
                             pid_path,
                         )
                     except OSError:

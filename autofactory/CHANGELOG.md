@@ -9,6 +9,41 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The item detail pane hands one item to the resolver: `e` previews the exact case id, the live
+  per-turn ceiling and every refusal (a running turn, an unanswered gate, a terminal item, the
+  resolver switch), then parks the item and opens the `operator:<item_id>` case in one
+  transaction. The case survives the sweep, a repeat `e` folds into the open case, and the deploy
+  path requeues the subject. `GET`/`POST /api/items/<id>/evict` back it; a pending gate that
+  already carries `resolved_at` counts as answered and does not block the handoff.
+- Re-pin proposals now require recorded evidence: `spec.repin.trigger` is one of `security`,
+  `improvement`, `repair` or `operator`, and one evaluator (`repin.evaluate`) ships a security fix
+  inside its verified band, a measured +5 % serve (or paired quality) improvement, or a repair at
+  parity. Drift alone is report-only in the sweep and retires with `no_trigger`; a CVSS>7 security
+  boot waits on the operator's plain-language authorization. `autofactory repin propose` creates a
+  triggered card and `autofactory repin reconcile [--apply]` applies the policy to live cards.
+- Scheduled tasks carry a fixed local hour: `scheduled_tasks.at_hour` (schema v32) plus
+  `scheduled.py::next_due`, with the zone at `[scheduler] time_zone`. The three-layer schedule
+  authority (seed, `config.toml [scheduler.tasks.<name>]`, `<config_dir>/schedules.toml`) is
+  re-applied on every start, and the Scheduled page's per-task form plus `autofactory scheduled set`
+  write the document atomically.
+- Discovery has a targeted run: one textarea/prompt with URL extraction, a blank-request refusal
+  before any `omp` call, and a single-flight `409 discovery_running`.
+- `tools/recipe-census.json` (generated/checked by `tools/recipe-census.py`) replaces the sweep's
+  80-name sample; `autofactory/autofactory/recipe_census.py` adds the live queue and unlanded arms.
+  The injected census is capped at 120,000 characters: over budget it keeps the newest 40 rows per
+  list, keeps per-family/quant counts for the rest, and names the omitted count in a `summarised`
+  marker; the runner refuses a stage prompt over its char budget instead of sending it.
+- `discovery_quality.py` scores every candidate with a deterministic, explainable rubric; suppressed
+  cards and same-family candidates without evidence are refused `low_confidence`/`existing_better`,
+  and the daily report groups refused candidates by reason.
+- Intake admits only `model`, `runtime` and `combo` Discovery proposals; other sources and kinds
+  are refused `source_not_selected`.
+
+- A recipe fence that records a `port` derives its evidence from the endpoint instead of the task
+  row: `curl -fsS --max-time 5 http://<first fence host>:<port>/v1/models` for health, and a gone
+  probe that prints `endpoint answers` (so the stop path sees a holder) and exits 0 silently only
+  when nothing answers. A keeper PID 1 keeps a dead serve's container `Up` and `RestartCount=0`, so
+  container state is never the evidence; a record without a port derives the status pair unchanged.
 - An interrupted gap open retries inside its live window instead of dying for the duration. A step
   whose ssh transport never answered (`SSHResult.no_probe`: exit 255, timeout — a deploy restart
   killing the in-flight command is the live case) records the failure with its attempt count and
@@ -341,6 +376,10 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Changed
 
+- The daemon's `deploy-check` runs every ten minutes instead of hourly, on its own worker. A watch
+  pass that overran its 300 s timeout held the single shared worker and delayed the check that
+  detects a merged fix from 04:44 to 05:26 on 2026-12-14; a row still at the old 3600 s seed
+  migrates once at startup, and any other interval is the operator's and is left alone.
 - A re-pin ships itself under the owner's rule, with no per-card approval step. The `repin` class
   ships on by default; `repin.decide` approves a resolved pin whose own receipts prove a healthy
   boot on the new pin, a quality cell inside its band and a same-window paired cell inside the
@@ -395,6 +434,26 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- An `omp` stage prompt rides on the child's stdin instead of argv. The discovery sweep's census
+  injection outgrew `ARG_MAX`, so every sweep died `exec_error` with `[Errno 7] Argument list too
+  long` before omp started; a 2 MB prompt now reaches the turn byte-identically and only flags ride
+  in the argv.
+- A deploy window now owns its fence, its record and its deadline. The drain and the post-restart
+  audit count dispatches, not handler-spawned turns: a `run_kind='watch'` decision turn neither
+  holds the drain nor aborts the window, and the audit names it as a non-fatal note. A
+  post-restart audit failure records the activated head and restores the pause state it found
+  instead of leaving `deploy-state.json` on the old head with the scheduler paused. A deploy-check
+  that lands while the window is live refuses and leaves the marker untouched, and `self-deploy`
+  treats a pending revision as pending even with no marker. A paused factory or an overrun watch
+  pass spawns no decision turn: the handler checks a fresh pause read and its own deadline before
+  each turn.
+- The `self-deploy` task updates an idle factory, not only a paused one. With a pending marker
+  raised it refused forever unless a person paused the scheduler, while the marker itself kept
+  dispatch halted — so an idle factory never deployed. It now runs `autofactory-deploy --apply`
+  when the scheduler is paused or when no stage run is live (the script's drain predicate:
+  `running`/`triage` status, or an `interrupted` run without its finish stamp); live work refuses
+  with the run ids named and is retried on the next tick. No pending marker is `in_sync` rather
+  than a refusal, and the task still never pauses or resumes the scheduler.
 - A sparkrun fence whose workload identity is a registry recipe now proves it stopped from
   evidence instead of failing in the reaper. `stop_workload` resolves what the fence protects
   from its recorded stop/start commands (the commands that actually act on the workload; the

@@ -15,9 +15,13 @@ from autofactory.executor import (
     ExecutionRequest,
     StagingError,
     _failure_detail_with_launch_tail,
+    apply_launch_overrides,
+    argv_differences,
+    argv_disagreement,
     assert_no_head_repo_reference,
     attribute_oom_verdict,
     parse_recipe_meta,
+    rendered_argv,
     rewrite_staged_recipe_shared_mods,
 )
 from autofactory.leases import LeaseManager
@@ -67,6 +71,51 @@ class RecipeMetaParseTests(unittest.TestCase):
         )
         self.assertEqual(meta.parallel, 10)
         self.assertEqual(meta.max_num_seqs, 2)
+
+
+class RecipeArgvTests(unittest.TestCase):
+    RECIPE = (
+        "model: org/test-model\n"
+        "model_revision: deadbeef1234567890deadbeef1234567890abcd\n"
+        "runtime: aneda\n"
+        "env:\n"
+        '  ANEDA_OEA: "4,12,9"\n'
+        "  ANEDA_ENGINE_ARGS: >-\n"
+        "    --slots 16\n"
+        "    --big-slots 4\n"
+        "defaults:\n"
+        "  port: 8000\n"
+        "  served_model_name: org/test-model\n"
+        "command: >\n"
+        "  bash /workspace/run.sh\n"
+        "  --model {model}\n"
+        "  --port {port}\n"
+    )
+
+    def test_the_render_resolves_placeholders_and_folds_blocks(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        self.assertEqual(
+            argv["command"], "bash /workspace/run.sh --model org/test-model --port 8000"
+        )
+        self.assertEqual(argv["env"]["ANEDA_OEA"], "4,12,9")
+        self.assertEqual(argv["env"]["ANEDA_ENGINE_ARGS"], "--slots 16 --big-slots 4")
+
+    def test_a_declared_value_override_is_recorded_but_not_refused(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        launched = apply_launch_overrides(argv, ("-o", "env.ANEDA_OEA="))
+        self.assertEqual(argv_differences(launched, argv), ["env.ANEDA_OEA"])
+        self.assertEqual(argv_disagreement(launched, argv), "")
+
+    def test_an_undeclared_env_key_names_the_flag_and_refuses(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        launched = apply_launch_overrides(argv, ("-o", "env.ANEDA_OEAA=x"))
+        self.assertIn("env.ANEDA_OEAA", argv_differences(launched, argv))
+        self.assertIn("ANEDA_OEAA", argv_disagreement(launched, argv))
+
+    def test_a_match_has_no_differences(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        self.assertEqual(argv_differences(argv, argv), [])
+        self.assertEqual(argv_disagreement(argv, argv), "")
 
 
 class ExecutorStagingAndSafetyTests(unittest.TestCase):
@@ -939,9 +988,8 @@ class FailFastTests(unittest.TestCase):
         confirmed.stop()
 
 class LogSubscriptionHttpTests(unittest.TestCase):
-    def test_http_400_is_logged_with_its_body_and_retried(self) -> None:
+    def test_http_400_records_the_failure_and_stops_the_subscription(self) -> None:
         import http.server
-        import logging
         import threading
         import time
 
@@ -951,7 +999,7 @@ class LogSubscriptionHttpTests(unittest.TestCase):
             def do_POST(self) -> None:  # noqa: N802
                 length = int(self.headers.get("Content-Length") or 0)
                 self.rfile.read(length)
-                body = b'{"error":"bad_remote_stage_dir","detail":"outside base"}'
+                body = b'{"error":"bad_request","detail":"invalid run_id"}'
                 self.send_response(400)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -963,35 +1011,60 @@ class LogSubscriptionHttpTests(unittest.TestCase):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        records: list[str] = []
-
-        class Capture(logging.Handler):
-            def emit(self, record: logging.LogRecord) -> None:
-                records.append(record.getMessage())
-
-        handler = Capture()
-        logger = logging.getLogger("autofactory.executor")
-        logger.addHandler(handler)
         subscription = LogSubscription(
-            f"http://127.0.0.1:{server.server_address[1]}", {"run_id": "run-log"}
+            f"http://127.0.0.1:{server.server_address[1]}", {"run_id": "run-log-a1"}
         )
         try:
             subscription.start()
             deadline = time.monotonic() + 4.0
-            while time.monotonic() < deadline and not any("HTTP 400" in r for r in records):
+            while time.monotonic() < deadline and not subscription.failure:
                 time.sleep(0.05)
-            self.assertTrue(
-                any("HTTP 400" in r and "outside base" in r for r in records),
-                records,
-            )
-            self.assertIsNotNone(subscription._thread)
-            self.assertTrue(subscription._thread.is_alive())
+            subscription._thread.join(timeout=4.0)
+            self.assertIn("HTTP 400", subscription.failure)
+            self.assertIn("invalid run_id", subscription.failure)
+            self.assertFalse(subscription._thread.is_alive())
         finally:
             subscription.stop()
-            logger.removeHandler(handler)
             server.shutdown()
             server.server_close()
 
+    def test_http_429_records_the_failure_and_keeps_retrying(self) -> None:
+        import http.server
+        import threading
+        import time
+
+        from autofactory.executor import LogSubscription
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                body = b'{"error":"rate_limited"}'
+                self.send_response(429)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        subscription = LogSubscription(
+            f"http://127.0.0.1:{server.server_address[1]}", {"run_id": "run-log-a2"}
+        )
+        try:
+            subscription.start()
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline and not subscription.failure:
+                time.sleep(0.05)
+            self.assertIn("HTTP 429", subscription.failure)
+            self.assertTrue(subscription._thread.is_alive())
+        finally:
+            subscription.stop()
+            server.shutdown()
+            server.server_close()
 
     def test_stop_revokes_the_channel_it_created(self) -> None:
         import http.server
@@ -1054,10 +1127,10 @@ class LogChannelCreateBoundTests(unittest.TestCase):
             posts.append(url)
             raise urllib.error.HTTPError(
                 url,
-                400,
-                "Bad Request",
+                500,
+                "Internal Server Error",
                 {},
-                io.BytesIO(b'{"error":"bad_request","detail":"invalid run_id"}'),
+                io.BytesIO(b'{"error":"internal","detail":"invalid run_id"}'),
             )
 
         original = executor_mod._post_json

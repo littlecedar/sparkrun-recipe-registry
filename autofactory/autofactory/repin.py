@@ -49,6 +49,13 @@ MISSING_PAIRED_BASELINE = "missing_paired_baseline"
 PERFORMANCE_REGRESSION = "performance_regression"
 MISSING_SECURITY_EVIDENCE = "missing_security_evidence"
 SECURITY_TOLERANCE_EXCEEDED = "security_tolerance_exceeded"
+NO_TRIGGER = "no_trigger"
+INVALID_TRIGGER = "invalid_trigger"
+UNVERIFIED_SECURITY_TRIGGER = "unverified_security_trigger"
+NO_MEASURABLE_IMPROVEMENT = "no_measurable_improvement"
+NO_MEASURABLE_QUALITY_IMPROVEMENT = "no_measurable_quality_improvement"
+MISSING_QUALITY_NOISE_FLOOR = "missing_quality_noise_floor"
+SECURITY_AUTHORIZATION_REQUIRED = "security_authorization_required"
 REFUSAL_REASONS: tuple[str, ...] = (
     MISSING_PIN_DIFF,
     MISSING_BOOT_RECEIPT,
@@ -59,8 +66,25 @@ REFUSAL_REASONS: tuple[str, ...] = (
     SECURITY_TOLERANCE_EXCEEDED,
     MISSING_PAIRED_BASELINE,
     PERFORMANCE_REGRESSION,
+    NO_TRIGGER,
+    INVALID_TRIGGER,
+    UNVERIFIED_SECURITY_TRIGGER,
+    NO_MEASURABLE_IMPROVEMENT,
+    NO_MEASURABLE_QUALITY_IMPROVEMENT,
+    MISSING_QUALITY_NOISE_FLOOR,
+    SECURITY_AUTHORIZATION_REQUIRED,
 )
 PAIRED_DESIGNS = frozenset({"abba", "interleaved"})
+#: The four triggers a re-pin card may carry. Absent or any other kind is not a
+#: proposal: the card never measures and retires with the code recorded.
+TRIGGER_KINDS = ("security", "improvement", "repair", "operator")
+#: What an improvement must beat at the paired cell, in percent.
+IMPROVEMENT_PCT = 5.0
+#: A security trigger's ref is a CVE or a GitHub advisory id, shape-checked at
+#: screen time and verified against the advisory feed at decision time.
+CVE_RE = re.compile(r"^(?:CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3})$", re.I)
+#: A CVSS at or below this needs no explicit authorization before the boot.
+SECURITY_AUTHORIZATION_CVSS = 7.0
 #: The factory's stated re-pin tolerance, applied to the decode cell and to each
 #: quality cell against the paired baseline's own value. Recorded on every card
 #: and receipt so the band is visible where it is used; an item that states its
@@ -196,6 +220,200 @@ def pin_key(pin: Mapping[str, Any] | None) -> tuple[str, str, str] | None:
     if not old or not new or old == new:
         return None
     return (str(pin.get("field") or "").strip(), old, new)
+
+
+def _spec_of(item_or_spec: Any) -> Mapping[str, Any]:
+    """The spec mapping of an item, or the mapping itself."""
+    if isinstance(item_or_spec, Mapping):
+        return item_or_spec
+    spec = getattr(item_or_spec, "spec", None)
+    return spec if isinstance(spec, Mapping) else {}
+
+
+def _repin_block(item_or_spec: Any) -> Mapping[str, Any]:
+    block = _spec_of(item_or_spec).get("repin")
+    return block if isinstance(block, Mapping) else {}
+
+
+def trigger_of(item_or_spec: Any) -> dict[str, Any] | None:
+    """The card's ``spec.repin.trigger``, or ``None`` when it carries none."""
+    trigger = _repin_block(item_or_spec).get("trigger")
+    return dict(trigger) if isinstance(trigger, Mapping) else None
+
+
+def trigger_refs(trigger: Mapping[str, Any] | None) -> list[str]:
+    """The trigger's ref: one string, or the list of CVEs/advisories a pin patches."""
+    if not isinstance(trigger, Mapping):
+        return []
+    ref = trigger.get("ref")
+    values = ref if isinstance(ref, list) else [ref]
+    return [str(value).strip() for value in values if str(value or "").strip()]
+
+
+def _unresolvable_class(spec: Mapping[str, Any]) -> str:
+    """The census class of an unresolvable finding the card was created from, or ""."""
+    updates = spec.get("updates") if isinstance(spec.get("updates"), Mapping) else {}
+    deterministic = (
+        updates.get("deterministic")
+        if isinstance(updates.get("deterministic"), Mapping)
+        else {}
+    )
+    candidates = [str(deterministic.get("check_class") or "")]
+    for row in updates.get("evidence") or []:
+        if isinstance(row, Mapping):
+            candidates.append(str(row.get("class") or ""))
+    return next((c for c in candidates if c.endswith("-unresolvable")), "")
+
+
+def _trigger_error(trigger: Mapping[str, Any] | None, spec: Mapping[str, Any]) -> str:
+    """The stable code for a missing or malformed trigger; ``""`` when it is valid."""
+    if not isinstance(trigger, Mapping) or not trigger:
+        return NO_TRIGGER
+    kind = str(trigger.get("kind") or "").strip().lower()
+    if kind not in TRIGGER_KINDS:
+        return INVALID_TRIGGER
+    if not str(trigger.get("reason") or "").strip():
+        return INVALID_TRIGGER
+    refs = trigger_refs(trigger)
+    if not refs:
+        return INVALID_TRIGGER
+    if kind == "security" and not all(CVE_RE.match(ref) for ref in refs):
+        return INVALID_TRIGGER
+    if kind == "repair" and not _unresolvable_class(spec):
+        return INVALID_TRIGGER
+    return ""
+
+
+def trigger_error(item_or_spec: Any) -> str:
+    """``""`` when the card carries a well-formed trigger; else its refusal code."""
+    spec = _spec_of(item_or_spec)
+    return _trigger_error(trigger_of(spec), spec)
+
+
+TRIGGER_REFUSAL_DETAILS: dict[str, str] = {
+    NO_TRIGGER: (
+        "the card names no trigger: a re-pin needs a security fix or a measured "
+        "serve improvement, never drift alone"
+    ),
+    INVALID_TRIGGER: (
+        "the trigger is malformed: it needs kind security|improvement|repair|operator, "
+        "a CVE/advisory ref (security) or a receipt/finding ref, and a reason; repair "
+        "only for a pin that no longer resolves"
+    ),
+}
+
+
+def trigger_detail(code: str) -> str:
+    """The sentence a refusal code shows on the card."""
+    return TRIGGER_REFUSAL_DETAILS.get(code, code)
+
+
+def quality_noise_floor(item_or_spec: Any) -> tuple[str, float] | None:
+    """The stated paired quality cell and its noise floor, when the card states one."""
+    quality = _repin_block(item_or_spec).get("quality")
+    if not isinstance(quality, Mapping):
+        return None
+    cell = str(quality.get("cell") or "").strip()
+    floor = quality.get("noise_floor")
+    if not cell or isinstance(floor, bool) or not isinstance(floor, (int, float)):
+        return None
+    return cell, float(floor)
+
+
+def security_authorization(item_or_spec: Any) -> dict[str, Any] | None:
+    """The operator's recorded CVSS>7 authorization for this card, if any."""
+    block = _repin_block(item_or_spec).get("security_authorization")
+    return dict(block) if isinstance(block, Mapping) else None
+
+
+def _security_refs(item_or_spec: Any) -> list[str]:
+    """The CVEs a security (or operator) trigger asks the feed about."""
+    trigger = trigger_of(item_or_spec)
+    if not isinstance(trigger, Mapping):
+        return []
+    kind = str(trigger.get("kind") or "").strip().lower()
+    refs = [ref for ref in trigger_refs(trigger) if CVE_RE.match(ref)]
+    if kind != "security":
+        # An operator trigger may cite release notes; its declared CVE block is
+        # the security evidence when the refs are not advisory ids.
+        declared = security.declared(_spec_of(item_or_spec).get("security"))
+        refs = refs or declared
+    return refs
+
+
+def _verified_security(db: Any, item_or_spec: Any) -> dict[str, Any]:
+    refs = _security_refs(item_or_spec)
+    if not refs:
+        return {}
+    return security.verify(_state_dir(db) if db is not None else None, refs)
+
+
+def authorization_needed(
+    db: Any, item: Any
+) -> tuple[dict[str, Any], dict[str, str] | None] | None:
+    """A verified CVSS>7 security re-pin with no recorded authorization.
+
+    Returns ``(verified, pin)``; ``None`` when no authorization is required, when
+    the refs do not verify (the decision refuses then), or when one is recorded.
+    """
+    trigger = trigger_of(item)
+    if not isinstance(trigger, Mapping):
+        return None
+    if str(trigger.get("kind") or "").strip().lower() not in {"security", "operator"}:
+        return None
+    if security_authorization(item):
+        return None
+    verified = _verified_security(db, item)
+    if not verified.get("evidence"):
+        return None
+    scores = [float(entry.get("cvss") or 0.0) for entry in verified["evidence"]]
+    if not scores or max(scores) <= SECURITY_AUTHORIZATION_CVSS:
+        return None
+    return verified, _pin_diff(_spec_of(item))
+
+
+def open_security_authorization_gate(
+    db: Any, item: Any, verified: Mapping[str, Any], pin: Mapping[str, Any] | None, *, actor: str
+) -> Any:
+    """The owner gate that must approve a CVSS>7 security re-pin before any boot."""
+    from .models import GateType, Stage
+
+    for gate in db.list_gates(item_id=item.id):
+        details = gate.details if isinstance(gate.details, Mapping) else {}
+        if (
+            gate.gate_type is GateType.FAILURE_TRIAGE
+            and str(details.get("boundary") or "") == "security"
+            and gate.status.value in {"pending", "deferred"}
+        ):
+            return gate  # one card per card: a second approval would say nothing new
+    cves = [str(entry.get("cve") or "") for entry in verified.get("evidence") or []]
+    max_cvss = max(float(entry.get("cvss") or 0.0) for entry in verified["evidence"])
+    where = str(item.recipe_path or item.title)
+    return db.open_gate(
+        item.id,
+        GateType.FAILURE_TRIAGE,
+        summary=(
+            f"Authorize booting {where} to verify {', '.join(cves)} (CVSS {max_cvss:g})"
+        )[:300],
+        details={
+            "stage": Stage.PRE_PRODUCTION.value,
+            "boundary": "security",
+            "decision_kind": "boot",
+            "cves": cves,
+            "max_cvss": max_cvss,
+            "recipe_path": item.recipe_path,
+            "pin": dict(pin) if isinstance(pin, Mapping) else {},
+            "repin_authorization": {"cves": cves, "max_cvss": max_cvss},
+            "on_approval": "record the security authorization and let the pin boot",
+            "question": (
+                f"Booting {where} runs candidate code that patches {', '.join(cves)} "
+                f"(CVSS {max_cvss:g}). Approve the boot?"
+            ),
+        },
+        actor=actor,
+        pause_item=True,
+    )
+
 
 
 def base_tolerance_pct(item: Any) -> float:
@@ -664,6 +882,9 @@ def evidence(db: Any, item: Any) -> dict[str, Any]:
     performance = _performance_block(receipts)
     if performance:
         block["performance"] = performance
+    trigger = trigger_of(item)
+    if trigger:
+        block["trigger"] = trigger
     return block
 
 
@@ -698,107 +919,74 @@ def _cell_unit(throughput: Mapping[str, Any], cell: Any) -> str:
     return "rate"
 
 
-def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
-    """Auto-approve the ship only when every recorded receipt proves the rule."""
-    details = gate.details if isinstance(gate.details, dict) else {}
-    block = details.get("repin") if isinstance(details.get("repin"), Mapping) else {}
+@dataclass(frozen=True)
+class Outcome:
+    """One evidence verdict: what the receipts prove, in the policy's vocabulary."""
 
-    pin = block.get("pin") if isinstance(block.get("pin"), Mapping) else None
-    if pin is None:
-        return None, None, _refuse(MISSING_PIN_DIFF, "the card names no old → new pin")
-    old = str(pin.get("from") or "").strip()
-    new = str(pin.get("to") or "").strip()
-    if not old or not new or old == new:
-        return None, None, _refuse(MISSING_PIN_DIFF, "the pin diff is not resolved")
+    verdict: str  # ship | retire | incomplete | authorize
+    metric: str = ""
+    code: str = ""
+    detail: str = ""
+    cell: Any = None
+    unit: str = ""
+    candidate: float | None = None
+    baseline: float | None = None
+    delta_pct: float | None = None
+    threshold_pct: float | None = None
+    noise_floor: float | None = None
+    receipts: tuple[str, ...] = ()
+    trigger: str = ""
+    security: dict[str, Any] = field(default_factory=dict)
 
-    boot_id = str(block.get("boot_receipt") or "").strip()
-    boot = db.get_receipt(boot_id) if boot_id else None
-    if boot is None:
-        return None, None, _refuse(
-            MISSING_BOOT_RECEIPT, "no boot receipt is recorded for the new pin"
-        )
-    if str(boot.boot_verdict or "").strip() != "healthy":
-        return None, None, _refuse(
-            BOOT_UNHEALTHY,
-            f"the boot receipt verdict is {str(boot.boot_verdict or 'absent')!r}",
-        )
-    served = f"{boot.image_digest or ''} {boot.model_revision or ''}"
-    if _pin_token(new) not in served:
-        return None, None, _refuse(
-            BOOT_UNHEALTHY, "the boot receipt does not record the new pin"
-        )
-
-    quality = block.get("quality") if isinstance(block.get("quality"), Mapping) else {}
-    if str(quality.get("not_applicable") or "").strip():
-        pass
-    else:
-        q_receipt_id = str(quality.get("receipt") or "").strip()
-        q_receipt = db.get_receipt(q_receipt_id) if q_receipt_id else None
-        cell = str(quality.get("cell") or "").strip()
-        band = quality.get("band")
-        axes = (
-            q_receipt.quality.get("axes")
-            if q_receipt is not None and isinstance(q_receipt.quality, Mapping)
-            else None
-        )
-        axis = axes.get(cell) if isinstance(axes, Mapping) else None
-        score = axis.get("score") if isinstance(axis, Mapping) else None
-        if (
-            q_receipt is None
-            or not cell
-            or not isinstance(band, (int, float))
-            or isinstance(band, bool)
-            or not isinstance(score, (int, float))
-            or isinstance(score, bool)
+    def to_dict(self) -> dict[str, Any]:
+        """Only what is known: a card never shows a fabricated zero."""
+        out: dict[str, Any] = {"verdict": self.verdict}
+        for key in (
+            "metric",
+            "code",
+            "detail",
+            "cell",
+            "unit",
+            "candidate",
+            "baseline",
+            "delta_pct",
+            "threshold_pct",
+            "noise_floor",
+            "trigger",
         ):
-            return None, None, _refuse(
-                MISSING_QUALITY_CELL,
-                "no quality cell with its band is recorded for this arm",
-            )
-        if float(score) < float(band):
-            return None, None, _refuse(
-                QUALITY_REGRESSION,
-                f"cell {cell} scored {float(score):.3f} below its band {float(band):.3f}",
-            )
+            value = getattr(self, key)
+            if value not in ("", None):
+                out[key] = value
+        if self.receipts:
+            out["receipts"] = list(self.receipts)
+        return out
 
-    performance = (
-        block.get("performance")
-        if isinstance(block.get("performance"), Mapping)
-        else {}
-    )
-    item = db.get_item(gate.item_id)
-    declared = security.declared(block.get("security"))
-    if not declared and item is not None:
-        spec = item.spec if isinstance(item.spec, Mapping) else {}
-        declared = security.declared(spec.get("security"))
-    base_band = block.get("base_tolerance_pct")
-    if isinstance(base_band, bool) or not isinstance(base_band, (int, float)):
-        base_band = base_tolerance_pct(item) if item is not None else TOLERANCE_PCT
-    verified: dict[str, Any] = {}
-    if declared:
-        verified = security.verify(_state_dir(db), declared)
-        if not verified.get("evidence"):
-            reasons = ", ".join(
-                f"{row.get('cve')} ({row.get('reason')})"
-                for row in verified.get("unverified") or []
+    def note(self) -> str:
+        """The one line a disposition shows: the measured delta or the refusal sentence."""
+        threshold = float(self.threshold_pct or TOLERANCE_PCT)
+        if self.metric == "performance" and self.delta_pct is not None:
+            if self.delta_pct >= threshold:
+                return (
+                    f"{self.delta_pct:+.2f}% at c{self.cell}, above the "
+                    f"{threshold:g}% threshold"
+                )
+            return (
+                f"neutral: {self.delta_pct:+.2f}% at c{self.cell}, inside the "
+                f"{threshold:g}% threshold"
             )
-            return None, None, _refuse(
-                MISSING_SECURITY_EVIDENCE,
-                f"{len(declared)} declared CVE(s) resolved to no advisory: {reasons}"[:400],
+        if self.metric == "quality" and self.delta_pct is not None:
+            return (
+                f"cell {self.cell} gained {self.delta_pct:+.3f} over its "
+                f"{float(self.noise_floor or 0.0):g} noise floor"
             )
-        policy_band = max(float(base_band), security_tolerance(verified))
-    else:
-        policy_band = float(base_band)
-    recorded = performance.get("tolerance_pct")
-    if isinstance(recorded, bool) or not isinstance(recorded, (int, float)):
-        recorded = block.get("tolerance_pct")
-    if isinstance(recorded, (int, float)) and not isinstance(recorded, bool):
-        if float(recorded) > policy_band + 1e-9:
-            return None, None, _refuse(
-                SECURITY_TOLERANCE_EXCEEDED,
-                f"the recorded band {float(recorded):g}% is above the policy band "
-                f"{policy_band:g}%",
-            )
+        return self.detail or self.code or self.verdict
+
+
+def _paired_rates(
+    db: Any, block: Mapping[str, Any]
+) -> tuple[Any, Any, Any, float | None, str] | Outcome:
+    """The paired candidate/baseline receipts, their shared cell and the delta."""
+    performance = block.get("performance") if isinstance(block.get("performance"), Mapping) else {}
     design = str(performance.get("design") or "").strip().lower()
     baseline_id = str(performance.get("baseline_receipt") or "").strip()
     candidate_id = str(performance.get("candidate_receipt") or "").strip()
@@ -812,9 +1000,10 @@ def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | Non
         or not isinstance(tolerance, (int, float))
         or isinstance(tolerance, bool)
     ):
-        return None, None, _refuse(
-            MISSING_PAIRED_BASELINE,
-            "no same-window paired baseline (abba or interleaved) is recorded",
+        return Outcome(
+            "incomplete",
+            code=MISSING_PAIRED_BASELINE,
+            detail="no same-window paired baseline (abba or interleaved) is recorded",
         )
     candidate = db.get_receipt(candidate_id)
     baseline = db.get_receipt(baseline_id)
@@ -829,31 +1018,267 @@ def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | Non
         else None
     )
     if cand_tg is None or base_tg is None:
-        return None, None, _refuse(
-            MISSING_PAIRED_BASELINE,
-            f"the paired receipts carry no rate cell at concurrency {cell!r}",
+        return Outcome(
+            "incomplete",
+            code=MISSING_PAIRED_BASELINE,
+            detail=f"the paired receipts carry no rate cell at concurrency {cell!r}",
         )
-    floor = base_tg * (1.0 - float(tolerance) / 100.0)
-    if cand_tg < floor:
-        unit = _cell_unit(candidate.throughput if candidate is not None else {}, cell)
-        return None, None, _refuse(
-            PERFORMANCE_REGRESSION,
-            f"{unit} {cand_tg:.2f} is below the paired baseline "
-            f"{base_tg:.2f} {unit} minus {float(tolerance):g}%",
+    unit = _cell_unit(candidate.throughput if candidate is not None else {}, cell)
+    delta = (cand_tg - base_tg) / base_tg * 100.0 if base_tg > 0 else None
+    return candidate, baseline, cell, delta, unit
+
+
+def evaluate(db: Any, item: Any, block: Mapping[str, Any] | None = None) -> Outcome:
+    """The one evidence evaluator a re-pin decision reads.
+
+    The trigger decides the rule: a security fix inside its widened band, a
+    measured improvement above +5 % (or above its paired quality noise floor), a
+    repair at parity, an operator request by the same improvement rule. Parity is
+    neutral: it retires with its number, never a ship gate.
+    """
+    spec = _spec_of(item)
+    block = dict(block) if isinstance(block, Mapping) else evidence(db, item)
+    trigger = (
+        block.get("trigger")
+        if isinstance(block.get("trigger"), Mapping)
+        else trigger_of(item)
+    )
+    code = _trigger_error(trigger, spec)
+    if code:
+        # No trigger is not a measurement: retire with the code, and carry the
+        # paired delta when one exists so the card shows the number it retires on.
+        outcome = Outcome(
+            "retire", metric="performance", code=code, detail=trigger_detail(code),
+            threshold_pct=IMPROVEMENT_PCT,
         )
-    approval: dict[str, Any] = {
-        "pin": {"field": pin.get("field", ""), "from": old, "to": new},
-        "boot_receipt": boot.id,
-        "base_tolerance_pct": float(base_band),
-        "tolerance_pct": float(recorded if isinstance(recorded, (int, float)) else tolerance),
-        "performance": {
-            "candidate_receipt": candidate_id,
-            "baseline_receipt": baseline_id,
-            "design": design,
-            "cell": cell,
-            "tolerance_pct": float(tolerance),
-        },
-    }
-    if verified:
-        approval["security"] = verified
-    return GateStatus.APPROVED, {"repin": approval}, ""
+        paired = _paired_rates(db, block)
+        if not isinstance(paired, Outcome):
+            candidate, baseline, cell, delta, unit = paired
+            outcome = Outcome(
+                "retire", metric="performance", code=code, detail=trigger_detail(code),
+                cell=cell, unit=unit, delta_pct=delta,
+                threshold_pct=IMPROVEMENT_PCT,
+                receipts=(candidate.id, baseline.id),
+            )
+        return outcome
+
+    kind = str(trigger.get("kind") or "").strip().lower()
+    refs = trigger_refs(trigger)
+    base_band = block.get("base_tolerance_pct")
+    if isinstance(base_band, bool) or not isinstance(base_band, (int, float)):
+        base_band = base_tolerance_pct(item)
+    base_band = float(base_band)
+
+    # 1. The pin and the boot: every path needs the new pin served healthy.
+    pin = block.get("pin") if isinstance(block.get("pin"), Mapping) else _pin_diff(spec)
+    if pin is None:
+        return Outcome("incomplete", code=MISSING_PIN_DIFF,
+                       detail="the card names no old → new pin")
+    old = str(pin.get("from") or "").strip()
+    new = str(pin.get("to") or "").strip()
+    if not old or not new or old == new:
+        return Outcome("incomplete", code=MISSING_PIN_DIFF,
+                       detail="the pin diff is not resolved")
+    boot_id = str(block.get("boot_receipt") or "").strip()
+    boot = db.get_receipt(boot_id) if boot_id else None
+    if boot is None:
+        return Outcome("incomplete", code=MISSING_BOOT_RECEIPT,
+                       detail="no boot receipt is recorded for the new pin")
+    if str(boot.boot_verdict or "").strip() != "healthy":
+        return Outcome(
+            "incomplete", code=BOOT_UNHEALTHY,
+            detail=f"the boot receipt verdict is {str(boot.boot_verdict or 'absent')!r}",
+        )
+    served = f"{boot.image_digest or ''} {boot.model_revision or ''}"
+    if _pin_token(new) not in served:
+        return Outcome("incomplete", code=BOOT_UNHEALTHY,
+                       detail="the boot receipt does not record the new pin")
+
+    # 2. The quality cell: a scored regression blocks every path that ships.
+    security_refs = _security_refs(item)
+    security_path = kind == "security" or (kind == "operator" and bool(security_refs))
+    quality = block.get("quality") if isinstance(block.get("quality"), Mapping) else {}
+    noise = (
+        quality_noise_floor(item)
+        if kind in {"improvement", "operator"} and not security_path
+        else None
+    )
+    if not noise and not str(quality.get("not_applicable") or "").strip():
+        q_receipt_id = str(quality.get("receipt") or "").strip()
+        q_receipt = db.get_receipt(q_receipt_id) if q_receipt_id else None
+        q_cell = str(quality.get("cell") or "").strip()
+        band = quality.get("band")
+        axes = (
+            q_receipt.quality.get("axes")
+            if q_receipt is not None and isinstance(q_receipt.quality, Mapping)
+            else None
+        )
+        axis = axes.get(q_cell) if isinstance(axes, Mapping) else None
+        score = axis.get("score") if isinstance(axis, Mapping) else None
+        if (
+            q_receipt is None
+            or not q_cell
+            or not isinstance(band, (int, float))
+            or isinstance(band, bool)
+            or not isinstance(score, (int, float))
+            or isinstance(score, bool)
+        ):
+            return Outcome(
+                "incomplete", code=MISSING_QUALITY_CELL,
+                detail="no quality cell with its band is recorded for this arm",
+            )
+        if float(score) < float(band):
+            return Outcome(
+                "retire", metric="quality", code=QUALITY_REGRESSION,
+                detail=f"cell {q_cell} scored {float(score):.3f} below its band "
+                       f"{float(band):.3f}",
+                cell=q_cell, candidate=float(score), baseline=float(band),
+                threshold_pct=base_band,
+            )
+
+    # 3. The paired measurement: mandatory for every re-pin, security included.
+    paired = _paired_rates(db, block)
+    if isinstance(paired, Outcome):
+        return paired
+    candidate, baseline, cell, delta, unit = paired
+    receipts = (candidate.id, baseline.id)
+
+    def _performance(
+        verdict: str, code: str, detail: str, threshold: float,
+        security: dict[str, Any] | None = None,
+    ) -> Outcome:
+        return Outcome(
+            verdict, metric="performance", code=code, detail=detail, cell=cell,
+            unit=unit, candidate=_cell_tg(candidate.throughput, cell),
+            baseline=_cell_tg(baseline.throughput, cell), delta_pct=delta,
+            threshold_pct=threshold, receipts=receipts, trigger=kind,
+            security=dict(security) if security else {},
+        )
+
+    if security_path:
+        verified = security.verify(_state_dir(db), security_refs)
+        if not verified.get("evidence") or verified.get("unverified"):
+            reasons = ", ".join(
+                f"{row.get('cve')} ({row.get('reason')})"
+                for row in verified.get("unverified") or []
+            )
+            return Outcome(
+                "incomplete", metric="security", code=UNVERIFIED_SECURITY_TRIGGER,
+                detail=(f"{', '.join(security_refs)} resolved to no advisory"
+                        + (f": {reasons}" if reasons else ""))[:400],
+                receipts=receipts,
+            )
+        band = security_tolerance(verified)
+        max_cvss = verified.get("max_cvss")
+        if (
+            isinstance(max_cvss, (int, float))
+            and float(max_cvss) > SECURITY_AUTHORIZATION_CVSS
+            and not security_authorization(item)
+        ):
+            return Outcome(
+                "authorize", metric="security", code=SECURITY_AUTHORIZATION_REQUIRED,
+                detail=(f"CVSS {float(max_cvss):g} on a security pin needs the "
+                        "operator's authorization before any boot"),
+                threshold_pct=band, receipts=receipts, trigger=kind,
+                security=dict(verified),
+            )
+        cand_rate = _cell_tg(candidate.throughput, cell)
+        base_rate = _cell_tg(baseline.throughput, cell) or 0.0
+        floor = base_rate * (1.0 - band / 100.0)
+        if cand_rate is None or cand_rate < floor:
+            return _performance(
+                "retire", SECURITY_TOLERANCE_EXCEEDED,
+                f"{unit} {cand_rate} is outside the security band ({band:g}%) "
+                f"around {floor:.2f} {unit}",
+                band, verified,
+            )
+        return _performance(
+            "ship", "", f"security patch verified inside the {band:g}% band", band, verified
+        )
+
+    if noise is not None:
+        q_cell, floor = noise
+        cand_axes = candidate.quality.get("axes") if isinstance(candidate.quality, Mapping) else None
+        base_axes = baseline.quality.get("axes") if isinstance(baseline.quality, Mapping) else None
+        cand = cand_axes.get(q_cell) if isinstance(cand_axes, Mapping) else None
+        base = base_axes.get(q_cell) if isinstance(base_axes, Mapping) else None
+        cand_score = cand.get("score") if isinstance(cand, Mapping) else None
+        base_score = base.get("score") if isinstance(base, Mapping) else None
+        if not isinstance(cand_score, (int, float)) or not isinstance(base_score, (int, float)):
+            return Outcome(
+                "incomplete", metric="quality", code=MISSING_QUALITY_CELL,
+                detail=f"the paired receipts carry no quality cell {q_cell!r}",
+                receipts=receipts,
+            )
+        gain = float(cand_score) - float(base_score)
+        if gain < floor - 1e-9:
+            return Outcome(
+                "retire", metric="quality", code=NO_MEASURABLE_QUALITY_IMPROVEMENT,
+                detail=(f"cell {q_cell} gained {gain:+.3f}, below its "
+                        f"{floor:g} noise floor"),
+                cell=q_cell, candidate=float(cand_score), baseline=float(base_score),
+                delta_pct=gain, threshold_pct=floor, noise_floor=floor,
+                receipts=receipts, trigger=kind,
+            )
+        return Outcome(
+            "ship", metric="quality", detail=f"cell {q_cell} gained {gain:+.3f} over "
+                                             f"its {floor:g} noise floor",
+            cell=q_cell, candidate=float(cand_score), baseline=float(base_score),
+            delta_pct=gain, threshold_pct=floor, noise_floor=floor,
+            receipts=receipts, trigger=kind,
+        )
+
+    if kind == "repair":
+        base_rate = _cell_tg(baseline.throughput, cell)
+        floor = (base_rate or 0.0) * (1.0 - IMPROVEMENT_PCT / 100.0)
+        if _cell_tg(candidate.throughput, cell) is None or _cell_tg(candidate.throughput, cell) < floor:
+            return _performance(
+                "retire", PERFORMANCE_REGRESSION,
+                f"{unit} {_cell_tg(candidate.throughput, cell)} is below the paired "
+                f"baseline minus {IMPROVEMENT_PCT:g}%", IMPROVEMENT_PCT,
+            )
+        return _performance("ship", "", "repair at parity with its paired baseline",
+                            IMPROVEMENT_PCT)
+
+    # improvement, operator-on-the-improvement-path: the +5 % rule at the cell.
+    if delta is None or delta < IMPROVEMENT_PCT - 1e-9:
+        return _performance(
+            "retire", NO_MEASURABLE_IMPROVEMENT,
+            f"the paired cell moved {delta:+.2f}%, short of the +{IMPROVEMENT_PCT:g}% "
+            "an improvement needs" if delta is not None else
+            "the paired cell carries no rate",
+            IMPROVEMENT_PCT,
+        )
+    return _performance(
+        "ship", "", f"the paired cell gained {delta:+.2f}% over its baseline",
+        IMPROVEMENT_PCT,
+    )
+
+
+def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
+    """Auto-approve a ship only when the evaluator says the evidence proves it.
+
+    A retest recommendation is never approved here: it resolves under the
+    operator's own verb, and a missed policy skip yields no decision at all.
+    """
+    details = gate.details if isinstance(gate.details, dict) else {}
+    if str(details.get("recommendation") or "").strip().lower() == "retest":
+        return None, None, ""
+    block = details.get("repin") if isinstance(details.get("repin"), Mapping) else {}
+    if not block:
+        return None, None, _refuse(MISSING_PIN_DIFF, "the card records no evidence block")
+    item = db.get_item(gate.item_id)
+    outcome = evaluate(db, item, block)
+    if outcome.verdict == "ship":
+        approval = {
+            **dict(block),
+            "trigger": trigger_of(item),
+            "outcome": outcome.to_dict(),
+        }
+        if outcome.security:
+            approval["security"] = outcome.security
+        return GateStatus.APPROVED, {"repin": approval}, ""
+    return None, None, _refuse(
+        outcome.code or NO_MEASURABLE_IMPROVEMENT,
+        outcome.detail or outcome.note(),
+    )

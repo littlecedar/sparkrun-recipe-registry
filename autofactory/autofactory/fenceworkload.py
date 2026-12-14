@@ -20,7 +20,7 @@ import subprocess
 import time
 from typing import Any, Callable, Mapping, Sequence
 
-from autofactory.gaps import recipe_path_problem, recipe_ref
+from autofactory.gaps import recipe_path_problem, recipe_ref, sparkrun_status_match
 
 LOGGER = logging.getLogger(__name__)
 
@@ -286,10 +286,10 @@ def derive_workload(
     if host_list:
         flags = f" -H {host_list}"
     flags += f" --cluster {cluster}"
-    # ``sparkrun status`` prints the staged recipe path, which keeps the lane;
-    # matching the last two components proves this lane's arm, not a same-name
-    # arm in another lane.
-    match = shlex.quote("/" + "/".join(path.split("/")[-2:]))
+    # The derived start launches by registry ref, so ``sparkrun status`` prints
+    # that ref verbatim; a staged-path match would never match this fence's own
+    # serve (the live line is ``Job: @littlecedar/<name>  [id]``).
+    match = shlex.quote(sparkrun_status_match(ref))
     checks = {
         "gone_check": (
             'out=$(sparkrun status) || exit 1; '
@@ -308,7 +308,19 @@ def derive_workload(
         "cluster": cluster,
     }
     if spec.get("port") is not None:
-        effective["port"] = spec["port"]
+        # The API rank binds the recorded port, and it is the first fence host.
+        # The probe is the endpoint, never container state: the keeper is PID 1,
+        # so a dead serve still reads `Up` (plan, "Deleted candidate").
+        port = spec["port"]
+        host = host_list.split(",")[0] if host_list else "127.0.0.1"
+        endpoint = f"http://{host}:{port}/v1/models"
+        effective["port"] = port
+        effective["healthy_check"] = f"curl -fsS --max-time 5 {endpoint}"
+        # Positive gone-check: exit 0 with empty output only when the endpoint is
+        # down; an answer is printed, which the stop path reads as a holder.
+        effective["gone_check"] = (
+            f"curl -fsS --max-time 5 {endpoint} && printf 'endpoint answers\\n'; exit 0"
+        )
     return effective
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -10,7 +12,12 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from autofactory.config import OmpConfig, OmpStageBudget, SchedulerConfig
+from autofactory.config import (
+    OmpConfig,
+    OmpStageBudget,
+    SchedulerConfig,
+    SelfDeployConfig,
+)
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult
 from autofactory.fleet import ClaimReconciliationResult, LauncherStopResult, ReapResult
@@ -42,7 +49,11 @@ from autofactory.runtime import (
 )
 from autofactory.ssh import SSHResult
 from autofactory.scheduler import DispatchPaused
+from autofactory.selfdeploy import DeployLaunch
 from tests.support import FakeSSHTransport, make_test_fleet_config
+
+DEPLOYED = "a" * 40
+MAIN = "b" * 40
 
 
 def _cfg(
@@ -189,6 +200,80 @@ class RuntimeTests(unittest.TestCase):
         restarted = self._restarted()
         self.assertEqual(restarted.startup_recovery(), [])
         self.assertTrue(restarted.scheduler.paused)
+
+    def _reconcile_runtime(self, calls: list) -> tuple[FactoryRuntime, Path]:
+        """A restarted runtime whose forced self-deploy starts a stub launcher."""
+        script = self.tmp / "bin" / "autofactory-deploy"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+        def launcher(argv, unit):
+            calls.append((list(argv), unit))
+            return DeployLaunch(unit=unit, started=True)
+
+        rt = self._restarted()
+        rt.scheduled_context = replace(
+            rt.scheduled_context,
+            deploy_runner=launcher,
+            self_deploy=SelfDeployConfig(deploy_script=str(script)),
+        )
+        return rt, script
+
+    def _stale_record_events(self) -> list:
+        return self.db.list_recent_events(
+            entity_type="deploy",
+            entity_id="startup-reconcile",
+            event_type="deploy.record_stale",
+        )
+
+    def test_startup_reconciles_a_stale_deploy_record(self) -> None:
+        state_dir = Path(self.cfg.app.paths.state_dir)
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "deploy-state.json").write_text(
+            json.dumps(
+                {"deployed_head": DEPLOYED, "recorded_at": "2026-12-14T05:00:00Z"}
+            ),
+            encoding="utf-8",
+        )
+        (state_dir / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": MAIN, "checked_at": "2026-12-14T05:30:00Z"}),
+            encoding="utf-8",
+        )
+        calls: list = []
+        with mock.patch("autofactory.runtime.code_identity", return_value=MAIN):
+            restarted, script = self._reconcile_runtime(calls)
+            restarted.startup_recovery()
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], [str(script), "--apply"])
+        events = self._stale_record_events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["running_head"], MAIN)
+        self.assertEqual(events[0].payload["recorded_head"], DEPLOYED)
+        self.assertIn("cached origin/main", events[0].payload["reason"])
+
+    def test_startup_leaves_a_fresh_unpaused_pair_alone(self) -> None:
+        self.rt.scheduler.resume(actor="operator", reason="fleet window open")
+        state_dir = Path(self.cfg.app.paths.state_dir)
+        (state_dir / "deploy-state.json").write_text(
+            json.dumps(
+                {"deployed_head": MAIN, "recorded_at": "2026-12-14T05:00:00Z"}
+            ),
+            encoding="utf-8",
+        )
+        (state_dir / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": MAIN, "checked_at": "2026-12-14T05:30:00Z"}),
+            encoding="utf-8",
+        )
+        calls: list = []
+        with mock.patch("autofactory.runtime.code_identity", return_value=MAIN):
+            restarted, _script = self._reconcile_runtime(calls)
+            restarted.startup_recovery()
+
+        self.assertEqual(calls, [])
+        self.assertEqual(self._stale_record_events(), [])
+        self.assertFalse(restarted.scheduler.paused)
+        self.assertFalse(restarted.scheduler.persisted_state()["paused"])
 
     def test_startup_makes_the_deploy_check_due_under_the_new_build(self) -> None:
         # The card must not keep reporting a pre-deploy verdict until the hour
@@ -2118,7 +2203,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(out["queued"])
         self.assertTrue(out["run_id"].startswith("disc-"))
         self.assertEqual(out["focus_hint"], "nvfp4")
-        pool.submit.assert_called_once_with(self.rt._discovery_guarded, out["run_id"], "nvfp4")
+        pool.submit.assert_called_once_with(
+            self.rt._discovery_guarded, out["run_id"], "nvfp4", "sweep", []
+        )
         events = self.db.list_events(entity_type="discovery", entity_id=out["run_id"])
         self.assertEqual([e.event_type for e in events], ["discovery.queued"])
         self.assertEqual(events[0].id, out["event_id"])

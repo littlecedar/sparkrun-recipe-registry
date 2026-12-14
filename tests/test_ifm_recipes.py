@@ -88,16 +88,19 @@ ENGINE_PLACEHOLDERS = {"model", "model_path", "host", "port"}
 # older than this does not know what K2HorizonForCausalLM is.
 MIN_SGLANG = (0, 5, 20)
 
-# VERIFIED from the HF API.  The arms are pinned separately: each recipe must
-# serve the checkpoint its own evidence was measured against, so one shared SHA
-# would be wrong.  The base arm was re-pinned 2026-12-12; that delta touches only
+# VERIFIED from the HF API.  Both arms serve the 2026-12-12 checkpoint, the
+# 0.9B repo's current head: the move from each arm's old pin touches only
 # non-weight files (LICENSE, LICENSE.txt, README.md), so the weights are
-# byte-identical and its 2026-10-15 ladder still applies.  The UNO arm keeps its
-# 2026-10-14 pin (card and two chat templates only; weight shard, tokenizer and
-# config.json byte-identical) -- the weights its mod adapter was trained against.
+# byte-identical and each arm's measured ladder still applies.  Re-pinning the
+# UNO arm was measured throughput-equivalent (C1 119.88 vs 119.90 tok/s, C10
+# 540.23 vs 539.91) with HTTP-ready 98.45 s vs 102.75 s.
 MODEL_REVISION = "6b4f28e81b8a77c8b44465a93a452eea198d4ceb"          # base, 2026-12-12
-UNO_MODEL_REVISION = "383cb66347be4d361138e8157c2f8779b7440752"      # UNO, 2026-10-14
+UNO_MODEL_REVISION = "6b4f28e81b8a77c8b44465a93a452eea198d4ceb"      # UNO, re-pinned 2026-12-13 to the 2026-12-12 checkpoint
 EXPECTED_PINS = {BASE_09B: MODEL_REVISION, UNO_09B: UNO_MODEL_REVISION}
+
+# The retired UNO pin.  Kept only as the negative control's mutation source: a
+# guard that only ever sees the expected SHA cannot prove it would notice drift.
+RETIRED_UNO_REVISION = "383cb66347be4d361138e8157c2f8779b7440752"
 
 
 # ---------------------------------------------------------------------------
@@ -569,10 +572,11 @@ class NegativeControls(unittest.TestCase):
     """A guard that cannot fail proves nothing (AGENTS.md §5)."""
 
     def test_drifted_revision_would_be_detected(self):
-        """Swapping in the other arm's checkpoint must fail the per-arm map."""
+        """A mutation away from the expected checkpoint must fail the per-arm map."""
         original = BASE_09B.read_text(encoding="utf-8")
         mutated = original.replace(EXPECTED_PINS[BASE_09B],
-                                   EXPECTED_PINS[UNO_09B])
+                                   RETIRED_UNO_REVISION)
         self.assertNotEqual(mutated, original, "base recipe lost its pin")
         pin = re.search(r"^model_revision:\s*(\S+)", mutated, re.M).group(1)
         self.assertNotEqual(pin, EXPECTED_PINS[BASE_09B])
+        self.assertNotIn(pin, EXPECTED_PINS.values())

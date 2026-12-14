@@ -14,7 +14,8 @@ import urllib.error
 import urllib.request
 
 from autofactory.api import FactoryAPI
-from autofactory import fenceworkload, gates
+from autofactory import fenceworkload, gates, resolver
+from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager, reservation_priority
 from autofactory.models import GateStatus, GateType, ItemKind, ItemSource, ItemStatus, LeasePurpose, Stage, Track
@@ -597,6 +598,55 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(node["troubleshooting_attempts"], 1)
         self.assertIn("last_error_sig", node)
 
+    def test_board_snapshot_serves_cached_reads(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Snapshot item",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.open_gate(item.id, GateType.POST_FIT, "snapshot gate")
+        before_graph = json.loads(self._req("GET", "/api/graph")[1])
+        before_gates = json.loads(self._req("GET", "/api/gates")[1])["gates"]
+        self.api.refresh_board_snapshot()
+        self.assertEqual(json.loads(self._req("GET", "/api/graph")[1]), before_graph)
+        self.assertEqual(json.loads(self._req("GET", "/api/gates")[1])["gates"], before_gates)
+        with (
+            mock.patch.object(self.db, "list_items", side_effect=AssertionError("rebuild")),
+            mock.patch.object(self.db, "list_events", side_effect=AssertionError("rebuild")),
+            mock.patch.object(FactoryAPI, "_gate_payload", side_effect=AssertionError("rebuild")),
+        ):
+            self.assertEqual(self._req("GET", "/api/graph")[0], 200)
+            self.assertEqual(self._req("GET", "/api/gates")[0], 200)
+
+    def test_gate_decision_refresh_keeps_board_reads_off_the_db(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Snapshot decision",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "snapshot decision")
+        self.assertEqual(self._req("GET", "/api/graph")[0], 200)
+        code, raw = self._req(
+            "POST", f"/api/gates/{gate.id}/approve", {"actor": "operator", "note": "ship it"}
+        )
+        self.assertEqual(code, 200, raw)
+
+        with (
+            mock.patch.object(self.db, "list_items", side_effect=AssertionError("rebuild")),
+            mock.patch.object(self.db, "list_events", side_effect=AssertionError("rebuild")),
+            mock.patch.object(FactoryAPI, "_gate_payload", side_effect=AssertionError("rebuild")),
+        ):
+            code, raw = self._req("GET", "/api/gates")
+            self.assertEqual(code, 200)
+            row = next(row for row in json.loads(raw)["gates"] if row["id"] == gate.id)
+            self.assertEqual(row["status"], "approved")
+            code, raw = self._req("GET", "/api/graph")
+            self.assertEqual(code, 200)
+            node = next(node for node in json.loads(raw)["nodes"] if node["id"] == item.id)
+            self.assertEqual(node["pending_gates"], [])
+
     def test_graph_exposes_machines_drain_and_ordered_critical_path(self) -> None:
         ids = []
         for title, estimate in (("A", 1.0), ("B", 2.0), ("C", 3.0)):
@@ -607,6 +657,9 @@ class APIServerTests(unittest.TestCase):
             code, _ = self._req("POST", "/api/dependencies", {"blocker_id": blocker, "blocked_id": blocked})
             self.assertEqual(code, 201)
         support = self.db.create_item(kind=ItemKind.MODEL, title="Support item", track="support")
+        # Direct DB seeds bypass the API write path, so publish them explicitly;
+        # a request never rebuilds the tick-refreshed snapshot.
+        self.api.refresh_board_snapshot()
 
         code, raw = self._req("GET", "/api/graph")
         self.assertEqual(code, 200)
@@ -751,6 +804,8 @@ class APIServerTests(unittest.TestCase):
         finally:
             raw_conn.close()
 
+        # Direct DB seeds bypass the API write path; publish them before reading.
+        self.api.refresh_board_snapshot()
         code, raw = self._req("GET", "/api/graph")
         self.assertEqual(code, 200)
         graph = json.loads(raw)
@@ -1104,13 +1159,9 @@ class APIServerTests(unittest.TestCase):
         spec = json.loads(raw)["fence"]["workload_spec"]
         self.assertEqual(
             spec["healthy_check"],
-            "sparkrun status | grep -qF -- "
-            "/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
+            f"sparkrun status | grep -qF -- '{recipe} '",
         )
-        self.assertIn(
-            "grep -qF -- /deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
-            spec["gone_check"],
-        )
+        self.assertIn(f"grep -qF -- '{recipe} '", spec["gone_check"])
         self.assertNotIn("&& false", spec["gone_check"])
 
     GAP_WORKLOAD = {
@@ -1400,7 +1451,7 @@ class APIServerTests(unittest.TestCase):
         payload = technical[0]
         self.assertEqual(payload["class"], "technical")
         self.assertEqual(payload["state"], "waiting")
-        self.assertEqual(payload["tier"], 1)
+        self.assertEqual(payload["tier"], 2)
         self.assertEqual(payload["tier_history"], [])
         self.assertIn("last_agent_update", payload)
         self.assertGreaterEqual(payload["age_s"], 0)
@@ -1619,12 +1670,12 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(len(delegated_for_gate), 1)
         self.assertEqual(self.db.get_gate(tech_gate.id).status, GateStatus.DEFERRED)
 
-    def test_reclassify_endpoint_reports_then_applies(self) -> None:
+    def test_selfresolve_endpoint_reports_then_applies(self) -> None:
         item = self._fit_item("Legacy Gate Arm")
         gate = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
-            "legacy strategy gate",
+            "Fit failed: benchmark instrument mismatch",
             details={
                 "origin": "support_agent",
                 "decision_kind": "strategy",
@@ -1632,7 +1683,7 @@ class APIServerTests(unittest.TestCase):
             },
         )
         code, raw = self._req(
-            "POST", "/api/gates/reclassify", {"dry_run": True, "actor": "op"}
+            "POST", "/api/gates/selfresolve", {"dry_run": True, "actor": "op"}
         )
         self.assertEqual(code, 200)
         report = json.loads(raw)
@@ -1642,7 +1693,7 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(self.db.list_items(track="support"), [])
 
         code, raw = self._req(
-            "POST", "/api/gates/reclassify", {"dry_run": False, "actor": "op"}
+            "POST", "/api/gates/selfresolve", {"dry_run": False, "actor": "op"}
         )
         self.assertEqual(code, 200)
         report = json.loads(raw)
@@ -2278,6 +2329,189 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(rows[fence_id]["blocked_reason"], "blocked-by:node-32:worker")
 
 
+class ItemEvictAPITests(unittest.TestCase):
+    """The operator handoff route: preview, one case, idempotency, the 409 matrix."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.autonomy = AutonomyStore(self.root / "gate-autonomy.json")
+        self.sched = FactoryScheduler(self.db, autonomy_store=self.autonomy)
+        self.api = FactoryAPI(self.db, scheduler=self.sched)
+        self.srv = FactoryTestServer(self.api).start(background=True)
+
+    def tearDown(self) -> None:
+        self.srv.stop()
+        self.db.close()
+        self._td.cleanup()
+
+    def _req(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+    ) -> tuple[int, str]:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        sent = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(
+            f"{self.srv.base_url}{path}", data=data, headers=sent, method=method
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                return resp.status, resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8")
+
+    def _item(self, title: str = "Evict me", **kwargs) -> object:
+        return self.db.create_item(
+            kind=ItemKind.MODEL, title=title, stage=Stage.FIT_ASSESSMENT, **kwargs
+        )
+
+    def _cases(self) -> list:
+        return [it for it in self.db.list_items() if resolver.is_case(it)]
+
+    def _assert_no_handoff(self, item) -> None:
+        self.assertEqual(self.db.get_item(item.id).status, item.status)
+        self.assertIsNone(self.db.get_item(resolver.case_id_for(f"operator:{item.id}")))
+        self.assertEqual(
+            [
+                event
+                for event in self.db.list_recent_events(entity_type="item", limit=200)
+                if event.entity_id == item.id and event.event_type == "resolver.evicted"
+            ],
+            [],
+        )
+
+    def test_post_creates_one_case_and_is_idempotent(self) -> None:
+        item = self._item()
+        status, body = self._req(
+            "POST", f"/api/items/{item.id}/evict", {"actor": "tester", "reason": "diagnose it"}
+        )
+        self.assertEqual(status, 200, body)
+        payload = json.loads(body)
+        case_id = resolver.case_id_for(f"operator:{item.id}")
+        self.assertEqual(payload["case"]["id"], case_id)
+        self.assertTrue(payload["preview"]["allowed"])
+        self.assertTrue(payload["preview"]["case_exists"])
+        parked = self.db.get_item(item.id)
+        self.assertIs(parked.status, ItemStatus.PARKED)
+        self.assertEqual(parked.spec["resolver_evict"]["case_item_id"], case_id)
+        self.assertEqual(parked.spec["resolver_evict"]["actor"], "tester")
+        self.assertEqual(
+            resolver.case_spec(self.db.get_item(case_id))["key"], f"operator:{item.id}"
+        )
+        self.assertEqual(len(self._cases()), 1)
+
+        status, body = self._req(
+            "POST", f"/api/items/{item.id}/evict", {"actor": "tester", "reason": "again"}
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["case"]["id"], case_id)
+        self.assertEqual(len(self._cases()), 1)
+        self.assertEqual(self.db.get_item(item.id).version, parked.version)
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="item", limit=200)
+            if event.entity_id == item.id and event.event_type == "resolver.evicted"
+        ]
+        self.assertEqual(len(events), 2)
+        self.assertFalse(events[0].payload["deduped"])
+        self.assertTrue(events[-1].payload["deduped"])
+
+    def test_get_preview_reports_allowed_reason_and_ceiling(self) -> None:
+        item = self._item()
+        status, body = self._req("GET", f"/api/items/{item.id}/evict")
+        self.assertEqual(status, 200, body)
+        payload = json.loads(body)
+        preview = payload["preview"]
+        step = self.api.budget_store.resolve_step("resolver")
+        self.assertEqual(payload["item"]["id"], item.id)
+        self.assertTrue(preview["allowed"])
+        self.assertEqual(preview["reason"], "")
+        self.assertEqual(preview["case_id"], resolver.case_id_for(f"operator:{item.id}"))
+        self.assertFalse(preview["case_exists"])
+        self.assertTrue(preview["resolver_enabled"])
+        self.assertEqual(
+            preview["turn"],
+            {
+                "cost_usd": float(step["max_cost_usd"]["value"]),
+                "time_s": int(step["max_time_s"]["value"]),
+            },
+        )
+        self._assert_no_handoff(item)
+
+    def test_running_item_is_refused_and_named(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Busy", stage=Stage.PRE_PRODUCTION
+        )
+        item = self.db.transition_item(item.id, to_status=ItemStatus.RUNNING)
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PRE_PRODUCTION,
+            attempt=1,
+            runner_kind="omp",
+            run_id="run-evict-live",
+            actor="test",
+        )
+        status, body = self._req("POST", f"/api/items/{item.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn("run-evict-live", json.loads(body)["detail"])
+        self._assert_no_handoff(item)
+
+    def test_open_gate_is_refused(self) -> None:
+        item = self._item()
+        gate = self.db.open_gate(item.id, GateType.FAILURE_TRIAGE, "decide", pause_item=False)
+        self.assertEqual(self.db.get_gate(gate.id).resolved_at, "")
+        status, body = self._req("POST", f"/api/items/{item.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn(gate.id, json.loads(body)["detail"])
+        self._assert_no_handoff(item)
+
+    def test_pending_gate_with_a_resolution_stamp_is_evictable(self) -> None:
+        item = self._item("Half-resolved gate")
+        gate = self.db.open_gate(item.id, GateType.FAILURE_TRIAGE, "decide", pause_item=False)
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE gates SET resolved_at = ? WHERE id = ?",
+                ("2026-12-13T00:00:00Z", gate.id),
+            )
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertEqual(self.db.get_gate(gate.id).resolved_at, "2026-12-13T00:00:00Z")
+        status, body = self._req("POST", f"/api/items/{item.id}/evict", {"actor": "tester"})
+        self.assertEqual(status, 200, body)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.PARKED)
+        self.assertEqual(len(self._cases()), 1)
+
+    def test_resolver_case_terminal_item_and_switch_off_are_refused(self) -> None:
+        case = resolver.ensure_case(
+            self.db,
+            {"key": "sig:backlog:ValueError:boom", "family": "", "kind": "repeat", "evidence": {}},
+            repo_dir=self.root,
+        )
+        status, body = self._req("POST", f"/api/items/{case.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn("resolver case", json.loads(body)["detail"])
+
+        done = self.db.create_item(
+            kind=ItemKind.MODEL, title="Shipped", stage=Stage.DONE, status=ItemStatus.DONE
+        )
+        status, body = self._req("POST", f"/api/items/{done.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn("nothing to evict", json.loads(body)["detail"])
+
+        idle = self._item("Switch off")
+        self.sched.update_resolver(False, actor="test")
+        try:
+            status, body = self._req("POST", f"/api/items/{idle.id}/evict", {})
+            self.assertEqual(status, 409, body)
+            self.assertIn("switched off", json.loads(body)["detail"])
+            self._assert_no_handoff(idle)
+        finally:
+            self.sched.update_resolver(True, actor="test")
+
+
 class DiscoveryReviewAPITests(unittest.TestCase):
     """The one endpoint the Discovery card posts to, plus its readiness flag."""
 
@@ -2612,6 +2846,77 @@ class RecipeFenceAPITests(unittest.TestCase):
             )
         self.assertEqual(resp.status, 400, resp.body)
         self.assertIn("recipe-mixed", resp.body["detail"])
+
+
+class RepinProposalAPI(unittest.TestCase):
+    """A re-pin enters through the trigger gate; propose is its operator path."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        (self.root / "recipes" / "x").mkdir(parents=True)
+        (self.root / "recipes" / "x" / "a.yaml").write_text("model: org/m\n")
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        self.api = FactoryAPI(self.db, repo_dir=self.root)
+
+    def _propose(self, **overrides: object):
+        body = {
+            "recipe_path": "recipes/x/a.yaml",
+            "field": "container",
+            "from": "ns/img:t@sha256:" + "0" * 64,
+            "to": "ns/img:t@sha256:" + "1" * 64,
+            "kind": "improvement",
+            "ref": ["rcpt-baseline"],
+            "reason": "the paired cell is expected to clear the threshold",
+        }
+        body.update(overrides)
+        return self.api.handle("POST", "/api/repin/propose", body)
+
+    def test_an_untriggered_repin_item_is_400(self) -> None:
+        resp = self.api.handle(
+            "POST", "/api/items",
+            {"kind": "repin", "title": "pin drift", "recipe_path": "recipes/x/a.yaml", "spec": {}},
+        )
+        self.assertEqual(resp.status, 400)
+        self.assertIn("trigger", resp.body["detail"])
+        self.assertEqual(self.db.list_items(), [])
+
+    def test_propose_creates_a_triggered_operator_card(self) -> None:
+        resp = self._propose()
+        self.assertEqual(resp.status, 201, resp.body)
+        item = self.db.get_item(resp.body["item"]["id"])
+        self.assertEqual(item.kind, ItemKind.REPIN)
+        self.assertEqual(item.source, ItemSource.OPERATOR)
+        self.assertEqual(item.stage, Stage.FIT_ASSESSMENT)
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "improvement")
+        self.assertEqual(item.spec["repin"]["pin"]["to"], "ns/img:t@sha256:" + "1" * 64)
+
+    def test_propose_refuses_a_malformed_security_ref(self) -> None:
+        resp = self._propose(kind="security", ref=["not-a-cve"])
+        self.assertEqual(resp.status, 400)
+        self.assertEqual(self.db.list_items(), [])
+
+    def test_the_cli_parser_carries_the_propose_fields(self) -> None:
+        from autofactory import cli
+
+        args = cli.build_parser().parse_args([
+            "repin", "propose", "--recipe", "recipes/x/a.yaml",
+            "--from", "a@sha256:" + "0" * 64, "--to", "a@sha256:" + "1" * 64,
+            "--kind", "operator", "--ref", "https://example.invalid/notes",
+            "--reason", "release notes name a perf fix",
+        ])
+        self.assertEqual(args.cmd, "repin")
+        self.assertEqual(args.r_cmd, "propose")
+        self.assertEqual(args.ref, ["https://example.invalid/notes"])
+
+    def test_the_cli_parser_defaults_reconcile_to_dry_run(self) -> None:
+        from autofactory import cli
+
+        args = cli.build_parser().parse_args(["repin", "reconcile"])
+        self.assertFalse(args.apply)
 
 
 if __name__ == "__main__":

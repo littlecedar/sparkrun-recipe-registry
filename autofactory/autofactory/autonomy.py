@@ -136,13 +136,27 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
         "executable": True,
         "enables": (
             "promotes executable re-pin cards from Discovery and ships one whose "
-            "receipts prove boot, quality and no paired-baseline regression"
+            "triggered evidence proves a security fix or a measured improvement"
         ),
         "note": (
-            "The owner's rule: a pin move that boots healthy on the new pin, keeps "
-            "its quality cell and stays inside its paired-baseline band ships "
-            "itself; any missing or failing piece is a terminal refusal with its "
-            "code on the card. No per-card approval step."
+            "Drift alone is report-only. A re-pin needs a trigger: a verified "
+            "security fix, a measured +5% serve improvement, a repair of an "
+            "unresolvable pin, or an operator request; parity retires with its "
+            "number. A CVSS>7 security boot always waits for the operator. A "
+            "retest recommendation stays on the card for the operator, who "
+            "approves the measurement run."
+        ),
+    },
+    "security": {
+        "label": "Security authorization",
+        "risk": "high",
+        "default": False,
+        "executable": False,
+        "enables": "authorizes booting a CVSS>7 security re-pin to verify its patch",
+        "note": (
+            "Never auto-approved: booting candidate code that patches a critical "
+            "CVE is the operator's plain-language decision, and the card names "
+            "the CVE, score and recipe."
         ),
     },
     "supersede": {
@@ -311,6 +325,24 @@ def _gate_type_of(gate: Gate | Mapping[str, Any]) -> str:
         return ""
 
 
+RETEST_PENDING_REASON = (
+    "the factory recommends a retest; only the operator may approve it"
+)
+
+
+def _retest_pending(gate: Gate | Mapping[str, Any]) -> bool:
+    """A ship_or_retire gate whose own recommendation is a retest.
+
+    A retest re-runs a measurement; it publishes nothing, so the decision stays
+    on the operator's card instead of resolving under the autonomy policy.
+    """
+    return (
+        _gate_type_of(gate) == GateType.SHIP_OR_RETIRE.value
+        and str(_details_of(gate).get("recommendation") or "").strip().lower()
+        == "retest"
+    )
+
+
 def _decision_kinds(details: Mapping[str, Any]) -> set[str]:
     kinds: set[str] = set()
     for key in ("items", "requirements"):
@@ -357,6 +389,8 @@ def decision_class(gate: Gate | Mapping[str, Any]) -> str:
         # A supersede card's decision is the removal itself; it has its own
         # switch, off by default, rather than riding ship_or_retire.
         return "supersede"
+    if boundary == "security":
+        return "security"
     if gate_type == GateType.LICENSE_UNLOCK.value or boundary in {"licence", "license"}:
         return "licence"
     if kinds & {"licence", "license"}:
@@ -371,7 +405,11 @@ def decision_class(gate: Gate | Mapping[str, Any]) -> str:
         return repin.REPIN_CLASS
     if gate_type == GateType.SHIP_OR_RETIRE.value:
         recommendation = str(details.get("recommendation") or "").strip().lower()
-        return "ship_or_retire" if recommendation in {"ship", "retire"} else "ambiguity"
+        return (
+            "ship_or_retire"
+            if recommendation in {"ship", "retire", "retest"}
+            else "ambiguity"
+        )
     if gate_type == GateType.POST_FIT.value:
         return "post_fit"
     if gate_type in (GateType.ASSET_ACQUISITION.value, GateType.FAILURE_TRIAGE.value):
@@ -989,6 +1027,13 @@ def parse_resolver_switch(payload: Any) -> bool:
 def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
     """The automatic decision for one owner gate, or ``(None, None, reason)``."""
     details = gate.details if isinstance(gate.details, dict) else {}
+    if str(details.get("boundary") or "").strip().lower() == "security":
+        return (
+            None,
+            None,
+            "security authorization for a CVSS>7 re-pin boot is the operator's; "
+            "never auto-approved",
+        )
     if str(details.get("boundary") or "").strip().lower() == "structural_change":
         return _structural_decision(details)
     if str(details.get("origin") or "") == "item_budget":
@@ -1020,6 +1065,8 @@ def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None,
         return GateStatus.APPROVED, None, ""
     if gate.gate_type is GateType.SHIP_OR_RETIRE:
         recommendation = str(details.get("recommendation") or "").strip().lower()
+        if recommendation == "retest":
+            return None, None, RETEST_PENDING_REASON
         if recommendation in {"ship", "retire"}:
             # Mirrors the operator's explicit ship/retire verb: an approved gate
             # whose recommendation the inclusion handler publishes.
@@ -1114,6 +1161,12 @@ def creation_decision(
     if not policy.decision_classes.get(subject, False):
         return None
     gate = _provisional_gate(gtype, summary, details)
+    if _retest_pending(gate):
+        # The card is written and waits: the retest re-runs a measurement the
+        # operator asked for, so the policy never approves it on its own.
+        return CreationDecision(
+            enabled=True, subject=subject, reason=RETEST_PENDING_REASON
+        )
     if policy.budget:
         suppressed = _budget_skip_reason(subject, _declared_cost(gate), policy.budget)
         if suppressed:
@@ -1300,6 +1353,19 @@ def resolve_owner_gates(
             continue
         subject = decision_class(gate)
         if class_policy is not None and not class_policy.get(subject, False):
+            continue
+        if _retest_pending(gate):
+            # Never auto-resolved: a retest is the operator's answer, and the
+            # card offers the retest verb that re-runs the measurement.
+            _record_skip(db, gate, RETEST_PENDING_REASON, actor=actor)
+            report["skipped"].append(
+                {
+                    "gate_id": gate.id,
+                    "gate_type": gate_type,
+                    "class": subject,
+                    "reason": RETEST_PENDING_REASON,
+                }
+            )
             continue
         if budget:
             budget_reason = _budget_skip_reason(subject, _declared_cost(gate), budget)

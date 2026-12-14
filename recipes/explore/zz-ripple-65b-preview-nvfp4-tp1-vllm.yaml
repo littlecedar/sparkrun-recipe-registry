@@ -8,7 +8,7 @@ model_revision: b4b4e36de43b5401f95c8e467cb3d1a355fd1e9f
 # vllm-project/vllm#65745) plus the `ripple` reasoning/tool parsers, which only
 # the cu130 nightly wheel carries; the fleet's release pin (`vllm-openai:v0.32.0`)
 # cannot serve this architecture at all.
-container: vllm/vllm-openai:nightly@sha256:390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7
+container: vllm/vllm-openai:nightly@sha256:ce30ed09dd797dc3f846891fc6d87fafa2fe4251be4e2ed0d3d0f6fce1885026
 runtime: vllm
 min_nodes: 1
 max_nodes: 1

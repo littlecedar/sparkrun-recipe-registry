@@ -42,6 +42,7 @@ from autofactory.fleet import (
     normalize_bare_task_id,
     probe_sparkrun_recipe_present,
     reap_and_verify,
+    reconcile_dead_claims,
 )
 from autofactory.gaps import recipe_ref, window_at, window_missed
 from autofactory.models import (
@@ -70,6 +71,8 @@ START_TIMEOUT_S = 180.0
 HEALTH_ATTEMPTS = 5
 HEALTH_RETRY_DELAY_S = 2.0
 DETAIL_LIMIT = 300
+#: sparkrun's refusal when another owner holds the execution claim.
+CLAIM_BUSY_TEXT = "Execution resources are busy"
 
 
 def _iso(ts: float) -> str:
@@ -131,7 +134,7 @@ def _recipe_hosts(transport: SSHTransport, fence: Lease) -> list[str]:
     return hosts
 
 
-def _effective_spec(
+def effective_spec(
     transport: SSHTransport, fence: Lease, spec: dict[str, Any]
 ) -> dict[str, Any]:
     """A recipe record as the commands it stands for, on this fence's own hosts."""
@@ -300,7 +303,7 @@ def stop_workload(
     # A recipe record names no commands; derive them on this fence's own hosts.
     # Stopping never waits for the gate: a drifted serve still runs until its
     # window ends, and the gate refuses the next start, not this stop.
-    spec = _effective_spec(transport, fence, spec)
+    spec = effective_spec(transport, fence, spec)
     kind = str(spec.get("kind") or "")
     name = str(spec.get("name") or "")
     port = spec.get("port")
@@ -403,6 +406,34 @@ def _healthy(
     return _fail(f"health check failed after {HEALTH_ATTEMPTS} attempts: {last}")
 
 
+def _release_dead_claims(transport: SSHTransport, fence: Lease) -> tuple[bool, str]:
+    """Release provably dead sparkrun claims on the head; name what happened.
+
+    A sparkrun process killed while it held its reservation (SIGKILL, or a
+    launch cut off with its ssh client) never runs the reservation's
+    ``finally``, so the claim outlives it and refuses every later start.  Only
+    owners whose every row is provably dead are reconciled; a live or
+    unreadable owner is named, never touched.  Returns ``(released_any, note)``.
+    """
+    nodes = _fence_nodes(transport, fence) or []
+    result = reconcile_dead_claims(transport, target_hosts=[node.host for node in nodes])
+    if result.error:
+        return False, f"; claim reconcile failed: {result.error}"
+    if result.reconciled_claims:
+        named = ", ".join(
+            f"{claim.owner} (pid {claim.pid}, {claim.resource})"
+            for claim in result.reconciled_claims
+        )
+        return True, f"; released dead claim {named}"
+    if result.blocking_claims:
+        named = ", ".join(
+            f"{claim.owner} (pid {claim.pid}, {claim.resource}, {claim.state})"
+            for claim in result.blocking_claims
+        )
+        return False, f"; claim still held by {named}"
+    return False, ""
+
+
 def start_workload(
     transport: SSHTransport,
     fence: Lease,
@@ -417,6 +448,8 @@ def start_workload(
     workloads start on every protected node.  A recipe record is resolved
     against the tree at every start: drift refuses the start with
     ``cutover-pending`` until the operator records and applies a replacement.
+    A sparkrun start refused on an execution claim releases only provably dead
+    owners and retries once, so a killed process cannot burn the attempt budget.
     """
     nodes = _fence_nodes(transport, fence)
     if nodes is None:
@@ -426,20 +459,35 @@ def start_workload(
         gate, state = _start_gate(repo_dir, fence, spec)
         if gate is not None:
             return gate
-        spec = _effective_spec(transport, fence, spec)
+        spec = effective_spec(transport, fence, spec)
         receipt = f"; recipe={state.path}@{state.revision}"
     kind = str(spec.get("kind") or "")
     targets = [transport.fleet_config.head_node] if kind == "sparkrun" else nodes
+    note = ""
     for node in targets:
         res = transport.run(node, str(spec["start"]), timeout=START_TIMEOUT_S)
+        if (
+            kind == "sparkrun"
+            and res.returncode not in (None, 0)
+            and CLAIM_BUSY_TEXT in (res.stderr or res.stdout)
+        ):
+            released, note = _release_dead_claims(transport, fence)
+            if released:
+                res = transport.run(node, str(spec["start"]), timeout=START_TIMEOUT_S)
         if res.no_probe:
             return _fail(
-                f"{node.node_id}: start unreadable ({res.transport_error or 'no probe'})",
+                f"{node.node_id}: start unreadable ({res.transport_error or 'no probe'}){note}",
                 retryable=True,
             )
         if res.returncode != 0:
-            return _fail(f"{node.node_id}: start rc={res.returncode}: {res.stderr.strip()[:120]}")
+            return _fail(
+                f"{node.node_id}: start rc={res.returncode}: {res.stderr.strip()[:120]}{note}"
+            )
     result = _healthy(transport, targets, str(spec["healthy_check"]), sleep_fn=sleep_fn)
+    if note:
+        result = StepResult(
+            result.ok, (result.detail + note)[:DETAIL_LIMIT], retryable=result.retryable
+        )
     if result.ok and receipt:
         result = StepResult(True, (result.detail + receipt)[:DETAIL_LIMIT])
     return result

@@ -9,7 +9,7 @@ import re
 import shutil
 from typing import Any
 
-from autofactory import autonomy, gates, recipe_index, reclaim as reclaim_mod, repin, security
+from autofactory import autonomy, gates, recipe_index, reclaim as reclaim_mod, repin, repin_ingest, security
 from autofactory.commit_message import inclusion_commit, inclusion_pr_body
 from autofactory.pipeline import stage_run_progress
 from autofactory.pipeline.preprod import (
@@ -484,6 +484,117 @@ def run_inclusion_assessment(
         inclusion=payload,
         actor=actor,
     )
+    if item.kind is ItemKind.REPIN:
+        # The machine verdict reads the receipts; the agent's recommendation is
+        # shown on the card but never creates a proposal the evidence refuses.
+        block = repin.evidence(db, updated)
+        trigger = repin.trigger_of(updated)
+        outcome = repin.evaluate(db, updated, block)
+        trigger_code = repin.trigger_error(updated)
+        if trigger_code:
+            detail = repin.trigger_detail(trigger_code)
+            repin_ingest.retire_repin_card(
+                db, updated, code=trigger_code, detail=detail,
+                note=f"no re-pin proposal: {detail}", trigger=trigger, actor=actor,
+            )
+            return InclusionStageResult(ok=True, item=db.get_item(item.id) or updated)
+        if outcome.verdict == "retire":
+            note = outcome.note()
+            if trigger is not None:
+                note = f"{note}; {trigger.get('kind')} trigger"
+            repin_ingest.retire_repin_card(
+                db, updated, code=outcome.code or repin.NO_MEASURABLE_IMPROVEMENT,
+                detail=outcome.detail or note, note=note, trigger=trigger, actor=actor,
+            )
+            return InclusionStageResult(ok=True, item=db.get_item(item.id) or updated)
+        if outcome.verdict == "authorize":
+            needed = repin.authorization_needed(db, updated)
+            gate = (
+                repin.open_security_authorization_gate(
+                    db, updated, needed[0], needed[1], actor=actor
+                )
+                if needed is not None
+                else None
+            )
+            return InclusionStageResult(
+                ok=True, item=db.get_item(item.id) or updated, gate=gate
+            )
+        evidence_details = {
+            **block,
+            "trigger": trigger,
+            "outcome": outcome.to_dict(),
+        }
+        if outcome.verdict == "incomplete":
+            if retest_allowed:
+                gate = db.open_gate(
+                    item.id,
+                    GateType.SHIP_OR_RETIRE,
+                    summary=(
+                        f"Inclusion found incomplete re-pin evidence for {item.title}: "
+                        f"retest budget remains"
+                    )[:300],
+                    details={
+                        "recommendation": "retest",
+                        "target_lane": payload["target_lane"],
+                        "summary": outcome.detail or outcome.note(),
+                        "latest_receipt_id": receipts[-1].id,
+                        "repin": evidence_details,
+                    },
+                    actor=actor,
+                    pause_item=True,
+                )
+                return InclusionStageResult(
+                    ok=True, item=db.get_item(item.id) or updated, gate=gate
+                )
+            if receipts:
+                gate = gates.open_technical_gate(
+                    db,
+                    item,
+                    GateType.FAILURE_TRIAGE,
+                    f"Retest budget spent for {item.title}: decide how to produce the evidence",
+                    details={
+                        "stage": Stage.INCLUSION_ASSESSMENT.value,
+                        "decision_kind": "missing_evidence",
+                        "retest_cap_exhausted": True,
+                        "question": outcome.detail or outcome.note(),
+                        "repin": evidence_details,
+                    },
+                    actor=actor,
+                )
+                return InclusionStageResult(
+                    ok=True, item=db.get_item(item.id) or updated, gate=gate
+                )
+            repin_ingest.retire_repin_card(
+                db, updated, code=outcome.code or repin.MISSING_BOOT_RECEIPT,
+                detail=outcome.detail or outcome.note(),
+                note=f"retest budget spent with no evidence: {outcome.note()}",
+                trigger=trigger, actor=actor,
+            )
+            return InclusionStageResult(ok=True, item=db.get_item(item.id) or updated)
+        gate = db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            summary=(
+                f"Inclusion recommendation=ship for {item.title} ({item.target_lane}): "
+                f"{outcome.note()[:140]}"
+            )[:300],
+            details={
+                "recommendation": "ship",
+                "target_lane": payload["target_lane"],
+                "readme_row_md": payload.get("readme_row_md", ""),
+                "readme_flags": payload.get("readme_flags", []),
+                "footnote_md": payload.get("footnote_md", ""),
+                "attic_reason": payload.get("attic_reason", ""),
+                "summary": outcome.note(),
+                "latest_receipt_id": receipts[-1].id,
+                **({"supersede": supersede_detail} if supersede_detail is not None else {}),
+                "repin": evidence_details,
+            },
+            actor=actor,
+            pause_item=True,
+        )
+        return InclusionStageResult(ok=True, item=db.get_item(item.id) or updated, gate=gate)
+
     rec = payload["recommendation"]
     retest_blocked = rec == "retest" and not retest_allowed
     summary = (
@@ -696,14 +807,18 @@ def apply_inclusion_decision(
                 raise WorkspaceError(
                     f"cannot ship {item.id!r}: {shipped_path} is not in the clone"
                 )
-            updated = repin.apply_pin(dest.read_text(encoding="utf-8"), probe_pin)
+            text = dest.read_text(encoding="utf-8")
+            updated = repin.apply_pin(text, probe_pin)
             if updated is None:
-                raise WorkspaceError(
-                    f"[repin-pin-not-applied] {shipped_path} has no single line carrying "
-                    f"{probe_pin['from']!r}; the ship never guesses a pin line"
-                )
-            dest.write_text(updated, encoding="utf-8")
-            touched.append(shipped_path)
+                # A clone that already carries the new pin needs no rewrite.
+                if not repin.pin_present(text, probe_pin):
+                    raise WorkspaceError(
+                        f"[repin-pin-not-applied] {shipped_path} has no single line "
+                        f"carrying {probe_pin['from']!r}; the ship never guesses a pin line"
+                    )
+            else:
+                dest.write_text(updated, encoding="utf-8")
+                touched.append(shipped_path)
         else:
             row_md = str(inc.get("readme_row_md") or f"| `{item.recipe_path}` | {item.title} |").strip()
             footnote_md = str(inc.get("footnote_md") or f"- `{item.recipe_path}`: verified by autofactory.").strip()

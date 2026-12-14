@@ -87,7 +87,10 @@ class CLIParityTests(unittest.TestCase):
             self.db,
             lease_manager=self.lm,
             scheduler=self.sched,
-            discovery_trigger=lambda focus: {"focus_hint": focus},
+            discovery_trigger=lambda context="", mode="sweep": {
+                "focus_hint": context,
+                "mode": mode,
+            },
         )
         self.srv = FactoryTestServer(self.api).start(background=True)
 
@@ -173,7 +176,7 @@ class CLIParityTests(unittest.TestCase):
         self.assertNotIn("{", ctx.exception.detail)
         self.assertTrue(str(ctx.exception).startswith("HTTP 400: "))
 
-    def test_gates_reclassify_defaults_to_dry_run_then_applies(self) -> None:
+    def test_gates_selfresolve_defaults_to_dry_run_then_applies(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Legacy Strategy Gate",
@@ -183,14 +186,14 @@ class CLIParityTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
-            "legacy strategy gate",
+            "Fit failed: benchmark instrument mismatch",
             details={
                 "origin": "support_agent",
                 "decision_kind": "strategy",
                 "question": "what next?",
             },
         )
-        rc, out = self._run_cli("gates", "reclassify")
+        rc, out = self._run_cli("gates", "selfresolve")
         self.assertEqual(rc, 0)
         report = json.loads(out)
         self.assertTrue(report["dry_run"])
@@ -198,7 +201,7 @@ class CLIParityTests(unittest.TestCase):
         self.assertEqual(report["reclassified"], 0)
         self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
 
-        rc, out = self._run_cli("gates", "reclassify", "--apply")
+        rc, out = self._run_cli("gates", "selfresolve", "--apply")
         self.assertEqual(rc, 0)
         report = json.loads(out)
         self.assertFalse(report["dry_run"])
@@ -469,12 +472,12 @@ class CLIParityTests(unittest.TestCase):
         run_id = "disc-stream-1"
         focus = "vision models"
 
-        def trigger(hint: str) -> dict:
+        def trigger(context: str = "", mode: str = "sweep") -> dict:
             queued = self.db.append_event(
-                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": context}
             )
             self.db.append_event(
-                "discovery", run_id, "discovery.started", actor="discovery", payload={"focus_hint": hint}
+                "discovery", run_id, "discovery.started", actor="discovery", payload={"focus_hint": context}
             )
             self.db.append_event(
                 "discovery", run_id, "discovery.progress", actor="discovery", payload={"line": "scanning org/a"}
@@ -496,7 +499,7 @@ class CLIParityTests(unittest.TestCase):
                     "error": "",
                 },
             )
-            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": hint}
+            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": context}
 
         self.api._discovery_trigger = trigger
         rc, out = self._run_cli_text("discover", "--focus", focus)
@@ -511,9 +514,9 @@ class CLIParityTests(unittest.TestCase):
     def test_discover_finished_not_ok_exits_nonzero(self) -> None:
         run_id = "disc-fail-1"
 
-        def trigger(hint: str) -> dict:
+        def trigger(context: str = "", mode: str = "sweep") -> dict:
             queued = self.db.append_event(
-                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": context}
             )
             self.db.append_event(
                 "discovery",
@@ -529,7 +532,7 @@ class CLIParityTests(unittest.TestCase):
                     "error": "sweep aborted",
                 },
             )
-            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": hint}
+            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": context}
 
         self.api._discovery_trigger = trigger
         rc, out = self._run_cli_text("discover")

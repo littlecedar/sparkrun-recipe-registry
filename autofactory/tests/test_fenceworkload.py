@@ -225,18 +225,49 @@ class RecipeStatusTests(unittest.TestCase):
             derived["start"],
             "sparkrun run @littlecedar/arm -H 198.51.100.30,198.51.100.31 --cluster WOPR",
         )
-        self.assertIn("/arm.yaml", derived["healthy_check"])
+        self.assertIn("'@littlecedar/arm '", derived["healthy_check"])
         self.assertIn("exit 1", derived["gone_check"])
         self.assertEqual(derived["recipe"], self.path)
 
-    def test_a_same_basename_arm_in_another_lane_does_not_match(self) -> None:
-        other = "recipes/other/arm.yaml"
-        (self.root / "recipes" / "other").mkdir(parents=True)
-        (self.root / other).write_bytes(self.payload)
+    def test_a_recorded_port_derives_the_endpoint_checks(self) -> None:
+        spec = dict(self.spec, port=8000)
+        derived = derive_workload(self.root, spec, hosts=["198.51.100.30", "198.51.100.31"])
+        endpoint = "http://198.51.100.30:8000/v1/models"
+        self.assertEqual(derived["healthy_check"], f"curl -fsS --max-time 5 {endpoint}")
+        self.assertEqual(
+            derived["gone_check"],
+            f"curl -fsS --max-time 5 {endpoint} && printf 'endpoint answers\\n'; exit 0",
+        )
+        self.assertEqual(derived["port"], 8000)
+        lone = derive_workload(self.root, spec)
+        self.assertIn("http://127.0.0.1:8000/v1/models", lone["healthy_check"])
+
+    def test_a_matching_tree_without_a_port_is_the_same_workload_as_before(self) -> None:
+        """Golden: the status checks are unchanged when no port is recorded."""
+        self.assertEqual(
+            derive_workload(self.root, self.spec, hosts=["198.51.100.30", "198.51.100.31"]),
+            {
+                "kind": "sparkrun",
+                "name": "@littlecedar/arm",
+                "stop": "sparkrun stop @littlecedar/arm -H 198.51.100.30,198.51.100.31 --cluster WOPR",
+                "start": "sparkrun run @littlecedar/arm -H 198.51.100.30,198.51.100.31 --cluster WOPR",
+                "gone_check": (
+                    'out=$(sparkrun status) || exit 1; printf "%s\\n" "$out" '
+                    "| grep -qF -- '@littlecedar/arm ' && exit 1; exit 0"
+                ),
+                "healthy_check": "sparkrun status | grep -qF -- '@littlecedar/arm '",
+                "recipe": self.path,
+                "recipe_revision": self.spec["recipe_revision"],
+                "cluster": "WOPR",
+            },
+        )
+
+    def test_a_longer_ref_sharing_the_prefix_does_not_match(self) -> None:
+        """The label's trailing space keeps `@littlecedar/arm` off `…/arm2`."""
         derived = derive_workload(self.root, self.spec)
-        self.assertIn("/lane/arm.yaml", derived["healthy_check"])
-        self.assertNotIn("/other/arm.yaml", derived["healthy_check"])
-        self.assertIn("/lane/arm.yaml", derived["gone_check"])
+        self.assertIn("'@littlecedar/arm '", derived["healthy_check"])
+        self.assertNotIn("@littlecedar/arm2", derived["healthy_check"])
+        self.assertIn("'@littlecedar/arm '", derived["gone_check"])
 
     def test_pending_cutover_names_the_approved_revision(self) -> None:
         row = pending_cutover(self.path, "a" * 64, "WOPR")

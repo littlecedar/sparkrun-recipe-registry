@@ -1,14 +1,16 @@
 # tools/ci-shard-times.tsv -- weights for tools/ci-shards.py; regenerate with `measure`.
 # machine slopfarm (Linux-7.3.7-2-cachyos-x86_64-with-glibc2.44)
-# measured 2026-12-12
+# measured 2026-12-13
 # python repo 3.12.16, autofactory 3.13.18 (the suites' own venvs)
 # note one process per unit, warm uv cache, measured durations
 # suite repo
 ms	tests	kind	unit
 2828	5	module	tests.test_agent_worktree
 6915	13	module	tests.test_agentic_battery
+60	8	module	tests.test_aneda_doc
 240	9	module	tests.test_aneda_logprefix
 1117	6	module	tests.test_aneda_path_hygiene
+7000	9	module	tests.test_aneda_serve_guard
 85	6	module	tests.test_aneda_twins
 922	12	module	tests.test_bash_ism_lint
 164	5	module	tests.test_bench_table_to_json
@@ -125,6 +127,7 @@ ms	tests	kind	unit
 84	26	module	tests.test_qwen_image_omni_metrics_bridge
 96	15	module	tests.test_qwen_image_sigmas_resample
 48	4	module	tests.test_readme_links
+172	8	module	tests.test_recipe_census_tool
 190	17	module	tests.test_recipe_placeholder_resolution
 325	14	module	tests.test_recipe_updates
 280	62	module	tests.test_refresh_sweep
@@ -175,10 +178,11 @@ ms	tests	kind	unit
 43	8	module	tests.test_vllm_strict_sliding_window_patch
 # suite autofactory
 ms	tests	kind	unit
-30245	71	module	tests.test_api
-30044	58	class	tests.test_api.APIServerTests
-320	4	class	tests.test_api.DiscoveryReviewAPITests
-355	9	class	tests.test_api.RecipeFenceAPITests
+33121	83	module	tests.test_api
+33289	64	class	tests.test_api.APIServerTests
+317	4	class	tests.test_api.DiscoveryReviewAPITests
+390	10	class	tests.test_api.RecipeFenceAPITests
+378	5	class	tests.test_api.RepinProposalAPI
 8593	6	module	tests.test_appmap
 5305	58	module	tests.test_autonomy
 6652	4	module	tests.test_autonomy_parity
@@ -222,6 +226,7 @@ ms	tests	kind	unit
 425	21	module	tests.test_deploy_fence
 26185	16	module	tests.test_deploy_script
 26080	16	class	tests.test_deploy_script.DeployScriptTests
+239	14	module	tests.test_discovery_quality
 320	8	module	tests.test_discovery_review
 3470	10	module	tests.test_discovery_screen
 5710	12	module	tests.test_discovery_sources
@@ -230,6 +235,7 @@ ms	tests	kind	unit
 1881	5	module	tests.test_escalation
 119	6	module	tests.test_estimates
 1421	21	module	tests.test_executor
+30	6	module	tests.test_failure_classes
 6005	2	module	tests.test_fd_budget
 136	14	module	tests.test_fenceworkload
 796	13	module	tests.test_fleet
@@ -253,6 +259,7 @@ ms	tests	kind	unit
 877	7	module	tests.test_health_cache
 7080	18	module	tests.test_intake
 554	16	module	tests.test_item_budget_gate
+6000	5	module	tests.test_keepalive
 443	28	module	tests.test_leases
 1608	4	module	tests.test_legacy_import
 393	8	module	tests.test_live_view
@@ -302,6 +309,7 @@ ms	tests	kind	unit
 8278	34	module	tests.test_scheduled
 472	9	class	tests.test_scheduled.DeployCheckTests
 3604	9	class	tests.test_scheduled.DiscoveryTaskTests
+450	5	class	tests.test_scheduled.FixedHourScheduleTests
 3964	7	class	tests.test_scheduled.RunnerTests
 459	2	class	tests.test_scheduled.ScheduledApiTests
 1377	1	class	tests.test_scheduled.ScheduledStopTests

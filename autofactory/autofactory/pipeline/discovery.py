@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 from typing import Any, Callable
 
 from autofactory.db import FactoryDB
@@ -32,7 +33,15 @@ from autofactory.models import (
     http_urls,
     utc_now_iso,
 )
+from autofactory.discovery_quality import score_candidate
 from autofactory.omp_runner import OmpRunner, format_omp_progress
+from autofactory.recipe_census import (
+    CENSUS_BUDGET_CHARS,
+    live_census,
+    load_snapshot,
+    snapshot_source_commit,
+    summarised_census,
+)
 from autofactory.recipe_index import match_candidate, scan_recipe_arms
 from autofactory.workspace import scan_text_hygiene
 
@@ -44,6 +53,44 @@ def _candidate_identity(model_repo: str, source_urls: Any) -> str:
         return repo
     urls = http_urls(source_urls)
     return urls[0].lower() if urls else ""
+
+
+_URL_RE = re.compile(r"http[s]://[^\s<>\"']+")
+_URL_TRAILING = ".,;:!?)]}'\""
+TARGETED_URL_CAP = 20
+TARGETED_CONTEXT_MAX = 4000
+# The census is capped at CENSUS_BUDGET_CHARS; the rest of the stage prompt
+# (template, wall clock, sources, live arms, known models) gets this headroom.
+# Total stays far inside the model context because the prompt rides on stdin.
+DISCOVERY_PROMPT_HEADROOM_CHARS = 30_000
+DISCOVERY_PROMPT_BUDGET_CHARS = CENSUS_BUDGET_CHARS + DISCOVERY_PROMPT_HEADROOM_CHARS
+
+
+def extract_operator_urls(text: str, limit: int = TARGETED_URL_CAP) -> list[str]:
+    """URLs a targeted run names, trailing punctuation stripped, deduped, capped."""
+    found: list[str] = []
+    for url in _URL_RE.findall(str(text or "")):
+        clean = url.rstrip(_URL_TRAILING)
+        if clean and clean not in found:
+            found.append(clean)
+        if len(found) >= limit:
+            break
+    return found
+
+
+def _repo_head(repo_dir: Path) -> str:
+    import subprocess
+
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 @dataclass(frozen=True)
@@ -100,13 +147,28 @@ def run_discovery_sweep(
     actor: str = "discovery",
     on_progress: Callable[[str], None] | None = None,
     sources_path: Path | None = None,
+    mode: str = "sweep",
+    context: str = "",
 ) -> DiscoverySweepResult:
     """Execute one bounded Discovery turn and insert novel candidates at ``discovery/queued``.
 
     ``sources_path`` names the operator's lead list; a malformed file fails the sweep
     before any ``omp`` turn is spent, and an absent or empty list leaves the context
-    exactly as it was.
+    exactly as it was. A targeted run is the operator's request alone: it skips the
+    sources file, refuses a blank prompt before any ``omp`` call, and carries the
+    request and its URLs into the stage context.
     """
+    mode = str(mode or "sweep").strip().lower()
+    request_text = str(context or "").strip()
+    if mode == "targeted" and not request_text:
+        return DiscoverySweepResult(
+            ok=False,
+            error="a targeted run needs a request",
+            error_class="discovery_context_required",
+        )
+    if mode not in {"sweep", "targeted"}:
+        mode = "sweep"
+    operator_urls = extract_operator_urls(request_text) if mode == "targeted" else []
     last_line = ""
 
     def emit(line: str | None) -> None:
@@ -121,7 +183,9 @@ def run_discovery_sweep(
                 pass  # progress reporting must never abort the sweep
 
     sources: list[dict[str, Any]] = []
-    if sources_path is not None:
+    if mode == "targeted":
+        emit("targeted run: operator sources file skipped")
+    elif sources_path is not None:
         try:
             sources = load_sources(sources_path)
         except DiscoverySourcesError as exc:
@@ -136,11 +200,30 @@ def run_discovery_sweep(
     live_arms = {
         arm.path: arm.served for arm in arms if not arm.archived and arm.served
     }
+    snapshot = load_snapshot(repo_dir)
+    stale = bool(snapshot) and snapshot_source_commit(snapshot) != _repo_head(repo_dir)
+    if stale:
+        emit(
+            "census_stale: tools/recipe-census.json was generated at "
+            f"{snapshot_source_commit(snapshot) or 'an unknown commit'}"
+        )
+    census = summarised_census(
+        live_census(snapshot, db.list_items(include_dismissed=True), stale=stale)
+    )
+    if "summarised" in census:
+        emit(str(census["summarised"]["marker"]))
+    operator_request = {
+        "mode": mode,
+        "operator_request": request_text,
+        "operator_urls": operator_urls,
+    }
     context = {
         "existing_models_count": len(known),
-        "existing_models_sample": sorted(known)[:80],
+        "existing_models": sorted(known),
+        "census": census,
         "live_arms": live_arms,
         "focus_hint": focus_hint,
+        **operator_request,
     }
     if sources:
         context["sources"] = {
@@ -155,6 +238,7 @@ def run_discovery_sweep(
         transcript_dir=transcript_dir,
         run_id=run_id,
         on_output=lambda raw_line: emit(format_omp_progress(raw_line)),
+        max_prompt_chars=DISCOVERY_PROMPT_BUDGET_CHARS,
     )
     if not res.ok:
         return DiscoverySweepResult(
@@ -206,7 +290,10 @@ def run_discovery_sweep(
                     f"supersede link refused: {title or model_repo} "
                     f"({link.reason}: {link.detail})"
                 )
-        verdict = screen_candidate(cand, arms=arms, items=items)
+        quality = score_candidate(cand, arms=arms, census=census)
+        verdict = screen_candidate(
+            cand, arms=arms, items=items, census=census, quality=quality
+        )
         if not verdict.accepted and not (
             verdict.reason == "already_published" and link is not None and link.accepted
         ):
@@ -260,6 +347,10 @@ def run_discovery_sweep(
                 "license": str(cand.get("license") or "unknown"),
                 "source_urls": source_urls,
                 "rationale": str(cand.get("rationale") or ""),
+                "quality": quality,
+                "discovery_mode": mode,
+                "operator_request": request_text,
+                "operator_urls": operator_urls,
                 **extra,
             },
             actor=actor,
@@ -412,10 +503,16 @@ def run_discovery_review(
         "existing_recipe": str(spec.get("existing_recipe") or ""),
         "why_not_duplicate": str(spec.get("why_not_duplicate") or ""),
     }
+    snapshot = load_snapshot(repo_dir)
+    stale = bool(snapshot) and snapshot_source_commit(snapshot) != _repo_head(repo_dir)
     payload_in = {
         "card": card,
         "operator_context": str(context or "")[:REVIEW_CONTEXT_LIMIT],
         "live_arms": live_arms,
+        "census": summarised_census(
+            live_census(snapshot, db.list_items(include_dismissed=True), stale=stale)
+        ),
+        "quality": spec.get("quality") if isinstance(spec.get("quality"), dict) else None,
     }
     res = omp.run_stage(
         REVIEW_STAGE,
@@ -424,6 +521,7 @@ def run_discovery_review(
         transcript_dir=transcript_dir,
         run_id=run.id,
         item_id=item.id,
+        max_prompt_chars=DISCOVERY_PROMPT_BUDGET_CHARS,
     )
     if not res.ok:
         db.finish_stage_run(

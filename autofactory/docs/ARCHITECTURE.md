@@ -155,7 +155,17 @@ Discovery page lists them with an accept action (`POST /api/items/{id}/promote`,
 candidate to `fit_assessment` / `queued`) and a reject action (`POST /api/items/{id}/cancel`, which
 retires it); the Work DAG shows them as cards under the Discovery source node. Discovery progress is written to the
 `events` table and streamed live over SSE, so the Web UI and `autofactory discover` follow a sweep as it
-runs.
+runs. A targeted run carries the operator's prompt/URLs as the whole scope and skips the sources
+file. The stage input carries `census`: the checked-in `tools/recipe-census.json` snapshot (recipes,
+attic, one row per family), the live queued Discovery cards and the authored-but-unlanded arms. The
+census is bounded at 120,000 characters (the prompt goes on stdin, so the model context is the
+limit): over budget it keeps the newest 40 rows per list, keeps per-family/quant counts for the
+dropped rows, and names the omitted count in `census.summarised.marker`; a prompt still over the
+150,000-character stage budget is refused as `prompt_over_budget` rather than sent. Each
+candidate gets a deterministic `discovery_quality.score_candidate` score stored as
+`spec.quality`; >= 50 is refused `low_confidence`, and a same-family shipped match carrying an
+evidence/math/availability signal is refused `existing_better`. Exact `(family, size, quant,
+runtime)` equality is `duplicate_variant` and cannot be overridden.
 
 A candidate may supersede the live recipe it replaces (`spec.supersedes` = `recipe_path`,
 `served_model_name`, `why`). `discovery_screen.validate_supersede` checks the link when the card is
@@ -404,17 +414,22 @@ not know is kept in the file, ignored, warned once and surfaced as `report()["ig
 Inbox panel and `autofactory autonomy` name it), so an older daemon never silently drops a newer
 build's switch, while a known key with a non-boolean value still rejects the document. A gate resolves only
 when its class and its gate type are both on. A re-pin item's `ship_or_retire` card with
-`recommendation=ship` is the `repin` class, off by default. The producer is
+`recommendation=ship` is the `repin` class, on by default. A re-pin needs `spec.repin.trigger`
+(`security`, `improvement` above +5 % at the paired cell, `repair`, or `operator`); drift with no
+trigger retires from Discovery with `no_trigger`, and a verified CVSS>7 security pin waits on the
+operator's `security` authorization before any boot. `repin_ingest.reconcile_untriaged` applies
+this rule to every queued/awaiting card (dry-run by default; `autofactory repin reconcile --apply`). The producer is
 `FactoryDB.open_gate`: for that card it records `details.repin` from what is already on record —
 the item spec's resolved pin diff (`spec.updates.deterministic.proposed_change`), the newest boot
 receipt, a quality axis carrying a `band` (or `quality.not_applicable` with `recorded_by`), and the
 candidate receipt's own `throughput.paired_baseline` (`receipt_id`, `design` = `abba`/`interleaved`,
 `cell`, `tolerance_pct`). `resolve_owner_gates` hands that card to `repin.decide`, which approves
 only a healthy boot receipt whose resolved image/model line carries the new pin, a quality score
-inside its band, and a decode cell inside tolerance of the paired baseline; otherwise it records
-exactly one refusal — `missing_pin_diff`, `missing_boot_receipt`, `boot_unhealthy`,
-`missing_quality_cell`, `quality_regression`, `missing_paired_baseline`,
-`performance_regression` — which the inbox card shows as the reason it is still pending. A
+inside its band, and a decode cell above its paired baseline by the trigger's threshold (or, for a
+security/repair trigger, inside its widened or parity band); otherwise the evaluator records exactly
+one code — `no_trigger`, `no_measurable_improvement`, `no_measurable_quality_improvement`,
+`unverified_security_trigger`, `security_authorization_required`, or one of the evidence codes —
+which the inbox card shows as the reason it is still pending. A
 cross-window comparison is never accepted as a baseline.
 
 All four pieces are produced unattended. The census writes the resolved diff onto the card at
@@ -790,7 +805,7 @@ Unresolved gates (`status IN ('pending', 'deferred')`) block any stage advance (
 Operator configuration resides outside the tracked git tree in `~/.config/autofactory/` (overrideable via `AUTOFACTORY_CONFIG_DIR`) and fails closed on missing files, malformed TOML, unknown keys, wrong types, or unsafe paths:
 
 - **`config.toml`**:
-  - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`), `health_cache_s` (default `5`; one health sweep is shared by every request for this many seconds, `0` disables it, and `?fresh=1` on `/api/status` or `/api/health` forces a live sweep).
+  - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`), `health_cache_s` (default `5`; accepted but ignored: the background supervisor publishes a health snapshot each tick, requests always serve the last one with `computed_at`/`cache_age_s`, and `?fresh=1` on `/api/status` or `/api/health` is the only forced sweep).
   - `[paths]`: `repo_dir` (required existing directory), `state_dir` (default `~/.local/share/autofactory`; refused if inside `repo_dir`). Derived paths: `factory.db`, `workspaces/`, `receipts/`, `logs/`, `sessions/`.
   - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting,backlog,researching,authoring,verifying,updates,watch}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s; support defaults: backlog $0.25/300 s, researching $0.75/900 s, authoring $2/900 s, verifying $0.75/600 s; the updates review is $0.50 / 600 s).
   - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).

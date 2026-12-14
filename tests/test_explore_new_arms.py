@@ -67,8 +67,10 @@ LAGUNA_M1 = "poolside-laguna-m1-nvfp4-vllm-tp2.yaml"
 
 # The 2026-11-08 Ripple probes (authored, not booted). The two NVFP4 cells
 # diverged on engine digest after the 2026-12-12 parity A/B; the DFlash2 cell
-# adopted the 2026-12-12 a1773c22 re-resolution. Each cell's pin is declared
-# here so a silent drift fails the guard; the BF16 cell keeps the relayed copy
+# adopted the 2026-12-13 201cdf35 re-resolution, superseding the 2026-12-12
+# a1773c22 one, and the no-drafter cell adopted the 2026-12-13 ce30ed09
+# re-resolution after its own parity check. Each cell's pin is declared here
+# so a silent drift fails the guard; the BF16 cell keeps the relayed copy
 # of the older child.
 RIPPLE_ARMS = (
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
@@ -88,10 +90,10 @@ RIPPLE_LOCAL_TAG = (
 RIPPLE_ENGINES = {
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml":
         "vllm/vllm-openai:nightly@sha256:"
-        "390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7",
+        "ce30ed09dd797dc3f846891fc6d87fafa2fe4251be4e2ed0d3d0f6fce1885026",
     RIPPLE_DFLASH:
         "vllm/vllm-openai:nightly@sha256:"
-        "a1773c2269541e59501b576d7c1b38f0e1726166b8b1620a68bd62dc41457abb",
+        "201cdf355f51b9d38c41d5ea88d0b49c5dca94dc96781fa03376fce4dfe3b336",
     RIPPLE_BF16: RIPPLE_LOCAL_TAG,
 }
 
@@ -110,9 +112,10 @@ GGUF_MODEL = re.compile(
 )
 
 # Fork-built engine: upstream llama.cpp has no `kolibri1` arch. The pin is the CUDA 13.5.0
-# rebuild (2026-12-08) of brywil/llama.cpp@68fa28b, published as the fork tag below.
+# rebuild (2026-12-08) of brywil/llama.cpp@68fa28b, published as the fork tag below and
+# re-pinned on 2026-12-11 to the resolved digest of that same tag.
 LLAMACPP_IMAGE = "ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135"
-LLAMACPP_DIGEST = "a1b09d85"
+LLAMACPP_DIGEST = "72ff107b"
 
 
 def arm(name: str) -> dict:
@@ -444,7 +447,7 @@ class NegativeControls(unittest.TestCase):
         raw = (EXPLORE / RIPPLE_DFLASH).read_text(encoding="utf-8")
         raw = mutate(
             raw,
-            "sha256:a1773c2269541e59501b576d7c1b38f0e1726166b8b1620a68bd62dc41457abb",
+            "sha256:201cdf355f51b9d38c41d5ea88d0b49c5dca94dc96781fa03376fce4dfe3b336",
             "sha256:390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7",
         )
         self.assertTrue(ripple_engine_violations(RIPPLE_DFLASH, parse_text(raw)))

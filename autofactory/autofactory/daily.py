@@ -91,6 +91,7 @@ def report(
         "failures": _failures(runs, db.list_watch_findings(), day_start, day_end),
         "gates": _gates(db, day_start, day_end),
         "boots": _boots(db, day_start, day_end),
+        "discoveries": _discoveries(db, day_start, day_end),
     }
 
 
@@ -480,6 +481,45 @@ def _gates(db: Any, start: str, end: str) -> dict[str, Any]:
         "auto": auto,
         "bypass_truncated": truncated,
         "waiting": waiting,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Discovery
+# ---------------------------------------------------------------------------
+
+
+def _discoveries(db: Any, start: str, end: str) -> dict[str, Any]:
+    """The day's sweeps, accepted cards, and refused candidates grouped by reason."""
+    events = db.list_recent_events(event_type="discovery.finished", limit=BYPASS_LIMIT)
+    truncated = len(events) >= BYPASS_LIMIT and _in_window(events[0].ts, start, end)
+    sweeps = accepted = refused = 0
+    groups: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if not _in_window(event.ts, start, end):
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        sweeps += 1
+        accepted += len(payload.get("discovered") or [])
+        for row in payload.get("screen_report") or []:
+            if not isinstance(row, dict) or str(row.get("decision") or "") == "accepted":
+                continue
+            reason = str(row.get("reason") or "unknown")
+            group = groups.setdefault(reason, {"reason": reason, "count": 0, "examples": []})
+            group["count"] += 1
+            refused += 1
+            title = str(row.get("title") or row.get("model_repo") or "").strip()
+            if title and len(group["examples"]) < 5:
+                group["examples"].append(title)
+    for group in groups.values():
+        group["more"] = max(0, int(group["count"]) - len(group["examples"]))
+    by_reason = sorted(groups.values(), key=lambda row: (-row["count"], row["reason"]))
+    return {
+        "available": not truncated,
+        "sweeps": sweeps,
+        "accepted": accepted,
+        "refused": refused,
+        "by_reason": by_reason,
     }
 
 

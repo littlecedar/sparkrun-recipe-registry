@@ -569,6 +569,65 @@ class DailyReportTests(DailyFixture):
 
 
 @unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class DiscoveryReportTests(DailyFixture):
+    """The refused-candidate block: reasons, counts, five-title cap, overflow."""
+
+    class _Event:
+        def __init__(self, ts: str, payload: dict) -> None:
+            self.ts = ts
+            self.payload = payload
+
+    class _DB:
+        def __init__(self, events: list) -> None:
+            self.events = events
+
+        def list_recent_events(self, **_kwargs):
+            return self.events
+
+    def _event(self, ts: str, rows: list[dict], discovered: int = 1):
+        return self._Event(
+            ts,
+            {
+                "discovered": [f"item-{n}" for n in range(discovered)],
+                "screen_report": rows,
+            },
+        )
+
+    def test_groups_by_reason_with_cap_and_remainder(self) -> None:
+        rows = [
+            {"title": f"bad-{n}", "decision": "rejected", "reason": "low_confidence"}
+            for n in range(7)
+        ] + [
+            {"title": "old", "decision": "rejected", "reason": "already_published"},
+            {"title": "kept", "decision": "accepted"},
+        ]
+        report = daily._discoveries(
+            self._DB([self._event(DAY_START, rows, discovered=2)]),
+            DAY_START,
+            "2026-12-08T00:00:00.000000Z",
+        )
+        self.assertTrue(report["available"])
+        self.assertEqual((report["sweeps"], report["accepted"], report["refused"]), (1, 2, 8))
+        by_reason = {row["reason"]: row for row in report["by_reason"]}
+        self.assertEqual(by_reason["low_confidence"]["count"], 7)
+        self.assertEqual(len(by_reason["low_confidence"]["examples"]), 5)
+        self.assertEqual(by_reason["low_confidence"]["more"], 2)
+        self.assertEqual(by_reason["already_published"]["count"], 1)
+
+    def test_an_empty_day_is_zero_rows_not_a_failure(self) -> None:
+        report = daily._discoveries(self._DB([]), DAY_START, "2026-12-08T00:00:00.000000Z")
+        self.assertEqual(
+            (report["available"], report["sweeps"], report["by_reason"]), (True, 0, [])
+        )
+
+    def test_a_full_window_marks_the_block_unavailable(self) -> None:
+        events = [self._event(DAY_START, []) for _ in range(daily.BYPASS_LIMIT)]
+        report = daily._discoveries(
+            self._DB(events), DAY_START, "2026-12-08T00:00:00.000000Z"
+        )
+        self.assertFalse(report["available"])
+
+
 class DailyPageTests(DailyFixture):
     def _get(self, query: str = ""):
         _django_ready()
@@ -602,6 +661,7 @@ class DailyPageTests(DailyFixture):
             "The factory recorded no decision on this day.",
             "Nothing is waiting on you now.",
             "No boot receipt was recorded.",
+            "No Discovery sweep finished on this UTC day.",
         ):
             self.assertIn(sentence, html)
         self.assertNotIn("Measured spend</span>", html)
@@ -613,6 +673,35 @@ class DailyPageTests(DailyFixture):
         html = self._page("?date=2026-12-01")
         self.assertIn("No stage run was recorded on this UTC day.", html)
         self.assertIn("The run ledger starts at", html)
+
+    def test_discovery_rejected_list_renders(self) -> None:
+        import json as _json
+
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO events (ts, entity_type, entity_id, event_type, actor, payload_json) "
+                "VALUES (?, 'discovery', 'disc-daily-1', 'discovery.finished', 'discovery', ?)",
+                (
+                    DAY_START,
+                    _json.dumps(
+                        {
+                            "ok": True,
+                            "discovered": ["item-a", "item-b"],
+                            "screen_report": [
+                                {"title": "Sketchy Card", "decision": "rejected",
+                                 "reason": "low_confidence", "detail": "score 50"},
+                                {"title": "Fine Card", "decision": "accepted"},
+                            ],
+                        }
+                    ),
+                ),
+            )
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("1 sweep", html)
+        self.assertIn("2 candidates accepted", html)
+        self.assertIn("1 refused", html)
+        self.assertIn("<code>low_confidence</code>", html)
+        self.assertIn("Sketchy Card", html)
 
     def test_unattributed_split_is_printed(self) -> None:
         item = self._item()

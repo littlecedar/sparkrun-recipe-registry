@@ -679,7 +679,7 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(report["skipped"], [])
         self.assertIs(self.db.get_gate(deferred.id).status, GateStatus.DEFERRED)
         self.assertIs(self.db.get_gate(stamped_gate.id).status, GateStatus.PENDING)
-        self.assertIs(self.db.get_gate(support_gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_gate(support_gate.id).status, GateStatus.REJECTED)
         self.assertIs(self.db.get_gate(crash_gate.id).status, GateStatus.PENDING)
 
     def test_discovery_candidates_and_deferred_owner_gates_are_untouched(self) -> None:
@@ -1561,7 +1561,7 @@ class CreationTimeBypassTests(unittest.TestCase):
             if e.event_type == "gate.auto_resolve_skipped"
         ]
         self.assertEqual(len(skipped), 1)
-        self.assertTrue(skipped[0].startswith("missing_pin_diff"), skipped[0])
+        self.assertTrue(skipped[0].startswith("no_trigger"), skipped[0])
 
     def test_second_racing_call_neither_readvances_nor_duplicates(self) -> None:
         item = self._item(Stage.FIT_ASSESSMENT)

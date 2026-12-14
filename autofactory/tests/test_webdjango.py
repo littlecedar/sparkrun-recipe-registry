@@ -213,6 +213,10 @@ class WebdjangoBoardTests(unittest.TestCase):
         # The sources file lives in the class-wide temp state dir; start each test clean.
         (Path(self._td.name) / "discovery-sources.json").unlink(missing_ok=True)
         (Path(self._td.name) / "budget.json").unlink(missing_ok=True)
+        # The board snapshot is tick-refreshed in production; these tests seed the
+        # shared store directly, so start each one cold instead of inheriting the
+        # rows another test published.
+        self.api.invalidate_board_snapshot()
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -415,10 +419,12 @@ class WebdjangoBoardTests(unittest.TestCase):
         cls.api = FactoryAPI(
             cls.store,
             lease_manager=cls.lm,
-            discovery_trigger=lambda focus: {
+            schedules_dir=Path(cls._td.name),
+            discovery_trigger=lambda context="", mode="sweep": {
                 "queued": True,
                 "run_id": "disc-t9",
-                "focus_hint": focus,
+                "mode": mode,
+                "focus_hint": context,
             },
             review_trigger=lambda item_id, context, actor: {
                 "ok": True,
@@ -497,6 +503,76 @@ class WebdjangoBoardTests(unittest.TestCase):
                 body = response.content.decode("utf-8")
                 for needle in needles:
                     self.assertIn(needle, body)
+
+    def test_board_live_returns_status_counts_and_no_page_endpoints(self) -> None:
+        from autofactory.webdjango import views
+
+        real_call = views._call
+        paths: list[str] = []
+
+        def counting(method, path, body=None, **kwargs):
+            paths.append(path)
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=counting):
+            response = self.client.get("/board/live/", {"url": "/board/"})
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["page"], "/board/")
+        for fragment_id in (
+            "sched-badge",
+            "deploy-badge",
+            "spend-band",
+            "gate-count",
+            "discovery-count",
+            "support-count",
+        ):
+            self.assertIn(fragment_id, payload["fragments"])
+        roots = {path.split("?", 1)[0] for path in paths}
+        self.assertEqual(
+            roots,
+            {"/api/status", "/api/spend"},
+            f"a /board/ live update must read status and spend only: {paths}",
+        )
+
+    def test_board_live_fragments_match_a_fresh_render(self) -> None:
+        from autofactory.webdjango import views
+        import re
+
+        def normalize(fragment: str) -> str:
+            fragment = re.sub(r'title="[^"]*"', 'title=""', fragment)
+            return re.sub(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?", "", fragment)
+
+        live = self.client.get("/board/live/", {"url": "/board/"}).json()["fragments"]
+        fresh = self.client.get("/board/")
+        self.assertEqual(fresh.status_code, 200)
+        parser = views._LiveFragmentParser()
+        parser.feed(fresh.content.decode("utf-8"))
+        parser.close()
+        for fragment_id, fragment in live.items():
+            self.assertIn(fragment_id, parser.fragments)
+            self.assertEqual(
+                normalize(fragment),
+                normalize(parser.fragments[fragment_id]),
+                f"live fragment {fragment_id} diverged from the fresh page",
+            )
+
+    def test_board_live_keeps_content_page_fragments_fresh(self) -> None:
+        payload = self.client.get("/board/live/", {"url": "/board/fleet/"}).json()
+        self.assertIn("fleet-nodes", payload["fragments"])
+        self.assertIn("node-31", payload["fragments"]["fleet-nodes"])
+
+    def test_board_live_rejects_non_board_and_absolute_urls(self) -> None:
+        for url in (
+            "https://example.com/board/",
+            "//example.com/board/",
+            "/api/status",
+            "/board/live/",
+            "/board/live/?url=/board/",
+            "/board/../api/status",
+        ):
+            response = self.client.get("/board/live/", {"url": url})
+            self.assertEqual(response.status_code, 400, url)
 
     def test_fleet_page_resolves_card_titles_and_unknown_marker(self) -> None:
         self.store.create_reservation(
@@ -672,6 +748,24 @@ class WebdjangoBoardTests(unittest.TestCase):
         # status, awaiting items, active gates, discovery items, spend, lanes, graph.
         self.assertLessEqual(len(paths), 7, paths)
         self.assertEqual(len(set(paths)), len(paths), paths)
+
+    def test_board_reads_chrome_from_the_published_snapshot(self) -> None:
+        """Once the tick publishes it, the board chrome is a dict read."""
+        from autofactory.webdjango import services
+
+        services.configure(self.api)
+        self.addCleanup(services.reset)
+        self.api.refresh_board_snapshot()
+        with (
+            mock.patch.object(
+                self.api, "get_status", side_effect=AssertionError("status rebuilt")
+            ),
+            mock.patch.object(
+                self.api, "get_spend", side_effect=AssertionError("spend rebuilt")
+            ),
+        ):
+            response = self.client.get("/board/")
+        self.assertEqual(response.status_code, 200)
 
     def test_fleet_reservation_form_renders_one_checkbox_per_node(self) -> None:
         body = self.client.get("/board/fleet/").content.decode("utf-8")
@@ -1414,12 +1508,15 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(json_accept.json(), {"ok": True})
         self.assertEqual(self.store.get_item(json_target.id).stage.value, "fit_assessment")
 
-        # The run trigger returns to the Discovery page, with or without next.
-        for payload in ({"next": "/board/discovery/"}, {}):
-            with self.subTest(payload=payload):
-                run = self.client.post("/board/discovery/run/", payload)
-                self.assertEqual(run.status_code, 302)
-                self.assertEqual(run["Location"], "/board/discovery/")
+        # A blank request is refused; a prompt returns to the Discovery page.
+        blank = self.client.post("/board/discovery/run/", {"next": "/board/discovery/"})
+        self.assertEqual(blank.status_code, 400)
+        run = self.client.post(
+            "/board/discovery/run/",
+            {"context": "check https://huggingface.co/org/new-model", "next": "/board/discovery/"},
+        )
+        self.assertEqual(run.status_code, 302)
+        self.assertEqual(run["Location"], "/board/discovery/")
 
     def test_discovery_controls_post_to_server_rendered_urls(self) -> None:
         page = self.client.get("/board/discovery/").content.decode("utf-8")
@@ -1992,10 +2089,11 @@ class WebdjangoBoardTests(unittest.TestCase):
             status="queued",
         )
         gate = gates_mod.open_technical_gate(
-            self.store, item, "failure_triage", "the retention audit failed"
+            self.store, item, "failure_triage", "truncated finish payload"
         )
-        # The support item's own failure has no delegated holder any more: the
-        # card is owner-pending on the item itself.
+        # The support item's own failure self-repairs: no owner card, no block.
+        self.assertEqual(gate.status.value, "approved")
+        self.assertEqual(gate.details.get("outcome"), "self_repair")
         self.assertIsNone(gates_mod.support_item_for_gate(self.store, gate))
         payload = {"action": "advance", "reason": "web-ui:advance"}
 
@@ -2004,39 +2102,8 @@ class WebdjangoBoardTests(unittest.TestCase):
             payload,
             HTTP_ACCEPT="application/json",
         )
-        self.assertEqual(response.status_code, 400)
-        json_body = response.json()
-        self.assertFalse(json_body["ok"])
-        block = json_body["block"]
-        self.assertEqual(block["gate_id"], gate.id)
-        self.assertIsNone(block["holder"])
-        self.assertIn("An unresolved technical failure is blocking it", block["message"])
-        self.assertEqual(block["href"], f"/board/gates/#gate-{gate.id}")
-        self.assertEqual([h["id"] for h in block["handles"]], ["wait", "open"])
-        self.assertIsNone(block["cancel"])
-        self.assertEqual(
-            [handle["label"] for handle in block["handles"]],
-            ["Keep waiting", "Open the card"],
-        )
-
-        page = self.client.post(
-            "/board/items/item-gated-advance/action/", payload
-        )
-        self.assertEqual(page.status_code, 400)
-        body = page.content.decode("utf-8")
-        section = body[body.index('id="transition-block"') :]
-        visible = section[: section.index("<details")]
-        for needle in (
-            gate.id,
-            "An unresolved technical failure is blocking it",
-            "Keep waiting",
-            "Open the card",
-        ):
-            self.assertIn(needle, visible)
-        self.assertNotIn("delegated support", visible.lower())
-        self.assertNotIn("Cancel the gate", visible)
-        self.assertNotIn("failure_triage", visible)
-        self.assertIn("failure_triage", section)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["ok"])
 
     def test_unblocked_advance_still_moves_the_item(self) -> None:
         self.store.create_item(
@@ -2251,6 +2318,36 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(saved["pause_classes"], ["model_download"])
         over = self.client.get("/board/budget/").content.decode("utf-8")
         self.assertIn("over budget — spend approvals paused", over)
+
+    def test_budget_page_shows_the_budget_owned_watch_task_timeout(self) -> None:
+        self.store.ensure_scheduled_task(
+            "watch", "Headless board watch", interval_s=300, timeout_s=960
+        )
+        (Path(self._td.name) / "budget.json").write_text(
+            json.dumps({"version": 1, "node_hour_usd": 3.0}), encoding="utf-8"
+        )
+        page = self.client.get("/board/budget/").content.decode("utf-8")
+        self.assertIn("Per task", page)
+        form = page[page.index("Per task") :]
+        self.assertIn("Headless board watch — task timeout (s)", form)
+        self.assertIn('name="budget.watch.task_timeout_s"', form)
+        self.assertIn("Cost equivalent", form)
+        self.assertIn("node_hour_usd 3", form)
+        saved = self.client.post(
+            "/board/budget/update/",
+            {
+                "budget.window": "",
+                "budget.total_usd": "",
+                "budget.node_hour_usd": "3",
+                "budget.pause_classes": "",
+                "budget.watch.task_timeout_s": "1200",
+                "limit_scope": [],
+                "limit_usd": [],
+            },
+        )
+        self.assertEqual(saved.status_code, 303)
+        document = json.loads((Path(self._td.name) / "budget.json").read_text())
+        self.assertEqual(document["levels"]["watch"]["task_timeout_s"], 1200)
 
     def test_budget_page_renders_the_spend_history_selector_and_series(self) -> None:
         page = self.client.get("/board/budget/?range=month").content.decode("utf-8")
@@ -3413,14 +3510,107 @@ class WebdjangoBoardTests(unittest.TestCase):
             options=["retry", "retire", "approve"],
         )
         self.assertIsNotNone(gates_mod.support_item_for_gate(self.store, escalated))
-        body = self.client.get("/board/support/").content.decode("utf-8")
-        start = body.index(f'id="gate-{escalated.id}"')
+        from autofactory.webdjango import cards
+
+        card = cards.gate_card(escalated.to_dict(), "owner")
+        self.assertIn("Which image should ship?", json.dumps(card))
+        self.assertEqual(card["class"], "owner")
+
+    def test_budget_card_shows_the_resolver_argument_and_resolves_ids(self) -> None:
+        affected = self.store.create_item(
+            kind="model",
+            title="MiniCPM5-15B-A2.5B — 15B/2.5B-active MoE",
+            item_id="item-resolver-affected",
+            stage="performance_assessment",
+            status="blocked",
+        )
+        case = {
+            "key": "tier3:item-resolver-affected:gate-resolver-source",
+            "family": "performance_assessment:technical",
+            "kind": "tier3",
+            "state": "iterating",
+            "affected": [affected.id],
+            "gate_id": "",
+            "symptom": "performance_assessment for item-resolver-affected failed",
+            "root_cause": (
+                "item-resolver-affected was fitted before the detector landed, so its "
+                "stored tool_call_parser is empty."
+            ),
+            "changeset": {"files": ["autofactory/autofactory/pipeline/fit.py"]},
+            "iterations": [
+                {
+                    "n": 1,
+                    "resolver_outcome": "review_disagreed",
+                    "verdict": "disagree",
+                    "at": "2026-12-13T10:00:00Z",
+                }
+            ],
+            "review": {
+                "verdict": "disagree",
+                "model": "deepseek",
+                "reason": "The patch does not entail the next attempt is healed.",
+                "disagreements": ["the diff does not test the alternative"],
+            },
+            "review_model": "deepseek",
+        }
+        case_item = self.store.create_item(
+            kind="maintenance",
+            title="Resolver case: performance_assessment failed",
+            item_id="item-resolver-case",
+            track="support",
+            stage="backlog",
+            status="queued",
+            spec={"resolver_case": case},
+        )
+        budget_gate = self.store.open_gate(
+            case_item.id,
+            "failure_triage",
+            "Item budget exceeded for Resolver case",
+            gate_id="gate-resolver-budget",
+            actor="operator",
+            details={
+                "origin": "item_budget",
+                "boundary": "spend",
+                "question": "Extend the budget or retire the affected work?",
+                "allowed_h": 4.0,
+                "allowed_usd": 2.0,
+            },
+        )
+        # The page's global "last blocker" count is shared across this class.
+        self.addCleanup(
+            self.store.resolve_gate,
+            budget_gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            note="test cleanup",
+        )
+        self.store.create_stage_run(
+            item_id=case_item.id,
+            stage="backlog",
+            attempt=1,
+            runner_kind="omp",
+            run_id="item-resolver-case-review-i1",
+            log_path=str(
+                Path(self._td.name)
+                / "omp-resolver_review-item-resolver-case-review-1-a1.jsonl"
+            ),
+            actor="operator",
+        )
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        start = body.index(f'id="gate-{budget_gate.id}"')
         article = body[start : body.index("</article>", start)]
-        self.assertIn("Needs your decision: “Which image should ship?”", article)
-        self.assertIn(f'href="/board/gates/#gate-{escalated.id}"', article)
-        self.assertIn("retry with an instruction / park / retire", article)
-        self.assertNotIn("approve / reject / defer", article)
-        self.assertNotIn("Retry now", article)
+        self.assertIn(
+            "Resolver case for MiniCPM5-15B-A2.5B&#x27;s performance_assessment failure "
+            "(tier-3 escalation)",
+            article,
+        )
+        self.assertIn("stored tool_call_parser is empty", article)
+        self.assertIn("disagree", article)
+        self.assertIn("the diff does not test the alternative", article)
+        self.assertIn("pipeline/fit.py", article)
+        self.assertIn("omp-resolver_review-item-resolver-case-review-1-a1.jsonl", article)
+        self.assertNotIn(affected.id, article)
+        self.assertNotIn("gate-resolver-source", article)
 
     def test_support_tab_alerts_an_approval_wait_without_an_owner_gate(self) -> None:
         self.store.create_item(
@@ -3740,8 +3930,13 @@ class WebdjangoBoardTests(unittest.TestCase):
             stage="backlog",
             status="queued",
         )
-        gate = gates_mod.open_technical_gate(
-            self.store, source, "failure_triage", "support item failed its own turn"
+        gate = self.store.open_gate(
+            source.id,
+            "failure_triage",
+            "support item failed its own turn",
+            details={"support_class": "technical", "agent_handling": {"state": "waiting", "tier": 1}},
+            initial_status="deferred",
+            pause_item=False,
         )
         self.assertIsNone(gates_mod.support_item_for_gate(self.store, gate))
         before = {item.id for item in self.store.list_items()}
@@ -5553,11 +5748,12 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         gate = self.store.list_gates(item_id="item-triage")[0]
         self.assertEqual(gate.details["origin"], "operator")
-        page = self.client.get("/board/support/")
-        body = page.content.decode("utf-8")
-        self.assertIn(">Requested by<", body)
-        self.assertIn("operator", body)
-        self.assertIn("operator takes over", body)
+        from autofactory.webdjango import cards
+
+        card = cards.gate_card(gate.to_dict(), "owner")
+        by_label = {row["label"]: row["value"] for row in card["fields"]}
+        self.assertEqual(by_label.get("Requested by"), "you")
+        self.assertIn("operator takes over", json.dumps(card))
 
     def test_graph_json_matches_api(self) -> None:
         response = self.client.get("/board/graph/")
@@ -5578,6 +5774,18 @@ class WebdjangoBoardTests(unittest.TestCase):
             self.assertEqual(node["card"]["title"] or node["id"], node["card"]["title"] or node["id"])
         stripped = [{key: value for key, value in node.items() if key != "card"} for node in graph["nodes"]]
         self.assertEqual(stripped, api_graph["nodes"])
+
+    def test_decorating_the_graph_copies_nodes_instead_of_mutating_the_snapshot(self) -> None:
+        from autofactory.webdjango.views import _decorate_graph
+
+        graph = self.api.get_graph()
+        decorated = _decorate_graph(graph)
+        self.assertIsNot(decorated, graph)
+        self.assertTrue(decorated["nodes"])
+        for node in decorated["nodes"]:
+            self.assertIn("card", node)
+        for node in self.api.get_graph()["nodes"]:
+            self.assertNotIn("card", node)
 
     def test_board_embeds_readiness_and_serves_state_css(self) -> None:
         body = self.client.get("/board/").content.decode("utf-8")
@@ -6324,7 +6532,10 @@ class RouteParityTests(unittest.TestCase):
         try:
             with frozen_clock():
                 frozen_bytes = api_a.handle("GET", "/api/graph").body
+                # The graph is a published snapshot, so rebuild it under the
+                # skewed clock before reading it back.
                 with mock.patch("autofactory.estimates.datetime", Skewed):
+                    api_a.refresh_board_snapshot()
                     skewed_bytes = api_a.handle("GET", "/api/graph").body
             self.assertNotEqual(
                 frozen_bytes, skewed_bytes,
@@ -7047,12 +7258,12 @@ class CliTransportTests(unittest.TestCase):
         cls.server = LiveDjangoServer(create_application(api=cls.api)).start()
 
     @classmethod
-    def _trigger(cls, hint: str) -> dict:
+    def _trigger(cls, context: str = "", mode: str = "sweep") -> dict:
         queued = cls.db.append_event(
-            "discovery", "disc-cli", "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+            "discovery", "disc-cli", "discovery.queued", actor="discovery", payload={"focus_hint": context}
         )
         cls.db.append_event(
-            "discovery", "disc-cli", "discovery.started", actor="discovery", payload={"focus_hint": hint}
+            "discovery", "disc-cli", "discovery.started", actor="discovery", payload={"focus_hint": context}
         )
         cls.db.append_event(
             "discovery",
@@ -7079,7 +7290,8 @@ class CliTransportTests(unittest.TestCase):
             "queued": True,
             "run_id": "disc-cli",
             "event_id": queued.id,
-            "focus_hint": hint,
+            "mode": mode,
+            "focus_hint": context,
         }
 
     @classmethod
@@ -7633,6 +7845,7 @@ class SchedulerWebAuditWiredTests(unittest.TestCase):
         self.assertRegex(page, r"at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
 
 
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
 class RolesPageTests(unittest.TestCase):
     """``/board/roles/``: three sections, one select per row, save and refresh."""
 

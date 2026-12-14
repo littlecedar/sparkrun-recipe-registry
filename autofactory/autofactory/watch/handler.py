@@ -29,6 +29,7 @@ from autofactory.deploy import (
     DEPLOY_STATE_FILE_NAME,
 )
 from autofactory.models import TERMINAL_STAGES
+from autofactory.scheduler import read_paused
 from autofactory.watch import decisions, repairs, suppressions
 from autofactory.watch.detectors import Finding, detectors, suppression_reason
 from autofactory.watch.evidence import (
@@ -226,6 +227,29 @@ def _budget_snapshot(ctx: Any) -> dict[str, Any]:
         return store.report()
     except Exception:  # noqa: BLE001 - a bad document is no evidence, never a crash
         return {}
+
+
+def _watch_pass_limit(ctx: Any) -> float | None:
+    """The budget-owned wall clock one watch pass may spend, when one is set."""
+    store = getattr(getattr(ctx, "omp", None), "budget_store", None)
+    if store is None:
+        store = getattr(ctx, "budget_store", None)
+    if store is not None:
+        try:
+            limit = float(store.resolve_watch()["timeout_s"]["value"])
+        except Exception:  # noqa: BLE001 - a bad document falls back to config
+            limit = 0.0
+        if limit > 0:
+            return limit
+    watch_cfg = getattr(getattr(getattr(ctx, "cfg", None), "app", None), "watch", None)
+    decisions_cfg = getattr(watch_cfg, "decisions", None)
+    try:
+        fallback = float(
+            getattr(decisions_cfg, "timeout_s", decisions.DEFAULT_TIMEOUT_S)
+        )
+    except (TypeError, ValueError):
+        return None
+    return fallback if fallback > 0 else None
 
 
 def prior_container_scan(db: Any, run_id: str) -> tuple[str, int, str]:
@@ -488,8 +512,7 @@ def _close_pair(ctx: Any, finding: Any) -> None:
 
 
 def _scheduler_paused(ctx: Any) -> bool:
-    record = _read_json(Path(ctx.state_dir) / "scheduler-state.json")
-    return bool(record.get("paused"))
+    return read_paused(Path(ctx.state_dir))
 
 
 def escalate_finding(ctx: Any, finding: Any, *, actor: str = REPORT_ACTOR) -> dict[str, Any]:
@@ -536,7 +559,9 @@ def escalate_finding(ctx: Any, finding: Any, *, actor: str = REPORT_ACTOR) -> di
         "evidence": {**evidence, "summary": f"{finding.detector}: {summary}"[:500]},
     }
     paused = _scheduler_paused(ctx)
-    case = resolver.ensure_case(db, candidate, cfg=cfg, actor=actor)
+    case = resolver.ensure_case(
+        db, candidate, repo_dir=cfg.app.paths.repo_dir, actor=actor
+    )
     if case is None:
         return {"key": key, "escalated": False, "refusal": "resolver suppressed the case"}
     action = f"escalated to resolver pair {case.id}"
@@ -573,12 +598,23 @@ def run_watch(
 ) -> WatchResult:
     """One pass. ``dry_run`` reads and writes nothing but its report.
 
-    The timer runs this with ``apply_repairs`` and ``escalate`` both false: it
-    records and closes findings only, because the repair allowlist and the
-    resolver pair both wait for a human reading of a live pass. Escalation is
-    the explicit `watch escalate` verb or the board's Escalate button.
+    The timer runs this with ``apply_repairs`` set from ``watch.auto_repair``
+    (deployed default on) and ``escalate`` false: the deterministic allowlist
+    applies inside the pass, while a resolver pair waits for the explicit
+    ``watch escalate`` verb or the board's Escalate button. The pass itself is
+    bounded by the budget store's watch limit; every decision is clamped to the
+    time that remains.
     """
     started = float(ctx.clock())
+    # The pass ends at the earlier of its budget-owned limit and the scheduled
+    # row's own hard deadline; 0.0 means no bound (a CLI run with no store).
+    deadline = 0.0
+    pass_limit_s = _watch_pass_limit(ctx)
+    if pass_limit_s is not None:
+        deadline = started + pass_limit_s
+    row_deadline = float(getattr(ctx, "deadline_at", 0.0) or 0.0)
+    if row_deadline and (not deadline or row_deadline < deadline):
+        deadline = row_deadline
     run_id = "watch-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(started))
     snapshot = build_snapshot(ctx, now=started)
     if not dry_run:
@@ -679,9 +715,24 @@ def run_watch(
         )
         reserved = 0.0
         for index, (finding, row) in enumerate(pending):
+            # A fresh file read, not the pass-start snapshot: a deploy pauses the
+            # queue mid-pass, and a turn spawned after that is exactly the residue
+            # the 05:36 window was audited for.  The row keeps its evidence and
+            # the next pass re-decides it; escalation is unaffected.
+            if not decisions_stopped:
+                if _scheduler_paused(ctx):
+                    decisions_stopped = "scheduler_paused"
+                elif deadline and ctx.clock() >= deadline:
+                    decisions_stopped = "pass_deadline"
+                if decisions_stopped:
+                    decisions_rows_left = len(pending) - index
+            if decisions_stopped == "pass_deadline":
+                # The pass spent its time limit: no repair may outlive it either.
+                break
             decided = False
             if (
-                decide_with_runner
+                not decisions_stopped
+                and decide_with_runner
                 and decisions.allowed_repairs(finding.detector, finding.state)
                 and decisions.card_id(snapshot, finding)
             ):
@@ -693,12 +744,20 @@ def run_watch(
                 # Reserve one worst-case decision before spending on it: a free
                 # answer must not let a pass outrun its own budget.
                 reserved += bounds["budget_usd"]
+                remaining_s = deadline - ctx.clock() if deadline else None
                 decision = decisions.decide(
                     ctx,
                     finding,
                     snapshot,
                     report_run_id=run_id,
                     snapshot_counts=dict(counts),
+                    # A decision never outlives the pass; with time to spare the
+                    # configured bound stands.
+                    max_time_s=(
+                        remaining_s
+                        if remaining_s is not None and remaining_s < bounds["timeout_s"]
+                        else None
+                    ),
                 )
                 decided = True
                 decisions_spent += decision.cost_usd

@@ -21,8 +21,8 @@ Never commit cluster IPs, hostnames, or tokens to git. Create `~/.config/autofac
 [server]
 host = "127.0.0.1"
 port = 8420
-# Seconds one health sweep is shared by every /api/status and /api/health
-# request (0 disables; ?fresh=1 always recomputes).
+# Accepted but ignored: the background supervisor publishes a health snapshot
+# each tick; /api/status and /api/health always serve it (?fresh=1 forces a sweep).
 health_cache_s = 5
 
 [paths]
@@ -195,6 +195,17 @@ decision uses, and records `gate.resolved` plus `gate.auto_resolved` events with
 recommendation is `retest` (or absent) are never auto-resolved; the latter two warn once with a
 `gate.auto_resolve_skipped` event and stay pending. Accept/reject on the Discovery page remains the
 operator's routine decision.
+
+A re-pin card is proposed only from a recorded `spec.repin.trigger`: `security` (a CVE/GHSA
+advisory the new pin patches), `improvement` (a +5 % paired serve win, or a paired quality win above
+its stated noise floor), `repair` (the old pin no longer resolves; parity only), or `operator` (the
+same improvement/security thresholds). Drift alone is report-only and retires with `no_trigger`; a
+neutral measurement retires with its number. A verified CVSS>7 security boot waits on the
+`security` class (off by default and never auto-approved): the card names the CVE, score and recipe,
+and approving it records `spec.repin.security_authorization` before any node is used.
+`autofactory repin reconcile` applies the policy to every queued/awaiting re-pin card; it is a
+dry-run unless `--apply` is passed, records every disposition (`item.repin_not_required`,
+`spec.repin.outcome`), and is idempotent.
 
 The live switch is one boolean per gate type in `<state_dir>/gate-autonomy.json` (atomic writes,
 re-read every tick, no restart needed; a missing entry means the `[gates.auto_approve]` config
@@ -633,6 +644,12 @@ and fast-forwards with `git merge --ff-only` only when **all** of these hold:
 - `git status --porcelain --untracked-files=no` is empty (untracked peer scratch is allowed),
 - HEAD is an ancestor of the fetched tip.
 
+The schedule itself is three layers: the `TASK_SPECS` seed, `config.toml`
+`[scheduler.tasks.<name>]`, and `<config_dir>/schedules.toml` overriding both per key. Every named
+task is re-applied on start, so a hand-edited row is replaced. A fixed-hour task runs once a day at
+its local `at_hour` in `[scheduler] time_zone`; it never catches up at startup, and `Run now` is the
+catch-up. Edit it from the Scheduled page or `autofactory scheduled set <name> --at-hour HH:MM`.
+
 Anything else is refused with the reason in the task's `last_detail` (shown on the Scheduled page
 and in `GET /api/scheduled-tasks`) and nothing is written:
 
@@ -713,13 +730,14 @@ fail closed: `registry-clone-unreadable` (head unreachable, `sparkrun` not on th
 runs for the ref's registry whether or not that registry is listed in `[registry_sync]`. A commit
 to a pinned recipe therefore blocks that fence's next start until the fence records the new sha.
 
-## 6f. Self-deploy while the queue is paused (`self-deploy`)
+## 6f. Self-deploy a paused or idle queue (`self-deploy`)
 
-A paused queue with a pending update deploys itself: the seeded `self-deploy` scheduled task
-(300 s interval, 3600 s timeout) runs the deployed checkout's `autofactory-deploy --apply` — the
-same audited command an operator runs — so no person or agent is needed to restart the factory after
-an aborted window leaves it paused. It ships **on**; a host can switch it off in its untracked
-`config.toml`:
+A paused queue, or an idle one with no live stage run, deploys itself when an update is pending: the
+seeded `self-deploy` scheduled task (300 s interval, 3600 s timeout) runs the deployed checkout's
+`autofactory-deploy --apply` — the same audited command an operator runs — so no person or agent is
+needed to restart the factory after an aborted window leaves it paused, or when the pending fence
+has stopped dispatch and nothing is running. It ships **on**; a host can switch it off in its
+untracked `config.toml`:
 
 ```toml
 [scheduler.self_deploy]
@@ -730,11 +748,15 @@ max_attempts_per_head = 3           # then it stops and records self_deploy_fail
 deploy_script = "bin/autofactory-deploy"  # relative to the running checkout's autofactory/
 ```
 
-An unknown key refuses start naming itself. All of the trigger conditions are required: the
-scheduler is paused, `deploy-pending.json` is present (the daemon's hourly `deploy-check` raised it),
-no live `deploy-in-progress.json` window holds the queue, and this head has attempts left and is
-past `retry_after_s` since the last one. A window killed hard leaves its marker with a dead pid; that
-marker (or, with no readable pid, one past its drain bound) does not block recovery.
+An unknown key refuses start naming itself. All of the trigger conditions are required:
+`deploy-pending.json` is present (the daemon's hourly `deploy-check` raised it), the scheduler is
+paused **or** no live stage run exists (the deploy script's own drain predicate: `stage_runs` with
+status `running` or `triage`, or an `interrupted` run that never finished), no live
+`deploy-in-progress.json` window holds the queue, and this head has attempts left and is past
+`retry_after_s` since the last one. An unpaused factory with live work is refused with the run ids
+named and retried on the next tick; a pending marker with no pending update is `in_sync`. A window
+killed hard leaves its marker with a dead pid; that marker (or, with no readable pid, one past its
+drain bound) does not block recovery.
 
 The child runs in a transient `systemd-run --user --scope` when the user manager is available:
 `autofactory-deploy` restarts `autofactory.service`, and a child inside that unit's cgroup would be

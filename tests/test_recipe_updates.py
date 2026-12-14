@@ -165,14 +165,21 @@ class CheckTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
 
-    def test_a_container_drift_fires_and_clean_control(self):
+    def test_a_newer_release_is_report_only_and_floating_gates(self):
         git_repo(self.root, {"recipes/x/arm.yaml": recipe_text()})
+        # A moved release digest is report-only: no finding, no exit-1 gate.
         code, report = run_tool(self.root, clean_rules(container_digest=NEW_DIGEST), ["--only", "A"])
+        self.assertEqual((code, report["findings"]), (0, []))
+
+        # Negative control: a tag without a digest is a defect and still gates.
+        git_repo(self.root, {"recipes/x/arm.yaml": recipe_text(container="ns/img:v1")})
+        code, report = run_tool(self.root, clean_rules(), ["--only", "A"])
         self.assertEqual(code, 1)
         found = [f for f in report["findings"] if f["check"] == "A"]
-        self.assertEqual([f["check_class"] for f in found], ["A:container-newer-release"])
-        self.assertEqual(found[0]["severity"], "high")
+        self.assertEqual([f["check_class"] for f in found], ["A:container-floating"])
+        self.assertEqual(found[0]["severity"], "normal")
 
+        git_repo(self.root, {"recipes/x/arm.yaml": recipe_text()})
         code, report = run_tool(self.root, clean_rules(), ["--only", "A"])
         self.assertEqual((code, report["findings"]), (0, []))
         self.assertEqual(report["coverage"]["A"]["state"], "ran")
@@ -186,9 +193,9 @@ class CheckTests(unittest.TestCase):
 
         docs = github_base() + hub_rules("ns", "img", "v1", OLD_DIGEST) + model_rules(
             "acme/thing-NVFP4", SHA_HEAD, PIN, weights=False)
+        # A docs-only model change is report-only: no finding, no gate.
         code, report = run_tool(self.root, docs, ["--only", "B"])
-        self.assertEqual(report["findings"][0]["check_class"], "B:model-stale-docs")
-        self.assertEqual(report["findings"][0]["severity"], "low")
+        self.assertEqual((code, report["findings"]), (0, []))
 
         code, report = run_tool(self.root, clean_rules(), ["--only", "B"])
         self.assertEqual((code, report["findings"]), (0, []))
@@ -388,13 +395,13 @@ class ReportTests(unittest.TestCase):
             git_repo(
                 root,
                 {
-                    "recipes/x/arm.yaml": recipe_text()
+                    "recipes/x/arm.yaml": recipe_text(container="ns/img:v1")
                     + "metadata:\n  security:\n    cves:\n      - CVE-2024-1111\n"
                 },
             )
             # No security URL has a fixture: check H must never fetch.
             code, report = run_tool(
-                root, clean_rules(container_digest=NEW_DIGEST), ["--only", "A,H"]
+                root, clean_rules(), ["--only", "A,H"]
             )
         self.assertEqual(code, 1)
         self.assertEqual(report["findings"][0]["security"], {"cves": ["CVE-2024-1111"]})
@@ -422,12 +429,11 @@ class ReportTests(unittest.TestCase):
     def test_markdown_names_coverage_and_findings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            git_repo(root, {"recipes/x/arm.yaml": recipe_text()})
-            _code, report = run_tool(root, clean_rules(container_digest=NEW_DIGEST),
-                                     ["--only", "A"])
+            git_repo(root, {"recipes/x/arm.yaml": recipe_text(container="ns/img:v1")})
+            _code, report = run_tool(root, clean_rules(), ["--only", "A"])
         text = tool.render_markdown(report)
         self.assertIn("| A | ran |", text)
-        self.assertIn("| high | A |", text)
+        self.assertIn("| normal | A |", text)
 
 
 if __name__ == "__main__":

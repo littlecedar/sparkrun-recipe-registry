@@ -23,6 +23,7 @@ from autofactory import repin
 from autofactory.commit_message import authoring_commit
 from autofactory.escalation import clean_line
 from autofactory.pipeline import stage_run_progress
+from autofactory.pipeline.fit import HFCheckpointInfo, default_hf_inspector
 from autofactory.db import FactoryDB
 from autofactory.models import (
     AssetAcquisitionError,
@@ -45,6 +46,7 @@ from autofactory.workspace import (
     WorkspaceValidationResult,
     ensure_engine_tool_choice_flags,
     ensure_model_revision,
+    recipe_serves_vllm,
 )
 
 
@@ -220,6 +222,7 @@ def run_preprod_stage(
     sparkrun_home: Path | None = None,
     asset_checker: Callable[[Item], AssetCheckResult] | None = None,
     asset_acquirer: Callable[[Item, AssetCheckResult], None] | None = None,
+    hf_inspector: Callable[[str, str], HFCheckpointInfo] = default_hf_inspector,
     max_retries: int = 3,
     push_branch: bool = False,
     clock: Callable[[], float] = time.time,
@@ -239,6 +242,15 @@ def run_preprod_stage(
             link = None
 
     # 1. Asset acquisition gate (BeeGFS download / arm64 GHCR build).
+    if item.kind is ItemKind.REPIN:
+        # A CVSS>7 security pin may not reach a node before the operator's
+        # authorization; the gate names the CVE, score and recipe.
+        needed = repin.authorization_needed(db, item)
+        if needed is not None:
+            gate = repin.open_security_authorization_gate(
+                db, item, needed[0], needed[1], actor=actor
+            )
+            return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
     needs_dl = bool(item.fit.get("needs_download", False))
     needs_build = bool(item.fit.get("needs_container_build", False))
     asset_info = (
@@ -255,7 +267,7 @@ def run_preprod_stage(
     # transition that opens the gate and hand the refreshed item to the acquirer.
     pair_repo = str((asset_info.details or {}).get("model_repo") or "").strip()
     pair_revision = str((asset_info.details or {}).get("model_revision") or "").strip()
-    if pair_repo and not item.model_repo.strip():
+    if pair_repo and pair_repo != item.model_repo.strip():
         pair_updates: dict[str, Any] = {"model_repo": pair_repo}
         if pair_revision and not item.model_revision.strip():
             pair_updates["model_revision"] = pair_revision
@@ -421,22 +433,32 @@ def run_preprod_stage(
         if target.is_file():
             original = target.read_text(encoding="utf-8", errors="replace")
             probe = repin.retest_probe(item.recipe_path, original, pin)
-            if probe is None:
+            if probe is None and repin.pin_present(original, pin):
+                # The shipped recipe already carries the card's pin: nothing to
+                # probe, and demanding a rewrite here killed every dispatch.
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.pin_already_present",
+                    actor=actor,
+                    payload={"recipe": item.recipe_path, **pin},
+                )
+            elif probe is None:
                 detail = (
-                    f"[repin-pin-not-applied] {item.recipe_path} has no single line "
+                    f"[repin-pin-line-missing] {item.recipe_path} has no single line "
                     f"carrying {pin['from']!r}; the factory never guesses a pin line"
                 )
                 db.finish_stage_run(
                     run.id,
                     status="failed",
-                    error_class="repin_pin_not_applied",
+                    error_class="repin_pin_line_missing",
                     error_detail=detail[:400],
                     actor=actor,
                 )
                 return _handle_preprod_failure(
                     db,
                     item,
-                    err_sig="repin-pin-not-applied",
+                    err_sig="repin-pin-line-missing",
                     detail=detail,
                     validation=None,
                     max_retries=max_retries,
@@ -444,16 +466,21 @@ def run_preprod_stage(
                     actor=actor,
                     terminal=True,
                 )
-            probe_rel, probe_text = probe
-            (ws.path / probe_rel).write_text(probe_text, encoding="utf-8")
-            retest = {"original": item.recipe_path, "probe": probe_rel, "pin": dict(pin)}
-            db.append_event(
-                "item",
-                item.id,
-                "preprod.retest_probe_staged",
-                actor=actor,
-                payload={"original": item.recipe_path, "probe": probe_rel, **pin},
-            )
+            else:
+                probe_rel, probe_text = probe
+                (ws.path / probe_rel).write_text(probe_text, encoding="utf-8")
+                retest = {
+                    "original": item.recipe_path,
+                    "probe": probe_rel,
+                    "pin": dict(pin),
+                }
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.retest_probe_staged",
+                    actor=actor,
+                    payload={"original": item.recipe_path, "probe": probe_rel, **pin},
+                )
 
     prev_errors = item.spec.get("last_validation_errors", [])
     context = {
@@ -543,6 +570,29 @@ def run_preprod_stage(
                     actor=actor,
                     payload={"recipe_path": recipe_path, "expected": item.model_revision},
                 )
+        if (
+            not tool_call_parser
+            and "--tool-call-parser" not in updated
+            and recipe_serves_vllm(updated)
+        ):
+            # A fit record written before the parser detector learned this
+            # checkpoint's markup must not suppress the engine flags forever:
+            # refresh the fact from the Hub, exactly as the fit stage does.
+            inspected = hf_inspector(item.model_repo, item.model_revision)
+            tool_call_parser = inspected.tool_call_parser.strip()
+            if tool_call_parser:
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.tool_call_parser_refreshed",
+                    actor=actor,
+                    payload={
+                        "parser": tool_call_parser,
+                        "model_repo": item.model_repo,
+                        "model_revision": item.model_revision,
+                        "recipe_path": recipe_path,
+                    },
+                )
         if tool_call_parser:
             with_flags = ensure_engine_tool_choice_flags(updated, tool_call_parser)
             if with_flags != updated:
@@ -554,6 +604,19 @@ def run_preprod_stage(
                     payload={"parser": tool_call_parser, "recipe_path": recipe_path},
                 )
             updated = with_flags
+        if pin and not repin.pin_present(updated, pin):
+            # The factory holds the exact old/new pair: apply it here instead of
+            # depending on the turn's rewrite of the same line.
+            pinned = repin.apply_pin(updated, pin)
+            if pinned is not None:
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.pin_applied",
+                    actor=actor,
+                    payload={"recipe_path": recipe_path, **pin},
+                )
+                updated = pinned
         if updated != original:
             recipe_abs.write_text(updated, encoding="utf-8")
     # The recipe is the source of truth for the mods that ship: a recipe that
@@ -781,7 +844,7 @@ def _handle_preprod_failure(
     actor: str,
     terminal: bool = False,
 ) -> PreProdStageResult:
-    new_retries = item.retry_count + 1
+    new_retries = min(item.retry_count + 1, max_retries)
     same_error = bool(item.last_error_sig) and item.last_error_sig == err_sig
     next_spec = dict(item.spec)
     if validation is not None:

@@ -1,4 +1,4 @@
-"""The request path's health read: one sweep shared for ``[server].health_cache_s``."""
+"""The request path's health read: the last snapshot the supervisor published."""
 
 from __future__ import annotations
 
@@ -81,23 +81,45 @@ class HealthCacheTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _stub_sweep(self) -> None:
-        def sweep() -> dict:
+        def sweep(**_: object) -> dict:
             self.sweeps += 1
             return dict(SNAPSHOT)
 
         self.rt.health_snapshot = sweep  # type: ignore[method-assign]
 
-    def test_second_call_inside_ttl_reuses_the_sweep(self) -> None:
-        self._stub_sweep()
-        self.rt.health_snapshot_cached()
-        self.rt.health_snapshot_cached()
-        self.assertEqual(self.sweeps, 1)
+    def _prime(self) -> None:
+        self.rt.refresh_health_cache()
 
-    def test_concurrent_callers_share_one_sweep(self) -> None:
+    def test_expired_snapshot_does_not_sweep(self) -> None:
+        self.cfg.app.server = ServerConfig(health_cache_s=0.01)
+        self._stub_sweep()
+        self._prime()
+        self.assertEqual(self.sweeps, 1)
+        time.sleep(0.05)
+        first = self.rt.health_snapshot_cached()
+        second = self.rt.health_snapshot_cached()
+        self.assertEqual(self.sweeps, 1)
+        self.assertEqual(first["computed_at"], second["computed_at"])
+        self.assertGreater(first["cache_age_s"], 0.01)
+
+    def test_background_refresh_updates_the_served_snapshot(self) -> None:
+        self._stub_sweep()
+        self._prime()
+        primed = self.rt.health_snapshot_cached()
+        self.assertEqual(self.sweeps, 1)
+        # The scheduler's health hook publishes the snapshot it just swept.
+        self.rt.supervise_stalls()
+        self.assertEqual(self.sweeps, 2)
+        served = self.rt.health_snapshot_cached()
+        self.assertEqual(self.sweeps, 2)
+        self.assertNotEqual(served["computed_at"], primed["computed_at"])
+        self.assertEqual(served["computed_at"], self.rt._health_computed_wall)
+
+    def test_concurrent_forced_sweeps_share_one_sweep(self) -> None:
         started = threading.Event()
         release = threading.Event()
 
-        def sweep() -> dict:
+        def sweep(**_: object) -> dict:
             self.sweeps += 1
             started.set()
             self.assertTrue(release.wait(5.0))
@@ -107,7 +129,7 @@ class HealthCacheTests(unittest.TestCase):
         results: list[dict] = []
 
         def call() -> None:
-            results.append(self.rt.health_snapshot_cached())
+            results.append(self.rt.health_snapshot_cached(fresh=True))
 
         first = threading.Thread(target=call)
         first.start()
@@ -128,28 +150,59 @@ class HealthCacheTests(unittest.TestCase):
 
     def test_cached_snapshot_carries_its_age(self) -> None:
         self._stub_sweep()
+        self._prime()
         first = self.rt.health_snapshot_cached()
         time.sleep(0.02)
         second = self.rt.health_snapshot_cached()
+        self.assertEqual(self.sweeps, 1)
         self.assertEqual(first["computed_at"], second["computed_at"])
         self.assertTrue(second["computed_at_iso"].endswith("Z"))
         self.assertGreater(second["cache_age_s"], first["cache_age_s"])
 
     def test_fresh_bypasses_the_ttl(self) -> None:
         self._stub_sweep()
-        self.rt.health_snapshot_cached()
+        self._prime()
+        primed = self.rt.health_snapshot_cached()
+        self.assertEqual(self.sweeps, 1)
         rebuilt = self.rt.health_snapshot_cached(fresh=True)
         self.assertEqual(self.sweeps, 2)
+        self.assertNotEqual(rebuilt["computed_at"], primed["computed_at"])
         self.assertTrue(rebuilt["computed_at_iso"].endswith("Z"))
+        reused = self.rt.health_snapshot_cached()
+        self.assertEqual(self.sweeps, 2)
+        self.assertEqual(reused["computed_at"], rebuilt["computed_at"])
 
     def test_cached_and_fresh_snapshots_carry_the_same_fields(self) -> None:
         self._stub_sweep()
+        self._prime()
         cached = self.rt.health_snapshot_cached()
         fresh = self.rt.health_snapshot_cached(fresh=True)
         self.assertEqual(set(cached), set(fresh))
         self.assertEqual(set(cached), set(SNAPSHOT) | VOLATILE)
         for key in set(cached) - VOLATILE:
             self.assertEqual(cached[key], fresh[key])
+
+    def test_startup_primes_the_cache_once(self) -> None:
+        self._stub_sweep()
+        self.rt.start_background_loops(scheduler_interval_s=0, probe_interval_s=0)
+        self.assertEqual(self.sweeps, 1)
+        self.rt.health_snapshot_cached()
+        self.assertEqual(self.sweeps, 1)
+
+    def test_never_primed_cache_serves_a_full_placeholder(self) -> None:
+        real = self.rt.health_snapshot()
+        self._stub_sweep()
+        cold = self.rt.health_snapshot_cached()
+        self.assertEqual(self.sweeps, 0)
+        self.assertIsNone(cold["computed_at"])
+        self.assertIsNone(cold["computed_at_iso"])
+        self.assertIsNone(cold["cache_age_s"])
+        self.assertEqual(cold["banner"], "health snapshot not yet computed")
+        self.assertEqual(set(cold), set(real) | VOLATILE | {"worktree"})
+        api = FactoryAPI(self.db, health_provider=self.rt.health_snapshot_cached)
+        self.assertEqual(api.handle("GET", "/api/status").status, 200)
+        self.assertEqual(api.handle("GET", "/api/health").status, 200)
+        self.assertEqual(self.sweeps, 0)
 
 
 class HealthRouteTests(unittest.TestCase):

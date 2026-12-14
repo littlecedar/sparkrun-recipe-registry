@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import copy
 from datetime import datetime, timezone
 import functools
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -19,12 +21,19 @@ import re
 import time
 from typing import Any, Iterable
 import urllib.request
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    JsonResponse,
+    QueryDict,
+    StreamingHttpResponse,
+)
 from django.shortcuts import redirect, render
+from django.urls import Resolver404, resolve
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import csrf_exempt
 
@@ -45,7 +54,7 @@ from autofactory.spend import (
     history_plot,
 )
 from autofactory.logs import MAX_LINES, LogFollower
-from autofactory.models import http_urls, model_card_url
+from autofactory.models import display_support_title, http_urls, model_card_url
 from autofactory.watch.detectors import WATCH_DETECTORS
 from autofactory.webdjango import cards, forms, services
 
@@ -474,6 +483,7 @@ def _repair_rows(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     item,
                     gates=[gate for gate in entry["gates"] if isinstance(gate, dict)],
                     totals=_item_totals(item_id),
+                    refs=_item_resolver_refs(item),
                 ),
             }
         )
@@ -587,10 +597,22 @@ def _nav_menus(page: str, counts: dict[str, Any]) -> list[dict[str, Any]]:
     return menus
 
 
+def _board_page_snapshot() -> dict[str, Any] | None:
+    """The daemon's tick-published status/spend, when this process hosts it."""
+    try:
+        return get_factory_api().board_page_cached()
+    except Exception:  # noqa: BLE001 - a sidecar or bare router publishes none
+        return None
+
+
 def _base_context(
     request: HttpRequest, page: str, *, buckets: dict[str, list[dict[str, Any]]] | None = None
 ) -> dict[str, Any]:
-    status = _call("GET", "/api/status")
+    snapshot = _board_page_snapshot()
+    if snapshot is not None:
+        status = snapshot["status"]
+    else:
+        status = _call("GET", "/api/status")
     if buckets is None:
         buckets = _awaiting_buckets()
     discovery = _call("GET", "/api/items?stage=discovery").get("items", [])
@@ -600,25 +622,24 @@ def _base_context(
         review = spec.get("review_request")
         if isinstance(review, dict) and review.get("requested_at"):
             review["requested_display"] = _fmt_ts(review["requested_at"])
-    try:
-        spend_band = _call("GET", "/api/spend")
-    except BoardAPIError:
-        # A daemon that predates the spend surface must not break every page.
-        spend_band = None
+    if snapshot is not None and "spend" in snapshot:
+        spend_band = snapshot["spend"]
+    else:
+        try:
+            spend_band = _call("GET", "/api/spend")
+        except BoardAPIError:
+            # A daemon that predates the spend surface must not break every page.
+            spend_band = None
     context = {
         "page": page,
         "status": status,
         "update_pending": status.get("update_pending") or None,
         "scheduler_paused": bool(status.get("scheduler_paused")),
         "scheduler_badge_title": _scheduler_badge_title(status),
-        "gate_count": (
-            len(_waiting_entries(buckets))
-            + len(_handled_entries(buckets))
-            + len(_repair_entries(buckets))
-        ),
-        "support_count": len(_technical_entries(buckets)),
+        "gate_count": int(status.get("gate_count") or 0),
+        "support_count": int(status.get("support_count") or 0),
         "discovery_items": discovery,
-        "discovery_count": len(discovery),
+        "discovery_count": int(status.get("discovery_count") or 0),
         # Same daemon-side runner flag the discovery trigger uses; review_ready
         # lands with the review trigger and falls back so an older daemon still renders.
         "review_ready": bool(status.get("review_ready", status.get("discovery_ready", True))),
@@ -629,6 +650,179 @@ def _base_context(
     }
     context["nav_menus"] = _nav_menus(page, context)
     return context
+
+
+BOARD_LIVE_BASE_PAGES = frozenset({"board", "activity", "budget", "daily", "roles"})
+_VOID_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
+_LIVE_PAGE_BY_URL_NAME = {
+    str(link["url"]): str(link["page"]) for _, links in NAV_MENUS for link in links
+}
+_LIVE_PAGE_BY_URL_NAME["board"] = "board"
+
+
+def _live_context(request: HttpRequest, page: str) -> dict[str, Any]:
+    """Base-chrome context for one live update: status and spend only.
+
+    No page view runs here, so a ``/board/`` refresh never touches the DAG,
+    lanes, discovery, or active-gate endpoints; the counts come from the one
+    item scan inside ``get_status``.
+    """
+    try:
+        status = _call("GET", "/api/status")
+    except BoardAPIError:
+        status = {}
+    try:
+        spend_band = _call("GET", "/api/spend")
+    except BoardAPIError:
+        spend_band = None
+    context = {
+        "page": page,
+        "status": status,
+        "update_pending": status.get("update_pending") or None,
+        "scheduler_paused": bool(status.get("scheduler_paused")),
+        "scheduler_badge_title": _scheduler_badge_title(status),
+        "gate_count": int(status.get("gate_count") or 0),
+        "discovery_count": int(status.get("discovery_count") or 0),
+        "support_count": int(status.get("support_count") or 0),
+        "spend_band": spend_band,
+        "spend_status_word": SPEND_STATUS_WORDS.get(
+            str((spend_band or {}).get("status") or ""), ""
+        ),
+        **board_build_context(request),
+    }
+    context["nav_menus"] = _nav_menus(page, context)
+    return context
+
+
+class _LiveFragmentParser(HTMLParser):
+    """Collect the outerHTML of every id-bearing ``data-live`` element."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.fragments: dict[str, str] = {}
+        self._id = ""
+        self._depth = 0
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        text = self.get_starttag_text() or ""
+        if self._id:
+            if tag not in _VOID_TAGS:
+                self._depth += 1
+            self._parts.append(text)
+            return
+        attributes = dict(attrs)
+        if "data-live" in attributes and attributes.get("id"):
+            self._id = str(attributes["id"])
+            self._depth = 0
+            self._parts = [text]
+
+    def handle_startendtag(self, tag, attrs):
+        text = self.get_starttag_text() or ""
+        if self._id:
+            self._parts.append(text)
+            return
+        attributes = dict(attrs)
+        if "data-live" in attributes and attributes.get("id"):
+            self.fragments[str(attributes["id"])] = text
+
+    def handle_endtag(self, tag):
+        if not self._id:
+            return
+        text = f"</{tag}>"
+        if self._depth:
+            self._depth -= 1
+            self._parts.append(text)
+            return
+        self._parts.append(text)
+        self.fragments[self._id] = "".join(self._parts)
+        self._id = ""
+        self._parts = []
+
+    def handle_data(self, data):
+        if self._id:
+            self._parts.append(data)
+
+    def handle_entityref(self, name):
+        if self._id:
+            self._parts.append(f"&{name};")
+
+    def handle_charref(self, name):
+        if self._id:
+            self._parts.append(f"&#{name};")
+
+
+def board_live(request):
+    """JSON partial update for one board page; never a full-page render."""
+    url = str(request.GET.get("url") or "")
+    split = urlsplit(url)
+    path = split.path
+    if (
+        split.scheme
+        or split.netloc
+        or not path.startswith("/board/")
+        or path.startswith("/board/live/")
+    ):
+        return JsonResponse(
+            {"error": "bad_request", "detail": "local board path required"}, status=400
+        )
+    try:
+        match = resolve(path)
+    except Resolver404:
+        return JsonResponse(
+            {"error": "bad_request", "detail": "unknown board page"}, status=400
+        )
+    page = _LIVE_PAGE_BY_URL_NAME.get(str(match.url_name or ""))
+    if page is None:
+        return JsonResponse(
+            {"error": "bad_request", "detail": "unknown board page"}, status=400
+        )
+    if page in BOARD_LIVE_BASE_PAGES:
+        response = render(request, "base.html", _live_context(request, page))
+    else:
+        # The page view must see the page it was asked for, not this JSON route:
+        # a hidden ``next`` or a query filter has to match a fresh load exactly.
+        inner = copy.copy(request)
+        inner.path = path
+        inner.path_info = path
+        inner.META = {
+            **request.META,
+            "PATH_INFO": path,
+            "QUERY_STRING": split.query,
+        }
+        inner.GET = QueryDict(split.query)
+        response = match.func(inner, *match.args, **match.kwargs)
+    if not isinstance(response, HttpResponse):
+        return JsonResponse(
+            {"error": "bad_request", "detail": "not a board page"}, status=400
+        )
+    parser = _LiveFragmentParser()
+    parser.feed(response.content.decode(getattr(response, "charset", None) or "utf-8"))
+    parser.close()
+    return JsonResponse(
+        {
+            "page": url,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "fragments": parser.fragments,
+        }
+    )
 
 
 def _form_error(form) -> str:
@@ -683,6 +877,7 @@ def _gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str,
     """A gate card with the owning item's live allowance attached for its editor."""
     card_class = gate_class or _gate_class(gate)
     ident = str(gate.get("item_id") or "")
+    item = None
     if ident:
         try:
             item = get_factory_api().db.get_item(ident)
@@ -693,33 +888,144 @@ def _gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str,
             node_item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
             node_item["status"] = item.status.value
             gate["item"] = node_item
+    _attach_resolver(gate, item)
     return cards.gate_card(gate, card_class)
 
 
+def _resolver_refs(db: FactoryDB, case: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Short names for every item and gate a resolver case names, for its prose."""
+    item_ids: list[str] = []
+    gate_ids: list[str] = []
+    for ident in case.get("affected") or []:
+        if str(ident):
+            item_ids.append(str(ident))
+    if str(case.get("gate_id") or ""):
+        gate_ids.append(str(case["gate_id"]))
+    key_parts = str(case.get("key") or "").split(":")
+    if key_parts and key_parts[0] == "tier3":
+        if len(key_parts) > 1:
+            item_ids.append(key_parts[1])
+        if len(key_parts) > 2:
+            gate_ids.append(key_parts[2])
+    for entry in case.get("evidence") or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("item_id") or ""):
+            item_ids.append(str(entry["item_id"]))
+        item_ids.extend(str(ident) for ident in entry.get("item_ids") or [] if str(ident))
+        if str(entry.get("gate_id") or ""):
+            gate_ids.append(str(entry["gate_id"]))
+    refs: dict[str, dict[str, str]] = {"items": {}, "gates": {}}
+    for ident in dict.fromkeys(item_ids):
+        item = db.get_item(ident)
+        if item is not None:
+            refs["items"][ident] = cards._short(
+                display_support_title(item.title), 140
+            )
+    for ident in dict.fromkeys(gate_ids):
+        gate = db.get_gate(ident)
+        if gate is not None:
+            refs["gates"][ident] = cards._short(gate.summary, 140)
+    return refs
+
+
+def _resolver_transcript(db: FactoryDB, case_item_id: str) -> dict[str, str]:
+    """The newest resolver or reviewer transcript, linked through the run log reader."""
+    if not case_item_id:
+        return {}
+    runs = db.list_stage_runs(item_id=case_item_id)
+    for prefix in ("omp-resolver_review-", "omp-resolver-"):
+        matches = [
+            run for run in runs if Path(str(run.log_path or "")).name.startswith(prefix)
+        ]
+        if matches:
+            run = max(matches, key=lambda row: (str(row.started_at or ""), row.id))
+            return {
+                "key": "dialogue",
+                "label": "Full dialogue",
+                "text": f"support/{Path(str(run.log_path or '')).name}",
+                "href": f"/api/runs/{run.id}/log",
+            }
+    return {}
+
+
+def _attach_resolver(
+    gate: dict[str, Any] | None, item: Any = None
+) -> list[dict[str, str]]:
+    """The resolver case's first-screen rows; attached to ``gate`` when there is one.
+
+    A render-time projection: the case lives in the item's spec, so every gate
+    already on disk shows its argument with no backfill, and a missing store
+    never breaks a page.
+    """
+    try:
+        db = get_factory_api().db
+        case: dict[str, Any] = {}
+        case_item_id = ""
+        if item is not None:
+            spec = getattr(item, "spec", None)
+            if not isinstance(spec, dict):
+                spec = item.get("spec") if isinstance(item, dict) else {}
+            spec = spec if isinstance(spec, dict) else {}
+            block = spec.get("resolver_case")
+            case = block if isinstance(block, dict) else {}
+            case_item_id = str(
+                getattr(item, "id", "")
+                or (item.get("id") if isinstance(item, dict) else "")
+                or ""
+            )
+        if not case and isinstance(gate, dict):
+            details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+            block = details.get("resolver_case")
+            block_id = str(block.get("case_item_id") or "") if isinstance(block, dict) else ""
+            if block_id:
+                case_item_id = block_id
+                row = db.get_item(block_id)
+                if row is not None and isinstance(row.spec, dict):
+                    found = row.spec.get("resolver_case")
+                    case = found if isinstance(found, dict) else {}
+        if not case:
+            return []
+        rows = cards.resolver_case_rows(case, _resolver_refs(db, case))
+        transcript = _resolver_transcript(db, case_item_id)
+        if transcript:
+            rows.append(transcript)
+        if isinstance(gate, dict):
+            gate["resolver"] = rows
+        return rows
+    except Exception:  # noqa: BLE001 - a missing store must never break a page
+        return []
+
+
+def _item_resolver_refs(item: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Refs for an item card's resolver prose; an empty map keeps the raw ids."""
+    spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+    case = spec.get("resolver_case") if isinstance(spec.get("resolver_case"), dict) else {}
+    if not case:
+        return {}
+    try:
+        return _resolver_refs(get_factory_api().db, case)
+    except Exception:  # noqa: BLE001 - a missing store must never break a card
+        return {}
+
+
 def _decorate_graph(graph: dict[str, Any]) -> dict[str, Any]:
+    # Build fresh node dicts: the graph is the API's published snapshot and must
+    # never be mutated after publication. Budget ceilings travel on the node.
+    nodes: list[Any] = []
     for node in graph.get("nodes", []) or []:
         if not isinstance(node, dict):
+            nodes.append(node)
             continue
         kind = str(node.get("kind") or "")
         if kind == "source":
-            node["card"] = cards.source_card(node)
+            card = cards.source_card(node)
         elif kind == "drain":
-            node["card"] = cards.drain_card(node)
+            card = cards.drain_card(node)
         else:
-            try:
-                item = get_factory_api().db.get_item(str(node.get("id") or ""))
-            except Exception:  # noqa: BLE001 - the sidecar may not own a DB path
-                item = None
-            card_node = node
-            if item is not None:
-                ceiling = estimates.item_budget(item)
-                card_node = {
-                    **node,
-                    "allowed_h": ceiling["allowed_h"],
-                    "budget_usd": ceiling["allowed_usd"],
-                }
-            node["card"] = cards.graph_node_card(card_node)
-    return graph
+            card = cards.graph_node_card(node)
+        nodes.append({**node, "card": card})
+    return {**graph, "nodes": nodes}
 
 
 def _gated_block(exc: BoardAPIError) -> dict[str, Any] | None:
@@ -1347,7 +1653,9 @@ def _budget_sections(report: dict[str, Any]) -> list[dict[str, Any]]:
     sections = budgetpage.rows(report)
     for section in sections:
         for row in section["rows"]:
-            row["note"] = _budget_note(section["key"], row)
+            # A row model that already carries a note (a time row's cost
+            # equivalent) keeps it; the inheritance sentence only fills blanks.
+            row["note"] = row.get("note") or _budget_note(section["key"], row)
     return sections
 
 
@@ -1518,7 +1826,8 @@ def _budget_fields(request: HttpRequest, report: dict[str, Any]) -> dict[str, An
     }
     for section in budgetpage.rows(report):
         for row in section["rows"]:
-            fields.setdefault(row["field"], row["value"])
+            if row["field"]:
+                fields.setdefault(row["field"], row["value"])
     for scope, amount in zip(
         request.POST.getlist("limit_scope"), request.POST.getlist("limit_usd")
     ):
@@ -1633,7 +1942,12 @@ def _support_entries(
                 "item": item,
                 "gate": gate,
                 "bucket": bucket,
-                "card": cards.support_item_card(item, gate=gate, gates=candidates),
+                "card": cards.support_item_card(
+                    item,
+                    gate=gate,
+                    gates=candidates,
+                    resolver=_attach_resolver(gate, item),
+                ),
             }
         )
     for entry in _technical_entries(
@@ -2192,6 +2506,7 @@ def item_detail(request, item_id: str, *, api_error: str = ""):
         receipts=receipts,
         blockers=blocker_rows,
         gates=[gate for gate in gates if isinstance(gate, dict)],
+        refs=_item_resolver_refs(item),
         totals={
             **_item_totals(str(item.get("id") or "")),
             **{
@@ -2758,7 +3073,13 @@ def _render_scheduled(request: HttpRequest, *, status: int = 200, api_error: str
                 "title": task.get("title"),
                 "owner": task.get("owner"),
                 "enabled": bool(task.get("enabled")),
-                "cadence": _scheduled_cadence(task.get("interval_s") or 0),
+                "cadence": (
+                    f"daily at {task.get('at_hour')} local"
+                    if task.get("at_hour")
+                    else _scheduled_cadence(task.get("interval_s") or 0)
+                ),
+                "interval_s": int(task.get("interval_s") or 0),
+                "at_hour": str(task.get("at_hour") or ""),
                 "timeout": _scheduled_minutes(task.get("timeout_s")),
                 "last_run": _scheduled_stamp(
                     task.get("last_finished_at") or task.get("last_started_at")
@@ -2776,6 +3097,7 @@ def _render_scheduled(request: HttpRequest, *, status: int = 200, api_error: str
         status=status,
         api_error=api_error,
         tasks=tasks,
+        time_zone=str(payload.get("time_zone") or ""),
         deploy=_scheduled_deploy(payload.get("deploy")),
     )
 
@@ -2789,6 +3111,27 @@ def scheduled_run(request, name: str):
         return redirect("board_scheduled")
     try:
         _call("POST", "/api/scheduled-tasks/run", {"name": name, "actor": "web-ui"})
+    except BoardAPIError as exc:
+        return _render_scheduled(request, status=exc.status, api_error=exc.detail)
+    return redirect("board_scheduled")
+
+
+def scheduled_schedule(request, name: str):
+    """Save one task's schedule: the page posts the same partial body the API takes."""
+    if request.method != "POST":
+        return redirect("board_scheduled")
+    body: dict[str, Any] = {"name": name, "actor": "web-ui", "enabled": "enabled" in request.POST}
+    if "at_hour" in request.POST:
+        body["at_hour"] = str(request.POST.get("at_hour") or "").strip()
+    elif "interval_s" in request.POST:
+        try:
+            body["interval_s"] = int(str(request.POST.get("interval_s") or "").strip())
+        except ValueError:
+            return _render_scheduled(
+                request, status=400, api_error="interval_s must be a whole number of seconds"
+            )
+    try:
+        _call("POST", "/api/scheduled-tasks/update", body)
     except BoardAPIError as exc:
         return _render_scheduled(request, status=exc.status, api_error=exc.detail)
     return redirect("board_scheduled")
@@ -2901,11 +3244,15 @@ def discovery_run(request):
     form = forms.DiscoveryRunForm(request.POST)
     if not form.is_valid():
         return _render_discovery(request, status=400, form=form, api_error=_form_error(form))
-    hint = (form.cleaned_data.get("focus_hint") or "").strip()
+    text = str(form.cleaned_data.get("context") or "").strip()
+    if not text:
+        return _render_discovery(
+            request, status=400, form=form, api_error="a Discovery run needs a prompt or a URL"
+        )
     try:
-        _call("POST", "/api/discovery/run", {"focus_hint": hint} if hint else {})
+        _call("POST", "/api/discovery/run", {"mode": "targeted", "context": text})
     except BoardAPIError as exc:
-        return _render_discovery(request, status=400, form=form, api_error=exc.detail)
+        return _render_discovery(request, status=exc.status, form=form, api_error=exc.detail)
     return redirect(_next_target(request, "board_discovery"))
 
 
