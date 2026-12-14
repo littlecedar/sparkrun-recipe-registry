@@ -1450,7 +1450,7 @@ class APIServerTests(unittest.TestCase):
         payload = technical[0]
         self.assertEqual(payload["class"], "technical")
         self.assertEqual(payload["state"], "waiting")
-        self.assertEqual(payload["tier"], 1)
+        self.assertEqual(payload["tier"], 2)
         self.assertEqual(payload["tier_history"], [])
         self.assertIn("last_agent_update", payload)
         self.assertGreaterEqual(payload["age_s"], 0)
@@ -1669,12 +1669,12 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(len(delegated_for_gate), 1)
         self.assertEqual(self.db.get_gate(tech_gate.id).status, GateStatus.DEFERRED)
 
-    def test_reclassify_endpoint_reports_then_applies(self) -> None:
+    def test_selfresolve_endpoint_reports_then_applies(self) -> None:
         item = self._fit_item("Legacy Gate Arm")
         gate = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
-            "legacy strategy gate",
+            "Fit failed: benchmark instrument mismatch",
             details={
                 "origin": "support_agent",
                 "decision_kind": "strategy",
@@ -1682,7 +1682,7 @@ class APIServerTests(unittest.TestCase):
             },
         )
         code, raw = self._req(
-            "POST", "/api/gates/reclassify", {"dry_run": True, "actor": "op"}
+            "POST", "/api/gates/selfresolve", {"dry_run": True, "actor": "op"}
         )
         self.assertEqual(code, 200)
         report = json.loads(raw)
@@ -1692,7 +1692,7 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(self.db.list_items(track="support"), [])
 
         code, raw = self._req(
-            "POST", "/api/gates/reclassify", {"dry_run": False, "actor": "op"}
+            "POST", "/api/gates/selfresolve", {"dry_run": False, "actor": "op"}
         )
         self.assertEqual(code, 200)
         report = json.loads(raw)

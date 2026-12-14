@@ -221,11 +221,15 @@ def run_recipe_updates(ctx: ScheduledContext) -> HandlerResult:
 
 
 def run_watch(ctx: ScheduledContext) -> HandlerResult:
-    """One report-only watch pass; the allowlist waits for a live comparison."""
+    """One watch pass: deterministic class repairs per config, no resolver pair."""
     from autofactory.watch.handler import run_watch as run_pass
 
-    # The timer records and closes findings only: no repair, no resolver pair.
-    result = run_pass(ctx, dry_run=False, apply_repairs=False, escalate=False)
+    cfg = getattr(ctx, "cfg", None)
+    watch_cfg = getattr(getattr(cfg, "app", None), "watch", None)
+    auto_repair = bool(getattr(watch_cfg, "auto_repair", True))
+    result = run_pass(
+        ctx, dry_run=False, apply_repairs=auto_repair, escalate=False
+    )
     return HandlerResult("ok", result.detail[:500])
 
 

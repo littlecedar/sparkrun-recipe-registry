@@ -681,6 +681,32 @@ class PoolCapacityConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ConfigError, "scheduler.merge_queue_depth"):
                 self._load(body)
 
+    def test_technical_self_resolve_keys_parse_and_default_true(self) -> None:
+        app = self._load("")
+        self.assertTrue(app.gates.technical_self_resolve)
+        self.assertEqual(app.gates.technical_max_self_repairs, 3)
+        self.assertTrue(app.gates.technical_park_on_exhaustion)
+        self.assertTrue(app.watch.auto_repair)
+        loaded = self._load(
+            "[gates]\ntechnical_self_resolve = false\n"
+            "technical_max_self_repairs = 5\n"
+            "technical_park_on_exhaustion = false\n"
+            "[watch]\nauto_repair = false\n"
+        )
+        self.assertFalse(loaded.gates.technical_self_resolve)
+        self.assertEqual(loaded.gates.technical_max_self_repairs, 5)
+        self.assertFalse(loaded.gates.technical_park_on_exhaustion)
+        self.assertFalse(loaded.watch.auto_repair)
+
+    def test_technical_self_resolve_keys_refuse_unknown_and_bad_values(self) -> None:
+        for body in (
+            "[gates]\ntechnical_bogus = true\n",
+            "[watch]\nauto_repair_bogus = true\n",
+            "[gates]\ntechnical_max_self_repairs = 0\n",
+        ):
+            with self.assertRaises(ConfigError):
+                self._load(body)
+
     def test_merge_queue_fill_refuses_non_boolean_by_key(self) -> None:
         with self.assertRaisesRegex(ConfigError, "scheduler.merge_queue_fill"):
             self._load('[scheduler]\nmerge_queue_fill = "yes"\n')

@@ -176,7 +176,7 @@ class CLIParityTests(unittest.TestCase):
         self.assertNotIn("{", ctx.exception.detail)
         self.assertTrue(str(ctx.exception).startswith("HTTP 400: "))
 
-    def test_gates_reclassify_defaults_to_dry_run_then_applies(self) -> None:
+    def test_gates_selfresolve_defaults_to_dry_run_then_applies(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Legacy Strategy Gate",
@@ -186,14 +186,14 @@ class CLIParityTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
-            "legacy strategy gate",
+            "Fit failed: benchmark instrument mismatch",
             details={
                 "origin": "support_agent",
                 "decision_kind": "strategy",
                 "question": "what next?",
             },
         )
-        rc, out = self._run_cli("gates", "reclassify")
+        rc, out = self._run_cli("gates", "selfresolve")
         self.assertEqual(rc, 0)
         report = json.loads(out)
         self.assertTrue(report["dry_run"])
@@ -201,7 +201,7 @@ class CLIParityTests(unittest.TestCase):
         self.assertEqual(report["reclassified"], 0)
         self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
 
-        rc, out = self._run_cli("gates", "reclassify", "--apply")
+        rc, out = self._run_cli("gates", "selfresolve", "--apply")
         self.assertEqual(rc, 0)
         report = json.loads(out)
         self.assertFalse(report["dry_run"])

@@ -23,6 +23,7 @@ from typing import Any, Callable, Mapping
 
 from autofactory import escalation as escalation_evidence
 from autofactory import estimates
+from autofactory import failure_classes
 from autofactory import gates, health
 from autofactory import repin
 from autofactory.autonomy import (
@@ -899,6 +900,9 @@ class FactoryRuntime:
     # ---- construction ----
     @classmethod
     def from_config(cls, cfg: FactoryConfig, db: FactoryDB) -> "FactoryRuntime":
+        db.self_repair_limit = cfg.app.gates.technical_max_self_repairs
+        db.technical_self_resolve = cfg.app.gates.technical_self_resolve
+        db.technical_park_on_exhaustion = cfg.app.gates.technical_park_on_exhaustion
         transport = SSHClient(cfg.fleet)
         lm = LeaseManager(db, cfg.fleet, transport=transport)
         executor = ArmExecutor(
@@ -2131,6 +2135,12 @@ class FactoryRuntime:
             "transcript_path": transcript_path,
             "recommended_next_step": agent_reason[:500],
         }
+        failure_cls = failure_classes.classify(
+            summary,
+            details.get("exec_detail"),
+            details.get("agent_reason"),
+        )
+        details["failure_class"] = failure_cls.name if failure_cls is not None else ""
         try:
             gate = gates.open_technical_gate(
                 self.db,

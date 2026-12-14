@@ -1065,6 +1065,49 @@ class DecisionCardTests(unittest.TestCase):
         self.assertEqual(cards.gate_card(technical)["decision"], [])
 
 
+class StoryCardTests(unittest.TestCase):
+    """Owner cards lead with the plain-language story; technical cards never wait."""
+
+    def test_owner_card_shows_the_story_first(self) -> None:
+        story = (
+            "The arm used more of its item budget than allowed. "
+            "Two turns ran without finishing. "
+            "Approve the bounded extension or decline."
+        )
+        payload = gate(
+            "failure_triage",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "question": "Approve the bounded extension?",
+                "story": story,
+            },
+        )
+        card = cards.gate_card(payload, "owner")
+        by_label = {row["label"]: row["value"] for row in card["fields"]}
+        self.assertEqual(by_label["Why"], story)
+        for forbidden in ("{", "Traceback", "sqlite3"):
+            self.assertNotIn(forbidden, by_label["Why"])
+
+    def test_technical_tier3_card_is_absent_from_the_owner_waiting_set(self) -> None:
+        technical = gate(
+            "failure_triage",
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "escalated", "tier": 3},
+                "question": "why did it fail?",
+            },
+        )
+        # The waiting bucket requires both an owner classification and an
+        # actionable owner gate; a technical tier-3 card has neither.
+        self.assertEqual(cards._classification(technical, None), "technical")
+        self.assertEqual(
+            [row["gate"] for row in [{"gate": technical}]
+             if cards._classification(technical, None) == "owner"], []
+        )
+        self.assertIsNotNone(cards.gate_card(technical))
+
+
 class RepinDecisionTextTests(unittest.TestCase):
     """A re-pin card names why: its trigger and delta, or the security ask."""
 

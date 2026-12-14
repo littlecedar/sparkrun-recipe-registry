@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, gates, gc, repin, repin_ingest, roles, spend
+from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, failure_classes, gates, gc, repin, repin_ingest, roles, spend
 from autofactory import fenceworkload
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
@@ -1524,6 +1524,10 @@ class FactoryAPI:
                         if e.event_type == "troubleshooting.action"
                     ]
                     summary = f"operator stopped troubleshooting for {item.title} at {item.stage.value}"
+                    question = (
+                        f"Automatic troubleshooting was stopped for {item.title} at "
+                        f"{item.stage.value}. Retry with an instruction, park, or retire it."
+                    )
                     try:
                         gate = self.db.open_gate(
                             item_id,
@@ -1532,9 +1536,21 @@ class FactoryAPI:
                             details={
                                 "stage": item.stage.value,
                                 "origin": "operator",
+                                "support_class": "owner",
+                                "decision_kind": "operator_request",
+                                "question": question,
                                 "agent_reason": reason[:2000],
                                 "attempts": attempts,
                                 "attempt_count": len(attempts),
+                                "story": failure_classes.owner_story(
+                                    what=summary,
+                                    tried=(
+                                        f"{len(attempts)} troubleshooting attempt(s) ran."
+                                        if attempts
+                                        else ""
+                                    ),
+                                    decide=question,
+                                ),
                             },
                             actor=actor,
                             pause_item=True,
@@ -1774,12 +1790,12 @@ class FactoryAPI:
                 },
             )
 
-        if method == "POST" and path == "/api/gates/reclassify":
+        if method == "POST" and path == "/api/gates/selfresolve":
             try:
                 max_gates = int(data.get("max_gates", 200))
             except (TypeError, ValueError):
                 max_gates = 200
-            report = gates.reclassify_pending_gates(
+            report = gates.selfresolve_technical_gates(
                 self.db,
                 dry_run=bool(data.get("dry_run", True)),
                 actor=str(data.get("actor", "operator")),

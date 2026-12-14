@@ -20,7 +20,15 @@ from unittest import mock
 
 from autofactory import roles
 from autofactory.db import FactoryDB
-from autofactory.models import ItemKind, ItemStatus, LeasePurpose, Stage, Track
+from autofactory.models import (
+    GateStatus,
+    GateType,
+    ItemKind,
+    ItemStatus,
+    LeasePurpose,
+    Stage,
+    Track,
+)
 from autofactory.watch import decisions, repairs
 from autofactory.watch.detectors import (
     Finding,
@@ -43,6 +51,7 @@ from autofactory.watch.detectors import (
     stalled_item,
     suppression_reason,
     stray_pause,
+    technical_failure,
 )
 from autofactory.watch import suppressions
 from autofactory.watch.evidence import (
@@ -2138,3 +2147,192 @@ class DecisionTests(_DBTestCase):
             if f.detector == "role_default_fallback" and f.state != "closed"
         ]
         self.assertEqual(len(remaining), 7)
+
+
+class TechnicalFailureWatchTests(_DBTestCase):
+    """One finding per class, and one deterministic repair for every affected item."""
+
+    def _snapshot(self):
+        return {
+            "now": time.time(),
+            "items": [row.to_dict() for row in self.db.list_items()],
+            "runs": [row.to_dict() for row in self.db.list_stage_runs()],
+            "open_runs": [],
+            "gates": [gate.to_dict() for gate in self.db.list_gates()],
+            "leases": [],
+            "scheduled": [],
+        }
+
+    def _ctx(self):
+        return _Ctx(self.db, self.root, lambda: time.time(), _CFG(self.root))
+
+    def _tech_item(
+        self,
+        title: str,
+        failure: str,
+        *,
+        status: ItemStatus = ItemStatus.RUNNING,
+        spec: dict | None = None,
+        track: Track = Track.PRODUCTION,
+        stage: Stage = Stage.FIT_ASSESSMENT,
+    ):
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title=title,
+            track=track,
+            stage=stage,
+            status=status,
+            spec=spec,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            failure,
+            details={
+                "origin": "runtime",
+                "decision_kind": "strategy",
+                "question": f"what next for {title}?",
+            },
+            pause_item=False,
+        )
+        return item, gate
+
+    def _class_finding(self, snapshot, name: str):
+        return next(
+            finding
+            for finding in technical_failure(snapshot)
+            if finding.subject == f"class:{name}"
+        )
+
+    def test_one_finding_per_class_with_every_item(self):
+        self._tech_item("A", "Fit failed: truncated finish payload")
+        self._tech_item("B", "Fit failed: truncated finish payload")
+        self._tech_item("C", "Fit failed: sqlite write lock")
+        found = technical_failure(self._snapshot())
+        self.assertEqual(
+            [finding.subject for finding in found],
+            ["class:truncated_finish_payload", "class:sqlite_write_lock"],
+        )
+        self.assertEqual(len(found[0].evidence["items"]), 2)
+        self.assertEqual(len(found[0].evidence["items"][0]["gate_ids"]), 1)
+
+    def test_owner_gate_and_terminal_item_are_skipped(self):
+        owner_item, _ = self._tech_item("Owner", "Fit failed: truncated finish payload")
+        self.db.open_gate(
+            owner_item.id,
+            GateType.SHIP_OR_RETIRE,
+            "spend decision",
+            details={
+                "boundary": "spend",
+                "requires_owner_authority": True,
+                "question": "approve $40?",
+            },
+            pause_item=False,
+        )
+        done_item, _ = self._tech_item(
+            "Done", "Fit failed: truncated finish payload", status=ItemStatus.QUEUED
+        )
+        self.db.reassess_item(
+            done_item.id,
+            stage=Stage.DONE,
+            status=ItemStatus.DONE,
+            actor="test",
+            reason="terminal fixture",
+        )
+        self.assertEqual(technical_failure(self._snapshot()), [])
+
+    def test_second_pass_dedupes_by_finding_key(self):
+        self._tech_item("D", "Fit failed: truncated finish payload")
+        ctx = self._ctx()
+        run_watch(ctx, dry_run=False, apply_repairs=False)
+        rows = [
+            row
+            for row in self.db.list_watch_findings()
+            if row.detector == "technical_failure"
+        ]
+        self.assertEqual(len(rows), 1)
+        first_seen = rows[0].first_seen
+        run_watch(ctx, dry_run=False, apply_repairs=False)
+        rows = [
+            row
+            for row in self.db.list_watch_findings()
+            if row.detector == "technical_failure"
+        ]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].first_seen, first_seen)
+
+    def test_repair_requeues_and_records(self):
+        item, gate = self._tech_item(
+            "R",
+            "Fit failed: truncated finish payload",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+        )
+        snapshot = self._snapshot()
+        finding = self._class_finding(snapshot, "truncated_finish_payload")
+        result = repairs.apply_allowlist(self.db, finding, snapshot)
+        self.assertTrue(result.applied)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        events = [
+            event
+            for event in self.db.list_events(limit=10000)
+            if event.event_type == "watch.repair_applied"
+        ]
+        self.assertEqual(len(events), 1)
+
+    def test_repair_refuses_an_owner_gate(self):
+        item, _ = self._tech_item("O", "Fit failed: truncated finish payload")
+        self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "spend decision",
+            details={
+                "boundary": "spend",
+                "requires_owner_authority": True,
+                "question": "approve $40?",
+            },
+            pause_item=False,
+        )
+        finding = Finding(
+            "technical_failure",
+            "warn",
+            "class:truncated_finish_payload",
+            "open",
+            {
+                "class": "truncated_finish_payload",
+                "items": [
+                    {
+                        "item_id": item.id,
+                        "gate_ids": [],
+                        "instruction": "start fresh",
+                    }
+                ],
+            },
+        )
+        result = repairs.self_repair_failure(self.db, finding, self._snapshot())
+        self.assertFalse(result.applied)
+        self.assertIn("owner gate", result.refusal)
+
+    def test_sqlite_class_sets_next_retry_at(self):
+        item, _ = self._tech_item(
+            "S",
+            "Fit failed: sqlite write lock",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+        )
+        snapshot = self._snapshot()
+        finding = self._class_finding(snapshot, "sqlite_write_lock")
+        self.assertTrue(repairs.apply_allowlist(self.db, finding, snapshot).applied)
+        self.assertGreater(self.db.get_item(item.id).next_retry_at, time.time() + 60)
+
+    def test_truncated_class_clears_workspace_path(self):
+        item, _ = self._tech_item(
+            "T",
+            "Fit failed: truncated finish payload",
+            spec={"workspace_path": "/tmp/workspace"},
+        )
+        snapshot = self._snapshot()
+        finding = self._class_finding(snapshot, "truncated_finish_payload")
+        self.assertTrue(repairs.apply_allowlist(self.db, finding, snapshot).applied)
+        self.assertNotIn("workspace_path", self.db.get_item(item.id).spec)
