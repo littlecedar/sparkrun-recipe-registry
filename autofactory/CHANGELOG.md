@@ -403,6 +403,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Changed
 
+- The TUI's caps screen (`c`) lists the discovery track and its three stages: the track row
+  shows its inert cap (`(inert)`, nothing on that track dispatches), the scout shows its
+  schedule and both intake stages their live per-tick/per-day/in-flight ceilings and queue
+  depth. Those rows are read-only there — the stage-policies document is edited on the
+  discovery screen, which the same screen opens with `d` — and `GET`/`PUT
+  `/api/scheduler/limits` now carry the discovery stages so the rows stay live.
 - The daemon's `deploy-check` runs every ten minutes instead of hourly, on its own worker. A watch
   pass that overran its 300 s timeout held the single shared worker and delayed the check that
   detects a merged fix from 04:44 to 05:26 on 2026-12-14; a row still at the old 3600 s seed

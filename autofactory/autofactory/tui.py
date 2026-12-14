@@ -29,7 +29,7 @@ from autofactory import budgetpage, receiptlog, rolepage
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.config import default_state_dir
 from autofactory.db import FactoryDB
-from autofactory.limits import STAGE_LIMIT_KEYS
+from autofactory.limits import STAGE_LIMIT_KEYS, TRACK_LIMIT_KEYS
 from autofactory.models import HOLDING_STAGE_VALUES, display_support_title
 from autofactory.webdjango.cards import (
     GATE_KICKERS,
@@ -173,17 +173,28 @@ def group_items(items: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, A
     return out
 
 
-def limit_row_specs() -> list[tuple[str, str, str]]:
-    """(section, key, label) for every editable cap, overall first."""
+# The three discovery stages, in ladder order; the scout is the scheduled row.
+DISCOVERY_STAGE_KEYS: tuple[str, ...] = ("scout", "intake_new", "intake_repin")
+
+
+def limit_row_specs() -> list[tuple[str, str, str, bool]]:
+    """(section, key, label, editable) for every cap row, overall first.
+
+    The discovery rows are read-only: nothing on that track dispatches, so its
+    track cap can never bind, and its stages' ceilings live in the stage-policies
+    document the discovery screen (d) writes -- one edit path per setting.
+    """
     rows = [
-        ("top", "max_parallel_runs", "Overall"),
-        ("top", "merge_repair", "Merge repairs"),
-        ("top", "merge_lane_cap", "Merge lane"),
+        ("top", "max_parallel_runs", "Overall", True),
+        ("top", "merge_repair", "Merge repairs", True),
+        ("top", "merge_lane_cap", "Merge lane", True),
     ]
-    for track in ("production", "support"):
-        rows.append(("tracks", track, f"Track: {human_track(track)}"))
+    for track in TRACK_LIMIT_KEYS:
+        rows.append(("tracks", track, f"Track: {human_track(track)}", track != "discovery"))
+    for stage in DISCOVERY_STAGE_KEYS:
+        rows.append(("discovery", stage, f"Stage: {human_stage(stage)}", False))
     for stage in STAGE_LIMIT_KEYS:
-        rows.append(("stages", stage, f"Stage: {human_stage(stage)}"))
+        rows.append(("stages", stage, f"Stage: {human_stage(stage)}", True))
     return rows
 
 
@@ -194,6 +205,9 @@ def resolve_cap(
     report: dict[str, Any], doc: dict[str, Any], section: str, key: str
 ) -> int | None:
     """The effective cap a merged limits document produces for one row."""
+    if section == "discovery":
+        # Discovery rows are read-only; they never enter the caps document.
+        return None
     if section == "top":
         if key in doc:
             return doc[key]
@@ -217,7 +231,7 @@ def cap_changes(
 ) -> list[str]:
     """Plain sentences for each cap the pending document changes."""
     changes: list[str] = []
-    for section, key, label in limit_row_specs():
+    for section, key, label, _editable in limit_row_specs():
         before = resolve_cap(report, before_doc, section, key)
         after = resolve_cap(report, after_doc, section, key)
         if before != after:
@@ -1721,6 +1735,7 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         Binding("minus", "lower_cap", "-1", show=False),
         Binding("x", "clear_cap", "Clear", show=False),
         Binding("enter", "edit", "Exact", show=False),
+        Binding("d", "discovery_track", "Discovery track"),
         Binding("s", "save", "Save"),
     ]
 
@@ -1774,9 +1789,14 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
             "that whole queue.",
             style="dim",
         )
+        text.append(
+            "\nDiscovery is read-only here: nothing on that track dispatches, and its "
+            "stage ceilings live in the stage-policies document — press d to edit them.",
+            style="dim",
+        )
         return text
 
-    def row_at_cursor(self) -> tuple[str, str, str] | None:
+    def row_at_cursor(self) -> tuple[str, str, str, bool] | None:
         table = self.query_one(DataTable)
         index = table.cursor_row
         if 0 <= index < len(self.rows):
@@ -1807,22 +1827,66 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
             self.doc.pop(name, None)
 
     def _source(self, section: str, key: str) -> str:
+        if section == "discovery":
+            return "discovery screen (d)"
         if section == "top":
             return "file" if key in self.doc else "config default"
         if section == "tracks":
             if key in (self.doc.get("tracks") or {}):
                 return "file"
-            return "follows overall" if key == "production" else "config default"
+            return (
+                "follows overall"
+                if key in ("production", "discovery")
+                else "config default"
+            )
         return "file" if key in (self.doc.get("stages") or {}) else "no cap"
 
     def _in_flight(self, section: str, key: str) -> int:
         counts = self.report.get("counts") or {}
+        if section == "discovery":
+            # A holding stage never runs: its live number is the queue it holds.
+            for stage in (self.report.get("discovery") or {}).get("stages") or []:
+                if stage.get("stage") == key:
+                    return int(stage.get("depth") or 0)
+            return 0
         if section == "top":
             field = {"merge_repair": "repair", "merge_lane_cap": "merge"}.get(key, "total")
             return int(counts.get(field) or 0)
         if section == "tracks":
             return int((counts.get("tracks") or {}).get(key) or 0)
         return int((counts.get("stages") or {}).get(key) or 0)
+
+    def _value_cell(self, section: str, key: str) -> Text:
+        if section == "discovery":
+            return Text(clean(self._discovery_text(key), 34), justify="right")
+        text = cap_text(self._value(section, key), key)
+        if section == "tracks" and key == "discovery":
+            text += " (inert)"
+        return Text(text, justify="right")
+
+    def _discovery_text(self, key: str) -> str:
+        """One discovery row's live setting, in the discovery screen's words."""
+        stages = (self.report.get("discovery") or {}).get("stages") or []
+        stage = next((row for row in stages if row.get("stage") == key), None)
+        if stage is None:
+            return "not configured"
+        if not stage.get("enabled"):
+            return "off"
+        if stage.get("driver") == "scheduled":
+            if stage.get("at_hour"):
+                return f"daily {stage['at_hour']}"
+            return f"every {int(stage.get('interval_s') or 0)} s"
+        per_tick, per_day, in_flight = (
+            int(stage.get(field) or 0)
+            for field in ("per_tick", "per_day", "max_in_flight")
+        )
+        if not (per_tick or per_day or in_flight):
+            return "budget-driven"
+
+        def word(value: int) -> str:
+            return "∞" if value == 0 else str(value)
+
+        return f"{word(per_tick)}/tick · {word(per_day)}/day · {word(in_flight)} in flight"
 
     # ---- rendering ----
     def render_rows(self) -> None:
@@ -1835,10 +1899,10 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         # reset to row 0 would make the next "+" adjust the wrong cap.
         selected = table.cursor_row
         table.clear()
-        for section, key, label in self.rows:
+        for section, key, label, _editable in self.rows:
             table.add_row(
                 Text(clean(label, 40)),
-                Text(cap_text(self._value(section, key), key), justify="right"),
+                self._value_cell(section, key),
                 Text(str(self._in_flight(section, key)), justify="right"),
                 Text(self._source(section, key)),
                 key=f"{section}:{key}",
@@ -1854,14 +1918,32 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         elif self.message:
             status.update(Text(clean(self.message, 200), style="green"))
         else:
-            status.update(Text("+/- adjust · enter exact · x clear · s save", style="dim"))
+            status.update(
+                Text(
+                    "+/- adjust · enter exact · x clear · s save · d discovery",
+                    style="dim",
+                )
+            )
 
     # ---- actions ----
-    def action_raise_cap(self) -> None:
+    def _editable_row(self) -> tuple[str, str] | None:
+        """The selected editable cap; a read-only row says where it is edited."""
         row = self.row_at_cursor()
         if row is None:
+            return None
+        section, key, _label, editable = row
+        if not editable:
+            self.message = "Discovery settings are edited on the discovery screen — press d."
+            self.error_text = ""
+            self._update_status()
+            return None
+        return section, key
+
+    def action_raise_cap(self) -> None:
+        selected = self._editable_row()
+        if selected is None:
             return
-        section, key, _label = row
+        section, key = selected
         value = self._value(section, key)
         new_value = 1 if value is None else min(self.ceiling, value + 1)
         self._set(section, key, new_value)
@@ -1871,10 +1953,10 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         self._update_status()
 
     def action_lower_cap(self) -> None:
-        row = self.row_at_cursor()
-        if row is None:
+        selected = self._editable_row()
+        if selected is None:
             return
-        section, key, _label = row
+        section, key = selected
         value = self._value(section, key)
         new_value = self.ceiling if value is None else max(0, min(self.ceiling, value - 1))
         self._set(section, key, new_value)
@@ -1884,16 +1966,21 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         self._update_status()
 
     def action_clear_cap(self) -> None:
-        row = self.row_at_cursor()
-        if row is None:
+        selected = self._editable_row()
+        if selected is None:
             return
-        self._clear(row[0], row[1])
+        self._clear(selected[0], selected[1])
         self.message = ""
         self.error_text = ""
         self.render_rows()
         self._update_status()
 
+    def action_discovery_track(self) -> None:
+        self.app.open_discovery_track()
+
     def action_edit(self) -> None:
+        if self._editable_row() is None:
+            return
         field = self.query_one(Input)
         field.value = ""
         field.focus()
@@ -1902,9 +1989,10 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         self.action_edit()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        row = self.row_at_cursor()
-        if row is None:
+        selected = self._editable_row()
+        if selected is None:
             return
+        section, key = selected
         raw = event.value.strip()
         if not raw:
             self.query_one(DataTable).focus()
@@ -1919,7 +2007,7 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
             self.error_text = "Caps are non-negative; 0 stops new starts."
             self._update_status()
             return
-        self._set(row[0], row[1], value)
+        self._set(section, key, value)
         self.message = ""
         self.error_text = ""
         self.render_rows()

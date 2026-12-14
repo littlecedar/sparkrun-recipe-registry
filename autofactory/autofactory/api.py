@@ -568,6 +568,16 @@ class FactoryAPI:
             "refused": refusals[:10],
         }
 
+    def _limits_payload(self, report: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The caps report plus the discovery stages the same screen shows read-only.
+
+        The discovery ceilings live in the stage-policies document, so the caps
+        screen renders them from the discovery payload and edits them there.
+        """
+        payload = dict(report if report is not None else self.scheduler.limits_report())
+        payload["discovery"] = self.discovery_track()
+        return payload
+
     def _discovery_sources_path(self) -> Path:
         state_dir = self.state_dir or self.db.db_path.parent
         return state_dir / discovery_sources.DISCOVERY_SOURCES_FILE_NAME
@@ -2705,7 +2715,7 @@ class FactoryAPI:
         if method == "GET" and path == "/api/scheduler/limits":
             if self.scheduler is None:
                 return APIResponse(409, {"error": "scheduler_not_configured"})
-            return APIResponse(200, self.scheduler.limits_report())
+            return APIResponse(200, self._limits_payload())
 
         if method == "PUT" and path == "/api/scheduler/limits":
             if self.scheduler is None:
@@ -2715,7 +2725,7 @@ class FactoryAPI:
                 raise ValueError("body must carry a 'limits' object")
             actor = str(data.get("actor") or "operator")
             report = self.scheduler.update_limits(document, actor=actor)
-            return APIResponse(200, report)
+            return APIResponse(200, self._limits_payload(report))
 
         # ---- Scheduled tasks ----
         if method == "GET" and path == "/api/scheduled-tasks":

@@ -597,14 +597,15 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: isinstance(app.screen, LimitsScreen))
             screen = app.screen
             table = screen.query_one(DataTable)
-            self.assertEqual(table.row_count, 14)
+            self.assertEqual(table.row_count, 18)
             self.assertEqual(self._rows(table)[0][:2], ["Overall", "4"])
             self.assertEqual(self._rows(table)[0][3], "config default")
             self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "unlimited"])
             self.assertEqual(self._rows(table)[1][3], "config default")
             self.assertEqual(self._rows(table)[2][:2], ["Merge lane", "unlimited"])
             self.assertEqual(self._rows(table)[2][3], "config default")
-            self.assertEqual(self._rows(table)[5][:2], ["Stage: fit check", "no cap"])
+            fit = table.get_row_index("stages:fit_assessment")
+            self.assertEqual(self._rows(table)[fit][:2], ["Stage: fit check", "no cap"])
 
             await pilot.press("plus")
             await pilot.pause(0.1)
@@ -663,12 +664,12 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             )
 
             # A cap above the daemon's ceiling is refused by the API, naming it.
-            table.move_cursor(row=5)
+            table.move_cursor(row=table.get_row_index("stages:fit_assessment"))
             await pilot.press("enter")
             await pilot.press("9")
             await pilot.press("enter")
             await pilot.pause(0.1)
-            self.assertEqual(self._rows(table)[5][:2], ["Stage: fit check", "9"])
+            self.assertEqual(self._rows(table)[fit][:2], ["Stage: fit check", "9"])
             await pilot.press("s")
             await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
             await pilot.press("y")
@@ -681,6 +682,62 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
                 json.loads(self.limits_path.read_text())["caps"]["stages"],
                 {"authoring": 2},
             )
+
+    async def test_limits_screen_shows_the_discovery_track_and_its_stages(self) -> None:
+        self._item("Work")
+        self.stage_policies.write(
+            {
+                "intake_new": {
+                    "enabled": True,
+                    "per_tick": 3,
+                    "per_day": 12,
+                    "max_in_flight": 2,
+                }
+            }
+        )
+        self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Held candidate",
+            stage=Stage.INTAKE_NEW,
+            track=Track.DISCOVERY,
+        )
+        async with self._running() as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count > 0)
+            await pilot.press("c")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, LimitsScreen))
+            screen = app.screen
+            table = screen.query_one(DataTable)
+            rows = self._rows(table)
+
+            track = rows[table.get_row_index("tracks:discovery")]
+            self.assertEqual(track[:2], ["Track: discovery", "4 (inert)"])
+            self.assertEqual(track[3], "follows overall")
+            scout = rows[table.get_row_index("discovery:scout")]
+            self.assertEqual(scout[:2], ["Stage: scout", "daily 02:00"])
+            self.assertEqual(scout[3], "discovery screen (d)")
+            intake = rows[table.get_row_index("discovery:intake_new")]
+            self.assertEqual(
+                intake[:2], ["Stage: new candidate", "3/tick · 12/day · 2 in flight"]
+            )
+            self.assertEqual(intake[2], "1")
+            repin = rows[table.get_row_index("discovery:intake_repin")]
+            self.assertEqual(repin[:2], ["Stage: pin refresh", "budget-driven"])
+            self.assertIn("press d", screen.query_one("#limits-head").content.plain)
+
+            # A read-only row refuses the edit and says where the setting lives.
+            table.move_cursor(row=table.get_row_index("discovery:scout"))
+            await pilot.press("plus")
+            await pilot.pause(0.1)
+            self.assertEqual(
+                self._rows(table)[table.get_row_index("discovery:scout")][:2],
+                ["Stage: scout", "daily 02:00"],
+            )
+            self.assertIn("discovery screen", screen.query_one("#limits-status").content.plain)
+
+            # d opens the one screen that edits the discovery stages.
+            await pilot.press("d")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DiscoveryScreen))
+            self.assertEqual(app.screen.query_one(DataTable).row_count, 3)
 
     async def test_log_screen_follows_appends_and_handles_reset(self) -> None:
         item = self._item("Log item")
