@@ -2,9 +2,8 @@
 
 Novel candidates land on the discovery track's ``intake_new`` holding stage as ``queued``; the
 scheduler never dispatches that stage, so a survivor moves to production ``fit_assessment`` by an
-explicit operator promote or by the ``[scheduler.intake]`` policy (``enabled``, ``per_tick``,
-``per_day``, ``kinds``, ``min_age_s``, ``max_in_flight``; off until a human enables it), which
-records every decision on the item under ``spec.intake``.
+explicit operator promote or by the live ``intake_new`` policy in ``stage-policies.json`` (off until
+a human enables it), which records every decision on the item under ``spec.intake``.
 """
 
 from __future__ import annotations

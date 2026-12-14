@@ -101,12 +101,13 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   first. Promotion is budget-driven: it proceeds while the operator spend budget's remaining
   money (`spend-budget.json`) covers each item's expected cost and refuses with `budget_exhausted`
   — carrying `remaining_usd` — when it does not, or when no `total_usd` is set so the remaining
-  money is unknown. `[scheduler.repin]` ceilings (`per_tick`, `per_day`, `max_in_flight`) still
-  exist with one env override each (`AUTOFACTORY_REPIN_PER_TICK`,
-  `AUTOFACTORY_REPIN_PER_DAY`, `AUTOFACTORY_REPIN_MAX_IN_FLIGHT`) that wins over the file, but
-  ship at `0` = no ceiling; the loader refuses a negative, or a per-tick above a non-zero
-  per-day, instead of clamping. A `cap_in_flight` refusal names the binding ceiling, its value
-  and its source (`default`, `file` or `env`) as does `/api/status`'s `repin_limits`, which
+  money is unknown. The ceilings (`per_tick`, `per_day`, `max_in_flight`) and the stage's
+  `enabled` live in the `intake_repin` policy of `<state_dir>/stage-policies.json`, ship at
+  `0` = no ceiling, and are edited through `PUT /api/discovery/track` (web, TUI, CLI);
+  `[scheduler.repin]` and its `AUTOFACTORY_REPIN_*` env overrides only seed the first store
+  creation, and the loader still refuses a negative or a per-tick above a non-zero per-day
+  instead of clamping. A `cap_in_flight` refusal names the binding ceiling, its value and its
+  source (`default`/`file`, the store's view) as does `/api/status`'s `repin_limits`, which
   renders an unset ceiling as `null` with `budget_driven` and carries the budget's
   `remaining_usd`. No card inherits another card's boot: cards resolving to the identical pin move
   are separate measurements, each promoting on its own, and the in-flight cap counts cards. A card
@@ -681,8 +682,9 @@ Module map:
 | `recipe_index.py` | Discovery dedupe against the tracked tree: scans `recipes/**` and `attic/**` into model/served/family identities and ranks candidate matches (shipped before archived) |
 | `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
 | `gaps.py` | Pure gap logic: one-time and weekday recurrence (cross-midnight, documented `fold=0` DST policy), the lift rule, missed-window detection, and fail-closed validation of a gap and of the fence workload record with named refusal reasons |
-| `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
-| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, a shared worker plus a dedicated one for the deploy check, with timeout and interval backoff; the seeded ten-minute `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
+| `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all; the two pre-fence discovery intake passes, each reading its live policy from the store and stamping `stage_state` |
+| `stagepolicy.py`, `trackpolicy.py`, `intake.py`, `repin_ingest.py` | The live stage-policy store (`<state_dir>/stage-policies.json`), its strict document parser and the code defaults; `intake_new` promotion with screening refusals; `intake_repin` promotion with the recorded-evidence gates |
+| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, a shared worker plus a dedicated one for the deploy check, with timeout and interval backoff; the seeded ten-minute `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the Discovery track's scout stage — the sole sweep driver; its two intake stages are tick-driven and have no rows) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
@@ -694,23 +696,50 @@ Module map:
 | `workspace.py` | Disposable clone, `sparkrun recipe validate --json` + `run -n`, hygiene scan, commit/push, `gh` PR management |
 | `omp_runner.py` | Stage-scoped `omp -p --mode=json` invocation with tool allowlists, cost/time caps, incremental transcript writes, schema validation, and the kind-labelled progress rendering every log consumer shares |
 | `logdaemon.py`, `logwire.py` | Loopback logging daemon: channels/keys, boot (`launch.log`/`serve.log`) → job (`sparkrun logs`) source switch, bounded backlog, stdlib RFC 6455 WebSocket fan-out; owns all long-lived SSH tails. Each run channel persists `receipt_dir/run.log` with per-source byte offsets, a `run.heartbeat.jsonl` timer frame (fleet-probe node verdict, container/serve state, serve-child io counters, rotation count, terminal frame) and a `run.log.owner` claim; reconnects resume at the offset |
-| `pipeline/*` | Stage implementations: `discovery` (lands candidates held at `Stage.DISCOVERY`), `fit`, `preprod`, `perf`, `inclusion`; `support` runs backlog/researching/authoring/verifying, records evidence in `spec.support`, and leases nodes only for an explicit verification boot; `updates` runs the census tool, one bounded review turn and the landing into Discovery (key/attic/repin/quant dedupe) |
+| `pipeline/*` | Stage implementations: `discovery` (lands candidates held at `intake_new`/`intake_repin`), `fit`, `preprod`, `perf`, `inclusion`; `support` runs backlog/researching/authoring/verifying, records evidence in `spec.support`, and leases nodes only for an explicit verification boot; `updates` runs the census tool, one bounded review turn and the landing into Discovery (key/attic/repin/quant dedupe) |
 | `benchmarks/*` | Throughput (decode-only), eval-suite axes, pooling/decision/media ladders, field-verified receipts |
 | `web/static/*` | Zero-npm Web UI: activity feed + live drawer tails (`live-view.js`), single source→work→**Shipped** work DAG (`source:*` nodes, `blocker` edges, state/origin/critical path on each card, readiness (`blocked`/`ready`/`shippable`) stripes, card controls, ctrl+wheel zoom, drag pan, Fit/100% controls) laid out by the vendored Dagr `layout()` with ranks wrapped into five-row bands in `board-dagr.js` (`?graph=classic` or a throw falls back to `graph.js`), the 7-day Shipped retention board, enqueue with track selector, lane form, discovery log, SSE client |
 
 Key invariants and traps:
 
-- `Stage.DISCOVERY` is a holding stage: a discovery sweep lands novel candidates there as `queued`, and
-  the scheduler excludes it in `rank_queued_items`, so nothing dispatches until an operator decides on
-  the Discovery page — accept (`POST /api/items/{id}/promote` / `queue promote`, which advances
-  it to `fit_assessment` / `queued`) or reject (`POST /api/items/{id}/cancel`, which retires it).
-  Discovery candidates are not gates and never enter the Approval Inbox, and the Work DAG shows them as
-  cards under the Discovery source. `db.create_item()` still defaults to `Stage.DISCOVERY`, so a direct
-  DB insert without an explicit stage is invisible. API-created items default to `fit_assessment`.
-  The page draws the candidate cards first, above the run control and the lead list, and a card's
-  accept/reject posts this endpoint with `Accept: application/json` and settles the card in place
-  (scroll and focus kept, both count pills decremented, a refusal shown in the card or the gate
-  drawer); the same form without script still submits and redirects.
+- Discovery is a three-stage track (`Track.DISCOVERY`): `scout` is run-only (no item holds it,
+  like `watch`), and two holding stages `intake_new` (model/runtime/combo) and `intake_repin`
+  (repin) hold landed cards at `queued`. The scheduler never dispatches a holding stage; a card
+  leaves only by a declared cross-track edge to production `fit_assessment` (`CROSS_TRACK_TRANSITIONS`),
+  either by an operator's accept on the Discovery page (`POST /api/items/{id}/promote` /
+  `queue promote`) or by the stage's intake policy; reject (`POST /api/items/{id}/cancel`) retires
+  it. Discovery candidates are not gates and never enter the Approval Inbox, and the Work DAG
+  shows them under the Discovery source. `db.create_item()` defaults to `backlog`; API-created
+  items default to `fit_assessment`. The page draws the candidate cards first, above the run
+  control and the lead list, and a card's accept/reject posts this endpoint with
+  `Accept: application/json` and settles the card in place (scroll and focus kept, both count
+  pills decremented, a refusal shown in the card or the gate drawer); the same form without script
+  still submits and redirects. A card waiting in a holding stage shows the intake decision it
+  carries (`spec.intake`: `Intake: waiting — <reason>`).
+- The two intake stages are tick-driven, not scheduled tasks, and their live settings are one
+  operator document: `<state_dir>/stage-policies.json` (`stagepolicy.StagePolicyStore`, the
+  `RolesStore` pattern — mtime/size guard, atomic write, a malformed file keeps the last good
+  document and refuses writes; `stage_policies.updated` audit). `intake_new` ships disabled with
+  `min_interval_s = 300`, 1 per pass, 8 per UTC day, 8 in flight, 1 h minimum age and kinds
+  model/runtime/combo; `intake_repin` ships enabled, every tick, with `0 = unbounded` ceilings.
+  The autonomy class seeds `intake_repin.enabled` once, at first store creation, then is
+  audit-only. `GET`/`PUT /api/discovery/track` is the one API: GET returns the three stages (the
+  scout from its scheduled row, the intake stages from the store plus `stage_state`) with queue
+  depth, the last outcome/detail and the screening-refusal log; PUT takes `{stage, policy}` and
+  refuses `scout` with a pointer at `POST /api/scheduled-tasks/update`. The Discovery page's
+  track panel, the TUI's `d` screen and `autofactory track show|set` all use that API; the scout's
+  schedule stays the `discovery` scheduled row (Scheduled page / `autofactory scheduled set`).
+- A screening refusal is terminal: the intake pass logs `discovery_refusals` (keyed by the same
+  subject key the sweep dedupes on), emits `discovery.screened_out`, deletes the card, and the
+  sweep/census known set plus `screen_candidate(refused=...)` return it as `previously_refused`
+  so an identical card is never offered again. The Discovery page's track panel lists the
+  screened-out count and the last refused keys.
+- `[scheduler.intake]` is legacy: config still parses it into `SchedulerConfig.legacy_intake`
+  (one release only), and a startup step before the scheduler is built splits it by kind into the
+  store (`intake_new` for model/runtime/combo, `intake_repin` for repin; its `enabled` applies
+  only to the stages its kinds selected), audits `stage_policies.migrated`, removes the section
+  from `config.toml` (backup + atomic line surgery) and writes
+  `<state_dir>/stage-policies.migrated.json`. The live scheduler never reads the table.
 - The Discovery page carries an operator-curated lead list (`<state_dir>/discovery-sources.json`,
   `GET/POST/DELETE /api/discovery/sources`, audited `discovery.sources_updated`). Every sweep adds the
   values as a `sources {urls, queries}` block in the stage input: read each URL and run each query

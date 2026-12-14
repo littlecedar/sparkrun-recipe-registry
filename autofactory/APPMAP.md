@@ -96,6 +96,8 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `spend backfill` | `--since SINCE` `--actor ACTOR` | write |
 | `spend show` | — | read |
 | `status` | `--watch` | read |
+| `track set` | `stage` `--enabled` `--no-enabled` `--min-interval-s MIN_INTERVAL_S` `--per-tick PER_TICK` `--per-day PER_DAY` `--max-in-flight MAX_IN_FLIGHT` `--min-age-s MIN_AGE_S` `--kinds KINDS` `--actor ACTOR` `--json` | write |
+| `track show` | `--json` | write |
 | `tui` | `--url URL` | write |
 | `watch escalate` | `key` `--dry-run` `--config-dir CONFIG_DIR` | write |
 | `watch findings` | `--state STATE` `--config-dir CONFIG_DIR` | write |
@@ -121,6 +123,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | DELETE | `/api/leases/{id}` | autofactory/api.py::_dispatch[leases] | yes |
 | GET | `/api/budget` | autofactory/api.py::_dispatch | no |
 | GET | `/api/discovery/sources` | autofactory/api.py::_dispatch | no |
+| GET | `/api/discovery/track` | autofactory/api.py::_dispatch | no |
 | GET | `/api/events/recent` | autofactory/api.py::_dispatch | no |
 | GET | `/api/export` | autofactory/api.py::_dispatch | no |
 | GET | `/api/fences/{id}` | autofactory/api.py::_dispatch[fences] | no |
@@ -186,6 +189,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | POST | `/api/watch/escalate` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/watch/run` | autofactory/api.py::_dispatch | yes |
 | PUT | `/api/budget` | autofactory/api.py::_dispatch | yes |
+| PUT | `/api/discovery/track` | autofactory/api.py::_dispatch | yes |
 | PUT | `/api/roles` | autofactory/api.py::_dispatch | yes |
 | PUT | `/api/scheduler/limits` | autofactory/api.py::_dispatch | yes |
 <!-- appmap:end api -->
@@ -209,6 +213,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/discovery/run/` | `board_discovery_run` | `discovery_run` autofactory/webdjango/views.py::discovery_run | required | write |
 | `/board/discovery/sources/<str:source_id>/remove/` | `board_discovery_source_remove` | `discovery_source_remove` autofactory/webdjango/views.py::discovery_source_remove | required | write |
 | `/board/discovery/sources/add/` | `board_discovery_source_add` | `discovery_source_add` autofactory/webdjango/views.py::discovery_source_add | required | write |
+| `/board/discovery/track/` | `board_discovery_track_update` | `discovery_track_update` autofactory/webdjango/views.py::discovery_track_update | required | write |
 | `/board/events/` | `board_events` | `board_events` autofactory/webdjango/views.py::board_events | — | read |
 | `/board/export/` | `board_export` | `export_view` autofactory/webdjango/views.py::export_view | — | read |
 | `/board/fences/<str:lease_id>/cutover/` | `board_fence_cutover` | `fence_cutover` autofactory/webdjango/views.py::fence_cutover | required | write |
@@ -366,7 +371,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 |---|---|---|---|---|---|---|
 | `board` | `/board/` | `board` autofactory/webdjango/views.py::board | Work DAG: every live item, its gate, hold and card actions | Work: Work DAG | `GET /api/graph`, `GET /api/lanes` | read |
 | `gates` | `/board/gates/` | `gates_page` autofactory/webdjango/views.py::gates_page | Approval inbox: owner and delegated gates by bucket | Work: Approval Inbox | — | read |
-| `discovery` | `/board/discovery/` | `discovery_page` autofactory/webdjango/views.py::discovery_page | Discovered candidates and the source list | Work: Discovery | `GET /api/discovery/sources` | read |
+| `discovery` | `/board/discovery/` | `discovery_page` autofactory/webdjango/views.py::discovery_page | Discovered candidates and the source list | Work: Discovery | `GET /api/discovery/sources`, `GET /api/discovery/track` | read |
 | `support` | `/board/support/` | `technical_page` autofactory/webdjango/views.py::technical_page | Technical support queue and its episodes | Work: Technical Support | `GET /api/items?track=support` | read |
 | `shipped` | `/board/shipped/` | `shipped_page` autofactory/webdjango/views.py::shipped_page | Recently shipped and retired items | Ship: Shipped | `GET /api/items?track=support`, `GET /api/shipped` | read |
 | `pull_requests` | `/board/pull-requests/` | `pull_requests_page` autofactory/webdjango/views.py::pull_requests_page | Open factory PRs, CI state and merge readiness | Ship: Pull Requests | `GET /api/item-titles?…`, `GET /api/prs`, `GET /api/prs/live?persist=1` | read |
@@ -390,11 +395,12 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | Screen | Cite | Keys | Purpose |
 |---|---|---|---|
 | `FactoryTui` | autofactory/tui.py::FactoryTui | `q` Quit | Application shell; owns the daemon client and screen stack |
-| `QueueScreen` | autofactory/tui.py::QueueScreen | `j` Down, `k` Up, `l` Log, `L` Receipts, `r` Refresh, `p` Pause/resume, `c` Caps, `b` Budgets, `m` Roles, `a` Autonomy, `e` Evict to resolver | Live queue table with per-item actions |
+| `QueueScreen` | autofactory/tui.py::QueueScreen | `j` Down, `k` Up, `l` Log, `L` Receipts, `r` Refresh, `p` Pause/resume, `c` Caps, `b` Budgets, `m` Roles, `a` Autonomy, `e` Evict to resolver, `d` Discovery track | Live queue table with per-item actions |
 | `DetailScreen` | autofactory/tui.py::DetailScreen | `escape` Close, `e` Evict to resolver | One item's gates, runs, receipts and blockers |
 | `LogScreen` | autofactory/tui.py::LogScreen | `escape` Back, `f` Follow, `t` Source, `j` Down, `k` Up | Live stage-run log, follow/scroll |
 | `ReceiptScreen` | autofactory/tui.py::ReceiptScreen | `j` Next, `k` Prev, `f` Follow, `space` Page, `b` Page, `g` Top, `G` Bottom, `r` Re-read, `escape` Back | Receipt browser with the persisted run log verdict |
 | `LimitsScreen` | autofactory/tui.py::LimitsScreen | `escape` Close, `plus` +1, `minus` -1, `x` Clear, `enter` Exact, `s` Save | Per-stage/track/global concurrency caps |
+| `DiscoveryScreen` | autofactory/tui.py::DiscoveryScreen | `escape` Close, `t` On/off, `e` Cadence, `s` Save, `r` Refresh | The three discovery stages and their live intake policies |
 | `BudgetsScreen` | autofactory/tui.py::BudgetsScreen | `escape` Close, `enter` Set, `s` Save, `r` Refresh | Every budget row: stored, effective and source, one save |
 | `RolesScreen` | autofactory/tui.py::RolesScreen | `escape` Close, `ctrl+s` Save, `ctrl+r` Refresh | Per-worker model slot dropdowns |
 | `AutonomyScreen` | autofactory/tui.py::AutonomyScreen | `escape` Close, `r` Refresh | Every autonomy switch and class from one view model |
@@ -526,6 +532,7 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[scheduler]` | `deferral_cooldown_s` | `60.0` | Minimum gap between repeated deferrals |
 | `[scheduler]` | `support_queue_alert_depth` | `3` | Support depth that raises the alert |
 | `[scheduler]` | `gate_stuck_s` | `3600.0` | Pending-gate age that counts as stuck |
+| `[scheduler]` | `legacy_intake` | — | The legacy [scheduler.intake] table, split into the stage-policy store at startup |
 | `[scheduler.intake]` | `enabled` | `False` | Policy promotion out of discovery |
 | `[scheduler.intake]` | `min_interval_s` | `300.0` | Minimum gap between intake_new passes |
 | `[scheduler.intake]` | `per_tick` | `1` | Intake promotions per tick |

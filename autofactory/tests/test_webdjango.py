@@ -8046,5 +8046,129 @@ class RolesPageTests(unittest.TestCase):
         self.assertNotIn("shipped ceilings", page)
 
 
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class DiscoveryTrackPageTests(unittest.TestCase):
+    """``/board/discovery/``: the three stage cards, depths, the form, the refusal log."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        _ensure_django()
+        from django.test import Client, override_settings
+
+        from autofactory.stagepolicy import StagePolicyStore
+        from autofactory.webdjango import services
+
+        cls._td = tempfile.TemporaryDirectory()
+        cls.db_path = Path(cls._td.name) / "factory.db"
+        cls.db = FactoryDB(cls.db_path)
+        cls.db.initialize()
+        cls.db.ensure_scheduled_task(
+            "discovery", "Discovery", interval_s=86400, timeout_s=1800, at_hour="02:00"
+        )
+        cls.store = StagePolicyStore(
+            Path(cls._td.name) / "stage-policies.json",
+            audit=lambda event, actor, payload: cls.db.append_event(
+                "stage_policies", "document", event, actor=actor, payload=payload
+            ),
+        )
+        cls.store.ensure_seed()
+        cls.api = FactoryAPI(cls.db, stage_policies=cls.store)
+        services.configure(cls.api)
+        cls._override = override_settings(
+            ALLOWED_HOSTS=["testserver"], FACTORY_DB_PATH=str(cls.db_path)
+        )
+        cls._override.enable()
+        cls._old_board_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
+        os.environ["AUTOFACTORY_BOARD_API_URL"] = ""
+        cls.client = Client()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import services
+
+        services.reset()
+        cls._override.disable()
+        if cls._old_board_url is None:
+            os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+        else:
+            os.environ["AUTOFACTORY_BOARD_API_URL"] = cls._old_board_url
+        cls.db.close()
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def test_the_panel_renders_three_stages_depths_and_the_refusal_log(self) -> None:
+        self.db.create_item(
+            kind="model",
+            title="Waiting candidate",
+            item_id="item-track-waiting",
+            track="discovery",
+            stage="intake_new",
+            status="queued",
+            model_repo="org/track-waiting",
+            spec={"intake": {"decision": "refused", "reason": "too_young"}},
+        )
+        self.db.record_discovery_refusal(
+            "org/screened", kind="model", title="Screened card", reason="already_published"
+        )
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
+        for text in (
+            "Discovery track",
+            "Scout · discovery sweep",
+            "Intake · new candidates",
+            "Intake · re-pins",
+            "Save policy",
+            "Save schedule",
+            "screened-out card",
+            "org/screened",
+            "already_published",
+            "Intake: waiting — too_young",
+        ):
+            self.assertIn(text, page)
+        self.assertEqual(page.count("Save policy"), 2)
+
+    def test_the_form_writes_one_stage_through_the_api(self) -> None:
+        response = self.client.post(
+            "/board/discovery/track/",
+            {
+                "stage": "intake_new",
+                "enabled": "on",
+                "min_interval_s": "300",
+                "per_tick": "2",
+                "per_day": "8",
+                "max_in_flight": "8",
+                "min_age_s": "3600",
+                "kinds": ["model"],
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        policy = self.store.policies()
+        self.assertTrue(policy.intake_new.enabled)
+        self.assertEqual(policy.intake_new.per_tick, 2)
+        self.assertEqual(policy.intake_new.kinds, ("model",))
+        events = self.db.list_recent_events(event_type="stage_policies.updated", limit=5)
+        self.assertEqual(events[-1].actor, "web-ui")
+
+    def test_an_invalid_policy_is_a_400_with_the_api_detail(self) -> None:
+        response = self.client.post(
+            "/board/discovery/track/",
+            {
+                "stage": "intake_new",
+                "min_interval_s": "300",
+                "per_tick": "0",
+                "per_day": "8",
+                "max_in_flight": "8",
+                "min_age_s": "3600",
+                "kinds": ["model"],
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("per_tick", response.content.decode("utf-8"))
+
+    def test_the_scheduled_page_labels_the_scout_row_and_links_the_panel(self) -> None:
+        page = self.client.get("/board/scheduled/").content.decode("utf-8")
+        self.assertIn("scout stage of the", page)
+        self.assertIn("/board/discovery/", page)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,81 @@
 </div>
 {% if review_message %}<p class="status-ok" role="status">{{ review_message }}</p>{% endif %}
 
+<section class="gate-section" aria-labelledby="discovery-track-heading">
+  <h3 id="discovery-track-heading">Discovery track</h3>
+  <p class="meta">Three stages: the scout sweep, then two tick-driven intake passes that lift cards to Fit Assessment. A refused candidate is logged and deleted, so it is never offered again.</p>
+  {% if track.file_error %}
+  <p class="status-err" role="alert">The stage-policy file is malformed and was left unchanged: {{ track.file_error }}</p>
+  {% endif %}
+  <div class="node-grid">
+    {% for stage in track.stages %}
+    <article class="card">
+      <div class="card-head">
+        <div class="card-heading">
+          <p class="card-kicker">{{ stage.driver }} stage</p>
+          <h4 class="card-title">{{ stage.label }}</h4>
+        </div>
+        <span class="badge {{ stage.outcome_tone }}">{{ stage.outcome_word }}</span>
+      </div>
+      <table class="card-fields">
+        <tbody>
+          <tr><th scope="row">Enabled</th><td>{% if stage.enabled %}on{% else %}off{% endif %}</td></tr>
+          <tr><th scope="row">Cadence</th><td>{{ stage.cadence }}</td></tr>
+          <tr><th scope="row">Next run</th><td>{{ stage.next_run }}</td></tr>
+          <tr><th scope="row">Last pass</th><td>{{ stage.last_run }}{% if stage.detail %} — {{ stage.detail }}{% endif %}</td></tr>
+          <tr><th scope="row">Queue depth</th><td>{{ stage.depth }}</td></tr>
+          {% if stage.stage == "intake_new" %}<tr><th scope="row">Screened out</th><td>{{ stage.screened_out }}</td></tr>{% endif %}
+        </tbody>
+      </table>
+      {% if stage.driver == "scheduled" %}
+      <form method="post" action="{% url 'board_scheduled_update' 'discovery' %}" class="split">
+        {% csrf_token %}
+        <label><input type="checkbox" name="enabled" value="on"{% if stage.enabled %} checked{% endif %}> enabled</label>
+        {% if stage.at_hour %}
+        <label>hour <input type="text" name="at_hour" value="{{ stage.at_hour }}" pattern="[0-2][0-9]:[0-5][0-9]" size="6" title="HH:MM in the scheduler's local zone"></label>
+        {% else %}
+        <label>interval (s) <input type="number" name="interval_s" value="{{ stage.interval_s }}" min="60" step="60" style="width:7em"></label>
+        {% endif %}
+        <button type="submit">Save schedule</button>
+        <a class="btn-link" href="{% url 'board_scheduled' %}">Scheduled page</a>
+      </form>
+      {% else %}
+      <form method="post" action="{% url 'board_discovery_track_update' %}" class="split">
+        {% csrf_token %}
+        <input type="hidden" name="stage" value="{{ stage.stage }}" />
+        <label><input type="checkbox" name="enabled" value="on"{% if stage.enabled %} checked{% endif %}> enabled</label>
+        <label>min interval (s) <input type="number" name="min_interval_s" value="{{ stage.min_interval_s }}" min="0" step="1" style="width:6em"></label>
+        <label>per pass <input type="number" name="per_tick" value="{{ stage.per_tick }}" min="0" style="width:4em"></label>
+        <label>per day <input type="number" name="per_day" value="{{ stage.per_day }}" min="0" style="width:4em"></label>
+        <label>in flight <input type="number" name="max_in_flight" value="{{ stage.max_in_flight }}" min="0" style="width:4em"></label>
+        {% if stage.stage == "intake_new" %}
+        <label>min age (s) <input type="number" name="min_age_s" value="{{ stage.min_age_s }}" min="0" step="1" style="width:6em"></label>
+        <span class="meta">kinds:
+          <label><input type="checkbox" name="kinds" value="model"{% if "model" in stage.kinds %} checked{% endif %}> model</label>
+          <label><input type="checkbox" name="kinds" value="runtime"{% if "runtime" in stage.kinds %} checked{% endif %}> runtime</label>
+          <label><input type="checkbox" name="kinds" value="combo"{% if "combo" in stage.kinds %} checked{% endif %}> combo</label>
+        </span>
+        {% endif %}
+        <button type="submit">Save policy</button>
+      </form>
+      {% endif %}
+    </article>
+    {% empty %}
+    <p class="meta">The daemon did not answer with the discovery track.</p>
+    {% endfor %}
+  </div>
+  {% if track.refused %}
+  <details class="meta">
+    <summary>{{ track.screened_out }} screened-out card{{ track.screened_out|pluralize }} (never re-offered)</summary>
+    <ul>
+      {% for row in track.refused %}
+      <li><code>{{ row.key }}</code> — {{ row.reason }} · {{ row.at_display }}{% if row.title %} · {{ row.title }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+</section>
+
 <section class="gate-section gate-section-discovery" aria-labelledby="discovery-candidates-heading">
   <h3 id="discovery-candidates-heading">Discovered Candidates <span id="discovery-section-count" class="pill" data-live>{{ discovery_items|length }}</span></h3>
   <p class="meta">Accept moves a candidate to Fit Assessment; reject retires it. Cards link to the source recorded by the sweep.</p>
@@ -24,6 +99,9 @@
         <span class="badge tone-awaiting status-indicator">Discovery hold · needs your decision</span>
       </div>
       <p class="card-ask"><span class="card-ask-label">What this is asking:</span> Accept to send it to Fit Assessment, or reject to retire it.</p>
+      {% if item.spec.intake.decision %}
+      <p class="meta">Intake: {% if item.spec.intake.decision == "refused" %}waiting{% else %}{{ item.spec.intake.decision }}{% endif %} — {{ item.spec.intake.reason }}</p>
+      {% endif %}
       <table class="card-fields">
         <tbody>
           <tr><th scope="row">Kind</th><td>{{ item.kind }}</td></tr>

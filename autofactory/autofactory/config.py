@@ -391,8 +391,10 @@ class SchedulerConfig:
     deferral_cooldown_s: float = 60.0
     support_queue_alert_depth: int = 3
     gate_stuck_s: float = 3600.0
-    # Policy-driven promotion out of the ``discovery`` holding stage; ships off.
-    intake: IntakePolicy = field(default_factory=IntakePolicy)
+    # The legacy ``[scheduler.intake]`` table, kept one release so startup can
+    # migrate it into the stage-policy store and strip it from config.toml. The
+    # live scheduler never reads it; None means the table was absent.
+    legacy_intake: IntakePolicy | None = None
     # Re-pin promotion ceilings; each value carries where it came from
     # (``default``, ``file`` or ``env``) for the refusal and status surfaces.
     repin: RepinLimits = field(default_factory=lambda: DEFAULT_REPIN_LIMITS)
@@ -1150,7 +1152,11 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         support_verification_boot=_optional_bool(
             sched_tbl, "support_verification_boot", True, "scheduler"
         ),
-        intake=_parse_intake(_optional_table(sched_tbl, "intake", "scheduler.intake")),
+        legacy_intake=(
+            _parse_intake(_optional_table(sched_tbl, "intake", "scheduler.intake"))
+            if "intake" in sched_tbl
+            else None
+        ),
         repin=_parse_repin(_optional_table(sched_tbl, "repin", "scheduler.repin")),
         repair_batch=_parse_repair_batch(
             _optional_table(sched_tbl, "repair_batch", "scheduler.repair_batch")
@@ -1614,3 +1620,29 @@ def load_factory_config(
     app = load_app_config(resolved_config, require_repo_exists=require_repo_exists)
     fleet = load_fleet_config(resolved_fleet, repo_dir=app.paths.repo_dir)
     return FactoryConfig(app=app, fleet=fleet)
+
+
+def remove_config_section(path: Path, section: str) -> bool:
+    """Delete ``[section]`` and its keys from a TOML file, atomically.
+
+    Line surgery, not a round-trip rewrite, so the operator's comments and
+    ordering survive. A backup lands beside the file; the write is a tmp +
+    ``os.replace``. False when the section was not present.
+    """
+    path = Path(path)
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    header = f"[{section}]"
+    start = next((i for i, line in enumerate(lines) if line.strip() == header), None)
+    if start is None:
+        return False
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if lines[i].lstrip().startswith("["):
+            end = i
+            break
+    backup = path.with_name(path.name + ".bak-stage-policies")
+    backup.write_text("".join(lines), encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("".join(lines[:start] + lines[end:]), encoding="utf-8")
+    os.replace(tmp, path)
+    return True

@@ -65,6 +65,8 @@ from autofactory.scheduler import (
     reconcile_open_pull_requests,
     request_identity,
 )
+from autofactory.stagepolicy import StagePolicyStore
+from autofactory.trackpolicy import STAGES, TrackPolicies, policy_document
 
 
 def _pr_number(url: str) -> int | None:
@@ -425,6 +427,7 @@ class FactoryAPI:
         health_provider: Callable[..., dict[str, Any]] | None = None,
         state_dir: Path | None = None,
         schedules_dir: Path | None = None,
+        stage_policies: StagePolicyStore | None = None,
         time_zone: str = "America/Detroit",
         budget_store: budgets.BudgetStore | None = None,
         roles_store: roles.RolesStore | None = None,
@@ -471,6 +474,7 @@ class FactoryAPI:
                 self.state_dir / roles.ROLE_FILE_NAME
             )
         self.roles_store = roles_store
+        self.stage_policies = stage_policies
         self.budgets_configured = bool(budgets_configured)
         if getattr(db, "item_budget_provider", None) is None:
             db.item_budget_provider = lambda track: self.budget_store.card_default(track)
@@ -485,6 +489,84 @@ class FactoryAPI:
             return bool(store.resolver())
         except Exception:  # noqa: BLE001 - a broken switch must refuse, as the sweep does
             return False
+
+    def _track_policies_now(self) -> TrackPolicies:
+        """The live pair: the store when this process has one, else the scheduler."""
+        if self.stage_policies is not None:
+            return self.stage_policies.policies()
+        if self.scheduler is not None:
+            return self.scheduler.track_policies()
+        return TrackPolicies()
+
+    def _discovery_track(self, method: str, data: dict[str, Any]) -> APIResponse:
+        if method == "PUT":
+            store = self.stage_policies
+            if store is None:
+                return APIResponse(409, {"error": "stage_policies_not_configured"})
+            stage = str(data.get("stage") or "").strip()
+            if stage == "scout":
+                raise ValueError(
+                    "the scout is a scheduled task; POST /api/scheduled-tasks/update "
+                    "with name 'discovery'"
+                )
+            if stage not in STAGES:
+                raise ValueError(
+                    f"unknown stage {stage!r}; expected {' or '.join(STAGES)}"
+                )
+            policy = data.get("policy")
+            if not isinstance(policy, dict):
+                raise ValueError("body must carry a 'policy' object")
+            store.write({stage: policy}, actor=str(data.get("actor") or "operator"))
+        return APIResponse(200, self.discovery_track())
+
+    def discovery_track(self) -> dict[str, Any]:
+        """The three discovery stages: the scout row, both intake policies and state."""
+        policies = self._track_policies_now()
+        document = policy_document(policies)
+        stage_state = {row["stage"]: row for row in self.db.list_stage_state()}
+        counts: dict[str, int] = {}
+        for row in self.db.item_rollup():
+            counts[row["stage"]] = counts.get(row["stage"], 0) + int(row["n"])
+        refusals = self.db.list_discovery_refusals()
+        scout = self.db.get_scheduled_task("discovery")
+        stages: list[dict[str, Any]] = [
+            {
+                "stage": "scout",
+                "driver": "scheduled",
+                "enabled": bool(scout.enabled) if scout is not None else False,
+                "interval_s": int(scout.interval_s) if scout is not None else 0,
+                "at_hour": str(scout.at_hour) if scout is not None else "",
+                "next_run_at": float(scout.next_run_at) if scout is not None else 0.0,
+                "last_started_at": str(scout.last_started_at) if scout is not None else "",
+                "last_finished_at": str(scout.last_finished_at) if scout is not None else "",
+                "last_outcome": str(scout.last_outcome) if scout is not None else "",
+                "last_detail": str(scout.last_detail) if scout is not None else "",
+                "depth": 0,
+            }
+        ]
+        for stage in (Stage.INTAKE_NEW, Stage.INTAKE_REPIN):
+            row = stage_state.get(stage.value) or {}
+            stages.append(
+                {
+                    "stage": stage.value,
+                    "driver": "tick",
+                    **document[stage.value],
+                    "last_started_at": str(row.get("last_started_at") or ""),
+                    "last_finished_at": str(row.get("last_finished_at") or ""),
+                    "last_outcome": str(row.get("last_outcome") or ""),
+                    "last_detail": str(row.get("last_detail") or ""),
+                    "depth": counts.get(stage.value, 0),
+                    "screened_out": len(refusals) if stage is Stage.INTAKE_NEW else 0,
+                }
+            )
+        store = self.stage_policies
+        return {
+            "file": str(store.path) if store is not None and store.path else "",
+            "file_error": (store.file_error() if store is not None else "") or "",
+            "stages": stages,
+            "screened_out": len(refusals),
+            "refused": refusals[:10],
+        }
 
     def _discovery_sources_path(self) -> Path:
         state_dir = self.state_dir or self.db.db_path.parent
@@ -2506,6 +2588,9 @@ class FactoryAPI:
             )
 
         # ---- Discovery & Scheduler ----
+        if path == "/api/discovery/track" and method in {"GET", "PUT"}:
+            return self._discovery_track(method, data)
+
         if path == "/api/discovery/sources" and method in {"GET", "POST", "DELETE"}:
             sources_path = self._discovery_sources_path()
             if method == "GET":

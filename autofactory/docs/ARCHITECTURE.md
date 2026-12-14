@@ -181,21 +181,38 @@ entry, the removed root README row and lane footnote, and only the old arm's mod
 surviving tracked file references (kept ones are listed in the manifest). The `supersede` decision
 class (default off) is what lets an approved ship do this unattended.
 
-Promotion is also policy-driven: `[scheduler.intake]` (`enabled`, `per_tick`, `per_day`, `kinds`,
-`min_age_s`, `max_in_flight`; disabled until a human sets `enabled = true`) lifts aged
-`discovery` cards in `(priority_tier, created_at)` order on the scheduler tick, capped per tick,
-per UTC day and per live intake-promoted item, and a paused or deploy-fenced scheduler never
-mutates the queue. A card enters the stage its kind's pipeline begins at: `fit_assessment` for
-`model` / `runtime` / `combo` / `repin`, because that is the only legal exit from a production
-discovery card (`TRACK_TRANSITIONS`; a repin's fit turn is the license/size re-check for the new
-revision), and `backlog` for support `maintenance` work, which is refused rather than moved
-because discovery exists only on the production track. A promotion is a normal transition to
-`queued` — the same tick can dispatch it — and either way the decision lands on the item under
-`spec.intake` with its reason and actor `scheduler:intake` (once per changed reason, so a stable
-wait costs no writes); `GET /api/scheduler/limits` carries the last pass under `intake`. Nothing
-is promoted whose merge lane owns it, whose subject another live card already owns, whose recipe
-file is gone, whose node shape the fleet cannot hold, whose support deploy has not landed, whose
-gates are unresolved, or while the spend budget is stopped.
+Discovery is a three-stage track (`Track.DISCOVERY`). `scout` is run-only: the `discovery`
+scheduled task drives the sweep and no item ever holds the stage. The sweep lands candidates at
+the holding stage its kind selects — `intake_new` for `model`/`runtime`/`combo`, `intake_repin`
+for `repin` — and the scheduler never dispatches either. The only exit is the declared
+cross-track edge to production `fit_assessment` (`CROSS_TRACK_TRANSITIONS`), taken by an
+operator's accept on the Discovery page or by the stage's intake policy on the tick. A
+promotion is a normal transition to `queued` — the same tick can dispatch it — and the decision
+lands on the item under `spec.intake` with its reason and actor (once per changed reason, so a
+stable wait costs no writes). Nothing is promoted whose merge lane owns it, whose subject
+another live card already owns, whose recipe file is gone, whose node shape the fleet cannot
+hold, whose support deploy has not landed, whose gates are unresolved, or while the spend
+budget is stopped.
+
+The two intake policies are live operator data, not config: `stagepolicy.StagePolicyStore` keeps
+`<state_dir>/stage-policies.json` (mtime/size guard, atomic write, a malformed file keeps the
+last good document and refuses writes; `stage_policies.updated` audit), and the scheduler reads
+it once per tick. `intake_new` runs at most once per `min_interval_s` (300 s shipped), promotes
+1 per pass / 8 per UTC day / 8 in flight, only cards at least an hour old, and only kinds
+model/runtime/combo; it ships disabled. Before admitting a card it scans the arms once and
+screens it (`discovery_screen.screen_candidate`, an accepted `supersedes` link re-validated);
+a refusal is terminal — logged in `discovery_refusals` under the sweep's subject key, audited
+`discovery.screened_out`, then deleted, and the sweep/census known set returns the key as
+`previously_refused` so the identical card is never offered again. `intake_repin` ships enabled,
+runs every tick, and carries the re-pin ceilings (`0` = unbounded). The autonomy class seeds
+`intake_repin.enabled` once, when the store is first created, and is audit-only afterwards.
+`GET /api/discovery/track` returns the three stages (scout from its scheduled row; intake from
+the store plus `stage_state`) with queue depth and the refusal log; `PUT` takes `{stage, policy}`
+and refuses `scout`, which is edited as the `discovery` scheduled row. The web panel, the TUI's
+`d` screen and `autofactory track show|set` all use that one API. The legacy
+`[scheduler.intake]` table is split by kind into the store at startup, audited
+`stage_policies.migrated`, removed from `config.toml` (backup, atomic line surgery) and guarded
+by `<state_dir>/stage-policies.migrated.json`; the live scheduler never reads it.
 
 Every sweep also mines the operator's lead list at `<state_dir>/discovery-sources.json` (up to 50 URLs
 and search terms, `GET/POST/DELETE /api/discovery/sources`, panel on the Discovery page): the sweep
@@ -814,7 +831,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
     `[watch.decisions]` bounds one decision turn and one acting pass: `timeout_s` (900),
     `budget_usd` (0.25 per decision), `pass_budget_usd` (1.00 per pass); unknown keys, a
     non-positive bound, or a pass budget below one decision refuse service start.
-  - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s` (accepted but ignored; the hourly `discovery` scheduled task is the sole driver), `max_parallel_runs`, `pool_capacity` (64; the worker pool size and live-cap ceiling, refused below `max_parallel_runs`), `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`, `support_dispatch` (default true), `support_max_runs` (1), `support_starvation_s` (900), `support_max_stage_runs` (6), `support_max_episode_cost_usd` (10), `support_verification_boot` (true), and `[scheduler.intake]` (`enabled` false until a human turns it on, `per_tick` 1, `per_day` 8, `max_in_flight` 8, `kinds` = `model`/`runtime`/`combo`/`repin`/`maintenance`, `min_age_s` 3600; unknown or `merge_pr` kinds are refused), and `[scheduler.repin]` (`per_tick`, `per_day`, `max_in_flight`; `0` = no ceiling and the shipped default, so promotion is budget-driven — it stops when the spend budget's remaining money cannot cover the next item's expected cost, or is unknown; a negative, a per-tick above a non-zero per-day, or an unknown key is refused rather than clamped, and each ceiling also has one env override — `AUTOFACTORY_REPIN_PER_TICK`, `AUTOFACTORY_REPIN_PER_DAY`, `AUTOFACTORY_REPIN_MAX_IN_FLIGHT` — which wins over the file and is reported with its source in `/api/status` and in a `cap_in_flight` refusal). Set `support_dispatch=false` to disable support dispatch without touching the production pipeline.
+  - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s` (accepted but ignored; the `discovery` scheduled task is the scout stage and the sole sweep driver), `max_parallel_runs`, `pool_capacity` (64; the worker pool size and live-cap ceiling, refused below `max_parallel_runs`), `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`, `support_dispatch` (default true), `support_max_runs` (1), `support_starvation_s` (900), `support_max_stage_runs` (6), `support_max_episode_cost_usd` (10), `support_verification_boot` (true). The legacy `[scheduler.intake]` (`enabled` false until a human turns it on, `per_tick` 1, `per_day` 8, `max_in_flight` 8, `kinds` = `model`/`runtime`/`combo`/`repin`/`maintenance`, `min_age_s` 3600; unknown or `merge_pr` kinds are refused) is still parsed one release, then split into the stage-policy store at startup and removed from the file; the live policies are `<state_dir>/stage-policies.json` (`GET`/`PUT /api/discovery/track`, `autofactory track show|set`). `[scheduler.repin]` (`per_tick`, `per_day`, `max_in_flight`; `0` = no ceiling and the shipped default, so promotion is budget-driven — it stops when the spend budget's remaining money cannot cover the next item's expected cost, or is unknown; a negative, a per-tick above a non-zero per-day, or an unknown key is refused rather than clamped, and each ceiling also has one env override — `AUTOFACTORY_REPIN_PER_TICK`, `AUTOFACTORY_REPIN_PER_DAY`, `AUTOFACTORY_REPIN_MAX_IN_FLIGHT` — which wins over the file) seeds the `intake_repin` policy only at first store creation; afterwards the store is the authority and `/api/status` and a `cap_in_flight` refusal report its values with their source. Set `support_dispatch=false` to disable support dispatch without touching the production pipeline.
   - `[gates]`: `[gates.auto_approve]` per-type initial defaults (`post_fit`, `license_unlock`, `asset_acquisition`, `ship_or_retire`, `failure_triage`; missing entry = `true`); the live switch is `<state_dir>/gate-autonomy.json`. Unknown keys/types are refused.
   - `[sparkrun]`: `binary`, optional `home_override`.
   - `[github]`: `remote`, `base_branch`, `branch_prefix`, `gh_binary`.

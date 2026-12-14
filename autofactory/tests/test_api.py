@@ -20,6 +20,7 @@ from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager, reservation_priority
 from autofactory.models import GateStatus, GateType, ItemKind, ItemSource, ItemStatus, LeasePurpose, Stage, Track
 from autofactory.scheduler import REQUIRED_PIPELINE_STAGES, FactoryScheduler
+from autofactory.stagepolicy import StagePolicyStore
 from tests.support import FactoryTestServer, make_test_fleet_config
 
 
@@ -2953,3 +2954,93 @@ class RepinProposalAPI(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DiscoveryTrackAPITests(unittest.TestCase):
+    """``/api/discovery/track``: three stages, one store write, one audit event."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        self.db.ensure_scheduled_task(
+            "discovery", "Discovery", interval_s=86400, timeout_s=1800, at_hour="02:00"
+        )
+        self.store = StagePolicyStore(
+            self.root / "stage-policies.json",
+            audit=lambda event, actor, payload: self.db.append_event(
+                "stage_policies", "document", event, actor=actor, payload=payload
+            ),
+        )
+        self.api = FactoryAPI(self.db, stage_policies=self.store)
+
+    def test_get_lists_three_stages_with_state_and_depth(self) -> None:
+        self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Waiting candidate",
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
+        )
+        self.db.upsert_stage_state(
+            Stage.INTAKE_NEW,
+            started_at="2026-12-14T01:00:00Z",
+            finished_at="2026-12-14T01:00:01Z",
+            outcome="ok",
+            detail="promoted 1, refused 0, screened out 0",
+        )
+        resp = self.api.handle("GET", "/api/discovery/track")
+        self.assertEqual(resp.status, 200, resp.body)
+        stages = {row["stage"]: row for row in resp.body["stages"]}
+        self.assertEqual(set(stages), {"scout", "intake_new", "intake_repin"})
+        self.assertTrue(stages["scout"]["enabled"])
+        self.assertEqual(stages["scout"]["at_hour"], "02:00")
+        self.assertEqual(stages["intake_new"]["depth"], 1)
+        self.assertEqual(stages["intake_new"]["last_outcome"], "ok")
+        self.assertFalse(stages["intake_new"]["enabled"])
+        self.assertTrue(stages["intake_repin"]["enabled"])
+        self.assertEqual(resp.body["file"], str(self.root / "stage-policies.json"))
+
+    def test_put_round_trips_one_stage_and_audits(self) -> None:
+        resp = self.api.handle(
+            "PUT",
+            "/api/discovery/track",
+            {"actor": "web-ui", "stage": "intake_new", "policy": {"enabled": True, "per_tick": 2}},
+        )
+        self.assertEqual(resp.status, 200, resp.body)
+        stages = {row["stage"]: row for row in resp.body["stages"]}
+        self.assertTrue(stages["intake_new"]["enabled"])
+        self.assertEqual(stages["intake_new"]["per_tick"], 2)
+        self.assertTrue(stages["intake_repin"]["enabled"])
+        self.assertEqual(self.store.policies().intake_new.per_tick, 2)
+        events = self.db.list_recent_events(event_type="stage_policies.updated", limit=5)
+        self.assertEqual([event.actor for event in events], ["web-ui"])
+
+    def test_put_refuses_the_scout_unknown_stages_and_bad_values(self) -> None:
+        for body in (
+            {"stage": "scout", "policy": {"enabled": False}},
+            {"stage": "bogus", "policy": {}},
+            {"stage": "intake_new", "policy": {"per_tick": 0}},
+            {"stage": "intake_repin", "policy": {"per_day": -1}},
+            {"stage": "intake_new"},
+        ):
+            with self.subTest(body=body):
+                resp = self.api.handle("PUT", "/api/discovery/track", body)
+                self.assertEqual(resp.status, 400, resp.body)
+        self.assertIn("scheduled-tasks/update", self.api.handle(
+            "PUT", "/api/discovery/track", {"stage": "scout", "policy": {}}
+        ).body["detail"])
+        self.assertFalse(self.store.policies().intake_new.enabled)
+
+    def test_put_without_a_store_is_409(self) -> None:
+        api = FactoryAPI(self.db)
+        resp = api.handle(
+            "PUT",
+            "/api/discovery/track",
+            {"stage": "intake_new", "policy": {"enabled": True}},
+        )
+        self.assertEqual(resp.status, 409)
+        # GET still answers from code defaults and the live rows.
+        self.assertEqual(api.handle("GET", "/api/discovery/track").status, 200)

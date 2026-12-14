@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django import forms
@@ -434,6 +435,39 @@ class DiscoveryReviewForm(forms.Form):
 
     def clean_context(self) -> str:
         return str(self.cleaned_data.get("context") or "")[:REVIEW_CONTEXT_MAX]
+
+
+TRACK_STAGE_CHOICES = (("intake_new", "intake_new"), ("intake_repin", "intake_repin"))
+TRACK_KINDS = ("model", "runtime", "combo")
+
+
+class DiscoveryTrackForm(forms.Form):
+    """One intake stage's policy: the same body ``PUT /api/discovery/track`` takes.
+
+    Every field posts on submit, so the form is a full policy for the stage, not
+    a partial patch; the API still validates each value with its own bounds.
+    """
+
+    stage = forms.ChoiceField(choices=TRACK_STAGE_CHOICES)
+    enabled = forms.BooleanField(required=False)
+    min_interval_s = forms.FloatField(required=False, min_value=0)
+    per_tick = forms.IntegerField(required=False, min_value=0)
+    per_day = forms.IntegerField(required=False, min_value=0)
+    max_in_flight = forms.IntegerField(required=False, min_value=0)
+    min_age_s = forms.FloatField(required=False, min_value=0)
+    kinds = forms.MultipleChoiceField(
+        required=False, choices=[(kind, kind) for kind in TRACK_KINDS]
+    )
+
+    def policy(self) -> dict[str, Any]:
+        data = self.cleaned_data
+        policy: dict[str, Any] = {"enabled": bool(data.get("enabled"))}
+        for key in ("min_interval_s", "per_tick", "per_day", "max_in_flight", "min_age_s"):
+            if data.get(key) is not None:
+                policy[key] = data[key]
+        if data["stage"] == "intake_new":
+            policy["kinds"] = list(data.get("kinds") or [])
+        return policy
 
 
 

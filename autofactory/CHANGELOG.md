@@ -9,6 +9,26 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Discovery is a three-stage track: the `discovery` scheduled task is its `scout`, and two
+  tick-driven holding stages, `intake_new` (model/runtime/combo) and `intake_repin` (repin), lift
+  cards across the one declared cross-track edge to production `fit_assessment`. Their live
+  settings are one operator document, `<state_dir>/stage-policies.json` (`StagePolicyStore`, the
+  roles-store pattern with a malformed file keeping the last good policy), edited through
+  `GET`/`PUT /api/discovery/track` from the Discovery page's new **Discovery track** panel, the
+  TUI's `d` screen and `autofactory track show|set`. `intake_new` ships disabled (one pass per 5
+  minutes, 1 per pass, 8 per UTC day, 8 in flight, 1 h minimum age) and `intake_repin` ships
+  enabled with `0 = unbounded` ceilings; the autonomy class seeds the re-pin switch once and is
+  audit-only afterwards.
+- The intake pass screens each candidate before admitting it: a refusal is terminal — logged in
+  `discovery_refusals`, audited `discovery.screened_out`, deleted from the queue, and returned as
+  `previously_refused` by the screen so the sweep never offers the identical card again. The
+  track panel shows the screened-out count and the last refused keys, and a waiting card shows
+  its `Intake: waiting — <reason>` line.
+- The legacy `[scheduler.intake]` table is split by kind into the two policies at startup, audited
+  `stage_policies.migrated`, and removed from `config.toml` (backup plus atomic line surgery),
+  guarded by a one-time `<state_dir>/stage-policies.migrated.json` marker. The live scheduler no
+  longer reads it.
+
 - The item detail pane hands one item to the resolver: `e` previews the exact case id, the live
   per-turn ceiling and every refusal (a running turn, an unanswered gate, a terminal item, the
   resolver switch), then parks the item and opens the `operator:<item_id>` case in one

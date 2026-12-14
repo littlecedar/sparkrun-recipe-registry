@@ -708,6 +708,65 @@ class FactoryTui(App[None]):
     def open_limits(self) -> None:
         self._fresh_limits_then_push()
 
+    def open_discovery_track(self) -> None:
+        self._fresh_track_then_push()
+
+    @work(thread=True, exclusive=True, group="control")
+    def _fresh_track_then_push(self) -> None:
+        try:
+            payload = self.client.request("GET", "/api/discovery/track")
+        except CLIError as exc:
+            self._ui(self._push_track, None, str(exc.detail or exc))
+            return
+        self._ui(self._succeed, "track")
+        self._ui(self._push_track, payload, "")
+
+    def _push_track(self, payload: dict[str, Any] | None, error: str) -> None:
+        if not self.is_running:
+            return
+        screen = next(
+            (row for row in self.screen_stack if isinstance(row, DiscoveryScreen)),
+            None,
+        )
+        if screen is not None:
+            if payload is not None:
+                screen.apply(payload)
+            return
+        self.push_screen(DiscoveryScreen(payload, error=error))
+
+    @work(thread=True, exclusive=True, group="track-save")
+    def save_track(
+        self,
+        policies: dict[str, dict[str, Any]],
+        scout: dict[str, Any] | None,
+        sink: Callable[[dict[str, Any] | None, CLIError | None], None],
+    ) -> None:
+        """One worker: every edited intake stage, then the scout row, then a fresh read.
+
+        One worker keeps the surfaces from racing: a second save could otherwise
+        apply an older track payload over a newer one.
+        """
+        try:
+            payload: dict[str, Any] | None = None
+            for stage in sorted(policies):
+                payload = self.client.request(
+                    "PUT",
+                    "/api/discovery/track",
+                    body={"actor": "tui", "stage": stage, "policy": policies[stage]},
+                )
+            if scout is not None:
+                self.client.request(
+                    "POST",
+                    "/api/scheduled-tasks/update",
+                    body={"name": "discovery", "actor": "tui", **scout},
+                )
+                payload = self.client.request("GET", "/api/discovery/track")
+        except CLIError as exc:
+            self._ui(sink, None, exc)
+            return
+        self._ui(self._succeed, "track")
+        self._ui(sink, payload, None)
+
     def open_budgets(self) -> None:
         self._fresh_budget_then_push()
 
@@ -859,6 +918,7 @@ class QueueScreen(Screen[None]):
         Binding("m", "roles", "Roles"),
         Binding("a", "autonomy", "Autonomy"),
         Binding("e", "evict", "Evict to resolver"),
+        Binding("d", "discovery_track", "Discovery track"),
     ]
 
     def __init__(self) -> None:
@@ -1053,6 +1113,10 @@ class QueueScreen(Screen[None]):
     def action_autonomy(self) -> None:
         self.note = ""
         self.app.fetch_autonomy()
+
+    def action_discovery_track(self) -> None:
+        self.note = ""
+        self.app.open_discovery_track()
 
     def action_open_log(self) -> None:
         item_id = self.current_item_id()
@@ -1897,6 +1961,270 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         self.error_text = ""
         self.render_rows()
         self._update_status()
+
+    def action_close(self) -> None:
+        self.dismiss(deepcopy(self.doc))
+
+
+class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
+    """The three discovery stages: one row each, one policy write on save.
+
+    ``t`` toggles the selected stage, ``e`` edits its cadence (``min_interval_s``
+    for an intake stage; the scout's interval or fixed hour), ``s`` saves every
+    edited stage through the same API the web page and the CLI use. With no
+    payload (the API unreachable) the screen is read-only and says so.
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("t", "toggle", "On/off"),
+        Binding("e", "edit", "Cadence", show=False),
+        Binding("s", "save", "Save"),
+        Binding("r", "refresh", "Refresh", show=False),
+    ]
+
+    def __init__(self, payload: dict[str, Any] | None, *, error: str = "") -> None:
+        super().__init__()
+        self.payload: dict[str, Any] = {}
+        self.doc: dict[str, dict[str, Any]] = {}
+        self.dirty: set[str] = set()
+        self.message = ""
+        self.error_text = error
+        self._editing = ""
+        if payload is not None:
+            self.apply(payload)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="track-box", classes="box"):
+            yield Static(self.head_text(), id="track-head")
+            yield DataTable(id="track-table")
+            yield Input(
+                placeholder="cadence for the selected stage; enter applies",
+                id="track-input",
+            )
+            yield Static(id="track-status")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        table.cursor_type = "row"
+        table.clear(columns=True)
+        table.add_column("Stage", key="stage")
+        table.add_column("Enabled", key="enabled")
+        table.add_column("Cadence", key="cadence")
+        table.add_column("Last pass", key="last")
+        table.add_column("Depth", key="depth")
+        self.render_rows()
+        self._update_status()
+        table.focus()
+
+    # ---- document helpers ----
+    def head_text(self) -> Text:
+        text = Text("Discovery track: scout + two intake stages", style="bold")
+        text.append(f" · {clean(self.payload.get('file') or 'code defaults', 120)}\n", style="dim")
+        text.append(
+            "t toggles the selected stage; e edits its cadence; s saves every edit. "
+            "The scout row is the scheduled discovery task; the intake stages run on "
+            "the scheduler tick.",
+            style="dim",
+        )
+        return text
+
+    def stage_at_cursor(self) -> dict[str, Any] | None:
+        table = self.query_one(DataTable)
+        index = table.cursor_row
+        stages = self.payload.get("stages") or []
+        if 0 <= index < len(stages):
+            return stages[index]
+        return None
+
+    def apply(self, payload: dict[str, Any]) -> None:
+        self.payload = payload
+        self.error_text = str(payload.get("file_error") or "")
+        self.doc = {}
+        for stage in payload.get("stages") or []:
+            name = str(stage.get("stage"))
+            if stage.get("driver") == "scheduled":
+                self.doc[name] = {
+                    "enabled": bool(stage.get("enabled")),
+                    "interval_s": int(stage.get("interval_s") or 0),
+                    "at_hour": str(stage.get("at_hour") or ""),
+                }
+            else:
+                self.doc[name] = {
+                    "enabled": bool(stage.get("enabled")),
+                    "min_interval_s": float(stage.get("min_interval_s") or 0),
+                    "per_tick": int(stage.get("per_tick") or 0),
+                    "per_day": int(stage.get("per_day") or 0),
+                    "max_in_flight": int(stage.get("max_in_flight") or 0),
+                    "min_age_s": float(stage.get("min_age_s") or 0),
+                    "kinds": list(stage.get("kinds") or []),
+                }
+        self.dirty.clear()
+        self.render_rows()
+        self._update_status()
+
+    def _cadence_text(self, name: str, row: dict[str, Any]) -> str:
+        if name == "scout":
+            if row.get("at_hour"):
+                return f"daily {row['at_hour']}"
+            return f"every {int(row.get('interval_s') or 0)} s"
+        every = float(row.get("min_interval_s") or 0)
+        return "every tick" if every <= 0 else f"every {every:g} s"
+
+    def _cadence_value(self, name: str, row: dict[str, Any]) -> str:
+        if name == "scout":
+            if row.get("at_hour"):
+                return str(row["at_hour"])
+            return str(int(row.get("interval_s") or 0))
+        return f"{float(row.get('min_interval_s') or 0):g}"
+
+    # ---- rendering ----
+    def render_rows(self) -> None:
+        if not self.query(DataTable) or not self.query("#track-head"):
+            return
+        table = self.query_one(DataTable)
+        selected = table.cursor_row
+        table.clear()
+        for stage in self.payload.get("stages") or []:
+            name = str(stage.get("stage"))
+            row = self.doc.get(name) or {}
+            table.add_row(
+                Text(clean(name, 20)),
+                Text("on" if row.get("enabled") else "off"),
+                Text(self._cadence_text(name, row)),
+                Text(
+                    f"{clean(stage.get('last_finished_at') or 'never', 30)} "
+                    f"{clean(stage.get('last_outcome') or '-', 12)}"
+                ),
+                Text(str(stage.get("depth") or 0), justify="right"),
+                key=name,
+            )
+        if table.row_count:
+            table.move_cursor(row=min(selected, table.row_count - 1))
+        self.query_one("#track-head", Static).update(self.head_text())
+
+    def _update_status(self) -> None:
+        # Same pre-compose window as render_rows: __init__ applies a payload
+        # before the widgets exist, so a status write must wait for compose.
+        if not self.query("#track-status"):
+            return
+        status = self.query_one("#track-status", Static)
+        if self.error_text:
+            prefix = "read-only: " if not self.payload else ""
+            status.update(Text(clean(prefix + self.error_text, 300), style="bold red"))
+        elif not self.payload:
+            status.update(Text("read-only: the daemon did not answer", style="bold red"))
+        elif self.message:
+            status.update(Text(clean(self.message, 200), style="green"))
+        else:
+            status.update(Text("t toggle · e cadence · s save · r refresh", style="dim"))
+
+    # ---- actions ----
+    def action_toggle(self) -> None:
+        stage = self.stage_at_cursor()
+        if stage is None or not self.payload:
+            return
+        name = str(stage.get("stage"))
+        row = self.doc.get(name) or {}
+        row["enabled"] = not bool(row.get("enabled"))
+        self.doc[name] = row
+        self.dirty.add(name)
+        self.message = ""
+        self.render_rows()
+        self._update_status()
+
+    def action_edit(self) -> None:
+        stage = self.stage_at_cursor()
+        if stage is None or not self.payload:
+            return
+        self._editing = str(stage.get("stage"))
+        row = self.doc.get(self._editing) or {}
+        box = self.query_one("#track-input", Input)
+        box.value = self._cadence_value(self._editing, row)
+        box.focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        name = self._editing
+        row = self.doc.get(name)
+        if not name or row is None:
+            return
+        try:
+            if name == "scout" and row.get("at_hour"):
+                value = event.value.strip()
+                if not value:
+                    raise ValueError("enter HH:MM")
+                row["at_hour"] = value
+            elif name == "scout":
+                interval = int(event.value)
+                if interval < 60:
+                    raise ValueError("the interval must be at least 60 seconds")
+                row["interval_s"] = interval
+            else:
+                number = float(event.value)
+                if number < 0:
+                    raise ValueError("the interval must be 0 or more")
+                row["min_interval_s"] = number
+        except ValueError as exc:
+            self.error_text = f"cadence: {exc}"
+            self._update_status()
+            return
+        self.doc[name] = row
+        self.dirty.add(name)
+        self.message = ""
+        self.error_text = ""
+        self.query_one(DataTable).focus()
+        self.render_rows()
+        self._update_status()
+
+    def action_save(self) -> None:
+        if not self.payload:
+            return
+        if not self.dirty:
+            self.message = "Nothing to save."
+            self._update_status()
+            return
+        self.message = "Saving…"
+        self.error_text = ""
+        self._update_status()
+        policies: dict[str, dict[str, Any]] = {}
+        scout: dict[str, Any] | None = None
+        for name in sorted(self.dirty):
+            row = self.doc.get(name) or {}
+            if name == "scout":
+                scout = {"enabled": bool(row.get("enabled"))}
+                if row.get("at_hour"):
+                    scout["at_hour"] = str(row["at_hour"])
+                else:
+                    scout["interval_s"] = int(row.get("interval_s") or 0)
+            else:
+                policies[name] = self._policy(name, row)
+        self.app.save_track(policies, scout, self._saved)
+
+    def _policy(self, name: str, row: dict[str, Any]) -> dict[str, Any]:
+        policy: dict[str, Any] = {
+            key: row[key]
+            for key in ("enabled", "min_interval_s", "per_tick", "per_day", "max_in_flight")
+            if key in row
+        }
+        if name == "intake_new":
+            policy["min_age_s"] = row.get("min_age_s", 0)
+            policy["kinds"] = list(row.get("kinds") or [])
+        return policy
+
+    def _saved(self, payload: dict[str, Any] | None, exc: CLIError | None) -> None:
+        if exc is not None:
+            self.error_text = f"Error: {clean(exc.detail or str(exc), 300)}"
+            self.message = ""
+            self._update_status()
+            return
+        assert payload is not None
+        self.message = "Saved."
+        self.apply(payload)
+
+    def action_refresh(self) -> None:
+        self.message = ""
+        self.app.open_discovery_track()
 
     def action_close(self) -> None:
         self.dismiss(deepcopy(self.doc))

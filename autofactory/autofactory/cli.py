@@ -219,6 +219,33 @@ def _apply_role_set(document: dict[str, Any], assignment: str) -> None:
         )
 
 
+def _print_track(view: dict[str, Any]) -> None:
+    if view.get("file_error"):
+        print(f"policy file problem: {view['file_error']}")
+    print(f"policy file: {view.get('file') or 'not configured (code defaults)'}")
+    for stage in view.get("stages") or []:
+        name = str(stage.get("stage"))
+        enabled = "on" if stage.get("enabled") else "off"
+        if stage.get("driver") == "scheduled":
+            cadence = (
+                f"daily at {stage['at_hour']}"
+                if stage.get("at_hour")
+                else f"every {stage.get('interval_s')} s"
+            )
+        else:
+            every = float(stage.get("min_interval_s") or 0)
+            cadence = "every tick" if every <= 0 else f"every {every:g} s"
+        print(
+            f"{name:<13} {enabled:<3} {cadence:<18} "
+            f"last {stage.get('last_finished_at') or 'never'} "
+            f"{stage.get('last_outcome') or '-'} depth {stage.get('depth', 0)}"
+        )
+    if view.get("screened_out"):
+        print(f"screened out: {view['screened_out']}")
+        for row in view.get("refused") or []:
+            print(f"  {row.get('key')} — {row.get('reason')} ({row.get('at')})")
+
+
 def _print_roles(view: dict[str, Any]) -> None:
     if view.get("file_error"):
         print(f"roles file problem: {view['file_error']}")
@@ -623,6 +650,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_roles.add_argument("--actor", default="cli")
     p_roles.add_argument(
+        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS,
+        help="Emit raw JSON output",
+    )
+
+    # track (the discovery-track stage policies; the scout keeps `scheduled set`)
+    p_trk = sub.add_parser("track", help="Show or set the discovery-track stage policies")
+    trk_sub = p_trk.add_subparsers(dest="trk_cmd", required=True)
+    p_trk_show = trk_sub.add_parser("show", help="Show the three discovery stages")
+    p_trk_show.add_argument(
+        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS,
+        help="Emit raw JSON output",
+    )
+    p_trk_set = trk_sub.add_parser("set", help="Set one intake stage's policy")
+    p_trk_set.add_argument("stage", choices=["intake_new", "intake_repin"])
+    p_trk_set.add_argument(
+        "--enabled", dest="enabled", action="store_true", default=None,
+        help="Run the stage's tick pass",
+    )
+    p_trk_set.add_argument(
+        "--no-enabled", dest="enabled", action="store_false",
+        help="Stop the stage's tick pass",
+    )
+    p_trk_set.add_argument(
+        "--min-interval-s", type=float, default=None,
+        help="Seconds between passes (0 = every tick)",
+    )
+    p_trk_set.add_argument("--per-tick", type=int, default=None)
+    p_trk_set.add_argument("--per-day", type=int, default=None)
+    p_trk_set.add_argument("--max-in-flight", type=int, default=None)
+    p_trk_set.add_argument("--min-age-s", type=float, default=None)
+    p_trk_set.add_argument(
+        "--kinds", default=None,
+        help="Comma list for intake_new: model,runtime,combo",
+    )
+    p_trk_set.add_argument("--actor", default="cli")
+    p_trk_set.add_argument(
         "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS,
         help="Emit raw JSON output",
     )
@@ -1788,6 +1851,7 @@ def main(argv: list[str] | None = None) -> int:
                 health_provider=runtime.health_snapshot_cached,
                 state_dir=Path(cfg.app.paths.state_dir),
                 schedules_dir=Path(cfg.app.source_path).parent,
+                stage_policies=runtime.stage_policies,
                 time_zone=str(cfg.app.scheduler.time_zone),
                 budget_store=runtime.budget_store,
                 roles_store=runtime.roles_store,
@@ -2066,6 +2130,46 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(data, as_json=True)
             else:
                 _print_roles(data)
+            return 0
+
+        if args.cmd == "track":
+            if args.trk_cmd == "show":
+                data = client.request("GET", "/api/discovery/track")
+                if args.as_json:
+                    _emit(data, as_json=True)
+                else:
+                    _print_track(data)
+                return 0
+            policy: dict[str, Any] = {}
+            for key, value in (
+                ("enabled", args.enabled),
+                ("min_interval_s", args.min_interval_s),
+                ("per_tick", args.per_tick),
+                ("per_day", args.per_day),
+                ("max_in_flight", args.max_in_flight),
+                ("min_age_s", args.min_age_s),
+            ):
+                if value is not None:
+                    policy[key] = value
+            if args.kinds is not None:
+                if args.stage != "intake_new":
+                    raise CLIError(
+                        "--kinds applies to intake_new; intake_repin promotes only re-pin cards"
+                    )
+                policy["kinds"] = [
+                    kind.strip() for kind in args.kinds.split(",") if kind.strip()
+                ]
+            if not policy:
+                raise CLIError("nothing to set; pass --enabled/--no-enabled or a value flag")
+            data = client.request(
+                "PUT",
+                "/api/discovery/track",
+                body={"actor": args.actor, "stage": args.stage, "policy": policy},
+            )
+            if args.as_json:
+                _emit(data, as_json=True)
+            else:
+                _print_track(data)
             return 0
 
         if args.cmd == "scheduler":

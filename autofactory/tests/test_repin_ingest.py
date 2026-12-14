@@ -598,11 +598,10 @@ class SchedulerWiringTests(unittest.TestCase):
         self.assertEqual(self.db.get_item("item-wire").stage, Stage.FIT_ASSESSMENT)
         self.assertEqual(self.db.get_item("item-wire-2").stage, Stage.FIT_ASSESSMENT)
 
-    def test_tick_promotes_only_when_the_class_is_on(self) -> None:
+    def test_tick_never_reads_the_autonomy_class(self) -> None:
+        # The class seeds the store once, at creation; a scheduler without a store
+        # source runs the shipped default, so flipping the class changes nothing.
         self.store.update_class("repin", False)
-        self.scheduler.tick()
-        self.assertEqual(self.db.get_item("item-wire").stage, Stage.INTAKE_REPIN)
-        self.store.update_class("repin", True)
         self.scheduler.tick()
         self.assertEqual(self.db.get_item("item-wire").stage, Stage.FIT_ASSESSMENT)
 

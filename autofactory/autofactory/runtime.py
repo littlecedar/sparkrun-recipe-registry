@@ -40,6 +40,7 @@ from autofactory.config import (
     RepoSyncConfig,
     SelfDeployConfig,
     TroubleshootingConfig,
+    remove_config_section,
 )
 from autofactory.containerbuild import (
     DEFAULT_ORG,
@@ -67,10 +68,23 @@ from autofactory.fleet import (
 )
 from autofactory.leases import LeaseManager, StaleLeaseReapReport
 from autofactory.identity import code_identity, remote_branch_tip
+from autofactory.intake import IntakePolicy
 from autofactory.limits import MAX_LIMIT, CapsView
+from autofactory.repin import DEFAULT_REPIN_LIMITS
 from autofactory.roles import ROLE_FILE_NAME, RolesStore
+from autofactory.stagepolicy import (
+    STAGE_POLICY_FILE_NAME,
+    STAGE_POLICY_MARKER_FILE_NAME,
+    StagePolicyStore,
+)
 from autofactory.scheduled import ScheduledContext, ScheduledTaskRunner
 from autofactory.scheduler import FactoryScheduler, list_open_pull_requests
+from autofactory.trackpolicy import (
+    RepinPolicy,
+    TrackPolicies,
+    policy_document,
+    split_legacy_intake,
+)
 from autofactory import budgets as budgets_mod
 from autofactory.budgets import BUDGET_FILE_NAME, BudgetStore
 from autofactory.models import (
@@ -654,6 +668,7 @@ class FactoryRuntime:
     # Tick-driven board snapshot builder, set by the ASGI entrypoint.
     _board_builder: Callable[[], Any] | None = field(init=False, default=None)
     roles_store: RolesStore = field(init=False)
+    stage_policies: StagePolicyStore = field(init=False)
     budget_store: BudgetStore = field(init=False)
     _last_budget_revision: int = field(init=False, default=-1)
 
@@ -737,6 +752,11 @@ class FactoryRuntime:
             Path(self.cfg.app.paths.state_dir) / GATE_AUTONOMY_FILE_NAME,
             defaults=getattr(gates_cfg, "auto_approve", None) or default_auto_approve(),
         )
+        self.stage_policies = StagePolicyStore(
+            Path(self.cfg.app.paths.state_dir) / STAGE_POLICY_FILE_NAME,
+            audit=self._audit_stage_policy,
+        )
+        self._seed_stage_policies()
         self.scheduler = FactoryScheduler(
             self.db,
             stage_handlers=handlers,
@@ -780,7 +800,7 @@ class FactoryRuntime:
             ),
             autonomy_store=self._autonomy_store,
             spend_store=self.budget_store,
-            intake=getattr(scheduler_cfg, "intake", None),
+            track_policies=self.stage_policies.policies,
             repin_limits=getattr(scheduler_cfg, "repin", None),
             retest_allowance_fn=lambda: int(
                 self.budget_store.retest_allowance()["value"]
@@ -853,6 +873,75 @@ class FactoryRuntime:
 
     def _audit_budget(self, event: str, payload: dict[str, Any]) -> None:
         self.db.append_event("budget", "document", event, actor="runtime", payload=payload)
+
+    def _audit_stage_policy(self, event: str, actor: str, payload: dict[str, Any]) -> None:
+        self.db.append_event("stage_policies", "document", event, actor=actor, payload=payload)
+
+    def _seed_stage_policies(self) -> None:
+        """Create the policy file once, then migrate the legacy intake table into it.
+
+        The re-pin switch is seeded from the resolved autonomy class at first
+        creation only; afterwards the class is audit-only and the store is the
+        live authority. A legacy ``[scheduler.intake]`` table is split by kind
+        and removed from config.toml, guarded by a one-time marker.
+        """
+        scheduler_cfg = self.cfg.app.scheduler
+        enabled = True
+        try:
+            enabled = bool(self._autonomy_store.resolve_classes().get(repin.REPIN_CLASS, True))
+        except Exception:  # noqa: BLE001 - an unreadable class keeps the fresh-install default
+            enabled = True
+        seed = TrackPolicies(
+            intake_new=IntakePolicy(),
+            intake_repin=RepinPolicy(
+                enabled=enabled,
+                limits=getattr(scheduler_cfg, "repin", None) or DEFAULT_REPIN_LIMITS,
+            ),
+        )
+        self.stage_policies.ensure_seed(policy_document(seed), actor="startup")
+        legacy = getattr(scheduler_cfg, "legacy_intake", None)
+        if legacy is not None:
+            self._migrate_legacy_intake(legacy, seed)
+
+    def _migrate_legacy_intake(self, legacy: IntakePolicy, seed: TrackPolicies) -> None:
+        log = logging.getLogger(__name__)
+        marker = Path(self.cfg.app.paths.state_dir) / STAGE_POLICY_MARKER_FILE_NAME
+        if marker.exists():
+            log.warning(
+                "config.toml still carries [scheduler.intake], but the stage-policy "
+                "migration already ran; the table is ignored"
+            )
+            return
+        migrated = split_legacy_intake(legacy, seed)
+        before = self.stage_policies.report()["policies"]
+        after = policy_document(migrated)
+        self.stage_policies.write(after, actor="startup:migration")
+        self.db.append_event(
+            "stage_policies",
+            "document",
+            "stage_policies.migrated",
+            actor="startup:migration",
+            payload={"before": before, "after": after},
+        )
+        removed = remove_config_section(Path(self.cfg.app.source_path), "scheduler.intake")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
+            json.dumps(
+                {
+                    "at": utc_now_iso(),
+                    "config": str(self.cfg.app.source_path),
+                    "removed": removed,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        log.info(
+            "migrated [scheduler.intake] into %s (%s)",
+            self.stage_policies.path,
+            "removed from config.toml" if removed else "section already absent",
+        )
+
 
     def _item_budget_defaults(self, track: str) -> dict[str, Any]:
         """A new card's pair and the level that supplied it, read live."""

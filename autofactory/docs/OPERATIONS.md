@@ -534,14 +534,41 @@ already deployed, on that up-to-date `--apply` (`resume: cleared the deploy's le
 so an aborted deploy never strands the factory paused. A pause set by any other actor — a person,
 the TUI, the queue viewer — is never lifted: the deploy leaves it in force and says so.
 
-The same machinery runs Discovery hourly (`discovery`, 1800 s timeout, due at startup). It is the
-**single Discovery driver**: its handler calls the runtime's forced `maybe_scheduled_discovery` and
-blocks, so the task claim prevents a second sweep and the outcome carries the discovered count or the
-failure reason. A failure (including a budget-stop skip) is recorded and retried on the capped
-backoff, never silently skipped. `[scheduler] discovery_interval_s` is accepted but no longer
-consulted; the background maintenance hook no longer calls discovery, so the config cannot start a
-second driver. Disabling the task stops Discovery; re-enable it here or run one sweep from the
-Discovery page.
+The same machinery runs the Discovery track's **scout** stage (`discovery`, 1800 s timeout, due at
+startup). It is the **single Discovery driver**: its handler calls the runtime's forced
+`maybe_scheduled_discovery` and blocks, so the task claim prevents a second sweep and the outcome
+carries the discovered count or the failure reason. A failure (including a budget-stop skip) is
+recorded and retried on the capped backoff, never silently skipped. `[scheduler] discovery_interval_s`
+is accepted but no longer consulted; the background maintenance hook no longer calls discovery, so
+the config cannot start a second driver. Disabling the task stops the sweep; re-enable it here or run
+one sweep from the Discovery page.
+
+The other two stages, `intake_new` and `intake_repin`, are tick-driven and have **no scheduled row**.
+Their live settings are one operator document, `<state_dir>/stage-policies.json`, read by the
+scheduler on every tick:
+
+```bash
+autofactory track show                      # the three stages, cadence, last pass, depth, refusals
+autofactory track set intake_new --enabled --per-tick 2 --per-day 8
+autofactory track set intake_repin --no-enabled
+autofactory scheduled set discovery --at-hour 02:00   # the scout's schedule
+```
+
+The Discovery page's **Discovery track** panel and the TUI's `d` screen edit the same document
+through `GET`/`PUT /api/discovery/track`; the scout row is edited as the scheduled task, not through
+that API. `intake_new` ships disabled (one pass per 5 minutes at most, 1 per pass, 8 per UTC day, 8
+in flight, cards at least an hour old, kinds model/runtime/combo); `intake_repin` ships enabled with
+`0 = unbounded` ceilings. A malformed policy file keeps the last good document in force and refuses
+edits until repaired; the panel shows the parse error. Screening refusals are terminal: the card is
+logged in `discovery_refusals` (the panel lists the count and the last keys), deleted, and the sweep
+never offers the identical card again.
+
+A host upgrading with a legacy `[scheduler.intake]` table gets it split by kind into the two policies
+on the first start (`intake_new` for model/runtime/combo, `intake_repin` for repin; the table's
+`enabled` applies only to the stages its kinds selected), audited `stage_policies.migrated`, and the
+section is removed from `config.toml` with a `config.toml.bak-stage-policies` backup. The one-time
+marker is `<state_dir>/stage-policies.migrated.json`; a table re-added after that is ignored and
+logged. The key stops being accepted in the next release.
 
 ## 6c. Garbage collection (`gc-sweep`)
 

@@ -2154,6 +2154,16 @@ def _render_discovery(
         for source in payload.get("sources", [])
         if isinstance(source, dict)
     ]
+    try:
+        track = _discovery_track_view(_call("GET", "/api/discovery/track"))
+    except BoardAPIError as exc:
+        track = {
+            "stages": [],
+            "file": "",
+            "file_error": str(exc.detail),
+            "screened_out": 0,
+            "refused": [],
+        }
     return _render(
         request,
         "discovery.html",
@@ -2161,6 +2171,7 @@ def _render_discovery(
         status=status,
         form=form,
         api_error=api_error,
+        track=track,
         discovery_sources=sources,
         source_cap=discovery_sources.MAX_SOURCES,
         source_file_error=str(payload.get("file_error") or ""),
@@ -2170,6 +2181,84 @@ def _render_discovery(
         source_kind=source_kind if source_kind in discovery_sources.KINDS else "url",
         source_value=source_value,
     )
+
+
+_TRACK_LABELS = {
+    "scout": "Scout · discovery sweep",
+    "intake_new": "Intake · new candidates",
+    "intake_repin": "Intake · re-pins",
+}
+
+
+def _discovery_track_view(payload: dict[str, Any]) -> dict[str, Any]:
+    """The three stage cards: cadence, last pass, depth, and the refusal log."""
+    stages = []
+    for stage in payload.get("stages") or []:
+        outcome = str(stage.get("last_outcome") or "")
+        word, tone = OUTCOME_WORDS.get(
+            outcome, (outcome.replace("_", " ").title() or "Not run yet", "")
+        )
+        if stage.get("driver") == "scheduled":
+            cadence = (
+                f"daily at {stage.get('at_hour')} local"
+                if stage.get("at_hour")
+                else _scheduled_cadence(stage.get("interval_s") or 0)
+            )
+            next_run = _scheduled_next_run(float(stage.get("next_run_at") or 0))
+        else:
+            every = float(stage.get("min_interval_s") or 0)
+            cadence = (
+                "every scheduler tick"
+                if every <= 0
+                else _scheduled_cadence(int(every))
+            )
+            next_run = "on the next due tick"
+        stages.append(
+            {
+                **stage,
+                "label": _TRACK_LABELS.get(str(stage.get("stage")), stage.get("stage")),
+                "cadence": cadence,
+                "next_run": next_run,
+                "last_run": _scheduled_stamp(
+                    stage.get("last_finished_at") or stage.get("last_started_at")
+                ),
+                "outcome_word": word,
+                "outcome_tone": tone,
+                "detail": str(stage.get("last_detail") or ""),
+                "kinds": list(stage.get("kinds") or []),
+            }
+        )
+    refused = [
+        {**row, "at_display": _fmt_ts(row.get("at"))}
+        for row in payload.get("refused") or []
+        if isinstance(row, dict)
+    ]
+    return {
+        "stages": stages,
+        "file": str(payload.get("file") or ""),
+        "file_error": str(payload.get("file_error") or ""),
+        "screened_out": int(payload.get("screened_out") or 0),
+        "refused": refused,
+    }
+
+
+def discovery_track_update(request):
+    """Save one intake stage's policy through the one API the three surfaces share."""
+    if request.method != "POST":
+        return redirect("board_discovery")
+    form = forms.DiscoveryTrackForm(request.POST)
+    if not form.is_valid():
+        return _render_discovery(request, status=400, api_error=_form_error(form))
+    body = {
+        "actor": "web-ui",
+        "stage": form.cleaned_data["stage"],
+        "policy": form.policy(),
+    }
+    try:
+        _call("PUT", "/api/discovery/track", body)
+    except BoardAPIError as exc:
+        return _render_discovery(request, status=exc.status, api_error=exc.detail)
+    return redirect("board_discovery")
 
 
 def discovery_page(request):
@@ -3021,6 +3110,7 @@ OUTCOME_WORDS = {
     "unknown": ("Unknown", "warn"),
     "failed": ("Failed", "err"),
     "timed_out": ("Timed out", "err"),
+    "refused": ("Refused", "warn"),
 }
 
 
@@ -3097,6 +3187,7 @@ def _render_scheduled(request: HttpRequest, *, status: int = 200, api_error: str
                 "outcome_word": word,
                 "outcome_tone": tone,
                 "detail": str(task.get("last_detail") or ""),
+                "scout": task.get("name") == "discovery",
             }
         )
     return _render(
