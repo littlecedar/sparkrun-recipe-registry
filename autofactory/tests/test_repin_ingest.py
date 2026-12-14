@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from autofactory.db import FactoryDB
-from autofactory.models import ItemKind, ItemStatus, Stage
+from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, RunnerKind, Stage
 from autofactory.pipeline.updates import land_findings
 from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
 from autofactory.repin_ingest import promote_repin_discovery
@@ -58,7 +58,14 @@ class IngestTests(unittest.TestCase):
                 },
                 "evidence": [{"as_of": as_of}],
             },
-            "repin": {"pin": {"field": "container", "from": OLD_REF, "to": new}},
+            "repin": {
+                "pin": {"field": "container", "from": OLD_REF, "to": new},
+                "trigger": {
+                    "kind": "improvement",
+                    "ref": "receipt-baseline",
+                    "reason": "the paired cell is expected to clear the threshold",
+                },
+            },
         }
         if preparation:
             spec["repin"] = {"preparation": preparation}
@@ -89,6 +96,7 @@ class IngestTests(unittest.TestCase):
         validator=None,
         limits=None,
         budget=BUDGET,
+        retest_allowance: int | None = None,
     ):
         return promote_repin_discovery(
             self.db,
@@ -98,6 +106,7 @@ class IngestTests(unittest.TestCase):
             recipe_validator=validator,
             limits=limits,
             budget=budget,
+            retest_allowance=retest_allowance,
             now=now,
         )
 
@@ -127,7 +136,7 @@ class IngestTests(unittest.TestCase):
             [row["item_id"] for row in report["promoted"]],
             ["item-old", "item-mid", "item-new"],
         )
-        self.assertEqual(report["linked"], [])
+        self.assertNotIn("linked", report)
         self.assertTrue(report["limits"]["budget_driven"])
         self.assertIsNone(report["limits"]["per_day"]["value"])
         self.assertEqual(self.db.get_item("item-old").stage, Stage.FIT_ASSESSMENT)
@@ -280,70 +289,107 @@ class IngestTests(unittest.TestCase):
         report = self._promote()
         self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-legacy"])
 
-    def test_cards_on_one_pin_promote_as_one_measurement_and_links(self) -> None:
+    def test_cards_on_one_pin_each_get_their_own_promotion(self) -> None:
         (self.repo / "recipes" / "qwen4" / "c.yaml").write_text("model: org/m\n")
         self._card("item-aaaa", recipe="recipes/qwen4/a.yaml")
         self._card("item-bbbb", recipe="recipes/qwen4/b.yaml", created_at="2026-12-02T00:00:00Z")
         self._card("item-cccc", recipe="recipes/qwen4/c.yaml", created_at="2026-12-03T00:00:00Z")
         report = self._promote()
-        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-aaaa"])
+        # No card inherits another card's boot: every card is its own measurement.
         self.assertEqual(
-            [(row["item_id"], row["owner"]) for row in report["linked"]],
-            [("item-bbbb", "item-aaaa"), ("item-cccc", "item-aaaa")],
+            [row["item_id"] for row in report["promoted"]],
+            ["item-aaaa", "item-bbbb", "item-cccc"],
         )
-        owner = self.db.get_item("item-aaaa")
-        self.assertEqual(owner.spec["repin"]["group"]["members"], ["item-bbbb", "item-cccc"])
-        self.assertNotIn("owner", owner.spec["repin"]["group"])
-        recipes = [owner.recipe_path]
-        for link_id in ("item-bbbb", "item-cccc"):
-            link = self.db.get_item(link_id)
-            recipes.append(link.recipe_path)
-            self.assertEqual(link.stage, Stage.FIT_ASSESSMENT)
-            self.assertEqual(link.spec["repin"]["group"], {"owner": "item-aaaa", "pin": owner.spec["repin"]["pin"]})
-        # One recipe per card: each ships its own PR against the owner's receipts.
-        self.assertEqual(len(set(recipes)), 3)
-        self.assertEqual(len(self.db.list_recent_events(event_type="item.repin_promoted")), 1)
-        self.assertEqual(len(self.db.list_recent_events(event_type="item.repin_linked")), 2)
+        self.assertNotIn("linked", report)
+        for item_id in ("item-aaaa", "item-bbbb", "item-cccc"):
+            item = self.db.get_item(item_id)
+            self.assertEqual(item.stage, Stage.FIT_ASSESSMENT)
+            self.assertNotIn("group", item.spec["repin"])
+        self.assertEqual(len(self.db.list_recent_events(event_type="item.repin_promoted")), 3)
+        self.assertEqual(self.db.list_recent_events(event_type="item.repin_linked"), [])
 
-    def test_links_do_not_spend_the_measurement_budget(self) -> None:
+    def test_a_later_card_on_a_measured_pin_promotes_on_its_own(self) -> None:
         self._card("item-aaaa")
-        self._card("item-bbbb", recipe="recipes/qwen4/b.yaml")
         self._promote()
-        self._card("item-cccc", recipe="recipes/qwen4/a.yaml", new=NEW_B)
+        self._card("item-bbbb", recipe="recipes/qwen4/b.yaml")
         report = self._promote(now=NOW + 60)
-        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-cccc"])
+        self.assertEqual(
+            [row["item_id"] for row in report["promoted"]], ["item-bbbb"]
+        )
+        self.assertEqual(self.db.get_item("item-bbbb").stage, Stage.FIT_ASSESSMENT)
 
-    def test_a_card_on_a_different_pin_is_not_linked(self) -> None:
+    def test_a_card_on_a_different_pin_promotes_too(self) -> None:
         self._card("item-aaaa")
         self._card("item-bbbb", recipe="recipes/qwen4/b.yaml", new=NEW_B)
         report = self._promote()
         self.assertEqual(
             [row["item_id"] for row in report["promoted"]], ["item-aaaa", "item-bbbb"]
         )
-        self.assertEqual(report["linked"], [])
 
-    def test_a_later_card_links_to_the_live_measurement_owner(self) -> None:
-        self._card("item-aaaa")
-        self._promote()
-        self._card("item-bbbb", recipe="recipes/qwen4/b.yaml")
-        report = self._promote(now=NOW + 60)
+    def test_a_grouped_card_with_no_receipt_is_requeued_exactly_once(self) -> None:
+        self._card("item-owner")
+        source = self._card("item-grouped")
+        pin = source.spec["repin"]["pin"]
+        item = self.db.create_item(
+            item_id="item-grouped-inclusion",
+            kind=ItemKind.REPIN,
+            title="re-pin grouped",
+            recipe_path="recipes/qwen4/b.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            source="maintenance",
+            spec={
+                "updates": source.spec["updates"],
+                "repin": {"pin": pin, "group": {"owner": "item-owner", "pin": pin}},
+            },
+        )
+        # A ship gate opened before the link was removed is stale: the requeue
+        # voids it instead of deadlocking on a decision nobody can make.
+        gate = self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship",
+            details={"recommendation": "ship"},
+        )
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        report = self._promote()
+        self.assertEqual(report["requeued"], [item.id])
+        voided = self.db.get_gate(gate.id)
+        self.assertEqual(voided.status, GateStatus.REJECTED)
+        self.assertTrue(voided.details.get("voided"))
+        requeued = self.db.get_item(item.id)
+        self.assertEqual(requeued.stage, Stage.FIT_ASSESSMENT)
+        self.assertNotIn("group", requeued.spec["repin"])
+        self.assertEqual(requeued.spec["repin"]["former_group"]["owner"], "item-owner")
+        # The group is gone, so a second pass has nothing to requeue.
+        self.assertEqual(self._promote(now=NOW + 60)["requeued"], [])
+
+    def test_retest_budget_spent_refuses_a_second_boot_of_the_pin(self) -> None:
+        card = self._card("item-spent")
+        self.db.create_stage_run(
+            item_id=card.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+            actor="test",
+        )
+        report = self._promote(retest_allowance=1)
         self.assertEqual(report["promoted"], [])
-        self.assertEqual(
-            [(row["item_id"], row["owner"]) for row in report["linked"]],
-            [("item-bbbb", "item-aaaa")],
-        )
-        self.assertEqual(
-            self.db.get_item("item-bbbb").stage, Stage.FIT_ASSESSMENT
-        )
+        self.assertEqual(report["refused"][0]["code"], "retest_budget_spent")
+        refusal = self.db.get_item("item-spent").spec["repin"]["refusal"]
+        self.assertEqual(refusal["code"], "retest_budget_spent")
+        self.assertIn("levels.retest.per_item", refusal["detail"])
 
-    def test_a_linked_card_counts_no_fleet_capacity(self) -> None:
-        self._card("item-aaaa")
-        self._card("item-bbbb", recipe="recipes/qwen4/b.yaml")
-        self._promote()
-        # One measurement is in flight; the link rides it, so the cap still has a slot.
-        self._card("item-cccc", recipe="recipes/qwen4/a.yaml", new=NEW_B)
-        report = self._promote(now=NOW + 60)
-        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-cccc"])
+    def test_a_zero_allowance_refuses_the_first_boot(self) -> None:
+        self._card("item-fresh")
+        report = self._promote(retest_allowance=0)
+        self.assertEqual(report["promoted"], [])
+        self.assertEqual(report["refused"][0]["code"], "retest_budget_spent")
+
+    def test_a_nonzero_allowance_lets_a_fresh_card_through(self) -> None:
+        self._card("item-fresh")
+        report = self._promote(retest_allowance=1)
+        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-fresh"])
 
     def test_a_limits_override_admits_more_than_one_measurement_a_tick(self) -> None:
         self._card("item-aaaa")
@@ -395,10 +441,10 @@ class IngestTests(unittest.TestCase):
         row = report["refused"][0]
         self.assertEqual((row["ceiling"], row["value"], row["source"]), ("max_in_flight", 1, "default"))
 
-    def test_a_census_finding_lands_and_is_promoted(self) -> None:
+    def test_land_findings_carries_the_declaration_without_triggering(self) -> None:
         finding = {
-            "key": "k1",
-            "finding_id": "k1",
+            "key": "k-sec",
+            "finding_id": "k-sec",
             "check": "A",
             "check_class": "A:container-newer-release",
             "recipe_path": "recipes/qwen4/a.yaml",
@@ -406,7 +452,46 @@ class IngestTests(unittest.TestCase):
             "severity": "high",
             "evidence": {"pinned": OLD_REF, "observed": NEW_A, "as_of": "2026-12-09T00:00:00Z"},
             "proposed_change": {"field": "container", "from": OLD_REF, "to": NEW_A},
+            "security": {"cves": ["CVE-2024-1111"]},
             "reason": "newer digest",
+        }
+        landed = land_findings(self.db, [finding], report_run_id="r1", repo_dir=self.repo)
+        # A declared CVE widens a band; it never creates a proposal.
+        self.assertEqual(landed.landed, ())
+        self.assertEqual(landed.skipped[0]["reason"], "no trigger")
+        self.assertEqual(self.db.list_items(), [])
+
+    def test_a_feed_security_trigger_lands_a_repin_card(self) -> None:
+        finding = {
+            "key": "k-sec",
+            "finding_id": "k-sec",
+            "check": "A",
+            "check_class": "A:container-newer-release",
+            "recipe_path": "recipes/qwen4/a.yaml",
+            "update_kind": "pin",
+            "severity": "high",
+            "evidence": {"pinned": OLD_REF, "observed": NEW_A, "as_of": "2026-12-09T00:00:00Z"},
+            "proposed_change": {"field": "container", "from": OLD_REF, "to": NEW_A},
+            "security_trigger": {"cves": ["CVE-2024-1111"], "reason": "advisory feed"},
+            "reason": "security fix",
+        }
+        landed = land_findings(self.db, [finding], report_run_id="r1", repo_dir=self.repo)
+        item = self.db.get_item(landed.landed[0])
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "security")
+        self.assertEqual(item.spec["repin"]["trigger"]["ref"], ["CVE-2024-1111"])
+
+    def test_a_repair_finding_lands_and_is_promoted(self) -> None:
+        finding = {
+            "key": "k1",
+            "finding_id": "k1",
+            "check": "B",
+            "check_class": "B:model-unresolvable",
+            "recipe_path": "recipes/qwen4/a.yaml",
+            "update_kind": "pin",
+            "severity": "high",
+            "evidence": {"pinned": OLD_REF, "observed": NEW_A, "as_of": "2026-12-09T00:00:00Z"},
+            "proposed_change": {"field": "container", "from": OLD_REF, "to": NEW_A},
+            "reason": "the pinned ref no longer resolves",
         }
         landed = land_findings(self.db, [finding], report_run_id="r1", repo_dir=self.repo)
         report = self._promote()
@@ -414,6 +499,7 @@ class IngestTests(unittest.TestCase):
         item = self.db.get_item(landed.landed[0])
         self.assertEqual(item.stage, Stage.FIT_ASSESSMENT)
         self.assertEqual(item.spec["repin"]["pin"]["to"], NEW_A)
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "repair")
         self.assertEqual(item.spec["repin"]["promoted_by"], "repin-ingest")
 
 
@@ -450,7 +536,10 @@ class SchedulerWiringTests(unittest.TestCase):
             status=ItemStatus.QUEUED,
             spec={
                 "updates": {"severity": "high", "evidence": [{"as_of": "2026-12-01T00:00:00Z"}]},
-                "repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A}},
+                "repin": {
+                    "pin": {"field": "container", "from": OLD_REF, "to": NEW_A},
+                    "trigger": {"kind": "improvement", "ref": "receipt", "reason": "paired win"},
+                },
             },
         )
 
@@ -472,7 +561,10 @@ class SchedulerWiringTests(unittest.TestCase):
             status=ItemStatus.QUEUED,
             spec={
                 "updates": {"severity": "high", "evidence": [{"as_of": "2026-12-02T00:00:00Z"}]},
-                "repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A[:-2] + "0f"}},
+                "repin": {
+                    "pin": {"field": "container", "from": OLD_REF, "to": NEW_A[:-2] + "0f"},
+                    "trigger": {"kind": "improvement", "ref": "receipt", "reason": "paired win"},
+                },
             },
         )
         scheduler = FactoryScheduler(
@@ -490,6 +582,7 @@ class SchedulerWiringTests(unittest.TestCase):
         self.assertEqual(self.db.get_item("item-wire-2").stage, Stage.FIT_ASSESSMENT)
 
     def test_tick_promotes_only_when_the_class_is_on(self) -> None:
+        self.store.update_class("repin", False)
         self.scheduler.tick()
         self.assertEqual(self.db.get_item("item-wire").stage, Stage.DISCOVERY)
         self.store.update_class("repin", True)
@@ -503,6 +596,145 @@ class SchedulerWiringTests(unittest.TestCase):
         item = self.db.get_item("item-wire")
         self.assertEqual(item.stage, Stage.DISCOVERY)
         self.assertEqual(item.spec["repin"]["refusal"]["code"], "budget_exhausted")
+
+
+class ReconcileTests(unittest.TestCase):
+    """The policy applied to live cards: infer, ship, or retire, every disposition."""
+
+    DIGEST = "sha256:" + "e1" * 32
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.repo = Path(self._td.name)
+        (self.repo / "recipes" / "qwen4").mkdir(parents=True)
+        (self.repo / "recipes" / "qwen4" / "a.yaml").write_text("model: org/m\n")
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _card(self, item_id: str = "item-reconcile", *, stage: Stage = Stage.DISCOVERY,
+              status: ItemStatus = ItemStatus.QUEUED, trigger: dict | None = None):
+        spec: dict = {"repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A}}}
+        if trigger:
+            spec["repin"]["trigger"] = trigger
+        return self.db.create_item(
+            item_id=item_id,
+            kind=ItemKind.REPIN,
+            title="re-pin",
+            recipe_path="recipes/qwen4/a.yaml",
+            stage=stage,
+            status=status,
+            spec=spec,
+        )
+
+    def _receipt(self, item_id: str, **kwargs):
+        base = {
+            "item_id": item_id,
+            "recipe_path": "recipes/qwen4/a.yaml",
+            "hosts": ("n1",),
+            "boot_verdict": "healthy",
+            "receipt_dir": "/receipts/x",
+            "image_digest": self.DIGEST,
+        }
+        base.update(kwargs)
+        return self.db.create_receipt(**base)
+
+    def _measured_pair(self, item_id: str, candidate: float = 106.0) -> None:
+        baseline = self._receipt(
+            item_id, measured=True,
+            throughput={"cells": [{"concurrency": 1, "tg_ts_mean": 100.0, "samples": 3}]},
+        )
+        self._receipt(
+            item_id, measured=True,
+            throughput={
+                "cells": [{"concurrency": 1, "tg_ts_mean": candidate, "samples": 3}],
+                "paired_baseline": {
+                    "receipt_id": baseline.id, "design": "abba", "cell": 1,
+                    "tolerance_pct": 5.0,
+                },
+            },
+            quality={"axes": {"house": {"score": 0.75, "band": 0.70}}},
+        )
+        self._receipt(item_id, measured=False)
+
+    def test_dry_run_records_dispositions_and_writes_nothing(self) -> None:
+        self._card()
+        report = reconcile_untriaged(self.db, apply=False, now=NOW)
+        self.assertFalse(report["applied"])
+        self.assertEqual(report["dispositions"][0]["disposition"], "retired")
+        item = self.db.get_item("item-reconcile")
+        self.assertEqual(item.stage, Stage.DISCOVERY)
+        self.assertNotIn("outcome", item.spec["repin"])
+        self.assertEqual(self.db.list_recent_events(event_type="item.repin_not_required"), [])
+
+    def test_an_untriggered_queued_card_retires_with_its_code(self) -> None:
+        self._card()
+        report = reconcile_untriaged(self.db, apply=True, now=NOW)
+        self.assertEqual(report["dispositions"][0]["disposition"], "retired")
+        item = self.db.get_item("item-reconcile")
+        self.assertEqual(item.stage, Stage.RETIRED)
+        self.assertEqual(item.spec["repin"]["outcome"]["code"], "no_trigger")
+        events = self.db.list_recent_events(event_type="item.repin_not_required")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["code"], "no_trigger")
+
+    def test_an_inferred_six_percent_improvement_ships_a_gated_card(self) -> None:
+        item = self._card(stage=Stage.INCLUSION_ASSESSMENT, status=ItemStatus.RUNNING)
+        self._measured_pair(item.id)
+        gate = self.db.open_gate(
+            item.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"},
+            pause_item=True,
+        )
+        report = reconcile_untriaged(self.db, apply=True, now=NOW)
+        self.assertEqual(
+            [row["disposition"] for row in report["dispositions"]],
+            ["trigger_inferred", "ship"],
+        )
+        refreshed = self.db.get_item(item.id)
+        self.assertEqual(refreshed.spec["repin"]["trigger"]["kind"], "improvement")
+        self.assertIn("clears the 5%", refreshed.spec["repin"]["trigger"]["reason"])
+        note = refreshed.spec["repin"]["outcome"]["note"]
+        self.assertTrue(note.startswith("+6.00% at c1, above the 5% threshold"), note)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        self.assertEqual(self.db.get_gate(gate.id).details["recommendation"], "ship")
+        # A second tick re-reports the disposition without rewriting the card.
+        version = refreshed.version
+        second = reconcile_untriaged(self.db, apply=True, now=NOW + 60)
+        self.assertEqual(second["dispositions"][-1]["disposition"], "kept_measurement")
+        self.assertEqual(self.db.get_item(item.id).version, version)
+
+    def test_a_repair_card_is_left_to_measure(self) -> None:
+        finding = {
+            "key": "k-repair", "finding_id": "k-repair", "check": "B",
+            "check_class": "B:model-unresolvable", "recipe_path": "recipes/qwen4/a.yaml",
+            "update_kind": "pin", "severity": "high",
+            "evidence": {"pinned": OLD_REF, "observed": NEW_A, "as_of": "2026-12-09T00:00:00Z"},
+            "proposed_change": {"field": "container", "from": OLD_REF, "to": NEW_A},
+            "reason": "the pinned ref no longer resolves",
+        }
+        landed = land_findings(self.db, [finding], report_run_id="r1", repo_dir=self.repo)
+        report = reconcile_untriaged(self.db, apply=True, now=NOW)
+        self.assertEqual(report["dispositions"][0]["disposition"], "incomplete")
+        item = self.db.get_item(landed.landed[0])
+        self.assertEqual(item.stage, Stage.DISCOVERY)
+
+    def test_reconcile_is_idempotent(self) -> None:
+        self._card()
+        first = reconcile_untriaged(self.db, apply=True, now=NOW)
+        second = reconcile_untriaged(self.db, apply=True, now=NOW + 60)
+        self.assertEqual(len(first["dispositions"]), 1)
+        self.assertEqual(second["dispositions"], [])
+        events = self.db.list_recent_events(event_type="item.repin_not_required")
+        self.assertEqual(len(events), 1)
+
+
+def reconcile_untriaged(*args, **kwargs):
+    from autofactory.repin_ingest import reconcile_untriaged as _impl
+
+    return _impl(*args, **kwargs)
 
 
 if __name__ == "__main__":

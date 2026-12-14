@@ -5,7 +5,7 @@ recipe_version: "2"
 model: LiquidAI/LFM3-1.7B-GGUF:Q4_K_M
 model_revision: cd0c74c575b5c416f3011b5b4c298077f26ca8c2
 runtime: llama-cpp
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
 min_nodes: 1
 max_nodes: 1
 

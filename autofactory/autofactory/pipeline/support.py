@@ -1411,7 +1411,7 @@ def _loop_gate(
     actor: str,
     limit_runs: int,
     limit_usd: float,
-) -> Gate:
+) -> Gate | None:
     spent = sum(float(run.cost_usd) for run in runs)
     summary = (
         f"Support episode bound reached for {item.title}: "
@@ -1421,27 +1421,16 @@ def _loop_gate(
         "The support episode hit its run/cost bound without finishing. "
         "Retry with a narrower plan, park it, or retire it."
     )
-    return gates.open_technical_escalation(
+    gates.self_repair_item(
         db,
-        item.id,
-        GateType.FAILURE_TRIAGE,
-        summary,
-        details={
-            "stage": item.stage.value,
-            "origin": "support_agent",
-            "decision_kind": "loop",
-            "question": question,
-            "stage_runs": len(runs),
-            "stage_run_limit": limit_runs,
-            "cost_usd": round(spent, 6),
-            "cost_limit_usd": limit_usd,
-        },
-        agent_reason=summary,
-        question=question,
-        options=["retry with a narrower plan", "park it", "retire it"],
-        tier_history=[{"tier": 3, "state": "escalated", "kind": "loop", "at": utc_now_iso()}],
+        item,
+        f"{summary} {question}",
         actor=actor,
+        instruction=question,
+        park=True,
     )
+    rows = db.list_gates(item_id=item.id)
+    return rows[-1] if rows else None
 
 
 def _owner_ask_fields(escalation: dict[str, Any]) -> dict[str, Any]:
@@ -1467,7 +1456,7 @@ def _gate_for_escalation(
     actor: str,
     extra: dict[str, Any] | None = None,
 ) -> Gate | None:
-    """Owner gate for a real license/spend/access boundary; a technical escalation otherwise."""
+    """Owner gate for a real boundary; a technical failure self-repairs on the item."""
     kind = str(escalation.get("kind") or "").strip().lower()
     question = str(escalation.get("question") or "").strip()
     if _is_deploy_escalation(escalation):
@@ -1543,18 +1532,15 @@ def _gate_for_escalation(
         return _open_owner_card(
             db, item, gate_type, summary, details=details, actor=actor
         )
-    return gates.open_technical_escalation(
+    gate = gates.open_technical_gate(
         db,
-        item.id,
+        item,
         GateType.FAILURE_TRIAGE,
         summary,
         details=details,
-        agent_reason=evidence,
-        question=question,
-        options=options,
-        tier_history=[{"tier": 3, "state": "escalated", "kind": kind, "at": utc_now_iso()}],
         actor=actor,
     )
+    return gate
 
 
 def _workspace_for(

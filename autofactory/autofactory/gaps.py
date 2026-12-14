@@ -16,7 +16,9 @@ are absolute seconds and must agree with this same resolution.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+import re
+import shlex
+from collections.abc import Iterable, Mapping
 from datetime import date as _date
 from datetime import datetime, timedelta
 from typing import Any
@@ -45,14 +47,77 @@ GAP_KEYS: frozenset[str] = frozenset(
 # Every stop and start names exactly one task, unit or container.
 WORKLOAD_KINDS: frozenset[str] = frozenset({"sparkrun", "systemd", "container"})
 WORKLOAD_KEYS: frozenset[str] = frozenset(
-    {"kind", "name", "stop", "gone_check", "start", "healthy_check", "port"}
+    {
+        "kind",
+        "name",
+        "stop",
+        "gone_check",
+        "start",
+        "healthy_check",
+        "port",
+        # A shipped-recipe fence: the recipe path, the sha256 of its bytes and
+        # the sparkrun cluster its launch must name.  Its commands are derived
+        # from the recipe, never stored beside it.
+        "recipe",
+        "recipe_revision",
+        "cluster",
+    }
 )
+RECIPE_REVISION_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}$")
+CLUSTER_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 WORKLOAD_COMMANDS: tuple[tuple[str, str], ...] = (
     ("stop", "no-stop"),
     ("gone_check", "no-gone-check"),
     ("start", "no-start"),
     ("healthy_check", "no-healthy-check"),
 )
+
+# Storage keys one fence edit may change; nodes, kind, label and hold never do.
+EDITABLE_WORKLOAD_KEYS: frozenset[str] = frozenset(
+    {"name", "start", "stop", "gone_check", "healthy_check"}
+)
+
+
+def sparkrun_status_match(identity: str) -> str:
+    """The ``sparkrun status`` label component that names this one workload.
+
+    A launch by registry ref prints that ref verbatim (``Job:
+    @littlecedar/x  [id]``); a launch by staged path prints the path (``Job:
+    /home/…/recipes/lane/x.yaml``), whose stable part is the trailing
+    ``<name>.yaml``.  A ref carries no trailing separator of its own, so the
+    match keeps the space that ends the label: without it ``@littlecedar/arm``
+    would also match the ``@littlecedar/arm2`` line.
+    """
+    text = identity.strip().rstrip("/")
+    if text.startswith("@"):
+        return f"{text} "
+    name = text.rsplit("/", 1)[-1]
+    if not name.endswith(".yaml"):
+        name += ".yaml"
+    return f"/{name}"
+
+
+def sparkrun_checks(name: str) -> dict[str, str]:
+    """The narrowest honest gone/healthy probes for one sparkrun recipe.
+
+    The match is the recipe's ``<name>.yaml`` path component, so it cannot match
+    another arm of the same registry (a bare ``@registry`` prefix could, and an
+    ``@registry/name`` ref never appears in the human status label).  The gone
+    probe is the positive form of the health probe: it exits 0 only when the
+    status sweep itself succeeded and the recipe is absent, so an unreadable
+    sweep never reads as "gone".  Neither probe can prove which ranks serve the
+    recipe, and ``sparkrun status`` without host flags sweeps the default
+    cluster, so a fence on another cluster records its own ``--cluster``/``-H``
+    flags in the checks.
+    """
+    quoted = shlex.quote(sparkrun_status_match(name))
+    return {
+        "gone_check": (
+            'out=$(sparkrun status) || exit 1; '
+            f'printf "%s\\n" "$out" | grep -qF -- {quoted} && exit 1; exit 0'
+        ),
+        "healthy_check": f"sparkrun status | grep -qF -- {quoted}",
+    }
 
 
 class GapValidationError(ValueError):
@@ -65,6 +130,46 @@ class GapValidationError(ValueError):
 
 def _refuse(reason: str) -> None:
     raise GapValidationError(reason)
+
+
+def recipe_path_problem(path: str) -> str | None:
+    """The stable refusal for a recipe path outside ``recipes/``, or ``None``.
+
+    A recipe fence names one shipped arm under ``recipes/<lane>/<file>.yaml``.
+    An archived arm (any ``attic`` path component) and any path that is not a
+    plain relative ``.yaml`` under ``recipes/`` are never selectable.
+    """
+    text = path.strip()
+    if not text or text.startswith("/") or "\\" in text:
+        return "recipe-path"
+    parts = text.split("/")
+    if "attic" in parts:
+        return "recipe-archived"
+    if any(part in ("", ".", "..") for part in parts):
+        return "recipe-path"
+    if len(parts) < 3 or parts[0] != "recipes" or not text.endswith(".yaml"):
+        return "recipe-path"
+    return None
+
+
+def recipe_ref(recipe_path: str) -> str:
+    """The ``@littlecedar/<name>`` ref sparkrun uses for one repo-relative recipe."""
+    stem = recipe_path.strip().rsplit("/", 1)[-1]
+    if stem.endswith(".yaml"):
+        stem = stem[: -len(".yaml")]
+    return f"@littlecedar/{stem}"
+
+
+def fence_removal_needs_confirmation(lease: Lease, gaps: Iterable[Gap]) -> bool:
+    """Whether removing this fence destroys a serve or a booked window.
+
+    Derived from rows the daemon owns: a recipe fence holds a shipped serve,
+    and any non-cancelled gap is a scheduled window that removal would cancel.
+    A display label is never evidence, and no cluster probe is needed.
+    """
+    if lease.workload_spec.get("recipe"):
+        return True
+    return any(not gap.is_cancelled for gap in gaps)
 
 
 def _parse_hhmm(value: Any) -> int | None:
@@ -199,6 +304,9 @@ def validate_workload(spec: Any) -> dict[str, Any]:
     """Validate a fence workload record, returning its normalized form.
 
     One task, unit or exact container name; every command names that one thing.
+    A shipped-recipe record names the recipe and the sha256 of its bytes and
+    nothing else: its commands are derived from the recipe at every use, so a
+    record mixing the two is refused.
     """
     if not spec or not isinstance(spec, Mapping):
         _refuse("no-workload")
@@ -211,9 +319,47 @@ def validate_workload(spec: Any) -> dict[str, Any]:
     name = str(spec.get("name") or "").strip()
     if not name:
         _refuse("no-name")
-    normalized: dict[str, Any] = {"kind": kind, "name": name}
+    recipe = str(spec.get("recipe") or "").strip()
+    revision = str(spec.get("recipe_revision") or "").strip()
+    if recipe or revision:
+        if kind != "sparkrun":
+            _refuse("recipe-kind")
+        problem = recipe_path_problem(recipe) if recipe else "recipe-path"
+        if problem:
+            _refuse(problem)
+        if not RECIPE_REVISION_RE.fullmatch(revision):
+            _refuse("recipe-path")
+        if any(str(spec.get(field_name) or "").strip() for field_name, _ in WORKLOAD_COMMANDS):
+            _refuse("recipe-mixed")
+        cluster = str(spec.get("cluster") or "").strip()
+        if not cluster:
+            # A bare -H launch builds an anonymous cluster with the default
+            # distribution prefs, where skip_fan_out is unset: the next start
+            # would fan out the whole weight body.  Name the cluster or refuse.
+            _refuse("cluster-missing")
+        if not CLUSTER_RE.fullmatch(cluster):
+            _refuse("bad-cluster")
+        normalized: dict[str, Any] = {
+            "kind": kind,
+            "name": name,
+            "recipe": recipe,
+            "recipe_revision": revision,
+            "cluster": cluster,
+        }
+        port = spec.get("port")
+        if port is not None:
+            if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+                _refuse("bad-port")
+            normalized["port"] = port
+        return normalized
+    if str(spec.get("cluster") or "").strip():
+        _refuse("recipe-mixed")
+    normalized = {"kind": kind, "name": name}
+    checks = sparkrun_checks(name) if kind == "sparkrun" else {}
     for field_name, reason in WORKLOAD_COMMANDS:
         command = str(spec.get(field_name) or "").strip()
+        if not command:
+            command = checks.get(field_name, "")
         if not command:
             _refuse(reason)
         normalized[field_name] = command

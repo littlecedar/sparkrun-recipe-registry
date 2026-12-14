@@ -2,7 +2,8 @@
 
 Every cognitive stage invokes ``omp -p --mode=json --no-context-files
 --no-extensions --no-skills --no-tools --tools <allowlist> --max-cost <usd>
---max-time <sec>`` in an isolated working directory, persists full JSONL
+--max-time <sec>`` in an isolated working directory, hands the stage prompt over
+on stdin (an argv prompt can outgrow ARG_MAX), persists full JSONL
 session transcripts and spend metrics, and validates the extracted JSON
 payload strictly against its stage contract.
 """
@@ -124,6 +125,10 @@ DEFAULT_STAGE_SPECS: dict[str, OmpStageSpec] = {
     ),
     "resolver_review": _stage_spec(
         "resolver_review", "resolver-review.md", ("read", "grep", "find", "bash")
+    ),
+    # Read-only review of one Discovery card: no writes, no bash.
+    "discovery_review": _stage_spec(
+        "discovery_review", "discovery-review.md", ("read", "grep", "find", "web_search")
     ),
 }
 
@@ -366,6 +371,8 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
         return _validate_resolver_payload(payload)
     if stage == "resolver_review":
         return _validate_resolver_review_payload(payload)
+    if stage == "discovery_review":
+        return _validate_discovery_review_payload(payload)
 
     if stage == "discovery":
         cands = payload.get("candidates")
@@ -838,6 +845,81 @@ def _validate_resolver_review_payload(payload: dict[str, Any]) -> dict[str, Any]
     for key in ("disagreements", "inspected"):
         if not isinstance(payload.get(key), list):
             raise OmpSchemaError(f"resolver_review payload requires list {key!r}")
+    return payload
+
+
+_DISCOVERY_REVIEW_KEYS = frozenset(
+    {
+        "verdict",
+        "reason",
+        "rationale",
+        "existing_recipe",
+        "why_not_duplicate",
+        "evidence",
+    }
+)
+_DISCOVERY_REVIEW_VERDICTS = frozenset({"accepted", "rejected"})
+_DISCOVERY_REVIEW_TEXT_LIMITS = {
+    "reason": 2000,
+    "rationale": 4000,
+    "existing_recipe": 400,
+    "why_not_duplicate": 2000,
+}
+
+
+def _validate_discovery_review_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """One verdict on one Discovery card: cited accept or a cited reject."""
+    unknown = set(payload) - _DISCOVERY_REVIEW_KEYS
+    if unknown:
+        raise OmpSchemaError(f"discovery_review payload has unknown key(s): {sorted(unknown)}")
+    verdict = payload.get("verdict")
+    if verdict not in _DISCOVERY_REVIEW_VERDICTS:
+        raise OmpSchemaError("discovery_review verdict must be accepted or rejected")
+    for key, limit in _DISCOVERY_REVIEW_TEXT_LIMITS.items():
+        value = payload.get(key)
+        if value is None:
+            if key == "reason" or verdict == "accepted":
+                raise OmpSchemaError(
+                    f"discovery_review payload {verdict} requires string {key!r}"
+                )
+            continue
+        if not isinstance(value, str):
+            raise OmpSchemaError(f"discovery_review payload {key!r} must be a string")
+        if len(value) > limit:
+            raise OmpSchemaError(
+                f"discovery_review payload {key!r} exceeds {limit} characters"
+            )
+    if verdict == "accepted":
+        if not payload["rationale"].strip():
+            raise OmpSchemaError(
+                "discovery_review accepted payload requires a non-empty 'rationale'"
+            )
+        existing = payload["existing_recipe"].strip()
+        why = payload["why_not_duplicate"].strip()
+        if existing and not why:
+            raise OmpSchemaError(
+                "discovery_review accepted payload with 'existing_recipe' requires "
+                "a non-empty 'why_not_duplicate'"
+            )
+        if why and not existing:
+            raise OmpSchemaError(
+                "discovery_review accepted payload with 'why_not_duplicate' requires "
+                "an 'existing_recipe'"
+            )
+    if not payload["reason"].strip():
+        raise OmpSchemaError("discovery_review payload requires a non-empty 'reason'")
+    evidence = payload.get("evidence")
+    if not isinstance(evidence, list) or not 1 <= len(evidence) <= 8:
+        raise OmpSchemaError("discovery_review payload requires 1-8 'evidence' entries")
+    for idx, entry in enumerate(evidence):
+        if not isinstance(entry, str) or not entry.strip():
+            raise OmpSchemaError(
+                f"discovery_review evidence[{idx}] must be a non-empty string"
+            )
+        if len(entry) > 500:
+            raise OmpSchemaError(
+                f"discovery_review evidence[{idx}] exceeds 500 characters"
+            )
     return payload
 
 
@@ -1646,6 +1728,22 @@ class OmpRunner:
         # Attached by the runtime: live per-step slots outrank the flattened
         # config values above, so a roles-file change needs no restart.
         self.roles_store: Any = None
+        # Attached by the runtime: the live per-turn money and wall clock, so a
+        # budget edit applies to the next turn with no restart.
+        self.budget_store: Any = None
+
+    def ceiling_for(self, stage: str) -> tuple[float, int]:
+        """This turn's money and wall clock right now; the spec pair is the fallback."""
+        if self.budget_store is not None:
+            resolved = self.budget_store.resolve_step(stage)
+            return (
+                float(resolved["max_cost_usd"]["value"]),
+                int(resolved["max_time_s"]["value"]),
+            )
+        spec = self._specs.get(stage)
+        if spec is None:
+            raise OmpRunnerError(f"unknown omp stage: {stage!r}")
+        return float(spec.max_cost_usd), int(spec.max_time_s)
 
     def model_for(self, stage: str) -> str:
         """The slot this stage resolves to right now; empty means no --model."""
@@ -1660,7 +1758,6 @@ class OmpRunner:
         *,
         cwd: Path,
         session_dir: Path,
-        prompt_text: str,
         max_cost_usd: float | None = None,
         max_time_s: int | None = None,
         tools: tuple[str, ...] | None = None,
@@ -1669,10 +1766,11 @@ class OmpRunner:
         cost = spec.max_cost_usd if max_cost_usd is None else max_cost_usd
         max_t = spec.max_time_s if max_time_s is None else max_time_s
         allowlist = spec.tools if tools is None else tools
+        # The prompt is not in this argv: a stage input can outgrow ARG_MAX, so
+        # _pump feeds it on stdin.  -p with no message makes omp read stdin.
         cmd: list[str] = [
             self._omp_bin,
             "-p",
-            prompt_text,
             "--mode=json",
             "--no-context-files",
             "--no-extensions",
@@ -1714,19 +1812,22 @@ class OmpRunner:
         on_output: Callable[[str], None] | None,
         max_time_s: int,
         run_id: str,
+        prompt_text: str,
         pid_path: Path | None = None,
-        max_turns: int = 0,
-        max_cost_usd: float = 0.0,
-    ) -> tuple[int | None, list[str], bool, bool]:
+    ) -> tuple[int | None, list[str], bool]:
         """Run one ``omp`` process, tee its stream into the transcript, and return its exit.
 
-        ``omp`` exposes no turn cap, so the runner counts ``turn_end`` events.  The
-        stop is observable in the transcript; the model itself only sees the
-        allowance text in the prompt (a prompt-level approximation).
+        The prompt goes to the child's stdin, never argv: a large stage input
+        (the discovery census) exceeds ARG_MAX as a single argument.  A writer
+        thread feeds it so a chatty child cannot deadlock the reader.
+
+        The turn is bounded by omp's own ``--max-time``/``--max-cost`` only; there
+        is no agent-turn allowance to count or kill on.
         """
         proc = subprocess.Popen(
             list(cmd),
             cwd=str(cwd),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1740,35 +1841,23 @@ class OmpRunner:
         stream = proc.stdout
         assert stream is not None
         stdout_lines: list[str] = []
-        turns = [0]
-        spend = [0.0]
-        limit_hit = [False]
+
+        def _write_prompt() -> None:
+            stdin = proc.stdin
+            if stdin is None:
+                return
+            try:
+                with stdin:
+                    stdin.write(prompt_text)
+            except OSError:
+                pass  # the child exited before reading it; its exit status decides
 
         def _read() -> None:
             with stream:
                 for line in stream:
                     stdout_lines.append(line)
-                    event: dict[str, Any] | None = None
-                    try:
-                        parsed = json.loads(line)
-                        event = parsed if isinstance(parsed, dict) else None
-                    except ValueError:
-                        event = None
                     try:
                         transcript_handle.write(line)
-                        if event is not None and event.get("type") == "turn_end":
-                            turns[0] += 1
-                            usage = event.get("usage")
-                            if isinstance(usage, dict):
-                                spend[0] += _usage_totals(usage)[2]
-                            if max_turns and turns[0] % 10 == 0:
-                                transcript_handle.write(
-                                    f"# turn {turns[0]}/{max_turns}, spend "
-                                    f"${spend[0]:.2f} of ${max_cost_usd:.2f}\n"
-                                )
-                            if max_turns and turns[0] > max_turns:
-                                limit_hit[0] = True
-                                proc.kill()
                         transcript_handle.flush()
                     except OSError:
                         pass  # a lost transcript write must not break the turn
@@ -1780,6 +1869,8 @@ class OmpRunner:
 
         reader = threading.Thread(target=_read, name=f"omp-reader-{run_id}", daemon=True)
         reader.start()
+        writer = threading.Thread(target=_write_prompt, name=f"omp-stdin-{run_id}", daemon=True)
+        writer.start()
         timed_out = False
         try:
             try:
@@ -1790,12 +1881,13 @@ class OmpRunner:
                 proc.wait()
         finally:
             reader.join()
+            writer.join()
             if pid_path is not None:
                 try:
                     pid_path.unlink()
                 except OSError:
                     pass
-        return proc.returncode, stdout_lines, timed_out, limit_hit[0]
+        return proc.returncode, stdout_lines, timed_out
 
     def run_stage(
         self,
@@ -1807,10 +1899,10 @@ class OmpRunner:
         run_id: str,
         max_cost_usd: float | None = None,
         max_time_s: int | None = None,
-        max_turns: int | None = None,
         on_output: Callable[[str], None] | None = None,
         prompt_vars: dict[str, str] | None = None,
         item_id: str = "",
+        max_prompt_chars: int | None = None,
     ) -> OmpRunResult:
         """Spawn a single isolated ``omp`` turn, persist its transcript, and validate JSON output."""
         spec = self._specs.get(stage)
@@ -1819,28 +1911,31 @@ class OmpRunner:
         base_prompt = load_stage_prompt(stage)
         for key, value in (prompt_vars or {}).items():
             base_prompt = base_prompt.replace("{" + key + "}", str(value))
-        effective_time = int(spec.max_time_s if max_time_s is None else max_time_s)
-        effective_cost = float(
-            spec.max_cost_usd if max_cost_usd is None else max_cost_usd
-        )
-        effective_turns = int(max_turns or 0)
-        allowance = (
-            f"## Turn allowance\n\n"
-            f"${effective_cost:.2f} and {effective_time / 3600:.4g}h per turn, "
-            f"{effective_turns} turns allowed, {effective_turns} remaining. The host "
-            "does not send a per-turn countdown; assume at most this many agent turns "
-            "and finish in time.\n\n"
-            if effective_turns
-            else ""
-        )
+        live_cost, live_time = self.ceiling_for(stage)
+        effective_time = int(live_time if max_time_s is None else max_time_s)
+        effective_cost = float(live_cost if max_cost_usd is None else max_cost_usd)
         full_prompt = (
             f"{base_prompt.strip()}\n\n"
             f"## Wall clock\n\nYou have {effective_time} seconds of wall clock. The factory "
             "stops the turn at that deadline, and a turn that ends without the final JSON "
             "object is a failed turn: stop researching in time and emit the JSON object as "
-            f"your answer.\n\n{allowance}"
+            f"your answer.\n\n"
             f"## Stage Input\n\n{context_block.strip()}\n"
         )
+        if max_prompt_chars is not None and len(full_prompt) > max_prompt_chars:
+            # The prompt travels on stdin, so this is a context limit, not argv;
+            # refuse rather than send a turn the model cannot read.
+            return OmpRunResult(
+                ok=False,
+                stage=stage,
+                returncode=None,
+                transcript_path=str(self.transcript_path(stage, run_id, transcript_dir)),
+                error_class="prompt_over_budget",
+                error_detail=(
+                    f"assembled prompt is {len(full_prompt)} chars, over the "
+                    f"{max_prompt_chars}-char budget"
+                ),
+            )
 
         transcript_dir.mkdir(parents=True, exist_ok=True)
         session_dir = transcript_dir / f"omp-session-{run_id}"
@@ -1851,8 +1946,7 @@ class OmpRunner:
             spec,
             cwd=cwd,
             session_dir=session_dir,
-            prompt_text=full_prompt,
-            max_cost_usd=max_cost_usd,
+            max_cost_usd=effective_cost,
             max_time_s=effective_time,
         )
 
@@ -1869,22 +1963,21 @@ class OmpRunner:
             f"# factory start stage={stage} item={item_id or '-'} run={run_id} "
             f"model={self.model_for(stage) or '-'} prompt_chars={len(full_prompt)} "
             f"tools={len(spec.tools)} max_time={effective_time}s "
-            f"max_cost=${effective_cost:.2f} max_turns={effective_turns}"
+            f"max_cost=${effective_cost:.2f}"
         )
         transcript_handle.write(start_line + "\n")
         _forward(on_output, start_line)
         try:
             try:
-                returncode, stdout_lines, hard_timeout, turn_limit = self._pump(
+                returncode, stdout_lines, hard_timeout = self._pump(
                     cmd,
                     cwd,
                     transcript_handle,
                     on_output,
                     effective_time,
                     run_id,
+                    full_prompt,
                     pid_path,
-                    max_turns=effective_turns,
-                    max_cost_usd=effective_cost,
                 )
             except OSError as exc:
                 return OmpRunResult(
@@ -1898,72 +1991,6 @@ class OmpRunner:
                 )
             raw_out = "".join(stdout_lines)
             session_id = _stream_session_id(raw_out)
-            if turn_limit:
-                # The allowance is spent, but the evidence is in the session: one
-                # tool-free resume turns it into the final JSON instead of a bare
-                # turn-limit failure.  This is failure handling, not extra budget.
-                (
-                    final_text,
-                    cost_usd,
-                    tokens_in,
-                    tokens_out,
-                    model,
-                    provider,
-                ) = parse_omp_json_stream(raw_out)
-                cost_usd = max(cost_usd, _stream_usage_cost(raw_out))
-                if session_id:
-                    finish_cmd = self.build_command(
-                        spec,
-                        cwd=cwd,
-                        session_dir=session_dir,
-                        prompt_text=FINISH_PROMPT,
-                        max_cost_usd=effective_cost,
-                        max_time_s=FINISH_TURN_MAX_TIME_S,
-                        tools=(),
-                        resume=session_id,
-                    )
-                    try:
-                        _nrc, finish_lines, finish_timeout, _flimit = self._pump(
-                            finish_cmd,
-                            cwd,
-                            transcript_handle,
-                            on_output,
-                            FINISH_TURN_MAX_TIME_S,
-                            run_id,
-                            pid_path,
-                            max_turns=1,
-                            max_cost_usd=effective_cost,
-                        )
-                    except OSError:
-                        finish_lines, finish_timeout = [], True
-                    if not finish_timeout:
-                        raw_out += "".join(finish_lines)
-                        (
-                            final_text,
-                            cost_usd,
-                            tokens_in,
-                            tokens_out,
-                            model,
-                            provider,
-                        ) = parse_omp_json_stream(raw_out)
-                        cost_usd = max(cost_usd, _stream_usage_cost(raw_out))
-                if _json_object_or_none(final_text) is None:
-                    return OmpRunResult(
-                        ok=False,
-                        stage=stage,
-                        returncode=returncode,
-                        raw_text=final_text,
-                        cost_usd=cost_usd,
-                        tokens_in=tokens_in,
-                        tokens_out=tokens_out,
-                        model=model,
-                        provider=provider,
-                        session_id=session_id,
-                        transcript_path=str(transcript_path),
-                        error_class="turn_limit",
-                        error_detail=f"omp stopped after {effective_turns} turns",
-                        command=cmd,
-                    )
             if hard_timeout:
                 return OmpRunResult(
                     ok=False,
@@ -1989,23 +2016,21 @@ class OmpRunner:
                         spec,
                         cwd=cwd,
                         session_dir=session_dir,
-                        prompt_text=FINISH_PROMPT,
                         max_cost_usd=max_cost_usd,
                         max_time_s=FINISH_TURN_MAX_TIME_S,
                         tools=(),
                         resume=session_id,
                     )
                     try:
-                        _nrc, finish_lines, finish_timeout, _flimit = self._pump(
+                        _nrc, finish_lines, finish_timeout = self._pump(
                             finish_cmd,
                             cwd,
                             transcript_handle,
                             on_output,
                             FINISH_TURN_MAX_TIME_S,
                             run_id,
+                            FINISH_PROMPT,
                             pid_path,
-                            max_turns=1,
-                            max_cost_usd=effective_cost,
                         )
                     except OSError:
                         finish_lines, finish_timeout = [], True

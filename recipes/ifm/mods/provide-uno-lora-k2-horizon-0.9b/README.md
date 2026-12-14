@@ -35,9 +35,10 @@ training") names none either. The pairing is decidable from the adapter's own
 `conversion_summary.json`, which pins
 `base_weight_sha256: 6392cc67c8dcc7aef1575f94ecdf3c7113b7d0e8f4e7058c4c3c74d4d876c365`
 and asserts `base_weight_matches_public_repository: true`. The base repo's single
-weight shard carries that exact LFS sha256 at **`9fa6faa5` (rl_stem), `76db896c`
-and `383cb663`** — every commit after `9fa6faa5` touches only chat templates — so
-the recipe's `383cb663` pin serves the weights the adapter was trained against.
+weight shard carries that exact LFS sha256 at **`9fa6faa5` (rl_stem), `76db896c`,
+`383cb663` and `6b4f28e8`** — every commit after `9fa6faa5` changes only
+non-weight files (chat templates, license, card, README) — so the recipe's
+`6b4f28e8` pin serves the weights the adapter was trained against.
 An earlier note that "the adapter pairs with `9fa6faa5`" is describing the
 revision that was `main` when the adapter was published, not a different weight
 set; there is no older-base pairing to honour.

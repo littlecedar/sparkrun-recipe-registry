@@ -15,6 +15,18 @@
     </div>
     {% endfor %}
   </dl>
+  {% endif %}
+  {% if card.resolver %}
+  <dl class="card-decision card-resolver">
+    {% for row in card.resolver %}
+    <div class="decision-row" data-decision="{{ row.key }}">
+      <dt class="decision-label">{{ row.label }}</dt>
+      <dd class="decision-text">{% if row.href %}<a href="{{ row.href }}">{{ row.text }}</a>{% else %}{{ row.text }}{% endif %}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% endif %}
+  {% if card.decision %}
   <details class="card-more">
     <summary>Full context, records and payload</summary>
     {% include "_card_details.html" %}

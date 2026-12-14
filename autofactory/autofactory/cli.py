@@ -65,14 +65,9 @@ def _mint_resume_grant(
             "scheduler resume needs an interactive terminal: only a human at the "
             "daemon host can mint a resume grant."
         )
-    from autofactory.config import default_config_dir, load_app_config
     from autofactory.db import FactoryDB
 
-    config_path = default_config_dir() / "config.toml"
-    try:
-        cfg = load_app_config(config_path, require_repo_exists=False)
-    except Exception as exc:  # noqa: BLE001 - a missing config is an operator error
-        raise CLIError(f"cannot read {config_path} to mint a resume grant: {exc}") from exc
+    cfg = _daemon_config()
     ttl = cfg.scheduler.resume_grant.ttl_s if ttl_s is None else float(ttl_s)
     if ttl <= 0.0:
         raise CLIError("--ttl-s must be positive")
@@ -86,6 +81,36 @@ def _mint_resume_grant(
         )
     finally:
         db.close()
+
+
+def _mint_operator_token(*, actor: str = "operator", source: str = "cli") -> str:
+    """Mint the one-time token `fleet reserve` spends on operator priority.
+
+    A human's terminal only: the row is written straight to the daemon's
+    database, so an agent process has nothing that grants it priority.
+    """
+    from autofactory.db import OPERATOR_TOKEN_TTL_S, FactoryDB
+
+    db = FactoryDB(_daemon_config().paths.db_path)
+    try:
+        return str(
+            db.mint_operator_token(
+                actor=actor, source=source, ttl_s=OPERATOR_TOKEN_TTL_S
+            )["token"]
+        )
+    finally:
+        db.close()
+
+
+def _daemon_config() -> Any:
+    """The daemon host's config, so a terminal can mint straight into its DB."""
+    from autofactory.config import default_config_dir, load_app_config
+
+    config_path = default_config_dir() / "config.toml"
+    try:
+        return load_app_config(config_path, require_repo_exists=False)
+    except Exception as exc:  # noqa: BLE001 - a missing config is an operator error
+        raise CLIError(f"cannot read {config_path} to mint a token: {exc}") from exc
 
 
 def _mint_resume_intent(*, actor: str = "operator", source: str = "cli") -> str:
@@ -113,14 +138,15 @@ class FactoryClient:
         *,
         body: dict[str, Any] | None = None,
         expect_text: bool = False,
+        headers: dict[str, str] | None = None,
     ) -> Any:
         url = f"{self.base_url}{path}"
-        headers = {"Accept": "text/markdown, application/json"}
+        sent = {"Accept": "text/markdown, application/json", **(headers or {})}
         data: bytes | None = None
         if body is not None:
-            headers["Content-Type"] = "application/json"
+            sent["Content-Type"] = "application/json"
             data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+        req = urllib.request.Request(url, data=data, headers=sent, method=method.upper())
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
@@ -247,7 +273,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("AUTOFACTORY_URL", DEFAULT_API_URL),
         help="autofactoryd base URL (default: http://127.0.0.1:8420)",
     )
-    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit raw JSON output")
+    parser.add_argument(
+        "--json",
+        "--as-json",
+        action="store_true",
+        dest="as_json",
+        help="Emit raw JSON output",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -359,6 +391,69 @@ def build_parser() -> argparse.ArgumentParser:
     p_disc = sub.add_parser("discover", help="Trigger an on-demand discovery sweep")
     p_disc.add_argument("--focus", default="", help="Optional focus hint")
 
+    # review
+    p_rev = sub.add_parser("review", help="Request one bounded review of a Discovery card")
+    p_rev.add_argument("item_id", help="Discovery card id")
+    p_rev.add_argument(
+        "--context", default="", help="Optional operator context (max 2000 characters)"
+    )
+    p_rev.add_argument("--actor", default="operator", help="Actor recorded on the request")
+
+    # repin
+    p_repin = sub.add_parser("repin", help="Propose a re-pin card or reconcile the live ones")
+    r_sub = p_repin.add_subparsers(dest="r_cmd", required=True)
+    p_rpropose = r_sub.add_parser("propose", help="Propose one re-pin with its trigger")
+    p_rpropose.add_argument("--recipe", required=True, help="Tracked recipe path")
+    p_rpropose.add_argument("--field", default="container", help="The pin's YAML field")
+    p_rpropose.add_argument("--from", dest="pin_from", required=True, help="Old pin value")
+    p_rpropose.add_argument("--to", dest="pin_to", required=True, help="New pin value")
+    p_rpropose.add_argument(
+        "--kind", required=True, choices=["security", "improvement", "repair", "operator"]
+    )
+    p_rpropose.add_argument(
+        "--ref", action="append", default=[],
+        help="CVE/GHSA id (security), receipt id/finding key; repeatable",
+    )
+    p_rpropose.add_argument("--reason", required=True)
+    p_rpropose.add_argument("--title", default="")
+    p_rpropose.add_argument("--lane", default="")
+    p_rpropose.add_argument("--actor", default="operator")
+    p_rreconcile = r_sub.add_parser(
+        "reconcile", help="Apply the re-pin policy to every queued/awaiting re-pin card"
+    )
+    p_rreconcile.add_argument(
+        "--apply", action="store_true",
+        help="write the dispositions; omit for a dry-run that writes nothing",
+    )
+    p_rreconcile.add_argument("--actor", default="operator")
+    # scheduled (the schedules.toml document is the schedule authority)
+    p_schedc = sub.add_parser(
+        "scheduled", help="Edit a scheduled task's schedule document and apply it"
+    )
+    schedc_sub = p_schedc.add_subparsers(dest="scd_cmd", required=True)
+    p_scd = schedc_sub.add_parser("set", help="Write schedules.toml and apply the row")
+    p_scd.add_argument("name", help="Task name, e.g. discovery")
+    p_scd.add_argument(
+        "--enabled",
+        dest="schedule_enabled",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Enable the task (config-driven, applied at every start)",
+    )
+    p_scd.add_argument(
+        "--disabled",
+        dest="schedule_enabled",
+        action="store_const",
+        const=False,
+        help="Disable the task",
+    )
+    p_scd.add_argument("--at-hour", default=None, help="Fixed local hour, HH:MM")
+    p_scd.add_argument("--interval", dest="interval_s", type=int, default=None,
+                       help="Interval in seconds (>= 60)")
+    p_scd.add_argument("--actor", default="operator", help="Actor recorded on the event")
+    p_scd.add_argument("--config-dir", default=None, help="Override config directory")
+
     # scheduler
     p_sch = sub.add_parser("scheduler", help="Control scheduler loop")
     sch_sub = p_sch.add_subparsers(dest="sch_cmd", required=True)
@@ -401,6 +496,15 @@ def build_parser() -> argparse.ArgumentParser:
             "(repeatable; merge repair is unlimited by default)"
         ),
     )
+    p_lim.add_argument(
+        "--reseed",
+        action="store_true",
+        help="Re-apply the config seed (the support cap) into the caps section",
+    )
+    p_lim.add_argument(
+        "--apply", action="store_true", help="With --reseed: write (default: report only)"
+    )
+    p_lim.add_argument("--config-dir", default=None, help="Override config directory")
     p_lim.add_argument(
         "--json",
         action="store_true",
@@ -468,13 +572,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_gs = g_sub.add_parser("show", help="Show one gate")
     p_gs.add_argument("gate_id")
     p_gr = g_sub.add_parser(
-        "reclassify", help="Delegate legacy technical pending gates to support"
+        "selfresolve",
+        help="Self-repair, delegate or park every live technical gate",
     )
     p_gr.add_argument(
         "--dry-run", action="store_true", dest="dry_run", help="Report only (default)"
     )
     p_gr.add_argument(
-        "--apply", action="store_false", dest="dry_run", help="Apply the reclassification"
+        "--apply", action="store_false", dest="dry_run", help="Apply the self-resolution"
     )
     p_gr.add_argument("--actor", default="operator")
     p_gr.set_defaults(dry_run=True)
@@ -527,7 +632,17 @@ def build_parser() -> argparse.ArgumentParser:
     f_sub = p_f.add_subparsers(dest="f_cmd", required=True)
     f_sub.add_parser("status", help="Show nodes, active leases, and fences")
     f_sub.add_parser("probe", help="Trigger an immediate SSH fleet probe")
-    p_fr = f_sub.add_parser("reserve", help="Queue a reservation that fills as nodes free")
+    p_fr = f_sub.add_parser(
+        "reserve",
+        help="Queue a reservation that fills as nodes free",
+        description=(
+            "Queue a reservation that fills as nodes free. On an interactive "
+            "terminal it is operator-class and outranks every agent hold; a "
+            "piped or agent session is agent-class. Operator-class records "
+            "intent, not authority: any same-UID process can post to the "
+            "loopback API, so it is not a security boundary."
+        ),
+    )
     p_fr.add_argument("nodes", nargs="*", help="Explicit nodes (omit for a shape reservation)")
     p_fr.add_argument("--holder", default="operator")
     p_fr.add_argument("--ttl", type=float, default=3600.0)
@@ -539,9 +654,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_frel = f_sub.add_parser("release", help="Release a lease by ID")
     p_frel.add_argument("lease_id")
     p_frel.add_argument("--reason", default="operator release")
-    p_ff = f_sub.add_parser("fence", help="Permanently fence nodes")
+    p_ff = f_sub.add_parser(
+        "fence",
+        help="Permanently fence nodes",
+        description=(
+            "Permanently fence nodes; the fence never evicts, it queues until "
+            "its node set is free. On an interactive terminal it is "
+            "operator-class and outranks agent holds while queued; a piped or "
+            "agent session is agent-class. Operator-class records intent, not "
+            "authority: any same-UID process can post to the loopback API, so "
+            "it is not a security boundary."
+        ),
+    )
     p_ff.add_argument("nodes", nargs="+")
-    p_ff.add_argument("--workload", required=True)
+    p_ff.add_argument(
+        "--workload",
+        default="",
+        help="What the reservation is for (free text); required without --recipe",
+    )
+    p_ff.add_argument(
+        "--recipe",
+        default="",
+        help="Shipped recipe name from sparkrun's catalog (@littlecedar/...); "
+        "the daemon derives the workload record",
+    )
+    p_ff.add_argument(
+        "--cluster",
+        default="",
+        help="sparkrun cluster the recipe launch must name (required with --recipe)",
+    )
     p_ff.add_argument("--reason", required=True)
     p_ff.add_argument(
         "--workload-kind",
@@ -557,6 +698,39 @@ def build_parser() -> argparse.ArgumentParser:
         "--workload-healthy-check", default="", help="Command proving it is healthy"
     )
     p_ff.add_argument("--workload-port", type=int, default=None, help="Optional TCP port")
+    p_fe = f_sub.add_parser(
+        "fence-edit",
+        help="Amend a fence's recorded stop/start commands",
+        description=(
+            "Amend the recorded start and stop commands of an existing fence "
+            "without releasing it: the node set, workload and hold stay as they "
+            "are, and the change is recorded in the fence audit log with its "
+            "before and after values."
+        ),
+    )
+    p_fe.add_argument("lease_id")
+    p_fe.add_argument("--name", default=None, help="New recorded workload name")
+    p_fe.add_argument("--start-command", default=None, help="New recorded start command")
+    p_fe.add_argument("--stop-command", default=None, help="New recorded stop command")
+    p_fe.add_argument("--gone-check", default=None, help="New recorded gone check")
+    p_fe.add_argument("--healthy-check", default=None, help="New recorded healthy check")
+    p_fe.add_argument(
+        "--recipe",
+        default=None,
+        help="Record a shipped recipe replacement from sparkrun's catalog",
+    )
+    p_fe.add_argument(
+        "--cluster",
+        default=None,
+        help="sparkrun cluster the replacement launch must name (with --recipe)",
+    )
+    p_fe.add_argument(
+        "--apply",
+        default=None,
+        choices=("now", "next_gap"),
+        help="Apply the recorded replacement now, or at the next gap (default)",
+    )
+    p_fe.add_argument("--reason", required=True)
     p_fuf = f_sub.add_parser("unfence", help="Remove a permanent fence")
     p_fuf.add_argument("--lease-id", default=None)
     p_fuf.add_argument("--nodes", nargs="*", default=None)
@@ -632,13 +806,41 @@ def build_parser() -> argparse.ArgumentParser:
 
     # budget
     p_budget = sub.add_parser(
-        "budget", help="Item budget defaults and the one-off allowance backfill"
+        "budget", help="Show or change the one live budget document"
     )
     budget_sub = p_budget.add_subparsers(dest="b_cmd", required=True)
+    p_bshow = budget_sub.add_parser(
+        "show", help="Every budget row: stored, effective and source"
+    )
+    p_bshow.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        default=argparse.SUPPRESS,
+        help="Emit raw JSON output",
+    )
+    p_bset = budget_sub.add_parser(
+        "set", help="Set row values, e.g. factory.allowed_usd=2.5"
+    )
+    p_bset.add_argument("values", nargs="+", metavar="FIELD=VALUE")
+    p_bset.add_argument("--actor", default="cli")
+    p_binh = budget_sub.add_parser(
+        "inherit", help="Clear a stream row or a scope limit so it inherits"
+    )
+    p_binh.add_argument("fields", nargs="+", metavar="FIELD")
+    p_binh.add_argument("--actor", default="cli")
+    p_bres = budget_sub.add_parser(
+        "reseed",
+        help="Re-apply the seed from config.toml and the legacy files (dry run by default)",
+    )
+    p_bres.add_argument("--apply", action="store_true", help="Write (default: report only)")
+    p_bres.add_argument("--config-dir", default=None, help="Override config directory")
+    p_bres.add_argument("--actor", default="cli")
+    budget_sub.add_parser("spend", help="Show the measured window spend")
     p_backfill = budget_sub.add_parser(
         "backfill",
         help=(
-            "Write the default item allowance on existing cards "
+            "Write the stream default allowance on existing cards "
             "(read-only report unless --apply)"
         ),
     )
@@ -649,14 +851,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         dest="allowed_h",
-        help="Target hours (default: the configured item default)",
+        help="Target hours (default: the card's stream row)",
     )
     p_backfill.add_argument(
         "--allowed-usd",
         type=float,
         default=None,
         dest="allowed_usd",
-        help="Target dollars (default: the configured item default)",
+        help="Target dollars (default: the card's stream row)",
     )
     p_backfill.add_argument(
         "--terminal",
@@ -914,6 +1116,67 @@ def _watch_context(args: Any, *, initialize: bool):
     return db, ctx
 
 
+def _run_scheduled_set(args: Any) -> int:
+    """`scheduled set`: the schedules.toml write plus the live row, same as the page."""
+    from zoneinfo import ZoneInfo
+
+    from autofactory import schedules as schedule_store
+    from autofactory.config import load_factory_config
+    from autofactory.db import FactoryDB
+    from autofactory.scheduled import TASK_SPECS, next_due
+
+    if args.schedule_enabled is None and args.at_hour is None and args.interval_s is None:
+        raise CLIError("scheduled set needs at least one of --enabled/--disabled, --at-hour, --interval")
+    if args.interval_s is not None and args.interval_s < 60:
+        raise CLIError("--interval must be at least 60 seconds")
+    if args.interval_s is not None and args.at_hour is not None:
+        raise CLIError("choose --interval or --at-hour, not both")
+    cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+    path = schedule_store.schedules_path(Path(cfg.app.source_path).parent)
+    db = FactoryDB(cfg.db_path)
+    try:
+        try:
+            document = schedule_store.write_schedule(
+                path,
+                args.name,
+                schedule_store.TaskSchedule(
+                    enabled=args.schedule_enabled,
+                    interval_s=args.interval_s,
+                    at_hour=args.at_hour,
+                ),
+                db=db,
+                actor=args.actor,
+                known=TASK_SPECS,
+            )
+        except schedule_store.ScheduleError as exc:
+            raise CLIError(str(exc)) from exc
+        merged = document[args.name]
+        task = db.get_scheduled_task(args.name)
+        if task is not None:
+            enabled = task.enabled if merged.enabled is None else merged.enabled
+            interval_s = task.interval_s if merged.interval_s is None else merged.interval_s
+            at_hour = merged.at_hour or ""
+            next_run = float(task.next_run_at)
+            if at_hour and (str(task.at_hour or "") != at_hour or (enabled and not task.enabled)):
+                next_run = next_due(
+                    at_hour, interval_s, time.time(), ZoneInfo(cfg.app.scheduler.time_zone)
+                )
+            task = db.apply_scheduled_schedule(
+                args.name,
+                enabled=enabled,
+                interval_s=interval_s,
+                at_hour=at_hour,
+                next_run_at=next_run,
+                actor=args.actor,
+            )
+        _emit(task.to_dict() if task is not None else merged, as_json=args.as_json)
+        if not args.as_json:
+            print(f"{path} updated for {args.name}", flush=True)
+        return 0
+    finally:
+        db.close()
+
+
 def _watch_cli(args: Any) -> int:
     """`watch run|findings|escalate` against the live store (no daemon required)."""
     from autofactory.watch.handler import escalate_finding, run_watch
@@ -1024,43 +1287,231 @@ def _watch_cli(args: Any) -> int:
     return 0
 
 
-def _run_budget_backfill(args: Any) -> int:
-    """The sanctioned one-off: put every live card on the configured item allowance.
+def _budget_store(cfg: Any) -> Any:
+    """The live budget document for a command that runs without the daemon."""
+    from autofactory.budgets import BUDGET_FILE_NAME, BudgetStore
 
-    Dry run by default. Each written card keeps its prior pair (and the extensions
-    the write replaced) in ``spec.budget.history``; ``item.budget_set`` carries the
-    audit trail. A card already settled is skipped, so a rerun writes nothing.
+    state_dir = Path(cfg.app.paths.state_dir)
+    budget_file = str(getattr(cfg.app.budget, "file", "") or "")
+    path = (
+        Path(budget_file).expanduser()
+        if budget_file
+        else state_dir / BUDGET_FILE_NAME
+    )
+    if budget_file and not path.is_absolute():
+        path = state_dir / path
+    return BudgetStore(path, cfg=cfg.app, state_dir=state_dir)
+
+
+def _budget_rows(report: dict[str, Any]) -> list[dict[str, str]]:
+    from autofactory import budgetpage
+
+    return [row for section in budgetpage.rows(report) for row in section["rows"]]
+
+
+def _budget_fields(report: dict[str, Any]) -> dict[str, str]:
+    return {row["field"]: row["value"] for row in _budget_rows(report)}
+
+
+def _print_budgets(report: dict[str, Any]) -> None:
+    """Sections and one line per row: label, stored, effective, source."""
+    from autofactory import budgetpage
+
+    file_error = str(report.get("file_error") or "")
+    if file_error:
+        print(f"budget file problem: {file_error} — the last good document is in force")
+    for section in budgetpage.rows(report):
+        print(section["label"])
+        for row in section["rows"]:
+            print(
+                f"  {row['label']}  stored {row['value'] or '—'}  "
+                f"effective {row['effective'] or '—'}  from {row['source'] or '—'}"
+            )
+
+
+def _budget_max_cap(cfg: Any) -> int:
+    from autofactory.limits import MAX_LIMIT
+
+    scheduler = cfg.app.scheduler
+    return max(
+        int(getattr(scheduler, "max_parallel_runs", MAX_LIMIT) or MAX_LIMIT),
+        int(getattr(scheduler, "pool_capacity", MAX_LIMIT) or MAX_LIMIT),
+    )
+
+
+def _run_budget_set(client: "FactoryClient", args: Any) -> int:
+    from autofactory import budgetpage
+
+    report = client.request("GET", "/api/budget")
+    fields = _budget_fields(report)
+    for raw in args.values:
+        field, sep, value = raw.partition("=")
+        field = field.strip()
+        if not sep or not field:
+            raise CLIError(f"expected FIELD=VALUE, got {raw!r}")
+        if field not in fields:
+            raise CLIError(
+                f"unknown budget field {field!r}; see `autofactory budget show`"
+            )
+        fields[field] = value.strip()
+    document = budgetpage.document(fields)
+    updated = client.request("PUT", "/api/budget", {**document, "actor": args.actor})
+    _print_budgets(updated)
+    return 0
+
+
+def _run_budget_inherit(client: "FactoryClient", args: Any) -> int:
+    from autofactory import budgetpage
+
+    report = client.request("GET", "/api/budget")
+    fields = _budget_fields(report)
+    for field in args.fields:
+        if field not in fields:
+            raise CLIError(
+                f"unknown budget field {field!r}; see `autofactory budget show`"
+            )
+        if not field.startswith(("stream.", "limit.")):
+            raise CLIError(
+                f"{field} is a stored row and cannot be cleared; a step or factory "
+                "row always resolves, so set a value instead"
+            )
+        fields[field] = ""
+    document = budgetpage.document(fields)
+    updated = client.request("PUT", "/api/budget", {**document, "actor": args.actor})
+    _print_budgets(updated)
+    return 0
+
+
+def _run_budget_reseed(client: "FactoryClient", args: Any) -> int:
+    from autofactory.budgets import seed_document
+    from autofactory.config import load_factory_config
+
+    cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+    seed = seed_document(
+        cfg.app, Path(cfg.app.paths.state_dir), max_cap=_budget_max_cap(cfg)
+    )
+    payload = {
+        key: seed[key]
+        for key in (
+            "window",
+            "total_usd",
+            "thresholds",
+            "pause_classes",
+            "limits",
+            "node_hour_usd",
+            "levels",
+        )
+    }
+    report = client.request("GET", "/api/budget")
+    current = _budget_fields(report)
+    seeded = _budget_fields({"document": payload})
+    changes = [
+        (field, current.get(field, ""), value)
+        for field, value in seeded.items()
+        if current.get(field, "") != value
+    ]
+    changes += [
+        (field, value, "")
+        for field, value in sorted(current.items())
+        if field not in seeded and value
+    ]
+    if not changes:
+        print("budget reseed: already at the seed")
+        return 0
+    for field, before, after in changes:
+        print(f"reseed  {field}: {before or '—'} -> {after or '—'}")
+    if not args.apply:
+        print(f"budget reseed: {len(changes)} change(s) planned (dry run; --apply writes)")
+        return 0
+    updated = client.request("PUT", "/api/budget", {**payload, "actor": args.actor})
+    _print_budgets(updated)
+    return 0
+
+
+def _flat_caps(document: dict[str, Any]) -> dict[str, Any]:
+    flat: dict[str, Any] = {
+        key: document[key]
+        for key in ("max_parallel_runs", "merge_repair", "merge_lane_cap")
+        if key in document
+    }
+    for name, cap in (document.get("stages") or {}).items():
+        flat[f"stage.{name}"] = cap
+    for name, cap in (document.get("tracks") or {}).items():
+        flat[f"track.{name}"] = cap
+    return flat
+
+
+def _caps_seed(args: Any) -> dict[str, Any]:
+    """The one-time caps seed: the legacy file plus the config support pair."""
+    from autofactory.budgets import seed_document
+    from autofactory.config import load_factory_config
+
+    cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+    seed = dict(
+        seed_document(
+            cfg.app, Path(cfg.app.paths.state_dir), max_cap=_budget_max_cap(cfg)
+        )["caps"]
+    )
+    tracks = dict(seed.get("tracks") or {})
+    tracks["support"] = max(1, int(cfg.app.scheduler.support_max_runs)) + max(
+        0, int(cfg.app.scheduler.support_overflow_runs)
+    )
+    seed["tracks"] = tracks
+    return seed
+
+
+def _run_limits_reseed(
+    client: "FactoryClient", args: Any, report: dict[str, Any]
+) -> int:
+    seed = _caps_seed(args)
+    current = _flat_caps(report.get("file_limits") or {})
+    seeded = _flat_caps(seed)
+    changes = [
+        (key, current.get(key, "unset"), seeded.get(key, "unset"))
+        for key in sorted(set(current) | set(seeded))
+        if current.get(key, "unset") != seeded.get(key, "unset")
+    ]
+    if not changes:
+        print("scheduler limits reseed: already at the seed")
+        return 0
+    for key, before, after in changes:
+        print(f"reseed  {key}: {before} -> {after}")
+    if not args.apply:
+        print(
+            f"scheduler limits reseed: {len(changes)} change(s) planned "
+            "(dry run; --apply writes)"
+        )
+        return 0
+    updated = client.request(
+        "PUT", "/api/scheduler/limits", {"actor": "operator", "limits": seed}
+    )
+    _emit(updated, as_json=args.as_json)
+    return 0
+
+
+def _run_budget_backfill(args: Any) -> int:
+    """The sanctioned one-off: put every live card on its stream's allowance.
+
+    Dry run by default. The target is the card's stream row (the factory row when
+    the stream has none), so a support card gets the support pair. Each written
+    card keeps its prior pair (and the extensions the write replaced) in
+    ``spec.budget.history``; ``item.budget_set`` carries the audit trail. A card
+    already settled is skipped, so a rerun writes nothing.
     """
     from autofactory import estimates
     from autofactory.config import load_factory_config
     from autofactory.db import FactoryDB
-    from autofactory.models import (
-        ConflictError,
-        ItemStatus,
-        normalize_item_budget,
-    )
-    from autofactory.spend import (
-        SPEND_BUDGET_FILE_NAME,
-        SpendBudgetStore,
-        item_default_budget,
-    )
+    from autofactory.models import ConflictError, ItemStatus
 
     cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
-    store = SpendBudgetStore(Path(cfg.app.paths.state_dir) / SPEND_BUDGET_FILE_NAME)
-    configured = item_default_budget(store.document()) or {
-        "allowed_h": cfg.app.budget.item_allowed_h,
-        "allowed_usd": cfg.app.budget.item_allowed_usd,
-    }
-    target = normalize_item_budget(
-        configured["allowed_h"] if args.allowed_h is None else args.allowed_h,
-        configured["allowed_usd"] if args.allowed_usd is None else args.allowed_usd,
-    )
+    store = _budget_store(cfg)
     db = FactoryDB(
         cfg.db_path,
         item_budget_defaults={
             "allowed_h": cfg.app.budget.item_allowed_h,
             "allowed_usd": cfg.app.budget.item_allowed_usd,
         },
+        item_budget_provider=lambda track: store.card_default(track),
     )
     db.initialize()
     skip = {str(value) for value in (args.skip or [])}
@@ -1073,9 +1524,12 @@ def _run_budget_backfill(args: Any) -> int:
                 continue
             if not args.terminal and item.status in terminal:
                 continue
-            plan = estimates.default_budget_backfill(
-                item, target["allowed_h"], target["allowed_usd"]
+            level = store.card_default(item.track.value)
+            allowed_h = level["allowed_h"] if args.allowed_h is None else args.allowed_h
+            allowed_usd = (
+                level["allowed_usd"] if args.allowed_usd is None else args.allowed_usd
             )
+            plan = estimates.default_budget_backfill(item, allowed_h, allowed_usd)
             if plan is None:
                 unchanged += 1
                 continue
@@ -1106,9 +1560,7 @@ def _run_budget_backfill(args: Any) -> int:
                 plan = (
                     None
                     if retry is None
-                    else estimates.default_budget_backfill(
-                        retry, target["allowed_h"], target["allowed_usd"]
-                    )
+                    else estimates.default_budget_backfill(retry, allowed_h, allowed_usd)
                 )
                 if plan is None:
                     unchanged += 1
@@ -1131,7 +1583,7 @@ def _run_budget_backfill(args: Any) -> int:
     verb = "set" if args.apply else "planned"
     print(
         f"budget backfill: {verb} {changed}, unchanged {unchanged}, skipped {skipped}, "
-        f"target {target['allowed_h']:.2f}h/${target['allowed_usd']:.2f}"
+        "target each card's stream row"
     )
     return 0
 
@@ -1216,7 +1668,7 @@ def main(argv: list[str] | None = None) -> int:
             daemon.shutdown()
         return 0
 
-    if args.cmd == "budget":
+    if args.cmd == "budget" and args.b_cmd == "backfill":
         return _run_budget_backfill(args)
 
     if args.cmd == "tui":
@@ -1243,6 +1695,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"(deployed {fence.deployed_head[:12]}, main {fence.main_head[:12]})"
             )
             return 1
+        if not fence.deployed_head:
+            # A live deploy window owns the fence; there is nothing to compare.
+            print("deploy check: deploy window in progress; nothing checked")
+            return 2
         print(
             "deploy check: up to date "
             f"(deployed {fence.deployed_head[:12]} = origin/main)"
@@ -1253,7 +1709,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd == "serve":
-            from autofactory import gc
+            from autofactory import gaprunner, gc
             from autofactory.api import FactoryAPI
             from autofactory.config import load_factory_config
             from autofactory.db import FactoryDB
@@ -1270,24 +1726,12 @@ def main(argv: list[str] | None = None) -> int:
             from autofactory.identity import code_identity
 
             logger.info("code identity: %s", code_identity() or "unknown")
-            from autofactory.spend import (
-                SPEND_BUDGET_FILE_NAME,
-                SpendBudgetStore,
-                item_default_budget,
-            )
-
-            spend_store = SpendBudgetStore(
-                Path(cfg.app.paths.state_dir) / SPEND_BUDGET_FILE_NAME
-            )
             db = FactoryDB(
                 cfg.db_path,
                 item_budget_defaults={
                     "allowed_h": cfg.app.budget.item_allowed_h,
                     "allowed_usd": cfg.app.budget.item_allowed_usd,
                 },
-                item_budget_provider=lambda: item_default_budget(
-                    spend_store.document()
-                ),
             )
             db.initialize()
             db.sync_nodes_from_fleet(cfg.fleet)
@@ -1298,21 +1742,27 @@ def main(argv: list[str] | None = None) -> int:
                     "recovered %d interrupted item(s) after launch reconcile", len(recovered)
                 )
             try:
-                from autofactory.gates import reclassify_pending_gates
+                from autofactory.gates import selfresolve_technical_gates
 
-                report = reclassify_pending_gates(db, dry_run=False, actor="startup")
+                report = selfresolve_technical_gates(
+                    db, cfg=cfg, dry_run=False, actor="startup"
+                )
                 logger.info(
-                    "startup gate reclassify: reclassified=%d owner=%d technical=%d delegated=%d tier_capped=%d skipped=%d failed=%d",
+                    "startup gate selfresolve: resolved=%d owner=%d technical=%d delegated=%d self_repair=%d parked=%d escalated=%d story_backfilled=%d tier_capped=%d skipped=%d failed=%d",
                     report["reclassified"],
                     report["owner"],
                     report["technical"],
                     report["delegated"],
+                    report["self_repair"],
+                    report["parked"],
+                    report["escalated"],
+                    report["story_backfilled"],
                     report["tier_capped"],
                     report["skipped"],
                     report["failed"],
                 )
             except Exception as exc:  # noqa: BLE001 - surfaced in the log, never fatal
-                logger.info("startup gate reclassify failed: %s", exc)
+                logger.info("startup gate selfresolve failed: %s", exc)
 
             def _startup_reconcile() -> None:
                 try:
@@ -1332,15 +1782,19 @@ def main(argv: list[str] | None = None) -> int:
                 scheduler=runtime.scheduler,
                 fleet_prober=runtime.probe,
                 discovery_trigger=runtime.request_discovery,
+                review_trigger=runtime.request_discovery_review,
                 repo_dir=cfg.app.paths.repo_dir,
                 log_path=log_path,
-                health_provider=runtime.health_snapshot,
+                health_provider=runtime.health_snapshot_cached,
                 state_dir=Path(cfg.app.paths.state_dir),
-                spend_store=spend_store,
+                schedules_dir=Path(cfg.app.source_path).parent,
+                time_zone=str(cfg.app.scheduler.time_zone),
+                budget_store=runtime.budget_store,
                 roles_store=runtime.roles_store,
                 budgets_configured=bool(
                     getattr(cfg.app.omp, "configured_budgets", frozenset())
                 ),
+                factory_config=cfg,
                 gc_runner=lambda dry: gc.sweep(
                     db,
                     state_dir=Path(cfg.app.paths.state_dir),
@@ -1351,6 +1805,12 @@ def main(argv: list[str] | None = None) -> int:
                     gh_bin=cfg.app.github.gh_binary,
                     dry_run=dry,
                     reclaim=runtime.run_reclaim_pass,
+                ),
+                gap_cutover=lambda lease_id: gaprunner.cutover_now(
+                    db,
+                    runtime.transport,
+                    lease_id,
+                    repo_dir=Path(cfg.app.paths.repo_dir),
                 ),
                 watch_runner=runtime.run_watch_pass,
                 watch_escalator=runtime.escalate_watch_finding,
@@ -1477,6 +1937,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(line, flush=True)
             return 0
 
+        if args.cmd == "scheduled":
+            return _run_scheduled_set(args)
+
         if args.cmd == "discover":
             data = client.request("POST", "/api/discovery/run", body={"focus_hint": args.focus})
             if args.as_json:
@@ -1535,6 +1998,42 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             return 0 if finished.get("ok") else 1
 
+        if args.cmd == "review":
+            data = client.request(
+                "POST",
+                f"/api/items/{urllib.parse.quote(args.item_id, safe='')}/review",
+                body={"context": args.context, "actor": args.actor},
+            )
+            if args.as_json:
+                _emit(data, as_json=True)
+                return 0
+            if not isinstance(data, dict) or not data.get("ok"):
+                _emit(data, as_json=False)
+                return 1
+            print(
+                f"review queued for {data.get('item_id') or args.item_id} "
+                f"at {data.get('requested_at') or 'now'}",
+                flush=True,
+            )
+            return 0
+
+        if args.cmd == "budget":
+            if args.b_cmd == "reseed":
+                return _run_budget_reseed(client, args)
+            if args.b_cmd == "set":
+                return _run_budget_set(client, args)
+            if args.b_cmd == "inherit":
+                return _run_budget_inherit(client, args)
+            if args.b_cmd == "spend":
+                _emit(client.request("GET", "/api/spend"), as_json=args.as_json)
+                return 0
+            data = client.request("GET", "/api/budget")
+            if args.as_json:
+                _emit(data, as_json=True)
+            else:
+                _print_budgets(data)
+            return 0
+
         if args.cmd == "spend":
             if args.sp_cmd == "backfill":
                 data = client.request(
@@ -1572,6 +2071,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "scheduler":
             if args.sch_cmd == "limits":
                 data = client.request("GET", "/api/scheduler/limits")
+                if args.reseed:
+                    return _run_limits_reseed(client, args, data)
                 if args.set:
                     document = _merge_limit_sets(data.get("file_limits") or {}, args.set)
                     data = client.request(
@@ -1696,6 +2197,33 @@ def main(argv: list[str] | None = None) -> int:
             _emit(client.request("GET", "/api/graph"), as_json=args.as_json)
             return 0
 
+        if args.cmd == "repin":
+            if args.r_cmd == "propose":
+                data = client.request(
+                    "POST",
+                    "/api/repin/propose",
+                    body={
+                        "recipe_path": args.recipe,
+                        "field": args.field,
+                        "from": args.pin_from,
+                        "to": args.pin_to,
+                        "kind": args.kind,
+                        "ref": list(args.ref),
+                        "reason": args.reason,
+                        "title": args.title,
+                        "target_lane": args.lane,
+                        "actor": args.actor,
+                    },
+                )
+            else:
+                data = client.request(
+                    "POST",
+                    "/api/repin/reconcile",
+                    body={"apply": bool(args.apply), "actor": args.actor},
+                )
+            _emit(data, as_json=args.as_json)
+            return 0
+
         if args.cmd == "gates":
             if args.g_cmd == "list":
                 qs = urllib.parse.urlencode(
@@ -1704,10 +2232,10 @@ def main(argv: list[str] | None = None) -> int:
                 data = client.request("GET", f"/api/gates?{qs}" if qs else "/api/gates")
             elif args.g_cmd == "show":
                 data = client.request("GET", f"/api/gates/{urllib.parse.quote(args.gate_id, safe='')}")
-            elif args.g_cmd == "reclassify":
+            elif args.g_cmd == "selfresolve":
                 data = client.request(
                     "POST",
-                    "/api/gates/reclassify",
+                    "/api/gates/selfresolve",
                     body={"dry_run": bool(args.dry_run), "actor": args.actor},
                 )
             else:
@@ -1757,19 +2285,24 @@ def main(argv: list[str] | None = None) -> int:
             elif args.f_cmd == "reserve":
                 if not args.nodes and args.node_cost is None:
                     parser.error("fleet reserve needs node ids or --node-cost")
+                body: dict[str, Any] = {
+                    "node_ids": args.nodes,
+                    "holder": args.holder,
+                    "ttl_s": args.ttl,
+                    "reason": args.reason,
+                    "node_cost": args.node_cost,
+                    "tp": args.tp,
+                    "count": args.count,
+                    "holder_item_id": args.for_item,
+                }
+                # Operator priority is minted here, not inferred by the API from
+                # the loopback transport; a piped (agent) session gets an agent hold.
+                headers: dict[str, str] = {}
+                if _interactive_terminal():
+                    body["origin"] = "operator"
+                    headers["X-Autofactory-Operator"] = _mint_operator_token()
                 data = client.request(
-                    "POST",
-                    "/api/leases",
-                    body={
-                        "node_ids": args.nodes,
-                        "holder": args.holder,
-                        "ttl_s": args.ttl,
-                        "reason": args.reason,
-                        "node_cost": args.node_cost,
-                        "tp": args.tp,
-                        "count": args.count,
-                        "holder_item_id": args.for_item,
-                    },
+                    "POST", "/api/leases", body=body, headers=headers
                 )
             elif args.f_cmd == "release":
                 data = client.request(
@@ -1780,9 +2313,23 @@ def main(argv: list[str] | None = None) -> int:
             elif args.f_cmd == "fence":
                 fence_body: dict[str, Any] = {
                     "node_ids": args.nodes,
-                    "workload": args.workload,
                     "reason": args.reason,
                 }
+                if args.recipe:
+                    if args.workload_kind is not None:
+                        raise CLIError(
+                            "fleet fence: --recipe derives the workload record; "
+                            "do not also pass --workload-kind"
+                        )
+                    fence_body["recipe"] = args.recipe
+                    if args.cluster:
+                        fence_body["cluster"] = args.cluster
+                else:
+                    if not args.workload.strip():
+                        raise CLIError(
+                            "fleet fence: pass --workload or --recipe"
+                        )
+                    fence_body["workload"] = args.workload
                 if args.workload_kind is not None:
                     spec: dict[str, Any] = {
                         "kind": args.workload_kind,
@@ -1795,7 +2342,31 @@ def main(argv: list[str] | None = None) -> int:
                     if args.workload_port is not None:
                         spec["port"] = args.workload_port
                     fence_body["workload_spec"] = spec
-                data = client.request("POST", "/api/fences", body=fence_body)
+                fence_headers: dict[str, str] = {}
+                if _interactive_terminal():
+                    fence_body["origin"] = "operator"
+                    fence_headers["X-Autofactory-Operator"] = _mint_operator_token()
+                data = client.request(
+                    "POST", "/api/fences", body=fence_body, headers=fence_headers
+                )
+            elif args.f_cmd == "fence-edit":
+                edit_body: dict[str, Any] = {"reason": args.reason, "actor": "cli"}
+                for field in ("name", "start_command", "stop_command", "gone_check",
+                              "healthy_check"):
+                    value = getattr(args, field)
+                    if value is not None:
+                        edit_body[field] = value
+                if args.recipe is not None:
+                    edit_body["recipe"] = args.recipe
+                if args.cluster is not None:
+                    edit_body["cluster"] = args.cluster
+                if args.apply is not None:
+                    edit_body["apply"] = args.apply
+                data = client.request(
+                    "PATCH",
+                    f"/api/fences/{urllib.parse.quote(args.lease_id, safe='')}",
+                    body=edit_body,
+                )
             elif args.f_cmd == "unfence":
                 body: dict[str, Any] = {"reason": args.reason, "force": args.force}
                 if args.lease_id:

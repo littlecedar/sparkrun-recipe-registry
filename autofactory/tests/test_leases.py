@@ -160,10 +160,18 @@ class LeaseManagerTests(unittest.TestCase):
             )
 
     def test_production_fence_override_refusal_and_audit_log_negative_control(self) -> None:
-        """Negative control: fenced nodes reject leases; production unfence requires force=True."""
+        """Negative control: fenced nodes reject leases; a booked gap needs force=True."""
         fence = self.mgr.fence(
             ["node-30", "node-35"],
             workload="production-agent-serve",
+            workload_spec={
+                "kind": "container",
+                "name": "agent-serve",
+                "stop": "docker stop agent-serve",
+                "gone_check": "docker ps -q -f name=agent-serve",
+                "start": "docker start agent-serve",
+                "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+            },
             reason="live operator production model",
             actor="operator",
         )
@@ -195,7 +203,14 @@ class LeaseManagerTests(unittest.TestCase):
         with self.assertRaises(NotFoundError):
             self.mgr.unfence(node_ids=["node-30"], actor="operator", reason="partial", force=True)
 
-        # Removing production fence without force=True refuses.
+        # A fence with a booked gap window refuses removal without force=True.
+        self.db.create_gap(
+            fence_lease_id=fence.id,
+            start_at=4102444800.0,
+            end_at=4102448400.0,
+            reason="nightly window",
+            creator="operator",
+        )
         with self.assertRaises(ConflictError):
             self.mgr.unfence(
                 node_ids=["node-30", "node-35"],
@@ -757,7 +772,7 @@ class ReservationQueueTests(unittest.TestCase):
             db.close()
 
     def test_the_reservations_table_and_schema_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 24)
+        self.assertEqual(SCHEMA_VERSION, 32)
         row = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 18"
         ).fetchone()

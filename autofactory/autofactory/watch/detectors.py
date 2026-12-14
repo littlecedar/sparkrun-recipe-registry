@@ -23,6 +23,11 @@ STALLED_ITEM_S = 20 * 60.0
 LOOP_WINDOW_S = 6 * 3600.0
 LOOP_ENTRIES = 3
 REPEAT_FAILURES = 3
+# The retry budget an item may spend before a repeated defect becomes a finding.
+MAX_RETRIES = 3
+LOOP_DEFECT_STATUSES = frozenset(
+    {"queued", "running", "troubleshooting", "awaiting_approval"}
+)
 DEPLOY_DRIFT_S = 30 * 60.0
 DEPLOY_DRAIN_BOUND_S = 30 * 60.0
 AGED_GATE_S = 24 * 3600.0
@@ -45,7 +50,17 @@ LOG_DAEMON_CRITICAL_COUNT = 20
 LOG_SOURCE_STALE_S = 2 * 3600.0
 # A class that means the run is already gone, not merely noisy.
 CRITICAL_LOG_CLASSES = frozenset(
-    {"OOMKill", "Segmentation fault", "CUDA error", "OutOfMemoryError"}
+    {
+        "OOMKill",
+        "Segmentation fault",
+        "CUDA error",
+        "OutOfMemoryError",
+        # The Aneda vocabulary: each names a process that has already exited.
+        "WatchdogAbort",
+        "LauncherRefusal",
+        "ServeExited",
+        "EngineStart",
+    }
 )
 
 
@@ -314,6 +329,104 @@ def loop(snapshot: dict[str, Any]) -> list[Finding]:
                         }
                         for run in runs
                     ],
+                },
+            )
+        )
+    return out
+
+
+def _delegated_support_id(gate: dict[str, Any]) -> str:
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    handling = details.get("agent_handling")
+    if not isinstance(handling, dict):
+        return ""
+    return str(handling.get("support_item_id") or "")
+
+
+def _repin_retire_outcome(item: dict[str, Any]) -> dict[str, Any]:
+    spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+    block = spec.get("repin") if isinstance(spec.get("repin"), dict) else {}
+    outcome = block.get("outcome") if isinstance(block.get("outcome"), dict) else {}
+    return dict(outcome) if str(outcome.get("verdict") or "") == "retire" else {}
+
+
+def loop_with_defect(snapshot: dict[str, Any]) -> list[Finding]:
+    """A production item at its retry cap that already lost a gate or repeated a failure.
+
+    The item will not be fixed by another identical dispatch: the finding names
+    the signature so a terminal verdict can close it or a fixer can take it.
+    """
+    now = float(snapshot["now"])
+    window = _threshold(snapshot, "loop_window_s", LOOP_WINDOW_S)
+    budget = _threshold(snapshot, "max_retries", MAX_RETRIES)
+    items = {
+        str(item.get("id") or ""): item for item in snapshot.get("items", [])
+    }
+    gates_by_item: dict[str, list[dict[str, Any]]] = {}
+    for gate in snapshot.get("gates", []):
+        gates_by_item.setdefault(str(gate.get("item_id") or ""), []).append(gate)
+    runs_by_item: dict[str, list[dict[str, Any]]] = {}
+    for run in snapshot.get("runs", []):
+        runs_by_item.setdefault(str(run.get("item_id") or ""), []).append(run)
+    out: list[Finding] = []
+    for item_id, item in items.items():
+        if not item_id or str(item.get("track") or "") != "production":
+            continue
+        stage = str(item.get("stage") or "")
+        status = str(item.get("status") or "")
+        if stage in TERMINAL_STAGES or status not in LOOP_DEFECT_STATUSES:
+            continue
+        retry_count = int(item.get("retry_count") or 0)
+        if retry_count < budget:
+            continue
+        item_gates = gates_by_item.get(item_id, [])
+        voided_gates = [
+            gate
+            for gate in item_gates
+            if bool((gate.get("details") or {}).get("voided"))
+        ]
+        failed_runs = [
+            run
+            for run in runs_by_item.get(item_id, [])
+            if str(run.get("status") or "") == "failed"
+            and now - _epoch(run.get("started_at")) <= window
+        ]
+        if not voided_gates and len(failed_runs) < REPEAT_FAILURES:
+            continue
+        latest = max(
+            failed_runs, key=lambda run: _epoch(run.get("started_at")), default={}
+        )
+        error_class = str(latest.get("error_class") or "")
+        last_error_sig = str(item.get("last_error_sig") or "")
+        signature = f"{stage}|{error_class}|{last_error_sig}"
+        support_id, terminal_verdict = "", {}
+        for gate in sorted(
+            item_gates,
+            key=lambda row: str(row.get("requested_at") or ""),
+            reverse=True,
+        ):
+            holder = _delegated_support_id(gate)
+            if holder and holder in items:
+                support_id = holder
+                terminal_verdict = _repin_retire_outcome(items[holder])
+                break
+        out.append(
+            Finding(
+                "loop_with_defect",
+                "critical",
+                f"item:{item_id}",
+                signature,
+                {
+                    "item_id": item_id,
+                    "stage": stage,
+                    "status": status,
+                    "retry_count": retry_count,
+                    "budget": int(budget),
+                    "signature": signature,
+                    "failed_run_ids": [run.get("id") for run in failed_runs],
+                    "voided_gate_ids": [gate.get("id") for gate in voided_gates],
+                    "support_item_id": support_id,
+                    "terminal_verdict": terminal_verdict,
                 },
             )
         )
@@ -627,6 +740,124 @@ def shared_checkout_off_main(snapshot: dict[str, Any]) -> list[Finding]:
     ]
 
 
+def registry_freshness(snapshot: dict[str, Any]) -> list[Finding]:
+    """A configured registry clone that cannot serve, and a fence the gate refuses.
+
+    Both arms are content-based — the live clone probe and the last sync fact,
+    never a timestamp.  One subject per registry and target and one per fence,
+    so one registry's failure never hides another's.
+    """
+    state = snapshot.get("registry_freshness")
+    if not isinstance(state, dict):
+        return []
+    out: list[Finding] = []
+    fact = state.get("fact") if isinstance(state.get("fact"), dict) else {}
+    recorded: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in (fact.get("targets") if isinstance(fact, dict) else None) or []:
+        if isinstance(entry, dict):
+            recorded[(str(entry.get("registry") or ""), str(entry.get("kind") or ""))] = entry
+    live: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in state.get("targets") or []:
+        if isinstance(entry, dict):
+            live[(str(entry.get("registry") or ""), str(entry.get("kind") or ""))] = entry
+    registries = [str(name) for name in state.get("registries") or []]
+    for registry in registries:
+        if not any(key[0] == registry for key in recorded):
+            out.append(
+                Finding(
+                    "registry_freshness",
+                    "critical",
+                    f"registry_freshness:{registry}:sync",
+                    "no-fact",
+                    {
+                        "registry": registry,
+                        "reason": (
+                            "no registry_sync fact names this registry yet; "
+                            "nothing has proven its clones current"
+                        ),
+                    },
+                )
+            )
+        for kind in ("head", "local"):
+            probe = live.get((registry, kind))
+            fact_row = recorded.get((registry, kind))
+            if probe is None and fact_row is None:
+                continue
+            severity = ""
+            reason = ""
+            if probe is not None:
+                probe_state = str(probe.get("state") or "")
+                if probe_state == "absent":
+                    severity, reason = "critical", f"no clone at {probe.get('path') or '?'}"
+                elif probe_state != "present":
+                    severity, reason = "critical", (
+                        f"clone unreadable at {probe.get('path') or '?'}"
+                    )
+                elif probe.get("detached"):
+                    severity, reason = "critical", "clone is on a detached HEAD"
+                elif int(probe.get("dirty") or 0) > 0:
+                    severity, reason = "critical", (
+                        f"{int(probe.get('dirty') or 0)} tracked path(s) modified"
+                    )
+            if not severity and fact_row is not None:
+                outcome = str(fact_row.get("outcome") or "")
+                if outcome not in {"ok", "in_sync"}:
+                    severity = "critical"
+                    reason = f"last sync {outcome}: {fact_row.get('detail') or ''}".strip()
+            if not severity:
+                continue
+            source = probe or fact_row or {}
+            evidence = {
+                "registry": registry,
+                "kind": kind,
+                "host": str(source.get("host") or ""),
+                "path": str(source.get("path") or ""),
+                "outcome": str((fact_row or {}).get("outcome") or source.get("state") or ""),
+                "head": str(source.get("head") or ""),
+                "origin": str((fact_row or {}).get("origin") or ""),
+                "behind_by": int((fact_row or {}).get("behind_by") or 0),
+                "dirty": int(source.get("dirty") or 0),
+                "reason": reason,
+            }
+            out.append(
+                Finding(
+                    "registry_freshness",
+                    severity,
+                    f"registry_freshness:{registry}:{kind}",
+                    f"{evidence['outcome']}|{evidence['head'][:12]}|{evidence['dirty']}",
+                    evidence,
+                )
+            )
+    for fence in state.get("fences") or []:
+        if not isinstance(fence, dict):
+            continue
+        outcome = str(fence.get("outcome") or "")
+        if outcome in {"", "carried"}:
+            continue
+        recorded_sha = str(fence.get("recipe_revision") or "")
+        found = str(fence.get("found") or "")
+        out.append(
+            Finding(
+                "registry_freshness",
+                "critical"
+                if outcome in {"recipe-revision-missing", "registry-clone-unreadable"}
+                else "warn",
+                f"registry_freshness:fence:{fence.get('fence_id')}",
+                f"{outcome}|{recorded_sha[:12]}|{found[:12]}",
+                {
+                    "fence_id": str(fence.get("fence_id") or ""),
+                    "ref": str(fence.get("ref") or ""),
+                    "outcome": outcome,
+                    "path": str(fence.get("path") or ""),
+                    "recipe_revision": recorded_sha,
+                    "found": found,
+                    "reason": str(fence.get("detail") or outcome),
+                },
+            )
+        )
+    return out
+
+
 def flaky_gate(snapshot: dict[str, Any]) -> list[Finding]:
     """A job that failed and then passed for the same head is a flake."""
     data = snapshot.get("flaky_gate")
@@ -685,6 +916,9 @@ def _log_evidence(logs: dict[str, Any], sig: dict[str, Any]) -> dict[str, Any]:
         "first_at": sig.get("first_at"),
         "last_at": sig.get("last_at"),
         "raw_lines": list(sig.get("raw_lines") or [])[:5],
+        "line": sig.get("line") or "",
+        "offset": sig.get("offset"),
+        "artifact": sig.get("artifact") or "",
         "window_s": logs.get("window_s"),
         "summary": f"{sig.get('exception')}: {sig.get('message')}"[:500],
     }
@@ -1102,26 +1336,27 @@ def role_default_missing(snapshot: dict[str, Any]) -> list[Finding]:
 
 
 def stage_budgets_unconfigured(snapshot: dict[str, Any]) -> list[Finding]:
-    """Informational: no step budget is written, so every step runs on its ceiling."""
-    settings = _roles_settings(snapshot)
-    if "configured_budgets" not in settings:
-        return []
-    configured = settings.get("configured_budgets")
-    configured = [str(name) for name in configured or ()]
-    if configured:
+    """Informational: a step has no budget-store row and runs on the shipped pair."""
+    budget = snapshot.get("budget") or {}
+    resolved = (budget.get("resolved") or {}).get("step") or {}
+    missing = sorted(
+        stage
+        for stage, row in resolved.items()
+        if str(((row or {}).get("max_cost_usd") or {}).get("source") or "") == "default"
+    )
+    if not missing:
         return []
     return [
         Finding(
             "stage_budgets_unconfigured",
             "info",
-            "config:omp.stages",
+            "budget:levels.step",
             "empty",
             {
-                "configured_budgets": [],
+                "steps": missing,
                 "reason": (
-                    "no [omp.stages.<name>] budget is written; every step runs on "
-                    "its shipped cost and time ceiling. Add a budget for the steps "
-                    "you care about."
+                    f"{', '.join(missing)} has no budget row; it runs on its shipped "
+                    "cost and time ceiling. Set it on the budget page."
                 ),
             },
         )
@@ -1301,11 +1536,113 @@ def gap_state(snapshot: dict[str, Any]) -> list[Finding]:
     return out
 
 
+def technical_failure(snapshot: dict[str, Any]) -> list[Finding]:
+    """Technical failures grouped by class: one finding per class, never owner work.
+
+    Live gates and failed runs are classified with the shared table. Owner gates,
+    terminal items and items carrying a pending owner gate are skipped: those are
+    the owner's decisions, not a repair the watcher may apply.
+    """
+    from autofactory import failure_classes
+    from autofactory.gates import classify_gate
+
+    items = {
+        str(row.get("id") or ""): row
+        for row in snapshot.get("items", [])
+        if isinstance(row, dict)
+    }
+    owner_gated = {
+        str(row.get("item_id") or "")
+        for row in snapshot.get("gates", [])
+        if isinstance(row, dict)
+        and str(row.get("status") or "") in {"pending", "deferred"}
+        and classify_gate(row) == "owner"
+    }
+    terminal = {
+        item_id
+        for item_id, row in items.items()
+        if str(row.get("stage") or "") in TERMINAL_STAGES
+        or str(row.get("status") or "") in {"done", "retired"}
+    }
+    groups: dict[str, dict[str, Any]] = {}
+
+    def note(item_id: str, gate_id: str, text: str) -> None:
+        if not item_id or item_id in terminal or item_id in owner_gated:
+            return
+        cls = failure_classes.classify(text)
+        if cls is None:
+            return
+        entry = groups.setdefault(
+            cls.name, {"class": cls, "items": {}}
+        )["items"].setdefault(
+            item_id,
+            {"item_id": item_id, "gate_ids": [], "instruction": cls.instruction},
+        )
+        if gate_id and gate_id not in entry["gate_ids"]:
+            entry["gate_ids"].append(gate_id)
+
+    for gate in snapshot.get("gates", []):
+        if not isinstance(gate, dict):
+            continue
+        if str(gate.get("status") or "") not in {"pending", "deferred"}:
+            continue
+        if classify_gate(gate) != "technical":
+            continue
+        details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+        text = " ".join(
+            str(part)
+            for part in (
+                gate.get("summary"),
+                details.get("evidence"),
+                details.get("agent_reason"),
+                details.get("exec_detail"),
+                details.get("error"),
+                details.get("question"),
+            )
+            if part
+        )
+        note(str(gate.get("item_id") or ""), str(gate.get("id") or ""), text)
+
+    for run in snapshot.get("runs", []):
+        if not isinstance(run, dict) or str(run.get("status") or "") != "failed":
+            continue
+        text = " ".join(
+            str(part)
+            for part in (run.get("error_class"), run.get("error_detail"))
+            if part
+        )
+        note(str(run.get("item_id") or ""), "", text)
+
+    out: list[Finding] = []
+    for cls in failure_classes.CLASSES:
+        group = groups.get(cls.name)
+        if not group:
+            continue
+        entries = list(group["items"].values())
+        out.append(
+            Finding(
+                detector="technical_failure",
+                severity="warn",
+                subject=f"class:{cls.name}",
+                signature="open",
+                evidence={
+                    "class": cls.name,
+                    "instruction": cls.instruction,
+                    "item_id": entries[0]["item_id"],
+                    "items": entries,
+                    "reason": f"{len(entries)} item(s) failed with {cls.name}",
+                },
+            )
+        )
+    return out
+
+
 DETECTORS = (
     stalled_item,
     dead_run,
     repeat_failure,
     loop,
+    loop_with_defect,
     orphan_lease,
     stray_pause,
     deploy_drift,
@@ -1313,6 +1650,7 @@ DETECTORS = (
     aged_gate,
     capacity,
     shared_checkout_off_main,
+    registry_freshness,
     flaky_gate,
     log_run_fatal,
     log_signature_recurring,
@@ -1322,6 +1660,7 @@ DETECTORS = (
     role_default_fallback,
     role_default_missing,
     stage_budgets_unconfigured,
+    technical_failure,
     gap_state,
 )
 

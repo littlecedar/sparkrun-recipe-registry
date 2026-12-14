@@ -3660,6 +3660,27 @@ def _assert_aneda_eviction(tc, launch: str) -> None:
         "spill/arm.slots"})
 
 
+def _aneda_module(name: str):
+    """Import a stdlib-only mod helper (the mod ships no package)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        f"aneda_{name}", ANEDA_MOD_DIR / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _assert_aneda_staging_record(tc, launch: str) -> None:
+    """Sizes are compared before the markers are trusted and recorded after the stage."""
+    check = launch.index('staging_record.py" check')
+    stage = launch.index("prepare_weights\nprepare_engram")
+    write = launch.index('staging_record.py" write')
+    tc.assertLess(check, stage, "a partial artifact is compared after the markers ran")
+    tc.assertLess(stage, write, "the record is written before the stage produced it")
+    # Without this the partial is reported and then served from the stale marker.
+    tc.assertIn('rm -f "${WEIGHTS}.ok" "${ENGRAM}/rank${R}.ok"', launch)
+
+
 def _assert_aneda_runtime(tc, source: str) -> None:
     """The runtime's declarations, each of which a boot depends on."""
     tc.assertIn('runtime_name = "aneda"', source)
@@ -3701,6 +3722,87 @@ class AnedaContract(unittest.TestCase):
 
     def test_launcher_evicts_the_runtime_tree(self):
         _assert_aneda_eviction(self, (ANEDA_MOD_DIR / "launch.sh").read_text())
+
+    def test_launcher_records_and_compares_the_staged_sizes(self):
+        _assert_aneda_staging_record(self, (ANEDA_MOD_DIR / "launch.sh").read_text())
+
+    def test_a_short_staged_artifact_is_reported_not_served(self):
+        """Two fixture boots: the second reads the record, then sees a truncation."""
+        import tempfile
+
+        record = _aneda_module("staging_record")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            weights = root / "weights" / "rank0.dsw"
+            engram = root / "engram"
+            weights.parent.mkdir(parents=True)
+            engram.mkdir()
+            weights.write_bytes(b"w" * 1000)
+            (engram / "engram-l1-r0of4.bin").write_bytes(b"a" * 400)
+            (engram / "engram-l14-r0of4.bin").write_bytes(b"b" * 600)
+            Path(f"{weights}.ok").write_text("model")
+            (engram / "rank0.ok").write_text("model")
+
+            self.assertEqual(record.check(root, 0)[0], 0, "a first boot has no record")
+            record.write(root, 0)
+            self.assertFalse(record.record_path(root, 0).with_name(
+                "staging.rank0.json.tmp").exists(), "the record was not renamed into place")
+
+            # Second boot: the record reports the sizes the completed stage left.
+            code, line = record.check(root, 0)
+            self.assertEqual(code, 0, line)
+            self.assertIn("weights=1000 B engram=1000 B", line)
+            self.assertIn("recorded weights=1000 B", line)
+
+            # A killed stage leaves a short file beside a live marker.
+            weights.write_bytes(b"w" * 10)
+            code, line = record.check(root, 0)
+            self.assertEqual(code, record.PARTIAL, line)
+            self.assertIn("PARTIAL artifact", line)
+            self.assertIn("weights 10 B < recorded 1000 B", line)
+
+            # A re-pin re-stages on the marker's own say-so; a smaller artifact is
+            # then not a truncation of the recorded one.
+            Path(f"{weights}.ok").write_text("other-model")
+            code, line = record.check(root, 0)
+            self.assertEqual(code, 0, line)
+            self.assertIn("markers name another artifact", line)
+
+    def test_the_stall_probe_reports_growth_with_the_port_state(self):
+        import socket
+        import tempfile
+
+        probe = _aneda_module("stallprobe")
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "rank.0.log"
+            log.write_text("event=req.done\n")
+            before = probe._size(log)
+            line, state = probe.report(0, log, before, probe._size(log), "down", "4,12,9")
+            self.assertEqual(state, "stalled", line)
+            self.assertIn("port=down", line)
+            self.assertIn("state=stalled", line)
+            self.assertIn("growth=+0B", line)
+            self.assertIn("oea=4,12,9", line)
+
+            before = probe._size(log)
+            log.write_text("event=req.done\nevent=turn\n")
+            _, state = probe.report(0, log, before, probe._size(log), "down", "unset")
+            self.assertEqual(state, "progress")
+            # A quiet log that still answers is not a stall.
+            self.assertEqual(probe.verdict(0, "up"), "quiet")
+            self.assertEqual(probe.verdict(0, "unknown"), "silent")
+
+        # Unset, set-but-empty (the control boot), and set.
+        self.assertEqual(probe.oea_state({}), "unset")
+        self.assertEqual(probe.oea_state({"ANEDA_OEA": ""}), '""')
+        self.assertEqual(probe.oea_state({"ANEDA_OEA": "4,12,9"}), "4,12,9")
+
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        self.assertEqual(probe.probe_port(port, timeout=1), "down")
+        self.assertEqual(probe.probe_port(None), "unknown")
 
     def test_launcher_ceiling_hold_and_slot_fallback(self):
         launch = (ANEDA_MOD_DIR / "launch.sh").read_text()
@@ -3789,6 +3891,14 @@ class AnedaNegativeControls(unittest.TestCase):
             anchor, 'for f in "${ENGRAM}"/* "${ROOT}"/spill/*; do', 1)
         with self.assertRaises(AssertionError):
             _assert_aneda_eviction(self, mutated)
+
+    def test_control_partial_artifact_keeps_the_marker(self):
+        launch = (ANEDA_MOD_DIR / "launch.sh").read_text()
+        anchor = 'rm -f "${WEIGHTS}.ok" "${ENGRAM}/rank${R}.ok"'
+        assert anchor in launch, "control anchor for the marker drop vanished"
+        mutated = launch.replace(anchor, "true", 1)
+        with self.assertRaises(AssertionError):
+            _assert_aneda_staging_record(self, mutated)
 
 
 # --------------------------------------------------------------------------
@@ -3898,3 +4008,38 @@ class AnedaForkSplitNegativeControls(unittest.TestCase):
             aneda, amod, picom, pmod = self._tree(Path(d))
             picom[0].write_text('env:\n  PICOM_AUTH: "0"\n  ANEDA_AUTH: "0"\n')
             self.assertTrue(aneda_fork_violations(aneda, amod, picom, pmod))
+
+
+def _assert_cache_realpath(tc, text: str, label: str) -> None:
+    tc.assertEqual(Recipe(text, label).cluster_config.get("remote_cache_dir"),
+                   "/mnt/beegfs/huggingface",
+                   f"{label}: cluster_config.remote_cache_dir must name the cache realpath")
+
+
+class BareHostCacheRealpath(unittest.TestCase):
+    """Every arm a bare `-H` launch boots must name the HF cache's realpath.
+
+    An anonymous cluster keeps model distribution on, and that path mounts the
+    configured cache string while comparing it against the realpath'd prepared
+    binding — so a symlinked cache is refused as not visible in the mounts.
+    """
+
+    ARMS = (
+        "deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
+        "deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml",
+        "deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
+        "deepseek-v4.1-flash-tensorfold-tp2-1m-sglang.yaml",
+        "deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml",
+    )
+
+    def test_arms_name_the_cache_realpath(self):
+        for name in self.ARMS:
+            with self.subTest(recipe=name):
+                _assert_cache_realpath(self, (RECIPE_DIR / name).read_text(), name)
+
+    def test_control_dropped_cache_realpath_is_caught(self):
+        text = (RECIPE_DIR / self.ARMS[0]).read_text()
+        block = "cluster_config:\n  remote_cache_dir: /mnt/beegfs/huggingface\n"
+        self.assertIn(block, text, "control anchor for the cache realpath vanished")
+        with self.assertRaises(AssertionError):
+            _assert_cache_realpath(self, text.replace(block, "", 1), "control")

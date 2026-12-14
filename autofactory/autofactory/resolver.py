@@ -3,9 +3,9 @@
 A daemon-computed anomaly key opens one support-track case item.  The daemon
 runs a resolver turn that pre-commits an exact changeset, then a fresh reviewer
 turn on a separately configured model.  A disagreement is never an escalation:
-the pair iterates with a larger turn allowance.  Money and time are fixed per
-turn ($5.00, 4 h); only a turn that exhausts one of those ceilings opens an owner
-card.
+the pair iterates.  Money and wall clock are the resolver step's own per-turn
+ceilings (the budget store, else ``[resolver]``); only a turn that exhausts one
+of them opens an owner card, and it is never re-queued first.
 
 Nothing here merges.  An agreed changeset is applied through the normal branch
 -> PR -> merge-job lane, and the case closes only on deploy evidence.
@@ -26,6 +26,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from autofactory import autonomy, health, identity
 from autofactory import gates as gates_mod
+from autofactory.commit_message import checklist, pr_body
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
 from autofactory.models import (
@@ -38,6 +39,7 @@ from autofactory.models import (
     ItemKind,
     ItemSource,
     ItemStatus,
+    NotFoundError,
     RunnerKind,
     Stage,
     Track,
@@ -47,9 +49,6 @@ from autofactory.workspace import IsolatedWorkspace, WorkspaceError
 
 TURN_COST_USD = 5.0
 TURN_TIME_S = 14_400
-TURN_ALLOWANCE_START = 20
-TURN_ALLOWANCE_GROWTH = 1.5
-TURN_ALLOWANCE_CAP = 200
 TIER3_GRACE_S = 900.0
 STUCK_S = 3600.0
 REPEAT_N = 3
@@ -67,6 +66,7 @@ TERMINAL_STATES = frozenset(
         "resolved",
         "turn_ceiling_exhausted",
         "rejected",
+        "not_fixable",
         "merge_blocked",
         "regressed",
     }
@@ -96,14 +96,26 @@ def is_case(item: Item) -> bool:
     return bool(case_spec(item))
 
 
-def _turn_settings(cfg: FactoryConfig) -> tuple[float, int, int, float, int]:
+def _turn_ceiling(budget_store: Any = None) -> tuple[float, int]:
+    """The resolver step's live per-turn money and wall clock, else the shipped defaults."""
+    if budget_store is not None:
+        row = budget_store.resolve_step("resolver")
+        return (
+            float(row["max_cost_usd"]["value"]),
+            int(row["max_time_s"]["value"]),
+        )
+    return TURN_COST_USD, TURN_TIME_S
+
+
+def _turn_settings(cfg: FactoryConfig, omp: Any = None) -> tuple[float, int]:
+    """The resolver turn's money and wall clock; the live budget store wins."""
+    store = getattr(omp, "budget_store", None)
+    if store is not None:
+        return _turn_ceiling(store)
     resolver_cfg = getattr(cfg.app, "resolver", None)
     return (
         float(getattr(resolver_cfg, "turn_cost_usd", TURN_COST_USD)),
         int(getattr(resolver_cfg, "turn_time_s", TURN_TIME_S)),
-        int(getattr(resolver_cfg, "turn_start", TURN_ALLOWANCE_START)),
-        float(getattr(resolver_cfg, "turn_growth", TURN_ALLOWANCE_GROWTH)),
-        int(getattr(resolver_cfg, "turn_cap", TURN_ALLOWANCE_CAP)),
     )
 
 
@@ -123,20 +135,6 @@ def _live_model(omp: Any, stage: str) -> str:
         return str(resolver(stage) or "")
     except Exception:  # noqa: BLE001 - evidence must never break the turn
         return ""
-
-
-def turn_limits(
-    iteration: int,
-    *,
-    cost_usd: float = TURN_COST_USD,
-    time_s: int = TURN_TIME_S,
-    start: int = TURN_ALLOWANCE_START,
-    growth: float = TURN_ALLOWANCE_GROWTH,
-    cap: int = TURN_ALLOWANCE_CAP,
-) -> tuple[float, int, int]:
-    """Fixed money/time per turn; the iteration variable is the turn allowance."""
-    allowance = min(cap, int(round(start * (growth ** max(0, int(iteration) - 1)))))
-    return cost_usd, time_s, max(1, allowance)
 
 
 def _save(
@@ -184,13 +182,13 @@ def _nudge(previous: Mapping[str, Any], outcome: str, detail: str) -> str:
             "The independent reviewer did not agree"
             + (f" ({kind})" if kind else "")
             + (f": {findings}." if findings else ".")
-            + " Refine the diagnosis or take a different path; the next turn gets a larger turn allowance."
+            + " Refine the diagnosis or take a different path; the next turn continues from this evidence."
         )
     if outcome == "insufficient_evidence":
         return (
             "The previous attempt ended without sufficient evidence. Gather the missing "
             "evidence from the case inputs or try a different diagnostic path; the next "
-            "turn has a larger turn allowance."
+            "turn continues from this evidence."
         )
     if outcome in {"apply_failed", "verification_mismatch"}:
         return (
@@ -206,14 +204,14 @@ def _nudge(previous: Mapping[str, Any], outcome: str, detail: str) -> str:
     if outcome == "resolver_failed":
         return (
             f"The previous turn failed ({detail[:600]}). Try a different approach; the "
-            "next turn gets a larger turn allowance."
+            "next turn continues from this evidence."
         )
     if outcome == "regressed":
         return (
             "The anomaly returned after deploy. The previous diagnosis is wrong or "
             "incomplete; re-diagnose from the fresh evidence and take a different path."
         )
-    return detail or "Refine the approach and try again; the next turn gets a larger turn allowance."
+    return detail or "Refine the approach and try again; the next turn continues from this evidence."
 
 
 def _finish_iteration(
@@ -228,7 +226,6 @@ def _finish_iteration(
     cost_usd: float = 0.0,
     duration_s: float = 0.0,
     next_state: str = "iterating",
-    allowance: int = 0,
 ) -> Item:
     iterations = list(case.get("iterations") or [])
     n = len(iterations) + 1
@@ -247,8 +244,6 @@ def _finish_iteration(
         entry["review"] = review
     iterations.append(entry)
     case["iterations"] = iterations
-    if allowance:
-        case["turn_allowance"] = allowance
     if next_state == "iterating":
         case["nudge"] = _nudge(entry, resolver_outcome, detail)
         case["next_iteration_at"] = time.time() + NEXT_ITERATION_DELAY_S
@@ -283,7 +278,6 @@ def _exhaust(
     which: str,
     *,
     actor: str,
-    allowance: int = 0,
 ) -> Item:
     """The only owner escalation: a turn exhausted its own money or time ceiling."""
     case["state"] = "turn_ceiling_exhausted"
@@ -295,7 +289,7 @@ def _exhaust(
     target_id = affected[0] if affected else item.id
     summary = (
         f"Resolver case {item.id} stopped when a turn exhausted its {which} ceiling "
-        f"(${cost_usd:.2f} / {time_s}s per turn, {allowance or case.get('turn_allowance')} turns allowed)."
+        f"(${cost_usd:.2f} / {time_s}s per turn)."
     )[:300]
     details = {
         "origin": "resolver",
@@ -308,9 +302,7 @@ def _exhaust(
             "family": case.get("family", ""),
             "state": case.get("state", ""),
             "iterations": list(case.get("iterations") or []),
-            "turn_allowance": allowance or case.get("turn_allowance"),
             "turn_budget": {"cost_usd": cost_usd, "time_s": time_s, "which": which},
-            "turns_remaining": 0,
             "outcome": case.get("outcome", ""),
         },
         "question": (
@@ -323,7 +315,7 @@ def _exhaust(
         "stage": "backlog",
     }
     try:
-        gate = gates_mod.open_technical_escalation(
+        gate = gates_mod.open_owner_escalation(
             db,
             target_id,
             GateType.FAILURE_TRIAGE,
@@ -342,7 +334,7 @@ def _exhaust(
         db,
         saved.id,
         "resolver.turn_ceiling_exhausted",
-        {"which": which, "turn_allowance": allowance or case.get("turn_allowance")},
+        {"which": which},
         actor=actor,
     )
     if saved.status not in {ItemStatus.RETIRED, ItemStatus.DONE}:
@@ -373,11 +365,11 @@ def _anomaly_symptom(candidate: Mapping[str, Any]) -> str:
     return f"{candidate.get('kind', 'anomaly')} anomaly {candidate.get('key', '')}"[:500]
 
 
-def _code_head(cfg: FactoryConfig) -> str:
+def _code_head(repo_dir: Path | str | None) -> str:
     value = identity.code_identity()
     if value:
         return value
-    repo = Path(getattr(cfg.app.paths, "repo_dir", ""))
+    repo = Path(repo_dir or "")
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), "rev-parse", "HEAD"],
@@ -399,19 +391,60 @@ def _recent_event(db: FactoryDB, item_id: str, event: str, *, within_s: float) -
     return False
 
 
+def _case_target(
+    db: FactoryDB, key: str
+) -> tuple[str, Item | None, str, bool, bool]:
+    """Where ``key`` lands: the case id, the live case holding it, the retired
+    prior case and whether it forces an owner card, and a ceiling suppression."""
+    base_id = case_id_for(key)
+    held = db.get_item(base_id)
+    if held is not None and held.stage is not Stage.RETIRED:
+        return held.id, held, "", False, False
+    prior_case = ""
+    force_owner = False
+    if held is not None:
+        prior = case_spec(held)
+        outcome = str(prior.get("outcome") or "")
+        if outcome.startswith("turn_ceiling_exhausted"):
+            return base_id, None, "", False, True
+        prior_case = held.id
+        force_owner = outcome == "wrong_diagnosis"
+        suffix = 1
+        while True:
+            candidate_id = f"{base_id}-r{suffix}"
+            nxt = db.get_item(candidate_id)
+            if nxt is None:
+                return candidate_id, None, prior_case, force_owner, False
+            if nxt.stage is not Stage.RETIRED:
+                return nxt.id, nxt, prior_case, force_owner, False
+            suffix += 1
+    return base_id, None, "", False, False
+
+
 def ensure_case(
-    db: FactoryDB, candidate: Mapping[str, Any], *, cfg: FactoryConfig, actor: str = "resolver"
+    db: FactoryDB,
+    candidate: Mapping[str, Any],
+    *,
+    repo_dir: Path | str | None = None,
+    actor: str = "resolver",
 ) -> Item | None:
     """Create or fold one anomaly into its case item, or return None when suppressed."""
     key = str(candidate.get("key") or "").strip()
     if not key:
         return None
     family = str(candidate.get("family") or "").strip()
-    base_id = case_id_for(key)
-    held = db.get_item(base_id)
-    prior_case = ""
-    force_owner = False
-    if held is not None and held.stage is not Stage.RETIRED:
+    base_id, held, prior_case, force_owner, suppressed = _case_target(db, key)
+    if suppressed:
+        if not _recent_event(db, base_id, "resolver.suppressed", within_s=DEDUPE_S):
+            _record(
+                db,
+                base_id,
+                "resolver.suppressed",
+                {"key": key, "reason": "owner was told a turn ceiling was exhausted"},
+                actor=actor,
+            )
+        return None
+    if held is not None:
         if not _recent_event(db, held.id, "resolver.deduped", within_s=DEDUPE_S):
             _record(
                 db,
@@ -421,33 +454,6 @@ def ensure_case(
                 actor=actor,
             )
         return held
-    if held is not None:
-        prior = case_spec(held)
-        outcome = str(prior.get("outcome") or "")
-        if outcome.startswith("turn_ceiling_exhausted"):
-            if not _recent_event(db, held.id, "resolver.suppressed", within_s=DEDUPE_S):
-                _record(
-                    db,
-                    held.id,
-                    "resolver.suppressed",
-                    {"key": key, "reason": "owner was told a turn ceiling was exhausted"},
-                    actor=actor,
-                )
-            return None
-        prior_case = held.id
-        force_owner = outcome == "wrong_diagnosis"
-        suffix = 1
-        while True:
-            candidate_id = f"{base_id}-r{suffix}"
-            nxt = db.get_item(candidate_id)
-            if nxt is None:
-                base_id = candidate_id
-                break
-            if nxt.stage is not Stage.RETIRED:
-                if not _recent_event(db, nxt.id, "resolver.deduped", within_s=DEDUPE_S):
-                    _record(db, nxt.id, "resolver.deduped", {"key": key}, actor=actor)
-                return nxt
-            suffix += 1
     if family:
         for other in db.list_items(track=Track.SUPPORT):
             if other.stage is Stage.RETIRED or other.id == base_id:
@@ -493,9 +499,8 @@ def ensure_case(
         "outcome": "",
         "prior_case": prior_case,
         "force_owner": force_owner,
-        "base_sha": _code_head(cfg),
+        "base_sha": _code_head(repo_dir),
         "created_at": utc_now_iso(),
-        "turn_allowance": _turn_settings(cfg)[2],
     }
     created = db.create_item(
         kind=ItemKind.MAINTENANCE,
@@ -511,6 +516,266 @@ def ensure_case(
     )
     _record(db, created.id, "resolver.case_opened", {"key": key, "family": family}, actor=actor)
     return created
+
+
+def escalate_failure(
+    db: FactoryDB,
+    item: Item,
+    gate: Gate,
+    *,
+    signature: str,
+    evidence: Mapping[str, Any],
+    cfg: FactoryConfig | None = None,
+    actor: str = "system",
+) -> Item | None:
+    """Hand one technical failure with no known repair to the resolver.
+
+    The case's ``affected`` list is the ownership edge; the gate is deferred to
+    the case item so the sweep never re-delegates it to a support turn.
+    """
+    from autofactory import failure_classes
+
+    cls = failure_classes.classify(signature)
+    candidate = {
+        "key": f"technical:{gate.id}",
+        "family": f"technical:{cls.name if cls is not None else 'unknown'}",
+        "kind": "technical_failure",
+        "item_id": item.id,
+        "evidence": {
+            **dict(evidence),
+            "summary": str(evidence.get("summary") or signature)[:2000],
+            "signature": str(signature)[:2000],
+            "gate_id": gate.id,
+        },
+    }
+    repo_dir = getattr(getattr(cfg, "app", None), "paths", None)
+    case_item = ensure_case(
+        db,
+        candidate,
+        repo_dir=getattr(repo_dir, "repo_dir", None),
+        actor=actor,
+    )
+    if case_item is None:
+        return None
+    now = utc_now_iso()
+    handling = {
+        "state": "waiting",
+        "tier": 2,
+        "support_item_id": case_item.id,
+        "started_at": now,
+        "updated_at": now,
+        "waiting_reason": "",
+    }
+    gate_details = {"support_class": "technical", "agent_handling": handling}
+    if gate.status is GateStatus.PENDING:
+        try:
+            db.defer_gate(
+                gate.id,
+                actor=actor,
+                details=gate_details,
+                event_payload={
+                    "from_status": "pending",
+                    "to_status": "deferred",
+                    "class": "technical",
+                    "tier": 2,
+                    "support_item_id": case_item.id,
+                    "reason": "technical failure handed to the resolver",
+                },
+            )
+        except ConflictError:
+            db.annotate_gate(gate.id, "agent_handling", handling, actor=actor)
+    else:
+        db.annotate_gate(gate.id, "agent_handling", handling, actor=actor)
+    _record(
+        db,
+        item.id,
+        "resolver.escalated",
+        {
+            "gate_id": gate.id,
+            "case_item_id": case_item.id,
+            "key": candidate["key"],
+            "family": candidate["family"],
+        },
+        actor=actor,
+    )
+    return case_item
+
+
+@dataclass(frozen=True)
+class EvictPreview:
+    """The exact handoff a confirmed eviction performs, and why it cannot."""
+
+    allowed: bool
+    reason: str
+    case_id: str
+    case_exists: bool
+    turn_cost_usd: float
+    turn_time_s: int
+    resolver_enabled: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "allowed": self.allowed,
+            "reason": self.reason,
+            "case_id": self.case_id,
+            "case_exists": self.case_exists,
+            "turn": {"cost_usd": self.turn_cost_usd, "time_s": self.turn_time_s},
+            "resolver_enabled": self.resolver_enabled,
+        }
+
+
+def _evict_refusal(
+    db: FactoryDB, item: Item, *, enabled: bool, suppressed: bool
+) -> str:
+    """Why this item cannot be handed to the resolver right now; empty when it can."""
+    if is_case(item):
+        return f"{item.id} is a resolver case; a case cannot be evicted into a case"
+    if item.stage is Stage.RETIRED or item.status in {
+        ItemStatus.DONE,
+        ItemStatus.RETIRED,
+    }:
+        return f"{item.id} is already {item.status.value}; there is nothing to evict"
+    live = [run for run in db.list_stage_runs(item_id=item.id) if not run.finished_at]
+    if live or item.status in {ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING}:
+        where = (
+            f"stage run {live[-1].id} on {live[-1].stage.value}"
+            if live
+            else f"its {item.stage.value} turn"
+        )
+        return f"{item.id} is {item.status.value} ({where}); evict after it settles"
+    for gate in db.list_gates(item_id=item.id):
+        # An unanswered row stores resolved_at as the empty string, not NULL;
+        # only a real stamp (the half-resolved writer) counts as answered.
+        if gate.status in {GateStatus.PENDING, GateStatus.DEFERRED} and not gate.resolved_at:
+            return (
+                f"{item.id} holds {gate.gate_type.value} gate {gate.id} "
+                f"({gate.status.value}); answer or dismiss it first, or resolving it "
+                "would requeue the item out of the handoff"
+            )
+    if not enabled:
+        return "the resolver is switched off; turn it on in Autonomy first"
+    if suppressed:
+        return (
+            f"{item.id}'s prior case exhausted its turn ceiling; an owner card holds "
+            "that decision, so the resolver will not open another case"
+        )
+    return ""
+
+
+def evict_preview(
+    db: FactoryDB,
+    item: Item,
+    *,
+    budget_store: Any = None,
+    enabled: bool = True,
+) -> EvictPreview:
+    """What ``evict`` would do, computed without writes; the TUI's modal text."""
+    cost_usd, time_s = _turn_ceiling(budget_store)
+    case_id, held, _prior, _force, suppressed = _case_target(db, f"operator:{item.id}")
+    reason = _evict_refusal(db, item, enabled=enabled, suppressed=suppressed)
+    return EvictPreview(
+        allowed=not reason,
+        reason=reason,
+        case_id=case_id,
+        case_exists=held is not None,
+        turn_cost_usd=cost_usd,
+        turn_time_s=time_s,
+        resolver_enabled=enabled,
+    )
+
+
+def evict(
+    db: FactoryDB,
+    item: Item,
+    *,
+    actor: str,
+    reason: str,
+    repo_dir: Path | str | None = None,
+    budget_store: Any = None,
+    enabled: bool = True,
+) -> tuple[Item, Item, EvictPreview]:
+    """Park one item and open the resolver case that repairs it.
+
+    The case row and the PARKED transition land in one transaction, so no tick
+    can dispatch the item between the handoff and the case opening. A live case
+    holding this item's key is reused; an already-parked handoff writes nothing
+    but the deduped event.
+    """
+    preview = evict_preview(db, item, budget_store=budget_store, enabled=enabled)
+    if not preview.allowed:
+        raise ConflictError(preview.reason)
+    key = f"operator:{item.id}"
+    with db.transaction():
+        current = db.get_item(item.id)
+        if current is None:
+            raise NotFoundError(f"item not found: {item.id!r}")
+        _case_id, _held, _prior, _force, suppressed = _case_target(db, key)
+        refusal = _evict_refusal(db, current, enabled=enabled, suppressed=suppressed)
+        if refusal:
+            raise ConflictError(refusal)
+        case = ensure_case(
+            db,
+            {
+                "key": key,
+                "family": "",
+                "kind": "operator_evict",
+                "item_id": current.id,
+                "evidence": {
+                    "summary": f"operator evicted {current.id}: {reason}"[:500],
+                    "reason": reason,
+                    "actor": actor,
+                },
+            },
+            repo_dir=repo_dir,
+            actor=actor,
+        )
+        if case is None:
+            raise ConflictError(
+                f"{current.id}'s prior case exhausted its turn ceiling; the resolver "
+                "will not open another"
+            )
+        marker = current.spec.get("resolver_evict") if isinstance(current.spec, dict) else None
+        already = (
+            current.status is ItemStatus.PARKED
+            and isinstance(marker, dict)
+            and str(marker.get("case_item_id") or "") == case.id
+        )
+        if already:
+            saved = current
+        else:
+            spec = dict(current.spec) if isinstance(current.spec, dict) else {}
+            spec["resolver_evict"] = {
+                "case_item_id": case.id,
+                "at": utc_now_iso(),
+                "actor": actor,
+                "reason": reason,
+            }
+            saved = db.transition_item(
+                current.id,
+                to_status=ItemStatus.PARKED,
+                expected_version=current.version,
+                updates={"spec": spec},
+                actor=actor,
+                reason=f"evicted to resolver case {case.id}: {reason}"[:300],
+            )
+        _record(
+            db,
+            saved.id,
+            "resolver.evicted",
+            {
+                "case_item_id": case.id,
+                "key": key,
+                "deduped": already,
+                "actor": actor,
+                "reason": reason,
+            },
+            actor=actor,
+        )
+    return (
+        saved,
+        case,
+        evict_preview(db, saved, budget_store=budget_store, enabled=enabled),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -628,14 +893,10 @@ def _write_inputs(
         "iteration": iteration,
         "turn_budget": case.get("turn_budget")
         or {"cost_usd": TURN_COST_USD, "time_s": TURN_TIME_S},
-        "turn_allowance": case.get("turn_allowance") or TURN_ALLOWANCE_START,
-        "turns_remaining": case.get("turn_allowance") or TURN_ALLOWANCE_START,
     }
     payload["turn_notice"] = _turn_notice(
         float(payload["turn_budget"].get("cost_usd") or TURN_COST_USD),
         int(payload["turn_budget"].get("time_s") or TURN_TIME_S),
-        int(payload["turn_allowance"]),
-        int(payload["turns_remaining"]),
     )
     if review:
         payload.update(
@@ -800,7 +1061,6 @@ def _run_reviewer(
     sha: str,
     cost_usd: float,
     max_time_s: int,
-    max_turns: int,
     transcript_dir: Path,
     actor: str,
     is_paused: Callable[[], bool] | None = None,
@@ -874,9 +1134,7 @@ def _run_reviewer(
                     "case": ".resolver/case.json",
                     "changeset_sha": sha,
                     "turn_budget": {"cost_usd": cost_usd, "time_s": max_time_s},
-                    "turn_allowance": max_turns,
-                    "turns_remaining": max_turns,
-                    "notice": _turn_notice(cost_usd, max_time_s, max_turns, max_turns),
+                    "notice": _turn_notice(cost_usd, max_time_s),
                 },
                 indent=2,
                 sort_keys=True,
@@ -893,7 +1151,6 @@ def _run_reviewer(
                 run_id=f"{case_item.id}-review-{iteration}-a{attempt}",
                 max_cost_usd=cost_usd,
                 max_time_s=max_time_s,
-                max_turns=max_turns,
             )
             turn.cost_usd += float(result.cost_usd or 0.0)
             turn.duration_s = time.time() - started
@@ -952,12 +1209,9 @@ def _ceiling_error(turn: Any) -> str:
     return ""
 
 
-def _turn_notice(cost_usd: float, time_s: int, allowance: int, remaining: int) -> str:
+def _turn_notice(cost_usd: float, time_s: int) -> str:
     hours = time_s / 3600.0
-    return (
-        f"${cost_usd:.2f} and {hours:g}h per turn, {allowance} turns allowed, "
-        f"{remaining} remaining"
-    )
+    return f"${cost_usd:.2f} and {hours:g}h per turn"
 
 
 def _run_iteration(
@@ -983,16 +1237,13 @@ def _run_iteration(
             error_class="paused",
             exec_status="paused",
         )
-    head = _code_head(cfg)
+    head = _code_head(repo_dir)
     if head and case.get("base_sha") and head != case.get("base_sha"):
         case["base_sha"] = head
         item = _save(db, item, case, actor=actor)
         _record(db, item.id, "resolver.base_moved", {"base_sha": head}, actor=actor)
     iteration = len(case.get("iterations") or []) + 1
-    cost_usd, max_time_s, allowance = turn_limits(
-        iteration, **_settings_kwargs(cfg)
-    )
-    case["turn_allowance"] = allowance
+    cost_usd, max_time_s = _turn_settings(cfg, omp)
     case["turn_budget"] = {"cost_usd": cost_usd, "time_s": max_time_s}
     workspace: IsolatedWorkspace | None = None
     started = time.time()
@@ -1018,9 +1269,7 @@ def _run_iteration(
                     "db_snapshot": ".resolver/db-snapshot.db (read-only)",
                     "logs": ".resolver/logs/",
                     "turn_budget": case["turn_budget"],
-                    "turn_allowance": allowance,
-                    "turns_remaining": allowance,
-                    "notice": _turn_notice(cost_usd, max_time_s, allowance, allowance),
+                    "notice": _turn_notice(cost_usd, max_time_s),
                 },
                 indent=2,
                 sort_keys=True,
@@ -1035,7 +1284,6 @@ def _run_iteration(
             run_id=f"{item.id}-i{iteration}",
             max_cost_usd=cost_usd,
             max_time_s=max_time_s,
-            max_turns=allowance,
         )
         turn.cost_usd = float(result.cost_usd or 0.0)
         turn.duration_s = time.time() - started
@@ -1054,7 +1302,7 @@ def _run_iteration(
                 cost_usd=turn.cost_usd,
                 tokens_in=int(result.tokens_in or 0),
                 tokens_out=int(result.tokens_out or 0),
-                output={"iteration": iteration, "error": turn.error, "turns": allowance},
+                output={"iteration": iteration, "error": turn.error},
                 log_path=result.transcript_path or run.log_path,
                 error_class=turn.error_class,
                 error_detail=turn.error,
@@ -1069,13 +1317,13 @@ def _run_iteration(
                 detail=turn.error,
                 cost_usd=turn.cost_usd,
                 duration_s=turn.duration_s,
-                allowance=allowance,
+                next_state="turn_ceiling_exhausted" if _ceiling_error(result) else "iterating",
             )
             ceiling = _ceiling_error(result)
             if ceiling:
                 return SupportStageResult(
                     ok=True,
-                    item=_exhaust(db, saved, case_spec(saved), ceiling, actor=actor, allowance=allowance),
+                    item=_exhaust(db, saved, case_spec(saved), ceiling, actor=actor),
                 )
             return SupportStageResult(ok=True, item=saved)
         payload = dict(result.payload)
@@ -1099,7 +1347,43 @@ def _run_iteration(
                 detail=str(payload.get("reason") or "")[:2000],
                 cost_usd=turn.cost_usd,
                 duration_s=turn.duration_s,
-                allowance=allowance,
+            )
+            return SupportStageResult(ok=True, item=saved)
+        if str(payload.get("recommendation") or "").strip() == "no_fix":
+            reason = str(payload.get("reason") or "").strip()
+            db.finish_stage_run(
+                run.id,
+                status="succeeded",
+                cost_usd=turn.cost_usd,
+                tokens_in=int(result.tokens_in or 0),
+                tokens_out=int(result.tokens_out or 0),
+                output={"iteration": iteration, "recommendation": "no_fix"},
+                log_path=result.transcript_path or run.log_path,
+                actor=actor,
+            )
+            if not reason:
+                saved = _finish_iteration(
+                    db,
+                    item,
+                    case,
+                    actor=actor,
+                    resolver_outcome="invalid_no_fix",
+                    detail="a no-fix reply needs a non-empty reason",
+                    cost_usd=turn.cost_usd,
+                    duration_s=turn.duration_s,
+                )
+                return SupportStageResult(ok=True, item=saved)
+            case["no_fix_reason"] = reason[:2000]
+            saved = _finish_iteration(
+                db,
+                item,
+                case,
+                actor=actor,
+                resolver_outcome="not_fixable",
+                detail=reason[:2000],
+                cost_usd=turn.cost_usd,
+                duration_s=turn.duration_s,
+                next_state="not_fixable",
             )
             return SupportStageResult(ok=True, item=saved)
         case.update(
@@ -1139,7 +1423,6 @@ def _run_iteration(
                 detail=turn.error,
                 cost_usd=turn.cost_usd,
                 duration_s=turn.duration_s,
-                allowance=allowance,
             )
             return SupportStageResult(ok=True, item=saved)
         patch_dir = (
@@ -1191,7 +1474,6 @@ def _run_iteration(
             detail=turn.error,
             cost_usd=turn.cost_usd,
             duration_s=turn.duration_s,
-            allowance=allowance,
         )
         return SupportStageResult(ok=True, item=saved)
     finally:
@@ -1211,7 +1493,6 @@ def _run_iteration(
         sha=reviewed_sha,
         cost_usd=cost_usd,
         max_time_s=max_time_s,
-        max_turns=allowance,
         transcript_dir=transcript_dir,
         actor=actor,
         is_paused=is_paused,
@@ -1227,7 +1508,6 @@ def _run_iteration(
             detail=review_turn.error,
             cost_usd=turn.cost_usd,
             duration_s=turn.duration_s,
-            allowance=allowance,
         )
         return SupportStageResult(
             ok=False,
@@ -1264,11 +1544,11 @@ def _run_iteration(
             review=review or None,
             cost_usd=total_cost,
             duration_s=total_duration,
-            allowance=allowance,
+            next_state="turn_ceiling_exhausted",
         )
         return SupportStageResult(
             ok=True,
-            item=_exhaust(db, saved, case_spec(saved), ceiling, actor=actor, allowance=allowance),
+            item=_exhaust(db, saved, case_spec(saved), ceiling, actor=actor),
         )
     if review and str(review.get("verdict")) == "agree":
         saved = _finish_iteration(
@@ -1281,7 +1561,6 @@ def _run_iteration(
             cost_usd=total_cost,
             duration_s=total_duration,
             next_state="reviewed_agree",
-            allowance=allowance,
         )
         saved = _reviewed_agree(db, saved, case_spec(saved), actor=actor, review=review)
         return SupportStageResult(ok=True, item=db.get_item(saved.id) or saved)
@@ -1297,20 +1576,8 @@ def _run_iteration(
         review=review,
         cost_usd=total_cost,
         duration_s=total_duration,
-        allowance=allowance,
     )
     return SupportStageResult(ok=True, item=saved)
-
-
-def _settings_kwargs(cfg: FactoryConfig) -> dict[str, Any]:
-    cost_usd, time_s, start, growth, cap = _turn_settings(cfg)
-    return {
-        "cost_usd": cost_usd,
-        "time_s": time_s,
-        "start": start,
-        "growth": growth,
-        "cap": cap,
-    }
 
 
 def _reviewed_agree(
@@ -1526,20 +1793,26 @@ def apply_case(db: FactoryDB, cfg: FactoryConfig, item: Item, *, actor: str = "r
         message = f"resolver: {str(case.get('symptom') or case.get('key') or 'fix anomaly')}"[:72]
         commit_sha = workspace.commit_and_push(paths=files, message=message)
         title = f"Resolver: {str(case.get('symptom') or case.get('key') or 'fix anomaly')}"[:120]
-        body = "\n".join(
-            [
-                f"Resolver case `{item.id}` (anomaly `{case.get('key', '')}`).",
-                "",
-                f"Diagnosis: {case.get('root_cause', '')}",
-                f"Why earlier paths failed: {case.get('existing_paths_failed', '')}",
-                f"Blast radius: {case.get('blast_radius', '')}",
-                f"Rollback: {case.get('rollback', '')}",
-                "Not fixed: " + ("; ".join(case.get("not_fixed") or []) or "nothing"),
-                "",
-                f"Reviewer verdict: {str((case.get('review') or {}).get('verdict') or '')}",
-                f"Reviewer model: {case.get('review_model', '')}",
-                f"Iteration: {iteration}",
-            ]
+        review = case.get("review") if isinstance(case.get("review"), dict) else {}
+        checks = [
+            f"`{check.get('command', '')}` exited {check.get('exit_code', '')}"
+            for check in case.get("verification") or []
+        ]
+        checks.append(
+            f"reviewer verdict {review.get('verdict') or 'none'} "
+            f"({case.get('review_model', '')}, iteration {iteration})"
+        )
+        body = pr_body(
+            what_why=f"Resolver case `{item.id}` (anomaly `{case.get('key', '')}`): "
+            f"{case.get('symptom') or case.get('key') or 'fix anomaly'}. "
+            f"Root cause: {case.get('root_cause', '')}",
+            mechanism="Changed " + ", ".join(f"`{path}`" for path in files) + ". "
+            f"Earlier paths failed: {case.get('existing_paths_failed', '')}",
+            verification="; ".join(checks) + ".",
+            risk=f"Blast radius: {case.get('blast_radius', '')}. "
+            f"Rollback: {case.get('rollback', '')}",
+            not_covered="; ".join(case.get("not_fixed") or []) or "nothing",
+            checklist=checklist(tests=True, push_gate=False, docs=False),
         )
         published = workspace.open_or_update_pr(title=title, body=body, commit_sha=commit_sha)
     except (WorkspaceError, OSError) as exc:
@@ -1604,10 +1877,11 @@ def _anomaly_clear(db: FactoryDB, cfg: FactoryConfig, case: Mapping[str, Any]) -
     """True when the trigger that opened the case no longer holds."""
     key = str(case.get("key") or "")
     family = str(case.get("family") or "")
-    if key.startswith("watch:") or family.startswith("watch:"):
-        # The watch injects a case outside the daemon's four triggers, so the
-        # candidate list cannot speak for it: the watch closes it (a never-started
-        # case whose finding stopped firing) and the pair owns it after that.
+    if key.startswith(("watch:", "operator:")) or family.startswith("watch:"):
+        # The watch and the operator evict inject cases outside the daemon's
+        # four triggers, so the candidate list cannot speak for them: the watch
+        # closes its own never-started case, and an evicted case iterates until
+        # it is verified, rejected, or a ceiling opens an owner card.
         return False
     resolver_cfg = getattr(cfg.app, "resolver", None)
     candidates = health.resolver_candidates(
@@ -1652,6 +1926,152 @@ def _close_cleared(
     return saved
 
 
+def _retire_case(db: FactoryDB, item: Item, *, reason: str, actor: str) -> Item:
+    """Retire one case item; a stale status or an illegal move is not worth failing."""
+    if item.status in {ItemStatus.RETIRED, ItemStatus.DONE}:
+        return item
+    try:
+        return db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor=actor,
+            reason=reason[:300],
+        )
+    except (ConflictError, InvalidTransitionError):
+        return db.get_item(item.id) or item
+
+
+def _linked_gates(db: FactoryDB, item: Item, case: Mapping[str, Any]) -> list[Gate]:
+    """Open gates that point at this case: its own owner gate and its handoffs."""
+    own = str(case.get("gate_id") or "")
+    return [
+        gate
+        for gate in db.list_gates()
+        if gate.status in {GateStatus.PENDING, GateStatus.DEFERRED}
+        and (gate.id == own or gates_mod.support_item_id(gate) == item.id)
+    ]
+
+
+def _retire_unfixable(
+    db: FactoryDB, item: Item, case: dict[str, Any], *, verdict: str, actor: str
+) -> Item:
+    """The resolver's no-fix verdict: reject the linked gates, retire the work."""
+    reason = f"not fixable: {verdict}"
+    for gate in _linked_gates(db, item, case):
+        try:
+            db.resolve_gate(
+                gate.id, GateStatus.REJECTED, actor=actor, note=reason[:300]
+            )
+        except (ConflictError, ValueError):
+            continue
+    affected = [str(x) for x in case.get("affected") or [] if str(x)]
+    for affected_id in affected:
+        target = db.get_item(affected_id)
+        if target is None or target.stage is Stage.RETIRED or target.status is ItemStatus.RETIRED:
+            continue
+        _retire_case(db, target, reason=reason, actor=actor)
+    _record(
+        db,
+        item.id,
+        "resolver.no_fix",
+        {"key": case.get("key", ""), "family": case.get("family", ""), "reason": verdict[:1000], "affected": affected},
+        actor=actor,
+    )
+    saved = _save(db, item, case, actor=actor)
+    return _retire_case(db, saved, reason=reason, actor=actor)
+
+
+def _reopen_rejected(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    case: dict[str, Any],
+    *,
+    linked: Iterable[Gate],
+    note: str,
+    actor: str,
+) -> list[str]:
+    """An owner rejection steers the next attempt: a fresh case keeps the note.
+
+    Retiring the old case voids the gates that pointed at it, so each affected
+    item's handoff is opened again on the new case.
+    """
+    evidence: dict[str, Any] = {}
+    for entry in case.get("evidence") or []:
+        if isinstance(entry, Mapping):
+            evidence.update(entry)
+    evidence.update({"rejection_note": note, "prior_case": item.id})
+    reopened: list[str] = []
+    for affected_id in [str(x) for x in case.get("affected") or [] if str(x)]:
+        target = db.get_item(affected_id)
+        if target is None or target.stage is Stage.RETIRED or target.status is ItemStatus.RETIRED:
+            continue
+        candidate = {
+            "key": case.get("key", ""),
+            "family": case.get("family", ""),
+            "kind": case.get("kind", ""),
+            "item_id": target.id,
+            "evidence": evidence,
+        }
+        created = ensure_case(
+            db, candidate, repo_dir=cfg.app.paths.repo_dir, actor=actor
+        )
+        if created is None:
+            continue
+        now = utc_now_iso()
+        gate_ids: list[str] = []
+        for gate in linked:
+            if gate.item_id != target.id:
+                continue
+            details = {
+                key: value
+                for key, value in (gate.details or {}).items()
+                if key not in {"voided", "void_reason", "superseded_by", "agent_handling"}
+            }
+            details.update(
+                {
+                    "support_class": "technical",
+                    "agent_handling": {
+                        "state": "waiting",
+                        "tier": 2,
+                        "support_item_id": created.id,
+                        "started_at": now,
+                        "updated_at": now,
+                        "waiting_reason": "",
+                    },
+                }
+            )
+            try:
+                fresh = db.open_gate(
+                    target.id,
+                    gate.gate_type,
+                    gate.summary,
+                    details=details,
+                    actor=actor,
+                    pause_item=False,
+                    initial_status=GateStatus.DEFERRED,
+                )
+            except (ConflictError, ValueError):
+                continue
+            if fresh is not None:
+                gate_ids.append(fresh.id)
+        _record(
+            db,
+            target.id,
+            "resolver.reopened_after_rejection",
+            {
+                "prior_case": item.id,
+                "case_item_id": created.id,
+                "rejection_note": note[:1000],
+                "gate_ids": gate_ids,
+            },
+            actor=actor,
+        )
+        reopened.append(created.id)
+    return reopened
+
+
 def _case_gate(db: FactoryDB, case: Mapping[str, Any]) -> Gate | None:
     gate_id = str(case.get("gate_id") or "")
     return db.get_gate(gate_id) if gate_id else None
@@ -1660,7 +2080,7 @@ def _case_gate(db: FactoryDB, case: Mapping[str, Any]) -> Gate | None:
 def _contains(cfg: FactoryConfig, sha: str) -> bool:
     if not sha:
         return False
-    head = _code_head(cfg)
+    head = _code_head(cfg.app.paths.repo_dir)
     if not head:
         return False
     if head == sha:
@@ -1751,6 +2171,12 @@ def _advance_case(
     report: dict[str, Any],
 ) -> tuple[Item, dict[str, Any]]:
     state = str(case.get("state") or "new")
+    if state == "not_fixable":
+        reason = str(case.get("no_fix_reason") or "").strip() or "the resolver reported no fix"
+        case["outcome"] = "not_fixable"
+        case["no_fix_reason"] = reason
+        report["no_fix"].append(item.id)
+        return _retire_unfixable(db, item, case, verdict=reason, actor=actor), case
     if state in TERMINAL_STATES:
         return item, case
     if state in {"new", "iterating"} and item.status is not ItemStatus.RUNNING:
@@ -1787,9 +2213,6 @@ def _advance_case(
             case["iterations"] = iterations
             case["state"] = "iterating"
             case["next_iteration_at"] = now
-            case["turn_allowance"] = turn_limits(
-                len(iterations) + 1, **_settings_kwargs(cfg)
-            )[2]
             saved = _save(db, item, case, actor=actor)
             try:
                 saved = db.transition_item(
@@ -1806,10 +2229,7 @@ def _advance_case(
                 db,
                 saved.id,
                 "resolver.recovered",
-                {
-                    "iterations": len(iterations),
-                    "turn_allowance": case["turn_allowance"],
-                },
+                {"iterations": len(iterations)},
                 actor=actor,
             )
             report["requeued"].append(saved.id)
@@ -1883,11 +2303,29 @@ def _advance_case(
     if state in {"reviewed_agree", "awaiting_approval", "approved"}:
         gate = _case_gate(db, case)
         if gate is not None and gate.status is GateStatus.REJECTED:
+            note = str(gate.decision_note or "").strip() or "owner rejected the proposed fix"
             case["state"] = "rejected"
             case["outcome"] = "rejected"
-            _record(db, item.id, "resolver.rejected", {"gate_id": gate.id}, actor=actor)
+            _record(
+                db,
+                item.id,
+                "resolver.rejected",
+                {"gate_id": gate.id, "note": note[:1000]},
+                actor=actor,
+            )
             report["rejected"].append(item.id)
-            return _save(db, item, case, actor=actor), case
+            linked = _linked_gates(db, item, case)
+            saved = _retire_case(
+                db,
+                _save(db, item, case, actor=actor),
+                reason=f"owner rejected the proposed fix: {note}",
+                actor=actor,
+            )
+            reopened = _reopen_rejected(
+                db, cfg, saved, case, linked=linked, note=note, actor=actor
+            )
+            report["requeued"].extend(reopened)
+            return saved, case
         if gate is not None and gate.status is GateStatus.APPROVED:
             case["state"] = "approved"
             _save(db, item, case, actor=actor)
@@ -1951,6 +2389,7 @@ def sweep(
         "verified": [],
         "regressed": [],
         "rejected": [],
+        "no_fix": [],
         "exhausted": [],
         "requeued": [],
         "cleared": [],
@@ -1989,7 +2428,7 @@ def sweep(
         repeat_n=int(getattr(resolver_cfg, "repeat_n", REPEAT_N)),
     )
     for candidate in candidates:
-        created = ensure_case(db, candidate, cfg=cfg, actor=actor)
+        created = ensure_case(db, candidate, repo_dir=cfg.app.paths.repo_dir, actor=actor)
         if created is not None:
             report["created"].append(created.id)
             break

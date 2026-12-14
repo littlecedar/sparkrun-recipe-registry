@@ -337,7 +337,16 @@ class DiscoverySweepSourcesTests(unittest.TestCase):
                 self.assertTrue(result.ok)
                 self.assertEqual(
                     set(json.loads(omp.context_block)),
-                    {"existing_models_count", "existing_models_sample", "focus_hint"},
+                    {
+                        "existing_models_count",
+                        "existing_models",
+                        "census",
+                        "live_arms",
+                        "focus_hint",
+                        "mode",
+                        "operator_request",
+                        "operator_urls",
+                    },
                 )
 
     def test_sweep_fails_closed_on_malformed_sources(self) -> None:

@@ -72,6 +72,14 @@ class RepinEvidenceTests(unittest.TestCase):
                         },
                     },
                 },
+                "repin": {
+                    "pin": {"field": "container", "from": OLD_REF, "to": NEW_REF},
+                    "trigger": {
+                        "kind": "improvement",
+                        "ref": "receipt-baseline",
+                        "reason": "operator asks whether the new pin serves faster",
+                    },
+                },
             }
         return self.db.create_item(
             kind=ItemKind.REPIN,
@@ -107,7 +115,7 @@ class RepinEvidenceTests(unittest.TestCase):
             }
         }
 
-    def _paired_candidate(self, baseline_id: str, tg: float = 98.0) -> dict:
+    def _paired_candidate(self, baseline_id: str, tg: float = 106.0) -> dict:
         return {
             "cells": [_cell(1, tg)],
             "paired_baseline": {
@@ -154,10 +162,11 @@ class RepinEvidenceTests(unittest.TestCase):
 
     # -- the switch ----------------------------------------------------------
 
-    def test_class_is_off_by_default_and_named_with_the_others(self) -> None:
+    def test_class_is_on_by_default_and_named_with_the_others(self) -> None:
         self.assertIn(repin.REPIN_CLASS, DECISION_CLASSES)
-        self.assertFalse(default_decision_classes()[repin.REPIN_CLASS])
+        self.assertTrue(default_decision_classes()[repin.REPIN_CLASS])
         self.assertTrue(DECISION_CLASSES[repin.REPIN_CLASS]["executable"])
+        self.assertIn("trigger", DECISION_CLASSES[repin.REPIN_CLASS]["note"])
 
     def test_producer_records_the_evidence_and_the_class_is_derived(self) -> None:
         _, gate = self._fully_evidenced()
@@ -195,7 +204,17 @@ class RepinEvidenceTests(unittest.TestCase):
         self.assertEqual(resolved.status.value, "approved")
         self.assertEqual(resolved.details["repin"]["performance"]["design"], "abba")
 
-    def test_class_on_and_missing_boot_receipt_pends_with_the_reason(self) -> None:
+    def _assert_rejected(self, gate, code: str) -> None:
+        """One refusal: the gate is REJECTED with its code and the item retires."""
+        report = self._resolve(class_on=True)
+        self.assertEqual([row["decision"] for row in report["resolved"]], ["rejected"])
+        resolved = self.db.get_gate(gate.id)
+        self.assertEqual(resolved.status, GateStatus.REJECTED)
+        self.assertEqual(resolved.details["repin"]["refusal"]["code"], code)
+        self.assertIn(code, resolved.decision_note)
+        self.assertEqual(self.db.get_item(gate.item_id).stage, Stage.RETIRED)
+
+    def test_class_on_and_missing_boot_receipt_is_rejected(self) -> None:
         item = self._item()
         gate = self.db.open_gate(
             item.id,
@@ -203,17 +222,11 @@ class RepinEvidenceTests(unittest.TestCase):
             "ship",
             details={"recommendation": "ship"},
         )
-        report = self._resolve(class_on=True)
-        self.assertEqual(report["resolved"], [])
-        self.assertTrue(self._skip_reason(gate.id).startswith(repin.MISSING_BOOT_RECEIPT))
-        self.assertEqual(self.db.get_gate(gate.id).status.value, "pending")
+        self._assert_rejected(gate, repin.MISSING_BOOT_RECEIPT)
 
-    def test_class_on_and_missing_pin_diff_pends(self) -> None:
+    def test_class_on_and_missing_pin_diff_is_rejected(self) -> None:
         item, gate = self._fully_evidenced(pin=False)
-        report = self._resolve(class_on=True)
-        self.assertEqual(report["resolved"], [])
-        self.assertTrue(self._skip_reason(gate.id).startswith(repin.MISSING_PIN_DIFF))
-        self.assertEqual(self.db.get_gate(gate.id).status.value, "pending")
+        self._assert_rejected(gate, repin.NO_TRIGGER)
 
     # -- one test per refusal reason ---------------------------------------
 
@@ -230,8 +243,7 @@ class RepinEvidenceTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"}
         )
-        self.assertEqual(self._resolve(class_on=True)["resolved"], [])
-        self.assertTrue(self._skip_reason(gate.id).startswith(repin.BOOT_UNHEALTHY))
+        self._assert_rejected(gate, repin.BOOT_UNHEALTHY)
 
     def test_boot_receipt_without_the_new_pin_refuses(self) -> None:
         item = self._item()
@@ -247,8 +259,7 @@ class RepinEvidenceTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"}
         )
-        self.assertEqual(self._resolve(class_on=True)["resolved"], [])
-        self.assertTrue(self._skip_reason(gate.id).startswith(repin.BOOT_UNHEALTHY))
+        self._assert_rejected(gate, repin.BOOT_UNHEALTHY)
 
     def test_missing_quality_cell_refuses(self) -> None:
         item = self._item()
@@ -263,8 +274,7 @@ class RepinEvidenceTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"}
         )
-        self.assertEqual(self._resolve(class_on=True)["resolved"], [])
-        self.assertTrue(self._skip_reason(gate.id).startswith(repin.MISSING_QUALITY_CELL))
+        self._assert_rejected(gate, repin.MISSING_QUALITY_CELL)
 
     def test_quality_regression_refuses(self) -> None:
         item = self._item()
@@ -279,8 +289,7 @@ class RepinEvidenceTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"}
         )
-        self.assertEqual(self._resolve(class_on=True)["resolved"], [])
-        self.assertTrue(self._skip_reason(gate.id).startswith(repin.QUALITY_REGRESSION))
+        self._assert_rejected(gate, repin.QUALITY_REGRESSION)
 
     def test_no_quality_cell_stated_by_the_lane_approves(self) -> None:
         item = self._item()
@@ -313,8 +322,7 @@ class RepinEvidenceTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"}
         )
-        self.assertEqual(self._resolve(class_on=True)["resolved"], [])
-        self.assertTrue(self._skip_reason(gate.id).startswith(repin.MISSING_PAIRED_BASELINE))
+        self._assert_rejected(gate, repin.MISSING_PAIRED_BASELINE)
 
     def test_decision_arms_pair_on_their_req_per_sec_ladder(self) -> None:
         def _rate(rps: float) -> list[dict[str, object]]:
@@ -337,7 +345,7 @@ class RepinEvidenceTests(unittest.TestCase):
             item.id,
             measured=True,
             throughput={
-                "cells": _rate(9.2),
+                "cells": _rate(10.1),
                 "paired_baseline": {
                     "receipt_id": baseline.id,
                     "design": "abba",
@@ -384,8 +392,14 @@ class RepinEvidenceTests(unittest.TestCase):
         gate2 = self.db.open_gate(
             item2.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"}
         )
-        self.assertEqual(self._resolve(class_on=True)["resolved"], [])
-        self.assertIn("req/s", self._skip_reason(gate2.id))
+        report = self._resolve(class_on=True)
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate2.id])
+        resolved = self.db.get_gate(gate2.id)
+        self.assertEqual(resolved.status, GateStatus.REJECTED)
+        self.assertEqual(
+            resolved.details["repin"]["refusal"]["code"], repin.NO_MEASURABLE_IMPROVEMENT
+        )
+        self.assertIn("short of", resolved.details["repin"]["refusal"]["detail"])
 
     def test_performance_regression_refuses(self) -> None:
         item = self._item()
@@ -400,8 +414,7 @@ class RepinEvidenceTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"}
         )
-        self.assertEqual(self._resolve(class_on=True)["resolved"], [])
-        self.assertTrue(self._skip_reason(gate.id).startswith(repin.PERFORMANCE_REGRESSION))
+        self._assert_rejected(gate, repin.NO_MEASURABLE_IMPROVEMENT)
 
 
 if __name__ == "__main__":

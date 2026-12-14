@@ -51,6 +51,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [zz-deepseek-v4.1-flash-1017-weightless-tp4-1m (authored 2026-11-20, never booted)](#zz-deepseek-v41-flash-1017-weightless-tp4-1m-authored-2026-11-20-never-booted)
 - [zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm (retired 2026-12-08: NVFP4 expert loader mismatch)](#zz-deepseek-v41-flash-1017-nvfp4-tp4-1m-vllm-retired-2026-12-08-nvfp4-expert-loader-mismatch)
 - [deepseek-v4.1-flash-1017-aneda-tp4-1m (shipped production arm)](#deepseek-v41-flash-1017-aneda-tp4-1m-shipped-production-arm)
+  - [Aneda, Weightless and the Picom ds41f runtime](ANEDA-WEIGHTLESS-PICOM.md)
 - [picom vs knapcio: one model, two engines on four GB10s](#picom-vs-knapcio-one-model-two-engines-on-four-gb10s)
 - [External stack: spark-ds41f (survey, 2026-11-08)](#external-stack-spark-ds41f-survey-2026-11-08)
 - [Upgrade candidates (measured elsewhere, not queued)](#upgrade-candidates-measured-elsewhere-not-queued)

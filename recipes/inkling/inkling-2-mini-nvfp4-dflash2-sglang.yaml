@@ -1,15 +1,16 @@
 recipe_version: "2"
 # IncoAI's DFlash2 drafter on the vendor's day-0 Inkling image: the drafter
 # repo ships the Inkling compatibility patch the image needs, applied at
-# pre_exec before sglang imports. Authored, not booted.
+# pre_exec before sglang imports. Boot-verified and measured 2026-12-12.
 model: thinkingmachines/Inkling-2-Mini
 # The lane's boot-verified pin (c9d02830), not RightNow's fcd43a42: the A/B
 # against the vLLM arm must serve the same target revision.
 model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
-# Same pin as the DSPARK arm: the vendor's prebuilt day-0 image (Inkling
-# support is on SGLang main only, sgl-project/sglang#51926). arm64, booted on
-# .30 and .35 on 2026-11-29.
-container: lmsysorg/sglang:inkling-2-mini@sha256:bc811ac7ac68c6fca116a49750baca817b8613a30abface8a347682b55d132e3
+# The vendor's prebuilt day-0 image (Inkling support is on SGLang main only,
+# sgl-project/sglang#51926), resolved here to the newer efac853 digest. The
+# previous bc811ac7 digest was booted on 2026-11-29; efac853b was booted and
+# measured in the 2026-12-12 A/B (see the lane README).
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
 runtime: sglang
 min_nodes: 1
 max_nodes: 1
@@ -18,7 +19,8 @@ description: >-
   IncoAI's Inkling-2-Mini-DFlash2 drafter (495M bf16, 989,975,616 B, block 8,
   selector rank 256, target taps 5/23/41/48) on the vendor's day-0 SGLang image
   with the drafter repo's own sglang_inkling_dflash2.py applied at pre_exec:
-  DFLASH at 8 draft tokens, FA4 for target and draft. Authored, not booted.
+  DFLASH at 8 draft tokens, FA4 for target and draft. Boot-verified and
+  measured 2026-12-12.
 metadata:
   model_url: https://huggingface.co/thinkingmachines/Inkling-2-Mini
   draft_model: incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea

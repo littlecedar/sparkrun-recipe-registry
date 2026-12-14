@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -13,10 +14,11 @@ import urllib.error
 import urllib.request
 
 from autofactory.api import FactoryAPI
-from autofactory import gates
+from autofactory import fenceworkload, gates, resolver
+from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
-from autofactory.leases import LeaseManager
-from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, LeasePurpose, Stage, Track
+from autofactory.leases import LeaseManager, reservation_priority
+from autofactory.models import GateStatus, GateType, ItemKind, ItemSource, ItemStatus, LeasePurpose, Stage, Track
 from autofactory.scheduler import REQUIRED_PIPELINE_STAGES, FactoryScheduler
 from tests.support import FactoryTestServer, make_test_fleet_config
 
@@ -38,15 +40,86 @@ class APIServerTests(unittest.TestCase):
         self.db.close()
         self._td.cleanup()
 
-    def _req(self, method: str, path: str, body: dict | None = None) -> tuple[int, str]:
+    def _req(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, str]:
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {"Content-Type": "application/json"} if data is not None else {}
-        req = urllib.request.Request(f"{self.srv.base_url}{path}", data=data, headers=headers, method=method)
+        sent = {"Content-Type": "application/json"} if data is not None else {}
+        sent.update(headers or {})
+        req = urllib.request.Request(f"{self.srv.base_url}{path}", data=data, headers=sent, method=method)
         try:
             with urllib.request.urlopen(req, timeout=10.0) as resp:
                 return resp.status, resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8")
+
+    def _reserve(self, body: dict | None = None, headers: dict | None = None) -> dict:
+        request = {"node_ids": ["node-31"], "holder": "cli-op", "ttl_s": 600.0}
+        request.update(body or {})
+        status, out = self._req("POST", "/api/leases", request, headers=headers)
+        self.assertEqual(status, 201, out)
+        return json.loads(out)
+
+    def _origin_events(self) -> list:
+        return self.db.list_recent_events(
+            entity_type="lease",
+            event_type="lease.operator_refused",
+            limit=10,
+        )
+
+    def test_a_plain_loopback_reserve_is_an_agent_hold(self) -> None:
+        payload = self._reserve()
+
+        self.assertEqual(payload["reservation"]["origin"], "agent")
+        self.assertEqual(payload["reservation"]["priority_class"], "agent")
+        self.assertEqual(self._origin_events(), [])
+
+    def test_a_claimed_operator_origin_without_a_token_is_refused_and_audited(self) -> None:
+        payload = self._reserve({"origin": "operator", "actor": "sneaky"})
+
+        self.assertEqual(payload["reservation"]["origin"], "agent")
+        self.assertEqual(payload["reservation"]["priority_class"], "agent")
+        events = self._origin_events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].actor, "sneaky")
+        self.assertEqual(events[0].payload["claimed_origin"], "operator")
+        self.assertEqual(events[0].payload["token_state"], "missing")
+        self.assertEqual(events[0].payload["node_ids"], ["node-31"])
+
+    def test_a_minted_operator_token_earns_operator_priority(self) -> None:
+        token = self.db.mint_operator_token(actor="operator", source="cli")["token"]
+        payload = self._reserve(headers={"X-Autofactory-Operator": token})
+
+        self.assertEqual(payload["reservation"]["origin"], "operator")
+        self.assertEqual(payload["reservation"]["priority_class"], "operator")
+        self.assertEqual(self._origin_events(), [])
+
+    def test_a_spent_token_is_refused_and_audited(self) -> None:
+        token = self.db.mint_operator_token(actor="operator", source="cli")["token"]
+        self._reserve(headers={"X-Autofactory-Operator": token})
+        payload = self._reserve(headers={"X-Autofactory-Operator": token})
+
+        self.assertEqual(payload["reservation"]["origin"], "agent")
+        refusal = self._origin_events()[-1]
+        self.assertEqual(refusal.payload["token_state"], "used")
+
+    def test_an_operator_hold_still_outranks_an_agent_window(self) -> None:
+        token = self.db.mint_operator_token(actor="operator", source="cli")["token"]
+        agent = self._reserve({"holder": "agent-op"})["reservation"]
+        operator = self._reserve(
+            {"holder": "human", "node_ids": ["node-32"]},
+            headers={"X-Autofactory-Operator": token},
+        )["reservation"]
+
+        self.assertLess(
+            reservation_priority(self.db.get_reservation(operator["id"])),
+            reservation_priority(self.db.get_reservation(agent["id"])),
+        )
 
     def test_scheduler_pause_reports_changed_and_defaults_actor_to_unknown(self) -> None:
         self._wired_scheduler(paused=False)
@@ -334,6 +407,61 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(raw)["gates"][0]["item"]["model_repo"], "")
 
+    def test_active_gate_list_builds_one_payload_per_live_gate(self) -> None:
+        """Resolved rows are filtered before payloads, and never change the live ones."""
+        live_ids: list[str] = []
+        # The resolved gate is the first row of its item, so it seeds the totals
+        # cache the live gate then reads; both views must report the same numbers.
+        shared = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Gate Cache Order Model",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        resolved = self.db.open_gate(shared.id, GateType.LICENSE_UNLOCK, "resolved first")
+        self.db.resolve_gate(resolved.id, GateStatus.APPROVED, actor="operator")
+        live_ids.append(self.db.open_gate(shared.id, GateType.POST_FIT, "live second").id)
+        for n in range(3):
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title=f"Gate Resolved Only {n}",
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+            )
+            gate = self.db.open_gate(item.id, GateType.LICENSE_UNLOCK, f"resolved {n}")
+            self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator")
+        for n in range(2):
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title=f"Gate Live Only {n}",
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+            )
+            live_ids.append(self.db.open_gate(item.id, GateType.POST_FIT, f"live {n}").id)
+
+        with mock.patch.object(
+            FactoryAPI, "_gate_payload", autospec=True, side_effect=FactoryAPI._gate_payload
+        ) as payload:
+            code, raw = self._req("GET", "/api/gates?active=1")
+        self.assertEqual(code, 200)
+        active = json.loads(raw)["gates"]
+        self.assertEqual(sorted(gate["id"] for gate in active), sorted(live_ids))
+        # One payload per live gate: a payload built for a filtered row (or one
+        # per row in the table) would blow this count.
+        self.assertEqual(payload.call_count, len(active))
+        unfiltered = {
+            gate["id"]: gate for gate in json.loads(self._req("GET", "/api/gates")[1])["gates"]
+        }
+        for gate in active:
+            for field in (
+                "budget_usd",
+                "estimate_h",
+                "recorded_h",
+                "recorded_usd",
+                "remaining_budget_usd",
+            ):
+                self.assertEqual(gate[field], unfiltered[gate["id"]][field], (gate["id"], field))
+
     def test_sse_events_stream(self) -> None:
         # Create an item so there is an event to stream.
         code, raw = self._req("POST", "/api/items", {"title": "SSE Item", "model_repo": "org/sse"})
@@ -470,6 +598,55 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(node["troubleshooting_attempts"], 1)
         self.assertIn("last_error_sig", node)
 
+    def test_board_snapshot_serves_cached_reads(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Snapshot item",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.open_gate(item.id, GateType.POST_FIT, "snapshot gate")
+        before_graph = json.loads(self._req("GET", "/api/graph")[1])
+        before_gates = json.loads(self._req("GET", "/api/gates")[1])["gates"]
+        self.api.refresh_board_snapshot()
+        self.assertEqual(json.loads(self._req("GET", "/api/graph")[1]), before_graph)
+        self.assertEqual(json.loads(self._req("GET", "/api/gates")[1])["gates"], before_gates)
+        with (
+            mock.patch.object(self.db, "list_items", side_effect=AssertionError("rebuild")),
+            mock.patch.object(self.db, "list_events", side_effect=AssertionError("rebuild")),
+            mock.patch.object(FactoryAPI, "_gate_payload", side_effect=AssertionError("rebuild")),
+        ):
+            self.assertEqual(self._req("GET", "/api/graph")[0], 200)
+            self.assertEqual(self._req("GET", "/api/gates")[0], 200)
+
+    def test_gate_decision_refresh_keeps_board_reads_off_the_db(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Snapshot decision",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "snapshot decision")
+        self.assertEqual(self._req("GET", "/api/graph")[0], 200)
+        code, raw = self._req(
+            "POST", f"/api/gates/{gate.id}/approve", {"actor": "operator", "note": "ship it"}
+        )
+        self.assertEqual(code, 200, raw)
+
+        with (
+            mock.patch.object(self.db, "list_items", side_effect=AssertionError("rebuild")),
+            mock.patch.object(self.db, "list_events", side_effect=AssertionError("rebuild")),
+            mock.patch.object(FactoryAPI, "_gate_payload", side_effect=AssertionError("rebuild")),
+        ):
+            code, raw = self._req("GET", "/api/gates")
+            self.assertEqual(code, 200)
+            row = next(row for row in json.loads(raw)["gates"] if row["id"] == gate.id)
+            self.assertEqual(row["status"], "approved")
+            code, raw = self._req("GET", "/api/graph")
+            self.assertEqual(code, 200)
+            node = next(node for node in json.loads(raw)["nodes"] if node["id"] == item.id)
+            self.assertEqual(node["pending_gates"], [])
+
     def test_graph_exposes_machines_drain_and_ordered_critical_path(self) -> None:
         ids = []
         for title, estimate in (("A", 1.0), ("B", 2.0), ("C", 3.0)):
@@ -480,6 +657,9 @@ class APIServerTests(unittest.TestCase):
             code, _ = self._req("POST", "/api/dependencies", {"blocker_id": blocker, "blocked_id": blocked})
             self.assertEqual(code, 201)
         support = self.db.create_item(kind=ItemKind.MODEL, title="Support item", track="support")
+        # Direct DB seeds bypass the API write path, so publish them explicitly;
+        # a request never rebuilds the tick-refreshed snapshot.
+        self.api.refresh_board_snapshot()
 
         code, raw = self._req("GET", "/api/graph")
         self.assertEqual(code, 200)
@@ -624,6 +804,8 @@ class APIServerTests(unittest.TestCase):
         finally:
             raw_conn.close()
 
+        # Direct DB seeds bypass the API write path; publish them before reading.
+        self.api.refresh_board_snapshot()
         code, raw = self._req("GET", "/api/graph")
         self.assertEqual(code, 200)
         graph = json.loads(raw)
@@ -766,14 +948,33 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(ca, 200)
         self.assertEqual(json.loads(ra)["item"]["stage"], Stage.PRE_PRODUCTION.value)
 
-        # 4. Production fence refuses unfence without force=True.
+        # 4. A fence holding a booked gap refuses unfence without force=True.
         cf, rf = self._req(
             "POST",
             "/api/fences",
-            {"node_ids": ["node-35"], "workload": "production-agent", "reason": "prod"},
+            {
+                "node_ids": ["node-35"],
+                "workload": "production-agent",
+                "reason": "prod",
+                "workload_spec": dict(self.GAP_WORKLOAD),
+            },
         )
         self.assertEqual(cf, 201)
         fence_id = json.loads(rf)["fence"]["id"]
+        self.assertEqual(
+            self._req(
+                "POST",
+                "/api/gaps",
+                {
+                    "fence_lease_id": fence_id,
+                    "start_at": time.time() + 3600,
+                    "end_at": time.time() + 7200,
+                    "reason": "nightly",
+                    "creator": "op",
+                },
+            )[0],
+            201,
+        )
         self.assertEqual(
             self._req("DELETE", "/api/fences", {"lease_id": fence_id, "reason": "nope", "force": False})[0],
             409,
@@ -874,10 +1075,27 @@ class APIServerTests(unittest.TestCase):
         prod = bare.handle(
             "POST",
             "/api/fences",
-            {"node_ids": ["node-33"], "workload": "production-bare", "reason": "prod"},
+            {
+                "node_ids": ["node-33"],
+                "workload": "production-bare",
+                "reason": "prod",
+                "workload_spec": dict(self.GAP_WORKLOAD),
+            },
         )
         self.assertEqual(prod.status, 201)
         prod_id = prod.body["fence"]["id"]
+        booked = bare.handle(
+            "POST",
+            "/api/gaps",
+            {
+                "fence_lease_id": prod_id,
+                "start_at": time.time() + 3600,
+                "end_at": time.time() + 7200,
+                "reason": "nightly",
+                "creator": "op",
+            },
+        )
+        self.assertEqual(booked.status, 201)
         self.assertEqual(
             bare.handle(
                 "DELETE", "/api/fences", {"lease_id": prod_id, "reason": "nope", "force": False}
@@ -920,6 +1138,32 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(code, 404)
         self.assertIn("unknown fleet node", raw)
 
+    def test_a_created_sparkrun_fence_derives_narrow_checks(self) -> None:
+        recipe = "@littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+        code, raw = self._req(
+            "POST",
+            "/api/fences",
+            {
+                "node_ids": ["node-34"],
+                "workload": "production-serve",
+                "reason": "derive checks",
+                "workload_spec": {
+                    "kind": "sparkrun",
+                    "name": recipe,
+                    "stop": f"sparkrun stop {recipe} -H host-a",
+                    "start": f"sparkrun run {recipe} -H host-a",
+                },
+            },
+        )
+        self.assertEqual(code, 201, raw)
+        spec = json.loads(raw)["fence"]["workload_spec"]
+        self.assertEqual(
+            spec["healthy_check"],
+            f"sparkrun status | grep -qF -- '{recipe} '",
+        )
+        self.assertIn(f"grep -qF -- '{recipe} '", spec["gone_check"])
+        self.assertNotIn("&& false", spec["gone_check"])
+
     GAP_WORKLOAD = {
         "kind": "sparkrun",
         "name": "prod-serve",
@@ -940,6 +1184,122 @@ class APIServerTests(unittest.TestCase):
         )
         self.assertEqual(type(result).__name__, "Lease")
         return result.id
+
+    def test_fence_edit_changes_only_recorded_fields_and_audits_before_after(self) -> None:
+        fence_id = self._fence(workload_spec=dict(self.GAP_WORKLOAD))
+        before = self.db.get_lease(fence_id)
+        new_name = "@littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+        new_checks = {
+            "gone_check": f"! sparkrun status | grep -qF -- {new_name}",
+            "healthy_check": f"sparkrun status | grep -qF -- {new_name}",
+        }
+        code, raw = self._req(
+            "PATCH",
+            f"/api/fences/{fence_id}",
+            {
+                "name": new_name,
+                "start_command": f"sparkrun run {new_name} --cluster WOPR",
+                "stop_command": f"sparkrun stop {new_name} --cluster WOPR",
+                **new_checks,
+                "reason": "correct the recorded workload",
+                "actor": "operator",
+            },
+        )
+        self.assertEqual(code, 200, raw)
+        fence = json.loads(raw)["fence"]
+        self.assertEqual(fence["workload_spec"]["name"], new_name)
+        self.assertEqual(
+            fence["workload_spec"]["start"], f"sparkrun run {new_name} --cluster WOPR"
+        )
+        self.assertEqual(
+            fence["workload_spec"]["stop"], f"sparkrun stop {new_name} --cluster WOPR"
+        )
+        self.assertEqual(fence["workload_spec"]["gone_check"], new_checks["gone_check"])
+        self.assertEqual(
+            fence["workload_spec"]["healthy_check"], new_checks["healthy_check"]
+        )
+        self.assertEqual(fence["workload_spec"]["kind"], before.workload_spec["kind"])
+        self.assertEqual(fence["node_ids"], list(before.node_ids))
+        self.assertEqual(fence["workload"], before.workload)
+        self.assertEqual(fence["reason"], before.reason)
+        self.assertTrue(fence["permanent"])
+        self.assertEqual(fence["released_at"], "")
+
+        entry = self.db.list_fence_audit_log()[-1]
+        self.assertEqual(entry.action.value, "edit")
+        self.assertEqual(entry.lease_id, fence_id)
+        self.assertEqual(entry.actor, "operator")
+        self.assertEqual(entry.reason, "correct the recorded workload")
+        self.assertEqual(
+            entry.detail["fields"],
+            ["gone_check", "healthy_check", "name", "start", "stop"],
+        )
+        self.assertEqual(entry.detail["before"]["name"], before.workload_spec["name"])
+        self.assertEqual(entry.detail["after"]["name"], new_name)
+        self.assertEqual(
+            entry.detail["before"]["gone_check"], before.workload_spec["gone_check"]
+        )
+        self.assertEqual(entry.detail["after"]["gone_check"], new_checks["gone_check"])
+        self.assertEqual(
+            entry.detail["after"]["healthy_check"], new_checks["healthy_check"]
+        )
+
+        code, raw = self._req("GET", f"/api/fences/{fence_id}")
+        self.assertEqual(code, 200, raw)
+        self.assertEqual(json.loads(raw)["fence"]["workload_spec"]["name"], new_name)
+        listed = json.loads(self._req("GET", "/api/fences")[1])["fences"]
+        self.assertEqual([row["id"] for row in listed], [fence_id])
+
+    def test_fence_edit_refuses_placement_changes_and_bad_values(self) -> None:
+        fence_id = self._fence(workload_spec=dict(self.GAP_WORKLOAD))
+        refused = (
+            {"node_ids": ["node-34"]},
+            {"workload": "something-else"},
+            {"workload_spec": self.GAP_WORKLOAD},
+            {"kind": "container"},
+            {"purpose": "manual"},
+            {"released_at": "2026-12-12T00:00:00Z"},
+        )
+        for extra in refused:
+            code, raw = self._req(
+                "PATCH",
+                f"/api/fences/{fence_id}",
+                {"name": "new-name", "reason": "try", **extra},
+            )
+            self.assertEqual(code, 400, raw)
+            detail = json.loads(raw)["detail"]
+            if "node_ids" in extra:
+                self.assertIn("nodes-changed", detail)
+            else:
+                self.assertIn(list(extra)[0], detail)
+        self.assertEqual(self.db.get_lease(fence_id).workload_spec, self.GAP_WORKLOAD)
+
+        for bad in ({"name": ""}, {"name": 7}, {"start_command": ""},
+                    {"stop_command": "   "}, {"gone_check": ""}, {"healthy_check": 5}):
+            code, raw = self._req(
+                "PATCH", f"/api/fences/{fence_id}", {"reason": "try", **bad}
+            )
+            self.assertEqual(code, 400, raw)
+        code, raw = self._req("PATCH", f"/api/fences/{fence_id}", {"name": "x"})
+        self.assertEqual(code, 400, raw)
+        self.assertIn("reason", json.loads(raw)["detail"])
+        self.assertEqual(self.db.get_lease(fence_id).workload_spec, self.GAP_WORKLOAD)
+
+        code, _ = self._req(
+            "PATCH", "/api/fences/missing", {"name": "x", "reason": "try"}
+        )
+        self.assertEqual(code, 404)
+        manual = self.db.create_lease(
+            holder="op",
+            purpose="manual",
+            node_ids=["node-32"],
+            reason="manual",
+            expires_at=time.time() + 3600,
+        )
+        code, raw = self._req(
+            "PATCH", f"/api/fences/{manual.id}", {"name": "x", "reason": "try"}
+        )
+        self.assertEqual(code, 409)
 
     def _gap_body(self, fence_id: str, **overrides: object) -> dict:
         now = time.time()
@@ -1091,7 +1451,7 @@ class APIServerTests(unittest.TestCase):
         payload = technical[0]
         self.assertEqual(payload["class"], "technical")
         self.assertEqual(payload["state"], "waiting")
-        self.assertEqual(payload["tier"], 1)
+        self.assertEqual(payload["tier"], 2)
         self.assertEqual(payload["tier_history"], [])
         self.assertIn("last_agent_update", payload)
         self.assertGreaterEqual(payload["age_s"], 0)
@@ -1310,12 +1670,12 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(len(delegated_for_gate), 1)
         self.assertEqual(self.db.get_gate(tech_gate.id).status, GateStatus.DEFERRED)
 
-    def test_reclassify_endpoint_reports_then_applies(self) -> None:
+    def test_selfresolve_endpoint_reports_then_applies(self) -> None:
         item = self._fit_item("Legacy Gate Arm")
         gate = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
-            "legacy strategy gate",
+            "Fit failed: benchmark instrument mismatch",
             details={
                 "origin": "support_agent",
                 "decision_kind": "strategy",
@@ -1323,7 +1683,7 @@ class APIServerTests(unittest.TestCase):
             },
         )
         code, raw = self._req(
-            "POST", "/api/gates/reclassify", {"dry_run": True, "actor": "op"}
+            "POST", "/api/gates/selfresolve", {"dry_run": True, "actor": "op"}
         )
         self.assertEqual(code, 200)
         report = json.loads(raw)
@@ -1333,7 +1693,7 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(self.db.list_items(track="support"), [])
 
         code, raw = self._req(
-            "POST", "/api/gates/reclassify", {"dry_run": False, "actor": "op"}
+            "POST", "/api/gates/selfresolve", {"dry_run": False, "actor": "op"}
         )
         self.assertEqual(code, 200)
         report = json.loads(raw)
@@ -1559,6 +1919,39 @@ class APIServerTests(unittest.TestCase):
         self.assertIn(str(log_path), first)
         self.assertIn("line 999", log)
 
+    def test_run_log_tail_opens_the_boot_log_of_a_booted_stage(self) -> None:
+        item = self._fit_item("Boot Log Run")
+        receipt = Path(self._td.name) / "receipts" / item.id / "run-boot"
+        (receipt / "legs" / "a1").mkdir(parents=True)
+        (receipt / "legs" / "a1" / "run.log").write_text(
+            "serve line\n", encoding="utf-8"
+        )
+        (receipt / "run.log").write_text("", encoding="utf-8")
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind="ssh_exec",
+            log_path=str(receipt / "run.log"),
+        )
+        code, raw = self._req("GET", f"/api/runs/{run.id}/log")
+        self.assertEqual(code, 200)
+        data = json.loads(raw)
+        # The stage transcript is empty; the live stream is the leg's boot log.
+        self.assertEqual(data["source"], "boot:a1")
+        self.assertIn("serve line", data["log"])
+        self.assertEqual(
+            [row["key"] for row in data["sources"]],
+            ["transcript", "boot:a1", "launch:a1", "watchdog:a1"],
+        )
+        self.assertEqual(
+            [row["present"] for row in data["sources"]], [False, True, False, False]
+        )
+        code, raw = self._req("GET", f"/api/runs/{run.id}/log?source=transcript")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(raw)["source"], "transcript")
+        self.assertEqual(self._req("GET", f"/api/runs/{run.id}/log?source=nope")[0], 404)
+
     def test_graph_carries_source_and_drain_sums(self) -> None:
         operator_item = self._fit_item("Operator Arm", estimate_h=2.0)
         discovery_item = self._fit_item(
@@ -1672,6 +2065,106 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual((fresh.stage, fresh.status), (Stage.BACKLOG, ItemStatus.BLOCKED))
         self.assertEqual(health.awaiting_without_owner_gate(self.db), [])
 
+    def test_awaiting_without_owner_gate_reads_gates_in_one_scan(self) -> None:
+        from autofactory import health
+
+        def parked(item_id: str, *, track: str = "support") -> None:
+            self.db.create_item(
+                kind="model",
+                title=f"parked {item_id}",
+                item_id=item_id,
+                track=track,
+                stage="backlog" if track == "support" else None,
+                actor="test",
+            )
+            self.db._conn().execute(
+                "UPDATE items SET status = 'awaiting_approval', version = version + 1 "
+                "WHERE id = ?",
+                (item_id,),
+            )
+
+        parked("item-parked-a")
+        parked("item-parked-b")
+        parked("item-parked-c")
+        parked("item-parked-prod", track="production")
+        self.db.open_gate(
+            "item-parked-c",
+            GateType.FAILURE_TRIAGE,
+            "owner decision pending",
+            details={"support_class": "owner"},
+            actor="operator",
+        )
+        self.db._conn().execute(
+            "UPDATE items SET status = 'awaiting_approval', version = version + 1 "
+            "WHERE id = 'item-parked-c'"
+        )
+
+        wanted = self.db.list_items(status=ItemStatus.AWAITING_APPROVAL)
+        every_gate = self.db.list_gates()
+
+        class FakeDB:
+            list_items = mock.Mock(return_value=wanted)
+            list_gates = mock.Mock(return_value=every_gate)
+
+        fake = FakeDB()
+        rows = health.awaiting_without_owner_gate(fake)
+        self.assertEqual(fake.list_gates.call_count, 1)
+        self.assertEqual(fake.list_items.call_count, 1)
+        self.assertEqual(
+            sorted(row["item_id"] for row in rows),
+            ["item-parked-a", "item-parked-b"],
+        )
+
+    def test_filter_gates_resolves_items_in_one_batch(self) -> None:
+        item = self.db.create_item(
+            kind="model",
+            title="gated item",
+            item_id="item-gated",
+            stage="fit_assessment",
+            actor="test",
+        )
+        gate = self.db.open_gate(
+            item.id, GateType.POST_FIT, "review the fit", actor="operator"
+        )
+
+        class FakeDB:
+            def __init__(self) -> None:
+                self.batches: list[set[str]] = []
+
+            def get_items_by_id(self, ids):
+                self.batches.append(set(ids))
+                return {item.id: item}
+
+            def get_item(self, item_id):
+                raise AssertionError(f"per-gate item read for {item_id}")
+
+        api = FactoryAPI(self.db)
+        api.db = FakeDB()
+        payload = {
+            "class": "owner",
+            "estimate_h": 0.0,
+            "recorded_h": 0.0,
+            "recorded_usd": 0.0,
+            "remaining_budget_usd": 0.0,
+        }
+        with mock.patch.object(api, "_gate_payload", return_value=payload):
+            rows = api._filter_gates(
+                [gate], class_filter=None, active=True, include_resolved=False
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(api.db.batches, [{item.id}])
+
+    def test_item_titles_route_returns_only_the_requested_ids(self) -> None:
+        self.db.create_item(
+            kind="model", title="wanted", item_id="item-wanted", actor="test"
+        )
+        self.db.create_item(
+            kind="model", title="unwanted", item_id="item-unwanted", actor="test"
+        )
+        code, raw = self._req("GET", "/api/item-titles?ids=item-wanted")
+        self.assertEqual(code, 200, raw)
+        self.assertEqual(json.loads(raw)["titles"], {"item-wanted": "wanted"})
+
 
     def test_card_shows_the_capacity_hold_with_its_numbers(self) -> None:
         item = self.db.create_item(
@@ -1753,13 +2246,19 @@ class APIServerTests(unittest.TestCase):
                 "node_cost": 3,
                 "tp": 3,
                 "count": 1,
+                "origin": "operator",
+            },
+            headers={
+                "X-Autofactory-Operator": self.db.mint_operator_token(
+                    actor="operator", source="cli"
+                )["token"]
             },
         )
         self.assertEqual(status, 201, body)
         payload = json.loads(body)
         self.assertEqual(payload["reservation"]["holder"], "alice")
         self.assertEqual(payload["reservation"]["node_count"], 3)
-        # A CLI/board reservation is an operator hold.
+        # A CLI/board reservation with a minted token is an operator hold.
         self.assertEqual(payload["reservation"]["priority_class"], "operator")
         self.assertTrue(payload["reservation"]["lease_ids"])
         self.assertIn(payload["lease"]["id"], payload["reservation"]["lease_ids"])
@@ -1786,6 +2285,12 @@ class APIServerTests(unittest.TestCase):
                 "holder": "operator",
                 "reason": "reservation",
                 "ttl_s": 600.0,
+                "origin": "operator",
+            },
+            headers={
+                "X-Autofactory-Operator": self.db.mint_operator_token(
+                    actor="operator", source="cli"
+                )["token"]
             },
         )
         self.assertEqual(status, 201, body)
@@ -1797,6 +2302,12 @@ class APIServerTests(unittest.TestCase):
                 "node_ids": ["node-32"],
                 "workload": "production-wait",
                 "reason": "fence waits for the node",
+                "origin": "operator",
+            },
+            headers={
+                "X-Autofactory-Operator": self.db.mint_operator_token(
+                    actor="operator", source="cli"
+                )["token"]
             },
         )
         self.assertEqual(status, 201, body)
@@ -1816,6 +2327,596 @@ class APIServerTests(unittest.TestCase):
         self.assertTrue(rows[fence_id]["fence"])
         self.assertEqual(rows[fence_id]["blocking_nodes"], ["node-32"])
         self.assertEqual(rows[fence_id]["blocked_reason"], "blocked-by:node-32:worker")
+
+
+class ItemEvictAPITests(unittest.TestCase):
+    """The operator handoff route: preview, one case, idempotency, the 409 matrix."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.autonomy = AutonomyStore(self.root / "gate-autonomy.json")
+        self.sched = FactoryScheduler(self.db, autonomy_store=self.autonomy)
+        self.api = FactoryAPI(self.db, scheduler=self.sched)
+        self.srv = FactoryTestServer(self.api).start(background=True)
+
+    def tearDown(self) -> None:
+        self.srv.stop()
+        self.db.close()
+        self._td.cleanup()
+
+    def _req(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+    ) -> tuple[int, str]:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        sent = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(
+            f"{self.srv.base_url}{path}", data=data, headers=sent, method=method
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                return resp.status, resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8")
+
+    def _item(self, title: str = "Evict me", **kwargs) -> object:
+        return self.db.create_item(
+            kind=ItemKind.MODEL, title=title, stage=Stage.FIT_ASSESSMENT, **kwargs
+        )
+
+    def _cases(self) -> list:
+        return [it for it in self.db.list_items() if resolver.is_case(it)]
+
+    def _assert_no_handoff(self, item) -> None:
+        self.assertEqual(self.db.get_item(item.id).status, item.status)
+        self.assertIsNone(self.db.get_item(resolver.case_id_for(f"operator:{item.id}")))
+        self.assertEqual(
+            [
+                event
+                for event in self.db.list_recent_events(entity_type="item", limit=200)
+                if event.entity_id == item.id and event.event_type == "resolver.evicted"
+            ],
+            [],
+        )
+
+    def test_post_creates_one_case_and_is_idempotent(self) -> None:
+        item = self._item()
+        status, body = self._req(
+            "POST", f"/api/items/{item.id}/evict", {"actor": "tester", "reason": "diagnose it"}
+        )
+        self.assertEqual(status, 200, body)
+        payload = json.loads(body)
+        case_id = resolver.case_id_for(f"operator:{item.id}")
+        self.assertEqual(payload["case"]["id"], case_id)
+        self.assertTrue(payload["preview"]["allowed"])
+        self.assertTrue(payload["preview"]["case_exists"])
+        parked = self.db.get_item(item.id)
+        self.assertIs(parked.status, ItemStatus.PARKED)
+        self.assertEqual(parked.spec["resolver_evict"]["case_item_id"], case_id)
+        self.assertEqual(parked.spec["resolver_evict"]["actor"], "tester")
+        self.assertEqual(
+            resolver.case_spec(self.db.get_item(case_id))["key"], f"operator:{item.id}"
+        )
+        self.assertEqual(len(self._cases()), 1)
+
+        status, body = self._req(
+            "POST", f"/api/items/{item.id}/evict", {"actor": "tester", "reason": "again"}
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["case"]["id"], case_id)
+        self.assertEqual(len(self._cases()), 1)
+        self.assertEqual(self.db.get_item(item.id).version, parked.version)
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="item", limit=200)
+            if event.entity_id == item.id and event.event_type == "resolver.evicted"
+        ]
+        self.assertEqual(len(events), 2)
+        self.assertFalse(events[0].payload["deduped"])
+        self.assertTrue(events[-1].payload["deduped"])
+
+    def test_get_preview_reports_allowed_reason_and_ceiling(self) -> None:
+        item = self._item()
+        status, body = self._req("GET", f"/api/items/{item.id}/evict")
+        self.assertEqual(status, 200, body)
+        payload = json.loads(body)
+        preview = payload["preview"]
+        step = self.api.budget_store.resolve_step("resolver")
+        self.assertEqual(payload["item"]["id"], item.id)
+        self.assertTrue(preview["allowed"])
+        self.assertEqual(preview["reason"], "")
+        self.assertEqual(preview["case_id"], resolver.case_id_for(f"operator:{item.id}"))
+        self.assertFalse(preview["case_exists"])
+        self.assertTrue(preview["resolver_enabled"])
+        self.assertEqual(
+            preview["turn"],
+            {
+                "cost_usd": float(step["max_cost_usd"]["value"]),
+                "time_s": int(step["max_time_s"]["value"]),
+            },
+        )
+        self._assert_no_handoff(item)
+
+    def test_running_item_is_refused_and_named(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Busy", stage=Stage.PRE_PRODUCTION
+        )
+        item = self.db.transition_item(item.id, to_status=ItemStatus.RUNNING)
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PRE_PRODUCTION,
+            attempt=1,
+            runner_kind="omp",
+            run_id="run-evict-live",
+            actor="test",
+        )
+        status, body = self._req("POST", f"/api/items/{item.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn("run-evict-live", json.loads(body)["detail"])
+        self._assert_no_handoff(item)
+
+    def test_open_gate_is_refused(self) -> None:
+        item = self._item()
+        gate = self.db.open_gate(item.id, GateType.FAILURE_TRIAGE, "decide", pause_item=False)
+        self.assertEqual(self.db.get_gate(gate.id).resolved_at, "")
+        status, body = self._req("POST", f"/api/items/{item.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn(gate.id, json.loads(body)["detail"])
+        self._assert_no_handoff(item)
+
+    def test_pending_gate_with_a_resolution_stamp_is_evictable(self) -> None:
+        item = self._item("Half-resolved gate")
+        gate = self.db.open_gate(item.id, GateType.FAILURE_TRIAGE, "decide", pause_item=False)
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE gates SET resolved_at = ? WHERE id = ?",
+                ("2026-12-13T00:00:00Z", gate.id),
+            )
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertEqual(self.db.get_gate(gate.id).resolved_at, "2026-12-13T00:00:00Z")
+        status, body = self._req("POST", f"/api/items/{item.id}/evict", {"actor": "tester"})
+        self.assertEqual(status, 200, body)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.PARKED)
+        self.assertEqual(len(self._cases()), 1)
+
+    def test_resolver_case_terminal_item_and_switch_off_are_refused(self) -> None:
+        case = resolver.ensure_case(
+            self.db,
+            {"key": "sig:backlog:ValueError:boom", "family": "", "kind": "repeat", "evidence": {}},
+            repo_dir=self.root,
+        )
+        status, body = self._req("POST", f"/api/items/{case.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn("resolver case", json.loads(body)["detail"])
+
+        done = self.db.create_item(
+            kind=ItemKind.MODEL, title="Shipped", stage=Stage.DONE, status=ItemStatus.DONE
+        )
+        status, body = self._req("POST", f"/api/items/{done.id}/evict", {})
+        self.assertEqual(status, 409, body)
+        self.assertIn("nothing to evict", json.loads(body)["detail"])
+
+        idle = self._item("Switch off")
+        self.sched.update_resolver(False, actor="test")
+        try:
+            status, body = self._req("POST", f"/api/items/{idle.id}/evict", {})
+            self.assertEqual(status, 409, body)
+            self.assertIn("switched off", json.loads(body)["detail"])
+            self._assert_no_handoff(idle)
+        finally:
+            self.sched.update_resolver(True, actor="test")
+
+
+class DiscoveryReviewAPITests(unittest.TestCase):
+    """The one endpoint the Discovery card posts to, plus its readiness flag."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.lm = LeaseManager(self.db, self.fleet)
+        self.sched = FactoryScheduler(self.db)
+        self.calls: list[tuple[str, str, str]] = []
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _trigger(self, item_id: str, context: str, actor: str) -> dict:
+        self.calls.append((item_id, context, actor))
+        return {"item_id": item_id, "requested_at": "2026-01-01T00:00:00Z"}
+
+    def _api(self, trigger: object = None) -> FactoryAPI:
+        # None means the wired trigger; any other value (including False) is used.
+        review = self._trigger if trigger is None else trigger
+        return FactoryAPI(
+            self.db,
+            lease_manager=self.lm,
+            scheduler=self.sched,
+            review_trigger=review,
+        )
+
+    def _bare_api(self) -> FactoryAPI:
+        return FactoryAPI(self.db, lease_manager=self.lm, scheduler=self.sched)
+
+    def _card(self):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="review me",
+            stage=Stage.DISCOVERY,
+            status=ItemStatus.QUEUED,
+            source=ItemSource.DISCOVERY,
+            spec={"source": "discovery", "rationale": "why"},
+        )
+
+    def test_review_endpoint_acknowledges_with_202(self) -> None:
+        card = self._card()
+        resp = self._api().handle(
+            "POST", f"/api/items/{card.id}/review", {"context": "why this one?"}
+        )
+        self.assertEqual(resp.status, 202)
+        self.assertTrue(resp.body["ok"])
+        self.assertTrue(resp.body["review_ready"])
+        self.assertEqual(self.calls, [(card.id, "why this one?", "operator")])
+
+    def test_a_refused_request_is_a_non_2xx_with_a_plain_error(self) -> None:
+        card = self._card()
+
+        def refuse(*_args: object) -> dict:
+            raise ValueError("a review requested by alice is still running")
+
+        resp = self._api(trigger=refuse).handle(
+            "POST", f"/api/items/{card.id}/review", {"context": ""}
+        )
+        self.assertEqual(resp.status, 400)
+        self.assertIn("still running", resp.body["error"])
+
+    def test_status_reports_review_ready_only_when_a_runner_is_wired(self) -> None:
+        bare = self._bare_api().handle("GET", "/api/status").body
+        self.assertFalse(bare["review_ready"])
+        self.assertFalse(bare["discovery_ready"])
+        wired = self._api().handle("GET", "/api/status").body
+        self.assertTrue(wired["review_ready"])
+
+    def test_the_card_payload_carries_review_ready(self) -> None:
+        card = self._card()
+        row = next(
+            item
+            for item in self._api().handle("GET", "/api/items?stage=discovery").body["items"]
+            if item["id"] == card.id
+        )
+        self.assertTrue(row["review_ready"])
+        bare = next(
+            item
+            for item in self._bare_api()
+            .handle("GET", "/api/items?stage=discovery")
+            .body["items"]
+            if item["id"] == card.id
+        )
+        self.assertFalse(bare["review_ready"])
+        resp = self._bare_api().handle(
+            "POST", f"/api/items/{card.id}/review", {"context": ""}
+        )
+        self.assertEqual(resp.status, 400)
+        self.assertIn("no Discovery review runner", resp.body["error"])
+
+
+
+CLONE = "/home/op/.cache/sparkrun/registries/littlecedar"
+
+
+class RecipeFenceAPITests(unittest.TestCase):
+    """The shipped-recipe menu, the cutover write, and the derived gate payload."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        (self.root / "recipes" / "lane").mkdir(parents=True)
+        self.payload = b"name: arm\nimage: x@sha256:abc\n"
+        (self.root / "recipes" / "lane" / "arm.yaml").write_bytes(self.payload)
+        self.revision = hashlib.sha256(self.payload).hexdigest()
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.lm = LeaseManager(self.db, self.fleet)
+        self.cutovers: list[str] = []
+        self.api = FactoryAPI(
+            self.db,
+            lease_manager=self.lm,
+            repo_dir=self.root,
+            gap_cutover=lambda lease_id: self.cutovers.append(lease_id) or {"ok": True},
+        )
+        fenceworkload.clear_catalog_cache()
+
+    def tearDown(self) -> None:
+        fenceworkload.clear_catalog_cache()
+        self.db.close()
+        self._td.cleanup()
+
+    def _catalog(self, rows, *, rc: int = 0, stderr: str = ""):
+        def run(argv, cwd):
+            return rc, json.dumps(rows), stderr
+
+        return mock.patch("autofactory.fenceworkload._run_sparkrun", run)
+
+    def _row(self, name: str, path: str, file: str = "") -> dict:
+        return {
+            "name": name,
+            "file": file or path.rsplit("/", 1)[-1][: -len(".yaml")],
+            "path": f"{CLONE}/{path}",
+            "model": "org/model",
+            "description": name,
+            "runtime": "sglang",
+            "min_nodes": 1,
+            "tp": 1,
+        }
+
+    def _fence(
+        self, *, recipe: bool = True, spec: dict | None = None, node: str = "node-34"
+    ) -> str:
+        body: dict = {"node_ids": [node], "reason": "shipped serve"}
+        if recipe:
+            with self._catalog([self._row("@littlecedar/arm", "recipes/lane/arm.yaml")]):
+                resp = self.api.handle(
+                    "POST",
+                    "/api/fences",
+                    body | {"recipe": "@littlecedar/arm", "cluster": "WOPR"},
+                )
+        else:
+            resp = self.api.handle(
+                "POST", "/api/fences", body | {"workload": "cmd-serve", "workload_spec": spec}
+            )
+        self.assertEqual(resp.status, 201, resp.body)
+        return resp.body["fence"]["id"]
+
+    def test_the_menu_is_sparkruns_filtered_catalog(self) -> None:
+        rows = [
+            self._row("@littlecedar/arm", "recipes/lane/arm.yaml"),
+            self._row("@littlecedar/zz-hidden", "recipes/lane/zz-hidden.yaml"),
+            self._row("@other/arm", "recipes/lane/arm.yaml"),
+        ]
+        with self._catalog(rows):
+            resp = self.api.handle("GET", "/api/recipes")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual([r["name"] for r in resp.body["recipes"]], ["@littlecedar/arm"])
+        self.assertEqual(resp.body["recipes"][0]["path"], "recipes/lane/arm.yaml")
+
+    def test_a_catalog_failure_is_a_400_with_sparkruns_detail(self) -> None:
+        for rc, stdout, stderr in ((2, "", "registry missing"), (0, "not json", ""), (0, "[]", "")):
+            def run(argv, cwd, _rc=rc, _stdout=stdout, _stderr=stderr):
+                return _rc, _stdout, _stderr
+
+            fenceworkload.clear_catalog_cache()
+            with mock.patch("autofactory.fenceworkload._run_sparkrun", run):
+                resp = self.api.handle("GET", "/api/recipes")
+            self.assertEqual(resp.status, 400, resp.body)
+            self.assertEqual(resp.body["error"], "catalog-unavailable")
+
+    def test_a_recipe_fence_stores_the_path_and_revision_not_commands(self) -> None:
+        fence_id = self._fence()
+        spec = self.db.get_lease(fence_id).workload_spec
+        self.assertEqual(spec["recipe"], "recipes/lane/arm.yaml")
+        self.assertEqual(spec["recipe_revision"], self.revision)
+        self.assertEqual(spec["name"], "@littlecedar/arm")
+        for command in ("stop", "start", "gone_check", "healthy_check"):
+            self.assertNotIn(command, spec)
+
+    def test_a_recipe_absent_from_the_listing_is_refused(self) -> None:
+        (self.root / "recipes" / "lane" / "other.yaml").write_bytes(b"name: other\n")
+        with self._catalog([self._row("@littlecedar/other", "recipes/lane/other.yaml")]):
+            resp = self.api.handle(
+                "POST",
+                "/api/fences",
+                {
+                    "node_ids": ["node-34"],
+                    "reason": "x",
+                    "recipe": "@littlecedar/arm",
+                    "cluster": "WOPR",
+                },
+            )
+        self.assertEqual(resp.status, 400, resp.body)
+        self.assertIn("recipe-not-listed", resp.body["detail"])
+
+    def test_a_recipe_change_is_a_cutover_and_never_moves_nodes(self) -> None:
+        fence_id = self._fence()
+        moved = self.api.handle(
+            "PATCH", f"/api/fences/{fence_id}", {"node_ids": ["node-35"], "reason": "x"}
+        )
+        self.assertEqual(moved.status, 400)
+        self.assertIn("nodes-changed", moved.body["detail"])
+
+        (self.root / "recipes" / "lane" / "arm2.yaml").write_bytes(b"name: arm2\n")
+        with self._catalog(
+            [
+                self._row("@littlecedar/arm", "recipes/lane/arm.yaml"),
+                self._row("@littlecedar/arm2", "recipes/lane/arm2.yaml"),
+            ]
+        ):
+            resp = self.api.handle(
+                "PATCH",
+                f"/api/fences/{fence_id}",
+                {
+                    "recipe": "@littlecedar/arm2",
+                    "cluster": "WOPR",
+                    "apply": "next_gap",
+                    "reason": "repinned",
+                },
+            )
+        self.assertEqual(resp.status, 200, resp.body)
+        lease = self.db.get_lease(fence_id)
+        self.assertEqual(lease.workload_spec["recipe"], "recipes/lane/arm.yaml")
+        self.assertEqual(lease.pending_cutover["recipe"], "recipes/lane/arm2.yaml")
+        self.assertEqual(self.cutovers, [], "an edit never restarts the serve inline")
+
+    def test_apply_now_without_a_replacement_is_refused(self) -> None:
+        fence_id = self._fence()
+        resp = self.api.handle(
+            "PATCH", f"/api/fences/{fence_id}", {"apply": "now", "reason": "x"}
+        )
+        self.assertEqual(resp.status, 400, resp.body)
+        self.assertIn("replacement-required", resp.body["detail"])
+        self.assertEqual(self.cutovers, [])
+
+    def test_apply_now_uses_the_recorded_replacement(self) -> None:
+        fence_id = self._fence()
+        (self.root / "recipes" / "lane" / "arm2.yaml").write_bytes(b"name: arm2\n")
+        with self._catalog(
+            [self._row("@littlecedar/arm2", "recipes/lane/arm2.yaml")]
+        ):
+            resp = self.api.handle(
+                "PATCH",
+                f"/api/fences/{fence_id}",
+                {
+                    "recipe": "@littlecedar/arm2",
+                    "cluster": "WOPR",
+                    "apply": "now",
+                    "reason": "repinned",
+                },
+            )
+        self.assertEqual(resp.status, 200, resp.body)
+        self.assertEqual(self.cutovers, [fence_id])
+        self.assertIn("cutover", resp.body)
+
+    def test_the_fleet_payload_carries_the_gate_and_removal_guard(self) -> None:
+        fence_id = self._fence()
+        fence = next(
+            row for row in self.api.get_fleet()["leases"] if row["id"] == fence_id
+        )
+        self.assertTrue(fence["recipe_status"]["ok"])
+        self.assertTrue(fence["removal_needs_confirmation"])
+        self.assertEqual(fence["pending_cutover"], {})
+
+        (self.root / "recipes" / "lane" / "arm.yaml").write_bytes(self.payload + b"# x\n")
+        fence = next(
+            row for row in self.api.get_fleet()["leases"] if row["id"] == fence_id
+        )
+        self.assertFalse(fence["recipe_status"]["ok"])
+        self.assertEqual(fence["recipe_status"]["gate"], "RECIPE IN FENCE WILL BE REPLACED")
+
+        plain = self._fence(
+            recipe=False,
+            node="node-35",
+            spec={
+                "kind": "container",
+                "name": "cmd-serve",
+                "stop": "docker stop cmd-serve",
+                "gone_check": "docker ps -q -f name=cmd-serve",
+                "start": "docker start cmd-serve",
+                "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+            },
+        )
+        row = next(row for row in self.api.get_fleet()["leases"] if row["id"] == plain)
+        self.assertFalse(row["removal_needs_confirmation"])
+        self.assertIsNone(row["recipe_status"])
+
+    def test_a_recipe_without_a_cluster_is_refused(self) -> None:
+        with self._catalog([self._row("@littlecedar/arm", "recipes/lane/arm.yaml")]):
+            created = self.api.handle(
+                "POST",
+                "/api/fences",
+                {"node_ids": ["node-34"], "reason": "x", "recipe": "@littlecedar/arm"},
+            )
+        self.assertEqual(created.status, 400, created.body)
+        self.assertIn("cluster-missing", created.body["detail"])
+        self.assertEqual(
+            [le for le in self.db.list_active_leases() if le.purpose is LeasePurpose.FENCE],
+            [],
+        )
+
+    def test_a_recipe_and_a_workload_spec_together_are_refused(self) -> None:
+        with self._catalog([self._row("@littlecedar/arm", "recipes/lane/arm.yaml")]):
+            resp = self.api.handle(
+                "POST",
+                "/api/fences",
+                {
+                    "node_ids": ["node-34"],
+                    "reason": "x",
+                    "recipe": "@littlecedar/arm",
+                    "cluster": "WOPR",
+                    "workload_spec": {"kind": "container", "name": "x"},
+                },
+            )
+        self.assertEqual(resp.status, 400, resp.body)
+        self.assertIn("recipe-mixed", resp.body["detail"])
+
+
+class RepinProposalAPI(unittest.TestCase):
+    """A re-pin enters through the trigger gate; propose is its operator path."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        (self.root / "recipes" / "x").mkdir(parents=True)
+        (self.root / "recipes" / "x" / "a.yaml").write_text("model: org/m\n")
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        self.api = FactoryAPI(self.db, repo_dir=self.root)
+
+    def _propose(self, **overrides: object):
+        body = {
+            "recipe_path": "recipes/x/a.yaml",
+            "field": "container",
+            "from": "ns/img:t@sha256:" + "0" * 64,
+            "to": "ns/img:t@sha256:" + "1" * 64,
+            "kind": "improvement",
+            "ref": ["rcpt-baseline"],
+            "reason": "the paired cell is expected to clear the threshold",
+        }
+        body.update(overrides)
+        return self.api.handle("POST", "/api/repin/propose", body)
+
+    def test_an_untriggered_repin_item_is_400(self) -> None:
+        resp = self.api.handle(
+            "POST", "/api/items",
+            {"kind": "repin", "title": "pin drift", "recipe_path": "recipes/x/a.yaml", "spec": {}},
+        )
+        self.assertEqual(resp.status, 400)
+        self.assertIn("trigger", resp.body["detail"])
+        self.assertEqual(self.db.list_items(), [])
+
+    def test_propose_creates_a_triggered_operator_card(self) -> None:
+        resp = self._propose()
+        self.assertEqual(resp.status, 201, resp.body)
+        item = self.db.get_item(resp.body["item"]["id"])
+        self.assertEqual(item.kind, ItemKind.REPIN)
+        self.assertEqual(item.source, ItemSource.OPERATOR)
+        self.assertEqual(item.stage, Stage.FIT_ASSESSMENT)
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "improvement")
+        self.assertEqual(item.spec["repin"]["pin"]["to"], "ns/img:t@sha256:" + "1" * 64)
+
+    def test_propose_refuses_a_malformed_security_ref(self) -> None:
+        resp = self._propose(kind="security", ref=["not-a-cve"])
+        self.assertEqual(resp.status, 400)
+        self.assertEqual(self.db.list_items(), [])
+
+    def test_the_cli_parser_carries_the_propose_fields(self) -> None:
+        from autofactory import cli
+
+        args = cli.build_parser().parse_args([
+            "repin", "propose", "--recipe", "recipes/x/a.yaml",
+            "--from", "a@sha256:" + "0" * 64, "--to", "a@sha256:" + "1" * 64,
+            "--kind", "operator", "--ref", "https://example.invalid/notes",
+            "--reason", "release notes name a perf fix",
+        ])
+        self.assertEqual(args.cmd, "repin")
+        self.assertEqual(args.r_cmd, "propose")
+        self.assertEqual(args.ref, ["https://example.invalid/notes"])
+
+    def test_the_cli_parser_defaults_reconcile_to_dry_run(self) -> None:
+        from autofactory import cli
+
+        args = cli.build_parser().parse_args(["repin", "reconcile"])
+        self.assertFalse(args.apply)
 
 
 if __name__ == "__main__":
