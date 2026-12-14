@@ -3,9 +3,9 @@
 New candidates land at ``intake_new`` / ``intake_repin`` (``pipeline/discovery.py``,
 ``pipeline/updates.py``) on the discovery track, and the scheduler never dispatches
 those stages: ``REQUIRED_PIPELINE_STAGES`` starts at ``fit_assessment``.  Left alone
-the pool grows while the worker pool sits idle.  The ``[scheduler.intake]`` policy
-turns that pool into work on a human-set budget; it ships disabled, so nothing moves
-until an operator writes ``enabled = true``.
+the pool grows while the worker pool sits idle.  The live ``intake_new`` policy in
+``<state_dir>/stage-policies.json`` turns that pool into work on a human-set budget; it
+ships disabled, so nothing moves until an operator enables the stage.
 
 Every decision is recorded on the item itself under ``spec.intake`` (actor
 ``scheduler:intake``) so the board can explain a queue, and each promotion also appends
@@ -66,7 +66,7 @@ PROMOTION_TARGET: tuple[Track, Stage] = (Track.PRODUCTION, Stage.FIT_ASSESSMENT)
 
 @dataclass(frozen=True)
 class IntakePolicy:
-    """The ``[scheduler.intake]`` knob set; disabled until a human enables it."""
+    """The ``intake_new`` stage's knob set; disabled until a human enables it."""
 
     enabled: bool = False
     # The tick pass runs at most once per this many seconds (0 = every tick).
@@ -83,6 +83,64 @@ class IntakePolicy:
 
     def selects(self, kind: ItemKind) -> bool:
         return kind.value in self.kinds
+
+    @classmethod
+    def from_mapping(cls, mapping: Mapping[str, Any]) -> "IntakePolicy":
+        """Validate one stored policy document; every key names its own refusal."""
+        allowed = {
+            "enabled",
+            "min_interval_s",
+            "per_tick",
+            "per_day",
+            "max_in_flight",
+            "min_age_s",
+            "kinds",
+        }
+        unknown = sorted(set(mapping) - allowed)
+        if unknown:
+            raise ValueError(f"unknown intake_new key(s): {', '.join(unknown)}")
+        enabled = mapping.get("enabled", False)
+        if not isinstance(enabled, bool):
+            raise ValueError("intake_new.enabled must be true or false")
+        kinds = mapping.get("kinds", list(DEFAULT_KINDS))
+        if not isinstance(kinds, (list, tuple)) or not all(
+            isinstance(kind, str) and kind.strip() for kind in kinds
+        ):
+            raise ValueError("intake_new.kinds must be a list of non-empty strings")
+        lowered = tuple(dict.fromkeys(kind.strip().lower() for kind in kinds))
+        bad = sorted(set(lowered) - DISCOVERY_KINDS)
+        if bad:
+            raise ValueError(
+                "intake_new.kinds must be model, runtime or combo; refused: "
+                + ", ".join(bad)
+            )
+        return cls(
+            enabled=enabled,
+            min_interval_s=_policy_number(mapping, "min_interval_s", 300.0),
+            per_tick=_policy_int(mapping, "per_tick", 1, minimum=1),
+            per_day=_policy_int(mapping, "per_day", 8, minimum=1),
+            max_in_flight=_policy_int(mapping, "max_in_flight", 8, minimum=1),
+            kinds=lowered,
+            min_age_s=_policy_number(mapping, "min_age_s", 3600.0),
+        )
+
+
+def _policy_number(mapping: Mapping[str, Any], key: str, default: float) -> float:
+    value = mapping.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"intake_new.{key} must be a number")
+    if float(value) < 0.0:
+        raise ValueError(f"intake_new.{key} must be 0 or more")
+    return float(value)
+
+
+def _policy_int(mapping: Mapping[str, Any], key: str, default: int, *, minimum: int) -> int:
+    value = mapping.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"intake_new.{key} must be an integer")
+    if value < minimum:
+        raise ValueError(f"intake_new.{key} must be at least {minimum}")
+    return int(value)
 
 
 @dataclass

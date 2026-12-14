@@ -27,6 +27,7 @@
       </div>
       <span class="badge {{ task.outcome_tone }}">{{ task.outcome_word }}</span>
     </div>
+    {% if task.scout %}<p class="meta">This row is the scout stage of the <a href="{% url 'board_discovery' %}">Discovery track</a>; the two intake stages are edited there.</p>{% endif %}
     <table class="card-fields">
       <tr><th>Last run</th><td>{{ task.last_run }}{% if task.detail %} — {{ task.detail }}{% endif %}</td></tr>
       <tr><th>Next run</th><td>{{ task.next_run }}</td></tr>

@@ -21,6 +21,7 @@ from autofactory.budgets import BudgetStore
 from autofactory.limits import CapsView
 from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
+from autofactory.stagepolicy import StagePolicyStore
 from tests.support import FactoryTestServer, make_test_fleet_config
 
 
@@ -83,10 +84,17 @@ class CLIParityTests(unittest.TestCase):
                 default_support_cap=2,
             ),
         )
+        self.stage_policies = StagePolicyStore(
+            Path(self._td.name) / "stage-policies.json",
+            audit=lambda event, actor, payload: self.db.append_event(
+                "stage_policies", "document", event, actor=actor, payload=payload
+            ),
+        )
         self.api = FactoryAPI(
             self.db,
             lease_manager=self.lm,
             scheduler=self.sched,
+            stage_policies=self.stage_policies,
             discovery_trigger=lambda context="", mode="sweep": {
                 "focus_hint": context,
                 "mode": mode,
@@ -160,6 +168,38 @@ class CLIParityTests(unittest.TestCase):
             rc, out = self._run_cli("scheduler", "resume", "--intent", grant["token"])
         self.assertEqual(rc, 0, out)
         self.assertFalse(self.sched.paused)
+
+    def test_track_show_and_set_round_trip(self) -> None:
+        rc, out = self._run_cli("track", "show")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("intake_new", out)
+        self.assertIn("intake_repin", out)
+        rc, out = self._run_cli(
+            "track", "set", "intake_new", "--enabled", "--per-tick", "2", "--kinds", "model"
+        )
+        self.assertEqual(rc, 0, out)
+        policy = self.stage_policies.policies()
+        self.assertTrue(policy.intake_new.enabled)
+        self.assertEqual(policy.intake_new.per_tick, 2)
+        self.assertEqual(policy.intake_new.kinds, ("model",))
+        self.assertTrue(policy.intake_repin.enabled)
+        events = self.db.list_recent_events(event_type="stage_policies.updated", limit=5)
+        self.assertEqual(events[-1].actor, "cli")
+        rc, out = self._run_cli("track", "show", "--json")
+        self.assertEqual(rc, 0, out)
+        payload = json.loads(out)
+        stages = {row["stage"]: row for row in payload["stages"]}
+        self.assertTrue(stages["intake_new"]["enabled"])
+        self.assertEqual(stages["intake_new"]["per_tick"], 2)
+
+    def test_track_set_refuses_kinds_for_repin_and_an_empty_edit(self) -> None:
+        rc, out = self._run_cli("track", "set", "intake_repin", "--kinds", "model")
+        self.assertEqual(rc, 1)
+        rc, out = self._run_cli("track", "set", "intake_new")
+        self.assertEqual(rc, 1)
+        # The API still owns validation: a zero per-tick is its 400, surfaced here.
+        rc, out = self._run_cli("track", "set", "intake_new", "--per-tick", "0")
+        self.assertEqual(rc, 1)
 
     def test_cli_error_carries_status_and_plain_detail(self) -> None:
         from autofactory.cli import CLIError, FactoryClient

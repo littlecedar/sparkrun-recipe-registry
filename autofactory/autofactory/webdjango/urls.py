@@ -41,6 +41,11 @@ urlpatterns = [
     path("board/shipped/", views.shipped_page, name="board_shipped"),
     path("board/discovery/", views.discovery_page, name="board_discovery"),
     path(
+        "board/discovery/track/",
+        views.discovery_track_update,
+        name="board_discovery_track_update",
+    ),
+    path(
         "board/discovery/sources/add/",
         views.discovery_source_add,
         name="board_discovery_source_add",

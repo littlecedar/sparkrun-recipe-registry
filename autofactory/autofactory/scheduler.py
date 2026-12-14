@@ -2960,8 +2960,8 @@ class FactoryScheduler:
 
     @property
     def repin_limits(self) -> RepinLimits:
-        """The re-pin ceilings and each value's source, for the status surface."""
-        return self._repin_limits
+        """The live re-pin ceilings and each value's source, for the status surface."""
+        return self.track_policies().intake_repin.limits
 
     @property
     def state_path(self) -> Path | None:
@@ -2983,9 +2983,7 @@ class FactoryScheduler:
             return source()
         if source is not None:
             return source
-        return resolve_track_policies(
-            intake=self._intake, repin=self._repin_limits, autonomy=self._autonomy
-        )
+        return resolve_track_policies(intake=self._intake, repin=self._repin_limits)
 
     def _stage_state(self, stage: Stage) -> dict[str, Any]:
         try:

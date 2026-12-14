@@ -14,9 +14,17 @@ from autofactory.config import (
     load_app_config,
     load_factory_config,
     load_fleet_config,
+    remove_config_section,
 )
+from autofactory.intake import IntakePolicy
 from autofactory.models import ConfigError, NodeRole
 from autofactory.repin import REPIN_LIMIT_ENV
+from autofactory.stagepolicy import StagePolicyError, StagePolicyStore
+from autofactory.trackpolicy import (
+    RepinPolicy,
+    TrackPolicies,
+    split_legacy_intake,
+)
 # RFC 5737 TEST-NET-2 addresses only -- never RFC1918 cluster addresses.
 _VALID_FLEET_TOML = """\
 [cluster]
@@ -804,14 +812,8 @@ class IntakeConfigTests(unittest.TestCase):
             cfg.write_text(cfg.read_text() + body, encoding="utf-8")
         return load_app_config(cfg, require_repo_exists=False)
 
-    def test_ships_disabled_with_the_documented_defaults(self) -> None:
-        policy = self._load().scheduler.intake
-        self.assertFalse(policy.enabled)
-        self.assertEqual(policy.per_tick, 1)
-        self.assertEqual(policy.per_day, 8)
-        self.assertEqual(policy.max_in_flight, 8)
-        self.assertEqual(policy.min_age_s, 3600.0)
-        self.assertEqual(policy.kinds, ("model", "runtime", "combo"))
+    def test_the_legacy_table_is_absent_by_default(self) -> None:
+        self.assertIsNone(self._load().scheduler.legacy_intake)
 
     def test_parses_the_intake_table(self) -> None:
         policy = self._load(
@@ -822,7 +824,7 @@ class IntakeConfigTests(unittest.TestCase):
             'kinds = ["MODEL", "repin"]\n'
             "min_age_s = 60\n"
             "max_in_flight = 4\n"
-        ).scheduler.intake
+        ).scheduler.legacy_intake
         self.assertTrue(policy.enabled)
         self.assertEqual((policy.per_tick, policy.per_day, policy.max_in_flight), (3, 9, 4))
         self.assertEqual(policy.kinds, ("model", "repin"))
@@ -838,6 +840,104 @@ class IntakeConfigTests(unittest.TestCase):
             with self.subTest(body=body):
                 with self.assertRaises(ConfigError):
                     self._load(body)
+
+
+class StagePolicyStoreTests(unittest.TestCase):
+    """The live store over code defaults; a malformed file keeps the last good pair."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.path = Path(self._td.name) / "stage-policies.json"
+        self.events: list[tuple[str, str, dict]] = []
+        self.store = StagePolicyStore(
+            self.path, audit=lambda event, actor, payload: self.events.append((event, actor, payload))
+        )
+
+    def test_store_overrides_defaults_and_seeds_once(self) -> None:
+        self.assertTrue(self.store.ensure_seed(actor="startup"))
+        self.assertFalse(self.store.ensure_seed(actor="startup"))
+        self.assertFalse(self.store.policies().intake_new.enabled)
+        self.assertTrue(self.store.policies().intake_repin.enabled)
+        report = self.store.write(
+            {"intake_new": {"enabled": True, "per_tick": 2}}, actor="web-ui"
+        )
+        self.assertTrue(report["policies"]["intake_new"]["enabled"])
+        self.assertEqual(report["policies"]["intake_new"]["per_tick"], 2)
+        self.assertTrue(report["policies"]["intake_repin"]["enabled"])
+        report = self.store.write({"intake_repin": {"enabled": False}}, actor="cli")
+        self.assertTrue(report["policies"]["intake_new"]["enabled"])
+        self.assertFalse(report["policies"]["intake_repin"]["enabled"])
+        self.assertEqual(
+            [event[0] for event in self.events].count("stage_policies.updated"), 3
+        )
+        self.assertEqual(self.events[-1][1], "cli")
+
+    def test_malformed_store_keeps_the_last_good_policy_and_refuses_writes(self) -> None:
+        self.store.ensure_seed()
+        self.store.write({"intake_new": {"enabled": True}})
+        self.path.write_text('{"intake_new": {"per_tick": 0}}', encoding="utf-8")
+        self.assertIn("stage-policies.json", self.store.file_error() or "")
+        self.assertTrue(self.store.policies().intake_new.enabled)
+        with self.assertRaises(StagePolicyError):
+            self.store.write({"intake_new": {"enabled": False}})
+
+    def test_unknown_stage_and_key_are_refused(self) -> None:
+        for document in (
+            {"scout": {}},
+            {"intake_new": {"bogus": 1}},
+            {"intake_repin": {"per_tick": -1}},
+        ):
+            with self.subTest(document=document):
+                with self.assertRaises(ValueError):
+                    self.store.write(document)
+
+
+class LegacyIntakeMigrationTests(unittest.TestCase):
+    def test_split_by_kind_and_enabled_applies_only_to_selected_stages(self) -> None:
+        legacy = IntakePolicy(
+            enabled=True,
+            min_interval_s=120.0,
+            per_tick=3,
+            per_day=9,
+            max_in_flight=4,
+            kinds=("model", "repin"),
+            min_age_s=60.0,
+        )
+        migrated = split_legacy_intake(legacy, TrackPolicies())
+        self.assertTrue(migrated.intake_new.enabled)
+        self.assertEqual(migrated.intake_new.kinds, ("model",))
+        self.assertEqual(
+            (migrated.intake_new.per_tick, migrated.intake_new.per_day, migrated.intake_new.max_in_flight),
+            (3, 9, 4),
+        )
+        self.assertTrue(migrated.intake_repin.enabled)
+        self.assertEqual(migrated.intake_repin.limits.per_day, 9)
+        self.assertEqual(migrated.intake_repin.min_interval_s, 120.0)
+        # A table that never selected re-pins cannot switch that stage on.
+        migrated = split_legacy_intake(
+            IntakePolicy(enabled=False, kinds=("model",)),
+            TrackPolicies(intake_repin=RepinPolicy(enabled=True)),
+        )
+        self.assertFalse(migrated.intake_new.enabled)
+        self.assertTrue(migrated.intake_repin.enabled)
+
+    def test_remove_section_is_line_surgery_with_a_backup(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        path = Path(td.name) / "config.toml"
+        path.write_text(
+            "[server]\nport = 8420\n\n[scheduler.intake]\nenabled = true\n"
+            "per_tick = 2\n\n[scheduler.repin]\nper_day = 5\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(remove_config_section(path, "scheduler.intake"))
+        text = path.read_text()
+        self.assertNotIn("scheduler.intake", text)
+        self.assertIn("[server]\nport = 8420", text)
+        self.assertIn("[scheduler.repin]\nper_day = 5", text)
+        self.assertTrue((Path(td.name) / "config.toml.bak-stage-policies").exists())
+        self.assertFalse(remove_config_section(path, "scheduler.intake"))
 
 
 class RepinConfigTests(unittest.TestCase):

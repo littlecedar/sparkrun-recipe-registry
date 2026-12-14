@@ -90,6 +90,7 @@ def _cfg(
         ),
         sparkrun=SimpleNamespace(binary="sparkrun", home_override=None),
         github=SimpleNamespace(gh_binary="gh"),
+        source_path=tmp / "config.toml",
     )
     return SimpleNamespace(app=app, fleet=make_test_fleet_config())
 
@@ -2402,3 +2403,82 @@ class BackgroundLoopLoggingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StagePolicyMigrationTests(unittest.TestCase):
+    """A legacy [scheduler.intake] table is split into the store once, then stripped."""
+
+    def test_the_runtime_splits_the_legacy_table_and_marks_it_done(self) -> None:
+        from dataclasses import replace
+
+        from autofactory.intake import IntakePolicy
+        from autofactory.stagepolicy import STAGE_POLICY_FILE_NAME
+
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        tmp = Path(td.name)
+        config_path = tmp / "config.toml"
+        config_path.write_text(
+            "[paths]\nrepo_dir = \"x\"\n\n[scheduler.intake]\nenabled = true\n"
+            "per_tick = 3\nper_day = 9\nmax_in_flight = 4\nmin_age_s = 60\n"
+            'kinds = ["model", "repin"]\n\n[scheduler.repin]\nper_day = 5\n',
+            encoding="utf-8",
+        )
+        db = FactoryDB(":memory:")
+        db.initialize()
+        self.addCleanup(db.close)
+        cfg = _cfg(tmp)
+        cfg.app.scheduler = replace(
+            cfg.app.scheduler,
+            legacy_intake=IntakePolicy(
+                enabled=True,
+                per_tick=3,
+                per_day=9,
+                max_in_flight=4,
+                kinds=("model", "repin"),
+                min_age_s=60.0,
+            ),
+        )
+        cfg.app.paths.state_dir.mkdir(parents=True, exist_ok=True)
+        rt = FactoryRuntime(
+            cfg=cfg,
+            db=db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+        try:
+            policy = rt.stage_policies.policies()
+            self.assertTrue(policy.intake_new.enabled)
+            self.assertEqual(policy.intake_new.kinds, ("model",))
+            self.assertEqual(policy.intake_new.per_tick, 3)
+            self.assertTrue(policy.intake_repin.enabled)
+            self.assertEqual(policy.intake_repin.limits.per_day, 9)
+            self.assertTrue((tmp / "state" / STAGE_POLICY_FILE_NAME).is_file())
+            self.assertTrue((tmp / "state" / "stage-policies.migrated.json").is_file())
+            text = config_path.read_text(encoding="utf-8")
+            self.assertNotIn("scheduler.intake", text)
+            self.assertIn("[scheduler.repin]", text)
+            self.assertTrue((tmp / "config.toml.bak-stage-policies").is_file())
+            events = db.list_recent_events(event_type="stage_policies.migrated", limit=5)
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].actor, "startup:migration")
+        finally:
+            rt.shutdown()
+        # A second start sees the marker and leaves the store and the audit alone.
+        rt = FactoryRuntime(
+            cfg=cfg,
+            db=db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+        try:
+            self.assertTrue(rt.stage_policies.policies().intake_new.enabled)
+            self.assertEqual(
+                len(db.list_recent_events(event_type="stage_policies.migrated", limit=5)), 1
+            )
+        finally:
+            rt.shutdown()

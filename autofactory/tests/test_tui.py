@@ -39,6 +39,7 @@ from autofactory.models import (
 )
 from autofactory.roles import RolesStore
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
+from autofactory.stagepolicy import StagePolicyStore
 from tests.support import FactoryTestServer
 
 try:
@@ -55,6 +56,7 @@ if HAVE_TEXTUAL:
         AutonomyScreen,
         ConfirmScreen,
         DetailScreen,
+        DiscoveryScreen,
         FactoryTui,
         LimitsScreen,
         LogScreen,
@@ -187,10 +189,21 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             "fetched_epoch": 1.0,
             "error": None,
         }
+        self.db.ensure_scheduled_task(
+            "discovery", "Discovery", interval_s=86400, timeout_s=1800, at_hour="02:00"
+        )
+        self.stage_policies = StagePolicyStore(
+            self.root / "stage-policies.json",
+            audit=lambda event, actor, payload: self.db.append_event(
+                "stage_policies", "document", event, actor=actor, payload=payload
+            ),
+        )
         self.api = FactoryAPI(
             self.db,
             scheduler=self.scheduler,
             roles_store=self.roles_store,
+            stage_policies=self.stage_policies,
+            schedules_dir=self.root,
             budget_store=BudgetStore(
                 self.root / "evict-budget.json",
                 cfg=SimpleNamespace(
@@ -945,6 +958,56 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(table.cursor_row, 3)
             self.assertEqual(int(after[3][1]), int(before[3][1]) + 2)
             self.assertEqual(after[0][1], before[0][1])
+
+    # ---- discovery track ----
+    async def test_discovery_screen_toggles_and_saves_a_stage_through_the_api(self) -> None:
+        async with self._running() as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query(DataTable) != [])
+            await pilot.press("d")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DiscoveryScreen))
+            screen = app.screen
+            table = screen.query_one(DataTable)
+            await self.wait_for(pilot, lambda: table.row_count == 3)
+            table.move_cursor(row=1)  # intake_new
+            await pilot.press("t")
+            await pilot.press("s")
+            await self.wait_for(
+                pilot, lambda: self.stage_policies.policies().intake_new.enabled
+            )
+            await self.wait_for(
+                pilot, lambda: "Saved" in screen.query_one("#track-status").content.plain
+            )
+            audit = self._events("stage_policies.updated")
+            self.assertEqual(audit[-1].actor, "tui")
+            self.assertEqual(audit[-1].payload["after"]["intake_new"]["enabled"], True)
+
+    async def test_discovery_screen_edits_the_scout_schedule(self) -> None:
+        async with self._running() as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query(DataTable) != [])
+            await pilot.press("d")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DiscoveryScreen))
+            table = app.screen.query_one(DataTable)
+            await self.wait_for(pilot, lambda: table.row_count == 3)
+            table.move_cursor(row=0)  # scout
+            await pilot.press("t")
+            await pilot.press("s")
+            await self.wait_for(
+                pilot,
+                lambda: self.db.get_scheduled_task("discovery").enabled is False,
+            )
+
+    async def test_discovery_screen_is_read_only_without_the_api(self) -> None:
+        async with self._running(base_url="http://127.0.0.1:1") as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query(DataTable) != [])
+            await pilot.press("d")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DiscoveryScreen))
+            screen = app.screen
+            self.assertEqual(screen.payload, {})
+            await self.wait_for(
+                pilot,
+                lambda: "read-only"
+                in screen.query_one("#track-status").content.plain,
+            )
 
     # ---- receipts view ----
     def _heartbeat(self, mono: float, *, tail: str = "attached", serve: str = "alive",
