@@ -1,9 +1,10 @@
-"""The four allowlisted repairs, each refusing outside its own precondition.
+"""The allowlisted repairs, each refusing outside its own precondition.
 
-The list is deliberately closed: state a run or a row, never dispatch, resume,
-retire, change a budget or a gate, edit a repository, deploy or arm anything.
-Every applied repair writes its finding's evidence into the event log, and every
-refusal returns the reason instead of acting on a guess.
+The list is deliberately closed: state a run or a row, or close an item on a
+verdict its delegated card already returned; never dispatch, resume, change a
+budget, edit a repository, deploy or arm anything. Every applied repair writes
+its finding's evidence into the event log, and every refusal returns the reason
+instead of acting on a guess.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ REPAIRS = (
     "clear_orphan_lease",
     "fail_cadence",
     "self_repair_failure",
+    "apply_terminal_verdict",
 )
 
 
@@ -363,6 +365,58 @@ def self_repair_failure(
     return RepairResult("self_repair_failure", True, detail)
 
 
+def apply_terminal_verdict(
+    db: Any, finding: Finding, snapshot: dict[str, Any]
+) -> RepairResult:
+    """Retire an item whose delegated card already returned a retire verdict.
+
+    The card answered the question the item was waiting on; another dispatch
+    would repeat the same failure. Refused unless the item is live, still in a
+    working status, and holds no open gate of its own.
+    """
+    evidence = finding.evidence if isinstance(finding.evidence, dict) else {}
+    verdict = evidence.get("terminal_verdict")
+    if not isinstance(verdict, dict) or str(verdict.get("verdict") or "") != "retire":
+        return _refuse("apply_terminal_verdict", "finding carries no retire verdict")
+    item_id = str(evidence.get("item_id") or "")
+    item = _item_row(snapshot, item_id)
+    if item is None:
+        return _refuse("apply_terminal_verdict", f"item {item_id} is not in the snapshot")
+    if str(item.get("stage") or "") in TERMINAL_STAGES:
+        return _refuse("apply_terminal_verdict", f"item {item_id} is terminal")
+    if str(item.get("status") or "") not in {
+        "queued",
+        "running",
+        "troubleshooting",
+        "awaiting_approval",
+    }:
+        return _refuse(
+            "apply_terminal_verdict", f"item {item_id} is {item.get('status')}"
+        )
+    gates = _pending_gates(snapshot, item_id)
+    if gates:
+        return _refuse(
+            "apply_terminal_verdict",
+            f"item {item_id} has an open gate {gates[0].get('id')}",
+        )
+    support_id = str(evidence.get("support_item_id") or "")
+    support = db.get_item(support_id) if support_id else None
+    if support is None:
+        return _refuse(
+            "apply_terminal_verdict",
+            f"support item {support_id or '(none)'} is missing",
+        )
+    retired = db._close_with_repin_verdict(item_id, support, verdict, actor="watch")
+    if retired is None:
+        return _refuse("apply_terminal_verdict", f"item {item_id} is already terminal")
+    detail = (
+        f"item {item_id} retired: re-pin not required ({verdict.get('code')}), "
+        f"from support {support.id}"
+    )
+    _record(db, finding, "apply_terminal_verdict", detail)
+    return RepairResult("apply_terminal_verdict", True, detail)
+
+
 def apply_allowlist(
     db: Any, finding: Finding, snapshot: dict[str, Any]
 ) -> RepairResult | None:
@@ -379,4 +433,6 @@ def apply_allowlist(
         return fail_cadence(db, finding, snapshot)
     if finding.detector == "technical_failure":
         return self_repair_failure(db, finding, snapshot)
+    if finding.detector == "loop_with_defect":
+        return apply_terminal_verdict(db, finding, snapshot)
     return None

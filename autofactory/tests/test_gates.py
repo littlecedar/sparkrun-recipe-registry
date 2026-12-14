@@ -616,6 +616,65 @@ class RetiredSupportGateReconcileTests(unittest.TestCase):
         self.assertTrue(closed.details["voided"])
         self.assertIn(support.id, closed.details["void_reason"])
 
+    def test_no_trigger_verdict_closes_the_parent_without_requeue(self) -> None:
+        support = self._support()
+        gate = self.db.open_gate(
+            self.parent.id,
+            GateType.FAILURE_TRIAGE,
+            "technical support is still working",
+            gate_id="gate-verdict",
+            details={
+                "agent_handling": {"state": "waiting", "support_item_id": support.id}
+            },
+            pause_item=False,
+        )
+        self.db.reassess_item(
+            self.parent.id,
+            status=ItemStatus.AWAITING_APPROVAL,
+            actor="test",
+            reason="simulate a parked owner wait",
+        )
+        outcome = {
+            "verdict": "retire",
+            "code": "no_trigger",
+            "note": "the card names no trigger",
+            "detail": "no trigger propagated into the delegation",
+            "trigger": {},
+        }
+        self.db.update_item(
+            support.id,
+            expected_version=support.version,
+            spec={"repin": {"outcome": outcome}},
+            actor="support",
+        )
+        self._retire(support)
+        parent = self.db.get_item(self.parent.id)
+        self.assertEqual(
+            (parent.stage, parent.status), (Stage.RETIRED, ItemStatus.RETIRED)
+        )
+        self.assertEqual(parent.spec["repin"]["outcome"]["code"], "no_trigger")
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.REJECTED)
+        events = self.db.list_recent_events(
+            entity_type="item", entity_id=self.parent.id
+        )
+        not_required = [
+            event for event in events if event.event_type == "item.repin_not_required"
+        ]
+        self.assertEqual(len(not_required), 1)
+        self.assertEqual(
+            not_required[0].payload["source_support_item_id"], support.id
+        )
+        self.assertEqual(
+            [e for e in events if e.event_type == "item.gate_void_restored"], []
+        )
+        queued = [
+            event
+            for event in events
+            if event.event_type == "item.transitioned"
+            and str((event.payload or {}).get("to_status") or "") == "queued"
+        ]
+        self.assertEqual(queued, [])
+
     def test_startup_reconciliation_clears_a_preexisting_dangling_gate(self) -> None:
         retired_support = self._support()
         self._retire(retired_support)

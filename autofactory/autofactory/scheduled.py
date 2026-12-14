@@ -143,6 +143,8 @@ class ScheduledContext:
     discovery: Callable[[], Any] | None = None
     # The updates census spawns its own bounded stage turn; tests inject None.
     omp: Any | None = None
+    # The live budget document; the watch row's timeout is owned by it.
+    budget_store: Any | None = None
     clock: Callable[[], float] = time.time
     started_at: float = 0.0
     # The row's own timeout as an absolute clock deadline; 0.0 means none (a CLI run).
@@ -365,6 +367,11 @@ class ScheduledTaskRunner:
             if name not in available:
                 continue
             interval_s = int(spec["interval_s"])
+            timeout_s = int(spec["timeout_s"])
+            if name == "watch":
+                # The budget document owns the watch row's limit; the seed spec
+                # is only the pre-first-start fallback.
+                timeout_s = self._budget_watch_timeout(timeout_s)
             enabled = True
             if name == "gc-sweep":
                 # ``[gc]`` owns the first seed; the row is the operator's afterwards.
@@ -393,7 +400,7 @@ class ScheduledTaskRunner:
                 name,
                 str(spec["title"]),
                 interval_s=interval_s,
-                timeout_s=int(spec["timeout_s"]),
+                timeout_s=timeout_s,
                 at_hour=at_hour,
                 enabled=enabled,
             )
@@ -410,6 +417,7 @@ class ScheduledTaskRunner:
             row = self._db.get_scheduled_task(name)
             if row is None:
                 continue
+            timeout_stale = name == "watch" and int(row.timeout_s) != timeout_s
             if schedule is None:
                 if (
                     name == "deploy-check"
@@ -420,6 +428,16 @@ class ScheduledTaskRunner:
                     self._db.set_scheduled_task_interval(
                         name, interval_s=int(spec["interval_s"]), actor="config"
                     )
+                if timeout_stale:
+                    self._db.apply_scheduled_schedule(
+                        name,
+                        enabled=bool(row.enabled),
+                        interval_s=int(row.interval_s),
+                        at_hour=str(row.at_hour or ""),
+                        next_run_at=float(row.next_run_at),
+                        timeout_s=timeout_s,
+                        actor="config",
+                    )
                 if name in {"repo_sync", "self-deploy", "registry_sync"} and (
                     bool(row.enabled) != enabled
                 ):
@@ -429,6 +447,7 @@ class ScheduledTaskRunner:
                 bool(row.enabled) != enabled
                 or int(row.interval_s) != interval_s
                 or str(row.at_hour or "") != at_hour
+                or timeout_stale
             )
             missed = bool(at_hour) and float(row.next_run_at) <= self._ctx.clock()
             if not changed and not missed:
@@ -446,9 +465,23 @@ class ScheduledTaskRunner:
                 interval_s=interval_s,
                 at_hour=at_hour,
                 next_run_at=next_run,
+                timeout_s=timeout_s if name == "watch" else None,
                 actor="config",
             )
         return created
+
+    def _budget_watch_timeout(self, fallback: int) -> int:
+        """The budget-owned watch row limit, or the seed's own value."""
+        store = getattr(self._ctx, "budget_store", None)
+        if store is None:
+            store = getattr(getattr(self._ctx, "omp", None), "budget_store", None)
+        if store is None:
+            return fallback
+        try:
+            value = int(store.resolve_watch()["task_timeout_s"]["value"])
+        except Exception:  # noqa: BLE001 - a bad document falls back to the seed
+            return fallback
+        return value if value > 0 else fallback
 
     def pass_due(self) -> list[str]:
         """Claim every due, enabled row and submit it; returns the names started."""

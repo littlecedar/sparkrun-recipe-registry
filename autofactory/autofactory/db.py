@@ -1244,6 +1244,18 @@ def _item_claims_pr(item: Item, number: int) -> bool:
     return recorded == number or recorded is None
 
 
+def _repin_retire_outcome(item: Item) -> dict[str, Any] | None:
+    """The retire verdict a delegated re-pin card carries, when it has one."""
+    spec = item.spec if isinstance(item.spec, Mapping) else {}
+    block = spec.get("repin")
+    outcome = block.get("outcome") if isinstance(block, Mapping) else None
+    if not isinstance(outcome, Mapping):
+        return None
+    if str(outcome.get("verdict") or "") != "retire":
+        return None
+    return dict(outcome)
+
+
 class FactoryDB:
     """Thread-safe SQLite WAL state store for autofactory."""
 
@@ -3326,26 +3338,39 @@ class FactoryDB:
         interval_s: int,
         at_hour: str,
         next_run_at: float,
+        timeout_s: int | None = None,
         actor: str = "config",
     ) -> ScheduledTask:
-        """Apply the merged config/``schedules.toml`` values to the row (the DB is a cache)."""
+        """Apply the merged config/``schedules.toml`` values to the row (the DB is a cache).
+
+        ``timeout_s`` is applied only when the caller owns it (the budget-owned
+        watch row); ``None`` leaves the row's own value alone.
+        """
         clean = str(name).strip()
         now = utc_now_iso()
+        assignments = ["enabled = ?", "interval_s = ?", "at_hour = ?", "next_run_at = ?"]
+        params: list[Any] = [
+            1 if enabled else 0,
+            int(interval_s),
+            str(at_hour or "").strip(),
+            float(next_run_at),
+        ]
+        payload: dict[str, Any] = {
+            "enabled": bool(enabled),
+            "interval_s": int(interval_s),
+            "at_hour": str(at_hour or "").strip(),
+        }
+        if timeout_s is not None:
+            assignments.append("timeout_s = ?")
+            params.append(int(timeout_s))
+            payload["timeout_s"] = int(timeout_s)
+        assignments.append("updated_at = ?")
+        params.append(now)
+        params.append(clean)
         with self.transaction() as conn:
             cur = conn.execute(
-                """
-                UPDATE scheduled_tasks SET enabled = ?, interval_s = ?, at_hour = ?,
-                  next_run_at = ?, updated_at = ?
-                WHERE name = ?
-                """,
-                (
-                    1 if enabled else 0,
-                    int(interval_s),
-                    str(at_hour or "").strip(),
-                    float(next_run_at),
-                    now,
-                    clean,
-                ),
+                f"UPDATE scheduled_tasks SET {', '.join(assignments)} WHERE name = ?",
+                params,
             )
             if cur.rowcount == 0:
                 raise NotFoundError(f"scheduled task not found: {clean!r}")
@@ -3355,11 +3380,7 @@ class FactoryDB:
                 clean,
                 "scheduled_task.updated",
                 actor,
-                {
-                    "enabled": bool(enabled),
-                    "interval_s": int(interval_s),
-                    "at_hour": str(at_hour or "").strip(),
-                },
+                payload,
             )
         return self.require_scheduled_task(clean)
 
@@ -4449,6 +4470,58 @@ class FactoryDB:
         )
         return restored
 
+    def _close_with_repin_verdict(
+        self,
+        parent_id: str,
+        support: Item,
+        outcome: Mapping[str, Any],
+        *,
+        actor: str = "system",
+    ) -> Item | None:
+        """Close a parent whose delegated re-pin card retired with a verdict.
+
+        The card's retire verdict is the authoritative disposition for the work
+        it was delegated: the parent ships nothing, so it retires with the same
+        outcome instead of returning to the queue to fail again.
+        """
+        parent = self.get_item(parent_id)
+        if (
+            parent is None
+            or parent.stage is Stage.RETIRED
+            or parent.status is ItemStatus.RETIRED
+        ):
+            return None
+        spec = dict(parent.spec)
+        block = dict(spec.get("repin") or {}) if isinstance(spec.get("repin"), Mapping) else {}
+        block["outcome"] = dict(outcome)
+        spec["repin"] = block
+        reason = (
+            f"re-pin not required: {outcome.get('code')} ({outcome.get('note')})"
+        )[:300]
+        retired = self.transition_item(
+            parent_id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_version=parent.version,
+            actor=actor,
+            reason=reason,
+            updates={"spec": spec},
+            allow_pending_gates=True,
+        )
+        self.append_event(
+            "item",
+            parent_id,
+            "item.repin_not_required",
+            actor=actor,
+            payload={
+                "code": str(outcome.get("code") or ""),
+                "note": str(outcome.get("note") or ""),
+                "outcome": dict(outcome),
+                "source_support_item_id": support.id,
+            },
+        )
+        return retired
+
     def restore_stranded_awaiting_items(self, *, actor: str = "startup") -> list[dict[str, Any]]:
         """Heal an item left at awaiting_approval with no gate to wait on.
 
@@ -4660,6 +4733,31 @@ class FactoryDB:
                     }
                 )
             else:
+                outcome = (
+                    _repin_retire_outcome(support) if support is not None else None
+                )
+                if outcome is not None:
+                    # The card answered with a terminal verdict: the parent
+                    # ships nothing, so it retires with the card's outcome
+                    # instead of re-queuing to fail the same way again.
+                    reason = (
+                        f"delegated support item {holder_id} retired: re-pin not "
+                        f"required ({outcome.get('code')})"
+                    )
+                    self._close_with_repin_verdict(
+                        gate.item_id, support, outcome, actor=actor
+                    )
+                    reconciled.append(
+                        {
+                            "gate_id": gate.id,
+                            "item_id": gate.item_id,
+                            "support_item_id": holder_id,
+                            "support_state": state,
+                            "action": "closed_with_verdict",
+                            "reason": reason,
+                        }
+                    )
+                    continue
                 reason = (
                     f"delegated support item {holder_id} {state} "
                     "without answering this gate"

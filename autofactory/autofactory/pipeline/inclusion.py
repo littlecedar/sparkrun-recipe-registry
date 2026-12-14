@@ -807,14 +807,18 @@ def apply_inclusion_decision(
                 raise WorkspaceError(
                     f"cannot ship {item.id!r}: {shipped_path} is not in the clone"
                 )
-            updated = repin.apply_pin(dest.read_text(encoding="utf-8"), probe_pin)
+            text = dest.read_text(encoding="utf-8")
+            updated = repin.apply_pin(text, probe_pin)
             if updated is None:
-                raise WorkspaceError(
-                    f"[repin-pin-not-applied] {shipped_path} has no single line carrying "
-                    f"{probe_pin['from']!r}; the ship never guesses a pin line"
-                )
-            dest.write_text(updated, encoding="utf-8")
-            touched.append(shipped_path)
+                # A clone that already carries the new pin needs no rewrite.
+                if not repin.pin_present(text, probe_pin):
+                    raise WorkspaceError(
+                        f"[repin-pin-not-applied] {shipped_path} has no single line "
+                        f"carrying {probe_pin['from']!r}; the ship never guesses a pin line"
+                    )
+            else:
+                dest.write_text(updated, encoding="utf-8")
+                touched.append(shipped_path)
         else:
             row_md = str(inc.get("readme_row_md") or f"| `{item.recipe_path}` | {item.title} |").strip()
             footnote_md = str(inc.get("footnote_md") or f"- `{item.recipe_path}`: verified by autofactory.").strip()

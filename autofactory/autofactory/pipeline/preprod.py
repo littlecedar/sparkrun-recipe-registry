@@ -430,22 +430,32 @@ def run_preprod_stage(
         if target.is_file():
             original = target.read_text(encoding="utf-8", errors="replace")
             probe = repin.retest_probe(item.recipe_path, original, pin)
-            if probe is None:
+            if probe is None and repin.pin_present(original, pin):
+                # The shipped recipe already carries the card's pin: nothing to
+                # probe, and demanding a rewrite here killed every dispatch.
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.pin_already_present",
+                    actor=actor,
+                    payload={"recipe": item.recipe_path, **pin},
+                )
+            elif probe is None:
                 detail = (
-                    f"[repin-pin-not-applied] {item.recipe_path} has no single line "
+                    f"[repin-pin-line-missing] {item.recipe_path} has no single line "
                     f"carrying {pin['from']!r}; the factory never guesses a pin line"
                 )
                 db.finish_stage_run(
                     run.id,
                     status="failed",
-                    error_class="repin_pin_not_applied",
+                    error_class="repin_pin_line_missing",
                     error_detail=detail[:400],
                     actor=actor,
                 )
                 return _handle_preprod_failure(
                     db,
                     item,
-                    err_sig="repin-pin-not-applied",
+                    err_sig="repin-pin-line-missing",
                     detail=detail,
                     validation=None,
                     max_retries=max_retries,
@@ -453,16 +463,21 @@ def run_preprod_stage(
                     actor=actor,
                     terminal=True,
                 )
-            probe_rel, probe_text = probe
-            (ws.path / probe_rel).write_text(probe_text, encoding="utf-8")
-            retest = {"original": item.recipe_path, "probe": probe_rel, "pin": dict(pin)}
-            db.append_event(
-                "item",
-                item.id,
-                "preprod.retest_probe_staged",
-                actor=actor,
-                payload={"original": item.recipe_path, "probe": probe_rel, **pin},
-            )
+            else:
+                probe_rel, probe_text = probe
+                (ws.path / probe_rel).write_text(probe_text, encoding="utf-8")
+                retest = {
+                    "original": item.recipe_path,
+                    "probe": probe_rel,
+                    "pin": dict(pin),
+                }
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.retest_probe_staged",
+                    actor=actor,
+                    payload={"original": item.recipe_path, "probe": probe_rel, **pin},
+                )
 
     prev_errors = item.spec.get("last_validation_errors", [])
     context = {
@@ -563,6 +578,19 @@ def run_preprod_stage(
                     payload={"parser": tool_call_parser, "recipe_path": recipe_path},
                 )
             updated = with_flags
+        if pin and not repin.pin_present(updated, pin):
+            # The factory holds the exact old/new pair: apply it here instead of
+            # depending on the turn's rewrite of the same line.
+            pinned = repin.apply_pin(updated, pin)
+            if pinned is not None:
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.pin_applied",
+                    actor=actor,
+                    payload={"recipe_path": recipe_path, **pin},
+                )
+                updated = pinned
         if updated != original:
             recipe_abs.write_text(updated, encoding="utf-8")
     # The recipe is the source of truth for the mods that ship: a recipe that
@@ -790,7 +818,7 @@ def _handle_preprod_failure(
     actor: str,
     terminal: bool = False,
 ) -> PreProdStageResult:
-    new_retries = item.retry_count + 1
+    new_retries = min(item.retry_count + 1, max_retries)
     same_error = bool(item.last_error_sig) and item.last_error_sig == err_sig
     next_spec = dict(item.spec)
     if validation is not None:

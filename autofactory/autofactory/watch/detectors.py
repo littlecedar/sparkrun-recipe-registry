@@ -23,6 +23,11 @@ STALLED_ITEM_S = 20 * 60.0
 LOOP_WINDOW_S = 6 * 3600.0
 LOOP_ENTRIES = 3
 REPEAT_FAILURES = 3
+# The retry budget an item may spend before a repeated defect becomes a finding.
+MAX_RETRIES = 3
+LOOP_DEFECT_STATUSES = frozenset(
+    {"queued", "running", "troubleshooting", "awaiting_approval"}
+)
 DEPLOY_DRIFT_S = 30 * 60.0
 DEPLOY_DRAIN_BOUND_S = 30 * 60.0
 AGED_GATE_S = 24 * 3600.0
@@ -324,6 +329,104 @@ def loop(snapshot: dict[str, Any]) -> list[Finding]:
                         }
                         for run in runs
                     ],
+                },
+            )
+        )
+    return out
+
+
+def _delegated_support_id(gate: dict[str, Any]) -> str:
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    handling = details.get("agent_handling")
+    if not isinstance(handling, dict):
+        return ""
+    return str(handling.get("support_item_id") or "")
+
+
+def _repin_retire_outcome(item: dict[str, Any]) -> dict[str, Any]:
+    spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+    block = spec.get("repin") if isinstance(spec.get("repin"), dict) else {}
+    outcome = block.get("outcome") if isinstance(block.get("outcome"), dict) else {}
+    return dict(outcome) if str(outcome.get("verdict") or "") == "retire" else {}
+
+
+def loop_with_defect(snapshot: dict[str, Any]) -> list[Finding]:
+    """A production item at its retry cap that already lost a gate or repeated a failure.
+
+    The item will not be fixed by another identical dispatch: the finding names
+    the signature so a terminal verdict can close it or a fixer can take it.
+    """
+    now = float(snapshot["now"])
+    window = _threshold(snapshot, "loop_window_s", LOOP_WINDOW_S)
+    budget = _threshold(snapshot, "max_retries", MAX_RETRIES)
+    items = {
+        str(item.get("id") or ""): item for item in snapshot.get("items", [])
+    }
+    gates_by_item: dict[str, list[dict[str, Any]]] = {}
+    for gate in snapshot.get("gates", []):
+        gates_by_item.setdefault(str(gate.get("item_id") or ""), []).append(gate)
+    runs_by_item: dict[str, list[dict[str, Any]]] = {}
+    for run in snapshot.get("runs", []):
+        runs_by_item.setdefault(str(run.get("item_id") or ""), []).append(run)
+    out: list[Finding] = []
+    for item_id, item in items.items():
+        if not item_id or str(item.get("track") or "") != "production":
+            continue
+        stage = str(item.get("stage") or "")
+        status = str(item.get("status") or "")
+        if stage in TERMINAL_STAGES or status not in LOOP_DEFECT_STATUSES:
+            continue
+        retry_count = int(item.get("retry_count") or 0)
+        if retry_count < budget:
+            continue
+        item_gates = gates_by_item.get(item_id, [])
+        voided_gates = [
+            gate
+            for gate in item_gates
+            if bool((gate.get("details") or {}).get("voided"))
+        ]
+        failed_runs = [
+            run
+            for run in runs_by_item.get(item_id, [])
+            if str(run.get("status") or "") == "failed"
+            and now - _epoch(run.get("started_at")) <= window
+        ]
+        if not voided_gates and len(failed_runs) < REPEAT_FAILURES:
+            continue
+        latest = max(
+            failed_runs, key=lambda run: _epoch(run.get("started_at")), default={}
+        )
+        error_class = str(latest.get("error_class") or "")
+        last_error_sig = str(item.get("last_error_sig") or "")
+        signature = f"{stage}|{error_class}|{last_error_sig}"
+        support_id, terminal_verdict = "", {}
+        for gate in sorted(
+            item_gates,
+            key=lambda row: str(row.get("requested_at") or ""),
+            reverse=True,
+        ):
+            holder = _delegated_support_id(gate)
+            if holder and holder in items:
+                support_id = holder
+                terminal_verdict = _repin_retire_outcome(items[holder])
+                break
+        out.append(
+            Finding(
+                "loop_with_defect",
+                "critical",
+                f"item:{item_id}",
+                signature,
+                {
+                    "item_id": item_id,
+                    "stage": stage,
+                    "status": status,
+                    "retry_count": retry_count,
+                    "budget": int(budget),
+                    "signature": signature,
+                    "failed_run_ids": [run.get("id") for run in failed_runs],
+                    "voided_gate_ids": [gate.get("id") for gate in voided_gates],
+                    "support_item_id": support_id,
+                    "terminal_verdict": terminal_verdict,
                 },
             )
         )
@@ -1539,6 +1642,7 @@ DETECTORS = (
     dead_run,
     repeat_failure,
     loop,
+    loop_with_defect,
     orphan_lease,
     stray_pause,
     deploy_drift,

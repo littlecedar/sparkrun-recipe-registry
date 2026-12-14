@@ -229,6 +229,29 @@ def _budget_snapshot(ctx: Any) -> dict[str, Any]:
         return {}
 
 
+def _watch_pass_limit(ctx: Any) -> float | None:
+    """The budget-owned wall clock one watch pass may spend, when one is set."""
+    store = getattr(getattr(ctx, "omp", None), "budget_store", None)
+    if store is None:
+        store = getattr(ctx, "budget_store", None)
+    if store is not None:
+        try:
+            limit = float(store.resolve_watch()["timeout_s"]["value"])
+        except Exception:  # noqa: BLE001 - a bad document falls back to config
+            limit = 0.0
+        if limit > 0:
+            return limit
+    watch_cfg = getattr(getattr(getattr(ctx, "cfg", None), "app", None), "watch", None)
+    decisions_cfg = getattr(watch_cfg, "decisions", None)
+    try:
+        fallback = float(
+            getattr(decisions_cfg, "timeout_s", decisions.DEFAULT_TIMEOUT_S)
+        )
+    except (TypeError, ValueError):
+        return None
+    return fallback if fallback > 0 else None
+
+
 def prior_container_scan(db: Any, run_id: str) -> tuple[str, int, str]:
     """The last recorded container scan for a run: ``(state, absent_scans, seen_at)``.
 
@@ -573,12 +596,23 @@ def run_watch(
 ) -> WatchResult:
     """One pass. ``dry_run`` reads and writes nothing but its report.
 
-    The timer runs this with ``apply_repairs`` and ``escalate`` both false: it
-    records and closes findings only, because the repair allowlist and the
-    resolver pair both wait for a human reading of a live pass. Escalation is
-    the explicit `watch escalate` verb or the board's Escalate button.
+    The timer runs this with ``apply_repairs`` set from ``watch.auto_repair``
+    (deployed default on) and ``escalate`` false: the deterministic allowlist
+    applies inside the pass, while a resolver pair waits for the explicit
+    ``watch escalate`` verb or the board's Escalate button. The pass itself is
+    bounded by the budget store's watch limit; every decision is clamped to the
+    time that remains.
     """
     started = float(ctx.clock())
+    # The pass ends at the earlier of its budget-owned limit and the scheduled
+    # row's own hard deadline; 0.0 means no bound (a CLI run with no store).
+    deadline = 0.0
+    pass_limit_s = _watch_pass_limit(ctx)
+    if pass_limit_s is not None:
+        deadline = started + pass_limit_s
+    row_deadline = float(getattr(ctx, "deadline_at", 0.0) or 0.0)
+    if row_deadline and (not deadline or row_deadline < deadline):
+        deadline = row_deadline
     run_id = "watch-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(started))
     snapshot = build_snapshot(ctx, now=started)
     if not dry_run:
@@ -617,7 +651,6 @@ def run_watch(
     fired = {finding.key: finding for finding in findings}
     db = ctx.db
     bounds = decisions.decision_bounds(ctx)
-    deadline = float(getattr(ctx, "deadline_at", 0.0) or 0.0)
     decide_with_runner = bool(apply_repairs and getattr(ctx, "omp", None) is not None)
     counts = _counts(findings)
     findings_payload = [
@@ -691,6 +724,9 @@ def run_watch(
                     decisions_stopped = "pass_deadline"
                 if decisions_stopped:
                     decisions_rows_left = len(pending) - index
+            if decisions_stopped == "pass_deadline":
+                # The pass spent its time limit: no repair may outlive it either.
+                break
             decided = False
             if (
                 not decisions_stopped
@@ -706,12 +742,20 @@ def run_watch(
                 # Reserve one worst-case decision before spending on it: a free
                 # answer must not let a pass outrun its own budget.
                 reserved += bounds["budget_usd"]
+                remaining_s = deadline - ctx.clock() if deadline else None
                 decision = decisions.decide(
                     ctx,
                     finding,
                     snapshot,
                     report_run_id=run_id,
                     snapshot_counts=dict(counts),
+                    # A decision never outlives the pass; with time to spare the
+                    # configured bound stands.
+                    max_time_s=(
+                        remaining_s
+                        if remaining_s is not None and remaining_s < bounds["timeout_s"]
+                        else None
+                    ),
                 )
                 decided = True
                 decisions_spent += decision.cost_usd

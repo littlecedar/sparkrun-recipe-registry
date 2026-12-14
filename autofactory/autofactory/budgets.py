@@ -68,6 +68,7 @@ STEP_TRACK: dict[str, str] = {
 }
 WATCH_DEFAULTS: dict[str, Any] = {
     "timeout_s": 900,
+    "task_timeout_s": 960,
     "budget_usd": 0.25,
     "pass_budget_usd": 1.00,
 }
@@ -235,8 +236,16 @@ def _watch_row(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise BudgetsError("levels.watch must be a JSON object")
     _keys(raw, _WATCH_KEYS, "levels.watch")
+    timeout_s = _int(
+        raw.get("timeout_s", WATCH_DEFAULTS["timeout_s"]), "levels.watch.timeout_s"
+    )
     row = {
-        "timeout_s": _int(raw.get("timeout_s", WATCH_DEFAULTS["timeout_s"]), "levels.watch.timeout_s"),
+        "timeout_s": timeout_s,
+        # The scheduled row's enforced limit: the pass plus the startup margin.
+        "task_timeout_s": _int(
+            raw.get("task_timeout_s", timeout_s + 60),
+            "levels.watch.task_timeout_s",
+        ),
         "budget_usd": _number(
             raw.get("budget_usd", WATCH_DEFAULTS["budget_usd"]),
             "levels.watch.budget_usd",
@@ -251,6 +260,10 @@ def _watch_row(raw: Any) -> dict[str, Any]:
     if row["pass_budget_usd"] < row["budget_usd"]:
         raise BudgetsError(
             "levels.watch.pass_budget_usd must be >= levels.watch.budget_usd"
+        )
+    if row["task_timeout_s"] < row["timeout_s"] + 60:
+        raise BudgetsError(
+            "levels.watch.task_timeout_s must be >= levels.watch.timeout_s + 60"
         )
     return row
 
@@ -391,6 +404,9 @@ def seed_document(
             getattr(decisions, "pass_budget_usd", WATCH_DEFAULTS["pass_budget_usd"])
         ),
     }
+    # The scheduled row outlives the pass by one startup margin, so the row
+    # never kills a pass that is still inside its own limit.
+    watch["task_timeout_s"] = int(watch["timeout_s"]) + 60
     return parse_budgets(
         {
             **{key: brake[key] for key in _BRAKE_KEYS},
