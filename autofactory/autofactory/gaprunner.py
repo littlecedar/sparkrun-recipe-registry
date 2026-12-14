@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+from pathlib import Path
 import shlex
 import time
 from datetime import datetime, timezone
@@ -28,21 +29,50 @@ from typing import Any, Callable
 
 from autofactory.config import NodeConfig
 from autofactory.db import FactoryDB
-from autofactory.fleet import check_port_conflicts, reap_and_verify
-from autofactory.gaps import window_at, window_missed
-from autofactory.models import Gap, GapAuditAction, GapState, Lease
+from autofactory.fenceworkload import (
+    CUTOVER_GATE_TEXT,
+    RecipeGate,
+    derive_workload,
+    recipe_status,
+)
+from autofactory.fleet import (
+    RECIPE_REF_RE,
+    check_port_conflicts,
+    find_recipe_containers,
+    normalize_bare_task_id,
+    probe_sparkrun_recipe_present,
+    reap_and_verify,
+    reconcile_dead_claims,
+)
+from autofactory.gaps import recipe_ref, window_at, window_missed
+from autofactory.models import (
+    ConflictError,
+    Gap,
+    GapAuditAction,
+    GapState,
+    Lease,
+    LeasePurpose,
+    NotFoundError,
+)
+from autofactory.registrysync import fence_recipe_ref, recipe_carrying_proof
 from autofactory.ssh import SSHTransport
 
 LOGGER = logging.getLogger(__name__)
 
 # A failed start is retried on later sweeps, but never more than this per window.
 MAX_START_ATTEMPTS = 5
+# A transport interruption (the step never produced an answer) is retried inside
+# the live window at growing delay; a refusal of the workload itself is not.
+MAX_TRANSPORT_RETRIES = 5
+TRANSPORT_RETRY_BASE_S = 60.0
 STOP_TIMEOUT_S = 120.0
 CHECK_TIMEOUT_S = 30.0
 START_TIMEOUT_S = 180.0
 HEALTH_ATTEMPTS = 5
 HEALTH_RETRY_DELAY_S = 2.0
 DETAIL_LIMIT = 300
+#: sparkrun's refusal when another owner holds the execution claim.
+CLAIM_BUSY_TEXT = "Execution resources are busy"
 
 
 def _iso(ts: float) -> str:
@@ -55,6 +85,9 @@ class StepResult:
 
     ok: bool
     detail: str = ""
+    # True only when the step never answered: the ssh transport failed (exit
+    # 255, timeout), so the window may retry instead of staying dead.
+    retryable: bool = False
 
 
 @dataclass(frozen=True)
@@ -86,8 +119,131 @@ def _fence_nodes(transport: SSHTransport, fence: Lease) -> list[NodeConfig] | No
     return out
 
 
-def _fail(reason: str) -> StepResult:
-    return StepResult(False, reason[:DETAIL_LIMIT])
+def _fail(reason: str, *, retryable: bool = False) -> StepResult:
+    return StepResult(False, reason[:DETAIL_LIMIT], retryable=retryable)
+
+
+def _recipe_hosts(transport: SSHTransport, fence: Lease) -> list[str]:
+    """The fence's own nodes as sparkrun host arguments, in node order."""
+    hosts: list[str] = []
+    for node_id in fence.node_ids:
+        try:
+            hosts.append(transport.fleet_config.node_by_id(node_id).host)
+        except Exception:  # noqa: BLE001 - a vanished node is caught by _fence_nodes
+            continue
+    return hosts
+
+
+def effective_spec(
+    transport: SSHTransport, fence: Lease, spec: dict[str, Any]
+) -> dict[str, Any]:
+    """A recipe record as the commands it stands for, on this fence's own hosts."""
+    if not spec.get("recipe"):
+        return spec
+    return derive_workload(None, spec, hosts=_recipe_hosts(transport, fence))
+
+
+def _start_gate(
+    repo_dir: Path | str | None, fence: Lease, spec: dict[str, Any]
+) -> tuple[StepResult | None, Any]:
+    """Refuse a recipe start until its approved revision is the tree's, or return it."""
+    pending = fence.pending_cutover
+    if pending:
+        return (
+            _fail(
+                "cutover-pending: "
+                f"{pending.get('recipe')}@{str(pending.get('recipe_revision') or '')[:12]} "
+                "is recorded and applies at the next gap start"
+            ),
+            None,
+        )
+    if repo_dir is None:
+        return _fail("probe-unreadable: no repo_dir configured for the recipe fence"), None
+    try:
+        return None, recipe_status(repo_dir, spec)
+    except RecipeGate as exc:
+        return _fail(f"cutover-pending: {CUTOVER_GATE_TEXT}: {exc.detail}"), None
+def _registry_gate(transport: SSHTransport, fence: Lease) -> StepResult | None:
+    """Refuse a sparkrun start until the head's clone carries the recorded recipe.
+
+    The proof runs on the head, as the start's own ssh user and environment; an
+    unreadable head is a refusal, never a pass.
+    """
+    spec = fence.workload_spec
+    if str(spec.get("kind") or "") != "sparkrun":
+        return None
+    ref = fence_recipe_ref(spec)
+    if not ref:
+        return None  # a bare task id names no registry recipe
+    proof = recipe_carrying_proof(
+        transport, ref, str(spec.get("recipe_revision") or "")
+    )
+    if proof.ok:
+        return None
+    detail = f"path={proof.path} {proof.detail}" if proof.path else proof.detail
+    return _fail(f"registry-gate:{proof.outcome}: {detail}")
+
+
+def _sparkrun_identity(fence: Lease, spec: dict[str, Any]) -> tuple[str, str] | str:
+    """Resolve what a sparkrun fence protects: ``("task", tid)`` or ``("recipe", ref)``.
+
+    The recorded stop/start commands are authoritative — they are the commands
+    that actually act on the workload, and ``name`` can drift from them.  A
+    ``name`` that is already a bare task id keeps the exact-id path unchanged.
+    Returns the refusal message when nothing safe can be resolved.
+    """
+    if spec.get("recipe"):
+        return "recipe", recipe_ref(str(spec["recipe"]))
+    name = str(spec.get("name") or "").strip()
+    try:
+        return "task", normalize_bare_task_id(name)
+    except ValueError:
+        pass
+    refs = set(RECIPE_REF_RE.findall(str(spec.get("stop") or "")))
+    refs |= set(RECIPE_REF_RE.findall(str(spec.get("start") or "")))
+    if len(refs) > 1:
+        return (
+            f"fence {fence.id}: stop/start commands name different recipes "
+            f"({', '.join(sorted(refs))}); refusing to guess which one to stop"
+        )
+    if refs:
+        return "recipe", refs.pop()
+    if RECIPE_REF_RE.fullmatch(name):
+        return "recipe", name
+    return (
+        f"fence {fence.id}: workload name {name!r} is neither a bare task id nor an "
+        "@registry/recipe label, and its stop/start commands name no recipe"
+    )
+
+
+def _verify_recipe_stopped(
+    transport: SSHTransport,
+    nodes: list[NodeConfig],
+    spec: dict[str, Any],
+    recipe_ref: str,
+) -> StepResult:
+    """Prove a recipe-labelled serve is gone: no labelled container, no status job."""
+    survivors, unprobeable = find_recipe_containers(
+        nodes, transport, recipe_ref=recipe_ref, timeout=CHECK_TIMEOUT_S
+    )
+    if survivors:
+        return _fail(f"survivors {', '.join(f'{n}:{c}' for n, c in survivors)}")
+    if unprobeable:
+        return _fail(f"unprobeable nodes {', '.join(unprobeable)}")
+    status = probe_sparkrun_recipe_present(recipe_ref, transport, timeout=CHECK_TIMEOUT_S)
+    if not status.ok:
+        return _fail("sparkrun recipe state unreadable: " + (status.detail or "no probe"))
+    if status.workload_id:
+        return _fail(f"sparkrun task {status.workload_id} still runs recipe {recipe_ref}")
+    port = spec.get("port")
+    if port:
+        conflicts = check_port_conflicts(nodes, int(port), transport, timeout=CHECK_TIMEOUT_S)
+        if conflicts:
+            return _fail(
+                "port held by "
+                + ", ".join(f"{c.node_id}:{c.holder_kind}" for c in conflicts)
+            )
+    return StepResult(True, f"sparkrun recipe {recipe_ref} stopped on {len(nodes)} node(s)")
 
 
 def _container_running(transport: SSHTransport, node: NodeConfig, name: str) -> tuple[bool, str]:
@@ -144,19 +300,32 @@ def stop_workload(
     nodes = _fence_nodes(transport, fence)
     if nodes is None:
         return _fail("fence names a node that is not in the fleet config")
+    # A recipe record names no commands; derive them on this fence's own hosts.
+    # Stopping never waits for the gate: a drifted serve still runs until its
+    # window ends, and the gate refuses the next start, not this stop.
+    spec = effective_spec(transport, fence, spec)
     kind = str(spec.get("kind") or "")
     name = str(spec.get("name") or "")
     port = spec.get("port")
 
     if kind == "sparkrun":
+        identity = _sparkrun_identity(fence, spec)
+        if isinstance(identity, str):
+            return _fail(identity)
+        mode, value = identity
         head = transport.fleet_config.head_node
         stop = transport.run(head, str(spec["stop"]), timeout=STOP_TIMEOUT_S)
         if stop.no_probe:
-            return _fail(f"sparkrun stop unreadable: {stop.transport_error or 'no probe'}")
+            return _fail(
+                f"sparkrun stop unreadable: {stop.transport_error or 'no probe'}",
+                retryable=True,
+            )
+        if mode == "recipe":
+            return _verify_recipe_stopped(transport, nodes, spec, value)
         reaped = reap_and_verify(
             nodes,
             transport,
-            task_id=name,
+            task_id=value,
             reconcile_claims=False,
             port=int(port) if port else None,
             attempts=2,
@@ -178,13 +347,16 @@ def stop_workload(
                 + (status.detail if status is not None else "no probe")
             )
         if status.task_present:
-            return _fail(f"sparkrun task {name} is still present")
-        return StepResult(True, f"sparkrun task {name} stopped")
+            return _fail(f"sparkrun task {value} is still present")
+        return StepResult(True, f"sparkrun task {value} stopped")
 
     for node in nodes:
         stop = transport.run(node, str(spec["stop"]), timeout=STOP_TIMEOUT_S)
         if stop.no_probe:
-            return _fail(f"{node.node_id}: stop unreadable ({stop.transport_error or 'no probe'})")
+            return _fail(
+                f"{node.node_id}: stop unreadable ({stop.transport_error or 'no probe'})",
+                retryable=True,
+            )
         if stop.returncode != 0:
             return _fail(f"{node.node_id}: stop rc={stop.returncode}: {stop.stderr.strip()[:120]}")
 
@@ -234,30 +406,91 @@ def _healthy(
     return _fail(f"health check failed after {HEALTH_ATTEMPTS} attempts: {last}")
 
 
+def _release_dead_claims(transport: SSHTransport, fence: Lease) -> tuple[bool, str]:
+    """Release provably dead sparkrun claims on the head; name what happened.
+
+    A sparkrun process killed while it held its reservation (SIGKILL, or a
+    launch cut off with its ssh client) never runs the reservation's
+    ``finally``, so the claim outlives it and refuses every later start.  Only
+    owners whose every row is provably dead are reconciled; a live or
+    unreadable owner is named, never touched.  Returns ``(released_any, note)``.
+    """
+    nodes = _fence_nodes(transport, fence) or []
+    result = reconcile_dead_claims(transport, target_hosts=[node.host for node in nodes])
+    if result.error:
+        return False, f"; claim reconcile failed: {result.error}"
+    if result.reconciled_claims:
+        named = ", ".join(
+            f"{claim.owner} (pid {claim.pid}, {claim.resource})"
+            for claim in result.reconciled_claims
+        )
+        return True, f"; released dead claim {named}"
+    if result.blocking_claims:
+        named = ", ".join(
+            f"{claim.owner} (pid {claim.pid}, {claim.resource}, {claim.state})"
+            for claim in result.blocking_claims
+        )
+        return False, f"; claim still held by {named}"
+    return False, ""
+
+
 def start_workload(
     transport: SSHTransport,
     fence: Lease,
     spec: dict[str, Any],
     *,
+    repo_dir: Path | str | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> StepResult:
     """Start the workload, then verify the recorded health evidence.
 
     A sparkrun serve is launched from the head node; container and systemd
-    workloads start on every protected node.
+    workloads start on every protected node.  A recipe record is resolved
+    against the tree at every start: drift refuses the start with
+    ``cutover-pending`` until the operator records and applies a replacement.
+    A sparkrun start refused on an execution claim releases only provably dead
+    owners and retries once, so a killed process cannot burn the attempt budget.
     """
     nodes = _fence_nodes(transport, fence)
     if nodes is None:
         return _fail("fence names a node that is not in the fleet config")
+    receipt = ""
+    if spec.get("recipe"):
+        gate, state = _start_gate(repo_dir, fence, spec)
+        if gate is not None:
+            return gate
+        spec = effective_spec(transport, fence, spec)
+        receipt = f"; recipe={state.path}@{state.revision}"
     kind = str(spec.get("kind") or "")
     targets = [transport.fleet_config.head_node] if kind == "sparkrun" else nodes
+    note = ""
     for node in targets:
         res = transport.run(node, str(spec["start"]), timeout=START_TIMEOUT_S)
+        if (
+            kind == "sparkrun"
+            and res.returncode not in (None, 0)
+            and CLAIM_BUSY_TEXT in (res.stderr or res.stdout)
+        ):
+            released, note = _release_dead_claims(transport, fence)
+            if released:
+                res = transport.run(node, str(spec["start"]), timeout=START_TIMEOUT_S)
         if res.no_probe:
-            return _fail(f"{node.node_id}: start unreadable ({res.transport_error or 'no probe'})")
+            return _fail(
+                f"{node.node_id}: start unreadable ({res.transport_error or 'no probe'}){note}",
+                retryable=True,
+            )
         if res.returncode != 0:
-            return _fail(f"{node.node_id}: start rc={res.returncode}: {res.stderr.strip()[:120]}")
-    return _healthy(transport, targets, str(spec["healthy_check"]), sleep_fn=sleep_fn)
+            return _fail(
+                f"{node.node_id}: start rc={res.returncode}: {res.stderr.strip()[:120]}{note}"
+            )
+    result = _healthy(transport, targets, str(spec["healthy_check"]), sleep_fn=sleep_fn)
+    if note:
+        result = StepResult(
+            result.ok, (result.detail + note)[:DETAIL_LIMIT], retryable=result.retryable
+        )
+    if result.ok and receipt:
+        result = StepResult(True, (result.detail + receipt)[:DETAIL_LIMIT])
+    return result
 
 
 def _active_loans(db: FactoryDB, gap: Gap, now: float) -> list[Lease]:
@@ -300,6 +533,24 @@ def _record_drain_once(db: FactoryDB, gap: Gap, loans: list[Lease], now: float) 
     )
 
 
+def _apply_pending_cutover(
+    db: FactoryDB, gap: Gap, fence: Lease
+) -> tuple[Lease, str]:
+    """Rewrite the fence onto its recorded replacement, or leave it untouched.
+
+    Called at both safe instants — after a proven stop and immediately before
+    a close's start — so a pin recorded while a gap is open still boots the
+    pinned recipe when the window ends.  Returns the fence and an audit note
+    naming the recipe the record moved to.
+    """
+    if not fence.pending_cutover:
+        return fence, ""
+    updated = db.apply_fence_cutover(
+        gap.fence_lease_id, actor="gap-sweep", reason="next gap"
+    )
+    return updated, f"; cut over to {updated.workload_spec.get('recipe')}"
+
+
 def _begin_open(
     db: FactoryDB,
     transport: SSHTransport,
@@ -310,13 +561,18 @@ def _begin_open(
 ) -> str:
     """Record opening, stop the workload, and open only on the same evidence."""
     start_at, end_at = window
+    # A retry of the same window keeps its attempt count; a new window starts
+    # the count over.
+    prior = gap.start_attempts if gap.window_start_at == start_at else 0
     db.set_gap_state(
         gap.id,
         GapState.OPENING,
         window_start_at=start_at,
         window_end_at=end_at,
         last_error="",
-        start_attempts=0,
+        start_attempts=prior,
+        last_retryable=False,
+        last_attempt_at=now,
     )
     db.append_gap_audit(
         gap.id,
@@ -324,8 +580,15 @@ def _begin_open(
         scheduled_start=start_at,
         scheduled_end=end_at,
         observed_at=_iso(now),
+        detail=f"attempt {prior + 1} of {MAX_TRANSPORT_RETRIES}"
+        if prior
+        else "",
     )
     outcome = stop_workload(transport, fence, fence.workload_spec)
+    if outcome.ok:
+        fence, note = _apply_pending_cutover(db, gap, fence)
+        if note:
+            outcome = StepResult(True, (outcome.detail + note)[:DETAIL_LIMIT])
     if outcome.ok:
         db.set_gap_state(
             gap.id,
@@ -342,6 +605,7 @@ def _begin_open(
             detail=outcome.detail,
         )
         return "opened"
+    attempts = prior + 1
     db.set_gap_state(
         gap.id,
         GapState.FAILED,
@@ -349,7 +613,9 @@ def _begin_open(
         window_end_at=end_at,
         window_opened_at="",
         last_error=outcome.detail,
-        start_attempts=0,
+        start_attempts=attempts,
+        last_retryable=outcome.retryable,
+        last_attempt_at=now,
     )
     db.append_gap_audit(
         gap.id,
@@ -357,7 +623,13 @@ def _begin_open(
         scheduled_start=start_at,
         scheduled_end=end_at,
         observed_at=_iso(now),
-        detail=outcome.detail,
+        detail=(
+            f"attempt {attempts} of {MAX_TRANSPORT_RETRIES}: "
+            + ("transport interruption; will retry in this window: "
+               if outcome.retryable
+               else "workload refusal; the window stays closed: ")
+            + outcome.detail
+        )[:DETAIL_LIMIT],
     )
     return "failed"
 
@@ -394,6 +666,7 @@ def _close(
     now: float,
     *,
     sleep_fn: Callable[[float], None],
+    repo_dir: Path | str | None = None,
 ) -> str:
     """Drain loans, then start the workload and verify it healthy."""
     start_at = gap.window_start_at
@@ -412,7 +685,14 @@ def _close(
         _record_drain_once(db, gap, loans, now)
         return "draining"
 
-    outcome = start_workload(transport, fence, fence.workload_spec, sleep_fn=sleep_fn)
+    # A pin recorded while the gap is open must boot at this close; without
+    # this the start would read the un-pinned record and be refused.
+    fence, cutover_note = _apply_pending_cutover(db, gap, fence)
+    outcome = _registry_gate(transport, fence)
+    if outcome is None:
+        outcome = start_workload(
+            transport, fence, fence.workload_spec, repo_dir=repo_dir, sleep_fn=sleep_fn
+        )
     if outcome.ok:
         db.set_gap_state(
             gap.id,
@@ -427,7 +707,7 @@ def _close(
             scheduled_start=start_at,
             scheduled_end=end_at,
             observed_at=_iso(now),
-            detail=outcome.detail,
+            detail=(outcome.detail + cutover_note)[:DETAIL_LIMIT],
         )
         return "closed"
 
@@ -457,6 +737,7 @@ def _advance(
     now: float,
     *,
     sleep_fn: Callable[[float], None],
+    repo_dir: Path | str | None = None,
 ) -> str | None:
     fence = db.get_lease(gap.fence_lease_id)
     if fence is None or fence.released_at:
@@ -469,13 +750,21 @@ def _advance(
         if window is None:
             elapsed = window_missed(gap, now)
             return None if elapsed is None else _missed(db, gap, elapsed, now)
-        # A window already attempted and recorded is not retried while it lasts.
+        # A window already attempted and recorded is not retried while it
+        # lasts, unless the step was interrupted by the transport (never
+        # answered): that retries, bounded and backed off, inside the window.
         if (
             gap.state is GapState.FAILED
             and gap.window_end_at is not None
             and now < gap.window_end_at
         ):
-            return None
+            if not (
+                gap.last_retryable
+                and gap.start_attempts < MAX_TRANSPORT_RETRIES
+                and now - gap.last_attempt_at
+                >= TRANSPORT_RETRY_BASE_S * max(1, gap.start_attempts)
+            ):
+                return None
         return _begin_open(db, transport, gap, fence, window, now)
 
     if gap.state is GapState.OPENING:
@@ -490,14 +779,57 @@ def _advance(
         return _begin_open(db, transport, gap, fence, window, now)
 
     if gap.state is GapState.OPEN:
+        if fence.pending_cutover:
+            # The serve is down for the window, so this is the safe instant to
+            # rewrite the fence; the close starts whatever the tree holds then.
+            fence = db.apply_fence_cutover(
+                gap.fence_lease_id, actor="gap-sweep", reason="next gap"
+            )
         end_at = gap.window_end_at if gap.window_end_at is not None else gap.end_at
         if gap.is_cancelled or now >= end_at:
-            return _close(db, transport, gap, fence, now, sleep_fn=sleep_fn)
+            return _close(
+                db, transport, gap, fence, now, sleep_fn=sleep_fn, repo_dir=repo_dir
+            )
         return None
 
     if gap.state is GapState.CLOSING:
-        return _close(db, transport, gap, fence, now, sleep_fn=sleep_fn)
+        return _close(
+            db, transport, gap, fence, now, sleep_fn=sleep_fn, repo_dir=repo_dir
+        )
     return None
+
+
+def _record_step_failure(db: FactoryDB, gap_id: str, exc: Exception, now: float) -> None:
+    """Make a raised lifecycle step visible in the gap's own state, not only the log.
+
+    An open that raised leaves ``opening`` as ``failed`` with its attempt
+    counted; a raise in any later state keeps that state so the next sweep
+    still retries it (a failed close must not strand the serve down).
+    """
+    try:
+        gap = db.get_gap(gap_id)
+        if gap is None:
+            return
+        detail = f"{type(exc).__name__}: {exc}"[:DETAIL_LIMIT]
+        attempts = gap.start_attempts + 1
+        db.set_gap_state(
+            gap_id,
+            GapState.FAILED if gap.state is GapState.OPENING else gap.state,
+            last_error=detail,
+            start_attempts=attempts,
+            last_retryable=False,
+            last_attempt_at=now,
+        )
+        db.append_gap_audit(
+            gap_id,
+            GapAuditAction.FAILED,
+            scheduled_start=gap.window_start_at,
+            scheduled_end=gap.window_end_at,
+            observed_at=_iso(now),
+            detail=f"attempt {attempts}: {detail}"[:DETAIL_LIMIT],
+        )
+    except Exception:  # noqa: BLE001 - recording must never break the sweep
+        LOGGER.exception("gap %s failure could not be recorded", gap_id)
 
 
 def reconcile(
@@ -506,6 +838,7 @@ def reconcile(
     now: float,
     *,
     sleep_fn: Callable[[float], None] = time.sleep,
+    repo_dir: Path | str | None = None,
 ) -> SweepReport:
     """Drive every gap one step along its lifecycle at ``now``.
 
@@ -520,10 +853,13 @@ def reconcile(
     missed: list[str] = []
     for gap in db.list_gaps():
         try:
-            outcome = _advance(db, transport, gap, now, sleep_fn=sleep_fn)
-        except Exception:  # noqa: BLE001 - one bad gap must not stop the sweep
+            outcome = _advance(
+                db, transport, gap, now, sleep_fn=sleep_fn, repo_dir=repo_dir
+            )
+        except Exception as exc:  # noqa: BLE001 - one bad gap must not stop the sweep
             LOGGER.exception("gap %s lifecycle step failed", gap.id)
             failed.append(gap.id)
+            _record_step_failure(db, gap.id, exc, now)
             continue
         if outcome == "opened":
             opened.append(gap.id)
@@ -542,3 +878,51 @@ def reconcile(
         draining=tuple(draining),
         missed=tuple(missed),
     )
+
+
+def cutover_now(
+    db: FactoryDB,
+    transport: SSHTransport,
+    lease_id: str,
+    *,
+    repo_dir: Path | str | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Apply a fence's recorded replacement now: stop, rewrite, start, verify.
+
+    The pending row is already durable, so a crash between these steps leaves
+    the replacement recorded; the next gap open finishes it.  The serve is
+    never left silently changed: a failed stop keeps the old recipe, a failed
+    start reports the new one with the tree's own detail.
+    """
+    fence = db.get_lease(lease_id)
+    if fence is None:
+        raise NotFoundError(f"lease not found: {lease_id!r}")
+    if fence.purpose is not LeasePurpose.FENCE:
+        raise ConflictError(f"lease {lease_id!r} is not a fence")
+    if not fence.pending_cutover:
+        raise ConflictError(f"fence {lease_id!r} has no recorded replacement to apply")
+    stopped = stop_workload(transport, fence, fence.workload_spec)
+    if not stopped.ok:
+        return {
+            "ok": False,
+            "stage": "stop",
+            "detail": stopped.detail,
+            "fence": fence.to_dict(),
+        }
+    updated = db.apply_fence_cutover(
+        lease_id, actor="operator", reason="cutover now"
+    )
+    started = start_workload(
+        transport,
+        updated,
+        updated.workload_spec,
+        repo_dir=repo_dir,
+        sleep_fn=sleep_fn,
+    )
+    return {
+        "ok": started.ok,
+        "stage": "start",
+        "detail": f"{stopped.detail}; {started.detail}"[:DETAIL_LIMIT],
+        "fence": updated.to_dict(),
+    }

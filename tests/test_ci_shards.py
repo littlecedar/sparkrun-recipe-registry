@@ -155,8 +155,21 @@ class Packing(unittest.TestCase):
                 live = self.tool.classes_of(suite, module, self.tool.SUITES[suite]["python"])
                 if not live:
                     self.skipTest(f"{module}: the {suite} interpreter is absent here")
+                # A table row is class-split because the module was slow once, so the
+                # printed command must force the split: --split-above 1 keeps it split
+                # even if a re-time lands under the suite's default threshold.
                 self.assertEqual(sorted(live), sorted(expected),
-                                 f"{module}: class list drifted from the table; re-measure")
+                                 self._drift_message(suite, module, live, expected))
+
+    @staticmethod
+    def _drift_message(suite: str, module: str, live: list[str], expected: set[str]) -> str:
+        missing = sorted(set(live) - expected)
+        stale = sorted(expected - set(live))
+        return (f"{module}: class list drifted from the table. "
+                f"Missing rows: {', '.join(missing) or 'none'}. "
+                f"Stale rows: {', '.join(stale) or 'none'}. "
+                f"Regenerate with: python3 tools/ci-shards.py measure "
+                f"--suite {suite} --only {module} --split-above 1")
 
     def test_validate_covers_only_lane_recipes(self):
         # A git pathspec's `*` matches `/`, so `recipes/*/*.yaml` also returns a mod's

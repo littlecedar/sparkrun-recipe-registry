@@ -48,6 +48,7 @@ from autofactory import repin_ingest
 from autofactory.config import RepairBatchConfig
 from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
 from autofactory.db import FactoryDB
+from autofactory.budgets import BudgetStore
 from autofactory.autonomy import (
     PR_MERGE_SWITCH,
     AutonomyStore,
@@ -56,7 +57,7 @@ from autofactory.autonomy import (
 )
 from autofactory.deploy import DeployFence, read_deploy_pending
 from autofactory.leases import LeaseManager
-from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
+from autofactory.limits import MAX_LIMIT, CapsView, SchedulerLimits
 from autofactory.intake import IntakePolicy, IntakeReport, run_intake
 from autofactory.pipeline.merge import (
     arm_mode,
@@ -68,7 +69,7 @@ from autofactory.pipeline.merge import (
     repair_member_numbers,
     set_repair_member_outcome,
 )
-from autofactory.spend import SpendBudgetStore, budget_state as read_budget_state
+from autofactory.spend import budget_state as read_budget_state
 from autofactory.models import (
     ORIGIN_AGENT,
     SUPPORT_DISPATCH_STAGES,
@@ -90,8 +91,8 @@ LOGGER = logging.getLogger(__name__)
 # The merge lane is its own slot: it never consumes the support track or a
 # support stage cap, because a mechanical merge is not agent work. The cap is
 # ``merge_lane_cap`` (absent/null = unlimited, the shipped default; a positive
-# integer caps, live in scheduler-limits.json); prepare and admit stay
-# serialized by the DB merge lock either way.
+# integer caps, live in the budget document's caps section); prepare and admit
+# stay serialized by the DB merge lock either way.
 MERGE_LANE_CAP_DEFAULT: int | None = None
 # GitHub's merge queue serializes the landings itself: it builds and merges one
 # merge group at a time, so a deep queue buys a continuously fed queue (no idle
@@ -2544,6 +2545,21 @@ def refuse_paused_dispatch(
     requeue_refused_dispatch(db, item, source=source, actor=actor)
 
 
+def read_paused(state_dir: Path | str) -> bool:
+    """Whether the persisted scheduler state says paused.
+
+    The scheduler owns ``scheduler-state.json``; a missing or unreadable file is
+    not a pause, because the pause that matters is the one it can prove.
+    """
+    try:
+        record = json.loads(
+            (Path(state_dir) / "scheduler-state.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and bool(record.get("paused"))
+
+
 @dataclass(frozen=True)
 class RankedItem:
     item: Item
@@ -2826,9 +2842,9 @@ class FactoryScheduler:
         state_path: Path | None = None,
         deploy_pending_path: Path | None = None,
         lease_manager: LeaseManager | None = None,
-        limits_store: LimitsStore | None = None,
+        caps_view: CapsView | None = None,
         autonomy_store: AutonomyStore | None = None,
-        spend_store: SpendBudgetStore | None = None,
+        spend_store: Any | None = None,
         pr_list_fn: Callable[[], list[dict[str, Any]]] | None = None,
         pr_list_ttl_s: float = 60.0,
         pr_repo_dir: Path | None = None,
@@ -2841,6 +2857,7 @@ class FactoryScheduler:
         intake_repo_dir: Path | None = None,
         intake_usable_nodes: int | None = None,
         repin_limits: RepinLimits | None = None,
+        retest_allowance_fn: Callable[[], int] | None = None,
         repair_batch: RepairBatchConfig | None = None,
     ) -> None:
         self._db = db
@@ -2876,6 +2893,9 @@ class FactoryScheduler:
         # Re-pin ceilings from [scheduler.repin] / env; the loader already
         # refused an invalid one, so nothing here clamps.
         self._repin_limits = repin_limits or DEFAULT_REPIN_LIMITS
+        # The one budget row bounds how many times a card may be retested; the
+        # scheduler reads it through this callable so a live edit applies.
+        self._retest_allowance_fn = retest_allowance_fn
         self._repair_batch = repair_batch or RepairBatchConfig()
         self._last_intake: dict[str, Any] = {}
         if state_path is not None:
@@ -2896,9 +2916,10 @@ class FactoryScheduler:
                     self._pause_source = str(persisted.get("source") or "")
                     self._pause_reason = str(persisted.get("reason") or "")
                     self._paused_at = str(persisted.get("at") or "")
-        # Legacy pair: seeds the default support track cap once; never enforced again.
-        self._limits = limits_store or LimitsStore(
-            None,
+        # Legacy pair: the default support cap until ``scheduler limits reseed``
+        # writes it into the budget document; never a second live lever.
+        self._limits = caps_view or CapsView(
+            BudgetStore(None),
             default_global_total=MAX_LIMIT,
             default_support_cap=max(1, int(support_max_runs))
             + max(0, int(support_overflow_runs)),
@@ -3032,8 +3053,8 @@ class FactoryScheduler:
         }
 
     def update_limits(self, payload: Any, *, actor: str = "operator") -> dict[str, Any]:
-        """Validate and persist a limits document, then report the new effective set."""
-        overrides = self._limits.write(payload)
+        """Validate and persist the caps section, then report the new effective set."""
+        overrides = self._limits.write(payload, actor=actor)
         self._db.append_event(
             "scheduler",
             "scheduler",
@@ -3136,7 +3157,7 @@ class FactoryScheduler:
         return report
 
     @property
-    def spend(self) -> SpendBudgetStore | None:
+    def spend(self) -> Any | None:
         return self._spend
 
     def budget_state(self) -> dict[str, Any]:
@@ -3221,6 +3242,23 @@ class FactoryScheduler:
         if not class_on:
             return
         try:
+            reconciled = repin_ingest.reconcile_untriaged(
+                self._db, actor="repin-reconcile", apply=True, now=self._clock()
+            )
+            if reconciled["dispositions"]:
+                LOGGER.info(
+                    "repin reconcile: %d disposition(s), %d gate(s)",
+                    len(reconciled["dispositions"]),
+                    len(reconciled["gates"]),
+                )
+        except Exception:  # noqa: BLE001 - one bad card must not stop the tick
+            LOGGER.exception("repin reconcile pass failed")
+        try:
+            allowance = (
+                int(self._retest_allowance_fn())
+                if self._retest_allowance_fn is not None
+                else None
+            )
             report = repin_ingest.promote_repin_discovery(
                 self._db,
                 class_on=True,
@@ -3229,17 +3267,18 @@ class FactoryScheduler:
                 recipe_validator=self._recipe_validator,
                 limits=self._repin_limits,
                 budget=budget,
+                retest_allowance=allowance,
                 now=self._clock(),
                 actor="repin-ingest",
             )
         except Exception:  # noqa: BLE001 - one bad card must not stop the tick
             LOGGER.exception("repin ingest pass failed")
             return
-        if report["promoted"] or report["linked"]:
+        if report["promoted"] or report["requeued"]:
             LOGGER.info(
-                "repin ingest: promoted %d measurement(s), linked %d card(s)",
+                "repin ingest: promoted %d card(s), requeued %d unmeasured card(s)",
                 len(report["promoted"]),
-                len(report["linked"]),
+                len(report["requeued"]),
             )
 
     def _resolve_gates_pass(self, budget: Mapping[str, Any] | None = None) -> None:

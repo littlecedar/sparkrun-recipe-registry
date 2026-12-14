@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:Q4_K_M
-model_revision: 4159d684ffdb09ba89dc2a58feb3e75c54eef036
+model_revision: 42f68c5f53975b7b88bd6dca61161ae88dc3c149
 runtime: llama-cpp
 # Pin both: the scitrera tier retags `latest` per build (458 tags), so the tag
 # names the build inside (llama.cpp 0.1.2-dev, commit b2e5e9b, CUDA 13.1.1,
@@ -23,6 +23,10 @@ description: >-
   `zz-mellum2.1-...-mtp` on the same engine with the drafter as the only variable.
   Answers whether the c5→c10 decode dip (−10.7 % measured 2026-10-22) is the model
   at concurrency or an artefact of the older pinned build.
+  Weight pin moved 4159d68 → 42f68c5, a README-only commit, so the served GGUF
+  blobs are byte-identical. Ten slots are granted here so the c10 rung is a real
+  ten-slot measurement (131,072 per slot under --kv-unified); the MTP legs reach
+  the same grant with `-o parallel=10` rather than a recipe edit.
   Mellum2.1-12B-A2.5B-Thinking on ONE DGX Spark through llama.cpp — the
   registry's first llama-cpp arm. The card-recommended Q4_K_M GGUF
   (8,071,295,264 B) of the 12B / 2.5B-active MoE coding model, 131,072 ctx,
@@ -46,7 +50,7 @@ defaults:
   # file, so the served id would be the cache path (-n hides this).
   served_model_name: JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF
   ctx_size: 131072
-  parallel: 8
+  parallel: 10
   n_gpu_layers: 999
   flash_attn: auto
   reasoning_format: deepseek

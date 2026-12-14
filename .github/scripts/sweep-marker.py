@@ -17,10 +17,11 @@ except Exception as exc:                      # missing, truncated, not JSON
     raise SystemExit(0)
 
 totals = data.get("totals") or {}
-print("pin-drift: %d rows (%d accepted) | exit %s | %d recipes, %d model pins, %d container pins, "
-      "%d build inputs | generated %s"
+print("pin-drift: %d gating rows (%d accepted, %d report-only) | exit %s | %d recipes, "
+      "%d model pins, %d container pins, %d build inputs | generated %s"
       % (len(data.get("gated") or []),
          totals.get("accepted", 0),
+         totals.get("report_only", 0),
          data.get("exit_code"),
          totals.get("recipes", 0),
          totals.get("model_pins", 0),

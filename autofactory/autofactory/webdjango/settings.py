@@ -95,6 +95,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "autofactory.webdjango.views.BoardBuildMiddleware",
+    "autofactory.webdjango.views.BoardControlUrlGuardMiddleware",
     "autofactory.webdjango.views.ThreadDBCloseMiddleware",
     # WhiteNoise returns blocking FileResponses; wrap them before the ASGI handler
     # maps a sync iterator and warns. Must sit outside WhiteNoise (before it here).

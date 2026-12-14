@@ -14,7 +14,9 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import schedules as schedule_store
 from .autonomy import POLICY_GATE_TYPES, default_auto_approve
 from .intake import DEFAULT_KINDS as INTAKE_DEFAULT_KINDS, IntakePolicy
 from .models import (
@@ -25,6 +27,7 @@ from .models import (
     NodeRole,
 )
 from .repin import DEFAULT_REPIN_LIMITS, REPIN_LIMIT_ENV, REPIN_LIMIT_KEYS, RepinLimits
+from .schedules import ScheduleError, TaskSchedule
 
 _NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _HOST_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]+$")
@@ -46,11 +49,16 @@ OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
     "watch": (0.50, 600),
     "resolver": (2.0, 2400),
     "resolver_review": (2.0, 2400),
+    # One bounded read-only review turn over one Discovery card.
+    "discovery_review": (0.50, 600),
 }
 # Stages whose default model role differs from omp.default_model.  The reviewer
 # must never resolve to the resolver's own model, or a same-model review could
 # not be told apart from an independent one.
-_STAGE_MODEL_DEFAULTS: dict[str, str] = {"resolver_review": "@plan"}
+_STAGE_MODEL_DEFAULTS: dict[str, str] = {
+    "resolver_review": "@plan",
+    "discovery_review": "@task",
+}
 
 _APP_TOP_KEYS = frozenset(
     {
@@ -68,27 +76,42 @@ _APP_TOP_KEYS = frozenset(
         "gc",
         "watch",
         "repo_sync",
+        "registry_sync",
     }
 )
-_BUDGET_KEYS = frozenset({"item_allowed_h", "item_allowed_usd"})
+_BUDGET_KEYS = frozenset({"file", "item_allowed_h", "item_allowed_usd"})
 _RESOLVER_KEYS = frozenset(
     {
         "turn_cost_usd",
         "turn_time_s",
-        "turn_start",
-        "turn_growth",
-        "turn_cap",
         "grace_s",
         "stuck_s",
         "repeat_n",
     }
 )
-_GATES_KEYS = frozenset({"auto_approve"})
+_GATES_KEYS = frozenset(
+    {
+        "auto_approve",
+        "technical_self_resolve",
+        "technical_max_self_repairs",
+        "technical_park_on_exhaustion",
+    }
+)
 _WATCH_KEYS = frozenset(
-    {"shared_checkout_path", "boot_silence_s", "decisions", "gap_drain_alert_s"}
+    {
+        "auto_repair",
+        "shared_checkout_path",
+        "boot_silence_s",
+        "absence_grace_s",
+        "decisions",
+        "gap_drain_alert_s",
+    }
 )
 _WATCH_DECISION_KEYS = frozenset({"timeout_s", "budget_usd", "pass_budget_usd"})
 _REPO_SYNC_KEYS = frozenset({"enabled", "path", "remote", "branch"})
+_REGISTRY_SYNC_KEYS = frozenset({"enabled", "registries", "branch", "interval_s"})
+# A registry name is a directory component under sparkrun's cache, never a path.
+_REGISTRY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _SELF_DEPLOY_KEYS = frozenset(
     {"enabled", "interval_s", "retry_after_s", "max_attempts_per_head", "deploy_script"}
 )
@@ -127,7 +150,7 @@ _TROUBLESHOOTING_KEYS = frozenset(
         "dispatcher",
     }
 )
-_SERVER_KEYS = frozenset({"host", "port"})
+_SERVER_KEYS = frozenset({"host", "port", "health_cache_s"})
 _PATHS_KEYS = frozenset({"repo_dir", "state_dir"})
 _OMP_KEYS = frozenset({"binary", "default_model", "stages"})
 _OMP_STAGE_KEYS = frozenset({"model", "max_cost_usd", "max_time_s"})
@@ -138,6 +161,8 @@ _SCHEDULER_KEYS = frozenset(
         "poll_interval_s",
         "fleet_probe_ttl_s",
         "discovery_interval_s",
+        "time_zone",
+        "tasks",
         "max_parallel_runs",
         "pool_capacity",
         "merge_lane_cap",
@@ -220,6 +245,9 @@ def default_state_dir() -> Path:
 class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8420
+    # Accepted but ignored: the background supervisor publishes a health
+    # snapshot each tick; requests always serve it and ?fresh=1 forces a sweep.
+    health_cache_s: float = 5.0
 
 
 @dataclass(frozen=True)
@@ -280,12 +308,13 @@ class ResumeGrantConfig:
 
 @dataclass(frozen=True)
 class SelfDeployConfig:
-    """``[scheduler.self_deploy]``: update and restart while the queue is paused.
+    """``[scheduler.self_deploy]``: update and restart a paused or idle queue.
 
-    ``enabled`` defaults on because the owner asked for the behaviour: a paused
-    queue with a pending update must not need a person to deploy it. The script
-    is resolved against the running checkout's ``autofactory/`` project when
-    relative; the drain, backup, restart and pause rules stay in that script.
+    ``enabled`` defaults on because the owner asked for the behaviour: a pending
+    update must not need a person to deploy it, whether the queue is paused or
+    simply has no live stage run. The script is resolved against the running
+    checkout's ``autofactory/`` project when relative; the drain, backup,
+    restart and pause rules stay in that script.
     """
 
     enabled: bool = True
@@ -308,6 +337,10 @@ class SchedulerConfig:
     poll_interval_s: float = 10.0
     fleet_probe_ttl_s: float = 20.0
     discovery_interval_s: float = 21600.0
+    # Fixed-hour schedules and ``Run now`` render in this zone; validated at load.
+    time_zone: str = "America/Detroit"
+    # The ``[scheduler.tasks.<name>]`` layer, already merged with schedules.toml.
+    tasks: dict[str, TaskSchedule] = field(default_factory=dict)
     max_parallel_runs: int = 4
     # The worker pool is created at this size; live caps may rise to it without
     # a restart. Raising it is a config edit plus daemon restart.
@@ -420,24 +453,27 @@ class GatesConfig:
     """
 
     auto_approve: dict[str, bool] = field(default_factory=default_auto_approve)
+    technical_self_resolve: bool = True
+    technical_max_self_repairs: int = 3
+    technical_park_on_exhaustion: bool = True
 
 
 @dataclass(frozen=True)
 class BudgetConfig:
-    """Fallback item allowance when ``spend-budget.json`` carries no ``item_default_budget``."""
+    """Seeds for the live budget document, read once when it is first created."""
 
+    # Empty means ``budget.json`` under ``paths.state_dir``.
+    file: str = ""
     item_allowed_h: float = DEFAULT_ITEM_BUDGET_H
     item_allowed_usd: float = DEFAULT_ITEM_BUDGET_USD
 
 
 @dataclass(frozen=True)
 class ResolverConfig:
-    """Fixed per-turn ceilings, the growing turn allowance, and trigger timings."""
+    """Fallback per-turn ceilings and trigger timings; the budget store wins."""
+
     turn_cost_usd: float = 5.0
     turn_time_s: int = 4 * 3600
-    turn_start: int = 20
-    turn_growth: float = 1.5
-    turn_cap: int = 200
     grace_s: float = 900.0
     stuck_s: float = 3600.0
     repeat_n: int = 3
@@ -475,6 +511,9 @@ class WatchDecisionsConfig:
 class WatchConfig:
     """The shared operator clone the off-main detector watches."""
 
+    # Deterministic class repairs run inside the watch timer; model decisions
+    # stay explicit (never in CANDIDATE_REPAIRS).
+    auto_repair: bool = True
     shared_checkout_path: Path = field(
         default_factory=lambda: Path("~/src/sparkrun-recipe-registry").expanduser()
     )
@@ -482,6 +521,9 @@ class WatchConfig:
     # calls it stalled. 150 s is the longest silent stretch across the 46 boots
     # that reached healthy (2026-11-03, every watchdog receipt on the head).
     boot_silence_s: float = 150.0
+    # A run whose container was never seen is not dead on absent scans; past
+    # this much running time the absence becomes a warning finding instead.
+    absence_grace_s: float = 900.0
     decisions: WatchDecisionsConfig = field(default_factory=WatchDecisionsConfig)
     # A gap closing while a loaned job drains is informational; only past this
     # generous bound (six hours) does the drain become a warning.
@@ -504,6 +546,22 @@ class RepoSyncConfig:
 
 
 @dataclass(frozen=True)
+class RegistrySyncConfig:
+    """Keeping the configured registry clones current (``registry_sync``).
+
+    ``registries`` is the list every launch host keeps warm.  Names are validated
+    here; existence is proven per target at sync time, because the head's
+    ``registries.yaml`` is remote.  ``enabled`` is the host opt-in and is
+    re-applied to the task row at every daemon start.
+    """
+
+    enabled: bool = True
+    registries: tuple[str, ...] = ("littlecedar",)
+    branch: str = "main"
+    interval_s: int = 600
+
+
+@dataclass(frozen=True)
 class AppConfig:
     server: ServerConfig
     paths: PathsConfig
@@ -520,6 +578,7 @@ class AppConfig:
     gc: GcConfig = field(default_factory=GcConfig)
     watch: WatchConfig = field(default_factory=WatchConfig)
     repo_sync: RepoSyncConfig = field(default_factory=RepoSyncConfig)
+    registry_sync: RegistrySyncConfig = field(default_factory=RegistrySyncConfig)
 
 
 @dataclass(frozen=True)
@@ -882,6 +941,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
             _optional_str(server_tbl, "host", "127.0.0.1", "server"), "server.host"
         ),
         port=_optional_int(server_tbl, "port", 8420, "server", min_value=1, max_value=65535),
+        health_cache_s=_optional_float(
+            server_tbl, "health_cache_s", 5.0, "server", min_value=0.0
+        ),
     )
 
     paths_tbl = _require_table(data, "paths", "paths")
@@ -994,7 +1056,27 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
 
     grant_tbl = _optional_table(sched_tbl, "resume_grant", "scheduler.resume_grant")
     _check_keys(grant_tbl, {"ttl_s"}, "scheduler.resume_grant")
+    zone_name = _optional_str(sched_tbl, "time_zone", "America/Detroit", "scheduler")
+    try:
+        ZoneInfo(zone_name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ConfigError(f"scheduler.time_zone is not a known IANA zone: {zone_name!r}") from exc
+    from .scheduled import TASK_SPECS
+
+    try:
+        baseline = schedule_store.parse_layer(
+            _optional_table(sched_tbl, "tasks", "scheduler.tasks"),
+            known=TASK_SPECS,
+            label="scheduler.tasks",
+        )
+        overrides = schedule_store.read_document(
+            resolved.parent / schedule_store.FILE_NAME, known=TASK_SPECS
+        )
+    except ScheduleError as exc:
+        raise ConfigError(str(exc)) from exc
     scheduler = SchedulerConfig(
+        time_zone=zone_name,
+        tasks=schedule_store.merge([baseline, overrides]),
         poll_interval_s=_optional_float(
             sched_tbl, "poll_interval_s", 10.0, "scheduler", strictly_positive=True
         ),
@@ -1173,11 +1255,23 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         gate_type: _optional_bool(auto_tbl, gate_type, True, "gates.auto_approve")
         for gate_type in POLICY_GATE_TYPES
     }
-    gates_config = GatesConfig(auto_approve=auto_approve)
+    gates_config = GatesConfig(
+        auto_approve=auto_approve,
+        technical_self_resolve=_optional_bool(
+            gates_tbl, "technical_self_resolve", True, "gates"
+        ),
+        technical_max_self_repairs=_optional_int(
+            gates_tbl, "technical_max_self_repairs", 3, "gates", min_value=1
+        ),
+        technical_park_on_exhaustion=_optional_bool(
+            gates_tbl, "technical_park_on_exhaustion", True, "gates"
+        ),
+    )
 
     budget_tbl = _optional_table(data, "budget", "budget")
     _check_keys(budget_tbl, _BUDGET_KEYS, "budget")
     budget_config = BudgetConfig(
+        file=_optional_str(budget_tbl, "file", "", "budget"),
         item_allowed_h=_optional_float(
             budget_tbl,
             "item_allowed_h",
@@ -1202,15 +1296,6 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
         turn_time_s=_optional_int(
             resolver_tbl, "turn_time_s", 4 * 3600, "resolver", min_value=1
-        ),
-        turn_start=_optional_int(
-            resolver_tbl, "turn_start", 20, "resolver", min_value=1
-        ),
-        turn_growth=_optional_float(
-            resolver_tbl, "turn_growth", 1.5, "resolver", strictly_positive=True
-        ),
-        turn_cap=_optional_int(
-            resolver_tbl, "turn_cap", 200, "resolver", min_value=1
         ),
         grace_s=_optional_float(resolver_tbl, "grace_s", 900.0, "resolver", min_value=0.0),
         stuck_s=_optional_float(
@@ -1262,6 +1347,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         pass_budget_usd=pass_budget,
     )
     watch_config = WatchConfig(
+        auto_repair=_optional_bool(watch_tbl, "auto_repair", True, "watch"),
         shared_checkout_path=Path(
             _optional_str(
                 watch_tbl,
@@ -1272,6 +1358,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ).expanduser().resolve(strict=False),
         boot_silence_s=_optional_float(
             watch_tbl, "boot_silence_s", 150.0, "watch", min_value=1.0
+        ),
+        absence_grace_s=_optional_float(
+            watch_tbl, "absence_grace_s", 900.0, "watch", min_value=1.0
         ),
         decisions=watch_decisions,
         gap_drain_alert_s=_optional_float(
@@ -1304,6 +1393,37 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
     if repo_sync_config.enabled and repo_sync_path is None:
         raise ConfigError("repo_sync.enabled requires repo_sync.path")
 
+    registry_sync_tbl = _optional_table(data, "registry_sync", "registry_sync")
+    _check_keys(registry_sync_tbl, _REGISTRY_SYNC_KEYS, "registry_sync")
+    raw_registries = registry_sync_tbl.get("registries")
+    registries: tuple[str, ...] = ("littlecedar",)
+    if raw_registries is not None:
+        if not isinstance(raw_registries, list) or not raw_registries:
+            raise ConfigError(
+                "registry_sync.registries must be a non-empty list of registry names"
+            )
+        ordered: list[str] = []
+        for raw in raw_registries:
+            name = raw.strip() if isinstance(raw, str) else ""
+            if not name or not _REGISTRY_NAME_RE.fullmatch(name):
+                raise ConfigError(
+                    f"registry_sync.registries: {raw!r} is not a registry name"
+                )
+            if name not in ordered:
+                ordered.append(name)
+        registries = tuple(ordered)
+    registry_sync_config = RegistrySyncConfig(
+        enabled=_optional_bool(registry_sync_tbl, "enabled", True, "registry_sync"),
+        registries=registries,
+        branch=_validate_git_name(
+            _optional_str(registry_sync_tbl, "branch", "main", "registry_sync"),
+            "registry_sync.branch",
+        ),
+        interval_s=_optional_int(
+            registry_sync_tbl, "interval_s", 600, "registry_sync", min_value=60
+        ),
+    )
+
     return AppConfig(
         server=server,
         paths=paths,
@@ -1320,6 +1440,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         gc=gc_config,
         watch=watch_config,
         repo_sync=repo_sync_config,
+        registry_sync=registry_sync_config,
     )
 
 

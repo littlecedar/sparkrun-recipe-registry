@@ -8,7 +8,7 @@ Stdlib-only, like the rest of tests/ and tools/ (AGENTS.md).
 What this guards
 ----------------
 The plugin is the adapter between sparkrun's benchmark scheduler and
-``tools/pooling-bench.py``, the pooling lanes' instrument.  Three things in it
+``plugins/tools/pooling-bench.py``, the pooling lanes' instrument.  Three things in it
 can break *silently*, so each has a negative control here:
 
 * **The cell identity.**  ``task_coverage_key`` and
@@ -37,17 +37,19 @@ import hashlib
 import http.server
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import types
 import unittest
+import uuid
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_PATH = REPO_ROOT / "plugins" / "pooling_bench_framework.py"
-INSTRUMENT = REPO_ROOT / "tools" / "pooling-bench.py"
+INSTRUMENT = REPO_ROOT / "plugins" / "tools" / "pooling-bench.py"
 
 try:  # a sparkrun install may or may not be present; both must work
     import sparkrun.benchmarking.base  # noqa: F401
@@ -426,6 +428,74 @@ class PluginSurfaceTest(unittest.TestCase):
         import sparkrun.benchmarking.base as real_base
 
         self.assertTrue(issubclass(PLUGIN.PoolingBenchFramework, real_base.BenchmarkingPlugin))
+
+
+class ManagedPayloadTest(unittest.TestCase):
+    """A ``sparkrun plugins add`` payload copies only ``plugins/`` (plugin_store.py:222-224)."""
+
+    def _payload(self, tmpdir: str, *, with_tools: bool) -> Path:
+        """Build ``payload/<module>/`` exactly as the engine's copytree leaves it."""
+        payload = Path(tmpdir) / "payload" / "sparkrun_recipe_registry_plugins"
+        payload.mkdir(parents=True)
+        shutil.copy2(PLUGIN_PATH, payload / PLUGIN_PATH.name)
+        if with_tools:
+            shutil.copytree(
+                REPO_ROOT / "plugins" / "tools",
+                payload / "tools",
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+        return payload
+
+    def _load(self, path: Path):
+        name = f"_managed_{path.stem.replace('-', '_')}_{uuid.uuid4().hex}"
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+    def test_full_payload_runs_the_shipped_instrument(self):
+        """Both files ship, resolve package-first, and run from the payload in place."""
+        with tempfile.TemporaryDirectory() as td:
+            payload = self._payload(td, with_tools=True)
+            fw_mod = self._load(payload / "pooling_bench_framework.py")
+            fw = fw_mod.PoolingBenchFramework()
+            instrument = payload / "tools" / "pooling-bench.py"
+            self.assertEqual(fw_mod.INSTRUMENT, instrument)
+            self.assertEqual(fw.check_prerequisites(), [])
+            cmd = fw.build_benchmark_command(
+                "http://node:8010/v1",
+                "Qwen/Qwen3-VL-Embedding-2B",
+                {"kind": "embed", "concurrency": [1], "requests": 3},
+                result_file="/tmp/r.json",
+            )
+            self.assertEqual(cmd[:2], [sys.executable, str(instrument)])
+            proc = subprocess.run(
+                [sys.executable, str(instrument), "--help"], capture_output=True, text=True, timeout=60, check=False
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            # synthetic_png.py has to ship too: image-bearing score traffic needs it.
+            bench = self._load(instrument)
+            self.assertTrue(bench._synthetic_image_url(8, 8, "a").startswith("data:image/png;base64,"))
+
+    def test_trimmed_payload_refuses_by_name(self):
+        """A payload without tools/ must fail the prerequisite gate, never a traceback."""
+        with tempfile.TemporaryDirectory() as td:
+            payload = self._payload(td, with_tools=False)
+            fw_mod = self._load(payload / "pooling_bench_framework.py")
+            fw = fw_mod.PoolingBenchFramework()
+            launched = []
+            with self.assertRaises(fw_mod.BenchmarkError) as caught:
+                # The engine's order (api/_benchmark.py): prerequisites, then command.
+                missing = fw.check_prerequisites()
+                if missing:
+                    raise fw_mod.BenchmarkError("; ".join(missing))
+                launched.append(fw.build_benchmark_command("http://h:1/v1", "m", {"kind": "embed"}))
+            self.assertEqual(launched, [])
+            message = str(caught.exception)
+            self.assertIn(str(payload / "tools" / "pooling-bench.py"), message)
+            self.assertIn("pooling-bench.py", message)
+            self.assertIn("uv pip install -e <clone>/plugins", message)
 
 
 if __name__ == "__main__":

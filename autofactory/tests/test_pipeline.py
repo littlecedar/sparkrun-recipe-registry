@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 import urllib.error
 
-from autofactory import autonomy
+from autofactory.autonomy import GATE_BYPASS_EVENT
 from autofactory.db import FactoryDB
 from autofactory.executor import (
     ExecutionResult,
@@ -47,7 +47,7 @@ from autofactory.pipeline.inclusion import (
     run_inclusion_assessment,
 )
 from autofactory.pipeline.perf import run_perf_stage
-from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
+from autofactory.pipeline.preprod import AssetCheckResult, _split_payload_mods, run_preprod_stage
 from autofactory.ssh import SSHResult
 from autofactory.workspace import WorkspaceError, ensure_model_revision
 from tests.support import FakeSSHTransport, make_test_fleet_config
@@ -66,12 +66,17 @@ def _beegfs_snapshot_handler(status: str, *, detail: str = ""):
     return _handle
 
 
-def _make_scripted_omp(path: Path, response_obj: dict, *, write_recipe: tuple[str, str] | None = None) -> Path:
+def _make_scripted_omp(
+    path: Path,
+    response_obj: dict,
+    *,
+    write_recipe: tuple[str, str] | None = None,
+    write_files: tuple[tuple[str, str], ...] = (),
+) -> Path:
     ev = json.dumps({"type": "result", "text": json.dumps(response_obj), "usage": {"input_tokens": 50, "output_tokens": 25, "cost_usd": 0.01}})
     write_snippet = ""
-    if write_recipe is not None:
-        rel, body = write_recipe
-        write_snippet = (
+    for rel, body in (*((write_recipe,) if write_recipe else ()), *write_files):
+        write_snippet += (
             f'mkdir -p "$(dirname "{rel}")"\n'
             f"cat <<'EOF' > \"{rel}\"\n{body}\nEOF\n"
         )
@@ -83,6 +88,48 @@ def _make_scripted_omp(path: Path, response_obj: dict, *, write_recipe: tuple[st
     )
     path.chmod(0o755)
     return path
+
+
+class PreprodSplitPayloadModsTests(unittest.TestCase):
+    """A payload mod entry maps onto the declared directory sparkrun mounts."""
+
+    DECLARED = ("recipes/qwen4/mods/patch",)
+
+    def test_preprod_payload_mod_exact_directory_is_accepted(self) -> None:
+        self.assertEqual(
+            _split_payload_mods(self.DECLARED, self.DECLARED),
+            (self.DECLARED, ()),
+        )
+
+    def test_preprod_payload_mod_file_beneath_declared_directory(self) -> None:
+        accepted, phantom = _split_payload_mods(
+            (
+                "recipes/qwen4/mods/patch/run.sh",
+                "recipes/qwen4/mods/patch/serve.py",
+                "recipes/qwen4/mods/patch",
+            ),
+            self.DECLARED,
+        )
+        self.assertEqual(accepted, self.DECLARED)
+        self.assertEqual(phantom, ())
+
+    def test_preprod_payload_mod_unrelated_file_is_phantom(self) -> None:
+        accepted, phantom = _split_payload_mods(
+            ("recipes/qwen4/mods/ghost/run.sh",), self.DECLARED
+        )
+        self.assertEqual(accepted, ())
+        self.assertEqual(phantom, ("recipes/qwen4/mods/ghost/run.sh",))
+
+    def test_preprod_payload_mod_traversal_is_phantom(self) -> None:
+        for raw in (
+            "recipes/qwen4/mods/patch/../../other/run.sh",
+            "../recipes/qwen4/mods/patch/run.sh",
+            "/recipes/qwen4/mods/patch",
+        ):
+            with self.subTest(raw=raw):
+                accepted, phantom = _split_payload_mods((raw,), self.DECLARED)
+                self.assertEqual(accepted, ())
+                self.assertEqual(len(phantom), 1)
 
 
 class EnsureModelRevisionTests(unittest.TestCase):
@@ -159,7 +206,14 @@ class PipelineStagesTests(unittest.TestCase):
                     "candidates": [
                         {"title": "Dup Repo", "kind": "model", "model_repo": "org/already-shipped", "rationale": "dup"},
                         {"title": "Dup DB", "kind": "model", "model_repo": "org/in-db", "rationale": "dup"},
-                        {"title": "Fresh Model", "kind": "model", "model_repo": "org/fresh-nvfp4", "rationale": "new"},
+                        {
+                            "title": "Fresh Model",
+                            "kind": "model",
+                            "model_repo": "org/fresh-nvfp4",
+                            "rationale": "NVFP4 weights fit one DGX Spark",
+                            "source_urls": ["https://huggingface.co/org/fresh-nvfp4"],
+                            "license": "apache-2.0",
+                        },
                     ]
                 },
             )
@@ -281,7 +335,10 @@ class PipelineStagesTests(unittest.TestCase):
                 "kind": "model",
                 "model_repo": "Qwen/Qwen4-35B-A3B",
                 "model_revision": "",
-                "rationale": "already shipped",
+                "rationale": "NVFP4 weights of the shipped model",
+                "source_urls": ["https://huggingface.co/Qwen/Qwen4-35B-A3B"],
+                "license": "apache-2.0",
+                "quantization": "nvfp4",
             }
             omp_bin = _make_scripted_omp(root / "omp-disc", {"candidates": [candidate]})
             lines: list[str] = []
@@ -330,7 +387,9 @@ class PipelineStagesTests(unittest.TestCase):
                 "kind": "model",
                 "model_repo": "org/retired-model",
                 "model_revision": "",
-                "rationale": "revival",
+                "rationale": "NVFP4 weights fit one DGX Spark",
+                "source_urls": ["https://huggingface.co/org/retired-model"],
+                "license": "apache-2.0",
             }
             omp_bin = _make_scripted_omp(root / "omp-disc", {"candidates": [candidate]})
             res = run_discovery_sweep(
@@ -360,7 +419,9 @@ class PipelineStagesTests(unittest.TestCase):
                 "model_revision": "",
                 "quantization": "nvfp4",
                 "why_not_duplicate": "NVFP4 quantization; the shipped arm is BF16.",
-                "rationale": "new quant",
+                "rationale": "NVFP4 weights fit one DGX Spark",
+                "source_urls": ["https://huggingface.co/org/Qwen4-35B-A3B-NVFP4"],
+                "license": "apache-2.0",
             }
             bare = {
                 "title": "Qwen4 35B A3B NVFP4 (mirror)",
@@ -644,7 +705,10 @@ class PipelineStagesTests(unittest.TestCase):
         item = self.db.create_item(
             kind=ItemKind.REPIN,
             title="Repin sglang image",
-            spec={"repin": {"pin": {"field": "container", "from": old_ref, "to": new_ref}}},
+            spec={"repin": {
+                "pin": {"field": "container", "from": old_ref, "to": new_ref},
+                "trigger": {"kind": "improvement", "ref": "receipt", "reason": "paired win"},
+            }},
             stage=Stage.FIT_ASSESSMENT,
             status=ItemStatus.RUNNING,
         )
@@ -958,6 +1022,68 @@ class PipelineStagesTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("[mod-not-referenced]", result.error)
         self.assertIn("recipes/qwen4/mods/ghost", result.error)
+        runs = self.db.list_stage_runs(item_id=item.id, stage=Stage.PRE_PRODUCTION)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0].status, "failed")
+        self.assertEqual(runs[0].error_class, "validation_failed")
+        self.assertIn("mod-not-referenced", runs[0].error_detail)
+
+    def test_preprod_accepts_a_payload_file_under_a_declared_mod(self) -> None:
+        """run-94a3982ccfa7: files under the declared mod are that mod, not phantoms."""
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Mod File Payload",
+            model_repo="org/expected-model",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            rel = "recipes/qwen4/mod-arm.yaml"
+            omp_bin = _make_scripted_omp(
+                root / "omp-mod-file",
+                {
+                    "recipe_path": rel,
+                    "mod_paths": [
+                        "recipes/qwen4/mods/patch/run.sh",
+                        "recipes/qwen4/mods/patch/serve.py",
+                    ],
+                    "model_repo": "org/expected-model",
+                    "model_revision": "a" * 40,
+                    "notes": "named the files beneath the declared mod",
+                },
+                write_recipe=(
+                    rel,
+                    "model: org/expected-model\n"
+                    "model_revision: " + "a" * 40 + "\n"
+                    "runtime: sglang\n"
+                    'mods:\n  - "mods/patch"\n',
+                ),
+                write_files=(
+                    ("recipes/qwen4/mods/patch/run.sh", "set -euo pipefail\ntrue\n"),
+                    ("recipes/qwen4/mods/patch/serve.py", "print('ok')\n"),
+                ),
+            )
+            result = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+            )
+            current = self.db.get_item(item.id)
+            assert current is not None
+        self.assertNotIn("[mod-not-referenced]", result.error or "")
+        self.assertTrue(result.ok, result.detail or result.error)
+        self.assertEqual(current.spec.get("mod_paths"), ["recipes/qwen4/mods/patch"])
 
     def test_preprod_head_probe_missing_checkpoint_opens_download_gate(self) -> None:
         """fit.needs_download=False must not be trusted when the head snapshot is absent."""
@@ -1029,6 +1155,173 @@ class PipelineStagesTests(unittest.TestCase):
                     asset_checker=checker,
                 )
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
+    def test_preprod_blank_repin_card_persists_the_pin_and_downloads_it(self) -> None:
+        """A re-pin card with blank model fields still gates and downloads its new pin."""
+        from autofactory.runtime import make_head_asset_acquirer, make_head_asset_checker
+
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        ssh.add_handler(
+            _beegfs_snapshot_handler("missing", detail="snapshot directory absent")
+        )
+        old = "92741c5b07d085ff840e26fea8ce43110b87852f"
+        new = "0a1604157a6c659480e779361a61f809451d0d49"
+        item = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="Re-pin blank card",
+            target_lane="qwen4",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            recipe_path="recipes/qwen4/repin-arm.yaml",
+            spec={
+                "updates": {
+                    "deterministic": {
+                        "proposed_change": {
+                            "field": "model",
+                            "from": old,
+                            "to": new,
+                        }
+                    }
+                }
+            },
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            recipe = root / item.recipe_path
+            recipe.parent.mkdir(parents=True)
+            recipe.write_text(
+                f"model: gradium/phonon-31m-en\nmodel_revision: {old}\n",
+                encoding="utf-8",
+            )
+            cfg = SimpleNamespace(
+                fleet=fleet,
+                app=SimpleNamespace(paths=SimpleNamespace(repo_dir=str(root))),
+            )
+            checker = make_head_asset_checker(cfg, ssh)
+            res = run_preprod_stage(
+                self.db,
+                mock.Mock(),
+                item,
+                source_repo=root / "missing-src",
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                asset_checker=checker,
+            )
+            self.assertTrue(res.ok)
+            assert res.gate is not None
+            self.assertEqual(res.gate.gate_type, GateType.ASSET_ACQUISITION)
+            current = self.db.get_item(item.id)
+            self.assertEqual(current.model_repo, "gradium/phonon-31m-en")
+            self.assertEqual(current.model_revision, new)
+            self.assertEqual(res.gate.details["model_repo"], "gradium/phonon-31m-en")
+            downloads = [
+                requirement
+                for requirement in res.gate.details["requirements"]
+                if requirement["kind"] == "download"
+            ]
+            self.assertEqual(len(downloads), 1)
+            self.assertIn(f"gradium/phonon-31m-en@{new}", downloads[0]["summary"])
+
+            class _RecordingTransport:
+                def __init__(self) -> None:
+                    self.commands: list[str] = []
+
+                def run_head(self, command: str, timeout: float | None = None):
+                    self.commands.append(command)
+                    return SimpleNamespace(
+                        ok=True,
+                        returncode=0,
+                        stderr="",
+                        stdout="",
+                        transport_error="",
+                    )
+
+            recorder = _RecordingTransport()
+            acquirer = make_head_asset_acquirer(cfg, recorder)
+            acquirer(current, checker(current))
+            self.assertEqual(len(recorder.commands), 1)
+            self.assertIn("hf download gradium/phonon-31m-en", recorder.commands[0])
+            self.assertIn(f"--revision {new}", recorder.commands[0])
+
+    def test_preprod_repairs_a_populated_colon_selector_row(self) -> None:
+        """A persisted llama.cpp `repo:tier` selector self-heals to the bare HF id."""
+        from autofactory.runtime import make_head_asset_acquirer, make_head_asset_checker
+
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        ssh.add_handler(
+            _beegfs_snapshot_handler("missing", detail="snapshot directory absent")
+        )
+        revision = "ca34079a45aac40475cd1b1fcd3e68797f2b094f"
+        item = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="Re-pin selector row",
+            target_lane="cybersec",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            recipe_path="recipes/cybersec/selector-arm.yaml",
+            model_repo="Org/Name:Mix-15.7G",
+            model_revision=revision,
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            recipe = root / item.recipe_path
+            recipe.parent.mkdir(parents=True)
+            recipe.write_text(
+                f"model: Org/Name:Mix-15.7G\nmodel_revision: {revision}\n",
+                encoding="utf-8",
+            )
+            cfg = SimpleNamespace(
+                fleet=fleet,
+                app=SimpleNamespace(paths=SimpleNamespace(repo_dir=str(root))),
+            )
+            checker = make_head_asset_checker(cfg, ssh)
+            current = self.db.get_item(item.id)
+            info = checker(current)
+            self.assertEqual(info.details["model_repo"], "Org/Name")
+            self.assertTrue(
+                info.details["snapshot_path"].endswith(
+                    f"models--Org--Name/snapshots/{revision}"
+                )
+            )
+            res = run_preprod_stage(
+                self.db,
+                mock.Mock(),
+                current,
+                source_repo=root / "missing-src",
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                asset_checker=checker,
+            )
+            self.assertTrue(res.ok)
+            current = self.db.get_item(item.id)
+            self.assertEqual(current.model_repo, "Org/Name")
+            self.assertEqual(current.model_revision, revision)
+
+            class _RecordingTransport:
+                def __init__(self) -> None:
+                    self.commands: list[str] = []
+
+                def run_head(self, command: str, timeout: float | None = None):
+                    self.commands.append(command)
+                    return SimpleNamespace(
+                        ok=True,
+                        returncode=0,
+                        stderr="",
+                        stdout="",
+                        transport_error="",
+                    )
+
+            recorder = _RecordingTransport()
+            acquirer = make_head_asset_acquirer(cfg, recorder)
+            acquirer(current, checker(current))
+            self.assertEqual(len(recorder.commands), 1)
+            self.assertIn("hf download Org/Name", recorder.commands[0])
+            self.assertIn(f"--revision {revision}", recorder.commands[0])
+            self.assertNotIn("Org/Name:", recorder.commands[0])
 
     def test_preprod_asset_gate_and_identical_error_streak_to_failure_triage(self) -> None:
         """Negative control: asset_acquisition gate pauses before download; identical validation errors open failure_triage."""
@@ -1196,6 +1489,137 @@ class PipelineStagesTests(unittest.TestCase):
                 "Ship recipes/qwen4/fast-arm.yaml to qwen4 README",
             )
 
+    def test_inclusion_repin_card_with_no_own_receipt_is_never_borrowed(self) -> None:
+        """No card inherits another card's measurement: zero receipts is an evidence gap."""
+        old_pin, new_pin = "b" * 40, "c" * 40
+        throughput = {
+            "ok": True,
+            "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 95.0, "decode_measurable": True}],
+        }
+        owner = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="Owner re-pin",
+            model_repo="org/fast-nvfp4",
+            model_revision=new_pin,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/fast-arm.yaml",
+            spec={
+                "updates": {
+                    "deterministic": {
+                        "proposed_change": {"field": "model_revision", "from": old_pin, "to": new_pin}
+                    }
+                }
+            },
+        )
+        for receipt_id, revision in (("rcpt-linked-old", old_pin), ("rcpt-linked-new", new_pin)):
+            self.db.create_receipt(
+                item_id=owner.id,
+                receipt_id=receipt_id,
+                recipe_path="recipes/qwen4/fast-arm.yaml",
+                hosts=("node-31",),
+                boot_verdict="healthy",
+                oom_verdict="clean",
+                measured=True,
+                model_revision=revision,
+                throughput=throughput,
+                receipt_dir=f"/tmp/{receipt_id}",
+            )
+        payload = {
+            "recommendation": "ship",
+            "target_lane": "qwen4",
+            "readme_row_md": "| `recipes/qwen4/fast-arm.yaml` | Fast Model | 95.0 t/s |",
+            "readme_flags": ["fast"],
+            "footnote_md": "- `fast-arm`: 95.0 t/s C1 decode.",
+            "attic_reason": "",
+            "summary": "Beats baseline by 15%.",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _bare, src = _init_bare_and_source(root)
+            omp_bin = _make_scripted_omp(root / "omp-linked", payload)
+            card = self.db.create_item(
+                kind=ItemKind.REPIN,
+                title="Linked re-pin",
+                model_repo="org/fast-nvfp4",
+                model_revision=new_pin,
+                target_lane="qwen4",
+                recipe_path="recipes/qwen4/fast-arm.yaml",
+                stage=Stage.INCLUSION_ASSESSMENT,
+                status=ItemStatus.RUNNING,
+                spec={
+                    "updates": {
+                        "deterministic": {
+                            "proposed_change": {"field": "model_revision", "from": old_pin, "to": new_pin}
+                        }
+                    },
+                    "repin": {
+                        "group": {
+                            "owner": owner.id,
+                            "pin": {"field": "model_revision", "from": old_pin, "to": new_pin},
+                        }
+                    },
+                },
+            )
+            self.assertEqual(self.db.list_receipts(item_id=card.id), [])
+            res = run_inclusion_assessment(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                card,
+                repo_dir=src,
+                transcript_dir=root / "t",
+            )
+            # No card borrows another card's receipts: a grouped card with no
+            # boot of its own is an evidence gap, not a measurement.
+            self.assertFalse(res.ok)
+            assert res.gate is not None
+            self.assertEqual(res.gate.gate_type, GateType.FAILURE_TRIAGE)
+            self.assertEqual(res.error, "no receipts")
+            self.assertIn("zero receipts", res.gate.summary)
+
+    def test_inclusion_ship_with_auto_approved_event_and_no_gate_row(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Re-pin stub snapshot",
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/fast-arm.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            inclusion={
+                "readme_row_md": "| `recipes/qwen4/fast-arm.yaml` | Re-pin |",
+                "footnote_md": "- `fast-arm`: re-pinned.",
+            },
+        )
+        self.db.append_event(
+            "item",
+            item.id,
+            GATE_BYPASS_EVENT,
+            actor="autonomy",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "recommendation": "ship",
+                "details": {"recommendation": "ship"},
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, _src = _init_bare_and_source(root)
+            fake_gh = _write_fake_gh(root / "fake-gh")
+            res = apply_inclusion_decision(
+                self.db,
+                item,
+                decision="ship",
+                source_repo=bare,
+                workspaces_root=root / "ws-inc",
+                gh_bin=str(fake_gh),
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(res.item.stage, Stage.DONE)
+            self.assertEqual(res.item.status, ItemStatus.DONE)
+            self.assertEqual(res.item.pr_url, "https://github.com/example/repo/pull/42")
+            self.assertEqual(
+                [r for r in self.db.list_reclaims() if r.item_id == item.id], []
+            )
+
     def test_inclusion_ship_without_approved_gate_records_reclaim(self) -> None:
         old_pin = "ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-3c64a58-cu135"
         new_pin = "ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-4d75b69-cu135"
@@ -1210,7 +1634,7 @@ class PipelineStagesTests(unittest.TestCase):
         event = self.db.append_event(
             "item",
             item.id,
-            autonomy.GATE_BYPASS_EVENT,
+            GATE_BYPASS_EVENT,
             actor="autonomy",
             payload={
                 "gate_type": GateType.SHIP_OR_RETIRE.value,
@@ -1254,6 +1678,110 @@ class PipelineStagesTests(unittest.TestCase):
         self.assertEqual(reclaims[0].old_value, old_pin)
         self.assertEqual(reclaims[0].new_value, new_pin)
 
+
+    def test_inclusion_ship_records_reclaim_from_auto_approved_repin(self) -> None:
+        old_rev, new_rev = "b" * 40, "c" * 40
+        item = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="Re-pin revision",
+            model_repo="org/fast-nvfp4",
+            model_revision=old_rev,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/fast-arm.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            inclusion={
+                "readme_row_md": "| `recipes/qwen4/fast-arm.yaml` | Re-pin |",
+                "footnote_md": "- `fast-arm`: re-pinned.",
+            },
+        )
+        event = self.db.append_event(
+            "item",
+            item.id,
+            GATE_BYPASS_EVENT,
+            actor="autonomy",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "recommendation": "ship",
+                "evidence": {
+                    "repin": {
+                        "pin": {"field": "model_revision", "from": old_rev, "to": new_rev}
+                    }
+                },
+                "details": {},
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, _src = _init_bare_and_source(root)
+            fake_gh = _write_fake_gh(root / "fake-gh")
+            res = apply_inclusion_decision(
+                self.db,
+                item,
+                decision="ship",
+                source_repo=bare,
+                workspaces_root=root / "ws-inc",
+                gh_bin=str(fake_gh),
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(res.item.stage, Stage.DONE)
+            rows = [r for r in self.db.list_reclaims() if r.item_id == item.id]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].gate_id, "auto:" + str(event.id))
+            self.assertEqual(rows[0].old_value, old_rev)
+            self.assertEqual(rows[0].new_value, new_rev)
+            self.assertEqual(rows[0].kind, "hf")
+
+    def test_inclusion_ship_survives_reclaim_bookkeeping_failure(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Re-pin stub snapshot",
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/fast-arm.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            inclusion={
+                "readme_row_md": "| `recipes/qwen4/fast-arm.yaml` | Re-pin |",
+                "footnote_md": "- `fast-arm`: re-pinned.",
+            },
+        )
+        event = self.db.append_event(
+            "item",
+            item.id,
+            GATE_BYPASS_EVENT,
+            actor="autonomy",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "recommendation": "ship",
+                "details": {"recommendation": "ship"},
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, _src = _init_bare_and_source(root)
+            fake_gh = _write_fake_gh(root / "fake-gh")
+            with mock.patch(
+                "autofactory.pipeline.inclusion.reclaim_mod.record_ship_supersession",
+                side_effect=RuntimeError("bookkeeping down"),
+            ):
+                res = apply_inclusion_decision(
+                    self.db,
+                    item,
+                    decision="ship",
+                    source_repo=bare,
+                    workspaces_root=root / "ws-inc",
+                    gh_bin=str(fake_gh),
+                )
+            self.assertTrue(res.ok)
+            self.assertEqual(res.item.stage, Stage.DONE)
+            failed = self.db.list_recent_events(
+                entity_type="item",
+                entity_id=item.id,
+                event_type="reclaim.record_failed",
+            )
+            self.assertEqual(len(failed), 1)
+            self.assertEqual(failed[0].payload["gate_id"], str(event.id))
+
     def test_spent_retest_budget_opens_explicit_ship_or_retire_gate(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
@@ -1295,7 +1823,7 @@ class PipelineStagesTests(unittest.TestCase):
                 item,
                 repo_dir=root,
                 transcript_dir=root / "t",
-                retest_allowed=False,
+                retest_allowance=0,
             )
             self.assertTrue(res.ok, res.error)
             assert res.gate is not None
@@ -1365,6 +1893,137 @@ class PipelineStagesTests(unittest.TestCase):
             for e in self.db.list_events(entity_type="item", entity_id=item.id)
         ]
         self.assertIn("preprod.model_revision_normalized", events)
+
+    def test_preprod_refreshes_a_stale_empty_tool_call_parser_from_the_hub(self) -> None:
+        """A fit record predating the MiniCPM5 detector must not suppress the flags."""
+        revision = "7" * 40
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="MiniCPM5 Tools",
+            model_repo="org/minicpm5",
+            model_revision=revision,
+            target_lane="explore",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={
+                "needs_download": False,
+                "needs_container_build": False,
+                "hf_checkpoint": {
+                    "model_repo": "org/minicpm5",
+                    "revision": revision,
+                    "tool_call_parser": "",
+                },
+            },
+        )
+        inspected = HFCheckpointInfo(
+            model_repo="org/minicpm5",
+            revision=revision,
+            total_size_bytes=None,
+            gated=False,
+            license_name="apache-2.0",
+            license_status=LicenseStatus.PERMISSIVE,
+            tool_call_parser="minicpm5",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            rel = "recipes/explore/minicpm5-tools.yaml"
+            body = (
+                "model: org/minicpm5\n"
+                f"model_revision: {revision}\n"
+                "runtime: vllm\n"
+                "command: >\n"
+                "  vllm serve {model}\n"
+            )
+            omp_bin = _make_scripted_omp(
+                root / "omp-tools",
+                {
+                    "recipe_path": rel,
+                    "mod_paths": [],
+                    "model_repo": "org/minicpm5",
+                    "model_revision": revision,
+                    "notes": "",
+                },
+                write_recipe=(rel, body),
+            )
+            inspector = mock.Mock(return_value=inspected)
+            res = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+                hf_inspector=inspector,
+            )
+            inspector.assert_called_once_with("org/minicpm5", revision)
+            self.assertTrue(res.ok, res.detail)
+            assert res.validation is not None
+            self.assertEqual([e.code for e in res.validation.errors], [])
+            authored = (Path(res.workspace_path) / rel).read_text(encoding="utf-8")
+        self.assertIn("--enable-auto-tool-choice --tool-call-parser minicpm5", authored)
+        events = [
+            e.event_type
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+        ]
+        self.assertIn("preprod.tool_call_parser_refreshed", events)
+        self.assertIn("preprod.tool_choice_flags_added", events)
+
+    def test_preprod_does_not_inspect_the_hub_for_a_non_vllm_recipe(self) -> None:
+        """Only a vLLM serve command can need the parser refresh; plain arms stay offline."""
+        revision = "8" * 40
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="GGUF Arm",
+            model_repo="org/gguf",
+            model_revision=revision,
+            target_lane="llamacpp",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            rel = "recipes/llamacpp/gguf.yaml"
+            body = (
+                "model: org/gguf\n"
+                f"model_revision: {revision}\n"
+                "runtime: llamacpp\n"
+                "command: >\n"
+                "  llama-server -m {model}\n"
+            )
+            omp_bin = _make_scripted_omp(
+                root / "omp-gguf",
+                {
+                    "recipe_path": rel,
+                    "mod_paths": [],
+                    "model_repo": "org/gguf",
+                    "model_revision": revision,
+                    "notes": "",
+                },
+                write_recipe=(rel, body),
+            )
+            inspector = mock.Mock()
+            res = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+                hf_inspector=inspector,
+            )
+            inspector.assert_not_called()
+            self.assertTrue(res.ok, res.detail)
+            assert res.validation is not None
+            self.assertEqual([e.code for e in res.validation.errors], [])
 
     def test_preprod_advances_after_asset_acquirer_bumps_version(self) -> None:
         """The acquirer's db.update_item version bump must not drop the turn as stale."""

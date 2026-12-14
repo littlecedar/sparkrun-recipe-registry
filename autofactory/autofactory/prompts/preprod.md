@@ -23,6 +23,7 @@ You are authoring a `sparkrun` v2 recipe (and any required lane-local mod) insid
 - Single-lane mods live at `recipes/<lane>/mods/<name>/run.sh` (referenced unscoped as `mods/<name>`), must use `set -euo pipefail`, must `reown()` files under `/cache/runtime`, and must NEVER `import sglang` in `pre_exec`.
 - Minimal comments: only keep comments explaining a surprising knob or ordering invariant.
 - When the context carries `repin.pin` (a re-pin card), the recipe, mod or Dockerfile must carry exactly that `to` value; validation refuses an authored file that lost it.
+- When the context carries `repin.retest`, edit and return `repin.retest.probe`; never write a second recipe and never edit `repin.retest.original`.
 - Use American English (`license`, `licenses`). Never write RFC1918 private IPs or internal cluster hostnames.
 
 ## Required JSON Output
@@ -37,3 +38,4 @@ Return ONLY a single valid JSON object matching this schema:
   "notes": "Short summary of authored changes."
 }
 ```
+- `mod_paths` lists repo-relative mod directories (`recipes/<lane>/mods/<name>`). A file beneath a declared mod is accepted and normalized to that directory, so never return `[]` for a mod the turn authored.

@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold
-model_revision: 078455ffe6472f9a52fbc1139f58b9db2881b25c
+model_revision: 76c0b5173166d2795dd48860f45d8224817f894c
 # runtime: sglang is the shim path: sparkrun renders command: and appends its
 # per-node rendezvous flags (--dist-init-addr/--nnodes/--node-rank), and the
 # launcher mod maps them onto `tensorfold serve`. See the mod's README.

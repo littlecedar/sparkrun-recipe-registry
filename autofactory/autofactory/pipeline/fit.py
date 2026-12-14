@@ -14,7 +14,7 @@ from typing import Any, Callable
 import urllib.error
 import urllib.request
 
-from autofactory import repin
+from autofactory import repin, repin_ingest
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
 from autofactory.models import (
@@ -268,6 +268,20 @@ def run_fit_stage(
     actor: str = "fit",
 ) -> FitStageResult:
     """Run deterministic HF inspection + bounded ``omp`` Fit analysis and open required gates."""
+    if item.kind is ItemKind.REPIN:
+        # Drift alone never measures: a card without a trigger retires here,
+        # before any turn or boot spends the allowance.
+        code = repin.trigger_error(item)
+        if code:
+            detail = repin.trigger_detail(code)
+            repin_ingest.retire_repin_card(
+                db, item, code=code, detail=detail,
+                note=f"no re-pin proposal: {detail}",
+                trigger=repin.trigger_of(item), actor=actor,
+            )
+            return FitStageResult(
+                ok=True, item=db.get_item(item.id) or item, fit_verdict="no"
+            )
     attempt = item.retry_count + 1
     run_id = db.new_run_id()
     run = db.create_stage_run(
@@ -376,6 +390,19 @@ def run_fit_stage(
         }
 
     updated = db.update_item(item.id, expected_version=item.version, actor=actor, **updates)
+    if item.kind is ItemKind.REPIN:
+        # A verified CVSS>7 security re-pin needs the operator's plain-language
+        # authorization before any boot; the card names the CVE, score and recipe.
+        needed = repin.authorization_needed(db, updated)
+        if needed is not None:
+            gate = repin.open_security_authorization_gate(
+                db, updated, needed[0], needed[1], actor=actor
+            )
+            refreshed = db.get_item(item.id) or updated
+            return FitStageResult(
+                ok=True, item=refreshed, fit_verdict=fit_verdict,
+                opened_gates=(gate,),
+            )
     gates: list[Gate] = []
 
     if updated.model_repo and effective_lic is not LicenseStatus.PERMISSIVE:

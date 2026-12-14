@@ -25,7 +25,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Footer, Header, Input, RichLog, Select, Static
 
-from autofactory import receiptlog, rolepage
+from autofactory import budgetpage, receiptlog, rolepage
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.config import default_state_dir
 from autofactory.db import FactoryDB
@@ -55,6 +55,11 @@ TONE_STYLES = {
     "done": "dim",
 }
 WIDE_TERMINAL = 100
+# One tick drives every snapshot; an endpoint is fetched only when its own
+# interval is due, and a failure backs off only that endpoint.
+POLL_INTERVALS = {"items": 5.0, "health": 5.0, "limits": 10.0, "status": 15.0}
+TICK_SECONDS = 2.0
+QUEUE_STALE_SECONDS = 10.0
 VERDICT_STYLES = {
     "quiet": "green",
     "dead": "red",
@@ -233,6 +238,28 @@ def state_text(item: dict[str, Any]) -> Text:
     return Text(clean(human_status(status), 40), style=TONE_STYLES.get(tone, ""))
 
 
+def _evict_message(item: dict[str, Any], preview: dict[str, Any]) -> str:
+    """The confirmation text: exactly what the POST will do, from the preview."""
+    turn = preview.get("turn") or {}
+    cost_usd = float(turn.get("cost_usd") or 0.0)
+    minutes = max(int(turn.get("time_s") or 0), 0) // 60
+    hours, rest = divmod(minutes, 60)
+    case_id = clean(preview.get("case_id"), 60)
+    case_note = "folds into the open case" if preview.get("case_exists") else "new"
+    return (
+        f"Evict {clean(item.get('title'), 80)} to the resolver?\n"
+        f"{clean(human_track(item.get('track')), 40)} · "
+        f"{clean(human_stage(item.get('stage')), 40)} · "
+        f"{clean(human_status(item.get('status')), 40)}\n"
+        f"case: {case_id} ({case_note})\n"
+        f"resolver turn ceiling: ${cost_usd:.2f} and {hours}h{rest:02d}m per turn "
+        "(budget step resolver); iterates until verified, rejected, or a ceiling "
+        "opens an owner card\n"
+        "parks until the case's fix deploys, then requeues\n"
+        "undo: cancel the case card, then retry"
+    )
+
+
 class FactoryTui(App[None]):
     """The viewer: one queue screen, modal detail/log/limits/confirm screens."""
 
@@ -240,7 +267,7 @@ class FactoryTui(App[None]):
     BINDINGS = [Binding("q", "quit", "Quit")]
     CSS = """
     Screen { layout: vertical; }
-    #health { height: auto; padding: 0 1; }
+    #health { height: 1; text-overflow: ellipsis; padding: 0 1; }
     DataTable { height: 1fr; }
     #receipt-table { height: 10; }
     #receipt-state { height: auto; padding: 0 1; }
@@ -249,12 +276,16 @@ class FactoryTui(App[None]):
     .box { border: round $accent; background: $surface; padding: 1 2; }
     ConfirmScreen { align: center middle; }
     LimitsScreen { align: center middle; }
+    BudgetsScreen { align: center middle; }
     RolesScreen { align: center middle; }
     AutonomyScreen { align: center middle; }
     DetailScreen { align: center middle; }
     #confirm-box { width: 72; max-width: 96%; height: auto; }
     #limits-box { width: 80; max-width: 98%; height: 90%; }
     #limits-table { height: 1fr; }
+    #budget-box { width: 96%; max-width: 140; height: 88%; }
+    #budget-table { height: 1fr; }
+    #budget-head, #budget-status { height: auto; }
     #roles-box { width: 96%; max-width: 140; height: 88%; }
     #roles-rows { height: 1fr; }
     #roles-head, #roles-errors, #roles-status { height: auto; }
@@ -285,20 +316,26 @@ class FactoryTui(App[None]):
         self.health: dict[str, Any] = {}
         self.status: dict[str, Any] = {}
         self.limits: dict[str, Any] = {}
-        self.error_text = ""
+        # One error per endpoint: a health success must not hide a failed items
+        # poll. Insertion order is recency, so the last value is the newest.
+        self.errors: dict[str, str] = {}
         self.offline = False
-        self._failures = 0
-        self._next_poll = 0.0
+        self._unreachable: set[str] = set()
+        self._failures: dict[str, int] = {}
+        self._next_poll: dict[str, float] = {}
+        self._items_ok_at = time.monotonic()
         self._confirm_action: Callable[[], None] | None = None
+
+    @property
+    def error_text(self) -> str:
+        """The newest endpoint error; the header shows one line."""
+        return next(reversed(self.errors.values()), "")
 
     # ---- lifecycle ----
     def on_mount(self) -> None:
         self.push_screen(QueueScreen())
         self.refresh_all()
-        self.set_interval(5.0, self.refresh_items)
-        self.set_interval(5.0, self.refresh_health)
-        self.set_interval(15.0, self.refresh_status)
-        self.set_interval(10.0, self.refresh_limits)
+        self.set_interval(TICK_SECONDS, self._tick)
 
     # ---- cross-thread plumbing ----
     def _ui(self, callback: Callable[..., Any], *args: Any) -> None:
@@ -308,56 +345,62 @@ class FactoryTui(App[None]):
         except RuntimeError:
             pass
 
-    def _poll_allowed(self) -> bool:
-        return time.monotonic() >= self._next_poll
+    def _tick(self) -> None:
+        """Fetch what is due; do nothing while a modal covers the queue."""
+        if self.screen is not self._queue_screen():
+            return
+        for group, interval in POLL_INTERVALS.items():
+            if time.monotonic() >= self._next_poll.get(group, 0.0):
+                self.refresh_group(group)
 
     # ---- snapshots and errors ----
     def refresh_all(self) -> None:
-        self._next_poll = 0.0
-        self.refresh_items()
-        self.refresh_health()
-        self.refresh_status()
-        self.refresh_limits()
+        for group in POLL_INTERVALS:
+            self.refresh_group(group)
+
+    def refresh_group(self, group: str) -> None:
+        self._next_poll[group] = time.monotonic() + POLL_INTERVALS[group]
+        getattr(self, f"fetch_{group}")()
 
     def refresh_items(self) -> None:
-        if self._poll_allowed():
-            self.fetch_items()
+        self.refresh_group("items")
 
     def refresh_health(self) -> None:
-        if self._poll_allowed():
-            self.fetch_health()
+        self.refresh_group("health")
 
     def refresh_status(self) -> None:
-        if self._poll_allowed():
-            self.fetch_status()
+        self.refresh_group("status")
 
     def refresh_limits(self) -> None:
-        if self._poll_allowed():
-            self.fetch_limits()
+        self.refresh_group("limits")
 
-    def _succeed(self) -> None:
-        self._failures = 0
-        self._next_poll = 0.0
-        if self.error_text:
-            self.error_text = ""
-            self.offline = False
-            self._refresh_chrome()
-
-    def _fail(self, exc: CLIError) -> None:
-        self._failures += 1
-        if exc.status is None:
-            self.offline = True
-            self._next_poll = time.monotonic() + min(
-                30.0, 5.0 * float(2 ** min(self._failures - 1, 3))
-            )
-            self.error_text = f"Cannot reach autofactoryd at {self.client.base_url}"
-        else:
-            self.offline = False
-            self.error_text = f"Error: {clean(exc.detail or str(exc), 300)}"
+    def _succeed(self, group: str) -> None:
+        self.errors.pop(group, None)
+        self._unreachable.discard(group)
+        self._failures.pop(group, None)
+        self.offline = bool(self._unreachable)
+        if group == "items":
+            self._items_ok_at = time.monotonic()
         self._refresh_chrome()
-        screen = self._queue_screen()
-        if screen is not None:
-            screen.render_queue()
+
+    def _fail(self, group: str, exc: CLIError) -> None:
+        if exc.status is None:
+            message = f"Cannot reach autofactoryd at {self.client.base_url}"
+            self._unreachable.add(group)
+        else:
+            message = f"Error: {clean(exc.detail or str(exc), 300)}"
+            self._unreachable.discard(group)
+        # Re-insert so the header shows the newest failure, and back off only
+        # this endpoint: a broken limits route must not silence the queue.
+        self.errors.pop(group, None)
+        self.errors[group] = message
+        self.offline = bool(self._unreachable)
+        failures = self._failures.get(group, 0) + 1
+        self._failures[group] = failures
+        self._next_poll[group] = time.monotonic() + min(
+            30.0, 5.0 * float(2 ** min(failures - 1, 3))
+        )
+        self._refresh_chrome()
 
     def _refresh_chrome(self) -> None:
         screen = self._queue_screen()
@@ -401,9 +444,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/items")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "items", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "items")
         self._ui(self._apply_items, payload)
 
     @work(thread=True, exclusive=True, group="health")
@@ -411,9 +454,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/health")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "health", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "health")
         self._ui(self._apply_health, payload)
 
     @work(thread=True, exclusive=True, group="status")
@@ -421,9 +464,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/status")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "status", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "status")
         self._ui(self._apply_status, payload)
 
     @work(thread=True, exclusive=True, group="limits")
@@ -431,9 +474,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/scheduler/limits")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "limits", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "limits")
         self._ui(self._apply_limits, payload)
 
     @work(thread=True, exclusive=True, group="autonomy")
@@ -441,9 +484,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/gates/autonomy")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "autonomy", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "autonomy")
         self._ui(self._push_autonomy, payload)
 
     def _push_autonomy(self, payload: dict[str, Any]) -> None:
@@ -472,9 +515,9 @@ class FactoryTui(App[None]):
                 body=body,
             )
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "autonomy", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "autonomy")
         self._ui(self._push_autonomy, payload)
 
     # ---- workers: detail, log, controls ----
@@ -483,9 +526,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", f"/api/items/{quote(item_id, safe='')}")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "detail", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "detail")
         self._ui(self._push_detail, payload)
 
     def _push_detail(self, payload: dict[str, Any]) -> None:
@@ -498,14 +541,72 @@ class FactoryTui(App[None]):
     def open_detail(self, item_id: str) -> None:
         self.fetch_detail(item_id)
 
+    def begin_evict(self, item_id: str) -> None:
+        self.fetch_evict_preview(item_id)
+
+    @work(thread=True, exclusive=True, group="evict")
+    def fetch_evict_preview(self, item_id: str) -> None:
+        try:
+            payload = self.client.request(
+                "GET", f"/api/items/{quote(item_id, safe='')}/evict"
+            )
+        except CLIError as exc:
+            self._ui(self._fail, "evict", exc)
+            return
+        self._ui(self._succeed, "evict")
+        self._ui(self._ask_evict, payload)
+
+    def _ask_evict(self, payload: dict[str, Any]) -> None:
+        preview = payload.get("preview") or {}
+        item = payload.get("item") or {}
+        if not preview.get("allowed"):
+            self._pop_detail()
+            self._note(str(preview.get("reason") or "the resolver refused this eviction"))
+            return
+        item_id = str(item.get("id") or "")
+        self.ask(
+            _evict_message(item, preview), lambda: self.send_evict(item_id)
+        )
+
+    @work(thread=True, exclusive=True, group="evict")
+    def send_evict(self, item_id: str) -> None:
+        try:
+            payload = self.client.request(
+                "POST",
+                f"/api/items/{quote(item_id, safe='')}/evict",
+                body={"actor": "tui", "reason": "evicted from the item detail pane"},
+            )
+        except CLIError as exc:
+            self._ui(self._fail, "evict", exc)
+            self._ui(self._pop_detail)
+            return
+        self._ui(self._succeed, "evict")
+        self._ui(self._evicted, payload)
+
+    def _evicted(self, payload: dict[str, Any]) -> None:
+        self._pop_detail()
+        item = payload.get("item") or {}
+        case = payload.get("case") or {}
+        self._note(
+            f"evicted {clean(item.get('title'), 60)} → {clean(case.get('id'), 40)}"
+        )
+        self.refresh_all()
+
+    def _pop_detail(self) -> None:
+        """Dismiss the detail pane: the row it describes just changed."""
+        for screen in reversed(self.screen_stack):
+            if isinstance(screen, DetailScreen):
+                screen.dismiss()
+                return
+
     @work(thread=True, exclusive=True, group="open-log")
     def fetch_run_for_log(self, item_id: str) -> None:
         try:
             payload = self.client.request("GET", f"/api/items/{quote(item_id, safe='')}")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "open-log", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "open-log")
         runs = list(payload.get("stage_runs") or [])
         if not runs:
             self._ui(self._note, "No stage run yet for this item.")
@@ -520,7 +621,8 @@ class FactoryTui(App[None]):
         self.fetch_run_for_log(item_id)
 
     def _note(self, message: str) -> None:
-        self.error_text = ""
+        self.errors.clear()
+        self._unreachable.clear()
         self.offline = False
         screen = self._queue_screen()
         if screen is not None:
@@ -533,6 +635,7 @@ class FactoryTui(App[None]):
         run_id: str,
         offset: int | None,
         progress: bool,
+        source: str,
         sink: Callable[[dict[str, Any] | None, CLIError | None, int], None],
         generation: int,
     ) -> None:
@@ -540,6 +643,8 @@ class FactoryTui(App[None]):
         params: list[str] = []
         if offset is not None:
             params.append(f"offset={int(offset)}")
+        if source:
+            params.append(f"source={quote(source, safe='')}")
         if progress:
             params.append("format=progress")
         if params:
@@ -559,9 +664,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/status")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "status", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "status")
         self._ui(self._apply_status, payload)
         self._ui(self._confirm_pause, bool(payload.get("scheduler_paused")))
 
@@ -587,29 +692,70 @@ class FactoryTui(App[None]):
             try:
                 token = mint_resume_intent(self.db_path, actor="tui", source="tui")
             except Exception as exc:  # noqa: BLE001 - a failed mint must show on the error bar
-                self._ui(self._fail, CLIError(f"cannot mint a resume intent: {exc}"))
+                self._ui(self._fail, "control", CLIError(f"cannot mint a resume intent: {exc}"))
                 return
             body = {"intent": token, "reason": "queue viewer"}
         try:
             self.client.request("POST", path, body=body)
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "control", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "control")
         self._ui(self.refresh_status)
         self._ui(self.refresh_health)
 
     def open_limits(self) -> None:
         self._fresh_limits_then_push()
 
+    def open_budgets(self) -> None:
+        self._fresh_budget_then_push()
+
+    @work(thread=True, exclusive=True, group="control")
+    def _fresh_budget_then_push(self) -> None:
+        try:
+            report = self.client.request("GET", "/api/budget")
+        except CLIError as exc:
+            self._ui(self._fail, "budget", exc)
+            return
+        self._ui(self._succeed, "budget")
+        self._ui(self._push_budget, report)
+
+    def _push_budget(self, report: dict[str, Any]) -> None:
+        if not self.is_running:
+            return
+        screen = next(
+            (row for row in self.screen_stack if isinstance(row, BudgetsScreen)),
+            None,
+        )
+        if screen is not None:
+            screen.apply(report)
+        else:
+            self.push_screen(BudgetsScreen(report))
+
+    @work(thread=True, exclusive=True, group="budget-save")
+    def save_budget(
+        self,
+        document: dict[str, Any],
+        sink: Callable[[dict[str, Any] | None, CLIError | None], None],
+    ) -> None:
+        try:
+            report = self.client.request(
+                "PUT", "/api/budget", body={"actor": "tui", **document}
+            )
+        except CLIError as exc:
+            self._ui(sink, None, exc)
+            return
+        self._ui(self._succeed, "budget")
+        self._ui(sink, report, None)
+
     @work(thread=True, exclusive=True, group="control")
     def _fresh_limits_then_push(self) -> None:
         try:
             report = self.client.request("GET", "/api/scheduler/limits")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "limits", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "limits")
         self._ui(self._apply_limits, report)
         self._ui(self._push_limits, report)
 
@@ -630,7 +776,7 @@ class FactoryTui(App[None]):
         except CLIError as exc:
             self._ui(sink, None, exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "limits")
         self._ui(self._apply_limits, report)
         self._ui(sink, report, None)
 
@@ -642,9 +788,9 @@ class FactoryTui(App[None]):
         try:
             report = self.client.request("GET", "/api/roles")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "roles", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "roles")
         self._ui(self._push_roles, report)
 
     def _push_roles(self, report: dict[str, Any]) -> None:
@@ -672,7 +818,7 @@ class FactoryTui(App[None]):
         except CLIError as exc:
             self._ui(sink, None, exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "roles")
         self._ui(sink, report, None)
 
     @work(thread=True, exclusive=True, group="roles-refresh")
@@ -685,7 +831,7 @@ class FactoryTui(App[None]):
         except CLIError as exc:
             self._ui(sink, None, exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "roles")
         self._ui(sink, report, None)
 
     # ---- confirmations ----
@@ -708,14 +854,16 @@ class QueueScreen(Screen[None]):
         Binding("r", "refresh", "Refresh"),
         Binding("p", "pause_toggle", "Pause/resume"),
         Binding("c", "limits", "Caps"),
+        Binding("b", "budgets", "Budgets"),
         Binding("m", "roles", "Roles"),
         Binding("a", "autonomy", "Autonomy"),
     ]
 
     def __init__(self) -> None:
         super().__init__()
-        self.row_items: dict[int, str] = {}
+        self.row_keys: list[str] = []
         self._wide: bool | None = None
+        self._resumed = False
         self.note = ""
 
     def compose(self) -> ComposeResult:
@@ -734,7 +882,18 @@ class QueueScreen(Screen[None]):
     # ---- rendering ----
     def current_item_id(self) -> str:
         table = self.query_one(DataTable)
-        return self.row_items.get(table.cursor_row, "")
+        row = table.cursor_row
+        if 0 <= row < len(self.row_keys):
+            return self._item_id(self.row_keys[row])
+        return ""
+
+    @staticmethod
+    def _item_id(key: str) -> str:
+        return key[len("item:") :] if key.startswith("item:") else ""
+
+    def _columns(self) -> tuple[str, ...]:
+        wide = ("state", "stage", "title", "age", "nodes", "tries")
+        return wide if self._wide else wide[:4]
 
     def _ensure_columns(self, wide: bool) -> None:
         if wide == self._wide:
@@ -742,13 +901,42 @@ class QueueScreen(Screen[None]):
         self._wide = wide
         table = self.query_one(DataTable)
         table.clear(columns=True)
+        # The cleared table lost every keyed row; the next render must rebuild.
+        self.row_keys = []
         table.add_column("State", key="state")
         table.add_column("Stage", key="stage")
         table.add_column("Title", key="title")
-        table.add_column("Age", key="age")
+        table.add_column("Age", key="age", width=7)
         if wide:
-            table.add_column("Nodes", key="nodes")
-            table.add_column("Tries", key="tries")
+            table.add_column("Nodes", key="nodes", width=5)
+            table.add_column("Tries", key="tries", width=5)
+
+    def _plan(self, items: list[dict[str, Any]]) -> list[tuple[str, list[Text]]]:
+        """One (row key, cells) pair per drawn row, in drawing order."""
+        rows: list[tuple[str, list[Text]]] = []
+        for label, group in group_items(items):
+            group_cells = [
+                Text(f"{label} ({len(group)})", style="bold"),
+                Text(""),
+                Text(""),
+                Text(""),
+            ]
+            if self._wide:
+                group_cells += [Text(""), Text("")]
+            rows.append((f"group:{label}", group_cells))
+            for item in group:
+                title = clean(display_support_title(str(item.get("title") or "")), 80)
+                cells = [
+                    state_text(item),
+                    Text(clean(human_stage(item.get("stage")), 40)),
+                    Text(title),
+                    Text(age_text(item.get("created_at"))),
+                ]
+                if self._wide:
+                    cells.append(Text(str(item.get("node_cost") or 1)))
+                    cells.append(Text(str(int(item.get("retry_count") or 0))))
+                rows.append((f"item:{item.get('id')}", cells))
+        return rows
 
     def render_queue(self) -> None:
         # A snapshot can land while this screen is on the stack but before its
@@ -761,44 +949,33 @@ class QueueScreen(Screen[None]):
         app = self.app
         self._ensure_columns(app.size.width >= WIDE_TERMINAL)
         table = self.query_one(DataTable)
-        current = self.current_item_id()
+        rows = self._plan(app.items)
+        keys = [key for key, _ in rows]
+        columns = self._columns()
+        if keys == self.row_keys:
+            # Same rows in the same order: repaint only the cells that changed.
+            # update_cell touches neither the cursor nor the scroll offset.
+            for key, cells in rows:
+                for column, cell in zip(columns, cells):
+                    if table.get_cell(key, column) != cell:
+                        table.update_cell(key, column, cell)
+            return
+        cursor_row = table.cursor_row
+        cursor_key = self.row_keys[cursor_row] if 0 <= cursor_row < len(self.row_keys) else ""
+        top = int(table.scroll_y)
+        top_key = self.row_keys[top] if 0 <= top < len(self.row_keys) else ""
         table.clear()
-        self.row_items = {}
-        row = 0
-        for label, group in group_items(app.items):
-            group_cells = [
-                Text(f"{label} ({len(group)})", style="bold"),
-                Text(""),
-                Text(""),
-                Text(""),
-            ]
-            if self._wide:
-                group_cells += [Text(""), Text("")]
-            table.add_row(*group_cells)
-            self.row_items[row] = ""
-            row += 1
-            for item in group:
-                title = clean(display_support_title(str(item.get("title") or "")), 80)
-                cells = [
-                    state_text(item),
-                    Text(clean(human_stage(item.get("stage")), 40)),
-                    Text(title),
-                    Text(age_text(item.get("created_at"))),
-                ]
-                if self._wide:
-                    cells.append(Text(str(item.get("node_cost") or 1)))
-                    cells.append(Text(str(int(item.get("retry_count") or 0))))
-                table.add_row(*cells, key=f"item:{item.get('id')}")
-                self.row_items[row] = str(item.get("id") or "")
-                row += 1
-        target = next(
-            (index for index, item_id in self.row_items.items() if current and item_id == current),
-            None,
-        )
-        if target is not None:
-            table.move_cursor(row=target)
-        elif table.row_count:
-            table.move_cursor(row=min(table.cursor_row, table.row_count - 1))
+        self.row_keys = keys
+        for key, cells in rows:
+            table.add_row(*cells, key=key)
+        if not rows:
+            return
+        target = keys.index(cursor_key) if cursor_key in keys else min(cursor_row, len(rows) - 1)
+        # scroll=False: the cursor watcher still scrolls it into view, so the
+        # previously top row is restored after the refresh, below.
+        table.move_cursor(row=target, scroll=False)
+        top_row = keys.index(top_key) if top_key in keys else min(top, len(rows) - 1)
+        table.call_after_refresh(table.scroll_to, y=top_row, animate=False)
 
     def header_text(self) -> Text:
         app = self.app
@@ -821,6 +998,9 @@ class QueueScreen(Screen[None]):
             text.append(f" · {int(counts.get('awaiting_approval') or 0)} need you")
             if status.get("pipeline_ready") is False:
                 text.append(" · pipeline not ready", style="yellow")
+        stale = time.monotonic() - app._items_ok_at
+        if stale > QUEUE_STALE_SECONDS:
+            text.append(f" · queue stale {int(stale)}s", style="yellow")
         banner = clean((app.health or {}).get("banner") or "", 200)
         if banner:
             text.append(f" · {banner}", style="yellow")
@@ -860,6 +1040,10 @@ class QueueScreen(Screen[None]):
         self.note = ""
         self.app.open_limits()
 
+    def action_budgets(self) -> None:
+        self.note = ""
+        self.app.open_budgets()
+
     def action_roles(self) -> None:
         self.note = ""
         self.app.open_roles()
@@ -877,14 +1061,25 @@ class QueueScreen(Screen[None]):
         self.note = ""
         self.app.push_screen(ReceiptScreen(self.app.receipt_roots))
 
+    def on_screen_resume(self) -> None:
+        # Ticks are suspended while a modal covers the queue; returning takes a
+        # fresh snapshot. The first resume lands right after on_mount's fetch.
+        if self._resumed:
+            self.app.refresh_all()
+        self._resumed = True
+
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        item_id = self.row_items.get(event.cursor_row, "")
-        if item_id:
-            self.app.open_detail(item_id)
+        if 0 <= event.cursor_row < len(self.row_keys):
+            item_id = self._item_id(self.row_keys[event.cursor_row])
+            if item_id:
+                self.app.open_detail(item_id)
 
 
 class DetailScreen(ModalScreen[None]):
-    BINDINGS = [Binding("escape", "close", "Close")]
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("e", "evict", "Evict to resolver"),
+    ]
 
     def __init__(
         self,
@@ -909,6 +1104,11 @@ class DetailScreen(ModalScreen[None]):
 
     def action_close(self) -> None:
         self.dismiss()
+
+    def action_evict(self) -> None:
+        item_id = str((self.payload.get("item") or {}).get("id") or "")
+        if item_id:
+            self.app.begin_evict(item_id)
 
     def _decision_block(
         self, gate: dict[str, Any], rows: list[dict[str, str]], text: Text
@@ -1018,6 +1218,7 @@ class LogScreen(Screen[None]):
     BINDINGS = [
         Binding("escape", "close", "Back"),
         Binding("f", "toggle_follow", "Follow"),
+        Binding("t", "cycle_source", "Source"),
         Binding("j", "scroll_down", "Down", show=False),
         Binding("k", "scroll_up", "Up", show=False),
     ]
@@ -1028,8 +1229,16 @@ class LogScreen(Screen[None]):
         self.run = run
         self.log_offset: int | None = None
         self.follow = True
+        self.source = ""
+        self.sources: list[dict[str, Any]] = []
+        self.node = ""
+        self.truncated = False
+        self.artifact = ""
+        self._waiting = ""
+        self._pinned_by_user = False
         self._generation = 0
         self._pending = False
+        self._poll_started: float | None = None
         self._timer: Any = None
         self._error = ""
 
@@ -1064,8 +1273,24 @@ class LogScreen(Screen[None]):
             style="dim",
         )
         text.append(" · follow " + ("on" if self._following() else "off"), style="dim")
+        selected = next((s for s in self.sources if s.get("key") == self.source), None)
+        if selected is not None:
+            text.append(" · source " + clean(str(selected.get("label") or ""), 60), style="dim")
+            if not selected.get("present"):
+                text.append(" (absent)", style="yellow")
+        if self.truncated:
+            text.append(
+                " · tail truncated, full artifact: " + clean(self.artifact, 160),
+                style="yellow",
+            )
         if self._error:
             text.append(" · " + self._error, style="bold red")
+        # A read in flight over 2s means the pane is stale; say so instead of
+        # letting it sit there looking current.
+        if self._pending and self._poll_started is not None:
+            age = time.monotonic() - self._poll_started
+            if age >= 2.0:
+                text.append(f" · poll {int(age)}s", style="yellow")
         return text
 
     def _following(self) -> bool:
@@ -1085,16 +1310,23 @@ class LogScreen(Screen[None]):
 
     def poll(self) -> None:
         if self._pending:
+            if (
+                self._poll_started is not None
+                and time.monotonic() - self._poll_started >= 2.0
+            ):
+                self._update_head()
             return
         run_id = str(self.run.get("id") or "")
         if not run_id:
             return
         self._pending = True
+        self._poll_started = time.monotonic()
         self._generation += 1
         self.app.load_log(
             run_id,
             self.log_offset,
             str(self.run.get("runner_kind")) == "omp",
+            self.source,
             self.apply,
             self._generation,
         )
@@ -1106,6 +1338,7 @@ class LogScreen(Screen[None]):
         generation: int,
     ) -> None:
         self._pending = False
+        self._poll_started = None
         if generation != self._generation or not self.is_attached:
             return
         log = self.query_one(RichLog)
@@ -1115,6 +1348,30 @@ class LogScreen(Screen[None]):
             return
         assert payload is not None
         self._error = ""
+        incoming = str(payload.get("source") or "")
+        if incoming != self.source:
+            self.source = incoming
+            self.log_offset = None
+            self.truncated = False
+        self.sources = [dict(row) for row in payload.get("sources") or []]
+        switched = False
+        if not self._pinned_by_user:
+            # Waiting on a source that does not exist yet: adopt the first present
+            # one (prefer the boot log) instead of leaving the pane empty forever.
+            current = next((s for s in self.sources if s.get("key") == self.source), None)
+            if self.source and current is not None and not current.get("present"):
+                present = next(
+                    (s for s in self.sources if s.get("present") and s.get("kind") == "boot"),
+                    None,
+                ) or next((s for s in self.sources if s.get("present")), None)
+                if present is not None:
+                    self.source = str(present["key"])
+                    self.log_offset = None
+                    self.truncated = False
+                    switched = True
+        self.node = clean(payload.get("node"), 80)
+        self.truncated = self.truncated or bool(payload.get("truncated"))
+        self.artifact = str(payload.get("artifact") or "")
         following = self._following()
         reset = bool(payload.get("reset"))
         if reset:
@@ -1126,8 +1383,55 @@ class LogScreen(Screen[None]):
         for line in text.splitlines():
             if line.strip():
                 log.write(Text(clean(line, 2000)), scroll_end=following)
-        self.log_offset = int(payload.get("next_offset") or 0)
+        if not switched:
+            self.log_offset = int(payload.get("next_offset") or 0)
+        if not text.strip() and self.log_offset in (None, 0):
+            self._show_waiting(log, following)
         self._update_head()
+
+    def _waiting_text(self) -> Text:
+        """What the pane says before a source has produced any bytes."""
+        present = [row for row in self.sources if row.get("present")]
+        selected = next((row for row in self.sources if row.get("key") == self.source), None)
+        label = (
+            "boot log"
+            if not present
+            else str((selected or {}).get("label") or "log")
+        )
+        text = Text("waiting for " + clean(label, 60), style="dim")
+        run_id = clean(str(self.run.get("id") or ""), 60)
+        if run_id:
+            text.append(f" · run {run_id}", style="dim")
+        if self.node:
+            text.append(f" · node {self.node}", style="dim")
+        return text
+
+    def _show_waiting(self, log: RichLog, following: bool) -> None:
+        plain = self._waiting_text().plain
+        if plain == self._waiting and len(log.lines) == 1:
+            return
+        log.clear()
+        log.write(Text(plain, style="dim"), scroll_end=following)
+        self._waiting = plain
+
+    def action_cycle_source(self) -> None:
+        keys = [str(row.get("key") or "") for row in self.sources]
+        if not keys:
+            return
+        index = keys.index(self.source) if self.source in keys else -1
+        self.source = keys[(index + 1) % len(keys)]
+        self._pinned_by_user = True
+        self.log_offset = None
+        self.truncated = False
+        self._waiting = ""
+        # Abandon any in-flight read of the previous source; its reply is stale.
+        self._generation += 1
+        self._pending = False
+        self._poll_started = None
+        if self.is_attached:
+            self.query_one(RichLog).clear()
+            self._update_head()
+            self.poll()
 
     def action_toggle_follow(self) -> None:
         # Toggle what the reader sees, not the raw intent: while the view is scrolled
@@ -1589,6 +1893,228 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
 
     def action_close(self) -> None:
         self.dismiss(deepcopy(self.doc))
+
+
+class BudgetsScreen(ModalScreen[None]):
+    """Every budget row: stored, effective and source; one PUT on save.
+
+    The rows are ``budgetpage.rows`` -- the same rows, source labels and write
+    route the web page and the CLI use. ``file_error`` means the last good
+    document is in force and writes are refused, so the screen says so instead
+    of pretending an edit landed.
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("enter", "edit", "Set", show=False),
+        Binding("s", "save", "Save"),
+        Binding("r", "refresh", "Refresh"),
+    ]
+
+    def __init__(self, report: dict[str, Any]) -> None:
+        super().__init__()
+        self.report = report
+        self.fields = self._stored_fields()
+        self.rows: list[dict[str, str] | None] = []
+        self.message = ""
+        self.error_text = ""
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="budget-box", classes="box"):
+            yield Static(self.head_text(), id="budget-head")
+            yield DataTable(id="budget-table")
+            yield Input(
+                placeholder="new value for the selected row; enter stages it",
+                id="budget-input",
+            )
+            yield Static(id="budget-status")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        table.cursor_type = "row"
+        table.clear(columns=True)
+        table.add_column("Budget", key="budget")
+        table.add_column("Stored", key="stored")
+        table.add_column("Effective", key="effective")
+        table.add_column("Source", key="source")
+        self.render_rows()
+        self._update_status()
+        table.focus()
+
+    # ---- report helpers ----
+    def all_rows(self) -> list[dict[str, str]]:
+        return [
+            row
+            for section in budgetpage.rows(self.report)
+            for row in section["rows"]
+        ]
+
+    def _stored_fields(self) -> dict[str, str]:
+        return {row["field"]: row["value"] for row in self.all_rows()}
+
+    def pending(self) -> dict[str, Any]:
+        return budgetpage.document(self.fields)
+
+    def changed(self) -> bool:
+        return self.pending() != budgetpage.document(self._stored_fields())
+
+    def row_at_cursor(self) -> dict[str, str] | None:
+        index = self.query_one(DataTable).cursor_row
+        if 0 <= index < len(self.rows):
+            return self.rows[index]
+        return None
+
+    def head_text(self) -> Text:
+        text = Text("Budgets — one live document.", style="bold")
+        text.append(
+            " Stored is what the document carries; effective is what a card or a "
+            "turn gets right now; source names the level that supplied it. A card "
+            "inherits its stream, then the factory row; a turn inherits its step, "
+            "then its stream, then the factory.",
+            style="dim",
+        )
+        file_error = clean(self.report.get("file_error") or "", 300)
+        if file_error:
+            text.append(
+                f"\nfile: {file_error} — the last good document is in force and "
+                "writes are refused.",
+                style="bold red",
+            )
+        return text
+
+    # ---- rendering ----
+    def render_rows(self) -> None:
+        # Same pre-compose window as LimitsScreen.render_rows.
+        if not self.is_attached or not self.query(DataTable):
+            return
+        table = self.query_one(DataTable)
+        selected = table.cursor_row
+        table.clear()
+        self.rows = []
+        for section in budgetpage.rows(self.report):
+            table.add_row(
+                Text(clean(section["label"], 60), style="bold"),
+                Text(""),
+                Text(""),
+                Text(""),
+            )
+            self.rows.append(None)
+            for row in section["rows"]:
+                stored = self.fields.get(row["field"], row["value"])
+                table.add_row(
+                    Text(clean(row["label"], 60)),
+                    Text(stored or "—", justify="right"),
+                    Text(row["effective"] or "—", justify="right"),
+                    Text(clean(row["source"], 30)),
+                )
+                self.rows.append(row)
+        if table.row_count:
+            table.move_cursor(row=min(selected, table.row_count - 1))
+        self.query_one("#budget-head", Static).update(self.head_text())
+
+    def _update_status(self) -> None:
+        status = self.query_one("#budget-status", Static)
+        if self.error_text:
+            status.update(Text(clean(self.error_text, 300), style="bold red"))
+        elif self.message:
+            status.update(Text(clean(self.message, 200), style="green"))
+        elif self.changed():
+            status.update(Text("unsaved changes · s save · r discard · esc close", style="yellow"))
+        else:
+            status.update(
+                Text("enter set a value · s save · r re-read · esc close", style="dim")
+            )
+
+    def apply(self, report: dict[str, Any]) -> None:
+        if not self.is_attached or not self.query("#budget-table"):
+            return
+        self.report = report
+        self.fields = self._stored_fields()
+        self.render_rows()
+        self._update_status()
+
+    # ---- actions ----
+    def action_edit(self) -> None:
+        if self.row_at_cursor() is None:
+            return
+        field = self.query_one(Input)
+        field.value = ""
+        field.focus()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        self.action_edit()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        row = self.row_at_cursor()
+        if row is None:
+            return
+        self.query_one(DataTable).focus()
+        if self.report.get("file_error"):
+            self.error_text = (
+                "The budget file is malformed; fix or remove it before changing it."
+            )
+            self._update_status()
+            return
+        self.fields[row["field"]] = event.value.strip()
+        try:
+            self.pending()
+        except ValueError as exc:
+            self.error_text = str(exc)
+            self.message = ""
+            self._update_status()
+            return
+        self.message = ""
+        self.error_text = ""
+        self.render_rows()
+        self._update_status()
+
+    def action_save(self) -> None:
+        if self.report.get("file_error"):
+            self.error_text = (
+                "The budget file is malformed; fix or remove it before changing it."
+            )
+            self._update_status()
+            return
+        if not self.changed():
+            self.message = "No changes to save."
+            self.error_text = ""
+            self._update_status()
+            return
+        try:
+            document = self.pending()
+        except ValueError as exc:
+            self.error_text = str(exc)
+            self.message = ""
+            self._update_status()
+            return
+        self.message = "Saving…"
+        self.error_text = ""
+        self._update_status()
+        self.app.save_budget(document, self._saved)
+
+    def _saved(
+        self, report: dict[str, Any] | None, exc: CLIError | None
+    ) -> None:
+        if exc is not None:
+            self.error_text = f"Error: {clean(exc.detail or str(exc), 300)}"
+            self.message = ""
+            self._update_status()
+            return
+        assert report is not None
+        self.apply(report)
+        self.message = "Saved. Inherited cards follow on the next tick."
+        self.error_text = ""
+        self._update_status()
+
+    def action_refresh(self) -> None:
+        self.message = "Re-reading the budget document…"
+        self.error_text = ""
+        self._update_status()
+        self.app.open_budgets()
+
+    def action_close(self) -> None:
+        self.dismiss()
 
 
 class RolesScreen(ModalScreen[None]):
