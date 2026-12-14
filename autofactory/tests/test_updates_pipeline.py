@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 from autofactory.db import FactoryDB
-from autofactory.models import ItemStatus, Stage
+from autofactory.models import ItemStatus, Stage, Track
 from autofactory.pipeline.updates import (
     UpdatesSweepResult,
     collect_attic_models,
@@ -78,7 +78,8 @@ class LandingTests(unittest.TestCase):
 
     def test_an_open_item_blocks_and_a_done_item_does_not(self):
         self.db.create_item(kind="repin", title="open", item_id="open-1",
-                            stage=Stage.DISCOVERY, status=ItemStatus.QUEUED,
+                            track=Track.DISCOVERY, stage=Stage.INTAKE_REPIN,
+                            status=ItemStatus.QUEUED,
                             spec={"updates": {"key": "k1"}})
         result = self._land([finding()])
         self.assertEqual(result.landed, ())

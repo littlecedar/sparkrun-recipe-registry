@@ -683,11 +683,13 @@ class ResolverTests(unittest.TestCase):
         self.assertIs(self.db.get_gate(crash_gate.id).status, GateStatus.PENDING)
 
     def test_discovery_candidates_and_deferred_owner_gates_are_untouched(self) -> None:
-        candidate = _item(self.db, "Candidate", Stage.DISCOVERY)
+        candidate = _item(
+            self.db, "Candidate", Stage.INTAKE_NEW, track=Track.DISCOVERY
+        )
         report = self._pass()
         self.assertEqual(report, {"resolved": [], "skipped": [], "raced": []})
         row = self.db.get_item(candidate.id)
-        self.assertIs(row.stage, Stage.DISCOVERY)
+        self.assertIs(row.stage, Stage.INTAKE_NEW)
         self.assertIs(row.status, ItemStatus.QUEUED)
 
         delegated = _item(self.db, "Deferred", Stage.FIT_ASSESSMENT)

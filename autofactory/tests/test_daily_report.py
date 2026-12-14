@@ -483,7 +483,10 @@ class DailyReportTests(DailyFixture):
 
     def test_failed_run_groups_are_capped_at_ten(self) -> None:
         item = self._item()
-        stages = [stage.value for stage in Stage if stage.value not in {"watch"}]
+        # watch and scout are run-only: a stage run never records either name.
+        stages = [
+            stage.value for stage in Stage if stage.value not in {"watch", "scout"}
+        ]
         for index, stage in enumerate(stages[:11]):
             self._run(item, stage=stage, status="failed", error_class=f"class-{index}")
         report = self._report()

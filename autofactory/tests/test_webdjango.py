@@ -242,7 +242,8 @@ class WebdjangoBoardTests(unittest.TestCase):
             kind="model",
             title="t9 discovery candidate",
             item_id="item-disc",
-            stage="discovery",
+            track="discovery",
+            stage="intake_new",
             status="queued",
             model_repo="org/t9-disc",
             spec={"source_urls": ["https://example.com/t9"], "quantization": "bf16"},
@@ -1477,7 +1478,8 @@ class WebdjangoBoardTests(unittest.TestCase):
             kind="model",
             title="t9 redirect candidate",
             item_id="item-disc-redirect",
-            stage="discovery",
+            track="discovery",
+            stage="intake_new",
             status="queued",
             model_repo="org/t9-redirect",
         )
@@ -1495,7 +1497,8 @@ class WebdjangoBoardTests(unittest.TestCase):
             kind="model",
             title="t9 json accept candidate",
             item_id="item-disc-json",
-            stage="discovery",
+            track="discovery",
+            stage="intake_new",
             status="queued",
             model_repo="org/t9-json",
         )
@@ -1555,7 +1558,8 @@ class WebdjangoBoardTests(unittest.TestCase):
             kind="model",
             title="t9 reject candidate",
             item_id="item-disc-reject",
-            stage="discovery",
+            track="discovery",
+            stage="intake_new",
             status="queued",
             model_repo="org/t9-reject",
         )
@@ -1684,7 +1688,8 @@ class WebdjangoBoardTests(unittest.TestCase):
                     kind="model",
                     title=item_id,
                     item_id=item_id,
-                    stage="discovery",
+                    track="discovery",
+                    stage="intake_new",
                     status="queued",
                     model_repo=f"org/{item_id}",
                     spec={"review_request": review},
@@ -1798,13 +1803,14 @@ class WebdjangoBoardTests(unittest.TestCase):
                     kind="model",
                     title=f"t9 grid candidate {index}",
                     item_id=item_id,
-                    stage="discovery",
+                    track="discovery",
+                    stage="intake_new",
                     status="queued",
                     model_repo=f"org/t9-grid-{index}",
                 )
                 seeded.append(item_id)
             page = self.client.get("/board/discovery/").content.decode("utf-8")
-            waiting = self.store.list_items(stage="discovery")
+            waiting = self.store.list_items(stage="intake_new")
             self.assertGreaterEqual(len(waiting), 7)
             self.assertEqual(page.count('class="card card-discovery'), len(waiting))
             for item_id in seeded:
@@ -1874,7 +1880,8 @@ class WebdjangoBoardTests(unittest.TestCase):
             kind="model",
             title="t9 dedupe shipped",
             item_id="item-disc-dedupe-shipped",
-            stage="discovery",
+            track="discovery",
+            stage="intake_new",
             status="queued",
             model_repo="org/shipped",
             spec={
@@ -1886,7 +1893,8 @@ class WebdjangoBoardTests(unittest.TestCase):
             kind="model",
             title="t9 dedupe retired",
             item_id="item-disc-dedupe-retired",
-            stage="discovery",
+            track="discovery",
+            stage="intake_new",
             status="queued",
             model_repo="org/retired",
             spec={"previously_retired": "attic/old/retired.yaml"},
@@ -6313,7 +6321,8 @@ def _seed_rows(db: FactoryDB, *, log_path: Path, dependency: bool) -> None:
         kind="model",
         title="Discovery item",
         item_id="disc-a",
-        stage="discovery",
+        track="discovery",
+        stage="intake_new",
         status="queued",
     )
     db.create_item(
@@ -6654,7 +6663,8 @@ class HealthzTests(unittest.TestCase):
                 kind="model",
                 title=f"settings decoy {index}",
                 item_id=f"item-settings-{index}",
-                stage="discovery",
+                track="discovery",
+                stage="intake_new",
                 status="queued",
             )
         cls.scheduler = FactoryScheduler(

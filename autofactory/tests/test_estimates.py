@@ -95,7 +95,9 @@ class EstimateTests(unittest.TestCase):
         support = SimpleNamespace(id="item-2", track=Track.SUPPORT, spec={})
         self.assertEqual(
             estimates.item_budget(production),
-            {"allowed_usd": 5.25, "allowed_h": 2.0},
+            # The production ladder no longer carries the discovery review step;
+            # a promoted card's remaining work is the four pipeline stages.
+            {"allowed_usd": 4.25, "allowed_h": 1.5},
         )
         self.assertEqual(
             estimates.item_budget(support),
@@ -171,7 +173,7 @@ class EstimateTests(unittest.TestCase):
         self.assertEqual(totals["recorded_h"], 0.5)
         self.assertEqual(totals["recorded_usd"], 0.35)
         # Production envelope: 1.0 + 0.75 + 2.5 + 1.0 (+0 performance) = 5.25.
-        self.assertAlmostEqual(totals["remaining_budget_usd"], 4.9)
+        self.assertAlmostEqual(totals["remaining_budget_usd"], 3.9)
         self.assertEqual(totals["runs"], 3)
 
     def test_sum_totals_and_estimate_line(self) -> None:

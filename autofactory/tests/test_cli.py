@@ -459,8 +459,10 @@ class CLIParityTests(unittest.TestCase):
         )
 
     def test_queue_promote_advances_discovery_item(self) -> None:
-        item = self.db.create_item(kind="model", title="Discovery candidate")
-        self.assertEqual(item.stage.value, "discovery")
+        item = self.db.create_item(
+            kind="model", title="Discovery candidate", track="discovery"
+        )
+        self.assertEqual(item.stage.value, "intake_new")
 
         rc, out = self._run_cli("queue", "promote", item.id, "--reason", "operator pick")
         self.assertEqual(rc, 0, out)

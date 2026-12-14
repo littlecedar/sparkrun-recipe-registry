@@ -429,8 +429,8 @@ class SupervisorTests(unittest.TestCase):
             waiting = db.create_item(
                 kind=ItemKind.MODEL,
                 title="discovery hold",
-                track=Track.PRODUCTION,
-                stage=Stage.DISCOVERY,
+                track=Track.DISCOVERY,
+                stage=Stage.INTAKE_NEW,
             )
             db._conn().execute(
                 "UPDATE items SET updated_at = ? WHERE id = ?",
@@ -444,7 +444,7 @@ class SupervisorTests(unittest.TestCase):
             self.assertFalse(held[waiting.id]["admitted"])
             self.assertEqual(snap["queue"]["not_yet_admitted_depth"], 1)
             row = {w["item_id"]: w for w in snap["waiting_items"]}[waiting.id]
-            self.assertEqual(row["reason"], "not_yet_admitted:discovery")
+            self.assertEqual(row["reason"], "not_yet_admitted:intake_new")
         finally:
             db.close()
 
@@ -475,8 +475,8 @@ class SupervisorTests(unittest.TestCase):
         waiting = self.db.create_item(
             kind=ItemKind.MODEL,
             title="discovery hold",
-            track=Track.PRODUCTION,
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
         )
         self.db._conn().execute(
             "UPDATE items SET updated_at = ? WHERE id = ?",
@@ -491,7 +491,7 @@ class SupervisorTests(unittest.TestCase):
         ]
         self.assertEqual(events, [])
         row = {w["item_id"]: w for w in snap["waiting_items"]}[waiting.id]
-        self.assertEqual(row["reason"], "not_yet_admitted:discovery")
+        self.assertEqual(row["reason"], "not_yet_admitted:intake_new")
 
 
 class EndedLeaseSweepTests(unittest.TestCase):
@@ -825,6 +825,8 @@ class DagCompletenessTests(unittest.TestCase):
         covered: dict[str, set[str]] = {}
         for track in Track:
             for stage in TRACK_STAGES[track]:
+                if stage is Stage.SCOUT:
+                    continue  # run-only: the items CHECK refuses it
                 for status in ItemStatus:
                     try:
                         item = self.db.create_item(
@@ -844,7 +846,7 @@ class DagCompletenessTests(unittest.TestCase):
         for track in Track:
             self.assertEqual(
                 covered.get(track.value, set()),
-                {stage.value for stage in TRACK_STAGES[track]},
+                {stage.value for stage in TRACK_STAGES[track] if stage is not Stage.SCOUT},
                 f"no legal status seeded for a {track.value} stage",
             )
         items = self.db.list_items()

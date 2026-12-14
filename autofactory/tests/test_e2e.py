@@ -13,7 +13,7 @@ from autofactory.api import FactoryAPI
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor, ExecutionRequest, ExecutionResult, ReadyContext, RecipeMeta, StagedBundle
 from autofactory.leases import LeaseManager
-from autofactory.models import GateType, ItemKind, ItemStatus, LicenseStatus, Stage
+from autofactory.models import GateType, ItemKind, ItemStatus, LicenseStatus, Stage, Track
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.discovery import run_discovery_sweep
 from autofactory.pipeline.fit import HFCheckpointInfo, run_fit_stage
@@ -110,10 +110,12 @@ class EndToEndFiveStageTests(unittest.TestCase):
             d_res = run_discovery_sweep(db, OmpRunner(omp_bin=str(omp_disc)), repo_dir=src, transcript_dir=tdir, run_id="d1")
             self.assertTrue(d_res.ok)
             item = d_res.discovered[0]
-            self.assertEqual(item.stage, Stage.DISCOVERY)
-            # Operator promote: discovery -> fit_assessment, then the scheduler may dispatch it.
+            self.assertEqual(item.stage, Stage.INTAKE_NEW)
+            # Operator promote: discovery intake -> production fit_assessment, then
+            # the scheduler may dispatch it.
             item = db.transition_item(
                 item.id,
+                to_track=Track.PRODUCTION,
                 to_stage=Stage.FIT_ASSESSMENT,
                 to_status=ItemStatus.QUEUED,
                 expected_version=item.version,

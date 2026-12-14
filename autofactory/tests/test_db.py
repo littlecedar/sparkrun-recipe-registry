@@ -113,9 +113,10 @@ class StateStoreTests(FactoryDBTestBase):
         try:
             raw_conn.execute(
                 """
-                INSERT INTO items (id, kind, title, node_cost, tp, pp, stage, status,
+                INSERT INTO items (id, kind, title, node_cost, tp, pp, track, stage, status,
                                    created_at, updated_at)
-                VALUES ('raw-five', 'model', 'raw five', 5, 5, 1, 'discovery', 'queued',
+                VALUES ('raw-five', 'model', 'raw five', 5, 5, 1, 'discovery',
+                        'intake_new', 'queued',
                         '2026-12-03T00:00:00Z', '2026-12-03T00:00:00Z')
                 """
             )
@@ -364,7 +365,8 @@ CREATE TABLE items (
             model_repo="org/qwen4-nvfp4",
             node_cost=2,
             estimate_h=1.5,
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
             status=ItemStatus.QUEUED,
             spec={"source": "hf-mcp"},
         )
@@ -384,10 +386,21 @@ CREATE TABLE items (
         self.assertEqual(updated.license_status, LicenseStatus.PERMISSIVE)
         self.assertEqual(updated.fit["weights_gib"], 36.2)
 
+        # The one declared cross-track edge promotes the card into production.
+        cur = self.db.transition_item(
+            updated.id,
+            to_track=Track.PRODUCTION,
+            to_stage=Stage.FIT_ASSESSMENT,
+            to_status=ItemStatus.QUEUED,
+            expected_stage=updated.stage,
+            expected_status=updated.status,
+            expected_version=updated.version,
+            actor="intake",
+        )
+        self.assertEqual((cur.track, cur.stage), (Track.PRODUCTION, Stage.FIT_ASSESSMENT))
+
         # Progress through every stage strictly in order.
-        cur = updated
         progression = [
-            (Stage.FIT_ASSESSMENT, ItemStatus.QUEUED),
             (Stage.PRE_PRODUCTION, ItemStatus.QUEUED),
             (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.RUNNING),
             (Stage.INCLUSION_ASSESSMENT, ItemStatus.QUEUED),
@@ -417,7 +430,8 @@ CREATE TABLE items (
         self.assertEqual(events[0].event_type, "item.created")
         self.assertEqual(events[1].event_type, "item.updated")
         self.assertEqual(
-            sum(1 for e in events if e.event_type == "item.transitioned"), len(progression)
+            sum(1 for e in events if e.event_type == "item.transitioned"),
+            len(progression) + 1,
         )
 
     def test_dependency_dag_transitive_closure_and_cascade(self) -> None:
@@ -1747,7 +1761,8 @@ class NegativeControls(FactoryDBTestBase):
             item_id="skip-1",
             kind=ItemKind.MODEL,
             title="Skip test",
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
             status=ItemStatus.QUEUED,
         )
         with self.assertRaises(InvalidTransitionError):
@@ -2212,6 +2227,255 @@ class SourceAndShippedTests(unittest.TestCase):
         self.assertNotIn(ids[0], [it.id for it in shipped])
 
 
+# The v32 items/stage_runs shapes: the last schema before migration 33 moved the
+# holding stage onto the discovery track.
+_V32_ITEMS_DDL = """
+CREATE TABLE items (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  track TEXT NOT NULL DEFAULT 'production' CHECK(track IN ('production','support')),
+  source TEXT NOT NULL DEFAULT 'operator'
+    CHECK(source IN ('discovery','operator','maintenance')),
+  kind TEXT NOT NULL CHECK(kind IN ('model','runtime','combo','repin','maintenance','merge_pr')),
+  title TEXT NOT NULL CHECK(length(trim(title)) > 0),
+  model_repo TEXT NOT NULL DEFAULT '',
+  model_revision TEXT NOT NULL DEFAULT '',
+  runtime_name TEXT NOT NULL DEFAULT '',
+  target_lane TEXT NOT NULL DEFAULT '',
+  recipe_path TEXT NOT NULL DEFAULT '',
+  node_cost INTEGER NOT NULL DEFAULT 1 CHECK(node_cost BETWEEN 1 AND 6),
+  tp INTEGER NOT NULL DEFAULT 1 CHECK(tp >= 1),
+  pp INTEGER NOT NULL DEFAULT 1 CHECK(pp >= 1),
+  memory_risky INTEGER NOT NULL DEFAULT 0 CHECK(memory_risky IN (0,1)),
+  license_status TEXT NOT NULL DEFAULT 'unknown'
+    CHECK(license_status IN ('unknown','permissive','gated','non_commercial','restricted')),
+  priority_tier INTEGER NOT NULL DEFAULT 10,
+  estimate_h REAL NOT NULL DEFAULT 1.0 CHECK(estimate_h > 0),
+  stage TEXT NOT NULL CHECK(stage IN (
+    'discovery','fit_assessment','pre_production',
+    'performance_assessment','inclusion_assessment',
+    'backlog','researching','authoring','verifying','done','retired')),
+  status TEXT NOT NULL CHECK(status IN (
+    'queued','running','troubleshooting','awaiting_approval','blocked','parked','done','retired')),
+  retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count >= 0),
+  last_error_sig TEXT NOT NULL DEFAULT '',
+  next_retry_at REAL NOT NULL DEFAULT 0,
+  pr_branch TEXT NOT NULL DEFAULT '',
+  pr_url TEXT NOT NULL DEFAULT '',
+  spec_json TEXT NOT NULL DEFAULT '{}',
+  fit_json TEXT NOT NULL DEFAULT '{}',
+  inclusion_json TEXT NOT NULL DEFAULT '{}',
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  shipped_at TEXT NOT NULL DEFAULT '',
+  dismissed_at TEXT NOT NULL DEFAULT '',
+  CHECK(tp * pp = node_cost),
+  CHECK (
+    (track = 'production' AND stage IN (
+      'discovery','fit_assessment','pre_production','performance_assessment',
+      'inclusion_assessment','done','retired'))
+    OR
+    (track = 'support' AND stage IN (
+      'backlog','researching','authoring','verifying','done','retired'))
+  )
+)
+"""
+
+_V32_STAGE_RUNS_DDL = """
+CREATE TABLE stage_runs (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  stage TEXT NOT NULL CHECK(stage IN (
+    'discovery','fit_assessment','pre_production',
+    'performance_assessment','inclusion_assessment',
+    'backlog','researching','authoring','verifying','done','retired','watch')),
+  attempt INTEGER NOT NULL CHECK(attempt >= 1),
+  runner_kind TEXT NOT NULL CHECK(runner_kind IN ('omp','ssh_exec','git_pr')),
+  run_kind TEXT NOT NULL DEFAULT 'stage' CHECK(run_kind IN ('stage','triage','watch')),
+  status TEXT NOT NULL CHECK(length(trim(status)) > 0),
+  started_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL DEFAULT '',
+  cost_usd REAL NOT NULL DEFAULT 0.0 CHECK(cost_usd >= 0.0),
+  tokens_in INTEGER NOT NULL DEFAULT 0 CHECK(tokens_in >= 0),
+  tokens_out INTEGER NOT NULL DEFAULT 0 CHECK(tokens_out >= 0),
+  model TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL DEFAULT '',
+  output_json TEXT NOT NULL DEFAULT '{}',
+  log_path TEXT NOT NULL DEFAULT '',
+  error_class TEXT NOT NULL DEFAULT '',
+  error_detail TEXT NOT NULL DEFAULT ''
+)
+"""
+
+
+class DiscoveryTrackMigrationTests(unittest.TestCase):
+    """v33 moves the single discovery holding stage onto the discovery track."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.path = Path(self._td.name) / "v32.db"
+        raw = sqlite3.connect(str(self.path))
+        try:
+            raw.execute(_V32_ITEMS_DDL)
+            raw.execute(_V32_STAGE_RUNS_DDL)
+            raw.executemany(
+                "INSERT INTO items (id, kind, title, stage, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'discovery', 'queued', "
+                "'2026-12-13T00:00:00.000000Z', '2026-12-13T00:00:00.000000Z')",
+                [
+                    ("disc-model", "model", "Model candidate"),
+                    ("disc-repin", "repin", "Re-pin candidate"),
+                ],
+            )
+            raw.execute(
+                "INSERT INTO items (id, kind, title, stage, status, created_at, updated_at) "
+                "VALUES ('prod-fit', 'model', 'Fit card', 'fit_assessment', 'queued', "
+                "'2026-12-13T00:00:00.000000Z', '2026-12-13T00:00:00.000000Z')"
+            )
+            raw.execute(
+                "INSERT INTO stage_runs (id, item_id, stage, attempt, runner_kind, status, "
+                "started_at) VALUES ('run-legacy', 'disc-model', 'discovery', 1, 'omp', "
+                "'succeeded', '2026-12-01T00:00:00.000000Z')"
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_v33_maps_the_holding_stage_by_kind_and_leaves_other_rows(self) -> None:
+        db = FactoryDB(self.path)
+        db.initialize()
+        try:
+            self.assertEqual(db.pragma_info()["schema_version"], SCHEMA_VERSION)
+            model = db.get_item("disc-model")
+            repin = db.get_item("disc-repin")
+            fit = db.get_item("prod-fit")
+            self.assertEqual((model.track, model.stage), (Track.DISCOVERY, Stage.INTAKE_NEW))
+            self.assertEqual(
+                (repin.track, repin.stage), (Track.DISCOVERY, Stage.INTAKE_REPIN)
+            )
+            self.assertEqual((fit.track, fit.stage), (Track.PRODUCTION, Stage.FIT_ASSESSMENT))
+            rows = db._conn().execute(
+                "SELECT description FROM schema_migrations WHERE version = 33"
+            ).fetchall()
+            self.assertEqual(len(rows), 1)
+        finally:
+            db.close()
+
+    def test_v33_stage_runs_accept_the_intake_stages_and_keep_history(self) -> None:
+        db = FactoryDB(self.path)
+        db.initialize()
+        try:
+            legacy = db.list_stage_runs(item_id="disc-model")
+            self.assertEqual([run.stage for run in legacy], [Stage.DISCOVERY])
+            new = db.create_stage_run(
+                item_id="disc-model",
+                stage=Stage.INTAKE_NEW,
+                attempt=1,
+                runner_kind=RunnerKind.OMP,
+            )
+            repin = db.create_stage_run(
+                item_id="disc-repin",
+                stage=Stage.INTAKE_REPIN,
+                attempt=1,
+                runner_kind=RunnerKind.OMP,
+            )
+            self.assertEqual((new.stage, repin.stage), (Stage.INTAKE_NEW, Stage.INTAKE_REPIN))
+            # scout is run-only: a stage run never records it.
+            with self.assertRaises(sqlite3.IntegrityError):
+                db._conn().execute(
+                    "INSERT INTO stage_runs (id, item_id, stage, attempt, runner_kind, "
+                    "status, started_at) VALUES ('run-scout', 'disc-model', 'scout', 1, "
+                    "'omp', 'running', '2026-12-13T00:00:00.000000Z')"
+                )
+        finally:
+            db.close()
+
+
+class DiscoveryTrackSchemaTests(FactoryDBTestBase):
+    """The items CHECK: scout is refused and a stage must belong to its track."""
+
+    def _raw_insert(self, track: str, stage: str) -> None:
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute(
+                "INSERT INTO items (id, track, kind, title, stage, status, "
+                "created_at, updated_at) VALUES (?, ?, 'model', 'raw', ?, 'queued', "
+                "'2026-12-13T00:00:00.000000Z', '2026-12-13T00:00:00.000000Z')",
+                (f"{track}-{stage}", track, stage),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_items_check_refuses_scout_and_mismatched_tracks(self) -> None:
+        for track, stage in (
+            ("discovery", "scout"),
+            ("production", "intake_new"),
+            ("discovery", "fit_assessment"),
+            ("production", "discovery"),
+        ):
+            with self.assertRaises(sqlite3.IntegrityError, msg=f"{track}/{stage}"):
+                self._raw_insert(track, stage)
+        # Control: a legal discovery holding row inserts.
+        self._raw_insert("discovery", "intake_repin")
+        self.assertEqual(self.db.get_item("discovery-intake_repin").stage, Stage.INTAKE_REPIN)
+
+
+class CrossTrackTransitionTests(FactoryDBTestBase):
+    """Only the two declared promotion edges may change an item's track."""
+
+    def test_undeclared_edges_are_refused_and_the_promotion_edge_works(self) -> None:
+        card = self.db.create_item(
+            kind=ItemKind.MODEL, title="Candidate", track=Track.DISCOVERY
+        )
+        self.assertEqual((card.track, card.stage), (Track.DISCOVERY, Stage.INTAKE_NEW))
+        with self.assertRaises(InvalidTransitionError):
+            self.db.transition_item(
+                card.id,
+                to_track=Track.SUPPORT,
+                to_stage=Stage.BACKLOG,
+                to_status=ItemStatus.QUEUED,
+            )
+        with self.assertRaises(InvalidTransitionError):
+            self.db.transition_item(
+                card.id,
+                to_track=Track.PRODUCTION,
+                to_stage=Stage.PRE_PRODUCTION,
+                to_status=ItemStatus.QUEUED,
+            )
+        promoted = self.db.transition_item(
+            card.id,
+            to_track=Track.PRODUCTION,
+            to_stage=Stage.FIT_ASSESSMENT,
+            to_status=ItemStatus.QUEUED,
+        )
+        self.assertEqual(
+            (promoted.track, promoted.stage), (Track.PRODUCTION, Stage.FIT_ASSESSMENT)
+        )
+        with self.assertRaises(InvalidTransitionError):
+            self.db.transition_item(
+                promoted.id,
+                to_track=Track.DISCOVERY,
+                to_stage=Stage.INTAKE_NEW,
+                to_status=ItemStatus.QUEUED,
+            )
+
+        repin = self.db.create_item(
+            kind=ItemKind.REPIN, title="Re-pin candidate", track=Track.DISCOVERY
+        )
+        self.assertEqual(repin.stage, Stage.INTAKE_REPIN)
+        promoted_repin = self.db.transition_item(
+            repin.id,
+            to_track=Track.PRODUCTION,
+            to_stage=Stage.FIT_ASSESSMENT,
+            to_status=ItemStatus.QUEUED,
+        )
+        self.assertEqual(promoted_repin.track, Track.PRODUCTION)
+
+
 _V5_ITEMS_DDL = _V4_ITEMS_DDL.replace(
     "  created_at TEXT NOT NULL,",
     "  source TEXT NOT NULL DEFAULT 'operator'\n"
@@ -2259,7 +2523,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 32)
+            self.assertEqual(SCHEMA_VERSION, 33)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2621,7 +2885,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 32)
+        self.assertEqual(SCHEMA_VERSION, 33)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -2716,7 +2980,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 32)
+            self.assertEqual(SCHEMA_VERSION, 33)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
@@ -2795,7 +3059,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 32)
+            self.assertEqual(SCHEMA_VERSION, 33)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
@@ -2873,7 +3137,7 @@ class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 32)
+        self.assertEqual(SCHEMA_VERSION, 33)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -2928,7 +3192,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 32)
+            self.assertEqual(SCHEMA_VERSION, 33)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"

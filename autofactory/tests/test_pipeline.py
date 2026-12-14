@@ -229,7 +229,7 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertTrue(res.ok)
             self.assertEqual(len(res.discovered), 1)
             self.assertEqual(res.discovered[0].model_repo, "org/fresh-nvfp4")
-            self.assertEqual(res.discovered[0].stage, Stage.DISCOVERY)
+            self.assertEqual(res.discovered[0].stage, Stage.INTAKE_NEW)
             self.assertEqual(res.discovered[0].status, ItemStatus.QUEUED)
             self.assertEqual(len(res.skipped_duplicates), 2)
             self.assertTrue(any("candidate accepted: Fresh Model" in line for line in lines), lines)

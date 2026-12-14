@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from autofactory.db import FactoryDB
-from autofactory.models import ItemKind, ItemSource, ItemStatus, Stage
+from autofactory.models import ItemKind, ItemSource, ItemStatus, Stage, Track
 from autofactory.omp_runner import OmpRunResult
 from autofactory.pipeline.discovery import (
     REVIEW_CONTENT_KEYS,
@@ -84,7 +84,8 @@ class DiscoveryReviewTests(unittest.TestCase):
             kind=ItemKind.MODEL,
             title="Qwen3 NVFP4",
             model_repo="org/qwen3",
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
             status=ItemStatus.QUEUED,
             source=ItemSource.DISCOVERY,
             spec=spec,
@@ -201,7 +202,7 @@ class DiscoveryReviewTests(unittest.TestCase):
         request = updated.spec["review_request"]
         self.assertEqual(request["count"], 3)
         self.assertIn("decide manually", request["error"])
-        self.assertEqual(updated.stage, Stage.DISCOVERY)
+        self.assertEqual(updated.stage, Stage.INTAKE_NEW)
         self.assertEqual(updated.status, ItemStatus.QUEUED)
 
     def test_a_failed_turn_records_the_failure_and_keeps_the_card(self) -> None:

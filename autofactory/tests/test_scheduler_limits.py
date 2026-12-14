@@ -47,6 +47,9 @@ def _merge_job(db: FactoryDB, number: int):
         kind=ItemKind.MODEL,
         title=f"PR source {number}",
         item_id=f"item-src-{number}",
+        # Held on the discovery track: the source card is a stand-in, not work
+        # this test wants the scheduler to dispatch.
+        track=Track.DISCOVERY,
         pr_url=f"https://github.com/example/repo/pull/{number}",
         pr_branch=f"autofactory/item-src-{number}",
         actor="test",
@@ -829,7 +832,8 @@ class SchedulerLimitsAPITests(unittest.TestCase):
         self.assertEqual(response.body["merge_repair"], 2)
         self.assertEqual(response.body["stages"], {"pre_production": 2})
         self.assertEqual(
-            response.body["tracks"], {"production": 6, "support": 1}
+            response.body["tracks"],
+            {"production": 6, "support": 1, "discovery": 6},
         )
         written = json.loads(self.path.read_text())["caps"]
         self.assertEqual(written["max_parallel_runs"], 6)
@@ -917,7 +921,8 @@ class SchedulerLimitsCLITests(unittest.TestCase):
         rc, out = self._run_cli("scheduler", "limits", "--set", "track.support=2", "--json")
         self.assertEqual(rc, 0)
         self.assertEqual(
-            json.loads(out)["tracks"], {"production": 6, "support": 2}
+            json.loads(out)["tracks"],
+            {"production": 6, "support": 2, "discovery": 6},
         )
 
         rc, out = self._run_cli("scheduler", "limits", "--set", "merge_repair=2", "--json")

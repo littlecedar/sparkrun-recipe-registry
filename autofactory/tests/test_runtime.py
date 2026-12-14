@@ -2215,7 +2215,8 @@ class RuntimeTests(unittest.TestCase):
         return self.db.create_item(
             kind=ItemKind.MODEL,
             title="review me",
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
             status=ItemStatus.QUEUED,
             source=ItemSource.DISCOVERY,
             spec={
@@ -2295,7 +2296,7 @@ class RuntimeTests(unittest.TestCase):
     def test_orphan_sweep_skips_a_discovery_review_but_closes_a_stale_fit_run(self) -> None:
         card = self._discovery_card()
         review_run = self.db.create_stage_run(
-            item_id=card.id, stage=Stage.DISCOVERY, attempt=1, runner_kind=RunnerKind.OMP
+            item_id=card.id, stage=card.stage, attempt=1, runner_kind=RunnerKind.OMP
         )
         fit_item = self.db.create_item(
             kind=ItemKind.MODEL,
