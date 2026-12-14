@@ -28,7 +28,7 @@ from autofactory.deploy import (
     DEPLOY_PENDING_FILE_NAME,
     DEPLOY_STATE_FILE_NAME,
 )
-from autofactory.models import TERMINAL_STAGES
+from autofactory.models import HOLDING_STAGE_VALUES, TERMINAL_STAGES
 from autofactory.scheduler import read_paused
 from autofactory.watch import decisions, repairs, suppressions
 from autofactory.watch.detectors import Finding, detectors, suppression_reason
@@ -372,7 +372,7 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
         for item in items
         if str(item.get("status")) == "queued"
         and str(item.get("stage")) not in TERMINAL_STAGES
-        and str(item.get("stage")) != "discovery"
+        and str(item.get("stage")) not in HOLDING_STAGE_VALUES
     ]
     nodes = db.list_nodes()
     online = [

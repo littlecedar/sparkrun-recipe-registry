@@ -8,7 +8,16 @@ import tempfile
 import unittest
 
 from autofactory.db import FactoryDB
-from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, RunnerKind, Stage
+from autofactory.models import (
+    GateStatus,
+    GateType,
+    HOLDING_STAGES,
+    ItemKind,
+    ItemStatus,
+    RunnerKind,
+    Stage,
+    Track,
+)
 from autofactory.pipeline.updates import land_findings
 from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
 from autofactory.repin_ingest import promote_repin_discovery
@@ -74,7 +83,8 @@ class IngestTests(unittest.TestCase):
             kind=ItemKind.REPIN,
             title=f"re-pin {item_id}",
             recipe_path=recipe,
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_REPIN,
             status=ItemStatus.QUEUED,
             source="maintenance",
             spec=spec,
@@ -119,7 +129,7 @@ class IngestTests(unittest.TestCase):
         self._card("item-off")
         report = self._promote(class_on=False)
         self.assertEqual(report["promoted"], [])
-        self.assertEqual(self.db.get_item("item-off").stage, Stage.DISCOVERY)
+        self.assertEqual(self.db.get_item("item-off").stage, Stage.INTAKE_REPIN)
         self.assertEqual(
             self.db.list_recent_events(event_type="item.repin_promoted"), []
         )
@@ -255,7 +265,7 @@ class IngestTests(unittest.TestCase):
             [{"item_id": "item-invalid", "code": "validation_failed", "error_code": "british-spelling"}],
         )
         item = self.db.get_item("item-invalid")
-        self.assertEqual(item.stage, Stage.DISCOVERY)
+        self.assertEqual(item.stage, Stage.INTAKE_REPIN)
         refusal = item.spec["repin"]["refusal"]
         self.assertEqual(refusal["code"], "validation_failed")
         self.assertEqual(refusal["error_code"], "british-spelling")
@@ -285,7 +295,7 @@ class IngestTests(unittest.TestCase):
             validator=lambda rel: [finding] if rel == "recipes/qwen4/a.yaml" else []
         )
         self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-new-valid"])
-        self.assertEqual(self.db.get_item("item-old-invalid").stage, Stage.DISCOVERY)
+        self.assertEqual(self.db.get_item("item-old-invalid").stage, Stage.INTAKE_REPIN)
 
     def test_without_a_validator_the_invalid_card_is_promoted(self) -> None:
         self._card("item-legacy")
@@ -535,7 +545,8 @@ class SchedulerWiringTests(unittest.TestCase):
             kind=ItemKind.REPIN,
             title="wire",
             recipe_path="recipes/qwen4/a.yaml",
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_REPIN,
             status=ItemStatus.QUEUED,
             spec={
                 "updates": {"severity": "high", "evidence": [{"as_of": "2026-12-01T00:00:00Z"}]},
@@ -560,7 +571,8 @@ class SchedulerWiringTests(unittest.TestCase):
             kind=ItemKind.REPIN,
             title="wire 2",
             recipe_path="recipes/qwen4/a.yaml",
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_REPIN,
             status=ItemStatus.QUEUED,
             spec={
                 "updates": {"severity": "high", "evidence": [{"as_of": "2026-12-02T00:00:00Z"}]},
@@ -587,7 +599,7 @@ class SchedulerWiringTests(unittest.TestCase):
     def test_tick_promotes_only_when_the_class_is_on(self) -> None:
         self.store.update_class("repin", False)
         self.scheduler.tick()
-        self.assertEqual(self.db.get_item("item-wire").stage, Stage.DISCOVERY)
+        self.assertEqual(self.db.get_item("item-wire").stage, Stage.INTAKE_REPIN)
         self.store.update_class("repin", True)
         self.scheduler.tick()
         self.assertEqual(self.db.get_item("item-wire").stage, Stage.FIT_ASSESSMENT)
@@ -597,7 +609,7 @@ class SchedulerWiringTests(unittest.TestCase):
         self.budget.update({"total_usd": None})
         self.scheduler.tick()
         item = self.db.get_item("item-wire")
-        self.assertEqual(item.stage, Stage.DISCOVERY)
+        self.assertEqual(item.stage, Stage.INTAKE_REPIN)
         self.assertEqual(item.spec["repin"]["refusal"]["code"], "budget_exhausted")
 
 
@@ -618,7 +630,7 @@ class ReconcileTests(unittest.TestCase):
         self.db.close()
         self._td.cleanup()
 
-    def _card(self, item_id: str = "item-reconcile", *, stage: Stage = Stage.DISCOVERY,
+    def _card(self, item_id: str = "item-reconcile", *, stage: Stage = Stage.INTAKE_REPIN,
               status: ItemStatus = ItemStatus.QUEUED, trigger: dict | None = None):
         spec: dict = {"repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A}}}
         if trigger:
@@ -628,6 +640,9 @@ class ReconcileTests(unittest.TestCase):
             kind=ItemKind.REPIN,
             title="re-pin",
             recipe_path="recipes/qwen4/a.yaml",
+            # A card still in the holding queue lives on the discovery track;
+            # one already in the pipeline is production work.
+            track=Track.DISCOVERY if stage in HOLDING_STAGES else Track.PRODUCTION,
             stage=stage,
             status=status,
             spec=spec,
@@ -669,7 +684,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertFalse(report["applied"])
         self.assertEqual(report["dispositions"][0]["disposition"], "retired")
         item = self.db.get_item("item-reconcile")
-        self.assertEqual(item.stage, Stage.DISCOVERY)
+        self.assertEqual(item.stage, Stage.INTAKE_REPIN)
         self.assertNotIn("outcome", item.spec["repin"])
         self.assertEqual(self.db.list_recent_events(event_type="item.repin_not_required"), [])
 
@@ -722,7 +737,7 @@ class ReconcileTests(unittest.TestCase):
         report = reconcile_untriaged(self.db, apply=True, now=NOW)
         self.assertEqual(report["dispositions"][0]["disposition"], "incomplete")
         item = self.db.get_item(landed.landed[0])
-        self.assertEqual(item.stage, Stage.DISCOVERY)
+        self.assertEqual(item.stage, Stage.INTAKE_REPIN)
 
     def test_reconcile_is_idempotent(self) -> None:
         self._card()

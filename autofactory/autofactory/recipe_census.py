@@ -28,8 +28,8 @@ CENSUS_KEEP_ENTRIES = 40
 # Family/quant names kept per aggregate; the rest collapse into a count.
 CENSUS_AGGREGATE_ENTRIES = 50
 
-# The stage a Discovery card waits at, and the stages an authored arm sits in.
-QUEUED_STAGES = frozenset({"discovery"})
+# The stages a Discovery card waits at, and the stages an authored arm sits in.
+QUEUED_STAGES = frozenset({"intake_new", "intake_repin"})
 UNLANDED_STAGES = frozenset({"pre_production", "inclusion_assessment"})
 
 

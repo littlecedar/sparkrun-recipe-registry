@@ -97,7 +97,7 @@ class ItemBudgetGateTests(unittest.TestCase):
 
     def test_new_item_gets_the_default_allowance_for_every_kind(self) -> None:
         rows = (
-            (ItemKind.MODEL, Track.PRODUCTION, Stage.DISCOVERY),
+            (ItemKind.MODEL, Track.DISCOVERY, Stage.INTAKE_NEW),
             (ItemKind.MODEL, Track.SUPPORT, Stage.BACKLOG),
             (ItemKind.MERGE_PR, Track.SUPPORT, Stage.BACKLOG),
         )
@@ -135,8 +135,9 @@ class ItemBudgetGateTests(unittest.TestCase):
     def test_no_explicit_budget_falls_back_to_the_derived_base(self) -> None:
         production = _item(self.db, Stage.FIT_ASSESSMENT)
         production = self.db.update_item(production.id, spec={})
-        self.assertAlmostEqual(estimates.budget_usd(production), 5.25)
-        self.assertAlmostEqual(estimates.time_envelope_s(production), 7200.0)
+        # The production ladder's derived base is its four pipeline stages.
+        self.assertAlmostEqual(estimates.budget_usd(production), 4.25)
+        self.assertAlmostEqual(estimates.time_envelope_s(production), 5400.0)
         support = _item(self.db, Stage.BACKLOG, track=Track.SUPPORT)
         support = self.db.update_item(support.id, spec={})
         self.assertAlmostEqual(estimates.budget_usd(support), 3.75)

@@ -148,6 +148,9 @@ _TIME_KEYS = {
 
 
 STAGE_WORDS = {
+    "scout": "scout",
+    "intake_new": "new candidate",
+    "intake_repin": "pin refresh",
     "discovery": "discovery",
     "fit_assessment": "fit check",
     "pre_production": "pre-production",
@@ -160,7 +163,11 @@ STAGE_WORDS = {
     "done": "done",
     "retired": "retired",
 }
-TRACK_WORDS = {"production": "production", "support": "technical support"}
+TRACK_WORDS = {
+    "production": "production",
+    "support": "technical support",
+    "discovery": "discovery",
+}
 STATUS_WORDS = {
     "queued": "queued",
     "running": "running",

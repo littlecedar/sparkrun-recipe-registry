@@ -14,7 +14,7 @@ from autofactory.intake import (
     IntakePolicy,
     run_intake,
 )
-from autofactory.models import ItemKind, ItemStatus, Stage
+from autofactory.models import ItemKind, ItemStatus, Stage, Track
 from autofactory.scheduler import FactoryScheduler
 
 
@@ -40,7 +40,8 @@ class IntakeTestCase(unittest.TestCase):
         options = {
             "kind": ItemKind.MODEL,
             "title": title,
-            "stage": Stage.DISCOVERY,
+            "track": Track.DISCOVERY,
+            "stage": Stage.INTAKE_NEW,
             "status": ItemStatus.QUEUED,
             "source": "discovery",
         }
@@ -73,7 +74,7 @@ class PromotionTests(IntakeTestCase):
         self.assertEqual(intake["decision"], "promoted")
         self.assertEqual(intake["actor"], INTAKE_ACTOR)
         self.assertEqual(intake["target_stage"], Stage.FIT_ASSESSMENT.value)
-        self.assertEqual(intake["promoted_from"], Stage.DISCOVERY.value)
+        self.assertEqual(intake["promoted_from"], Stage.INTAKE_NEW.value)
         self.assertTrue(intake["promoted_at"])
         self.assertEqual(intake["history"][-1]["decision"], "promoted")
         events = self.db.list_recent_events(event_type=PROMOTION_EVENT)
@@ -117,7 +118,7 @@ class BudgetCapTests(IntakeTestCase):
         self.assertEqual(
             report.refused, {items[2].id: "per_tick", items[3].id: "per_tick"}
         )
-        self.assertEqual(self.db.get_item(items[2].id).stage, Stage.DISCOVERY)
+        self.assertEqual(self.db.get_item(items[2].id).stage, Stage.INTAKE_NEW)
 
     def test_per_day_cap_spans_ticks(self) -> None:
         items = [self.candidate(f"d{i}", model_repo=f"org/d{i}") for i in range(5)]
@@ -169,7 +170,7 @@ class DedupeTests(IntakeTestCase):
 
         self.assertEqual(report.promoted, [first.id])
         self.assertEqual(report.refused[second.id], f"duplicate:{first.id}")
-        self.assertEqual(self.db.get_item(second.id).stage, Stage.DISCOVERY)
+        self.assertEqual(self.db.get_item(second.id).stage, Stage.INTAKE_NEW)
 
     def test_live_item_outside_discovery_owns_the_subject(self) -> None:
         owner = self.db.create_item(
@@ -318,7 +319,7 @@ class DisabledPolicyTests(IntakeTestCase):
         report = run_intake(self.db, IntakePolicy(enabled=False), repo_dir=self.repo)
 
         self.assertFalse(report.enabled)
-        self.assertEqual(self.db.get_item(item.id).stage, Stage.DISCOVERY)
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.INTAKE_NEW)
         self.assertNotIn("intake", self.db.get_item(item.id).spec)
 
 

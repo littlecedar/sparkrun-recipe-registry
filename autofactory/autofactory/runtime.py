@@ -74,6 +74,7 @@ from autofactory.scheduler import FactoryScheduler, list_open_pull_requests
 from autofactory import budgets as budgets_mod
 from autofactory.budgets import BUDGET_FILE_NAME, BudgetStore
 from autofactory.models import (
+    HOLDING_STAGES,
     SUPPORT_DISPATCH_STAGES,
     TRACK_STAGES,
     AssetAcquisitionError,
@@ -1969,7 +1970,8 @@ class FactoryRuntime:
         transcript = self.omp.transcript_path("troubleshooting", run_id, transcript_dir)
         run = None
         if item.stage.value in {
-            "discovery",
+            "intake_new",
+            "intake_repin",
             "fit_assessment",
             "pre_production",
             "performance_assessment",
@@ -2523,9 +2525,10 @@ class FactoryRuntime:
         item = self.db.get_item(item_id)
         if item is None:
             raise NotFoundError(f"item not found: {item_id!r}")
-        if item.stage is not Stage.DISCOVERY:
+        if item.stage not in HOLDING_STAGES:
             raise ValueError(
-                f"item {item_id!r} is in {item.stage.value}; only Discovery cards can be reviewed"
+                f"item {item_id!r} is in {item.stage.value}; only a Discovery holding card "
+                "can be reviewed"
             )
         if item.status is not ItemStatus.QUEUED:
             raise ValueError(
@@ -2609,7 +2612,9 @@ class FactoryRuntime:
                 # This run's item legitimately stays queued, so the orphan sweep
                 # skips discovery runs; a crashed turn must close its own run.
                 for run in self.db.list_stage_runs(item_id=item.id):
-                    if not run.finished_at and run.stage is Stage.DISCOVERY:
+                    if not run.finished_at and (
+                        run.stage in HOLDING_STAGES or run.stage is Stage.DISCOVERY
+                    ):
                         self.db.finish_stage_run(
                             run.id,
                             status="failed",
@@ -2718,9 +2723,10 @@ class FactoryRuntime:
         for run in self.db.list_stage_runs():
             if run.finished_at or run.item_id in active:
                 continue
-            if run.stage is Stage.DISCOVERY:
+            if run.stage in HOLDING_STAGES or run.stage is Stage.DISCOVERY:
                 # A Discovery review runs while its card stays queued: the item's
                 # status is not evidence the run died. Its claim TTL frees it.
+                # ``discovery`` is the pre-migration name of the same run.
                 continue
             if self._event_epoch(run.started_at) > cutoff:
                 continue

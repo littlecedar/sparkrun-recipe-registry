@@ -30,7 +30,7 @@ from autofactory.cli import CLIError, FactoryClient
 from autofactory.config import default_state_dir
 from autofactory.db import FactoryDB
 from autofactory.limits import STAGE_LIMIT_KEYS
-from autofactory.models import display_support_title
+from autofactory.models import HOLDING_STAGE_VALUES, display_support_title
 from autofactory.webdjango.cards import (
     GATE_KICKERS,
     decision_rows,
@@ -159,10 +159,11 @@ def group_items(items: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, A
         ("Running", lambda it: it.get("status") in RUNNING_STATUSES),
         (
             "Queued",
-            lambda it: it.get("status") == "queued" and it.get("stage") != "discovery",
+            lambda it: it.get("status") == "queued"
+            and it.get("stage") not in HOLDING_STAGE_VALUES,
         ),
         ("Held", lambda it: it.get("status") in {"blocked", "parked"}),
-        ("Discovery hold", lambda it: it.get("stage") == "discovery"),
+        ("Discovery hold", lambda it: it.get("stage") in HOLDING_STAGE_VALUES),
     ]
     out: list[tuple[str, list[dict[str, Any]]]] = []
     for label, predicate in groups:

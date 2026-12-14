@@ -54,7 +54,12 @@ from autofactory.spend import (
     history_plot,
 )
 from autofactory.logs import MAX_LINES, LogFollower
-from autofactory.models import display_support_title, http_urls, model_card_url
+from autofactory.models import (
+    HOLDING_STAGE_VALUES,
+    display_support_title,
+    http_urls,
+    model_card_url,
+)
 from autofactory.watch.detectors import WATCH_DETECTORS
 from autofactory.webdjango import cards, forms, services
 
@@ -615,7 +620,11 @@ def _base_context(
         status = _call("GET", "/api/status")
     if buckets is None:
         buckets = _awaiting_buckets()
-    discovery = _call("GET", "/api/items?stage=discovery").get("items", [])
+    discovery = [
+        item
+        for item in _call("GET", "/api/items?track=discovery").get("items", [])
+        if item.get("stage") in HOLDING_STAGE_VALUES
+    ]
     for item in discovery:
         item["source_url"] = _source_url(item)
         spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}

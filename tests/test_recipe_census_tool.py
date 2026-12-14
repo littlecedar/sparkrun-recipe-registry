@@ -168,7 +168,7 @@ class LiveCensusTests(unittest.TestCase):
             spec={"quantization": "nvfp4"},
             runtime_name="vllm",
             created_at="2026-12-12T00:00:00Z",
-            stage=self._Item(value="discovery"),
+            stage=self._Item(value="intake_new"),
             status=self._Item(value="queued"),
             recipe_path="",
         )

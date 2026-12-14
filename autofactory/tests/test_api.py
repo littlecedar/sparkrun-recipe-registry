@@ -479,7 +479,11 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(self._req("POST", f"/api/items/{fit_item['id']}/promote", {})[0], 400)
 
         disc = self.db.create_item(
-            kind=ItemKind.MODEL, title="Discovery Candidate", stage=Stage.DISCOVERY, status=ItemStatus.QUEUED
+            kind=ItemKind.MODEL,
+            title="Discovery Candidate",
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
+            status=ItemStatus.QUEUED,
         )
         code, raw = self._req("POST", f"/api/items/{disc.id}/promote", {"actor": "op", "reason": "operator pick"})
         self.assertEqual(code, 200)
@@ -665,8 +669,9 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(code, 200)
         graph = json.loads(raw)
         machines = {m["track"]: m for m in graph["machines"]}
-        self.assertEqual(set(machines), {"production", "support"})
+        self.assertEqual(set(machines), {"production", "support", "discovery"})
         self.assertIn("researching", machines["support"]["states"])
+        self.assertIn("intake_new", machines["discovery"]["states"])
         self.assertEqual(machines["production"]["terminal"], ["done", "retired"])
         self.assertEqual(machines["support"]["terminal"], ["done", "retired"])
 
@@ -772,7 +777,7 @@ class APIServerTests(unittest.TestCase):
         code, raw = self._req(
             "POST",
             "/api/items",
-            {"title": "Discovered", "stage": "discovery", "source": "discovery"},
+            {"title": "Discovered", "track": "discovery", "source": "discovery"},
         )
         self.assertEqual(code, 201)
         disc = json.loads(raw)["item"]
@@ -878,7 +883,8 @@ class APIServerTests(unittest.TestCase):
             kind=ItemKind.MODEL,
             title="Discovery Card",
             model_repo="org/fresh-nvfp4",
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
             status=ItemStatus.QUEUED,
             spec={
                 "source_urls": ["https://huggingface.co/org/fresh-nvfp4"],
@@ -887,9 +893,14 @@ class APIServerTests(unittest.TestCase):
                 "rationale": "new 4-bit checkpoint",
             },
         )
-        code, raw = self._req("GET", "/api/items?stage=discovery")
+        code, raw = self._req("GET", "/api/items?track=discovery")
         self.assertEqual(code, 200)
-        cards = json.loads(raw)["items"]
+        # The page shows the two holding stages, never a retired card.
+        cards = [
+            it
+            for it in json.loads(raw)["items"]
+            if it["stage"] in {"intake_new", "intake_repin"}
+        ]
         self.assertEqual([it["id"] for it in cards], [disc.id])
         self.assertEqual(cards[0]["spec"]["source_urls"], ["https://huggingface.co/org/fresh-nvfp4"])
         self.assertEqual(json.loads(self._req("GET", "/api/gates?status=pending")[1])["gates"], [])
@@ -898,7 +909,12 @@ class APIServerTests(unittest.TestCase):
         code, raw = self._req("POST", f"/api/items/{disc.id}/cancel", {"reason": "web-ui: discovery reject"})
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(raw)["item"]["stage"], Stage.RETIRED.value)
-        self.assertEqual(json.loads(self._req("GET", "/api/items?stage=discovery")[1])["items"], [])
+        remaining = [
+            it
+            for it in json.loads(self._req("GET", "/api/items?track=discovery")[1])["items"]
+            if it["stage"] in {"intake_new", "intake_repin"}
+        ]
+        self.assertEqual(remaining, [])
         self.assertEqual(json.loads(self._req("GET", "/api/gates?status=pending")[1])["gates"], [])
 
     def test_sse_events_filter_by_entity_type_and_id(self) -> None:
@@ -2550,7 +2566,8 @@ class DiscoveryReviewAPITests(unittest.TestCase):
         return self.db.create_item(
             kind=ItemKind.MODEL,
             title="review me",
-            stage=Stage.DISCOVERY,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
             status=ItemStatus.QUEUED,
             source=ItemSource.DISCOVERY,
             spec={"source": "discovery", "rationale": "why"},
@@ -2589,14 +2606,14 @@ class DiscoveryReviewAPITests(unittest.TestCase):
         card = self._card()
         row = next(
             item
-            for item in self._api().handle("GET", "/api/items?stage=discovery").body["items"]
+            for item in self._api().handle("GET", "/api/items?track=discovery").body["items"]
             if item["id"] == card.id
         )
         self.assertTrue(row["review_ready"])
         bare = next(
             item
             for item in self._bare_api()
-            .handle("GET", "/api/items?stage=discovery")
+            .handle("GET", "/api/items?track=discovery")
             .body["items"]
             if item["id"] == card.id
         )

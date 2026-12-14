@@ -329,6 +329,7 @@ and the fence audit logs are append-only by trigger.
 | Table | Purpose | Owner |
 |---|---|---|
 | `dependencies` | Blocker DAG with cycle-rejecting trigger | db.py |
+| `discovery_refusals` | Candidates the intake screen refused, keyed for dedupe | db.py, intake.py |
 | `events` | Monotonic audit log and SSE backbone | db.py |
 | `fence_audit_log` | Append-only fence/unfence record | leases.py |
 | `fence_gap_audit` | Append-only gap lifecycle record | gaprunner.py |
@@ -336,7 +337,7 @@ and the fence audit logs are append-only by trigger.
 | `gate_pass_cache` | Recalled approved gate payloads for local passes | db.py |
 | `gates` | Owner and technical approval requests | db.py, gates.py |
 | `item_deferrals` | Repeated-dispatch dedupe counters | db.py |
-| `items` | Work items on both tracks, with CAS versioning | db.py, models.py |
+| `items` | Work items on every track, with CAS versioning | db.py, models.py |
 | `lanes` | Known recipe lanes | db.py |
 | `leases` | Live holds and permanent fences | leases.py |
 | `merge_lock` | Single-row serialized merge lane | db.py, pipeline/merge.py |
@@ -350,6 +351,7 @@ and the fence audit logs are append-only by trigger.
 | `schema_migrations` | Applied schema versions | db.py |
 | `spend_rollups` | Derived daily/weekly/monthly spend aggregates | spend.py, db.py |
 | `stage_runs` | Per-attempt execution ledger | db.py |
+| `stage_state` | Per-tick-stage cadence and last verdict | db.py, scheduler.py |
 | `watch_findings` | Persisted watch findings | watch/ |
 <!-- appmap:end tables -->
 
@@ -376,7 +378,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | `roles` | `/board/roles/` | `roles_page` autofactory/webdjango/views.py::roles_page | Per-worker model slots and the effective slot list | Spend: Model roles | `GET /api/roles` | read |
 | `budget` | `/board/budget/` | `budget_page` autofactory/webdjango/views.py::budget_page | Spend windows, limits and per-item allowance defaults | Spend: Budget | `GET /api/budget`, `GET /api/spend/history?range=…` | read |
 | `activity` | `/board/activity/` | `activity_page` autofactory/webdjango/views.py::activity_page | Recent operator/daemon activity feed | Spend: Activity | — | read |
-| *all pages* | — | shared base context | Read by every page | — | `GET /api/gates?active=1`, `GET /api/items?stage=discovery`, `GET /api/items?status=…`, `GET /api/spend`, `GET /api/status` | read |
+| *all pages* | — | shared base context | Read by every page | — | `GET /api/gates?active=1`, `GET /api/items?status=…`, `GET /api/items?track=discovery`, `GET /api/spend`, `GET /api/status` | read |
 <!-- appmap:end pages -->
 
 ## 8. TUI

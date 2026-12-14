@@ -29,6 +29,7 @@ from autofactory.logs import MAX_LINES, read_tail, read_tail_bytes
 from autofactory import health
 from autofactory.config import SchedulerConfig
 from autofactory.models import (
+    HOLDING_STAGES,
     ORIGIN_AGENT,
     ORIGIN_OPERATOR,
     TERMINAL_STAGES,
@@ -48,6 +49,7 @@ from autofactory.models import (
     Stage,
     Track,
     fold_support_title,
+    holding_stage_for,
     http_urls,
     utc_now_iso,
 )
@@ -1169,7 +1171,7 @@ class FactoryAPI:
                 d["active_run"] = it.id in active_runs
                 d["review_ready"] = bool(
                     review_ready
-                    and it.stage is Stage.DISCOVERY
+                    and it.stage in HOLDING_STAGES
                     and it.status is ItemStatus.QUEUED
                 )
                 deferral = deferrals.get(it.id)
@@ -1190,8 +1192,13 @@ class FactoryAPI:
 
         if method == "POST" and path == "/api/items":
             track = Track(data.get("track", Track.PRODUCTION.value))
+            kind = ItemKind(data.get("kind", "model"))
             default_stage = (
-                Stage.BACKLOG if track is Track.SUPPORT else Stage.FIT_ASSESSMENT
+                Stage.BACKLOG
+                if track is Track.SUPPORT
+                else holding_stage_for(kind)
+                if track is Track.DISCOVERY
+                else Stage.FIT_ASSESSMENT
             )
             status_choice = ItemStatus(data.get("status", "queued"))
             if status_choice is ItemStatus.TROUBLESHOOTING:
@@ -1225,7 +1232,7 @@ class FactoryAPI:
                         f"a re-pin item needs a trigger: {repin.trigger_detail(trigger_code)}"
                     )
             item = self.db.create_item(
-                kind=ItemKind(data.get("kind", "model")),
+                kind=kind,
                 title=str(data["title"]),
                 model_repo=str(data.get("model_repo", "")),
                 model_revision=str(data.get("model_revision", "")),
@@ -1335,7 +1342,7 @@ class FactoryAPI:
                         "transitively_blocks": blocks,
                         "review_ready": bool(
                             self._review_trigger is not None
-                            and item.stage is Stage.DISCOVERY
+                            and item.stage in HOLDING_STAGES
                             and item.status is ItemStatus.QUEUED
                         ),
                     },
@@ -1652,14 +1659,17 @@ class FactoryAPI:
                     )
                     return APIResponse(200, {"item": updated.to_dict()})
                 if action == "promote":
-                    if item.stage is not Stage.DISCOVERY:
+                    if item.stage not in HOLDING_STAGES:
                         raise InvalidTransitionError(
-                            f"item {item_id!r} is in {item.stage.value}; only discovery items can be promoted"
+                            f"item {item_id!r} is in {item.stage.value}; only a discovery "
+                            "holding item can be promoted"
                         )
                     updated = self.db.transition_item(
                         item_id,
+                        to_track=Track.PRODUCTION,
                         to_stage=Stage.FIT_ASSESSMENT,
                         to_status=ItemStatus.QUEUED,
+                        expected_stage=item.stage,
                         expected_version=item.version,
                         actor=actor,
                         reason=reason,
@@ -3110,7 +3120,11 @@ class FactoryAPI:
             "budgets_configured": self.budgets_configured,
             "total_items": total_items,
             "gate_count": gate_count,
-            "discovery_count": stage_counts.get("discovery", 0),
+            # The nav badge: both intake stages are one discovery queue.
+            "discovery_count": (
+                stage_counts.get(Stage.INTAKE_NEW.value, 0)
+                + stage_counts.get(Stage.INTAKE_REPIN.value, 0)
+            ),
             "support_count": support_count,
             "shipped_recent": self.db.count_shipped(),
             "by_stage": stage_counts,
@@ -3367,9 +3381,18 @@ class FactoryAPI:
         nodes = []
         for it in live_items:
             w = compute_item_weight(self.db, it, items_by_id=by_id)
-            remaining = TRACK_STAGES[it.track].index(Stage.DONE) - TRACK_STAGES[
-                it.track
-            ].index(it.stage)
+            ladder = TRACK_STAGES[it.track]
+            if Stage.DONE in ladder:
+                remaining = ladder.index(Stage.DONE) - ladder.index(it.stage)
+            else:
+                # A discovery card's remaining work is the promotion plus the
+                # production ladder from the stage it lands on.
+                production = TRACK_STAGES[Track.PRODUCTION]
+                remaining = (
+                    production.index(Stage.DONE)
+                    - production.index(Stage.FIT_ASSESSMENT)
+                    + 1
+                )
             blocked_by = [
                 {
                     "id": by_id[blocker_id].id,

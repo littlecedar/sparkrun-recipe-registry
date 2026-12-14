@@ -341,7 +341,7 @@ class ResolverTests(unittest.TestCase):
             kind=ItemKind.MAINTENANCE,
             title="Affected work",
             model_repo="org/model",
-            stage=Stage.DISCOVERY,
+            stage=Stage.FIT_ASSESSMENT,
             actor="test",
         )
 
@@ -1130,7 +1130,7 @@ class ResolverTests(unittest.TestCase):
         other = self.db.create_item(
             kind=ItemKind.MAINTENANCE,
             title="Another affected",
-            stage=Stage.DISCOVERY,
+            stage=Stage.FIT_ASSESSMENT,
             actor="test",
         )
         merged = resolver.ensure_case(

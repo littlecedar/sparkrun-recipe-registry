@@ -154,7 +154,7 @@ TASK_INFO = {
 # table -> (purpose, owning module)
 TABLE_INFO = {
     "schema_migrations": ("Applied schema versions", "db.py"),
-    "items": ("Work items on both tracks, with CAS versioning", "db.py, models.py"),
+    "items": ("Work items on every track, with CAS versioning", "db.py, models.py"),
     "dependencies": ("Blocker DAG with cycle-rejecting trigger", "db.py"),
     "gates": ("Owner and technical approval requests", "db.py, gates.py"),
     "nodes": ("Fleet inventory and cached probe telemetry", "db.py, leases.py"),
@@ -165,6 +165,8 @@ TABLE_INFO = {
     "fence_gap_audit": ("Append-only gap lifecycle record", "gaprunner.py"),
     "events": ("Monotonic audit log and SSE backbone", "db.py"),
     "stage_runs": ("Per-attempt execution ledger", "db.py"),
+    "discovery_refusals": ("Candidates the intake screen refused, keyed for dedupe", "db.py, intake.py"),
+    "stage_state": ("Per-tick-stage cadence and last verdict", "db.py, scheduler.py"),
     "spend_rollups": ("Derived daily/weekly/monthly spend aggregates", "spend.py, db.py"),
     "receipts": ("Performance measurement artifacts", "db.py, benchmarks/"),
     "scheduled_tasks": ("In-daemon periodic work rows", "scheduled.py"),
