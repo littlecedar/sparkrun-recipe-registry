@@ -527,6 +527,7 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[scheduler]` | `support_queue_alert_depth` | `3` | Support depth that raises the alert |
 | `[scheduler]` | `gate_stuck_s` | `3600.0` | Pending-gate age that counts as stuck |
 | `[scheduler.intake]` | `enabled` | `False` | Policy promotion out of discovery |
+| `[scheduler.intake]` | `min_interval_s` | `300.0` | Minimum gap between intake_new passes |
 | `[scheduler.intake]` | `per_tick` | `1` | Intake promotions per tick |
 | `[scheduler.intake]` | `per_day` | `8` | Intake promotions per day |
 | `[scheduler.intake]` | `max_in_flight` | `8` | Intake-promoted items in flight |

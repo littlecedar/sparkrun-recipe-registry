@@ -325,3 +325,79 @@ class DisabledPolicyTests(IntakeTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StageAndScreeningTests(IntakeTestCase):
+    """The pass reads only its own stage, and a screening refusal is terminal."""
+
+    def _write_recipe(self, model: str) -> None:
+        path = self.repo / "recipes" / "qwen4" / "live.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"model: {model}\nserved_model_name: {model.lower()}\n", encoding="utf-8"
+        )
+
+    def test_only_intake_new_cards_are_read(self) -> None:
+        candidate = self.candidate("new candidate", model_repo="org/new")
+        pin = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="re-pin candidate",
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_REPIN,
+            status=ItemStatus.QUEUED,
+            source="discovery",
+            model_repo="org/pin",
+        )
+
+        report = self.run_pass(self.policy(per_tick=5, kinds=("model", "repin")))
+
+        self.assertEqual(report.promoted, [candidate.id])
+        self.assertEqual(self.db.get_item(pin.id).stage, Stage.INTAKE_REPIN)
+
+    def test_a_screening_refusal_is_logged_deleted_and_not_reoffered(self) -> None:
+        self._write_recipe("Org/Live-4B")
+        card = self.candidate("duplicate", model_repo="org/live-4b")
+
+        report = self.run_pass(self.policy(per_tick=5))
+
+        self.assertEqual(report.screened_out, [card.id])
+        self.assertIsNone(self.db.get_item(card.id))
+        rows = self.db.list_discovery_refusals()
+        self.assertEqual([row["reason"] for row in rows], ["already_published"])
+        self.assertEqual(rows[0]["key"], "org/live-4b")
+        events = [
+            event
+            for event in self.db.list_events(entity_type="discovery")
+            if event.event_type == "discovery.screened_out"
+        ]
+        self.assertEqual([event.entity_id for event in events], [card.id])
+
+        # The identical card is refused again (never promoted), and the log keeps
+        # one row for the key instead of growing a second.
+        again = self.candidate("duplicate again", model_repo="org/live-4b")
+        report = self.run_pass(self.policy(per_tick=5))
+        self.assertEqual(report.promoted, [])
+        self.assertEqual(report.screened_out, [again.id])
+        self.assertIsNone(self.db.get_item(again.id))
+        self.assertEqual(len(self.db.list_discovery_refusals()), 1)
+
+    def test_an_accepted_supersede_link_lets_the_card_through(self) -> None:
+        self._write_recipe("Org/Live-4B")
+        card = self.candidate(
+            "replacement",
+            model_repo="org/live-4b",
+            spec={
+                "source": "discovery",
+                "supersedes": {
+                    "recipe_path": "recipes/qwen4/live.yaml",
+                    "served_model_name": "org/live-4b",
+                    "why": "the nvfp4 arm replaces the bf16 one",
+                },
+            },
+        )
+
+        report = self.run_pass(self.policy(per_tick=5))
+
+        self.assertEqual(report.promoted, [card.id])
+        self.assertEqual(report.screened_out, [])
+        self.assertEqual(self.db.get_item(card.id).stage, Stage.FIT_ASSESSMENT)

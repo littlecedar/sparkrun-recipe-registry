@@ -59,6 +59,16 @@ class DiscoveryScreenTests(unittest.TestCase):
             candidate, arms=scan_recipe_arms(self.root), items=self.db.list_items(include_dismissed=True)
         )
 
+    def test_a_previously_refused_key_is_refused(self) -> None:
+        verdict = screen_candidate(
+            {"title": "again", "kind": "model", "model_repo": "org/refused"},
+            arms=[],
+            items=[],
+            refused={"org/refused"},
+        )
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "previously_refused")
+
     # --- the three owner examples -------------------------------------------------
 
     def test_superseded_example_names_the_newer_release(self) -> None:

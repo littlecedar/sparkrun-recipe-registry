@@ -685,6 +685,21 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(nodes[support.id]["track"], "support")
         self.assertEqual(nodes[support.id]["drain"], {"stage": "done", "remaining_states": 4})
 
+    def test_status_carries_the_discovery_track_stage_state(self) -> None:
+        self.db.upsert_stage_state(
+            Stage.INTAKE_NEW,
+            started_at="2026-12-14T00:00:00.000000Z",
+            finished_at="2026-12-14T00:00:01.000000Z",
+            outcome="ok",
+            detail="promoted 1",
+        )
+
+        body = self.api.handle("GET", "/api/status").body
+
+        self.assertEqual(body["discovery_track"]["intake_new"]["last_outcome"], "ok")
+        self.assertEqual(body["discovery_track"]["intake_new"]["last_detail"], "promoted 1")
+        self.assertEqual(body["discovery_track"]["intake_repin"], {})
+
     def test_graph_readiness_states(self) -> None:
         def active(item_id: str) -> None:
             self.db.create_item(

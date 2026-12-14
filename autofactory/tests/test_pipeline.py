@@ -251,6 +251,37 @@ class PipelineStagesTests(unittest.TestCase):
             )
             self.assertTrue(res2.ok)
 
+    def test_a_refused_key_is_never_reoffered(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "recipes").mkdir()
+            self.db.record_discovery_refusal("org/refused", reason="low_confidence")
+            omp_bin = _make_scripted_omp(
+                root / "omp-refused",
+                {
+                    "candidates": [
+                        {
+                            "title": "Again",
+                            "kind": "model",
+                            "model_repo": "org/refused",
+                            "rationale": "retry",
+                        }
+                    ]
+                },
+            )
+
+            res = run_discovery_sweep(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                repo_dir=root,
+                transcript_dir=root / "t",
+                run_id="disc-refused",
+            )
+
+            self.assertTrue(res.ok)
+            self.assertEqual(res.discovered, ())
+            self.assertEqual([row.reason for row in res.screen_report], ["previously_refused"])
+
     def test_discovery_lands_a_repo_less_runtime_keyed_by_its_first_url(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

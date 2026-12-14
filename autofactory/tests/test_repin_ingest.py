@@ -8,6 +8,8 @@ import tempfile
 import unittest
 
 from autofactory.db import FactoryDB
+from autofactory.intake import IntakePolicy
+from autofactory.trackpolicy import RepinPolicy, TrackPolicies
 from autofactory.models import (
     GateStatus,
     GateType,
@@ -100,7 +102,7 @@ class IngestTests(unittest.TestCase):
     def _promote(
         self,
         *,
-        class_on: bool = True,
+        enabled: bool = True,
         nodes: int = 4,
         now: float = NOW,
         validator=None,
@@ -110,7 +112,7 @@ class IngestTests(unittest.TestCase):
     ):
         return promote_repin_discovery(
             self.db,
-            class_on=class_on,
+            enabled=enabled,
             repo_dir=self.repo,
             available_nodes=lambda: nodes,
             recipe_validator=validator,
@@ -127,7 +129,7 @@ class IngestTests(unittest.TestCase):
 
     def test_class_off_promotes_nothing(self) -> None:
         self._card("item-off")
-        report = self._promote(class_on=False)
+        report = self._promote(enabled=False)
         self.assertEqual(report["promoted"], [])
         self.assertEqual(self.db.get_item("item-off").stage, Stage.INTAKE_REPIN)
         self.assertEqual(
@@ -603,6 +605,83 @@ class SchedulerWiringTests(unittest.TestCase):
         self.store.update_class("repin", True)
         self.scheduler.tick()
         self.assertEqual(self.db.get_item("item-wire").stage, Stage.FIT_ASSESSMENT)
+
+    def _policy_scheduler(self, *, intake_new=None, repin=None):
+        from autofactory.scheduler import FactoryScheduler
+
+        return FactoryScheduler(
+            self.db,
+            autonomy_store=self.store,
+            repo_dir=self.repo,
+            available_nodes_fn=lambda: 4,
+            initially_paused=False,
+            spend_store=self.budget,
+            track_policies=TrackPolicies(
+                intake_new=intake_new or IntakePolicy(enabled=False),
+                intake_repin=repin or RepinPolicy(enabled=True),
+            ),
+        )
+
+    def test_the_policy_switch_gates_the_pass_not_the_class(self) -> None:
+        self.store.update_class("repin", False)  # the class is audit-only now
+
+        self._policy_scheduler().tick()
+
+        self.assertEqual(self.db.get_item("item-wire").stage, Stage.FIT_ASSESSMENT)
+
+    def test_a_disabled_policy_leaves_cards_queued_even_with_the_class_on(self) -> None:
+        self.store.update_class("repin", True)
+
+        self._policy_scheduler(repin=RepinPolicy(enabled=False)).tick()
+
+        self.assertEqual(self.db.get_item("item-wire").stage, Stage.INTAKE_REPIN)
+
+    def test_the_repin_pass_ignores_the_intake_new_queue(self) -> None:
+        self.db.create_item(
+            item_id="item-new",
+            kind=ItemKind.MODEL,
+            title="new candidate",
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
+            status=ItemStatus.QUEUED,
+            source="discovery",
+            model_repo="org/new",
+            spec={"source": "discovery"},
+        )
+
+        self._policy_scheduler(intake_new=IntakePolicy(enabled=False)).tick()
+
+        self.assertEqual(self.db.get_item("item-new").stage, Stage.INTAKE_NEW)
+        self.assertEqual(self.db.get_item("item-wire").stage, Stage.FIT_ASSESSMENT)
+
+    def test_the_intake_new_pass_ignores_the_repin_queue(self) -> None:
+        self.db.create_item(
+            item_id="item-new",
+            kind=ItemKind.MODEL,
+            title="new candidate",
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
+            status=ItemStatus.QUEUED,
+            source="discovery",
+            model_repo="org/new",
+            spec={"source": "discovery"},
+        )
+
+        self._policy_scheduler(
+            intake_new=IntakePolicy(enabled=True, min_age_s=0.0),
+            repin=RepinPolicy(enabled=False),
+        ).tick()
+
+        self.assertEqual(self.db.get_item("item-new").stage, Stage.FIT_ASSESSMENT)
+        self.assertEqual(self.db.get_item("item-wire").stage, Stage.INTAKE_REPIN)
+
+    def test_the_pass_records_its_stage_state(self) -> None:
+        self._policy_scheduler().tick()
+
+        state = self.db.get_stage_state(Stage.INTAKE_REPIN)
+        self.assertIsNotNone(state)
+        self.assertEqual(state["last_outcome"], "ok")
+        self.assertIn("promoted 1", state["last_detail"])
 
     def test_a_tick_with_unknown_budget_promotes_nothing(self) -> None:
         self.store.update_class("repin", True)

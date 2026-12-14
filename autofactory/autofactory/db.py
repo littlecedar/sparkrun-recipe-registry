@@ -2372,7 +2372,8 @@ class FactoryDB:
         name = str(actor or "").strip()
         if not name:
             raise DatabaseError("a resume intent needs the minting surface's actor")
-        token = secrets.token_urlsafe(32)
+        # Tokens ride argv after --intent; argparse eats a leading dash.
+        token = secrets.token_urlsafe(32).lstrip("-_")
         grant_id = secrets.token_hex(8)
         origin = str(source or "").strip()
         note = str(instruction or "").strip()
@@ -5075,6 +5076,110 @@ class FactoryDB:
                 return False
             self._insert_event(conn, "item", item_id, "item.deleted", actor, {})
             return True
+
+    # ------------------------------------------------------------------
+    # Discovery track: screening refusals and tick-driven stage state
+    # ------------------------------------------------------------------
+
+    def record_discovery_refusal(
+        self,
+        key: str,
+        *,
+        kind: str = "",
+        title: str = "",
+        model_repo: str = "",
+        reason: str,
+        detail: str = "",
+        item_id: str = "",
+        at: str | None = None,
+    ) -> None:
+        """Log one terminal screening refusal, keyed so the scout never re-offers it."""
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO discovery_refusals
+                  (key, kind, title, model_repo, reason, detail, item_id, at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                  kind = excluded.kind,
+                  title = excluded.title,
+                  model_repo = excluded.model_repo,
+                  reason = excluded.reason,
+                  detail = excluded.detail,
+                  item_id = excluded.item_id,
+                  at = excluded.at
+                """,
+                (
+                    str(key),
+                    str(kind),
+                    str(title),
+                    str(model_repo),
+                    str(reason),
+                    str(detail),
+                    str(item_id),
+                    at or utc_now_iso(),
+                ),
+            )
+
+    def list_discovery_refusals(self) -> list[dict[str, Any]]:
+        """Every logged screening refusal, newest first."""
+        rows = self._conn().execute(
+            "SELECT key, kind, title, model_repo, reason, detail, item_id, at "
+            "FROM discovery_refusals ORDER BY at DESC, key ASC"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def upsert_stage_state(
+        self,
+        stage: Stage | str,
+        *,
+        started_at: str,
+        finished_at: str,
+        outcome: str,
+        detail: str = "",
+    ) -> None:
+        """Record one tick-driven pass's cadence stamp and last verdict."""
+        stage_value = Stage(stage).value
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO stage_state
+                  (stage, last_started_at, last_finished_at, last_outcome, last_detail,
+                   updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(stage) DO UPDATE SET
+                  last_started_at = excluded.last_started_at,
+                  last_finished_at = excluded.last_finished_at,
+                  last_outcome = excluded.last_outcome,
+                  last_detail = excluded.last_detail,
+                  updated_at = excluded.updated_at
+                """,
+                (
+                    stage_value,
+                    str(started_at),
+                    str(finished_at),
+                    str(outcome),
+                    str(detail),
+                    utc_now_iso(),
+                ),
+            )
+
+    def list_stage_state(self) -> list[dict[str, Any]]:
+        """Every recorded tick-driven stage state, in stage order."""
+        rows = self._conn().execute(
+            "SELECT stage, last_started_at, last_finished_at, last_outcome, last_detail, "
+            "updated_at FROM stage_state ORDER BY stage"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_stage_state(self, stage: Stage | str) -> dict[str, Any] | None:
+        """One stage's last recorded pass, or ``None`` before its first run."""
+        row = self._conn().execute(
+            "SELECT stage, last_started_at, last_finished_at, last_outcome, last_detail, "
+            "updated_at FROM stage_state WHERE stage = ?",
+            (Stage(stage).value,),
+        ).fetchone()
+        return None if row is None else dict(row)
 
     # ------------------------------------------------------------------
     # Dependencies (DAG with write-time cycle rejection)
