@@ -7,6 +7,7 @@
 ms	tests	kind	unit
 2828	5	module	tests.test_agent_worktree
 6915	13	module	tests.test_agentic_battery
+60	8	module	tests.test_aneda_doc
 240	9	module	tests.test_aneda_logprefix
 1117	6	module	tests.test_aneda_path_hygiene
 7000	9	module	tests.test_aneda_serve_guard
