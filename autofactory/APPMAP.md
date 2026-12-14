@@ -412,6 +412,7 @@ repository root unless the docstring says otherwise.
 | `tools/agent-worktree.py` | Give every session its own checkout, so no worker branches this shared clone. |
 | `tools/agentic-battery.py` | Agentic coding battery: does a serve finish real multi-step code work, and how fast? |
 | `tools/agentic-horizon-probe.py` | Long-horizon agentic loop probe for the Ornith 1.5 35B SGLang lane (Plan C, C1/C3). |
+| `tools/aneda-doc-defaults.py` | Check the Aneda documentation's defaults against the pinned engine tree. |
 | `tools/aneda-serve-guard.py` | Read-only guard for the Aneda TP=4 serve: sample, verdict, dump, postmortem. |
 | `tools/audio-asr-tts-probe.py` | ASR + TTS probe for an audio arm served by llama-server. |
 | `tools/bash-ism-lint.py` | Flag bash-only syntax in shell that declares `sh`, `dash` or `/bin/sh`. |
