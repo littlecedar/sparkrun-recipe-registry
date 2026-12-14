@@ -870,6 +870,25 @@ class SchedulerLimitsAPITests(unittest.TestCase):
             bare.handle("PUT", "/api/scheduler/limits", {"limits": {}}).status, 409
         )
 
+    def test_limits_payload_carries_the_discovery_stages(self) -> None:
+        response = self.api.handle("GET", "/api/scheduler/limits")
+        self.assertEqual(response.status, 200)
+        stages = response.body["discovery"]["stages"]
+        self.assertEqual(
+            [row["stage"] for row in stages], ["scout", "intake_new", "intake_repin"]
+        )
+        intake = stages[1]
+        self.assertEqual(
+            (
+                intake["enabled"],
+                intake["per_tick"],
+                intake["per_day"],
+                intake["max_in_flight"],
+            ),
+            (False, 1, 8, 8),
+        )
+        self.assertTrue(stages[2]["enabled"])
+
 
 class SchedulerLimitsCLITests(unittest.TestCase):
     def setUp(self) -> None:

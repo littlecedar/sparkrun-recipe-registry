@@ -187,7 +187,7 @@ TUI_INFO = {
     "DetailScreen": "One item's gates, runs, receipts and blockers",
     "LogScreen": "Live stage-run log, follow/scroll",
     "ReceiptScreen": "Receipt browser with the persisted run log verdict",
-    "LimitsScreen": "Per-stage/track/global concurrency caps",
+    "LimitsScreen": "Per-stage/track/global concurrency caps, plus read-only discovery rows",
     "DiscoveryScreen": "The three discovery stages and their live intake policies",
     "BudgetsScreen": "Every budget row: stored, effective and source, one save",
     "RolesScreen": "Per-worker model slot dropdowns",
