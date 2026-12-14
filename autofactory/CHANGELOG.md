@@ -434,6 +434,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A re-pin card whose measurement group carries a pin but no `owner` — the shape promotion
+  writes — measures its own pin again instead of failing `link_pin_mismatch`. Performance
+  assessment and the ship gate's evidence block now treat a group as linked only when it names a
+  measurement owner, so a solo owner boots and measures normally while a genuinely linked card
+  still waits for its owner and still refuses a drifted pin by name.
 - An `omp` stage prompt rides on the child's stdin instead of argv. The discovery sweep's census
   injection outgrew `ARG_MAX`, so every sweep died `exec_error` with `[Errno 7] Argument list too
   long` before omp started; a 2 MB prompt now reaches the turn byte-identically and only flags ride
