@@ -79,8 +79,8 @@ def _make_scripted_omp(
     )
     write_snippet = ""
     if capture_prompt is not None:
-        # argv[2] is the prompt passed by OmpRunner.build_command (-p <prompt>).
-        write_snippet += f'printf \'%s\' "$2" > {shlex.quote(str(capture_prompt))}\n'
+        # OmpRunner feeds the stage prompt on stdin; argv carries flags only.
+        write_snippet += f'cat > {shlex.quote(str(capture_prompt))}\n'
     if write_recipe is not None:
         rel, body = write_recipe
         write_snippet = (
@@ -3338,23 +3338,24 @@ class FactoryStateContextTests(unittest.TestCase):
         )
         captured: dict[str, str] = {}
 
-        def fake_build(*args, **kwargs):
-            captured["prompt_text"] = kwargs["prompt_text"]
-            raise RuntimeError("stop")
+        def fake_pump(
+            self_, cmd, cwd, transcript_handle, on_output, max_time_s, run_id, prompt_text, pid_path=None
+        ):
+            captured["prompt_text"] = prompt_text
+            return None, [], False
 
         omp = OmpRunner(omp_bin=str(self.tmp / "omp"))
         with (
             mock.patch("autofactory.omp_runner.PROMPTS_DIR", prompts),
-            mock.patch.object(OmpRunner, "build_command", fake_build),
+            mock.patch.object(OmpRunner, "_pump", fake_pump),
         ):
-            with self.assertRaises(RuntimeError):
-                omp.run_stage(
-                    "troubleshooting",
-                    context_block="{}",
-                    cwd=self.tmp,
-                    transcript_dir=self.tmp / "sessions",
-                    run_id="triage-test",
-                    prompt_vars={"factory.api_url": "http://127.0.0.1:9100"},
-                )
+            omp.run_stage(
+                "troubleshooting",
+                context_block="{}",
+                cwd=self.tmp,
+                transcript_dir=self.tmp / "sessions",
+                run_id="triage-test",
+                prompt_vars={"factory.api_url": "http://127.0.0.1:9100"},
+            )
         self.assertIn("http://127.0.0.1:9100", captured["prompt_text"])
         self.assertNotIn("{factory.api_url}", captured["prompt_text"])

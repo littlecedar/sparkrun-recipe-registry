@@ -51,7 +51,7 @@ def _make_sequence_omp(root: Path, responses: list[dict]) -> Path:
         'n=$(cat "$count" 2>/dev/null || echo 0)\n'
         "n=$((n+1))\n"
         'printf "%s" "$n" > "$count"\n'
-        f'printf \'%s\' "$2" > {shlex.quote(str(root))}/prompt-$n.txt\n'
+        f'cat > {shlex.quote(str(root))}/prompt-$n.txt\n'
         'case "$n" in\n' + "\n".join(lines) + "\n"
         f'*) cat {shlex.quote(str(last))} ;;\n'
         "esac\n"
