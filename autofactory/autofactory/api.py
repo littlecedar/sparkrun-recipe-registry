@@ -427,6 +427,7 @@ class FactoryAPI:
         budget_store: budgets.BudgetStore | None = None,
         roles_store: roles.RolesStore | None = None,
         budgets_configured: bool = False,
+        factory_config: Any = None,
         gc_runner: Callable[[bool], dict[str, Any]] | None = None,
         gap_cutover: Callable[[str], dict[str, Any]] | None = None,
         watch_runner: Callable[..., Any] | None = None,
@@ -448,6 +449,7 @@ class FactoryAPI:
         self._gap_cutover = gap_cutover
         self._watch_runner = watch_runner
         self._watch_escalator = watch_escalator
+        self._factory_config = factory_config
         self.repo_dir = repo_dir
         self.log_path = log_path
         self.state_dir = Path(state_dir) if state_dir is not None else None
@@ -1843,6 +1845,7 @@ class FactoryAPI:
                 max_gates = 200
             report = gates.selfresolve_technical_gates(
                 self.db,
+                cfg=self._factory_config,
                 dry_run=bool(data.get("dry_run", True)),
                 actor=str(data.get("actor", "operator")),
                 max_gates=max(0, min(max_gates, 2000)),

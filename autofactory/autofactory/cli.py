@@ -1745,16 +1745,17 @@ def main(argv: list[str] | None = None) -> int:
                 from autofactory.gates import selfresolve_technical_gates
 
                 report = selfresolve_technical_gates(
-                    db, dry_run=False, actor="startup"
+                    db, cfg=cfg, dry_run=False, actor="startup"
                 )
                 logger.info(
-                    "startup gate selfresolve: resolved=%d owner=%d technical=%d delegated=%d self_repair=%d parked=%d story_backfilled=%d tier_capped=%d skipped=%d failed=%d",
+                    "startup gate selfresolve: resolved=%d owner=%d technical=%d delegated=%d self_repair=%d parked=%d escalated=%d story_backfilled=%d tier_capped=%d skipped=%d failed=%d",
                     report["reclassified"],
                     report["owner"],
                     report["technical"],
                     report["delegated"],
                     report["self_repair"],
                     report["parked"],
+                    report["escalated"],
                     report["story_backfilled"],
                     report["tier_capped"],
                     report["skipped"],
@@ -1793,6 +1794,7 @@ def main(argv: list[str] | None = None) -> int:
                 budgets_configured=bool(
                     getattr(cfg.app.omp, "configured_budgets", frozenset())
                 ),
+                factory_config=cfg,
                 gc_runner=lambda dry: gc.sweep(
                     db,
                     state_dir=Path(cfg.app.paths.state_dir),

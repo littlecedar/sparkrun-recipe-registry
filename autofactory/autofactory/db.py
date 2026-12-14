@@ -5526,7 +5526,8 @@ class FactoryDB:
                     f"gate {gate_id!r} is {current.status.value}; only a pending gate can be deferred"
                 )
             cur = conn.execute(
-                "UPDATE gates SET status = 'deferred', details_json = ? "
+                "UPDATE gates SET status = 'deferred', details_json = ?, "
+                "resolved_at = '', resolved_by = '', decision_note = '' "
                 "WHERE id = ? AND status = 'pending'",
                 (_dump_json({**current.details, **(details or {})}), gate_id),
             )
@@ -5649,7 +5650,8 @@ class FactoryDB:
                 details.pop("boundary", None)
                 details.pop("requires_owner_authority", None)
             cur = conn.execute(
-                "UPDATE gates SET status = 'pending', gate_type = ?, details_json = ? "
+                "UPDATE gates SET status = 'pending', gate_type = ?, details_json = ?, "
+                "resolved_at = '', resolved_by = '', decision_note = '' "
                 "WHERE id = ? AND status = 'deferred'",
                 (target_type.value, _dump_json(details), gate_id),
             )

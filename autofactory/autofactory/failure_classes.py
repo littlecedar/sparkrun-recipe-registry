@@ -72,6 +72,17 @@ CLASSES: tuple[FailureClass, ...] = (
         "Read the recipe's model and revision, then rebind the benchmark instrument to them.",
     ),
     FailureClass(
+        "quality_transport_error",
+        (
+            r"transport/HTTP error",
+            r"\bHTTP 4\d\d\b",
+            r"transport error",
+        ),
+        "Re-run the tools leg against the live endpoint; an HTTP 400 there is a "
+        "client flag mismatch (--enable-auto-tool-choice / --tool-call-parser), "
+        "not a model failure.",
+    ),
+    FailureClass(
         "bad_stored_ref",
         (
             r"bad_stored_ref",

@@ -66,6 +66,7 @@ TERMINAL_STATES = frozenset(
         "resolved",
         "turn_ceiling_exhausted",
         "rejected",
+        "not_fixable",
         "merge_blocked",
         "regressed",
     }
@@ -515,6 +516,89 @@ def ensure_case(
     )
     _record(db, created.id, "resolver.case_opened", {"key": key, "family": family}, actor=actor)
     return created
+
+
+def escalate_failure(
+    db: FactoryDB,
+    item: Item,
+    gate: Gate,
+    *,
+    signature: str,
+    evidence: Mapping[str, Any],
+    cfg: FactoryConfig | None = None,
+    actor: str = "system",
+) -> Item | None:
+    """Hand one technical failure with no known repair to the resolver.
+
+    The case's ``affected`` list is the ownership edge; the gate is deferred to
+    the case item so the sweep never re-delegates it to a support turn.
+    """
+    from autofactory import failure_classes
+
+    cls = failure_classes.classify(signature)
+    candidate = {
+        "key": f"technical:{gate.id}",
+        "family": f"technical:{cls.name if cls is not None else 'unknown'}",
+        "kind": "technical_failure",
+        "item_id": item.id,
+        "evidence": {
+            **dict(evidence),
+            "summary": str(evidence.get("summary") or signature)[:2000],
+            "signature": str(signature)[:2000],
+            "gate_id": gate.id,
+        },
+    }
+    repo_dir = getattr(getattr(cfg, "app", None), "paths", None)
+    case_item = ensure_case(
+        db,
+        candidate,
+        repo_dir=getattr(repo_dir, "repo_dir", None),
+        actor=actor,
+    )
+    if case_item is None:
+        return None
+    now = utc_now_iso()
+    handling = {
+        "state": "waiting",
+        "tier": 2,
+        "support_item_id": case_item.id,
+        "started_at": now,
+        "updated_at": now,
+        "waiting_reason": "",
+    }
+    gate_details = {"support_class": "technical", "agent_handling": handling}
+    if gate.status is GateStatus.PENDING:
+        try:
+            db.defer_gate(
+                gate.id,
+                actor=actor,
+                details=gate_details,
+                event_payload={
+                    "from_status": "pending",
+                    "to_status": "deferred",
+                    "class": "technical",
+                    "tier": 2,
+                    "support_item_id": case_item.id,
+                    "reason": "technical failure handed to the resolver",
+                },
+            )
+        except ConflictError:
+            db.annotate_gate(gate.id, "agent_handling", handling, actor=actor)
+    else:
+        db.annotate_gate(gate.id, "agent_handling", handling, actor=actor)
+    _record(
+        db,
+        item.id,
+        "resolver.escalated",
+        {
+            "gate_id": gate.id,
+            "case_item_id": case_item.id,
+            "key": candidate["key"],
+            "family": candidate["family"],
+        },
+        actor=actor,
+    )
+    return case_item
 
 
 @dataclass(frozen=True)
@@ -1265,6 +1349,43 @@ def _run_iteration(
                 duration_s=turn.duration_s,
             )
             return SupportStageResult(ok=True, item=saved)
+        if str(payload.get("recommendation") or "").strip() == "no_fix":
+            reason = str(payload.get("reason") or "").strip()
+            db.finish_stage_run(
+                run.id,
+                status="succeeded",
+                cost_usd=turn.cost_usd,
+                tokens_in=int(result.tokens_in or 0),
+                tokens_out=int(result.tokens_out or 0),
+                output={"iteration": iteration, "recommendation": "no_fix"},
+                log_path=result.transcript_path or run.log_path,
+                actor=actor,
+            )
+            if not reason:
+                saved = _finish_iteration(
+                    db,
+                    item,
+                    case,
+                    actor=actor,
+                    resolver_outcome="invalid_no_fix",
+                    detail="a no-fix reply needs a non-empty reason",
+                    cost_usd=turn.cost_usd,
+                    duration_s=turn.duration_s,
+                )
+                return SupportStageResult(ok=True, item=saved)
+            case["no_fix_reason"] = reason[:2000]
+            saved = _finish_iteration(
+                db,
+                item,
+                case,
+                actor=actor,
+                resolver_outcome="not_fixable",
+                detail=reason[:2000],
+                cost_usd=turn.cost_usd,
+                duration_s=turn.duration_s,
+                next_state="not_fixable",
+            )
+            return SupportStageResult(ok=True, item=saved)
         case.update(
             {
                 "symptom": str(payload.get("symptom") or case.get("symptom") or ""),
@@ -1805,6 +1926,152 @@ def _close_cleared(
     return saved
 
 
+def _retire_case(db: FactoryDB, item: Item, *, reason: str, actor: str) -> Item:
+    """Retire one case item; a stale status or an illegal move is not worth failing."""
+    if item.status in {ItemStatus.RETIRED, ItemStatus.DONE}:
+        return item
+    try:
+        return db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor=actor,
+            reason=reason[:300],
+        )
+    except (ConflictError, InvalidTransitionError):
+        return db.get_item(item.id) or item
+
+
+def _linked_gates(db: FactoryDB, item: Item, case: Mapping[str, Any]) -> list[Gate]:
+    """Open gates that point at this case: its own owner gate and its handoffs."""
+    own = str(case.get("gate_id") or "")
+    return [
+        gate
+        for gate in db.list_gates()
+        if gate.status in {GateStatus.PENDING, GateStatus.DEFERRED}
+        and (gate.id == own or gates_mod.support_item_id(gate) == item.id)
+    ]
+
+
+def _retire_unfixable(
+    db: FactoryDB, item: Item, case: dict[str, Any], *, verdict: str, actor: str
+) -> Item:
+    """The resolver's no-fix verdict: reject the linked gates, retire the work."""
+    reason = f"not fixable: {verdict}"
+    for gate in _linked_gates(db, item, case):
+        try:
+            db.resolve_gate(
+                gate.id, GateStatus.REJECTED, actor=actor, note=reason[:300]
+            )
+        except (ConflictError, ValueError):
+            continue
+    affected = [str(x) for x in case.get("affected") or [] if str(x)]
+    for affected_id in affected:
+        target = db.get_item(affected_id)
+        if target is None or target.stage is Stage.RETIRED or target.status is ItemStatus.RETIRED:
+            continue
+        _retire_case(db, target, reason=reason, actor=actor)
+    _record(
+        db,
+        item.id,
+        "resolver.no_fix",
+        {"key": case.get("key", ""), "family": case.get("family", ""), "reason": verdict[:1000], "affected": affected},
+        actor=actor,
+    )
+    saved = _save(db, item, case, actor=actor)
+    return _retire_case(db, saved, reason=reason, actor=actor)
+
+
+def _reopen_rejected(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    case: dict[str, Any],
+    *,
+    linked: Iterable[Gate],
+    note: str,
+    actor: str,
+) -> list[str]:
+    """An owner rejection steers the next attempt: a fresh case keeps the note.
+
+    Retiring the old case voids the gates that pointed at it, so each affected
+    item's handoff is opened again on the new case.
+    """
+    evidence: dict[str, Any] = {}
+    for entry in case.get("evidence") or []:
+        if isinstance(entry, Mapping):
+            evidence.update(entry)
+    evidence.update({"rejection_note": note, "prior_case": item.id})
+    reopened: list[str] = []
+    for affected_id in [str(x) for x in case.get("affected") or [] if str(x)]:
+        target = db.get_item(affected_id)
+        if target is None or target.stage is Stage.RETIRED or target.status is ItemStatus.RETIRED:
+            continue
+        candidate = {
+            "key": case.get("key", ""),
+            "family": case.get("family", ""),
+            "kind": case.get("kind", ""),
+            "item_id": target.id,
+            "evidence": evidence,
+        }
+        created = ensure_case(
+            db, candidate, repo_dir=cfg.app.paths.repo_dir, actor=actor
+        )
+        if created is None:
+            continue
+        now = utc_now_iso()
+        gate_ids: list[str] = []
+        for gate in linked:
+            if gate.item_id != target.id:
+                continue
+            details = {
+                key: value
+                for key, value in (gate.details or {}).items()
+                if key not in {"voided", "void_reason", "superseded_by", "agent_handling"}
+            }
+            details.update(
+                {
+                    "support_class": "technical",
+                    "agent_handling": {
+                        "state": "waiting",
+                        "tier": 2,
+                        "support_item_id": created.id,
+                        "started_at": now,
+                        "updated_at": now,
+                        "waiting_reason": "",
+                    },
+                }
+            )
+            try:
+                fresh = db.open_gate(
+                    target.id,
+                    gate.gate_type,
+                    gate.summary,
+                    details=details,
+                    actor=actor,
+                    pause_item=False,
+                    initial_status=GateStatus.DEFERRED,
+                )
+            except (ConflictError, ValueError):
+                continue
+            if fresh is not None:
+                gate_ids.append(fresh.id)
+        _record(
+            db,
+            target.id,
+            "resolver.reopened_after_rejection",
+            {
+                "prior_case": item.id,
+                "case_item_id": created.id,
+                "rejection_note": note[:1000],
+                "gate_ids": gate_ids,
+            },
+            actor=actor,
+        )
+        reopened.append(created.id)
+    return reopened
+
+
 def _case_gate(db: FactoryDB, case: Mapping[str, Any]) -> Gate | None:
     gate_id = str(case.get("gate_id") or "")
     return db.get_gate(gate_id) if gate_id else None
@@ -1904,6 +2171,12 @@ def _advance_case(
     report: dict[str, Any],
 ) -> tuple[Item, dict[str, Any]]:
     state = str(case.get("state") or "new")
+    if state == "not_fixable":
+        reason = str(case.get("no_fix_reason") or "").strip() or "the resolver reported no fix"
+        case["outcome"] = "not_fixable"
+        case["no_fix_reason"] = reason
+        report["no_fix"].append(item.id)
+        return _retire_unfixable(db, item, case, verdict=reason, actor=actor), case
     if state in TERMINAL_STATES:
         return item, case
     if state in {"new", "iterating"} and item.status is not ItemStatus.RUNNING:
@@ -2030,11 +2303,29 @@ def _advance_case(
     if state in {"reviewed_agree", "awaiting_approval", "approved"}:
         gate = _case_gate(db, case)
         if gate is not None and gate.status is GateStatus.REJECTED:
+            note = str(gate.decision_note or "").strip() or "owner rejected the proposed fix"
             case["state"] = "rejected"
             case["outcome"] = "rejected"
-            _record(db, item.id, "resolver.rejected", {"gate_id": gate.id}, actor=actor)
+            _record(
+                db,
+                item.id,
+                "resolver.rejected",
+                {"gate_id": gate.id, "note": note[:1000]},
+                actor=actor,
+            )
             report["rejected"].append(item.id)
-            return _save(db, item, case, actor=actor), case
+            linked = _linked_gates(db, item, case)
+            saved = _retire_case(
+                db,
+                _save(db, item, case, actor=actor),
+                reason=f"owner rejected the proposed fix: {note}",
+                actor=actor,
+            )
+            reopened = _reopen_rejected(
+                db, cfg, saved, case, linked=linked, note=note, actor=actor
+            )
+            report["requeued"].extend(reopened)
+            return saved, case
         if gate is not None and gate.status is GateStatus.APPROVED:
             case["state"] = "approved"
             _save(db, item, case, actor=actor)
@@ -2098,6 +2389,7 @@ def sweep(
         "verified": [],
         "regressed": [],
         "rejected": [],
+        "no_fix": [],
         "exhausted": [],
         "requeued": [],
         "cleared": [],

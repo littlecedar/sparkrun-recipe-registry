@@ -14,6 +14,7 @@ class ClassifyTests(unittest.TestCase):
             "stale_pr_head": "stale PR head expected aaa but got bbb",
             "sqlite_write_lock": "sqlite3.OperationalError: database is locked",
             "benchmark_instrument_mismatch": "benchmark instrument mismatch for the recipe",
+            "quality_transport_error": "quality.axes.bfcl had 2 transport/HTTP error(s)",
             "bad_stored_ref": "bad stored ref: org/model@main",
             "rebase_conflict": "rebase conflict while applying the patch",
             "probe_in_attention_path": "probe in attention path instrumentation",
@@ -37,6 +38,16 @@ class ClassifyTests(unittest.TestCase):
             "rebase conflict while the truncated finish payload was re-emitted"
         )
         self.assertEqual(cls.name, "truncated_finish_payload")
+
+    def test_quality_transport_error_names_the_client_flag_cause(self) -> None:
+        cls = failure_classes.classify(
+            'BFCL tools leg: HTTP 400: "auto" tool choice requires '
+            "--enable-auto-tool-choice and --tool-call-parser to be set"
+        )
+        self.assertIsNotNone(cls)
+        self.assertEqual(cls.name, "quality_transport_error")
+        self.assertIn("--enable-auto-tool-choice", cls.instruction)
+        self.assertIn("--tool-call-parser", cls.instruction)
 
     def test_state_edits_match_the_class(self) -> None:
         truncated = failure_classes.by_name("truncated_finish_payload")

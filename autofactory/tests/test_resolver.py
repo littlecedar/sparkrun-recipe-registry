@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from autofactory import health, resolver
+from autofactory import gates, health, resolver
 from autofactory.autonomy import AutonomyStore
 from autofactory.config import (
     GitHubConfig,
@@ -929,6 +929,196 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(case["iterations"][-1]["resolver_outcome"], "insufficient_evidence")
         self.assertFalse(self.db.list_gates(item_id=case_item.id))
         self.assertEqual(len(omp.review_calls), 2)
+
+    def _defer_gate_to_case(self, item, case_item):
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "the flux capacitor is gone",
+            details={
+                "support_class": "technical",
+                "question": "what next?",
+                "agent_handling": {
+                    "state": "waiting",
+                    "tier": 2,
+                    "support_item_id": case_item.id,
+                },
+            },
+            pause_item=False,
+        )
+        return self.db.defer_gate(gate.id, actor="test")
+
+    # 6b. Only the resolver's own no-fix verdict retires the affected work.
+    def test_no_fix_outcome_retires_with_verdict(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        gate = self._defer_gate_to_case(affected, case_item)
+        verdict = "the arm was retired upstream; no change in this repository clears it"
+        omp = FakeOmp(
+            [
+                {
+                    "recommendation": "no_fix",
+                    "reason": verdict,
+                    "base_sha": self.base,
+                    "anomaly_key": key,
+                }
+            ],
+            [],
+        )
+        result = resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(omp.review_calls, [])
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "not_fixable")
+        self.assertEqual(case["no_fix_reason"], verdict)
+        # The turn records the verdict; only the sweep retires.
+        self.assertIsNot(self.db.get_item(affected.id).status, ItemStatus.RETIRED)
+
+        report = resolver.sweep(self.db, self.cfg, {})
+        self.assertIn(case_item.id, report["no_fix"])
+        retired = self.db.get_item(affected.id)
+        self.assertIs(retired.status, ItemStatus.RETIRED)
+        self.assertEqual(self.db.get_item(case_item.id).stage, Stage.RETIRED)
+        rejected = self.db.get_gate(gate.id)
+        self.assertIs(rejected.status, GateStatus.REJECTED)
+        self.assertIn("not fixable:", rejected.decision_note)
+        self.assertIn(verdict, rejected.decision_note)
+        events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=case_item.id)
+            if event.event_type == "resolver.no_fix"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["reason"], verdict)
+        self.assertEqual(events[0].payload["affected"], [affected.id])
+
+    def test_no_fix_without_a_reason_never_retires(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [{"recommendation": "no_fix", "base_sha": self.base, "anomaly_key": key}],
+            [],
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "iterating")
+        self.assertEqual(case["iterations"][-1]["resolver_outcome"], "invalid_no_fix")
+        self.assertIsNot(self.db.get_item(affected.id).status, ItemStatus.RETIRED)
+
+    # 6c. An owner rejection is not a no-fix verdict: the case reopens with the note.
+    def test_owner_rejected_fix_reopens_case_with_note(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)],
+            [review_payload(verdict="agree")],
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "awaiting_approval")
+        gate = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)[0]
+        tech_gate = self._defer_gate_to_case(affected, case_item)
+        note = "this rewrites a shipped fixture; fix the instrument instead"
+        self.db.resolve_gate(
+            gate.id,
+            GateStatus.REJECTED,
+            actor="operator",
+            note=note,
+            next_item_status=ItemStatus.BLOCKED,
+        )
+        report = resolver.sweep(self.db, self.cfg, {})
+        self.assertIn(case_item.id, report["rejected"])
+        self.assertIsNot(self.db.get_item(affected.id).status, ItemStatus.RETIRED)
+        self.assertEqual(self.db.get_item(case_item.id).stage, Stage.RETIRED)
+        reopened = [
+            item
+            for item in self.db.list_items(track=Track.SUPPORT)
+            if item.id != case_item.id
+            and str(resolver.case_spec(item).get("key") or "") == key
+        ]
+        self.assertEqual(len(reopened), 1)
+        new_case = reopened[0]
+        self.assertNotEqual(new_case.id, case_item.id)
+        case = resolver.case_spec(new_case)
+        self.assertEqual(case["evidence"][0]["rejection_note"], note)
+        self.assertEqual(case["evidence"][0]["prior_case"], case_item.id)
+        handoffs = [
+            gate
+            for gate in self.db.list_gates(item_id=affected.id)
+            if gate.status is GateStatus.DEFERRED
+        ]
+        self.assertEqual(len(handoffs), 1)
+        self.assertEqual(gates.support_item_id(handoffs[0]), new_case.id)
+        self.assertIs(self.db.get_gate(tech_gate.id).status, GateStatus.REJECTED)
+        events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=affected.id)
+            if event.event_type == "resolver.reopened_after_rejection"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["prior_case"], case_item.id)
+        self.assertEqual(events[0].payload["case_item_id"], new_case.id)
+
+    # 6d. Negative control: a fixable case never retires the affected work.
+    def test_fixable_item_never_retires(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)],
+            [review_payload(verdict="agree")],
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        gate = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)[0]
+        self.db.resolve_gate(
+            gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            next_item_status=ItemStatus.BLOCKED,
+        )
+        report = resolver.sweep(self.db, self.cfg, {}, actor="resolver", autonomy=AutonomyStore(None))
+        self.assertIn(case_item.id, report["applied"])
+        refreshed = self.db.get_item(affected.id)
+        self.assertIsNot(refreshed.status, ItemStatus.RETIRED)
+        self.assertNotIn(refreshed.stage, {Stage.RETIRED, Stage.DONE})
+        self.assertFalse(
+            [
+                event
+                for event in self.db.list_events(entity_type="item", entity_id=affected.id)
+                if event.event_type == "resolver.no_fix"
+            ]
+        )
 
     # 7. Dedup, family merge, wrong-diagnosis successor with a cited predecessor.
     def test_dedup_and_family_merge(self) -> None:
