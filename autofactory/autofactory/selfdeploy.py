@@ -312,10 +312,12 @@ def run_self_deploy(ctx: Any, *, force_reconcile: str = "") -> HandlerResult:
     if not paused:
         live = _live_stage_runs(ctx.db)
         if live:
-            return done(
-                "refused",
-                f"refused: {len(live)} live stage run(s) ({', '.join(live)})",
-            )
+            phrase = f"refused: {len(live)} live stage run(s) ({', '.join(live)})"
+            # Nothing else writes this refusal, and a record left at ``attempting``
+            # is what the stale-record repair reads: persist the reason here.
+            state.update(outcome="refused", detail=phrase)
+            store.write(state)
+            return done("refused", phrase)
 
     if target and not _same_head(state.get("head"), target):
         state = {"head": target}

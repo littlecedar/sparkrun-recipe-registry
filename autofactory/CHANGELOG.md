@@ -448,6 +448,9 @@ named in `AGENTS.md`; PATCH releases do not.
   (fresh frame → quiet, stale frame with no progress → dead), a verification stage's `receipt.json`
   row resolves the `run.log` beside it, an omp transcript keeps its own path, and a run with no
   artifacts at all still reads the honest coverage gap.
+- A `self-deploy` refusal for a live stage run is recorded in `self-deploy.json`. The gate returned
+  before the state write, so the file stayed at the previous attempt's `attempting` and never named
+  the refusal; it now records `refused` with the live run ids it named.
 - A re-pin card whose measurement group carries a pin but no `owner` — the shape promotion
   writes — measures its own pin again instead of failing `link_pin_mismatch`. Performance
   assessment and the ship gate's evidence block now treat a group as linked only when it names a

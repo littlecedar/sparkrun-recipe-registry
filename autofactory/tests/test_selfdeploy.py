@@ -208,6 +208,34 @@ class SelfDeployTests(unittest.TestCase):
         self.assertEqual(result.outcome, "refused")
         self.assertIn(f"1 live stage run(s) ({run_id})", result.detail)
         self.assertTrue(result.retry, "a live factory is retried on the next tick")
+        self.assertEqual(self._state()["outcome"], "refused")
+        self.assertIn(run_id, self._state()["detail"])
+
+    def test_a_live_run_refusal_replaces_a_stale_attempting_record(self) -> None:
+        self._pending()
+        (self.root / "self-deploy.json").write_text(
+            json.dumps(
+                {
+                    "head": MAIN,
+                    "old_head": DEPLOYED,
+                    "attempts": 1,
+                    "attempt_at": "2026-12-14T05:00:00Z",
+                    "attempt_epoch": NOW - 5000.0,
+                    "unit": "autofactory-selfdeploy-old",
+                    "outcome": "attempting",
+                    "detail": "attempt 1/3: started autofactory-selfdeploy-old",
+                }
+            ),
+            encoding="utf-8",
+        )
+        run_id = self._live_run()
+        result = run_self_deploy(self._ctx(paused=False, child=_Launcher()))
+
+        self.assertEqual(result.outcome, "refused")
+        state = self._state()
+        self.assertEqual(state["outcome"], "refused")
+        self.assertIn(run_id, state["detail"])
+        self.assertEqual(state["attempts"], 1, "a refusal is not an attempt")
 
     def test_pending_and_unpaused_with_an_unfinished_interrupted_run_refuses(self) -> None:
         self._pending()
