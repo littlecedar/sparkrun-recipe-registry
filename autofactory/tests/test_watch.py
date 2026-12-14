@@ -1010,6 +1010,7 @@ class _Ctx:
         self.repo_dir = state_dir
         self.remote = "origin"
         self.base_branch = "main"
+        self.deadline_at = 0.0
 
     def origin_tip(self):
         return "a" * 40
@@ -2080,6 +2081,34 @@ class DecisionTests(_DBTestCase):
         self.assertAlmostEqual(result.decisions_spend_usd, 0.0)
         self.assertEqual(self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH), [])
         self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
+
+    def test_a_paused_factory_spawns_no_decision_turn(self):
+        item, row = self._stalled_row()
+        (self.root / "scheduler-state.json").write_text(
+            json.dumps({"paused": True, "actor": "autofactory-deploy"}),
+            encoding="utf-8",
+        )
+        runner = _FakeRunner(self._payload(row))
+        result = run_watch(
+            self._ctx(runner), dry_run=False, apply_repairs=True, escalate=False
+        )
+        self.assertEqual(runner.calls, [], "a paused factory spawned a decision turn")
+        self.assertEqual(result.decisions, ())
+        self.assertEqual(result.decisions_stopped, "scheduler_paused")
+        self.assertEqual(result.decisions_rows_left, 1)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH), [])
+
+    def test_a_pass_past_its_deadline_spawns_no_decision_turn(self):
+        item, row = self._stalled_row()
+        runner = _FakeRunner(self._payload(row))
+        ctx = self._ctx(runner)
+        ctx.deadline_at = time.time() - 1.0
+        result = run_watch(ctx, dry_run=False, apply_repairs=True, escalate=False)
+        self.assertEqual(runner.calls, [], "an overrun pass spawned a decision turn")
+        self.assertEqual(result.decisions, ())
+        self.assertEqual(result.decisions_stopped, "pass_deadline")
+        self.assertEqual(result.decisions_rows_left, 1)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH), [])
 
     def test_configuration_notices_are_never_escalated(self):
         runner = _FakeRunner({})

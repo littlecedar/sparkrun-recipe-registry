@@ -2545,6 +2545,21 @@ def refuse_paused_dispatch(
     requeue_refused_dispatch(db, item, source=source, actor=actor)
 
 
+def read_paused(state_dir: Path | str) -> bool:
+    """Whether the persisted scheduler state says paused.
+
+    The scheduler owns ``scheduler-state.json``; a missing or unreadable file is
+    not a pause, because the pause that matters is the one it can prove.
+    """
+    try:
+        record = json.loads(
+            (Path(state_dir) / "scheduler-state.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and bool(record.get("paused"))
+
+
 @dataclass(frozen=True)
 class RankedItem:
     item: Item

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from autofactory.models import RunnerKind, Stage
+from autofactory.scheduler import read_paused
 from autofactory.watch import repairs
 
 DECISION_ACTOR = "watch"
@@ -187,6 +188,20 @@ def decide(
         detector=str(finding.detector),
         subject=str(finding.subject),
     )
+    state_dir = Path(ctx.state_dir)
+    if read_paused(state_dir):
+        return replace(
+            base,
+            outcome="paused",
+            refusal="the scheduler is paused; the next pass re-decides this finding",
+        )
+    deadline = float(getattr(ctx, "deadline_at", 0.0) or 0.0)
+    if deadline and float(ctx.clock()) >= deadline:
+        return replace(
+            base,
+            outcome="deadline",
+            refusal="the watch pass passed its deadline; the next pass re-decides this finding",
+        )
     omp = getattr(ctx, "omp", None)
     if omp is None:
         return replace(
@@ -201,7 +216,6 @@ def decide(
         )
     bounds = decision_bounds(ctx)
     db = ctx.db
-    state_dir = Path(ctx.state_dir)
     transcript_dir = state_dir / "sessions" / "watch" / report_run_id
     run_id = db.new_run_id()
     log_path = str(omp.transcript_path("watch", run_id, transcript_dir))

@@ -18,7 +18,11 @@ import unittest
 
 from autofactory.api import FactoryAPI
 from autofactory.db import FactoryDB, process_signature
-from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, write_deploy_pending
+from autofactory.deploy import (
+    DEPLOY_IN_PROGRESS_FILE_NAME,
+    DEPLOY_PENDING_FILE_NAME,
+    write_deploy_pending,
+)
 from autofactory.deploycheck import run_deploy_check
 from autofactory.identity import OriginUnreachable
 from autofactory.runtime import BackgroundLoops
@@ -233,13 +237,78 @@ class RunnerTests(unittest.TestCase):
         runner = self._runner()
         self.assertEqual(runner.ensure_seeded(), ["deploy-check"])
         task = self.db.get_scheduled_task("deploy-check")
-        self.assertEqual((task.interval_s, task.timeout_s, task.enabled), (3600, 120, True))
+        self.assertEqual((task.interval_s, task.timeout_s, task.enabled), (600, 120, True))
         self.assertEqual(task.next_run_at, 0.0)
         self.assertEqual(runner.ensure_seeded(), [])
         self.db.finish_scheduled_task(
             "deploy-check", outcome="ok", next_run_at=5.0, failures=0, duration_s=0.1
         )
         self.assertEqual(self.db.get_scheduled_task("deploy-check").next_run_at, 5.0)
+
+    def test_the_old_hourly_deploy_check_seed_migrates_to_ten_minutes(self) -> None:
+        self.db.ensure_scheduled_task(
+            "deploy-check", "Deployed code matches origin/main", interval_s=3600, timeout_s=120
+        )
+        self._runner().ensure_seeded()
+        self.assertEqual(self.db.get_scheduled_task("deploy-check").interval_s, 600)
+        events = self.db.list_recent_events(
+            entity_type="scheduled_task", event_type="scheduled_task.interval"
+        )
+        self.assertEqual(events[-1].payload["interval_s"], 600)
+
+    def test_an_operator_deploy_check_interval_is_left_alone(self) -> None:
+        self.db.ensure_scheduled_task(
+            "deploy-check", "Deployed code matches origin/main", interval_s=1800, timeout_s=120
+        )
+        self._runner().ensure_seeded()
+        self.assertEqual(self.db.get_scheduled_task("deploy-check").interval_s, 1800)
+        self.assertEqual(
+            self.db.list_recent_events(
+                entity_type="scheduled_task", event_type="scheduled_task.interval"
+            ),
+            [],
+        )
+
+    def test_a_handler_sees_its_own_deadline(self) -> None:
+        seen: list[float] = []
+
+        def _handler(ctx: ScheduledContext) -> HandlerResult:
+            seen.append(ctx.deadline_at)
+            return HandlerResult("ok")
+
+        self.db.ensure_scheduled_task("deploy-check", "deadline", interval_s=3600, timeout_s=60)
+        runner = self._runner(lambda: {"deploy-check": _handler})
+        self.assertEqual(runner.pass_due(), ["deploy-check"])
+        self.assertTrue(wait_for(lambda: bool(seen)))
+        self.assertEqual(seen[0], self.clock() + 60)
+
+    def test_a_stuck_handler_does_not_delay_the_deploy_check(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+
+        def _block(_ctx: ScheduledContext) -> HandlerResult:
+            entered.set()
+            release.wait(10)
+            return HandlerResult("ok")
+
+        # ``blocker-watch`` sorts before ``deploy-check``, so the shared worker
+        # is held first and the check can only finish on its own executor.
+        self.db.ensure_scheduled_task("blocker-watch", "blocked", interval_s=3600, timeout_s=60)
+        self.db.ensure_scheduled_task("deploy-check", "check", interval_s=3600, timeout_s=60)
+        runner = self._runner(
+            lambda: {"blocker-watch": _block, "deploy-check": lambda _ctx: HandlerResult("ok")}
+        )
+        self.assertEqual(runner.pass_due(), ["blocker-watch", "deploy-check"])
+        self.assertTrue(entered.wait(2))
+        self.assertTrue(
+            wait_for(
+                lambda: self.db.get_scheduled_task("deploy-check").last_outcome == "ok",
+                timeout=2.0,
+            ),
+            "the deploy check queued behind a stuck handler",
+        )
+        self.assertEqual(self.db.get_scheduled_task("blocker-watch").last_outcome, "")
+        release.set()
 
     def test_a_blocked_handler_does_not_hold_the_pass(self) -> None:
         release = threading.Event()
@@ -662,6 +731,37 @@ class DeployCheckTests(unittest.TestCase):
             self._events("deploy.fence_cleared")[-1].payload["verdict"],
             "target_withdrawn",
         )
+
+
+    def test_a_live_deploy_window_is_refused_and_leaves_the_marker(self) -> None:
+        write_deploy_pending(self.marker, DEPLOYED, ORIGIN, "2026-12-08T00:00:00Z")
+        before = self.marker.read_text(encoding="utf-8")
+        (self.state_dir / DEPLOY_IN_PROGRESS_FILE_NAME).write_text(
+            json.dumps({"pid": 1}),  # init is alive on every host
+            encoding="utf-8",
+        )
+        result = run_deploy_check(self._ctx(deployed=ORIGIN))
+        self.assertEqual(result.outcome, "refused")
+        self.assertIn("deploy window is in progress", result.detail)
+        self.assertIn("fence left untouched", result.detail)
+        self.assertEqual(self.marker.read_text(encoding="utf-8"), before)
+        self.assertEqual(self._events("deploy.fence_cleared"), [])
+
+    def test_a_dead_windows_marker_does_not_block_the_check(self) -> None:
+        write_deploy_pending(self.marker, ORIGIN, ORIGIN, "2026-12-08T00:00:00Z")
+        self.db.append_event(
+            "deploy",
+            "fence",
+            "deploy.fence_raised",
+            payload={"deployed_head": ORIGIN, "origin_head": ORIGIN, "proc": "1:deadboot:9"},
+        )
+        (self.state_dir / DEPLOY_IN_PROGRESS_FILE_NAME).write_text(
+            json.dumps({"pid": 2**31 - 1}),
+            encoding="utf-8",
+        )
+        result = run_deploy_check(self._ctx(deployed=ORIGIN))
+        self.assertEqual(result.outcome, "in_sync")
+        self.assertFalse(self.marker.exists(), "a dead window's marker kept the fence")
 
 
 class ScheduledApiTests(unittest.TestCase):

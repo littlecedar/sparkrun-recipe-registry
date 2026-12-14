@@ -367,6 +367,10 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Changed
 
+- The daemon's `deploy-check` runs every ten minutes instead of hourly, on its own worker. A watch
+  pass that overran its 300 s timeout held the single shared worker and delayed the check that
+  detects a merged fix from 04:44 to 05:26 on 2026-12-14; a row still at the old 3600 s seed
+  migrates once at startup, and any other interval is the operator's and is left alone.
 - A re-pin ships itself under the owner's rule, with no per-card approval step. The `repin` class
   ships on by default; `repin.decide` approves a resolved pin whose own receipts prove a healthy
   boot on the new pin, a quality cell inside its band and a same-window paired cell inside the
@@ -421,6 +425,15 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A deploy window now owns its fence, its record and its deadline. The drain and the post-restart
+  audit count dispatches, not handler-spawned turns: a `run_kind='watch'` decision turn neither
+  holds the drain nor aborts the window, and the audit names it as a non-fatal note. A
+  post-restart audit failure records the activated head and restores the pause state it found
+  instead of leaving `deploy-state.json` on the old head with the scheduler paused. A deploy-check
+  that lands while the window is live refuses and leaves the marker untouched, and `self-deploy`
+  treats a pending revision as pending even with no marker. A paused factory or an overrun watch
+  pass spawns no decision turn: the handler checks a fresh pause read and its own deadline before
+  each turn.
 - The `self-deploy` task updates an idle factory, not only a paused one. With a pending marker
   raised it refused forever unless a person paused the scheduler, while the marker itself kept
   dispatch halted — so an idle factory never deployed. It now runs `autofactory-deploy --apply`

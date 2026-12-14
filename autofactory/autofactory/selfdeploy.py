@@ -37,9 +37,10 @@ from typing import Any, Callable
 
 from autofactory.config import SelfDeployConfig
 from autofactory.deploy import (
-    DEPLOY_IN_PROGRESS_FILE_NAME,
     DEPLOY_PENDING_FILE_NAME,
+    deploy_window_reason,
     read_deploy_pending,
+    update_pending,
 )
 from autofactory.scheduled import HandlerResult
 
@@ -50,8 +51,6 @@ EVENT_TYPE_FAILED = "self_deploy_failed"
 ACTOR = "scheduled_task"
 UNIT_PREFIX = "autofactory-selfdeploy-"
 NO_MANAGER_REASON = "self_deploy_no_user_manager"
-# A pending head without its pid or fence time older than this is a dead window.
-STALE_MARKER_GRACE_S = 600.0
 # ``bin/autofactory-deploy`` relative paths resolve here: the project dir of the
 # running checkout, so the script is the one the daemon was started from.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -99,46 +98,6 @@ class SelfDeployStore:
         tmp = self.path.with_name(self.path.name + ".tmp")
         tmp.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.replace(tmp, self.path)
-
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
-    except OSError:
-        return False
-    tail = stat.rpartition(")")[2].split()
-    return bool(tail) and tail[0] != "Z"
-
-
-def _in_progress(state_dir: Path, now: float) -> str:
-    """The refusal reason while a deploy window is in progress; ``""`` otherwise.
-
-    A window killed hard leaves its marker behind. A dead pid (or, with no
-    readable pid, a fence past its drain bound) is not a window in progress:
-    blocking on it would strand exactly the paused queue this task recovers.
-    """
-    path = Path(state_dir) / DEPLOY_IN_PROGRESS_FILE_NAME
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return ""
-    except (OSError, ValueError) as exc:
-        return f"deploy-in-progress.json is unreadable ({exc})"
-    if not isinstance(payload, dict):
-        return "deploy-in-progress.json is not a JSON object"
-    pid = payload.get("pid")
-    if isinstance(pid, int) and not isinstance(pid, bool):
-        return f"a deploy window is in progress (pid {pid})" if _pid_alive(pid) else ""
-    try:
-        fence = datetime.fromisoformat(
-            str(payload.get("fence_at") or "").replace("Z", "+00:00")
-        )
-        bound = float(payload.get("drain_bound_s") or 0.0)
-    except (TypeError, ValueError):
-        return "deploy-in-progress.json has no readable pid or fence time"
-    if fence.timestamp() + bound + STALE_MARKER_GRACE_S > now:
-        return "a deploy window is in progress (fence is inside its drain bound)"
-    return ""
 
 
 def _script(cfg: SelfDeployConfig) -> Path:
@@ -211,7 +170,17 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
     deployed = str(getattr(ctx, "deployed_head", "") or "").strip()
     paused = bool(getattr(ctx, "paused", lambda: False)())
     fence = read_deploy_pending(state_dir / DEPLOY_PENDING_FILE_NAME)
-    target = str(fence.main_head or state.get("head") or deployed or "").strip()
+    # A cleared marker is not proof of in-sync: the recorded head and the cached
+    # remote tip can still disagree (the 05:36 window cleared the marker first).
+    revision = update_pending(state_dir, refresh=False)
+    pending = fence.pending or revision.pending
+    target = str(
+        fence.main_head
+        or revision.target
+        or state.get("head")
+        or deployed
+        or ""
+    ).strip()
     attempt_at = str(state.get("attempt_at") or "")
 
     def done(outcome: str, phrase: str, *, retry: bool = True) -> HandlerResult:
@@ -239,7 +208,7 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
 
     if not cfg.enabled:
         return done("refused", "refused: self-deploy is disabled")
-    if not fence.pending:
+    if not pending:
         return done("in_sync", "no pending update", retry=False)
     # The deploy script pauses, drains and restores the pause it found, so an
     # unpaused factory is deployable exactly when its drain would not wait: the
@@ -298,14 +267,16 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
                 f"refused: backing off until {_iso(retry_at)}",
                 retry=False,
             )
-    in_progress = _in_progress(state_dir, now)
+    in_progress = deploy_window_reason(state_dir, now=now)
     if in_progress:
         return done("refused", f"refused: {in_progress}", retry=False)
     script = _script(cfg)
     if not script.is_file():
         return done("refused", f"refused: deploy script missing at {script}", retry=False)
 
-    old = str(fence.deployed_head or deployed or state.get("old_head") or "")
+    old = str(
+        fence.deployed_head or revision.deployed or deployed or state.get("old_head") or ""
+    )
     attempt = attempts + 1
     stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     unit = f"{UNIT_PREFIX}{stamp}"

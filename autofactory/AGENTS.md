@@ -400,7 +400,7 @@ unattributed boot pause, never an attributed one.
 
 A separate deploy-pending fence covers the gap where `main` moves past the deployed checkout:
 `bin/autofactory-deploy --apply` records the activated head in `<state_dir>/deploy-state.json` and
-clears `<state_dir>/deploy-pending.json`. The daemon's own hourly `deploy-check` scheduled task
+clears `<state_dir>/deploy-pending.json`. The daemon's own ten-minute `deploy-check` scheduled task
 (`scheduled.py` + `deploycheck.py`, seeded at upgrade) compares its pinned `code_identity()` with
 `git ls-remote origin refs/heads/main` and the worktree state: a dirty worktree or a head that is not
 the branch tip raises the marker (`behind`); an unreachable origin or unknown worktree finishes
@@ -432,8 +432,8 @@ per-node freed bytes and the pool `df` delta. `autofactory gc run --dry-run` pri
 candidate, its reference scan and the estimated bytes; no separate timer exists.
 
 Scheduled tasks are in-daemon periodic work, never systemd timers and never a shell command. The
-seeded rows are `deploy-check` (hourly), `discovery` (hourly, the sole Discovery driver),
-`gc-sweep` (hourly, `[gc]`-seeded), `recipe-updates` (daily, 3600 s timeout, due at startup)
+seeded rows are `deploy-check` (ten minutes, its own worker), `discovery` (hourly, the sole
+Discovery driver), `gc-sweep` (hourly, `[gc]`-seeded), `recipe-updates` (daily, 3600 s timeout, due at startup)
 `watch` (300 s, 300 s timeout, due at startup; report-only until a live pass is compared) and
 `repo_sync` (600 s, `[repo_sync]`-seeded, disabled until a host sets `enabled`; returns a clean
 clone to the configured branch with `git switch` — `restored-from:<name>` — and never touches an
@@ -451,9 +451,11 @@ interval task), `timeout_s`, `enabled`, `next_run_at` and the last
 outcome; `events` carries history. `ScheduledTaskRunner.pass_due` claims due rows in one transaction
 (`claim_scheduled_task`: due test, live-signature test and claim write together; a live process
 signature is never displaced, a dead one is recovered at startup with `next_run_at=now`) and submits
-them to a single worker, so a tick never waits on a handler. The handler runs on a watcher-joined
+them to a shared worker, except `deploy-check` on a dedicated one, so a tick never waits on a
+handler and a stuck pass cannot delay the deploy check. The handler runs on a watcher-joined
 thread: on timeout the row finishes `timed_out` and the worker is freed (the abandoned thread is a
-documented limit). Success sets `next_run_at` through `scheduled.py::next_due`: an interval task is
+documented limit; `ctx.deadline_at` carries the row's own deadline so a handler loop can stop).
+Success sets `next_run_at` through `scheduled.py::next_due`: an interval task is
 `finish + interval_s`, a fixed-hour task the next local `at_hour` strictly after the finish (a
 failure retries at `min(interval_s, 60·2^(failures-1))`). Missed runs coalesce into one run on the
 next pass. Scheduled work is not gated on `scheduler.paused`. Seeding only writes names present in
@@ -664,7 +666,7 @@ Module map:
 | `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
 | `gaps.py` | Pure gap logic: one-time and weekday recurrence (cross-midnight, documented `fold=0` DST policy), the lift rule, missed-window detection, and fail-closed validation of a gap and of the fence workload record with named refusal reasons |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
-| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
+| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, a shared worker plus a dedicated one for the deploy check, with timeout and interval backoff; the seeded ten-minute `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |

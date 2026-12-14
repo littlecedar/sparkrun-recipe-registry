@@ -29,6 +29,7 @@ from autofactory.deploy import (
     DEPLOY_STATE_FILE_NAME,
 )
 from autofactory.models import TERMINAL_STAGES
+from autofactory.scheduler import read_paused
 from autofactory.watch import decisions, repairs, suppressions
 from autofactory.watch.detectors import Finding, detectors, suppression_reason
 from autofactory.watch.evidence import (
@@ -488,8 +489,7 @@ def _close_pair(ctx: Any, finding: Any) -> None:
 
 
 def _scheduler_paused(ctx: Any) -> bool:
-    record = _read_json(Path(ctx.state_dir) / "scheduler-state.json")
-    return bool(record.get("paused"))
+    return read_paused(Path(ctx.state_dir))
 
 
 def escalate_finding(ctx: Any, finding: Any, *, actor: str = REPORT_ACTOR) -> dict[str, Any]:
@@ -617,6 +617,7 @@ def run_watch(
     fired = {finding.key: finding for finding in findings}
     db = ctx.db
     bounds = decisions.decision_bounds(ctx)
+    deadline = float(getattr(ctx, "deadline_at", 0.0) or 0.0)
     decide_with_runner = bool(apply_repairs and getattr(ctx, "omp", None) is not None)
     counts = _counts(findings)
     findings_payload = [
@@ -679,9 +680,21 @@ def run_watch(
         )
         reserved = 0.0
         for index, (finding, row) in enumerate(pending):
+            # A fresh file read, not the pass-start snapshot: a deploy pauses the
+            # queue mid-pass, and a turn spawned after that is exactly the residue
+            # the 05:36 window was audited for.  The row keeps its evidence and
+            # the next pass re-decides it; escalation is unaffected.
+            if not decisions_stopped:
+                if _scheduler_paused(ctx):
+                    decisions_stopped = "scheduler_paused"
+                elif deadline and ctx.clock() >= deadline:
+                    decisions_stopped = "pass_deadline"
+                if decisions_stopped:
+                    decisions_rows_left = len(pending) - index
             decided = False
             if (
-                decide_with_runner
+                not decisions_stopped
+                and decide_with_runner
                 and decisions.allowed_repairs(finding.detector, finding.state)
                 and decisions.card_id(snapshot, finding)
             ):
