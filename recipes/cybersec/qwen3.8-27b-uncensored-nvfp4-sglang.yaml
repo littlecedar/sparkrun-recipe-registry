@@ -21,7 +21,7 @@ metadata:
 
 mods:
   - "@eugr/mods/drop-caches"
-  - "@littlecedar/mods/pip-install-fastsafetensors"
+  - "../../mods/pip-install-fastsafetensors"
 
 defaults:
   port: 8000
