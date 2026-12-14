@@ -35,6 +35,7 @@ from autofactory.models import (
     NodeRole,
     RunnerKind,
     Stage,
+    Track,
 )
 from autofactory.roles import RolesStore
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
@@ -123,7 +124,7 @@ class TuiHelperTests(unittest.TestCase):
             {"id": "2", "status": "awaiting_approval", "stage": "fit_assessment"},
             {"id": "3", "status": "running", "stage": "pre_production"},
             {"id": "4", "status": "parked", "stage": "fit_assessment"},
-            {"id": "5", "status": "queued", "stage": "discovery"},
+            {"id": "5", "status": "queued", "stage": "intake_new"},
             {"id": "6", "status": "done", "stage": "done"},
             {"id": "7", "status": "retired", "stage": "retired"},
         ]
@@ -252,7 +253,9 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         self._running_item("Beta running")
         self._item("Gamma queued")
         self._item("Delta parked", status=ItemStatus.PARKED)
-        self.db.create_item(kind=ItemKind.MODEL, title="Epsilon discovery", stage=Stage.DISCOVERY)
+        self.db.create_item(
+            kind=ItemKind.MODEL, title="Epsilon discovery", track=Track.DISCOVERY
+        )
         self.db.create_item(
             kind=ItemKind.MODEL, title="Zeta done", stage=Stage.DONE, status=ItemStatus.DONE
         )
