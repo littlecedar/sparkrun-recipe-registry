@@ -679,7 +679,7 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(report["skipped"], [])
         self.assertIs(self.db.get_gate(deferred.id).status, GateStatus.DEFERRED)
         self.assertIs(self.db.get_gate(stamped_gate.id).status, GateStatus.PENDING)
-        self.assertIs(self.db.get_gate(support_gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_gate(support_gate.id).status, GateStatus.REJECTED)
         self.assertIs(self.db.get_gate(crash_gate.id).status, GateStatus.PENDING)
 
     def test_discovery_candidates_and_deferred_owner_gates_are_untouched(self) -> None:
@@ -1561,7 +1561,7 @@ class CreationTimeBypassTests(unittest.TestCase):
             if e.event_type == "gate.auto_resolve_skipped"
         ]
         self.assertEqual(len(skipped), 1)
-        self.assertTrue(skipped[0].startswith("missing_pin_diff"), skipped[0])
+        self.assertTrue(skipped[0].startswith("no_trigger"), skipped[0])
 
     def test_second_racing_call_neither_readvances_nor_duplicates(self) -> None:
         item = self._item(Stage.FIT_ASSESSMENT)
@@ -1614,6 +1614,47 @@ class CreationTimeBypassTests(unittest.TestCase):
         self.assertEqual(view["bypasses_today"], 1)
         rows = {row["name"]: row for row in view["rows"] if row["kind"] == "class"}
         self.assertEqual(rows["post_fit"]["bypassed_today"], 1)
+
+
+class SupersedeClassTests(unittest.TestCase):
+    """The supersede class is off by default and owns a gate that removes a recipe."""
+
+    def test_default_is_off_and_turnable_on(self) -> None:
+        self.assertFalse(default_decision_classes()["supersede"])
+        self.assertFalse(DECISION_CLASSES["supersede"]["default"])
+        self.assertTrue(DECISION_CLASSES["supersede"]["executable"])
+        with tempfile.TemporaryDirectory() as td:
+            store = AutonomyStore(Path(td) / "gate-autonomy.json")
+            self.assertTrue(store.update_class("supersede", True)["supersede"])
+
+    def test_a_supersede_gate_resolves_to_its_own_class(self) -> None:
+        details = {
+            "existing_recipe": "recipes/ds4/deepseek-v4.1-flash-1017.yaml",
+            "served_model_name": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "change": "vllm/nvfp4 -> sglang/fp8",
+        }
+        self.assertEqual(
+            decision_class({"gate_type": "ship_or_retire", "details": details}), "supersede"
+        )
+        self.assertEqual(
+            decision_class(
+                {"gate_type": "ship_or_retire", "details": {"boundary": "supersede"}}
+            ),
+            "supersede",
+        )
+        # A plain ship card that merely names an existing recipe is not a supersede.
+        self.assertEqual(
+            decision_class(
+                {
+                    "gate_type": "ship_or_retire",
+                    "details": {
+                        "existing_recipe": "recipes/ds4/old.yaml",
+                        "recommendation": "ship",
+                    },
+                }
+            ),
+            "ship_or_retire",
+        )
 
 
 if __name__ == "__main__":

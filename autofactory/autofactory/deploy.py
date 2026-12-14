@@ -15,6 +15,9 @@ This module is the stable binding point for any scheduled deploy check:
 - ``check_deploy_pending(state_dir, repo_dir)``: the whole check; writes or
   clears the marker and returns a :class:`DeployFence`; raises
   :class:`DeployCheckError` when it cannot prove the comparison.
+- ``deploy_window_reason(state_dir, now=...)``: whether a live deploy window
+  owns the fence right now (a live pid, or a fence inside its drain bound); the
+  self-deploy and the deploy check both read it.
 - ``read_deploy_pending(path)``: parse for the daemon; never raises, and a
   malformed or unreadable marker returns ``pending=True`` with its error.
 - ``clear_deploy_pending(path)``: remove the marker.
@@ -56,6 +59,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
+from datetime import datetime
 from typing import Any, Callable, Mapping
 
 from autofactory.models import utc_now_iso
@@ -65,6 +70,8 @@ DEPLOY_PENDING_FILE_NAME = "deploy-pending.json"
 DEPLOY_IN_PROGRESS_FILE_NAME = "deploy-in-progress.json"
 DEPLOY_REMOTE_FILE_NAME = "deploy-remote-main.json"
 REMOTE_TIMEOUT_S = 15.0
+# A marker without a readable pid is a live window until this long past its fence.
+DEPLOY_WINDOW_GRACE_S = 600.0
 
 _SHA = re.compile(r"^[0-9a-f]{7,64}$")
 
@@ -169,6 +176,48 @@ def read_deploy_pending(path: Path) -> DeployFence:
         main_head=main,
         detected_at=detected,
     )
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return False
+    tail = stat.rpartition(")")[2].split()
+    return bool(tail) and tail[0] != "Z"
+
+
+def deploy_window_reason(
+    state_dir: Path, *, now: float, pid_alive: Callable[[int], bool] = _pid_alive
+) -> str:
+    """The refusal reason while a deploy window is in progress; ``""`` otherwise.
+
+    A window killed hard leaves its marker behind. A dead pid (or, with no
+    readable pid, a fence past its drain bound) is not a window in progress:
+    blocking on it would strand exactly the paused queue the self-deploy recovers.
+    """
+    path = Path(state_dir) / DEPLOY_IN_PROGRESS_FILE_NAME
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError) as exc:
+        return f"deploy-in-progress.json is unreadable ({exc})"
+    if not isinstance(payload, dict):
+        return "deploy-in-progress.json is not a JSON object"
+    pid = payload.get("pid")
+    if isinstance(pid, int) and not isinstance(pid, bool):
+        return f"a deploy window is in progress (pid {pid})" if pid_alive(pid) else ""
+    try:
+        fence = datetime.fromisoformat(
+            str(payload.get("fence_at") or "").replace("Z", "+00:00")
+        )
+        bound = float(payload.get("drain_bound_s") or 0.0)
+    except (TypeError, ValueError):
+        return "deploy-in-progress.json has no readable pid or fence time"
+    if fence.timestamp() + bound + DEPLOY_WINDOW_GRACE_S > now:
+        return "a deploy window is in progress (fence is inside its drain bound)"
+    return ""
 
 
 def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
@@ -352,10 +401,13 @@ def check_deploy_pending(
 
     Raises ``DeployCheckError`` when the comparison cannot be made. A missing or
     malformed ``deploy-state.json`` writes an error marker first (fail closed); a
-    remote-lookup failure leaves any existing marker untouched.
+    remote-lookup failure leaves any existing marker untouched. A live deploy
+    window returns the marker as it stands: the window owns its fence.
     """
     state_dir = Path(state_dir)
     pending_path = state_dir / DEPLOY_PENDING_FILE_NAME
+    if deploy_window_reason(state_dir, now=time.time()):
+        return read_deploy_pending(pending_path)
     try:
         read_deploy_state(state_dir / DEPLOY_STATE_FILE_NAME)
     except DeployCheckError as exc:

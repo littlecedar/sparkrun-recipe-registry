@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: orcarouter/OrcaCyber-Nano-1.0:Mix-15.7G
-model_revision: 1af1635aa22b97e965450c2d69525761d9bd463f
+model_revision: ca34079a45aac40475cd1b1fcd3e68797f2b094f
 runtime: llama-cpp
 # Same engine as the two shipped OrcaCyber arms: a37cc4610 carries `qwen35`, its in-file MTP
 # graph, `qwen3vl_merger`, and the `draft-dflash` speculative impl that reads the 5 target-layer
@@ -42,7 +42,8 @@ defaults:
   host: 0.0.0.0
   served_model_name: orcarouter/OrcaCyber-Nano-1.0
   ctx_size: 32768
-  parallel: 4
+  # Ten slots for the C10 ladder; `--kv-unified` keeps n_ctx_slot at ctx_size.
+  parallel: 10
   n_gpu_layers: 999
   flash_attn: auto
   reasoning_format: deepseek

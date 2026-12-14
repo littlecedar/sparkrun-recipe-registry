@@ -7,7 +7,7 @@ max_nodes: 1
 # and the lfm3-d1 decision path (`tools/server/server-decision.cpp`, `is_lfm3_d1`), plus the
 # `lfm3vl` projector this mirror ships. This arm's measurements were taken on the tag's
 # predecessor image, `6023692`.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
 mmproj: mmproj-d1-2B-Q8_0.gguf
 description: LiquidAI/d1-2B — 1.9B LFM3-VL system-one decision model (choice / score / noul over text, JSON, pictures, video) as the vendor's own Q8_0 GGUF on ONE DGX Spark; answers POST /v1/systemone in one forward pass and generates no tokens
 metadata:
@@ -39,6 +39,8 @@ defaults:
   # Never {model}: on a real launch sparkrun rebinds it to the staged GGUF file.
   served_model_name: LiquidAI/d1-2B-Q8_0
   ctx_size: 8192
+  # One slot, the vendor's run line: the d1 path sets `no_batching = is_lfm3_d1()`,
+  # so the c10 cell measures a queue and states slot 1 beside it.
   parallel: 1
   n_gpu_layers: 999
 # The vendor's own run line is `llama-server -hf LiquidAI/d1-2B-GGUF:Q8_0 -b 8192 -ub 8192`

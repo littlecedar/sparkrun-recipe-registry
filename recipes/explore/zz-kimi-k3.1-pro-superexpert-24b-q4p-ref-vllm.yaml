@@ -1,10 +1,13 @@
 recipe_version: "2"
 model: shashanth-27xA9/Kimi-K3.1-Pro-SuperExpert-12GB
-# Pinned to the repo state probed 2026-11-08 (the only revision). The pin selects the
-# snapshot sparkrun prepares and mounts; the command reads that path through {model} and
-# never resolves a hub ref, so there is no --revision to pass (the validator's
-# unpinned-model-revision warning is this lane's known shape for a custom launcher).
-model_revision: b88a90e89430b3fcd59ff1b5f2e629981af8524f
+# Pinned to the revision the 2026-12-12 production assessment ran with (re-pinned from b88a90e8,
+# probed 2026-11-08). The repo reports `disabled: true` and its config.json resolve answers
+# HTTP 401; the pin stays the commit a re-enable will serve. The command passes the repo id
+# through {model} and serve.py hands it to transformers, which resolves the node cache's
+# refs/main offline — the pin is declarative and does not attribute the booted weights. There
+# is no --revision to pass (the validator's unpinned-model-revision warning is this lane's
+# known shape for a custom launcher; a SHA download writes no refs entry).
+model_revision: 3e992f2631b427e825e9ec40df6e152b54ff6427
 # vLLM's published arm64 image only as a carrier: torch+transformers+fastapi are what the
 # reference server needs. The engine itself CANNOT load this checkpoint (see description), so
 # `runtime: vllm` here is the launcher/distribution contract only; the same shape the
@@ -15,7 +18,7 @@ min_nodes: 1
 max_nodes: 1
 
 description: >-
-  PROBE ARM (`zz-`), authored-not-booted: `shashanth-27xA9/Kimi-K3.1-Pro-SuperExpert-12GB`
+  PROBE ARM (`zz-`), boot-verified probe: `shashanth-27xA9/Kimi-K3.1-Pro-SuperExpert-12GB`
   is a 12 GB, 18-shard U8 nibble-packed checkpoint (~24B dense parameters in 12 GB), served
   here through a transformers REFERENCE server because no engine can load it. Probe evidence
   (2026-11-08): `architectures: [KimiK31SuperExpertForCausalLM]` exists only in the repo's
@@ -40,7 +43,13 @@ description: >-
   with 400 (no chat template ships), so no ladder.json / house.yaml can appear and the extra
   client's house cell returns 37x400. Acceptance is the boot receipt (health, served id, image
   id) and, if that image ever gets one, a completions-speaking cell — any house number this arm
-  produces is the dense ~24B artifact's, never a 2.8T MoE result.
+  produces is the dense ~24B artifact's, never a 2.8T MoE result. The 2026-12-12 assessment leg
+  ran with the pin at `3e992f` (receipt `run-b8c80d969fae`, legs a1/a2): watchdog `healthy` at
+  116-118 s, `/v1/models` 200 with the served id, image
+  `vllm/vllm-openai:v0.33.0@sha256:d825baf9…`; the same chat-only instruments failed with the
+  designed 400, so the boot receipt is this arm's acceptance evidence, not a marker. The boot is
+  not revision-attributed: prep took 0.9 s, the serve command passes the repo id, and offline
+  transformers resolves the node cache's refs/main (a SHA download writes no refs entry).
 metadata:
   model_url: https://huggingface.co/shashanth-27xA9/Kimi-K3.1-Pro-SuperExpert-12GB
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
@@ -61,6 +70,9 @@ defaults:
   tensor_parallel: 1
   port: 8000
   host: 0.0.0.0
+  # vllm-runtime contract for a C10 ladder. The reference launcher parses no such flag, so this
+  # stays on the flag map and never reaches serve.py.
+  max_num_seqs: 10
   # The config declares max_position_embeddings 1048576, but the modeling code carries no
   # positional scheme at all, so the 1M claim is unverifiable from the artifacts; a reference
   # serve caps context so one prefill cannot dominate the probe.

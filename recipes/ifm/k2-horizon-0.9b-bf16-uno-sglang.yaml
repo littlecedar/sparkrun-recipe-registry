@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: IFM/K2-Horizon-0.9B
-model_revision: 383cb66347be4d361138e8157c2f8779b7440752
+model_revision: 6b4f28e81b8a77c8b44465a93a452eea198d4ceb
 runtime: sglang
 container: lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
 min_nodes: 1

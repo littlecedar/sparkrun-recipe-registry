@@ -222,6 +222,108 @@ class GateCardTests(unittest.TestCase):
         self.assertTrue(any(row["href"] == "https://huggingface.co/org/model" for row in card["evidence"]))
 
 
+    def test_resolver_case_block_names_the_argument_and_resolves_ids(self) -> None:
+        case = {
+            "key": "tier3:item-07b71b0a52d5:gate-e188b59e9a09",
+            "family": "performance_assessment:technical",
+            "kind": "tier3",
+            "state": "iterating",
+            "affected": ["item-07b71b0a52d5"],
+            "symptom": "performance_assessment for item-07b71b0a52d5 failed",
+            "root_cause": (
+                "item-07b71b0a52d5 was fitted before the detector landed, so its "
+                "stored tool_call_parser is empty."
+            ),
+            "changeset": {
+                "files": [
+                    "autofactory/autofactory/pipeline/fit.py",
+                    "autofactory/autofactory/pipeline/preprod.py",
+                    "autofactory/tests/test_pipeline.py",
+                    "a.py",
+                    "b.py",
+                    "c.py",
+                    "d.py",
+                ]
+            },
+            "iterations": [
+                {
+                    "n": 11,
+                    "resolver_outcome": "verification_mismatch",
+                    "verdict": "",
+                    "at": "2026-12-12T02:54:16Z",
+                },
+                {
+                    "n": 12,
+                    "resolver_outcome": "reviewed_agree",
+                    "verdict": "agree",
+                    "at": "2026-12-12T05:02:30Z",
+                },
+                {
+                    "n": 13,
+                    "resolver_outcome": "paused",
+                    "verdict": "",
+                    "at": "2026-12-12T08:49:12Z",
+                },
+                {
+                    "n": 14,
+                    "resolver_outcome": "review_disagreed",
+                    "verdict": "disagree",
+                    "at": "2026-12-13T19:42:27Z",
+                },
+            ],
+            "review": {
+                "verdict": "disagree",
+                "model": "deepseek",
+                "reason": "The patch does not entail the next attempt is healed.",
+                "disagreements": ["the diff does not test the alternative"],
+            },
+            "review_model": "deepseek",
+        }
+        refs = {
+            "items": {"item-07b71b0a52d5": "MiniCPM5-15B-A2.5B — 15B/2.5B-active MoE"},
+            "gates": {
+                "gate-e188b59e9a09": "performance_assessment failed for MiniCPM5-15B-A2.5B"
+            },
+        }
+        rows = cards.resolver_case_rows(case, refs)
+        text = json.dumps(rows)
+        self.assertIn(
+            "Resolver case for MiniCPM5-15B-A2.5B's performance_assessment failure "
+            "(tier-3 escalation)",
+            text,
+        )
+        self.assertIn("Root cause", text)
+        self.assertIn("disagree", text)
+        self.assertIn("the diff does not test the alternative", text)
+        self.assertIn(
+            "#14 2026-12-13 review disagreed; #13 2026-12-12 paused; "
+            "#12 2026-12-12 reviewed agree",
+            text,
+        )
+        self.assertIn("pipeline/fit.py", text)
+        self.assertIn("(+1 more)", text)
+        self.assertNotIn("item-07b71b0a52d5", text)
+        self.assertNotIn("gate-e188b59e9a09", text)
+        card = cards.gate_card({**gate("failure_triage"), "resolver": rows})
+        self.assertEqual(card["resolver"], rows)
+
+    def test_resolver_case_sentence_falls_back_to_the_raw_id(self) -> None:
+        case = {
+            "key": "tier3:item-gone:gate-gone",
+            "family": "verifying:OOM",
+            "kind": "tier3",
+            "affected": ["item-gone"],
+        }
+        self.assertEqual(
+            cards.resolver_case_sentence(case, {"items": {}, "gates": {}}),
+            "Resolver case for item-gone's verifying failure (tier-3 escalation)",
+        )
+
+    def test_no_resolver_case_adds_no_block(self) -> None:
+        self.assertEqual(cards.resolver_case_rows({}), [])
+        self.assertEqual(cards.gate_card(gate("post_fit"))["resolver"], [])
+
+
 class OtherCardTests(unittest.TestCase):
     def test_receipt_card_links_artifacts_and_states_verdict(self) -> None:
         card = cards.receipt_card(
@@ -961,6 +1063,95 @@ class DecisionCardTests(unittest.TestCase):
         technical = gate("failure_triage", details={"support_class": "technical"})
         self.assertEqual(cards.decision_rows(technical), [])
         self.assertEqual(cards.gate_card(technical)["decision"], [])
+
+
+class StoryCardTests(unittest.TestCase):
+    """Owner cards lead with the plain-language story; technical cards never wait."""
+
+    def test_owner_card_shows_the_story_first(self) -> None:
+        story = (
+            "The arm used more of its item budget than allowed. "
+            "Two turns ran without finishing. "
+            "Approve the bounded extension or decline."
+        )
+        payload = gate(
+            "failure_triage",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "question": "Approve the bounded extension?",
+                "story": story,
+            },
+        )
+        card = cards.gate_card(payload, "owner")
+        by_label = {row["label"]: row["value"] for row in card["fields"]}
+        self.assertEqual(by_label["Why"], story)
+        for forbidden in ("{", "Traceback", "sqlite3"):
+            self.assertNotIn(forbidden, by_label["Why"])
+
+    def test_technical_tier3_card_is_absent_from_the_owner_waiting_set(self) -> None:
+        technical = gate(
+            "failure_triage",
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "escalated", "tier": 3},
+                "question": "why did it fail?",
+            },
+        )
+        # The waiting bucket requires both an owner classification and an
+        # actionable owner gate; a technical tier-3 card has neither.
+        self.assertEqual(cards._classification(technical, None), "technical")
+        self.assertEqual(
+            [row["gate"] for row in [{"gate": technical}]
+             if cards._classification(technical, None) == "owner"], []
+        )
+        self.assertIsNotNone(cards.gate_card(technical))
+
+
+class RepinDecisionTextTests(unittest.TestCase):
+    """A re-pin card names why: its trigger and delta, or the security ask."""
+
+    def test_a_repin_ship_why_names_the_trigger_and_delta(self) -> None:
+        from autofactory.webdjango import cards
+
+        details = {
+            "recommendation": "ship",
+            "repin": {
+                "trigger": {"kind": "improvement", "ref": "r"},
+                "outcome": {"verdict": "ship", "metric": "performance", "cell": 1,
+                            "delta_pct": 6.6},
+            },
+        }
+        why = cards._decision_why("ship_or_retire", details, "")
+        self.assertIn("improvement", why)
+        self.assertIn("+6.60% at c1", why)
+        # Negative control: the generic sentence names no fabricated evidence.
+        generic = cards._decision_why("ship_or_retire", {"recommendation": "ship"}, "")
+        self.assertNotIn("trigger", generic)
+        self.assertNotIn("6.60", generic)
+
+    def test_the_authorization_card_names_cve_score_and_recipe(self) -> None:
+        from autofactory.webdjango import cards
+
+        details = {
+            "boundary": "security", "decision_kind": "boot",
+            "cves": ["CVE-2024-1111"], "max_cvss": 9.8,
+            "recipe_path": "recipes/x/a.yaml",
+        }
+        why = cards._decision_why("failure_triage", details, "")
+        what = cards._decision_what("failure_triage", details, "ask")
+        for text in (why, what):
+            self.assertIn("CVE-2024-1111", text)
+            self.assertIn("9.8", text)
+            self.assertIn("recipes/x/a.yaml", text)
+
+    def test_retest_verb_has_its_own_sentences(self) -> None:
+        from autofactory.webdjango import cards
+
+        details = {"recommendation": "retest"}
+        self.assertIn("retest", cards._decision_why("ship_or_retire", details, ""))
+        self.assertIn("performance assessment", cards._decision_approve("ship_or_retire", details, "x"))
+        self.assertIn("skip", cards._decision_decline("ship_or_retire", details, False))
 
 
 if __name__ == "__main__":

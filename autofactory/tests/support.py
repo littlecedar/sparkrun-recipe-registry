@@ -280,6 +280,7 @@ class MockOpenAIState:
     requests: list[tuple[str, str, str]] = field(default_factory=list)
     post_bodies: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     response_delay_s: float = 0.0
+    get_responder: Callable[[str], tuple[int, dict[str, Any]] | None] | None = None
     post_responder: Callable[[str, dict[str, Any]], tuple[int, dict[str, Any]] | None] | None = None
 
 
@@ -323,6 +324,11 @@ class MockOpenAIServer:
 
             def do_GET(self) -> None:  # noqa: N802
                 state.requests.append(("GET", self.path, self.headers.get("Authorization", "")))
+                if state.get_responder is not None:
+                    custom = state.get_responder(self.path)
+                    if custom is not None:
+                        self._send_json(custom[0], custom[1])
+                        return
                 if self.path == "/health":
                     self._send_json(state.health_status, {"status": "ok"})
                     return

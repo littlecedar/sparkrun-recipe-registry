@@ -2,7 +2,7 @@
 {% block content %}
 <div class="panel-header">
   <h2>Scheduled Tasks</h2>
-  <div class="meta">In-daemon periodic work. A run missed while the daemon was down happens once on the next pass; it is never replayed.</div>
+  <div class="meta">In-daemon periodic work. A run missed while the daemon was down happens once on the next pass; it is never replayed.{% if time_zone %} Fixed hours are local {{ time_zone }}.{% endif %}</div>
 </div>
 
 {% if deploy %}
@@ -30,7 +30,18 @@
     <table class="card-fields">
       <tr><th>Last run</th><td>{{ task.last_run }}{% if task.detail %} — {{ task.detail }}{% endif %}</td></tr>
       <tr><th>Next run</th><td>{{ task.next_run }}</td></tr>
-      <tr><th>Enabled</th><td>{% if task.enabled %}yes{% else %}no — it stops raising new fences; an existing pending fence still refuses dispatch{% endif %}</td></tr>
+      <tr><th>Schedule</th><td>
+        <form method="post" action="{% url 'board_scheduled_update' task.name %}" class="split">
+          {% csrf_token %}
+          <label><input type="checkbox" name="enabled" value="on"{% if task.enabled %} checked{% endif %}> enabled</label>
+          {% if task.at_hour %}
+          <label>hour <input type="text" name="at_hour" value="{{ task.at_hour }}" pattern="[0-2][0-9]:[0-5][0-9]" size="6" title="HH:MM in the scheduler's local zone"></label>
+          {% else %}
+          <label>interval (s) <input type="number" name="interval_s" value="{{ task.interval_s }}" min="60" step="60" style="width:7em"></label>
+          {% endif %}
+          <button type="submit">Save schedule</button>
+        </form>
+      </td></tr>
     </table>
     <div class="split">
       <form method="post" action="{% url 'board_scheduled_run' task.name %}">

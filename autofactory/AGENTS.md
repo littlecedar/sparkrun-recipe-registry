@@ -54,14 +54,18 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `ship_or_retire` approves only its own `details.recommendation` when it is ship/retire (a
   `retest`/absent recommendation stays pending with one deduplicated `gate.auto_resolve_skipped`
   event, as does a boundary triage with no explicit action). An enabled class whose evidence
-  refuses (a re-pin without a boot receipt) writes the pending gate with that refusal. The live
+  refuses (a re-pin without a boot receipt) writes the pending gate with that refusal.
+  A re-pin ships only from a recorded `spec.repin.trigger` (`security`, `improvement`
+  above +5 % at the paired cell, `repair`, or `operator`); drift alone retires from
+  Discovery with `no_trigger`, and a verified CVSS>7 security boot waits on the
+  `security` class (off by default, never auto-approved). The live
   switch is one boolean per
   gate type in `<state_dir>/gate-autonomy.json`
   (`gate-autonomy.json` wins over `[gates.auto_approve]` defaults, missing entry = true, atomic write,
   malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`
   reads it and flips one type (`gate.autonomy_updated`). The same document's `decision_classes` map
   holds one stable switch per derived class (`post_fit`, `model_download`, `spend`,
-  `container_build`, `failure_triage`, `repin`, `ship_or_retire`, `external_access`, `credentials`,
+  `container_build`, `failure_triage`, `repin`, `security`, `ship_or_retire`, `external_access`, `credentials`,
   `licence`, `ambiguity`):
   `autonomy.decision_class()` derives the class from the gate's requirement kinds first — build is
   `container_build`, download `model_download`, verify/retry `failure_triage` — then its
@@ -79,15 +83,19 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   rejecting the whole file; a known key with a non-boolean value still rejects it wholesale. The
   `ambiguity` class reads as "Not auto-approvable" and lists the live cards
   it holds (three titles, then a count); it has no switch. A re-pin item's `ship_or_retire` card
-  is its own `repin` class (off by default): `db.open_gate` records `details.repin` from the item
-  spec's resolved pin diff and the item's own receipts (`repin.py`), and
-  `autonomy.resolve_owner_gates` hands that card to `repin.decide`, which approves only a healthy
-  boot receipt carrying the new pin, a quality cell inside its recorded band (or
-  `quality.not_applicable` recorded by the lane), and a decode cell inside tolerance of a
-  same-window `throughput.paired_baseline`; any missing or failing piece refuses with a stable
-  reason (`missing_pin_diff`, `missing_boot_receipt`, `boot_unhealthy`, `missing_quality_cell`,
-  `quality_regression`, `missing_paired_baseline`, `performance_regression`) that the inbox card
-  shows. A retire recommendation keeps the `ship_or_retire` class. The class also ingests:
+  is its own `repin` class (on by default: the owner's own rule): `db.open_gate` records
+  `details.repin` from the item spec's resolved pin diff, the item's own receipts and its verified
+  security block (`repin.py`), and `autonomy.resolve_owner_gates` hands that card to
+  `repin.decide`, which approves only a healthy boot receipt carrying the new pin, a quality cell
+  inside its recorded band (or `quality.not_applicable` recorded by the lane), and a decode cell
+  inside the item's band of a same-window `throughput.paired_baseline`. Any missing or failing
+  piece is a terminal refusal: the gate resolves `REJECTED` with `details.repin.refusal = {code,
+  detail}`, the note names the code, and the item retires when this gate is its last blocker. The
+  codes are `missing_pin_diff`, `missing_boot_receipt`, `boot_unhealthy`, `missing_quality_cell`,
+  `quality_regression`, `missing_security_evidence`, `security_tolerance_exceeded`,
+  `missing_paired_baseline` and `performance_regression`. A retire recommendation keeps the
+  `ship_or_retire` class; on a re-pin card it closes the card and never attics the shipped arm.
+  The class also ingests:
   `repin_ingest.promote_repin_discovery` runs from the tick (before the pause fence, like the gate
   pass) and promotes executable re-pin cards out of Discovery to `fit_assessment`, stalest pin
   first. Promotion is budget-driven: it proceeds while the operator spend budget's remaining
@@ -100,20 +108,42 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   per-day, instead of clamping. A `cap_in_flight` refusal names the binding ceiling, its value
   and its source (`default`, `file` or `env`) as does `/api/status`'s `repin_limits`, which
   renders an unset ceiling as `null` with `budget_driven` and carries the budget's
-  `remaining_usd`. Cards resolving to the
-  identical pin move (every field equal) are one measurement: the owner is promoted and the rest
-  are linked into it (`spec.repin.group.owner`, event `item.repin_linked`) under
-  `fit_assessment` too, each shipping its own recipe PR; the caps and the in-flight count ignore
-  links because a link boots nothing. A linked card's Performance Assessment waits for the
-  owner's measured receipt and advances on it without a boot, a ship gate reads the owner's
-  receipts (`repin.evidence` follows the link, `link_pin_mismatch` when a pin field drifted),
-  and only the owner can be retired. It refuses on the card with `needs_agent`,
-  `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable`, `cap_in_flight` or
+  `remaining_usd`. No card inherits another card's boot: cards resolving to the identical pin move
+  are separate measurements, each promoting on its own, and the in-flight cap counts cards. A card
+  left at `inclusion_assessment` by the retired link mechanism (a `spec.repin.group` and no
+  receipt of its own) is moved back to `fit_assessment` once by
+  `repin_ingest.requeue_unmeasured`, with the group kept as `spec.repin.former_group` for display.
+  `levels.retest.per_item` (default 1, minimum 0, set with `autofactory budget set
+  retest.per_item=N`) bounds how many times a card may be booted: a card that already dispatched
+  its own Performance Assessment is refused `retest_budget_spent`, so `0` refuses every pin boot
+  and a gate refusal closes the card terminally. It refuses on the card with `needs_agent`,
+  `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable`, `cap_in_flight`,
+  `retest_budget_spent` or
   `validation_failed` (the recipe already fails `workspace.run_recipe_validate`, the same
   `sparkrun recipe validate` plus tracked-text screen Pre-Production runs; the refusal records the
   error code, path and line). A pinned recipe that fails validation in Pre-Production is terminal:
   the card records `spec.repin.validation_failure` and goes to troubleshooting, because re-running
   the same turn does not fix what the file already says.
+  Pre-Production stages the card's pin as a workspace-only `recipes/<lane>/zz-<stem>-retest.yaml`
+  probe beside the shipped file (`repin.retest_probe`, event `preprod.retest_probe_staged`) and
+  records `spec.retest = {original, probe, pin}`; the authoring turn, the pin check, the ABBA pair
+  and the receipt all name the probe, while the receipt's `recipe_path` is `spec.retest.original`.
+  A pin line the factory cannot place is terminal (`repin-pin-not-applied`). The ship PR edits the
+  shipped recipe's pin line only — no index row, no lane footnote, no probe file — and
+  `open_update_keys` keeps a refused pin's key, so it never re-lands.
+  Security is declared by the arm, never discovered: `metadata.security.cves` in the shipped
+  recipe names the CVEs its pin patches, census check H copies it to `spec.security` without a
+  fetch, and `security.py::verify` resolves each CVE at Performance Assessment and again at
+  decision time against GitHub advisories (`cvss.score`) and the CISA KEV catalog, caching each
+  fact with its source, `fetched_at` and field in `<state_dir>/security/advisories.json` under a
+  24-hour bound. A verified CVSS at or above 7.0 widens the band by `2 + (cvss - 7)`, a KEV hit
+  adds 5 more, and the ceiling is 15%; no declaration, an unverified one, or an offline source
+  keeps the base 5%. A declared CVE with no resolved advisory refuses `missing_security_evidence`;
+  a recorded band above the recomputed policy band refuses `security_tolerance_exceeded`. A
+  shipped security-tolerated regression also writes `metadata.security` (`cves`, `max_cvss`, `kev`,
+  `evidence[]` with `source`/`fetched_at`, and `regression` with the pin, metric, cell, measured,
+  baseline, delta, tolerated band and receipt) and a `## Security re-pins` bullet in the lane
+  README, and records `spec.security` on the card.
   Every path that opens an owner
   card derives its gate type,
   `decision_kind` and owner `boundary` from the requirement kinds
@@ -149,9 +179,12 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   switching a type off leaves its gates pending.
 - Item budget: every card carries its own allowance in `spec.budget` (`allowed_h`,
   `allowed_usd`), written by `FactoryDB.create_item` from an explicit spec pair, else the Budget
-  page's `item_default_budget` in `spend-budget.json`, else `[budget] item_allowed_h` /
-  `item_allowed_usd` (default 12 h / $3). An explicit pair IS the ceiling — even below the derived
-  track base ($5.25 production, $3.75 support); the derived stage-budget sum only fills a card with
+  live budget document's factory row (`budget.json`, `[budget] file`), seeded once from
+  `spend-budget.json`'s `item_default_budget` else `[budget] item_allowed_h` /
+  `item_allowed_usd` (default 12 h / $3); a stream row wins over the factory row. `spec.budget.origin`
+  records the level (`card`, `factory`, `stream:<track>`): inherited cards follow a level change and
+  operator edits do not. An explicit pair IS the ceiling — even below the derived
+  track base ($5.25 production, $3.75 support); the derived step-row sum only fills a card with
   no explicit pair. `FactoryDB.set_item_budget` validates (> 0 h, >= $0, finite) and writes with
   `item.budget_set` (before/after, actor, note); `POST /api/items/<id>/budget
   {allowed_h, allowed_usd, actor, note}` is its route, and `autofactory budget backfill [--apply]`
@@ -173,15 +206,26 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   priced only when the operator sets `node_hour_usd`. Schema v13 records each stage turn's omp
   `model`/`provider`; discovery turns have no stage-run row and are not in the ledger. Approved
   owner gates' declared `cost_usd` is reported as `class_committed` beside measured spend and never
-  added. `spend-budget.json` in the state dir holds `window`, `total_usd` (null = no budget),
-  `thresholds` (`warn_pct`/`pause_pct`/`stop_pct`, null disables a tier), `pause_classes`,
-  `limits`, `node_hour_usd` and `item_default_budget` (`allowed_h`/`allowed_usd`, null = config
-  fallback); a missing file or null total changes nothing, and a malformed or
-  unknown-version file keeps the last good document, surfaces `file_error` and refuses writes.
+  added. The brake keys (`window`, `total_usd` null = no budget, `thresholds`
+  `warn_pct`/`pause_pct`/`stop_pct` null disables a tier, `pause_classes`, `limits`,
+  `node_hour_usd`) live in the one budget document (`budget.json`, `[budget] file`), seeded once
+  from `spend-budget.json`; a missing document is seeded, and a malformed or unknown-version file
+  keeps the last good document, surfaces `file_error` and refuses writes.
   `GET /api/spend` is the read surface (always 200; `configured: false` when unset) and
-  `POST /api/spend/budget` validates, writes and audits `spend.budget_updated` before/after;
-  `POST /api/spend/backfill` / `autofactory spend backfill` is explicit, idempotent transcript
-  backfill and never automatic. Enforcement composes with gate autonomy as a suppress-only layer:
+  `PUT /api/budget` validates, writes, pushes inherited cards down and audits `budget.updated`
+  before/after; `POST /api/spend/budget` is gone. `POST /api/spend/backfill` /
+  `autofactory spend backfill` is explicit, idempotent transcript
+  backfill and never automatic. Schema v26 adds derived spend history: `spend_rollups` holds one
+  absolute row per day/week/month bucket (agent spend, approved owner-gate reserved cost, turns,
+  distinct items) recomputed from `stage_runs` and gates, never authoritative. The migration
+  backfills it (bounded to the last 400 days / 60 weeks / 60 months), the seeded `spend-rollups`
+  task (300 s) refreshes the open bucket and any closed bucket a missed tick left, and absolute
+  upserts inside one `BEGIN IMMEDIATE` transaction make a retry or a racing pair converge.
+  `GET /api/spend/history?range=hour|day|week|month|quarter|year` returns a dense series (fixed
+  24/30/12/12/8/5 points, totals included): closed buckets from one indexed rollup read, the open
+  bucket and the hour range from bounded raw reads, with one grouped raw pass as the fallback for
+  a missing closed bucket. Raw `stage_runs` rows are kept for audit. Enforcement composes with gate
+  autonomy as a suppress-only layer:
   pause keeps the configured classes pending with one stable skip reason, a `class:<c>` limit keeps
   a gate pending when its declared cost would cross the limit, and a hard stop refuses new dispatch
   as `at_spend_budget` (a track limit as `at_spend_limit:<track>`) after the merge/repair early
@@ -190,7 +234,15 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `spend_budget_reached`, never starved, and names the stop in its banner. The scheduler reads the
   budget once per tick and hands the same snapshot to the gate pass and dispatch; tier events
   dedupe per `(window_start, tier)`. The board shows a plain-value band with an inline SVG (solid
-  spend, dashed budget, dotted projection) on every page and a Budget page at `/board/budget/`.
+  spend, dashed budget, dotted projection) on every page; the Budget page at `/board/budget/`
+  instead draws the spend-over-time history series with a range selector; its rows form is
+  `budgetpage.rows(report)` (every card, per stream, per step, this window), each row showing the
+  stored value, the effective value and its source, and it writes through `PUT /api/budget`.
+  `autofactory budget show|set|inherit|reseed|spend` and the TUI `BudgetsScreen` (key `b`) render
+  the same rows. Scheduler caps live in the document's `caps` section (`GET/PUT
+  /api/scheduler/limits` are views over it); `autofactory scheduler limits reseed [--apply]` is the
+  only re-apply of the one-time support-cap seed, and `scheduler-limits.json` is never read again
+  after the document exists.
 - Discovery candidates are keyed by `model_repo`, or by the first `source_urls` http(s) URL when a
   runtime has no repo (its identity); the sweep adds the same fallback identity for existing items,
   so an hourly run does not re-land a runtime. A deterministic `schema_error` is recorded `failed`
@@ -209,9 +261,50 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   CX7 fleet cannot build), `exceeds_tp6` (computed in `minimum_tp_nodes` from the parameter count at
   `FLEET_USABLE_GIB_PER_NODE`/4-bit weight density/`RUNTIME_OVERHEAD_FACTOR`, or a stated TP above
   6), `superseded_by` (a live recipe of the same family carries a higher version token; the reason
-  names the successor), and `deprecated_attic`. A rejected candidate writes no item, and an exact
-  published match cannot be overridden by `why_not_duplicate`; the family-level `why_not_duplicate`
-  judgement is otherwise unchanged.
+  names the successor), `duplicate_variant` (normalized `(family, size, quant, runtime)` equality
+  against a shipped arm, a queued card, or an unlanded authored arm; it cannot be overridden),
+  `low_confidence` (`discovery_quality.py::score_candidate` >= 50, naming every signal), 
+  `existing_better` (a same-family shipped arm plus an evidence/math/availability signal), and
+  `deprecated_attic`. A rejected candidate writes no item, and an exact published match cannot be
+  overridden by `why_not_duplicate`; the family-level `why_not_duplicate` judgement is otherwise
+  unchanged.
+- Every candidate carries a deterministic bullshit score (`discovery_quality.py`, weights in one
+  table: `no_sources`, `model_without_repo`, `model_without_hub_url`, `no_weights_signal`,
+  `claim_without_evidence`, `impossible_quant`, `quant_dtype_conflict`, `license_gap`,
+  `license_conflict`, `thin_novelty`; bands clean < 25, caution 25-49, suppressed >= 50). An
+  accepted card stores `spec.quality = {score, band, signals}` and the Discovery page renders it.
+- The sweep injects `census`: the tracked `tools/recipe-census.json` snapshot (recipes, attic, one
+  row per family), the live queued Discovery cards, and the authored-but-unlanded arms, replacing
+  the old 80-name sample. A snapshot whose `source_commit` differs from `HEAD` logs `census_stale`
+  once and is still injected, flagged. The review payload carries the same census and the card's
+  quality. The census is capped at `recipe_census.CENSUS_BUDGET_CHARS` (120,000 chars; the prompt
+  rides on stdin, so the model context is the limit): over budget it keeps the newest
+  `CENSUS_KEEP_ENTRIES` rows per list, keeps per-family/quant counts for the rest, and names the
+  omitted count in `census.summarised.marker`. `OmpRunner.run_stage(max_prompt_chars=…)` refuses a
+  prompt that is still over the discovery budget with `prompt_over_budget` and the measured size.
+- A targeted run (`POST /api/discovery/run {"mode":"targeted","context": …}`) is the operator's
+  request alone: the runtime extracts up to 20 URLs, the sweep skips the sources file, a blank
+  request is refused before any `omp` call, and the card stores `spec.discovery_mode`,
+  `spec.operator_request`, `spec.operator_urls`. One Discovery turn runs at a time; a second is
+  refused `409 discovery_running`.
+- A Discovery candidate may carry `supersedes {recipe_path, served_model_name, why}`.
+  `discovery_screen.py::validate_supersede` checks it when the card is created; first match wins
+  over `malformed`, `missing_reason`, `wrong_card_kind`, `same_path`, `missing_recipe`,
+  `retired_only`, `no_served_id`, `served_mismatch`, `claimed_elsewhere`. A refused link is stored
+  as `spec.supersede_refused` and the card lands unlinked.
+- A validated link overrides exactly one screen rejection: `already_published`. Every other reason
+  still rejects the candidate.
+- The `supersede` decision class (`autonomy.py`, default off, `executable: True`) is the ship gate
+  that removes the old recipe; with it off an approved swap waits for the owner. A re-pin or
+  maintenance card naming another arm's file is refused `foreign_recipe` at Pre-Production and lands
+  unlinked.
+- Pre-Production re-asserts the authored recipe's served id against the link before a boot is spent
+  (refusal `served_mismatch`); `pipeline/inclusion.py` lands one commit: the new recipe, the old
+  file in `attic/<lane>/` with an `ARMS-MANIFEST.md` entry, the removed root README row and lane
+  footnote, and only those mods/Dockerfiles no other live reference names.
+- The artifact census is deliberately conservative: a mod or Dockerfile is removed only when no
+  tracked file outside the old arm's own tree (and `attic/`) names it; anything ambiguous is kept
+  and listed in the manifest.
 - A deploy wait carries the build identity it waited on (`autofactory.identity.code_identity()`:
   `AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`). Startup clears every support wait recorded
   under a different build — the prerequisite is stamped landed, an `item.deploy_wait_cleared`
@@ -294,9 +387,12 @@ source, the refused actor string and `intent_state` (the 2026-12-10 05:53Z resum
 Lease priority follows the same rule: `POST /api/leases` (and `/api/fences`) never infers operator
 priority from the loopback transport. The request must carry `X-Autofactory-Operator: <token>`, a
 single-use 120 s row in `operator_tokens` that only a human surface mints (`autofactory fleet
-reserve|fence` on a terminal, or the board's reserve/fence forms). Anything else — including a
-forged body `"origin": "operator"` — becomes an agent hold, with a `lease.operator_refused` event
-naming the claimed origin and the token state (`missing`/`unknown`/`expired`/`used`). A non-interactive actor may self-release only the pause it wrote itself, with the same
+reserve|fence` on a terminal, `tools/fleet-fence.py fence` on a terminal against a loopback daemon,
+or the board's reserve/fence forms). Anything else — including a forged body
+`"origin": "operator"` — becomes an agent hold, with a `lease.operator_refused` event naming the
+claimed origin and the token state (`missing`/`unknown`/`expired`/`used`). Operator-class records
+intent, not authority: any same-UID process on the daemon host can write the token row, so it is not
+a security boundary. A non-interactive actor may self-release only the pause it wrote itself, with the same
 actor and reason: `autofactory-deploy` lifts its own pause by actor alone (its resume reason may
 differ), while any other worker must match the recorded actor and reason exactly, and the release is
 audited with `self_release: true` plus the pause actor and reason. Human-surface actors (`operator`,
@@ -308,7 +404,7 @@ unattributed boot pause, never an attributed one.
 
 A separate deploy-pending fence covers the gap where `main` moves past the deployed checkout:
 `bin/autofactory-deploy --apply` records the activated head in `<state_dir>/deploy-state.json` and
-clears `<state_dir>/deploy-pending.json`. The daemon's own hourly `deploy-check` scheduled task
+clears `<state_dir>/deploy-pending.json`. The daemon's own ten-minute `deploy-check` scheduled task
 (`scheduled.py` + `deploycheck.py`, seeded at upgrade) compares its pinned `code_identity()` with
 `git ls-remote origin refs/heads/main` and the worktree state: a dirty worktree or a head that is not
 the branch tip raises the marker (`behind`); an unreachable origin or unknown worktree finishes
@@ -340,8 +436,8 @@ per-node freed bytes and the pool `df` delta. `autofactory gc run --dry-run` pri
 candidate, its reference scan and the estimated bytes; no separate timer exists.
 
 Scheduled tasks are in-daemon periodic work, never systemd timers and never a shell command. The
-seeded rows are `deploy-check` (hourly), `discovery` (hourly, the sole Discovery driver),
-`gc-sweep` (hourly, `[gc]`-seeded), `recipe-updates` (daily, 3600 s timeout, due at startup)
+seeded rows are `deploy-check` (ten minutes, its own worker), `discovery` (hourly, the sole
+Discovery driver), `gc-sweep` (hourly, `[gc]`-seeded), `recipe-updates` (daily, 3600 s timeout, due at startup)
 `watch` (300 s, 300 s timeout, due at startup; report-only until a live pass is compared) and
 `repo_sync` (600 s, `[repo_sync]`-seeded, disabled until a host sets `enabled`; returns a clean
 clone to the configured branch with `git switch` — `restored-from:<name>` — and never touches an
@@ -352,18 +448,35 @@ while the scheduler is paused and `deploy-pending.json` is pending it runs the d
 `autofactory-deploy --apply` in a transient systemd scope, once per head per `retry_after_s`, at
 most `max_attempts_per_head`, then records a `self_deploy_failed` event naming the head and the
 deploy's last lines; the restart kills the task, so the next daemon start records
-`updated <old>-><new>`, and an owner pause stays because the script's own resume rule applies).
+`updated <old>-><new>` only once `deploy-state.json` agrees with the running head — a record that
+disagrees records a `self_deploy_record_stale` event and the launch falls through to the script's
+already-at-main branch (the record's only writer, and the only owner of its drain pause), which the
+startup reconcile also forces once with a `deploy.record_stale` event. An owner pause stays because
+the script's own resume rule applies).
 A row
-in `scheduled_tasks` carries `interval_s` (≥60), `timeout_s`, `enabled`, `next_run_at` and the last
+in `scheduled_tasks` carries `interval_s` (≥60), `at_hour` (a fixed local `HH:MM`, empty for an
+interval task), `timeout_s`, `enabled`, `next_run_at` and the last
 outcome; `events` carries history. `ScheduledTaskRunner.pass_due` claims due rows in one transaction
 (`claim_scheduled_task`: due test, live-signature test and claim write together; a live process
 signature is never displaced, a dead one is recovered at startup with `next_run_at=now`) and submits
-them to a single worker, so a tick never waits on a handler. The handler runs on a watcher-joined
+them to a shared worker, except `deploy-check` on a dedicated one, so a tick never waits on a
+handler and a stuck pass cannot delay the deploy check. The handler runs on a watcher-joined
 thread: on timeout the row finishes `timed_out` and the worker is freed (the abandoned thread is a
-documented limit). Success sets `next_run_at = finish + interval_s`; a failure retries at
-`min(interval_s, 60·2^(failures-1))`. Missed runs coalesce into one run on the next pass. Scheduled
-work is not gated on `scheduler.paused`. Seeding only writes names present in the handler registry;
-an unknown name finishes `failed` with "no handler registered" rather than raising.
+documented limit; `ctx.deadline_at` carries the row's own deadline so a handler loop can stop).
+Success sets `next_run_at` through `scheduled.py::next_due`: an interval task is
+`finish + interval_s`, a fixed-hour task the next local `at_hour` strictly after the finish (a
+failure retries at `min(interval_s, 60·2^(failures-1))`). Missed runs coalesce into one run on the
+next pass. Scheduled work is not gated on `scheduler.paused`. Seeding only writes names present in
+the handler registry; an unknown name finishes `failed` with "no handler registered" rather than
+raising.
+
+The schedule authority is three layers, lowest first: the `TASK_SPECS` seed, `config.toml`
+`[scheduler.tasks.<name>]`, then `<config_dir>/schedules.toml` overriding it per key. Every named
+task is re-applied on every start, so a hand-edited row is replaced and a deploy restores the
+operator's schedule; a fixed-hour task never catches up at startup and never gets
+`next_run_at = 0` (`Run now` is the catch-up). `[scheduler] time_zone` (IANA, default
+`America/Detroit`) is validated at load. The Scheduled page's per-task form and
+`autofactory scheduled set` write `schedules.toml` atomically and apply the row live.
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
@@ -442,9 +555,9 @@ with exactly three answers: retry with an operator instruction, park, or retire.
 stuck item, one repeated failure signature or one defect class failing several items opens a case, a
 resolver turn pre-commits a changeset and a fresh reviewer in its own agent session votes on it from
 the separate `resolver_review` role (a shared model is fine; a reused session is refused); any non-agree vote, insufficient evidence, apply failure or tampered patch starts
-another iteration with a 1.5x larger turn allowance (20 turns, then 30, 45, ... cap 200); each
-turn's money and time are fixed at $5.00 and 4 h, and only a turn that exhausts one of those
-ceilings opens the tier-3 card. The class `structural_change` (default off) can auto-apply only an agreeing review;
+another iteration; there is no turn-count allowance. Each turn's money and wall clock are the
+resolver step's per-turn ceilings (the live budget document, else `[resolver]`), and only a turn
+that exhausts one of them opens the tier-3 card — it is never re-queued first. The class `structural_change` (default off) can auto-apply only an agreeing review;
 the reviewer's independence is enforced at spawn, where its session id must differ from the resolver's. A force-majeure
 termination (daemon restart/SIGTERM 143, host OOM, pool outage) is an interruption, not an attempt: it
 is recorded under `support.interruptions`, never increments `retry_count`, never opens or escalates a
@@ -492,14 +605,52 @@ lists `reservations` (queued fences included, flagged `fence: true`) in rank ord
 
 A fence can also book **gaps**, windows in which its nodes may be handed to queued work. The typed
 workload record (kind, name, stop/start commands, gone/healthy evidence, optional port) is what the
-sweep stops and restarts, and a gap cannot be created without one (`no-workload`). Booking is
+sweep stops and restarts, and a gap cannot be created without one (`no-workload`). A sparkrun
+record may leave `gone_check`/`healthy_check` blank: `gaps.sparkrun_checks` fills them with the
+narrowest honest pair — `sparkrun status \| grep -qF -- <identity>` for health, and a gone
+probe that exits 0 only when the sweep itself succeeded and the recipe is absent. The identity is
+what the launch prints: a registry ref verbatim plus the space that ends its label
+(`'@littlecedar/arm '`), or a staged path's trailing `/<name>.yaml`. The trailing space keeps
+`@littlecedar/arm` off the `@littlecedar/arm2` line; an unreadable sweep never reads as gone, and neither probe proves which ranks serve it,
+so a fence on a non-default cluster records its own `--cluster`/`-H` flags in both. A record that
+also carries a `port` derives the endpoint pair instead — `curl -fsS --max-time 5
+http://<first fence host>:<port>/v1/models` for health, and the same probe for gone, which prints
+only when the endpoint answers. The endpoint is the evidence there because a keeper PID 1 keeps a
+dead serve's container `Up` with `RestartCount=0`; no port recorded keeps the status pair byte for
+byte.
+
+The recorded name and commands are amendable in place: `PATCH /api/fences/<id>` takes only `name`,
+`start_command`, `stop_command`, `gone_check`, `healthy_check` and `reason` (plus `actor`), refuses
+every placement field (nodes, workload label, kind, purpose, release state) with the names it
+refused, and appends an `edit` row to `fence_audit_log` carrying the fence id, the changed field
+names and their before/after values — the hold, node set, workload kind and fence reason never
+change, so a stale workload identity is corrected without the delete/recreate gap. The board's
+per-fence "Edit recorded workload name, checks and commands" form and `fleet fence-edit <id>
+[--name …] [--start-command …] [--stop-command …] [--gone-check …] [--healthy-check …] --reason …`
+write the same route; `GET /api/fences` and `GET /api/fences/<id>` list and read fences directly.
+Booking is
 `fleet gap add --fence <id> --start ISO --end ISO [--days mon,tue --from HH:MM --to HH:MM --tz ZONE
 --until ISO] --reason …` or the board's per-fence form; `fleet gap list` and `fleet gap cancel <id>
 --reason …` (the board's gaps table cancels the same way). `POST /api/gaps` refuses fail-closed and
 the refusal reason rides the 400 as `detail`; `DELETE /api/gaps/<id>` cancels. `GET /api/fleet`
 carries `gaps` and the append-only `gap_audit_log`, so the board shows a fence's booked state, the
 gaps table and the audit tail beside the lease list. The one-minute `gap-sweep` scheduled task runs
-the lifecycle; the lease/placement rules above never open a fenced node outside an open gap.
+the lifecycle; the lease/placement rules above never open a fenced node outside an open gap. A
+failed open is not retried inside its window unless the step never answered: a transport
+interruption (`SSHResult.no_probe`, the ssh exit-255 class — e.g. a deploy restart killing the
+in-flight command) is retried up to `MAX_TRANSPORT_RETRIES` (5) at `60 s x attempt` backoff, with
+the attempt count and a `failed` audit row per attempt (the audit uniqueness exempts `failed`, so
+each attested retry is visible); a real refusal (survivors, unprobeable node, unreadable status, a
+non-zero stop/start, unhealthy) keeps the no-retry rule. A retry that succeeds opens the window and
+the fence steps aside for the remaining time.
+
+Before the fence steps aside, every fenced node must answer a live fleet probe
+(`fleet.probe_node`), and the probe result — healthy or not — is persisted to the node row so the
+fleet board shows what decided the open. An unreadable probe is a failed open and the fence keeps
+protecting: an ssh `no_probe` (exit-255 class) is the retryable transport interruption above, while
+a `docker ps` error or incomplete/empty probe output is a real refusal with no in-window retry. A
+probe that reads the container list and only reports BeeGFS unavailable does not block the open.
+Opening problems warn; only a serve restart that fails after the window opened is critical.
 
 A reservation may carry `holder_item_id`: only that item's own allocations skip it, and every other
 allocation is refused with `held for item <id>` plus the waiting nodes. `fleet reserve --for-item
@@ -522,14 +673,16 @@ Module map:
 | `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; owner-gate autonomy: per-type and per-decision-class switch file, fail-closed resolver, audit events; the resolver composes with the spend budget as a suppress-only layer; the `structural_change` class |
 | `resolver.py` | Iterating resolver for anomalies the triage loop cannot fix: daemon-computed anomaly keys, one support-track case item, resolver + independent reviewer turns, changeset validation and diff caps, apply through the PR/merge lane, deploy-gated closure, budget exhaustion as the only owner card |
 | `roles.py` | Live per-worker model slots: `<state_dir>/omp-roles.json` choices only (atomic write, mtime/size guard, last-good on a malformed file), the 13-worker roster with a guard test, strict validation, the six-layer resolution order, and a 12-hour `omp` slot catalog with refresh. `config.toml` stays the baseline; the reviewer resolves like any step, because independence is a separate session, not a separate model |
-| `spend.py` | Spend budget: `spend-budget.json` store, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
+| `spend.py` | Spend budget: the brake keys' validation, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
+| `budgets.py` | The one live budget document (`budget.json`): seeding from config and the legacy files, strict validation, `{value, source}` resolution (card → stream → factory; step → stream → factory), atomic writes with a push-down, and the one-time card migration |
+| `budgetpage.py` | The row model every budget surface renders: four sections (every card, per stream, per step, this window) of `{field, label, value, effective, source, kind}` rows, plus the form-to-document round trip |
 | `watch/*` | Headless watch: the run evidence ladder (`quiet`/`unresolvable` first-class, `stalled` past the 150 s boot-silence band, `dead` from a sighted container's two absent scans or the node's own earlyoom SIGTERM, and `never_appeared` as a warn once an unseen run passes `[watch] absence_grace_s`), the log reader (`logs.py`), twenty pure detectors over a snapshot (sixteen board, four log; three inert configuration notices), four allowlisted repairs with refusals, one bounded `watch` decision turn per repairable finding (strict answer validation, per-decision and per-pass money/time bounds), and a pass handler that dedupes by key, closes stopped evidence, repairs or decides inside the list, and escalates one resolver pair per key; schema v16 `watch_findings`, `stage='watch'`/`run_kind='watch'` money rows, 300 s scheduled task, `autofactory watch run\|findings\|escalate`, `/api/watch`, the Watch page and `sessions/watch/latest.json` |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
 | `recipe_index.py` | Discovery dedupe against the tracked tree: scans `recipes/**` and `attic/**` into model/served/family identities and ranks candidate matches (shipped before archived) |
 | `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
 | `gaps.py` | Pure gap logic: one-time and weekday recurrence (cross-midnight, documented `fold=0` DST policy), the lift rule, missed-window detection, and fail-closed validation of a gap and of the fence workload record with named refusal reasons |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
-| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
+| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py`, `reposync.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, a shared worker plus a dedicated one for the deploy check, with timeout and interval backoff; the seeded ten-minute `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, the one-minute `gap-sweep` (opens due gap windows and closes them, carrying the workload stop/start), the daily `recipe-updates` census, and the `repo_sync` clone heal (branch restore + `--ff-only` only) |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
@@ -564,6 +717,23 @@ Key invariants and traps:
   within the 12-tool budget, look beyond only if budget remains. A malformed file fails the sweep
   before any `omp` turn and is never overwritten by an add; an empty list leaves the stage input
   unchanged.
+- A queued Discovery card can request one bounded agent review from the card button or
+  `autofactory review <item-id>` (`POST /api/items/<id>/review`, optional context up to 2000 chars;
+  `GET /api/status` carries `review_ready`, false when the daemon has no runner). The turn is the
+  `discovery_review` stage — a stage no item ever holds and the scheduler never dispatches — capped
+  at $0.50 / 600 s on model role `@task` with `read`/`grep`/`find`/`web_search` only; it cannot
+  write. The click stamps a claim on `spec.review_request` by CAS before the turn starts, and while
+  that claim says `running` and is younger than the stage's time cap plus five minutes a second
+  click is refused: one click is one turn, and a killed daemon cannot wedge a card forever.
+- A review verdict is `rejected` (the card retires in the same step, with a cited reason) or
+  `accepted` (rewrites exactly `rationale`, `existing_recipe` and `why_not_duplicate` under guards:
+  non-empty rationale, the prose hygiene scan on each field, `existing_recipe` must be a scanned
+  live arm, and the two fields are non-empty together; one CAS write keeps every other key and lands
+  `before`/`after` plus the cited evidence on the item's `discovery.review_applied` event). A failed
+  turn or a refused guard leaves the card untouched, records `discovery.review_failed` and counts;
+  at three failures the error says decide manually and the card stays where it is. The orphan sweep
+  skips Discovery runs because a review runs while its card stays queued, and the claim TTL frees
+  the card. Manual only: nothing schedules a review, and editing a card never re-runs one.
 - `source` is set at creation (`discovery`/`operator`/`maintenance`) and changed only by
   `reassess_item`, which may correct it and records an `item.reassessed` event.
 - Reaching `done` stamps `shipped_at` and moves the card to the Shipped page (7-day retention;
@@ -649,7 +819,7 @@ When they disagree, the code wins. Use this table instead of reading the pipelin
 | authoring | `requires[kind=deploy]` | `_apply_authoring` | records the wait; the item resumes after the next daemon start |
 | verifying | `verdict: pass` | `support.py:_apply_verifying` | stamps the item done; a delegated pass must carry `gate_outcome` |
 | verifying (repair) | `verdict: pass` | `_apply_verifying` → `merge.py:repair_effectiveness` | requires an OPEN PR, a head moved from `merge_fix.head_sha`, and green checks |
-| preprod | `recipe_path` (+ `mod_paths`) | `preprod.py` | applies the card's `repin.pin` to the clone before the turn, validates and commits the recipe, then queues `performance_assessment`; an authored file that lost the pin fails `repin-pin-not-applied` |
+| preprod | `recipe_path` (+ `mod_paths`) | `preprod.py` | stages the card's `repin.pin` as a workspace-only `zz-<stem>-retest.yaml` probe (original untouched, `spec.retest` recorded), validates and commits the probe, then queues `performance_assessment`; a pin line that cannot be placed fails `repin-pin-not-applied` |
 | performance_assessment | one measured receipt per boot | `perf.py` | records the booted recipe's own pin (`image_digest`/`model_revision`); for a re-pin chat arm boots an ABBA pair (candidate, baseline, baseline, candidate) on the same lease and stamps `throughput.paired_baseline` (`design=abba`, `tolerance_pct`), with quality bands taken from the baseline's own scores |
 
 Merge-repair items (`item.spec.merge_fix`) are the exception to "the daemon commits": the agent
@@ -836,8 +1006,8 @@ one when its size changed.
   `fleet.toml` (cluster + nodes). Both
   must stay outside the repo; `fleet.toml` carries cluster addresses and is never committed.
 - **State** defaults to `~/.local/share/autofactory/` (`factory.db`, `workspaces/`, `receipts/`,
-  `logs/`, `sessions/`, plus the live `scheduler-limits.json`, `gate-autonomy.json`,
-  `spend-budget.json`, `discovery-sources.json`, `scheduler-state.json`, `deploy-state.json`,
+  `logs/`, `sessions/`, plus the live `budget.json`, `gate-autonomy.json`,
+  `discovery-sources.json`, `scheduler-state.json`, `deploy-state.json`,
   `deploy-pending.json`, `omp-roles.json`, and `watch-suppressions.json` files) and must not live
   inside the repo. Never commit runtime state. `omp-roles.json` holds per-worker model-slot
   choices only (never resolved values); `config.toml` stays the baseline and

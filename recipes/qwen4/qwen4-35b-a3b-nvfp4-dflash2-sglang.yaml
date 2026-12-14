@@ -99,3 +99,15 @@ command: >
   --port {port}
   --enable-metrics
   --enable-cache-report
+
+# llama-benchy encodes its measured corpus with the tokenizer of its `--model`, which
+# sparkrun binds to the registered model — here the 395M DFlash2 drafter, whose repo
+# carries no usable tokenizer. Encoding with it yields "Total tokens available in text
+# corpus: 0" and llama-benchy dies in prompt generation before the first cell, so the
+# ladder reports no throughput rows. Point the corpus at the NVFP4 target the server
+# actually tokenizes with (the `served_model_name` above).
+# Kept as a top-level `benchmark:` key, not under `args:`: a `--profile` run ignores the
+# embedded args and layers only the framework's passthrough keys read from the raw block.
+benchmark:
+  framework: llama-benchy
+  tokenizer: RadixArk/Qwen4-35B-A3B-NVFP4

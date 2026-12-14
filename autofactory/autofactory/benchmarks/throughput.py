@@ -155,25 +155,37 @@ def check_slot_grant(
     granted_slots: int | None,
     concurrency_rungs: list[int] | tuple[int, ...],
     runtime_name: str = "",
-) -> None:
+    allow_few_slots: bool = False,
+) -> str:
     """Refuse before launching a ladder if granted slots < max requested concurrency.
 
     Prevents llama.cpp ``--parallel < 10`` runs from silently queueing C10
     behind fewer slots and reporting bogus aggregate t/s.
+
+    ``allow_few_slots`` is a narrow waiver for repin A/B probes of arms that
+    deliberately serve one slot: the ladder still runs, and the returned note
+    records that rungs above the grant measure queue time. The default keeps
+    the refusal for every other caller.
     """
     if not concurrency_rungs:
-        return
+        return ""
     max_rung = max(int(r) for r in concurrency_rungs)
     if max_rung <= 0:
         raise ThroughputError(f"invalid concurrency rungs: {concurrency_rungs!r}")
     if granted_slots is None:
-        return
+        return ""
     if int(granted_slots) < max_rung:
         rt = f" ({runtime_name})" if runtime_name else ""
+        if allow_few_slots:
+            return (
+                f"slot grant waived{rt}: granted_slots={int(granted_slots)} < "
+                f"max concurrency rung {max_rung}"
+            )
         raise SlotGrantError(
             f"slot grant refusal{rt}: granted_slots={granted_slots} < max concurrency rung {max_rung}; "
             "increase --parallel before launching the ladder"
         )
+    return ""
 
 
 def _extract_numeric(rec: dict[str, Any], *keys: str) -> float | None:
@@ -658,17 +670,22 @@ def run_throughput_benchmark(
     # The serve's effective slot cap (defaults.parallel or vLLM max_num_seqs):
     # a rung wider than the grant is slot-limited, never a pre-generation chunk.
     slot_cap: int | None = None,
+    # Repin A/B probes may measure an arm that deliberately serves one slot;
+    # the ladder still runs and the waiver is recorded in ``detail``.
+    allow_few_slots: bool = False,
 ) -> ThroughputResult:
     """Run ``sparkrun benchmark performance --skip-run --fresh`` on head ``.30`` and harvest outputs.
 
-    Enforces ``granted_slots >= max(concurrency_rungs)`` before launching, uses
+    Enforces ``granted_slots >= max(concurrency_rungs)`` before launching unless
+    ``allow_few_slots`` waives it for a repin probe, uses
     only staged remote paths, downloads remote outputs to ``ctx.local_receipt_dir/throughput``,
     and parses decode-only JSON rows.
     """
-    check_slot_grant(
+    slot_detail = check_slot_grant(
         granted_slots=granted_slots,
         concurrency_rungs=concurrency_rungs,
         runtime_name=runtime_name,
+        allow_few_slots=allow_few_slots,
     )
 
     # Shared-head state, not recipe state: clear a zero-length llama-benchy
@@ -697,7 +714,15 @@ def run_throughput_benchmark(
             profile_path=ctx.bundle.remote_profile_path,
             command=cmd,
             returncode=mk.returncode,
-            detail=f"failed to create remote throughput dir: {mk.transport_error or mk.stderr.strip()}",
+            detail="; ".join(
+                part
+                for part in (
+                    slot_detail,
+                    f"failed to create remote throughput dir: "
+                    f"{mk.transport_error or mk.stderr.strip()}",
+                )
+                if part
+            ),
         )
 
     res = transport.run_head(cmd, timeout=timeout)
@@ -721,6 +746,7 @@ def run_throughput_benchmark(
             detail="; ".join(
                 part
                 for part in (
+                    slot_detail,
                     corpus_detail,
                     f"sparkrun benchmark performance failed (rc={res.returncode}): "
                     f"{tail or 'no output'}",
@@ -740,11 +766,21 @@ def run_throughput_benchmark(
             returncode=res.returncode,
             artifact_sha256=dict(log_hashes),
             local_output_dir=str(local_dir),
-            detail=f"failed to download throughput artifacts: {dl.transport_error or dl.stderr.strip()}",
+            detail="; ".join(
+                part
+                for part in (
+                    slot_detail,
+                    f"failed to download throughput artifacts: "
+                    f"{dl.transport_error or dl.stderr.strip()}",
+                )
+                if part
+            ),
         )
 
     parsed = parse_throughput_dir(local_dir, task_runs_dir=task_runs_dir, slot_cap=slot_cap)
-    detail = "; ".join(part for part in (corpus_detail, parsed.detail, harvest_detail) if part)
+    detail = "; ".join(
+        part for part in (slot_detail, corpus_detail, parsed.detail, harvest_detail) if part
+    )
     return ThroughputResult(
         ok=parsed.ok,
         profile_path=ctx.bundle.remote_profile_path,

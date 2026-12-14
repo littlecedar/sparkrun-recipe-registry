@@ -14,11 +14,22 @@ description: >-
   choice / noul / score answers and no text generation. Pinned to the
   runtime's built-in revision — the repo's head (c454ee39, 2026-10-17) is
   newer than both the image and the recorded goldens, so serving it would
-  report golden `unverified` by design. The image's recorded CPU answers for
-  this revision were measured on x86 hosts and do not reproduce on the GB10's
-  aarch64 cores (golden gate fails at CPU_TOLERANCE 1e-3, deterministic
-  2-4e-3 deltas), and the loader resolves through the Hub tree API so a
-  staged offline node cannot load it. Both blockers are image-side. Apache-2.0.
+  report golden `unverified` by design. Measured on the GB10: the loader
+  resolves the package through the Hub tree API even with --cache-dir on the
+  staged snapshot, so the staged-offline launch stays at /health 503
+  `loading`; `env: HF_HUB_OFFLINE: '0'` is the mitigation (same one Nox-4B
+  needs). With the Hub reachable this revision still fails the image's
+  purely device-class-keyed CPU reference: its `cpu` block was recorded on
+  x86 and the aarch64 answers differ deterministically by 2-4e-3 against
+  CPU_TOLERANCE 1e-3, so /health stays 503 and /v1/systemone 503 `not_ready`.
+  The reference is model-specific: Nox-4B answers fine on aarch64. Bootable
+  only with an aarch64-recorded `cpu` block for this arm, which no published
+  tag carries. Apache-2.0.
+env:
+  # sparkrun stages the model with HF_HUB_OFFLINE=1, but the decision3 loader
+  # still calls the Hub tree API; without this the gate never leaves `loading`.
+  HF_HUB_OFFLINE: '0'
+
 metadata:
   model_url: https://huggingface.co/vllm-sr/d3-edge
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>

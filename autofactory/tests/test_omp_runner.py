@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import errno
+import inspect
 import json
 from pathlib import Path
+import re
 import shlex
+import subprocess
 import tempfile
 import unittest
 
@@ -20,6 +24,18 @@ from autofactory.omp_runner import (
     truncate_support_payload,
     validate_stage_payload,
 )
+
+
+class _FakeBudgetStore:
+    def __init__(self, cost: float, seconds: int) -> None:
+        self._cost = cost
+        self._seconds = seconds
+
+    def resolve_step(self, stage: str):
+        return {
+            "max_cost_usd": {"value": self._cost, "source": f"step:{stage}"},
+            "max_time_s": {"value": self._seconds, "source": f"step:{stage}"},
+        }
 
 
 def _write_fake_omp(path: Path, body: str) -> Path:
@@ -49,8 +65,20 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertEqual(DEFAULT_STAGE_SPECS["updates"].max_time_s, 600)
         self.assertEqual(DEFAULT_STAGE_SPECS["watch"].max_time_s, 600)
         self.assertEqual(DEFAULT_STAGE_SPECS["watch"].max_cost_usd, 0.50)
+        self.assertEqual(DEFAULT_STAGE_SPECS["discovery_review"].max_time_s, 600)
+        self.assertEqual(DEFAULT_STAGE_SPECS["discovery_review"].max_cost_usd, 0.50)
+        self.assertEqual(
+            DEFAULT_STAGE_SPECS["discovery_review"].tools,
+            ("read", "grep", "find", "web_search"),
+        )
+        self.assertNotIn("write", DEFAULT_STAGE_SPECS["discovery_review"].tools)
+        self.assertNotIn("bash", DEFAULT_STAGE_SPECS["discovery_review"].tools)
         for stage, spec in DEFAULT_STAGE_SPECS.items():
-            if stage.startswith("resolver") or stage in {"updates", "watch"}:
+            if stage.startswith("resolver") or stage in {
+                "updates",
+                "watch",
+                "discovery_review",
+            }:
                 continue
             self.assertEqual(spec.max_time_s, 1800, stage)
         self.assertEqual(DEFAULT_STAGE_SPECS["resolver"].max_time_s, 2400)
@@ -68,7 +96,6 @@ class OmpRunnerTests(unittest.TestCase):
                 DEFAULT_STAGE_SPECS["authoring"],
                 cwd=root,
                 session_dir=session,
-                prompt_text="prompt",
             )
             index = cmd.index("--config")
             overlay = Path(cmd[index + 1])
@@ -82,65 +109,109 @@ class OmpRunnerTests(unittest.TestCase):
             pre_fix = tuple(arg for i, arg in enumerate(cmd) if i not in {index, index + 1})
             self.assertNotIn("bashInterceptor", " ".join(pre_fix))
 
-    def test_runner_enforces_the_turn_allowance_and_records_spend(self) -> None:
+    def test_runner_has_no_turn_cap_and_records_spend(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             omp = _write_fake_omp(
                 root / "omp",
-                "echo '{\"type\":\"result\",\"text\":\"{}\"}'\n"
                 "i=0\n"
                 "while [ $i -lt 12 ]; do\n"
                 "  echo '{\"type\":\"turn_end\",\"usage\":{\"cost\":{\"total\":0.25}}}'\n"
                 "  i=$((i+1))\n"
-                "done\n",
+                "done\n"
+                "echo '{\"type\":\"result\",\"text\":\"{}\"}'",
             )
             runner = OmpRunner(omp_bin=str(omp))
             transcripts = root / "transcripts"
+            self.assertNotIn(
+                "max_turns", inspect.signature(runner.run_stage).parameters
+            )
             result = runner.run_stage(
                 "resolver",
                 context_block="{}",
                 cwd=root,
                 transcript_dir=transcripts,
-                run_id="turn-cap",
-                max_turns=10,
+                run_id="no-turn-cap",
                 max_cost_usd=5.0,
             )
+            # Twelve agent turns run to completion; only the stage JSON decides.
             self.assertFalse(result.ok)
             self.assertEqual(result.error_class, "schema_error")
             self.assertGreater(result.cost_usd, 0.0)
-            transcript = runner.transcript_path("resolver", "turn-cap", transcripts)
-            text = transcript.read_text(encoding="utf-8")
-            self.assertIn("# turn 10/10, spend $2.50 of $5.00", text)
+            text = runner.transcript_path("resolver", "no-turn-cap", transcripts).read_text(
+                encoding="utf-8"
+            )
+            self.assertNotIn("turns allowed", text)
+            self.assertNotIn("# turn", text)
 
-    def test_turn_limit_forces_a_tool_free_finish_answer(self) -> None:
+    def test_live_budget_store_sets_the_per_turn_ceiling(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            omp = root / "omp"
-            omp.write_text(
-                "#!/usr/bin/env python3\n"
-                "import json, sys\n"
-                "print(json.dumps({'type': 'session', 'id': 'sess-1'}))\n"
-                "if '--resume' in sys.argv:\n"
-                "    print(json.dumps({'type': 'result', 'text': json.dumps({'insufficient_evidence': True, 'reason': 'done'})}))\n"
-                "    sys.exit(0)\n"
-                "for _ in range(5):\n"
-                "    print(json.dumps({'type': 'turn_end', 'usage': {'cost': {'total': 0.1}}}))\n",
-                encoding="utf-8",
+            captured = root / "stdin.txt"
+            omp = _write_fake_omp(
+                root / "omp",
+                f"cat > {shlex.quote(str(captured))}\n"
+                "echo '{\"type\":\"result\",\"text\":\"{}\"}'",
             )
-            omp.chmod(0o755)
             runner = OmpRunner(omp_bin=str(omp))
+            runner.budget_store = _FakeBudgetStore(0.25, 600)
             result = runner.run_stage(
                 "resolver",
                 context_block="{}",
                 cwd=root,
                 transcript_dir=root / "transcripts",
-                run_id="turn-finish",
-                max_turns=2,
-                max_cost_usd=5.0,
+                run_id="live-ceiling",
             )
-            self.assertTrue(result.ok)
-            self.assertTrue(result.payload.get("insufficient_evidence"))
-            self.assertGreater(result.cost_usd, 0.0)
+            cmd = list(result.command)
+            self.assertEqual(cmd[cmd.index("--max-cost") + 1], "0.25")
+            self.assertEqual(cmd[cmd.index("--max-time") + 1], "600")
+            # The prompt rides on stdin; the argv carries flags only.
+            self.assertIn(
+                "You have 600 seconds of wall clock",
+                captured.read_text(encoding="utf-8"),
+            )
+            self.assertNotIn("wall clock", " ".join(cmd))
+
+    def test_two_megabyte_prompt_rides_on_stdin_and_never_in_argv(self) -> None:
+        # The discovery census outgrew ARG_MAX as an argv element (Errno 7,
+        # seven dead sweeps).  A prompt far past ARG_MAX must still arrive whole.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            delivered_path = root / "stdin.txt"
+            argv_path = root / "argv.txt"
+            omp = _write_fake_omp(
+                root / "omp",
+                f"cat > {shlex.quote(str(delivered_path))}\n"
+                f"printf '%s\\n' \"$@\" > {shlex.quote(str(argv_path))}\n"
+                "echo '{\"type\":\"result\",\"text\":\"{}\"}'",
+            )
+            runner = OmpRunner(omp_bin=str(omp))
+            payload = "CENSUS-BEGIN\n" + "r" * 2_000_000 + "\nCENSUS-END"
+            result = runner.run_stage(
+                "resolver",
+                context_block=payload,
+                cwd=root,
+                transcript_dir=root / "transcripts",
+                run_id="argmax",
+                max_cost_usd=1.0,
+                max_time_s=60,
+            )
+            delivered = delivered_path.read_text(encoding="utf-8")
+            argv = argv_path.read_text(encoding="utf-8").splitlines()
+            # Byte-identical: the whole context block lands at the prompt's tail,
+            # and the delivered length is the one the transcript records.
+            self.assertTrue(delivered.endswith(f"## Stage Input\n\n{payload}\n"))
+            start = Path(result.transcript_path).read_text(encoding="utf-8").split("\n", 1)[0]
+            self.assertEqual(int(re.search(r"prompt_chars=(\d+)", start).group(1)), len(delivered))
+            # The argv is flags only, an order of magnitude under any exec limit.
+            self.assertEqual(argv[0], "-p")
+            self.assertNotIn("CENSUS-BEGIN", "\n".join(argv))
+            self.assertLess(sum(len(arg) + 1 for arg in argv), 4096)
+            # Negative control: the old shape, prompt as one argv element, is the
+            # exact spawn that fails; Linux caps a single argument at 128 KiB.
+            with self.assertRaises(OSError) as ctx:
+                subprocess.run([str(omp), "-p", delivered], capture_output=True, check=False)
+            self.assertEqual(ctx.exception.errno, errno.E2BIG)
 
     def test_support_stage_payload_contracts(self) -> None:
         backlog = validate_stage_payload(
@@ -919,6 +990,8 @@ class OmpRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             args_file = root / "args.txt"
+            first_prompt = root / "first-prompt.txt"
+            finish_prompt = root / "finish-prompt.txt"
             session_id = "01a24aab-8656-708d-bafa-3865a1dadb82"
             payload = {
                 "action": "dispatch",
@@ -967,10 +1040,11 @@ class OmpRunnerTests(unittest.TestCase):
                 f'for a in "$@"; do printf \'%s\\n\' "$a" >> "{args_file}"; done\n'
                 f'printf \'%s\\n\' "---" >> "{args_file}"\n'
                 "case \"$*\" in\n"
-                f"  *--resume*) printf '%s\\n' "
+                f"  *--resume*) cat > {shlex.quote(str(finish_prompt))}; printf '%s\\n' "
                 + " ".join(shlex.quote(ev) for ev in finish)
                 + " ; exit 0 ;;\n"
                 "esac\n"
+                f"cat > {shlex.quote(str(first_prompt))}\n"
                 f"printf '%s\\n' " + " ".join(shlex.quote(ev) for ev in first) + "\n"
                 "exit 1",
             )
@@ -989,13 +1063,17 @@ class OmpRunnerTests(unittest.TestCase):
             self.assertEqual(blocks[-1], "")
             first_args, finish_args = blocks[0].splitlines(), blocks[1].splitlines()
             self.assertEqual(first_args[first_args.index("--max-time") + 1], "1800")
-            self.assertTrue(any("You have 1800 seconds" in arg for arg in first_args))
             self.assertIn("--resume", finish_args)
             self.assertIn(session_id, finish_args)
             self.assertEqual(finish_args[finish_args.index("--max-time") + 1], "180")
             self.assertIn("--no-tools", finish_args)
             self.assertEqual(finish_args[finish_args.index("--tools") + 1], "")
-            self.assertTrue(any("wall-clock limit" in arg for arg in finish_args))
+            # Each turn's prompt arrives on stdin, never in its argv.
+            self.assertIn("You have 1800 seconds", first_prompt.read_text(encoding="utf-8"))
+            self.assertIn("wall-clock limit", finish_prompt.read_text(encoding="utf-8"))
+            self.assertFalse(
+                any("wall-clock limit" in arg or "You have 1800" in arg for arg in first_args + finish_args)
+            )
 
     def test_empty_turn_without_a_session_is_an_empty_response(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1306,6 +1384,52 @@ class OmpRunnerTests(unittest.TestCase):
             "confidence": "low",
         }
         self.assertEqual(validate_stage_payload("watch", decline)["action"], "decline")
+
+    def test_discovery_review_validator_enforces_the_verdict_contract(self) -> None:
+        accepted = {
+            "verdict": "accepted",
+            "reason": "card and recipe both checked",
+            "rationale": "fits one node at 4-bit",
+            "existing_recipe": "recipes/sglang/qwen3-32b.yaml",
+            "why_not_duplicate": "new fp4 quant",
+            "evidence": ["https://huggingface.co/org/model", "recipes/sglang/qwen3-32b.yaml"],
+        }
+        self.assertEqual(validate_stage_payload("discovery_review", accepted), accepted)
+        rejected = {
+            "verdict": "rejected",
+            "reason": "only a retired attic arm covers it",
+            "evidence": ["attic/x.yaml"],
+        }
+        self.assertEqual(validate_stage_payload("discovery_review", rejected)["verdict"], "rejected")
+        refused = [
+            {**accepted, "verdict": "maybe"},
+            {**accepted, "prose": "outside the object"},
+            {**accepted, "evidence": []},
+            {**accepted, "evidence": ["x"] * 9},
+            {**accepted, "evidence": [""]},
+            {**accepted, "reason": ""},
+            {**accepted, "reason": "x" * 2001},
+            {**accepted, "rationale": ""},
+            {**accepted, "rationale": "x" * 4001},
+            {**accepted, "existing_recipe": "x" * 401},
+            {**accepted, "why_not_duplicate": ""},
+            {**accepted, "existing_recipe": "", "why_not_duplicate": "orphan claim"},
+            {**rejected, "evidence": [""]},
+        ]
+        for payload in refused:
+            with self.assertRaises(OmpSchemaError, msg=str(payload)):
+                validate_stage_payload("discovery_review", payload)
+        cleared = {
+            "verdict": "accepted",
+            "reason": "nothing live covers it",
+            "rationale": "new family",
+            "existing_recipe": "",
+            "why_not_duplicate": "",
+            "evidence": ["https://huggingface.co/org/model"],
+        }
+        self.assertEqual(
+            validate_stage_payload("discovery_review", cleared)["existing_recipe"], ""
+        )
 
 
 if __name__ == "__main__":

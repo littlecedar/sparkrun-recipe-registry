@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: orcarouter/OrcaCyber-Nano-1.0:Mix-13G
-model_revision: 1af1635aa22b97e965450c2d69525761d9bd463f
+model_revision: ca34079a45aac40475cd1b1fcd3e68797f2b094f
 runtime: llama-cpp
 # Same engine floor as the 15.7G arm: `qwen35` with the in-file MTP graph and
 # the `qwen3vl_merger` projector.
@@ -53,7 +53,8 @@ defaults:
   # file, so the served id would be the cache path (-n hides this).
   served_model_name: orcarouter/OrcaCyber-Nano-1.0
   ctx_size: 32768
-  parallel: 4
+  # 10 slots keep the C10 ladder concurrent; --kv-unified shares the 32k pool.
+  parallel: 10
   n_gpu_layers: 999
   flash_attn: auto
   reasoning_format: deepseek

@@ -934,6 +934,132 @@ def shared_checkout_state(path: Path | str) -> dict[str, Any] | None:
     }
 
 
+def registry_clone_state(path: str | Path) -> dict[str, Any]:
+    """One registry clone's branch, HEAD and tracked dirt; never writes, never guesses.
+
+    Three bounded ``git -C`` calls.  A missing ``.git`` is ``absent``; a clone
+    git cannot read is ``unreadable`` — both are evidence the detector reports.
+    """
+    target = Path(path)
+    out: dict[str, Any] = {
+        "path": str(target),
+        "state": "absent",
+        "branch": "",
+        "detached": False,
+        "head": "",
+        "dirty": 0,
+        "first": "",
+    }
+    if not (target / ".git").exists():
+        return out
+    out["state"] = "unreadable"
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(target), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if head.returncode != 0 or not head.stdout.strip():
+            return out
+        branch = subprocess.run(
+            ["git", "-C", str(target), "symbolic-ref", "--short", "-q", "HEAD"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        status = subprocess.run(
+            ["git", "-C", str(target), "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        if status.returncode != 0:
+            return out
+    except (OSError, subprocess.SubprocessError):
+        return out
+    lines = [line for line in status.stdout.splitlines() if line.strip()]
+    named = branch.stdout.strip() if branch.returncode == 0 else ""
+    out.update(
+        state="present",
+        head=head.stdout.strip(),
+        branch=named,
+        detached=not named,
+        dirty=len(lines),
+        first=lines[0][:200] if lines else "",
+    )
+    return out
+
+
+def registry_freshness_state(
+    ctx: Any, leases: list[dict[str, Any]], now: float
+) -> dict[str, Any]:
+    """The last sync fact, live clone probes, and the carrying proof per fence.
+
+    With no transport the head probe and the proofs are omitted, so the detector
+    degrades to the recorded fact instead of inventing a finding.
+    """
+    from autofactory import registrysync
+    from autofactory.config import RegistrySyncConfig
+
+    del now  # content decides, never a timestamp
+    app = getattr(getattr(ctx, "cfg", None), "app", None)
+    cfg = getattr(app, "registry_sync", None)
+    if not isinstance(cfg, RegistrySyncConfig):
+        cfg = RegistrySyncConfig()
+    transport = getattr(ctx, "transport", None)
+    fleet = getattr(getattr(ctx, "cfg", None), "fleet", None)
+    targets: list[dict[str, Any]] = []
+    for registry in cfg.registries:
+        local = registry_clone_state(registrysync.local_clone_path(registry))
+        targets.append({"registry": registry, "kind": "local", "host": "localhost", **local})
+        if transport is None or fleet is None:
+            continue
+        probe = registrysync.probe_clone(
+            registrysync.head_target(fleet, registry, transport)
+        )
+        targets.append(
+            {
+                "registry": registry,
+                "kind": "head",
+                "host": probe["host"],
+                "path": probe["path"],
+                "state": probe["state"],
+                "branch": probe["branch"],
+                "head": probe["head"],
+                "detached": probe["state"] == "present" and not probe["branch"],
+                "dirty": probe["dirty"],
+                "first": probe["first"],
+            }
+        )
+    fences: list[dict[str, Any]] = []
+    if transport is not None:
+        for lease in leases:
+            if lease.get("released_at") or not lease.get("permanent"):
+                continue
+            spec = lease.get("workload_spec") or {}
+            if str(spec.get("kind") or "") != "sparkrun":
+                continue
+            ref = registrysync.fence_recipe_ref(spec)
+            if not ref:
+                continue
+            recorded = str(spec.get("recipe_revision") or "")
+            proof = registrysync.recipe_carrying_proof(transport, ref, recorded)
+            fences.append(
+                {
+                    "fence_id": str(lease.get("id") or ""),
+                    "ref": ref,
+                    "recipe_revision": recorded,
+                    "outcome": proof.outcome,
+                    "path": proof.path,
+                    "found": proof.found,
+                    "detail": proof.detail,
+                }
+            )
+    db = getattr(ctx, "db", None)
+    return {
+        "registries": list(cfg.registries),
+        "branch": cfg.branch,
+        "fact": registrysync.latest_sync_fact(db) if db is not None else None,
+        "targets": targets,
+        "fences": fences,
+    }
+
+
 def _test_id(text: str) -> str:
     for line in text.splitlines():
         if "FAIL:" in line or "FAILED (" in line or "Error:" in line:

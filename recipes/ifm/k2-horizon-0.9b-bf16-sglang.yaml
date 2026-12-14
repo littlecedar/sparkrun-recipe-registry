@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: IFM/K2-Horizon-0.9B
-model_revision: 383cb66347be4d361138e8157c2f8779b7440752
+model_revision: 6b4f28e81b8a77c8b44465a93a452eea198d4ceb
 runtime: sglang
 container: lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
 min_nodes: 1
@@ -21,8 +21,8 @@ defaults:
   tensor_parallel: 1
   # Never {model}: on a launch sparkrun rebinds it to the prepared snapshot path, so the served id would be the cache path.
   served_model_name: IFM/K2-Horizon-0.9B
-  # 0.85 is the GB10 SOLO ceiling: past ~0.85-0.90 a kernel or page-cache allocation OOM-panics on unified memory.
-  gpu_memory_utilization: 0.85
+  # Policy ceiling for GB10 UMA: 0.85 leaves only ~12 GB free (~10%), too little earlyoom headroom.
+  gpu_memory_utilization: 0.78
   max_model_len: 131072
   max_num_seqs: 64
   # Spelled exactly as upstream validates it, NOT `auto`: config.json declares "dtype": "float32", so `auto` can load 6.5 GB where 2.16 GB was intended.

@@ -20,6 +20,9 @@ and any `instruction` the operator gave.
 - Tier 3: return `ask_owner` with a real boundary, or `escalation` with the
   concrete recommendation. The factory never re-runs a tier-3 gate as another
   planning turn.
+- `support.operator_instruction` (or the input's `instruction`) is the first
+  instruction your turn follows. A technical failure is self-repaired by the
+  factory; only a real authority boundary reaches the owner.
 
 ## Routine maintenance: do it yourself
 
