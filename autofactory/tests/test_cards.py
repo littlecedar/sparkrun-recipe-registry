@@ -222,6 +222,108 @@ class GateCardTests(unittest.TestCase):
         self.assertTrue(any(row["href"] == "https://huggingface.co/org/model" for row in card["evidence"]))
 
 
+    def test_resolver_case_block_names_the_argument_and_resolves_ids(self) -> None:
+        case = {
+            "key": "tier3:item-07b71b0a52d5:gate-e188b59e9a09",
+            "family": "performance_assessment:technical",
+            "kind": "tier3",
+            "state": "iterating",
+            "affected": ["item-07b71b0a52d5"],
+            "symptom": "performance_assessment for item-07b71b0a52d5 failed",
+            "root_cause": (
+                "item-07b71b0a52d5 was fitted before the detector landed, so its "
+                "stored tool_call_parser is empty."
+            ),
+            "changeset": {
+                "files": [
+                    "autofactory/autofactory/pipeline/fit.py",
+                    "autofactory/autofactory/pipeline/preprod.py",
+                    "autofactory/tests/test_pipeline.py",
+                    "a.py",
+                    "b.py",
+                    "c.py",
+                    "d.py",
+                ]
+            },
+            "iterations": [
+                {
+                    "n": 11,
+                    "resolver_outcome": "verification_mismatch",
+                    "verdict": "",
+                    "at": "2026-12-12T02:54:16Z",
+                },
+                {
+                    "n": 12,
+                    "resolver_outcome": "reviewed_agree",
+                    "verdict": "agree",
+                    "at": "2026-12-12T05:02:30Z",
+                },
+                {
+                    "n": 13,
+                    "resolver_outcome": "paused",
+                    "verdict": "",
+                    "at": "2026-12-12T08:49:12Z",
+                },
+                {
+                    "n": 14,
+                    "resolver_outcome": "review_disagreed",
+                    "verdict": "disagree",
+                    "at": "2026-12-13T19:42:27Z",
+                },
+            ],
+            "review": {
+                "verdict": "disagree",
+                "model": "deepseek",
+                "reason": "The patch does not entail the next attempt is healed.",
+                "disagreements": ["the diff does not test the alternative"],
+            },
+            "review_model": "deepseek",
+        }
+        refs = {
+            "items": {"item-07b71b0a52d5": "MiniCPM5-15B-A2.5B — 15B/2.5B-active MoE"},
+            "gates": {
+                "gate-e188b59e9a09": "performance_assessment failed for MiniCPM5-15B-A2.5B"
+            },
+        }
+        rows = cards.resolver_case_rows(case, refs)
+        text = json.dumps(rows)
+        self.assertIn(
+            "Resolver case for MiniCPM5-15B-A2.5B's performance_assessment failure "
+            "(tier-3 escalation)",
+            text,
+        )
+        self.assertIn("Root cause", text)
+        self.assertIn("disagree", text)
+        self.assertIn("the diff does not test the alternative", text)
+        self.assertIn(
+            "#14 2026-12-13 review disagreed; #13 2026-12-12 paused; "
+            "#12 2026-12-12 reviewed agree",
+            text,
+        )
+        self.assertIn("pipeline/fit.py", text)
+        self.assertIn("(+1 more)", text)
+        self.assertNotIn("item-07b71b0a52d5", text)
+        self.assertNotIn("gate-e188b59e9a09", text)
+        card = cards.gate_card({**gate("failure_triage"), "resolver": rows})
+        self.assertEqual(card["resolver"], rows)
+
+    def test_resolver_case_sentence_falls_back_to_the_raw_id(self) -> None:
+        case = {
+            "key": "tier3:item-gone:gate-gone",
+            "family": "verifying:OOM",
+            "kind": "tier3",
+            "affected": ["item-gone"],
+        }
+        self.assertEqual(
+            cards.resolver_case_sentence(case, {"items": {}, "gates": {}}),
+            "Resolver case for item-gone's verifying failure (tier-3 escalation)",
+        )
+
+    def test_no_resolver_case_adds_no_block(self) -> None:
+        self.assertEqual(cards.resolver_case_rows({}), [])
+        self.assertEqual(cards.gate_card(gate("post_fit"))["resolver"], [])
+
+
 class OtherCardTests(unittest.TestCase):
     def test_receipt_card_links_artifacts_and_states_verdict(self) -> None:
         card = cards.receipt_card(

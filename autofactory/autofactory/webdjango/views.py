@@ -54,7 +54,7 @@ from autofactory.spend import (
     history_plot,
 )
 from autofactory.logs import MAX_LINES, LogFollower
-from autofactory.models import http_urls, model_card_url
+from autofactory.models import display_support_title, http_urls, model_card_url
 from autofactory.watch.detectors import WATCH_DETECTORS
 from autofactory.webdjango import cards, forms, services
 
@@ -483,6 +483,7 @@ def _repair_rows(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     item,
                     gates=[gate for gate in entry["gates"] if isinstance(gate, dict)],
                     totals=_item_totals(item_id),
+                    refs=_item_resolver_refs(item),
                 ),
             }
         )
@@ -876,6 +877,7 @@ def _gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str,
     """A gate card with the owning item's live allowance attached for its editor."""
     card_class = gate_class or _gate_class(gate)
     ident = str(gate.get("item_id") or "")
+    item = None
     if ident:
         try:
             item = get_factory_api().db.get_item(ident)
@@ -886,7 +888,125 @@ def _gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str,
             node_item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
             node_item["status"] = item.status.value
             gate["item"] = node_item
+    _attach_resolver(gate, item)
     return cards.gate_card(gate, card_class)
+
+
+def _resolver_refs(db: FactoryDB, case: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Short names for every item and gate a resolver case names, for its prose."""
+    item_ids: list[str] = []
+    gate_ids: list[str] = []
+    for ident in case.get("affected") or []:
+        if str(ident):
+            item_ids.append(str(ident))
+    if str(case.get("gate_id") or ""):
+        gate_ids.append(str(case["gate_id"]))
+    key_parts = str(case.get("key") or "").split(":")
+    if key_parts and key_parts[0] == "tier3":
+        if len(key_parts) > 1:
+            item_ids.append(key_parts[1])
+        if len(key_parts) > 2:
+            gate_ids.append(key_parts[2])
+    for entry in case.get("evidence") or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("item_id") or ""):
+            item_ids.append(str(entry["item_id"]))
+        item_ids.extend(str(ident) for ident in entry.get("item_ids") or [] if str(ident))
+        if str(entry.get("gate_id") or ""):
+            gate_ids.append(str(entry["gate_id"]))
+    refs: dict[str, dict[str, str]] = {"items": {}, "gates": {}}
+    for ident in dict.fromkeys(item_ids):
+        item = db.get_item(ident)
+        if item is not None:
+            refs["items"][ident] = cards._short(
+                display_support_title(item.title), 140
+            )
+    for ident in dict.fromkeys(gate_ids):
+        gate = db.get_gate(ident)
+        if gate is not None:
+            refs["gates"][ident] = cards._short(gate.summary, 140)
+    return refs
+
+
+def _resolver_transcript(db: FactoryDB, case_item_id: str) -> dict[str, str]:
+    """The newest resolver or reviewer transcript, linked through the run log reader."""
+    if not case_item_id:
+        return {}
+    runs = db.list_stage_runs(item_id=case_item_id)
+    for prefix in ("omp-resolver_review-", "omp-resolver-"):
+        matches = [
+            run for run in runs if Path(str(run.log_path or "")).name.startswith(prefix)
+        ]
+        if matches:
+            run = max(matches, key=lambda row: (str(row.started_at or ""), row.id))
+            return {
+                "key": "dialogue",
+                "label": "Full dialogue",
+                "text": f"support/{Path(str(run.log_path or '')).name}",
+                "href": f"/api/runs/{run.id}/log",
+            }
+    return {}
+
+
+def _attach_resolver(
+    gate: dict[str, Any] | None, item: Any = None
+) -> list[dict[str, str]]:
+    """The resolver case's first-screen rows; attached to ``gate`` when there is one.
+
+    A render-time projection: the case lives in the item's spec, so every gate
+    already on disk shows its argument with no backfill, and a missing store
+    never breaks a page.
+    """
+    try:
+        db = get_factory_api().db
+        case: dict[str, Any] = {}
+        case_item_id = ""
+        if item is not None:
+            spec = getattr(item, "spec", None)
+            if not isinstance(spec, dict):
+                spec = item.get("spec") if isinstance(item, dict) else {}
+            spec = spec if isinstance(spec, dict) else {}
+            block = spec.get("resolver_case")
+            case = block if isinstance(block, dict) else {}
+            case_item_id = str(
+                getattr(item, "id", "")
+                or (item.get("id") if isinstance(item, dict) else "")
+                or ""
+            )
+        if not case and isinstance(gate, dict):
+            details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+            block = details.get("resolver_case")
+            block_id = str(block.get("case_item_id") or "") if isinstance(block, dict) else ""
+            if block_id:
+                case_item_id = block_id
+                row = db.get_item(block_id)
+                if row is not None and isinstance(row.spec, dict):
+                    found = row.spec.get("resolver_case")
+                    case = found if isinstance(found, dict) else {}
+        if not case:
+            return []
+        rows = cards.resolver_case_rows(case, _resolver_refs(db, case))
+        transcript = _resolver_transcript(db, case_item_id)
+        if transcript:
+            rows.append(transcript)
+        if isinstance(gate, dict):
+            gate["resolver"] = rows
+        return rows
+    except Exception:  # noqa: BLE001 - a missing store must never break a page
+        return []
+
+
+def _item_resolver_refs(item: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Refs for an item card's resolver prose; an empty map keeps the raw ids."""
+    spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+    case = spec.get("resolver_case") if isinstance(spec.get("resolver_case"), dict) else {}
+    if not case:
+        return {}
+    try:
+        return _resolver_refs(get_factory_api().db, case)
+    except Exception:  # noqa: BLE001 - a missing store must never break a card
+        return {}
 
 
 def _decorate_graph(graph: dict[str, Any]) -> dict[str, Any]:
@@ -1819,7 +1939,12 @@ def _support_entries(
                 "item": item,
                 "gate": gate,
                 "bucket": bucket,
-                "card": cards.support_item_card(item, gate=gate, gates=candidates),
+                "card": cards.support_item_card(
+                    item,
+                    gate=gate,
+                    gates=candidates,
+                    resolver=_attach_resolver(gate, item),
+                ),
             }
         )
     for entry in _technical_entries(
@@ -2378,6 +2503,7 @@ def item_detail(request, item_id: str, *, api_error: str = ""):
         receipts=receipts,
         blockers=blocker_rows,
         gates=[gate for gate in gates if isinstance(gate, dict)],
+        refs=_item_resolver_refs(item),
         totals={
             **_item_totals(str(item.get("id") or "")),
             **{
