@@ -75,6 +75,8 @@ def create_application(
     django_app = get_asgi_application()
 
     if runtime is not None:
+        # The scheduler tick refreshes the board snapshot through this builder.
+        runtime.set_board_builder(api.refresh_board_snapshot)
         if maintenance_fn is not None:
             raise ValueError("maintenance_fn is only used when no runtime is given")
 
@@ -94,6 +96,7 @@ def create_application(
             db=api.db,
             scheduler_interval_s=scheduler_interval_s,
             probe_interval_s=probe_interval_s,
+            snapshot_fn=api.refresh_board_snapshot,
         )
         startup = loops.start
         shutdown = loops.stop

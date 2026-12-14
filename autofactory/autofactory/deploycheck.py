@@ -2,6 +2,7 @@
 
 One check, six rules:
 
+0. A live deploy window owns its fence: refuse and touch nothing.
 1. ``deployed`` is the code identity pinned when the daemon started.
 2. ``origin`` is the remote's tip, read with ``git ls-remote`` (no fetch).
 3. ``clean`` is the serving worktree state.
@@ -29,8 +30,10 @@ from autofactory.deploy import (
     DEPLOY_PENDING_FILE_NAME,
     DeployFence,
     clear_deploy_pending,
+    deploy_window_reason,
     read_deploy_pending,
     write_deploy_pending,
+    write_remote_main,
 )
 from autofactory.identity import OriginUnreachable
 from autofactory.models import utc_now_iso
@@ -185,6 +188,11 @@ def run_deploy_check(ctx: ScheduledContext) -> HandlerResult:
 
 def _deploy_verdict(ctx: ScheduledContext) -> HandlerResult:
     """The unscoped raise/clear verdict; ``run_deploy_check`` anchors its detail."""
+    window = deploy_window_reason(Path(ctx.state_dir), now=float(ctx.clock()))
+    if window:
+        # The window owns its fence: neither a raise nor a clear may land while
+        # it is live, or the restart it is about to do is judged by stale heads.
+        return HandlerResult("refused", f"{window}; fence left untouched")
     deployed = str(ctx.deployed_head or "").strip()
     if not deployed:
         return HandlerResult(
@@ -196,6 +204,7 @@ def _deploy_verdict(ctx: ScheduledContext) -> HandlerResult:
         return HandlerResult("unknown", f"origin unreachable: {exc}")
     if not origin:
         return HandlerResult("unknown", "origin unreachable: the branch tip is empty")
+    write_remote_main(ctx.state_dir, origin, utc_now_iso())
     worktree = ctx.worktree()
     state = str((worktree or {}).get("state") or "unknown")
     if state == "unknown":

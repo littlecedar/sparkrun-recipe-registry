@@ -20,8 +20,9 @@ Implements the owner's scheduling policy:
 6. Merge jobs and their repair cards are mechanical lanes of their own: the
    merge job is a serialized slot exempt from every cap; a merge-repair card
    (the merge code's maintenance item carrying ``spec.merge_fix``) runs under
-   ``merge_repair`` (default 1), exempt from the support track and stage caps
-   but subject to the overall cap, ordered after merges and before production.
+   ``merge_repair`` (absent or null = unlimited, the shipped default; 0 stops
+   starts), exempt from the support track and stage caps but subject to the
+   overall cap, ordered after merges and before production.
 7. Strict gate enforcement: items with any ``pending`` or ``deferred`` gate are
    never scheduled.
 8. Unhandled exception catch-all: any unexpected exception pauses the item cleanly
@@ -44,8 +45,10 @@ from typing import Any, Callable, Mapping, Sequence
 
 from autofactory import gates
 from autofactory import repin_ingest
+from autofactory.config import RepairBatchConfig
 from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
 from autofactory.db import FactoryDB
+from autofactory.budgets import BudgetStore
 from autofactory.autonomy import (
     PR_MERGE_SWITCH,
     AutonomyStore,
@@ -54,10 +57,19 @@ from autofactory.autonomy import (
 )
 from autofactory.deploy import DeployFence, read_deploy_pending
 from autofactory.leases import LeaseManager
-from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
+from autofactory.limits import MAX_LIMIT, CapsView, SchedulerLimits
 from autofactory.intake import IntakePolicy, IntakeReport, run_intake
-from autofactory.pipeline.merge import arm_mode, check_rollup_verdict, ensure_merge_fix_item
-from autofactory.spend import SpendBudgetStore, budget_state as read_budget_state
+from autofactory.pipeline.merge import (
+    arm_mode,
+    check_rollup_verdict,
+    ensure_merge_fix_item,
+    is_batch_repair,
+    repair_class,
+    repair_member,
+    repair_member_numbers,
+    set_repair_member_outcome,
+)
+from autofactory.spend import budget_state as read_budget_state
 from autofactory.models import (
     ORIGIN_AGENT,
     SUPPORT_DISPATCH_STAGES,
@@ -78,10 +90,10 @@ LOGGER = logging.getLogger(__name__)
 
 # The merge lane is its own slot: it never consumes the support track or a
 # support stage cap, because a mechanical merge is not agent work. The cap is
-# ``scheduler.merge_lane_cap`` (default 1, today's serial queue); the merge's CI
-# wait holds no lock, so a cap of 2 overlaps the waits, while prepare and admit
-# stay serialized by the DB merge lock.
-MERGE_LANE_CAP_DEFAULT = 1
+# ``merge_lane_cap`` (absent/null = unlimited, the shipped default; a positive
+# integer caps, live in the budget document's caps section); prepare and admit
+# stay serialized by the DB merge lock either way.
+MERGE_LANE_CAP_DEFAULT: int | None = None
 # GitHub's merge queue serializes the landings itself: it builds and merges one
 # merge group at a time, so a deep queue buys a continuously fed queue (no idle
 # gap, fewer rebase retries), not parallel merges — with the owner's 20-deep
@@ -111,15 +123,11 @@ LARGEST_FIT_FIRST_RULE = "largest_fit_first"
 # of burning a queued->running->queued version pair every tick; the repeat only
 # bumps the deferral counter. ``scheduler.deferral_cooldown_s`` overrides it.
 DEFERRAL_COOLDOWN_S = 60.0
-# An auto-queued merge job only exists while the operator has pr_merge on. The
-# same fail-closed rules the merge worker applies to a repair card decide
-# whether a repair still owns the PR's branch (pipeline/merge.py
-# ``_active_repair_item``): a card parked in a working stage, or queued/running
-# anywhere, may still push to that branch.
-_REPAIR_ACTIVE_STAGES = frozenset(
-    {Stage.BACKLOG, Stage.RESEARCHING, Stage.AUTHORING, Stage.VERIFYING}
-)
-_REPAIR_ACTIVE_STATUSES = frozenset({ItemStatus.QUEUED, ItemStatus.RUNNING})
+# An auto-queued merge job only exists while the operator has pr_merge on. A
+# repair card owns the PR's branch only while its turn is running
+# (``_repair_owns_branch``); the merge worker stays more conservative and also
+# waits for a queued/parked card before rebasing under it (pipeline/merge.py
+# ``_active_repair_item``).
 # Merge jobs that will dispatch: the lane slots an auto-queue may fill. A
 # blocked/parked job holds no slot, but its PR is never queued again either.
 _LANE_STATUSES = frozenset(
@@ -139,6 +147,12 @@ _PR_LIST_FIELDS = (
     "mergeStateStatus,autoMergeRequest,statusCheckRollup,body"
 )
 _PR_BODY_ITEM_RE = re.compile(r"Support-track work for `([^`]+)`")
+# The merge worker's arm window (``pipeline.merge.ARMING_WAIT_TIMEOUT_S``)
+# blocks a job with this text; it says nothing about the PR, so a clean one
+# re-queues instead of waiting forever on a block no repair can clear.
+_ARM_TIMEOUT_BLOCK_RE = re.compile(
+    r"was not merged within \d+ minutes of (?:auto|queue)-arming; the arm was stopped"
+)
 
 
 class PullRequestListError(RuntimeError):
@@ -194,12 +208,14 @@ def _pull_number(url: str) -> int | None:
 
 
 def _repair_owns_branch(item: Item) -> bool:
-    """A repair card that may still push to the PR's branch."""
+    """A repair card that may push to the PR's branch: only while its turn runs.
+
+    A queued or authoring card has not touched the branch yet; letting it hold
+    a clean PR starves the merge queue for as long as the card sits in the lane.
+    """
     if not is_merge_repair(item):
         return False
-    if item.stage in _REPAIR_ACTIVE_STAGES or item.status in _REPAIR_ACTIVE_STATUSES:
-        return True
-    return False
+    return item.status is ItemStatus.RUNNING
 
 
 def _support_state(item: Item) -> dict[str, Any]:
@@ -222,6 +238,16 @@ def _item_pr_number(item: Item) -> int | None:
     if isinstance(artifacts, dict):
         return _pull_number(str(artifacts.get("pr_url") or ""))
     return None
+
+
+def _item_pr_numbers(item: Item) -> list[int]:
+    """Every PR an item claims; a repair batch card claims each of its members."""
+    if is_merge_repair(item):
+        numbers = repair_member_numbers(item)
+        if numbers:
+            return numbers
+    number = _item_pr_number(item)
+    return [number] if number is not None else []
 
 
 def _content_final(item: Item, head_sha: str) -> tuple[bool, str]:
@@ -298,8 +324,7 @@ def _pr_item_index(
     for item in items:
         if item.kind is ItemKind.MERGE_PR:
             continue
-        number = _item_pr_number(item)
-        if number is not None:
+        for number in _item_pr_numbers(item):
             by_pr.setdefault(number, []).append(item)
         if item.pr_branch:
             by_branch.setdefault(item.pr_branch, []).append(item)
@@ -349,7 +374,7 @@ def _owner_decision(
 ) -> tuple[str, str, dict[str, Any]]:
     """The merge owner for one PR: ``(owner_id, basis, detail)`` or a skip reason.
 
-    Fail-closed: an active repair card, an ambiguous owner set, a newer attempt
+    Fail-closed: a repair card whose turn is running, an ambiguous owner set, a newer attempt
     of the same work, an active/retired-for-other-reasons owning item, or no
     recorded owner all return ``""`` plus the skip reason. Content readiness is
     a separate path from ``done``: an item that is not actively authoring and
@@ -457,7 +482,7 @@ def auto_queue_merge_jobs(
     db: FactoryDB,
     *,
     views: Sequence[Mapping[str, Any]],
-    lane_cap: int,
+    lane_cap: int | None,
     actor: str = "policy",
 ) -> dict[str, Any]:
     """Queue merge jobs for eligible factory PRs through ``request_pr_merge``.
@@ -480,7 +505,7 @@ def auto_queue_merge_jobs(
         and (number := _pull_number(item.pr_url)) is not None
     }
     used = sum(1 for job in merge_jobs.values() if job.status in _LANE_STATUSES)
-    free = max(0, int(lane_cap) - used)
+    free = None if lane_cap is None else max(0, int(lane_cap) - used)
 
     def skip(number: int, reason: str, **detail: Any) -> None:
         _skip_event(db, number, reason, actor=actor, detail=detail)
@@ -554,7 +579,7 @@ def auto_queue_merge_jobs(
         if not owner_id:
             skip(number, basis, **{**owner_detail, **detail})
             continue
-        if free <= 0:
+        if free is not None and free <= 0:
             skip(number, "at_merge_lane_limit", item_id=owner_id, **detail)
             continue
         try:
@@ -571,7 +596,8 @@ def auto_queue_merge_jobs(
             LOGGER.exception("auto-merge could not queue PR #%s", number)
             skip(number, "merge_request_failed", error=str(exc)[:200], **detail)
             continue
-        free -= 1
+        if free is not None:
+            free -= 1
         merge_item_id = str(job_state.get("item_id") or f"item-merge-pr-{number}")
         db.append_event(
             "pr",
@@ -604,6 +630,7 @@ def auto_retry_blocked_merges(
     views: Sequence[Mapping[str, Any]],
     actor: str = "policy",
     max_auto_retries: int = 2,
+    batch: RepairBatchConfig | None = None,
 ) -> dict[str, Any]:
     """Re-arm a blocked merge job only when its repair demonstrably landed.
 
@@ -675,8 +702,25 @@ def auto_retry_blocked_merges(
                     else f"Fix failing CI on PR #{number}"
                 )
                 created = ensure_merge_fix_item(
-                    db, job, merge, title=title, output=reason, actor=actor
+                    db,
+                    job,
+                    merge,
+                    title=title,
+                    output=reason,
+                    actor=actor,
+                    reason=reason,
+                    batch=batch,
                 )
+                try:
+                    # Pin the card to this job: a batch member that is not the
+                    # card's first PR has no per-PR id to fall back to.
+                    db.update_item(
+                        job.id,
+                        actor=actor,
+                        spec={**spec, "merge": {**merge, "fix_item_id": created}},
+                    )
+                except ConflictError:
+                    pass
                 skip(
                     number,
                     "retry_repair_created",
@@ -746,7 +790,7 @@ def auto_retry_blocked_merges(
             continue
         fix_spec = repair.spec if isinstance(repair.spec, dict) else {}
         fix = fix_spec.get("merge_fix") if isinstance(fix_spec.get("merge_fix"), dict) else {}
-        recorded_head = str(fix.get("head_sha") or "").strip()
+        recorded_head = str(repair_member(repair, number).get("head_sha") or fix.get("head_sha") or "").strip()
         live_head = str(view.get("headRefOid") or "")
         check_verdict, check_detail = check_rollup_verdict(view.get("statusCheckRollup"))
         if not recorded_head:
@@ -838,6 +882,22 @@ def _repair_pr_number(item: Item) -> int | None:
     return number or _pull_number(item.pr_url)
 
 
+def _repair_closed_state(item: Item, closed: Mapping[int, str]) -> str:
+    """The closed state only when every PR a repair card targets is gone.
+
+    A batch card keeps working its open members after one lands; only a card
+    whose whole batch closed or merged is refused dispatch.
+    """
+    numbers = repair_member_numbers(item)
+    if not numbers:
+        number = _repair_pr_number(item)
+        numbers = [number] if number else []
+    states = [str(closed.get(number) or "").upper() for number in numbers]
+    if not numbers or not all(state in {"CLOSED", "MERGED"} for state in states):
+        return ""
+    return "CLOSED" if "CLOSED" in states else "MERGED"
+
+
 def _merge_job_repair(db: FactoryDB, merge: Mapping[str, Any], number: int) -> Item | None:
     for fix_id in (str(merge.get("fix_item_id") or ""), f"item-merge-fix-pr-{number}"):
         if not fix_id:
@@ -846,6 +906,15 @@ def _merge_job_repair(db: FactoryDB, merge: Mapping[str, Any], number: int) -> I
         if item is not None and is_merge_repair(item):
             return item
     return None
+
+
+def _queue_ready(view: Mapping[str, Any]) -> bool:
+    """The live PR admits a merge-queue arm: mergeable, armable state, all green."""
+    return (
+        str(view.get("mergeable") or "").upper() == "MERGEABLE"
+        and str(view.get("mergeStateStatus") or "").upper() in _QUEUE_ARM_STATES
+        and check_rollup_verdict(view.get("statusCheckRollup"))[0] == "green"
+    )
 
 
 def _retry_block_reason(
@@ -863,12 +932,16 @@ def _retry_block_reason(
     if repair is None:
         if _repair_worthy(reason):
             return "repair", "repair_pending"
+        if owner_id and _ARM_TIMEOUT_BLOCK_RE.search(reason) and _queue_ready(view):
+            return "queue", "stale_merge_block"
         return "wait", "merge_blocked"
     terminal = repair.stage in {Stage.DONE, Stage.RETIRED} or repair.status in {
         ItemStatus.DONE,
         ItemStatus.RETIRED,
     }
     if not terminal:
+        if owner_id and _queue_ready(view):
+            return "queue", "repair_not_running"
         return "wait", "repair_inactive"
     if str(view.get("mergeable") or "").upper() != "MERGEABLE":
         return "wait", "retry_pr_not_mergeable"
@@ -882,7 +955,8 @@ def _retry_block_reason(
         return "wait", "retry_repair_before_block"
     fix_spec = repair.spec if isinstance(repair.spec, dict) else {}
     fix = fix_spec.get("merge_fix") if isinstance(fix_spec.get("merge_fix"), dict) else {}
-    recorded_head = str(fix.get("head_sha") or "").strip()
+    number = int(view.get("number") or merge.get("pr_number") or 0)
+    recorded_head = str(repair_member(repair, number).get("head_sha") or fix.get("head_sha") or "").strip()
     live_head = str(view.get("headRefOid") or "")
     if not recorded_head:
         return "wait", "retry_repair_head_unknown"
@@ -1424,7 +1498,7 @@ def fill_merge_queue(
 def _apply_merge_lane_cap(
     rows: list[dict[str, Any]],
     view_by_number: Mapping[int, Mapping[str, Any]],
-    free: int,
+    free: int | None,
 ) -> list[int]:
     """Downgrade queue rows past ``free`` merge-lane slots; return the queue numbers."""
     queueable = [row for row in rows if row["action"] == "queue"]
@@ -1433,7 +1507,7 @@ def _apply_merge_lane_cap(
     )
     numbers: list[int] = []
     for index, row in enumerate(queueable):
-        if index < free:
+        if free is None or index < free:
             numbers.append(int(row["pr_number"]))
         else:
             row["action"] = "wait"
@@ -1445,7 +1519,7 @@ def classify_open_pull_requests(
     db: FactoryDB,
     *,
     views: Sequence[Mapping[str, Any]],
-    lane_cap: int,
+    lane_cap: int | None,
     closable: Mapping[int, Mapping[str, Any]] | None = None,
     apply_lane_cap: bool = True,
 ) -> dict[str, Any]:
@@ -1468,7 +1542,7 @@ def classify_open_pull_requests(
         and (number := _pull_number(item.pr_url)) is not None
     }
     used = sum(1 for job in merge_jobs.values() if job.status in _LANE_STATUSES)
-    free = max(0, int(lane_cap) - used)
+    free = None if lane_cap is None else max(0, int(lane_cap) - used)
     ordered: list[tuple[int, Mapping[str, Any]]] = []
     for view in views:
         try:
@@ -1518,7 +1592,7 @@ def classify_open_pull_requests(
         "by_mergeable": by_mergeable,
         "by_merge_state": by_merge_state,
         "queue": queue_numbers,
-        "lane": {"cap": int(lane_cap), "used": used, "free": free},
+        "lane": {"cap": lane_cap, "used": used, "free": free},
     }
 
 
@@ -1890,6 +1964,100 @@ def _retire_held_item(
     )
 
 
+def _reconcile_batch_repairs(
+    db: FactoryDB,
+    open_numbers: set[int],
+    *,
+    repo_dir: Path | None,
+    gh_bin: str,
+    dry_run: bool,
+    actor: str,
+) -> dict[str, Any]:
+    """Record landed members of a batch repair; retire it only when all are gone."""
+    report: dict[str, Any] = {
+        "retired": [],
+        "updated": [],
+        "errors": [],
+        "states": {},
+    }
+    for item in db.list_items():
+        if not is_batch_repair(item) or item.status not in {
+            ItemStatus.QUEUED,
+            ItemStatus.BLOCKED,
+            ItemStatus.PARKED,
+            ItemStatus.AWAITING_APPROVAL,
+        }:
+            continue
+        missing = [n for n in repair_member_numbers(item) if n not in open_numbers]
+        if not missing:
+            continue
+        spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+        landed: dict[int, str] = {}
+        for number in missing:
+            try:
+                state, _commit = _fetch_pr_state(number, repo_dir=repo_dir, gh_bin=gh_bin)
+            except PullRequestListError as exc:
+                report["errors"].append(
+                    f"PR #{number} ({item.id}): {type(exc).__name__}: {exc}"
+                )
+                continue
+            report["states"][str(number)] = state
+            if state == "OPEN":
+                report["errors"].append(
+                    f"PR #{number} ({item.id}): live state OPEN but absent from the listing"
+                )
+                continue
+            landed[number] = state
+        if not landed:
+            continue
+        for number, state in landed.items():
+            spec = set_repair_member_outcome(
+                spec,
+                number,
+                "skipped",
+                reason=f"PR #{number} is {state.lower()} before the batch ran",
+            )
+        members = spec.get("merge_fix_batch", {}).get("members") or []
+        all_skipped = bool(members) and all(
+            str(member.get("outcome") or "") == "skipped" for member in members
+        )
+        entry = {"item_id": item.id, "pr_numbers": sorted(landed)}
+        if dry_run:
+            report["retired" if all_skipped else "updated"].append(
+                {**entry, "dry_run": True}
+            )
+            continue
+        for number, state in landed.items():
+            db.append_event(
+                "item",
+                item.id,
+                "item.repair_batch_member_skipped",
+                actor=actor,
+                payload={"pr_number": number, "pr_state": state.lower()},
+            )
+        try:
+            if all_skipped:
+                db.transition_item(
+                    item.id,
+                    to_stage=Stage.RETIRED,
+                    to_status=ItemStatus.RETIRED,
+                    expected_status=item.status,
+                    updates={"spec": spec},
+                    actor=actor,
+                    reason="every PR in the repair batch closed or merged"[:300],
+                    allow_pending_gates=True,
+                )
+                report["retired"].append(entry)
+            else:
+                db.update_item(
+                    item.id, expected_version=item.version, spec=spec, actor=actor
+                )
+                report["updated"].append(entry)
+        except Exception as exc:  # noqa: BLE001 - one card must not stop the pass
+            report["errors"].append(f"{item.id}: {type(exc).__name__}: {exc}")
+    return report
+
+
 def _reconcile_missing_prs(
     db: FactoryDB,
     open_numbers: set[int],
@@ -1904,9 +2072,22 @@ def _reconcile_missing_prs(
         "resolved_jobs": [],
         "retired_repairs": [],
         "retired_items": [],
+        "batch_repairs": [],
         "errors": [],
         "states": {},
     }
+    batch_report = _reconcile_batch_repairs(
+        db,
+        open_numbers,
+        repo_dir=repo_dir,
+        gh_bin=gh_bin,
+        dry_run=dry_run,
+        actor=actor,
+    )
+    report["retired_repairs"].extend(batch_report["retired"])
+    report["batch_repairs"] = batch_report["updated"]
+    report["errors"].extend(batch_report["errors"])
+    report["states"].update(batch_report["states"])
     jobs_by_number: dict[int, list[Item]] = {}
     repairs_by_number: dict[int, list[Item]] = {}
     held_by_number: dict[int, list[Item]] = {}
@@ -1931,6 +2112,10 @@ def _reconcile_missing_prs(
                 and item.status in {ItemStatus.BLOCKED, ItemStatus.PARKED}
             ):
                 held_by_number.setdefault(number, []).append(item)
+            continue
+        if is_batch_repair(item):
+            # The batch pass above records one landed member and keeps the card
+            # working the rest; retiring it here would strand them.
             continue
         number = _repair_pr_number(item)
         if (
@@ -2057,6 +2242,7 @@ def reconcile_open_pull_requests(
     merge_queue_fill: bool = True,
     merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
     gh_run: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
+    repair_batch: RepairBatchConfig | None = None,
 ) -> dict[str, Any]:
     """One pass that owns every open factory PR's lifecycle.
 
@@ -2082,6 +2268,7 @@ def reconcile_open_pull_requests(
         "resolved_jobs": [],
         "retired_repairs": [],
         "retired_items": [],
+        "batch_repairs": [],
         "errors": [],
         "closed_pr_states": {},
     }
@@ -2107,6 +2294,7 @@ def reconcile_open_pull_requests(
     report["resolved_jobs"] = missing["resolved_jobs"]
     report["retired_repairs"] = missing["retired_repairs"]
     report["retired_items"] = missing["retired_items"]
+    report["batch_repairs"] = missing.get("batch_repairs") or []
     report["errors"].extend(missing["errors"])
     report["closed_pr_states"] = missing["states"]
 
@@ -2221,7 +2409,7 @@ def reconcile_open_pull_requests(
             row["action"], row["reason"] = "wait", "in_merge_queue"
     view_by_number = {number: view for number, view in ordered}
     plan["queue"] = _apply_merge_lane_cap(
-        plan["rows"], view_by_number, int(plan["lane"].get("free") or 0)
+        plan["rows"], view_by_number, plan["lane"]["free"]
     )
     plan["counts"] = {"queue": 0, "repair": 0, "close": 0, "wait": 0}
     plan["by_reason"] = {}
@@ -2242,7 +2430,10 @@ def reconcile_open_pull_requests(
             )
             report["queued"] = queue_report["queued"]
         retry_report = auto_retry_blocked_merges(
-            db, views=[view for _, view in ordered], actor=actor
+            db,
+            views=[view for _, view in ordered],
+            actor=actor,
+            batch=repair_batch,
         )
         report["retried"] = retry_report["retried"]
     return report
@@ -2352,6 +2543,21 @@ def refuse_paused_dispatch(
     """Record and requeue a stage dispatch refused by a paused scheduler."""
     record_refused_dispatch(db, item, source=source, actor=actor)
     requeue_refused_dispatch(db, item, source=source, actor=actor)
+
+
+def read_paused(state_dir: Path | str) -> bool:
+    """Whether the persisted scheduler state says paused.
+
+    The scheduler owns ``scheduler-state.json``; a missing or unreadable file is
+    not a pause, because the pause that matters is the one it can prove.
+    """
+    try:
+        record = json.loads(
+            (Path(state_dir) / "scheduler-state.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and bool(record.get("paused"))
 
 
 @dataclass(frozen=True)
@@ -2630,15 +2836,15 @@ class FactoryScheduler:
         support_max_runs: int = 1,
         support_overflow_runs: int = 1,
         support_max_attempts: int = 3,
-        merge_lane_cap: int = MERGE_LANE_CAP_DEFAULT,
+        merge_lane_cap: int | None = MERGE_LANE_CAP_DEFAULT,
         merge_queue_fill: bool = True,
         merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
         state_path: Path | None = None,
         deploy_pending_path: Path | None = None,
         lease_manager: LeaseManager | None = None,
-        limits_store: LimitsStore | None = None,
+        caps_view: CapsView | None = None,
         autonomy_store: AutonomyStore | None = None,
-        spend_store: SpendBudgetStore | None = None,
+        spend_store: Any | None = None,
         pr_list_fn: Callable[[], list[dict[str, Any]]] | None = None,
         pr_list_ttl_s: float = 60.0,
         pr_repo_dir: Path | None = None,
@@ -2651,6 +2857,8 @@ class FactoryScheduler:
         intake_repo_dir: Path | None = None,
         intake_usable_nodes: int | None = None,
         repin_limits: RepinLimits | None = None,
+        retest_allowance_fn: Callable[[], int] | None = None,
+        repair_batch: RepairBatchConfig | None = None,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
@@ -2668,7 +2876,9 @@ class FactoryScheduler:
         self._paused_at = ""
         self._support_dispatch = bool(support_dispatch)
         self._support_max_attempts = max(1, int(support_max_attempts))
-        self._merge_lane_cap = max(1, int(merge_lane_cap))
+        self._merge_lane_cap_default = (
+            None if merge_lane_cap is None else max(1, int(merge_lane_cap))
+        )
         self._merge_queue_fill = bool(merge_queue_fill)
         self._merge_queue_depth = max(1, int(merge_queue_depth))
         self._state_path = state_path
@@ -2683,6 +2893,10 @@ class FactoryScheduler:
         # Re-pin ceilings from [scheduler.repin] / env; the loader already
         # refused an invalid one, so nothing here clamps.
         self._repin_limits = repin_limits or DEFAULT_REPIN_LIMITS
+        # The one budget row bounds how many times a card may be retested; the
+        # scheduler reads it through this callable so a live edit applies.
+        self._retest_allowance_fn = retest_allowance_fn
+        self._repair_batch = repair_batch or RepairBatchConfig()
         self._last_intake: dict[str, Any] = {}
         if state_path is not None:
             persisted = self.persisted_state()
@@ -2702,12 +2916,14 @@ class FactoryScheduler:
                     self._pause_source = str(persisted.get("source") or "")
                     self._pause_reason = str(persisted.get("reason") or "")
                     self._paused_at = str(persisted.get("at") or "")
-        # Legacy pair: seeds the default support track cap once; never enforced again.
-        self._limits = limits_store or LimitsStore(
-            None,
+        # Legacy pair: the default support cap until ``scheduler limits reseed``
+        # writes it into the budget document; never a second live lever.
+        self._limits = caps_view or CapsView(
+            BudgetStore(None),
             default_global_total=MAX_LIMIT,
             default_support_cap=max(1, int(support_max_runs))
             + max(0, int(support_overflow_runs)),
+            default_merge_lane_cap=self._merge_lane_cap_default,
         )
         self._autonomy = autonomy_store
         self._spend = spend_store
@@ -2815,6 +3031,9 @@ class FactoryScheduler:
             "file_limits": self._limits.file_overrides(),
             "max_parallel_runs": limits.global_total,
             "merge_repair": limits.merge_repair,
+            "repair_cap": "unlimited" if limits.merge_repair is None else "capped",
+            "merge_lane_cap": limits.merge_lane_cap,
+            "merge_lane": "unlimited" if limits.merge_lane_cap is None else "capped",
             "pool_ceiling": self._limits.max_cap,
             "tracks": dict(limits.tracks),
             "stages": dict(limits.stages),
@@ -2834,8 +3053,8 @@ class FactoryScheduler:
         }
 
     def update_limits(self, payload: Any, *, actor: str = "operator") -> dict[str, Any]:
-        """Validate and persist a limits document, then report the new effective set."""
-        overrides = self._limits.write(payload)
+        """Validate and persist the caps section, then report the new effective set."""
+        overrides = self._limits.write(payload, actor=actor)
         self._db.append_event(
             "scheduler",
             "scheduler",
@@ -2938,7 +3157,7 @@ class FactoryScheduler:
         return report
 
     @property
-    def spend(self) -> SpendBudgetStore | None:
+    def spend(self) -> Any | None:
         return self._spend
 
     def budget_state(self) -> dict[str, Any]:
@@ -3023,6 +3242,23 @@ class FactoryScheduler:
         if not class_on:
             return
         try:
+            reconciled = repin_ingest.reconcile_untriaged(
+                self._db, actor="repin-reconcile", apply=True, now=self._clock()
+            )
+            if reconciled["dispositions"]:
+                LOGGER.info(
+                    "repin reconcile: %d disposition(s), %d gate(s)",
+                    len(reconciled["dispositions"]),
+                    len(reconciled["gates"]),
+                )
+        except Exception:  # noqa: BLE001 - one bad card must not stop the tick
+            LOGGER.exception("repin reconcile pass failed")
+        try:
+            allowance = (
+                int(self._retest_allowance_fn())
+                if self._retest_allowance_fn is not None
+                else None
+            )
             report = repin_ingest.promote_repin_discovery(
                 self._db,
                 class_on=True,
@@ -3031,17 +3267,18 @@ class FactoryScheduler:
                 recipe_validator=self._recipe_validator,
                 limits=self._repin_limits,
                 budget=budget,
+                retest_allowance=allowance,
                 now=self._clock(),
                 actor="repin-ingest",
             )
         except Exception:  # noqa: BLE001 - one bad card must not stop the tick
             LOGGER.exception("repin ingest pass failed")
             return
-        if report["promoted"] or report["linked"]:
+        if report["promoted"] or report["requeued"]:
             LOGGER.info(
-                "repin ingest: promoted %d measurement(s), linked %d card(s)",
+                "repin ingest: promoted %d card(s), requeued %d unmeasured card(s)",
                 len(report["promoted"]),
-                len(report["linked"]),
+                len(report["requeued"]),
             )
 
     def _resolve_gates_pass(self, budget: Mapping[str, Any] | None = None) -> None:
@@ -3093,11 +3330,12 @@ class FactoryScheduler:
             report = reconcile_open_pull_requests(
                 self._db,
                 views=views,
-                lane_cap=self._merge_lane_cap,
+                lane_cap=self._limits.resolve().merge_lane_cap,
                 repo_dir=self._pr_repo_dir,
                 gh_bin=self._pr_gh_bin,
                 merge_queue_fill=self._merge_queue_fill,
                 merge_queue_depth=self._merge_queue_depth,
+                repair_batch=self._repair_batch,
             )
             self._closed_pr_states = {
                 int(number): str(state)
@@ -3117,11 +3355,12 @@ class FactoryScheduler:
             or report["closed"]
             or report["resolved_jobs"]
             or report["retired_repairs"]
+            or report["batch_repairs"]
             or report["errors"]
         ):
             LOGGER.info(
                 "PR reconcile: rows=%d queue=%d repair=%d close=%d wait=%d "
-                "queued=%d retried=%d closed=%d jobs=%d repairs=%d errors=%d",
+                "queued=%d retried=%d closed=%d jobs=%d repairs=%d batches=%d errors=%d",
                 len(report["rows"]),
                 int(counts.get("queue") or 0),
                 int(counts.get("repair") or 0),
@@ -3132,6 +3371,7 @@ class FactoryScheduler:
                 len(report["closed"]),
                 len(report["resolved_jobs"]),
                 len(report["retired_repairs"]),
+                len(report["batch_repairs"]),
                 len(report["errors"]),
             )
         queue = report.get("merge_queue") or {}
@@ -3323,13 +3563,27 @@ class FactoryScheduler:
             and reason.strip() == self._pause_reason.strip()
         )
 
-    def mint_resume_intent(self, *, actor: str, source: str = "") -> dict[str, Any]:
+    def mint_resume_intent(
+        self,
+        *,
+        actor: str,
+        source: str = "",
+        ttl_s: float | None = None,
+        instruction: str = "",
+    ) -> dict[str, Any]:
         """Mint the one-time token an interactive surface hands to :meth:`resume`.
 
         Only the terminal CLI, the TUI pause screen and the board's resume button
         call this; no HTTP route mints one, so a worker request cannot obtain it.
         """
-        return self._db.mint_resume_intent(actor=actor, source=source)
+        kwargs: dict[str, Any] = {
+            "actor": actor,
+            "source": source,
+            "instruction": instruction,
+        }
+        if ttl_s is not None:
+            kwargs["ttl_s"] = ttl_s
+        return self._db.mint_resume_intent(**kwargs)
 
     def _refuse_resume(
         self,
@@ -3340,9 +3594,9 @@ class FactoryScheduler:
         client: dict[str, str],
         intent_state: str,
         detail: str,
+        code: str = "scheduler.resume_refused_missing_intent",
     ) -> None:
         """Audit a resume that carried no usable human intent, then refuse it."""
-        code = "scheduler.resume_refused_missing_intent"
         self._db.append_event(
             "scheduler",
             "scheduler",
@@ -3385,6 +3639,7 @@ class FactoryScheduler:
         human identity.
         """
         actor, source = request_identity(actor, source, default_source="unspecified")
+        consuming_actor = actor
         client_record = normalize_client(client)
         missing = self.missing_stage_handlers
         if missing:
@@ -3396,10 +3651,15 @@ class FactoryScheduler:
         self_release = self._paused and self._may_self_release(
             actor=actor, reason=reason
         )
+        grant_record: dict[str, Any] | None = None
         token = str(intent or "").strip()
         if token or (self._paused and self._pause_actor and not self_release):
             record, intent_state = self._db.consume_resume_intent(token)
             if record is None:
+                refused_code = {
+                    "expired": "scheduler.resume_refused_intent_expired",
+                    "used": "scheduler.resume_refused_intent_used",
+                }.get(intent_state, "scheduler.resume_refused_missing_intent")
                 self._refuse_resume(
                     actor=actor,
                     source=source,
@@ -3420,7 +3680,9 @@ class FactoryScheduler:
                         "minted intent. A worker may pause the factory but only a "
                         "human may resume a human's pause."
                     ),
+                    code=refused_code,
                 )
+            grant_record = record
             actor = str(record["actor"] or "unknown")
             source = str(record["source"] or source)
         pause_actor = self._pause_actor
@@ -3452,6 +3714,10 @@ class FactoryScheduler:
                 "self_release": bool(self_release),
                 "pause_actor": pause_actor,
                 "pause_reason": pause_reason,
+                "consuming_actor": consuming_actor,
+                "grant_id": (grant_record or {}).get("grant_id", ""),
+                "grant_actor": (grant_record or {}).get("actor", ""),
+                "instruction": (grant_record or {}).get("instruction", ""),
                 "client": client_record,
             },
         )
@@ -3603,10 +3869,8 @@ class FactoryScheduler:
         ):
             if item.stage is not Stage.VERIFYING or self._support_block_reason(item):
                 continue
-            if is_merge_repair(item):
-                target = _repair_pr_number(item)
-                if target and self._closed_pr_states.get(target) in {"CLOSED", "MERGED"}:
-                    continue
+            if is_merge_repair(item) and _repair_closed_state(item, self._closed_pr_states):
+                continue
             self._exclusive_window(item)
 
     def _record_exclusive_wait(
@@ -3700,9 +3964,8 @@ class FactoryScheduler:
             # the fresh row so the queued -> running transition is not refused.
             item = self._db.get_item(item.id) or item
             if is_merge_repair(item):
-                target = _repair_pr_number(item)
-                state = self._closed_pr_states.get(target) if target else None
-                if state in {"CLOSED", "MERGED"}:
+                state = _repair_closed_state(item, self._closed_pr_states)
+                if state:
                     skipped[item.id] = f"repair_target_{state.lower()}"
                     return False
 
@@ -3780,13 +4043,17 @@ class FactoryScheduler:
         if item.kind is ItemKind.MERGE_PR:
             # The merge lane: its own slot, exempt from the support track,
             # stage caps and the global total (a merge is not a stage turn).
-            if merge_active >= self._merge_lane_cap:
+            # None is unlimited; a positive integer caps.
+            cap = limits.merge_lane_cap
+            if cap is not None and merge_active >= cap:
                 return "at_merge_lane_limit"
             return ""
         if is_merge_repair(item):
             # Repairs have their own live lever; they consume no support track or
-            # stage cap, and the overall cap is checked by the caller.
-            if repair_active >= limits.merge_repair:
+            # stage cap, and the overall cap is checked by the caller. A null cap
+            # is unlimited; 0 still stops starts.
+            cap = limits.merge_repair
+            if cap is not None and repair_active >= cap:
                 return "at_repair_limit"
             return ""
         if budget:

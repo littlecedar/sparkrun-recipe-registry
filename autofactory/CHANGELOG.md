@@ -9,6 +9,119 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The item detail pane hands one item to the resolver: `e` previews the exact case id, the live
+  per-turn ceiling and every refusal (a running turn, an unanswered gate, a terminal item, the
+  resolver switch), then parks the item and opens the `operator:<item_id>` case in one
+  transaction. The case survives the sweep, a repeat `e` folds into the open case, and the deploy
+  path requeues the subject. `GET`/`POST /api/items/<id>/evict` back it; a pending gate that
+  already carries `resolved_at` counts as answered and does not block the handoff.
+- Re-pin proposals now require recorded evidence: `spec.repin.trigger` is one of `security`,
+  `improvement`, `repair` or `operator`, and one evaluator (`repin.evaluate`) ships a security fix
+  inside its verified band, a measured +5 % serve (or paired quality) improvement, or a repair at
+  parity. Drift alone is report-only in the sweep and retires with `no_trigger`; a CVSS>7 security
+  boot waits on the operator's plain-language authorization. `autofactory repin propose` creates a
+  triggered card and `autofactory repin reconcile [--apply]` applies the policy to live cards.
+- Scheduled tasks carry a fixed local hour: `scheduled_tasks.at_hour` (schema v32) plus
+  `scheduled.py::next_due`, with the zone at `[scheduler] time_zone`. The three-layer schedule
+  authority (seed, `config.toml [scheduler.tasks.<name>]`, `<config_dir>/schedules.toml`) is
+  re-applied on every start, and the Scheduled page's per-task form plus `autofactory scheduled set`
+  write the document atomically.
+- Discovery has a targeted run: one textarea/prompt with URL extraction, a blank-request refusal
+  before any `omp` call, and a single-flight `409 discovery_running`.
+- `tools/recipe-census.json` (generated/checked by `tools/recipe-census.py`) replaces the sweep's
+  80-name sample; `autofactory/autofactory/recipe_census.py` adds the live queue and unlanded arms.
+  The injected census is capped at 120,000 characters: over budget it keeps the newest 40 rows per
+  list, keeps per-family/quant counts for the rest, and names the omitted count in a `summarised`
+  marker; the runner refuses a stage prompt over its char budget instead of sending it.
+- `discovery_quality.py` scores every candidate with a deterministic, explainable rubric; suppressed
+  cards and same-family candidates without evidence are refused `low_confidence`/`existing_better`,
+  and the daily report groups refused candidates by reason.
+- Intake admits only `model`, `runtime` and `combo` Discovery proposals; other sources and kinds
+  are refused `source_not_selected`.
+
+- A recipe fence that records a `port` derives its evidence from the endpoint instead of the task
+  row: `curl -fsS --max-time 5 http://<first fence host>:<port>/v1/models` for health, and a gone
+  probe that prints `endpoint answers` (so the stop path sees a holder) and exits 0 silently only
+  when nothing answers. A keeper PID 1 keeps a dead serve's container `Up` and `RestartCount=0`, so
+  container state is never the evidence; a record without a port derives the status pair unchanged.
+- An interrupted gap open retries inside its live window instead of dying for the duration. A step
+  whose ssh transport never answered (`SSHResult.no_probe`: exit 255, timeout — a deploy restart
+  killing the in-flight command is the live case) records the failure with its attempt count and
+  retries up to five times at `60 s x attempt` backoff; the audit's per-window uniqueness now
+  exempts `failed`, so every attested attempt is a visible row with its reason. A real refusal
+  (survivors, unprobeable node, unreadable status, non-zero stop/start, unhealthy) still keeps the
+  window closed. Schema v28 adds `last_retryable`/`last_attempt_at` to `fence_gaps`. Schema v29
+  backfills `last_retryable` for failed gaps whose stored `last_error` is the transport-interruption
+  class, records the backfilled count in `schema_migrations`, and leaves workload refusals at 0.
+- A fence's recorded workload name, checks and commands are editable in place. `PATCH
+  /api/fences/<id>` accepts only `name`, `start_command`, `stop_command`, `gone_check`,
+  `healthy_check` and `reason` (plus the audit `actor`), refuses every placement field by name
+  (nodes, workload label, kind, purpose, release state), and rejects an empty or non-string value.
+  The hold, node set, workload kind and fence reason stay put, so a production serve's stale
+  workload identity is corrected without a delete/recreate window in which its nodes become
+  placeable. Each edit appends an `edit` row to the append-only `fence_audit_log` (schema v27
+  rebuilds it with `lease_id` and a `detail` carrying the changed field names and their before/after
+  values) and a `fence.edited` event. New sparkrun workload records derive their `gone_check` and
+  `healthy_check` when blank: a fixed-string match on the recipe.s trailing `<name>.yaml` path
+  component (status prints recipe paths, not `@registry/name`; a bare `@registry`
+  prefix matched any arm), with gone as the positive form of health — exit 0 only when
+  `sparkrun status` succeeded and the recipe is absent, so an unreadable sweep is never "gone".
+  `GET /api/fences` and `GET /api/fences/<id>` read fences without going through `GET /api/fleet`;
+  the Fleet page's per-fence form and `autofactory fleet fence-edit <id> [--name …] [--start-command
+  …] [--stop-command …] [--gone-check …] [--healthy-check …] --reason …` write the same route, and
+  a save redirects to the refreshed page with the new values and a plain status line.
+- A Discovery card can request one bounded agent review. The card's button, `autofactory review
+  <item-id>` or `POST /api/items/<id>/review` claims the card and spends one `discovery_review` turn
+  ($0.50 / 600 s, `@task`) that may read, grep, find and search the web but never write. The verdict
+  either retires the card in the same step with a cited reason or rewrites exactly `rationale`,
+  `existing_recipe` and `why_not_duplicate` under guards (non-empty rationale, prose hygiene scan, at
+  most one scanned live arm, the two fields consistent) in one CAS write that audits before and after
+  on the item's event stream. A failure leaves the card untouched and counts, and at three it says
+  decide manually. A claim TTL of the time cap plus five minutes makes one click one turn, and the
+  orphan sweep skips review runs. Manual only: no schedule, and no re-review on edit.
+- A Discovery card can supersede the recipe it replaces. The card may carry `spec.supersedes`
+  (`recipe_path`, `served_model_name`, `why`); `discovery_screen.validate_supersede` validates it at
+  creation against nine refusal codes (`malformed`, `missing_reason`, `wrong_card_kind`, `same_path`,
+  `missing_recipe`, `retired_only`, `no_served_id`, `served_mismatch`, `claimed_elsewhere`), stores a
+  refused link as `spec.supersede_refused` and lands the card unlinked, and a validated link is the
+  only override of an `already_published` screen rejection. Pre-Production re-asserts the authored
+  recipe's served id before a boot is spent and refuses a re-pin or maintenance card naming another
+  arm's file. On ship, Inclusion validates the whole swap and lands one commit: the new recipe, the
+  old file in `attic/<lane>/` with a manifest entry, the removed root README row and lane footnote,
+  and the old arm's mods and Dockerfiles that no other tracked file names. The `supersede` decision
+  class (`autonomy.py`) is off by default.
+- The Budget page graph tracks spend over time instead of repeating the header projection. A
+  selectable range (hour, day, week, month, quarter, year) renders a dense bar series from the
+  new `GET /api/spend/history?range=…` and reloads on a plain link, no JS. The series is backed
+  by the derived `spend_rollups` table (schema v26: one absolute row per day/week/month bucket
+  holding spend, reserved owner-gate cost, turn count and item count) seeded by an idempotent
+  migration backfill and refreshed by the seeded `spend-rollups` scheduled task (300 s). Closed
+  buckets come from one indexed rollup read; the open bucket and the 24-hour range are bounded
+  raw reads, and a missing closed bucket falls back to one grouped raw pass. `stage_runs` stays
+  the raw ledger (rollups are never authoritative) and raw rows are kept for audit. The header
+  band keeps its projection line.
+- A paused queue deploys itself. The seeded `self-deploy` scheduled task (300 s interval, on by
+  default under `[scheduler.self_deploy]`) runs the deployed checkout's `autofactory-deploy
+  --apply` when the scheduler is paused and `deploy-pending.json` is pending, with the drain, backup,
+  restart and verification left in that script. The child runs in a transient systemd scope so the
+  restart it performs does not kill it, and its output is captured under
+  `<state_dir>/logs/self-deploy/`. It is bounded: one attempt per head per `retry_after_s` (default
+  900) and at most `max_attempts_per_head` (default 3), after which the row records a
+  `self_deploy_failed` event naming the head and the deploy's last lines. A live
+  `deploy-in-progress.json` blocks it; a killed window's dead-pid marker does not. A pause the deploy
+  did not create stays in force. The Scheduled row shows the last check, last attempt, the outcome
+  (`updated <old>-><new>`, `refused: …`, `failed: …`) and the deployed head; a landed deploy is
+  recorded by the next daemon start, because the restart kills the task that started it.
+- Mechanical merge repairs share one card per failure class. A blocked check is
+  classified (`pr_body`, `stated_counts`, `lint`, `hygiene`, a `rebase_clean`
+  conflict, else `other`); batchable classes join an unstarted backlog repair
+  card up to `[scheduler.repair_batch] batch_size` (default 4, `enabled` default
+  true) instead of one card per PR. The card names its class and members, the
+  authoring turn does one commit and push per branch with its own evidence, a
+  member needing judgement is dropped with a reason and its own card, and the
+  card closes `done` when every member is fixed, dropped or skipped. A batch
+  member's landing never retires the card working the others. `enabled = false`
+  keeps the per-PR cards exactly as before.
 - The PR reconcile pass keeps GitHub's merge queue full instead of landing one PR per merge-lane
   slot. Every open factory PR that is green, mergeable, non-draft and whose owner is done is
   enqueued in the same pass with `gh pr merge --merge --auto`, bounded by the free slots of
@@ -21,6 +134,15 @@ named in `AGENTS.md`; PATCH releases do not.
   `merge_group_seconds` and `drain_minutes`, the PR board shows each row's queue state, and
   `scheduler.merge_queue_fill` (default on) switches the pass off. Fail-closed: no readable rules,
   queue membership or required `gate` check means nothing is armed.
+- An operator can delegate a scheduler resume. `autofactory scheduler resume --grant --instruction
+  "<text>"` mints a single-use grant (default 12 h, `[scheduler.resume_grant] ttl_s`), prints the
+  token once and leaves the queue paused; an agent spends it with
+  `POST /api/scheduler/resume {"intent": "<token>"}` or `scheduler resume --intent "<token>"`. The
+  grant records the operator, instruction, `grant_id` and expiry; `scheduler.resumed` names the
+  consuming actor plus the operator and instruction, never the raw token. Expired and reused grants
+  are refused as `scheduler.resume_refused_intent_expired` and
+  `scheduler.resume_refused_intent_used`; missing or unknown tokens keep
+  `scheduler.resume_refused_missing_intent`.
 - The `watch` worker decides. On an acting pass (`watch run --apply`, or the board's run-now with
   `apply`), each repairable finding gets one bounded `omp` turn that may pick the finding's one
   allowed repair or decline; the repair still checks its own precondition, a decline or a refused
@@ -40,7 +162,7 @@ named in `AGENTS.md`; PATCH releases do not.
   the daemon does.
 - Three inert configuration notices join the watch pass. `role_default_fallback` leaves one
   standing warning per missing role setting — a stream row while any of its steps falls through,
-  then one per streamless step (seven on a fresh install, each naming the generic default, and none
+  then one per streamless step (eight on a fresh install, each naming the generic default, and none
   for a step inheriting a configured stream); `role_default_missing` is informational for a worker
   that resolves to no slot at all; `stage_budgets_unconfigured` is informational while no
   `[omp.stages.<name>]` budget is written. None of the three is ever repaired, escalated, or
@@ -254,10 +376,61 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Changed
 
+- The daemon's `deploy-check` runs every ten minutes instead of hourly, on its own worker. A watch
+  pass that overran its 300 s timeout held the single shared worker and delayed the check that
+  detects a merged fix from 04:44 to 05:26 on 2026-12-14; a row still at the old 3600 s seed
+  migrates once at startup, and any other interval is the operator's and is left alone.
+- A re-pin ships itself under the owner's rule, with no per-card approval step. The `repin` class
+  ships on by default; `repin.decide` approves a resolved pin whose own receipts prove a healthy
+  boot on the new pin, a quality cell inside its band and a same-window paired cell inside the
+  item's tolerance, and every other outcome is now terminal: the gate resolves `REJECTED` with
+  `details.repin.refusal = {code, detail}`, the note names the code, and the card retires when the
+  gate is its last blocker. Inheritance is gone — no card boots another card's pin: cards on one
+  pin each promote and each run their own ABBA pair, a card left at `inclusion_assessment` with a
+  `spec.repin.group` and no receipt is requeued to `fit_assessment` once by
+  `repin_ingest.requeue_unmeasured`, and `link_pin_mismatch` no longer exists. Pre-Production
+  stages the pin as a workspace-only `zz-<stem>-retest.yaml` probe (recorded as `spec.retest`),
+  the boot and the receipt follow the probe while the receipt names the shipped path, and the
+  ship PR edits the shipped recipe's pin line only. `levels.retest.per_item` (default 1, `0`
+  allowed) replaces `RETEST_CAP` and bounds a card's own boots; a spent allowance refuses
+  `retest_budget_spent`. A refused pin's census key is kept, so it never re-lands.
+- A re-pin can declare the CVEs its pin patches and have them verified. `metadata.security.cves`
+  is carried onto the card by census check H (no fetch); `security.py::verify` resolves each CVE
+  against GitHub advisories (`cvss.score`) and the CISA KEV catalog with a 24-hour,
+  source-and-field-stamped cache beside `factory.db`, and only verified evidence widens the
+  regression band — `2 + (cvss - 7)` at CVSS >= 7.0, 5 more for a KEV hit, ceiling 15%, base 5%
+  otherwise. A declared CVE with no resolved advisory refuses `missing_security_evidence`, and a
+  recorded band above the recomputed policy band refuses `security_tolerance_exceeded`. A shipped
+  security-tolerated regression writes `metadata.security` (with `evidence[]` and `regression`)
+  and a `## Security re-pins` bullet in the lane README.
+- The merge-repair cap is optional and no longer shipped. `scheduler-limits.json` may omit
+  `merge_repair` or set it to `null` for unlimited (the fresh-install default), a positive integer
+  still caps repair starts with skip reason `at_repair_limit`, and `0` still stops them so an older
+  daemon reading the file keeps its meaning. Negative values are refused naming the key.
+  `GET /api/scheduler/limits` reports `merge_repair: null` plus an explicit `repair_cap:
+  "unlimited"`, and the caps screen says "unlimited" in words. Budgets and the other caps remain
+  the only limits on repair work.
+- The merge-lane cap is optional and no longer shipped. `merge_lane_cap` (in `[scheduler]` or as a
+  live `scheduler-limits.json` key) may be absent or `null` for unlimited (the fresh-install
+  default), a positive integer still caps merge jobs with skip reason `at_merge_lane_limit`, and
+  `0` stays refused because it has no stop meaning for merges. Negative values are refused naming
+  the key. `GET /api/scheduler/limits` reports `merge_lane_cap` plus an explicit `merge_lane:
+  "unlimited"`, and the caps screen says "unlimited" in words.
 - The board receipts page hides receipts whose item is drained (dismissed or
   retired) by default and states the count with an include link
   (`?include_drained=1`). `GET /api/receipts` gained an optional
   `include_drained`; with the param absent its payload is unchanged.
+- An agent stage run's live log shows the whole conversation, not just tool calls. Each `omp`
+  event is rendered with its kind — `assistant:`, `thinking:` (marked as thinking), `tool:`,
+  `result:` (bounded with an explicit `[truncated N bytes]` marker), `error:`, `notice:`,
+  `usage:` (per-turn tokens and cost), the child's `stderr:`, and any unknown event type as
+  `event:<type>:` with its payload — and a stage run is framed by a `runner: factory start`
+  line (stage, item, run id, model, prompt size, limits) and a `runner: factory end` line (exit
+  code, duration, turns, tokens, cost). The transcript keeps every byte, so the truncation
+  markers never lose evidence. A stage run's DB progress events stop at 512 KiB with one event
+  naming the transcript, and the log panel states when it shows only a file's tail. `tools/
+  run-log-view.py --log <transcript>` renders the same kinds with `--kind`, `--no-thinking`
+  and `--results` filters; a plain `run.log` view is unchanged.
 
 ### Fixed
 
@@ -266,6 +439,69 @@ named in `AGENTS.md`; PATCH releases do not.
   assessment and the ship gate's evidence block now treat a group as linked only when it names a
   measurement owner, so a solo owner boots and measures normally while a genuinely linked card
   still waits for its owner and still refuses a drifted pin by name.
+- An `omp` stage prompt rides on the child's stdin instead of argv. The discovery sweep's census
+  injection outgrew `ARG_MAX`, so every sweep died `exec_error` with `[Errno 7] Argument list too
+  long` before omp started; a 2 MB prompt now reaches the turn byte-identically and only flags ride
+  in the argv.
+- A deploy window now owns its fence, its record and its deadline. The drain and the post-restart
+  audit count dispatches, not handler-spawned turns: a `run_kind='watch'` decision turn neither
+  holds the drain nor aborts the window, and the audit names it as a non-fatal note. A
+  post-restart audit failure records the activated head and restores the pause state it found
+  instead of leaving `deploy-state.json` on the old head with the scheduler paused. A deploy-check
+  that lands while the window is live refuses and leaves the marker untouched, and `self-deploy`
+  treats a pending revision as pending even with no marker. A paused factory or an overrun watch
+  pass spawns no decision turn: the handler checks a fresh pause read and its own deadline before
+  each turn.
+- The `self-deploy` task updates an idle factory, not only a paused one. With a pending marker
+  raised it refused forever unless a person paused the scheduler, while the marker itself kept
+  dispatch halted — so an idle factory never deployed. It now runs `autofactory-deploy --apply`
+  when the scheduler is paused or when no stage run is live (the script's drain predicate:
+  `running`/`triage` status, or an `interrupted` run without its finish stamp); live work refuses
+  with the run ids named and is retried on the next tick. No pending marker is `in_sync` rather
+  than a refusal, and the task still never pauses or resumes the scheduler.
+- A sparkrun fence whose workload identity is a registry recipe now proves it stopped from
+  evidence instead of failing in the reaper. `stop_workload` resolves what the fence protects
+  from its recorded stop/start commands (the commands that actually act on the workload; the
+  `name` field can drift) and leaves a bare task id on the exact-id path unchanged. A recipe is
+  matched against the `sparkrun.recipe` label the containers carry and against `sparkrun status
+  --json`'s `meta.recipe`, by exact `@registry/name` or the trailing `<name>.yaml` component, so
+  no other arm in the lane can match. No match on every fence node is observed stopped; an
+  unprobeable node, an unreadable status, or a survivor still refuses and names it. A name that
+  resolves by no rule fails with the fence id and the name before any stop runs, and a raised
+  lifecycle step is recorded on the gap (last_error, one failed audit row, attempt counted) with
+  an opening step leaving `opening`, so a gap that cannot open is visible in its own state.
+- Every operator-facing fence path now produces an operator-class hold. `tools/fleet-fence.py
+  fence` on a human's terminal mints and sends the same single-use 120 s
+  `X-Autofactory-Operator` token `autofactory fleet fence` spends; a piped or agent session, or a
+  non-loopback endpoint whose database is not the daemon's, sends none and stays agent-class. The
+  fleet page and the CLI help now state that operator-class records intent, not authority: any
+  same-UID process can post to the loopback API, so it is not a security boundary.
+- The Discovery card's Reject button posts to its own item endpoint again. The buttons are named
+  `action`, so `form.action` resolved to a `RadioNodeList` and the board received
+  `POST /board/discovery/[object RadioNodeList]`; the card's script now reads a server-rendered
+  `data-action` attribute and the plain form action stays the no-JS fallback. A board request whose
+  path carries `[object ` is refused with a 400 naming the button that sent it.
+- One answer to "is an update pending". `deploy.update_pending()` is the comparison `deploy check`
+  already made, now also used by `deploy update` (which no longer refuses while `origin/main` is
+  ahead of the recorded head just because the hourly marker is absent; `--dry-run` prints the
+  deployed/main pair), by `GET /api/status`'s new `update_pending` key, by the health banner, the web
+  badge and the queue viewer. The remote tip is cached in `<state_dir>/deploy-remote-main.json`, so
+  the request path reads the cache and never shells out to git; a failed lookup returns
+  `pending: false, source: "none"` with a reason and a 15 s bound instead of raising. The marker is
+  a secondary hint only when the revision comparison cannot run.
+- A blocked merge job no longer starves the queue once its PR is healthy. A job blocked by the
+  merge worker's arm window ("was not merged within 30 minutes of queue-arming") with no repair
+  card and a live PR that is `CLEAN`/`BEHIND`, `MERGEABLE` and green classifies as `queue`
+  (`stale_merge_block`) so the fill re-arms it; a repair card holds the branch only while its turn
+  is running, so a merely queued card no longer keeps a clean PR out of the queue
+  (`repair_not_running`). The arm window itself no longer blocks a queue-mode arm: at the
+  configured depth the queue's drain exceeds 30 minutes and the block was not repairable, so the
+  timeout now applies to auto-mode arms only.
+- A grouped re-pin owner that carries `{"pin", "members"}` and no owner measures itself:
+  `perf.run_perf_stage` and `repin.evidence` dispatch on `repin.is_linked` instead of a non-empty
+  group block, so an owner card boots its own ABBA pair and its ship gate records that receipt
+  rather than refusing with `link_pin_mismatch` against an empty owner id. The corrected reader
+  takes effect at the next daemon start.
 - Health no longer counts queued `discovery` holding-stage cards as starved or as waiting for
   capacity: the stage is never dispatched, so those items are listed separately as not yet admitted
   (`not_yet_admitted_items`, `queue.not_yet_admitted_depth`, and the `/api/status` health count).
@@ -833,6 +1069,15 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- The watch ladder no longer kills a healthy boot in its pre-container window. Absence is death
+  only for a run whose container was actually seen: a `found` scan or a heartbeat frame with the
+  container up records the first sighting (`seen_at`, persisted on the run's `watch.container_scan`
+  event, read back by the next pass), and both absence rules — two consecutive absent scans and a
+  heartbeat `ctr=absent` — wait for it. A run never seen is `unknown` (no finding) and, past
+  `[watch] absence_grace_s` (default 900 s) of running, a `never_appeared` warn finding an operator
+  reads, never a critical and never a repair. The scan's node list now keeps the heartbeat frame's
+  own lease order instead of sorting it, so an ordered or partial rank set can no longer swap
+  node↔rank and fake an absence.
 - A support item that recorded a deploy wait under one build is no longer
   stranded after that deploy: each wait carries the build identity (`git
   HEAD`), startup clears every wait whose build differs from the running one

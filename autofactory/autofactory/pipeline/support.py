@@ -48,12 +48,20 @@ from autofactory.models import (
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
 from autofactory.pipeline.merge import (
+    ensure_merge_fix_item,
+    is_batch_repair,
     linked_pr_number,
+    merge_fix,
     pr_input_state,
     probe_pr_state,
+    repair_batch_effectiveness,
+    repair_batch_members,
+    repair_class,
     repair_effectiveness,
+    repair_member_numbers,
     repair_supersession,
     run_merge_stage,
+    set_repair_member_outcome,
 )
 from autofactory.watchdog import read_node_mem_avail_gib
 from autofactory.workspace import (
@@ -540,6 +548,39 @@ def _support_state(item: Item) -> dict[str, Any]:
     return dict(support) if isinstance(support, dict) else {}
 
 
+def _repair_batch_context(
+    item: Item, cfg: FactoryConfig, *, probe: bool
+) -> dict[str, Any]:
+    """The batch's class and members for the stage input; live PR state when verifying."""
+    members: list[dict[str, Any]] = []
+    for member in repair_batch_members(item):
+        entry = {
+            key: member.get(key)
+            for key in (
+                "pr_number",
+                "pr_url",
+                "head_branch",
+                "head_sha",
+                "outcome",
+                "reason",
+                "evidence",
+                "card_id",
+            )
+        }
+        if probe:
+            number = int(member.get("pr_number") or 0)
+            state = pr_input_state(probe_pr_state(cfg, number)) if number > 0 else None
+            entry.update(
+                {
+                    "state": str((state or {}).get("state") or ""),
+                    "live_head": str((state or {}).get("head_sha") or ""),
+                    "check_verdict": str((state or {}).get("check_verdict") or ""),
+                }
+            )
+        members.append(entry)
+    return {"class": repair_class(item), "members": members}
+
+
 def _support_spec(item: Item, updates: dict[str, Any]) -> dict[str, Any]:
     support = _support_state(item)
     support.update(updates)
@@ -586,8 +627,11 @@ def _open_owner_card(
     *,
     details: dict[str, Any],
     actor: str,
-) -> Gate:
+) -> Gate | None:
     """Open an owner card, or merge the need into the item's one open owner card.
+
+    ``None`` means creation-time autonomy resolved the need: the item advanced
+    (or holds a recorded decision) and no card exists to merge into.
 
     Every card asks one short sentence naming the concrete spend; the rationale
     goes to ``why`` and operational instructions never appear as owner text.
@@ -1367,7 +1411,7 @@ def _loop_gate(
     actor: str,
     limit_runs: int,
     limit_usd: float,
-) -> Gate:
+) -> Gate | None:
     spent = sum(float(run.cost_usd) for run in runs)
     summary = (
         f"Support episode bound reached for {item.title}: "
@@ -1377,27 +1421,16 @@ def _loop_gate(
         "The support episode hit its run/cost bound without finishing. "
         "Retry with a narrower plan, park it, or retire it."
     )
-    return gates.open_technical_escalation(
+    gates.self_repair_item(
         db,
-        item.id,
-        GateType.FAILURE_TRIAGE,
-        summary,
-        details={
-            "stage": item.stage.value,
-            "origin": "support_agent",
-            "decision_kind": "loop",
-            "question": question,
-            "stage_runs": len(runs),
-            "stage_run_limit": limit_runs,
-            "cost_usd": round(spent, 6),
-            "cost_limit_usd": limit_usd,
-        },
-        agent_reason=summary,
-        question=question,
-        options=["retry with a narrower plan", "park it", "retire it"],
-        tier_history=[{"tier": 3, "state": "escalated", "kind": "loop", "at": utc_now_iso()}],
+        item,
+        f"{summary} {question}",
         actor=actor,
+        instruction=question,
+        park=True,
     )
+    rows = db.list_gates(item_id=item.id)
+    return rows[-1] if rows else None
 
 
 def _owner_ask_fields(escalation: dict[str, Any]) -> dict[str, Any]:
@@ -1423,7 +1456,7 @@ def _gate_for_escalation(
     actor: str,
     extra: dict[str, Any] | None = None,
 ) -> Gate | None:
-    """Owner gate for a real license/spend/access boundary; a technical escalation otherwise."""
+    """Owner gate for a real boundary; a technical failure self-repairs on the item."""
     kind = str(escalation.get("kind") or "").strip().lower()
     question = str(escalation.get("question") or "").strip()
     if _is_deploy_escalation(escalation):
@@ -1499,18 +1532,15 @@ def _gate_for_escalation(
         return _open_owner_card(
             db, item, gate_type, summary, details=details, actor=actor
         )
-    return gates.open_technical_escalation(
+    gate = gates.open_technical_gate(
         db,
-        item.id,
+        item,
         GateType.FAILURE_TRIAGE,
         summary,
         details=details,
-        agent_reason=evidence,
-        question=question,
-        options=options,
-        tier_history=[{"tier": 3, "state": "escalated", "kind": kind, "at": utc_now_iso()}],
         actor=actor,
     )
+    return gate
 
 
 def _workspace_for(
@@ -1937,6 +1967,140 @@ def _recipe_min_nodes(root: Path, rel: str) -> int:
         return 1
 
 
+def _dropped_repair_card(
+    db: FactoryDB,
+    item: Item,
+    member: dict[str, Any],
+    result: dict[str, Any],
+    *,
+    actor: str,
+) -> str:
+    """A member that needs judgement gets its own card, never a forced fix."""
+    number = int(member.get("pr_number") or 0)
+    klass = str(merge_fix(item).get("repair_class") or "other")
+    reason = str(result.get("reason") or "")
+    return ensure_merge_fix_item(
+        db,
+        item,
+        {
+            "pr_number": number,
+            "pr_url": str(member.get("pr_url") or ""),
+            "merge_item_id": str(member.get("merge_item_id") or ""),
+            "head_branch": str(member.get("head_branch") or ""),
+            "head_sha": str(member.get("head_sha") or ""),
+        },
+        title=f"Repair PR #{number} ({klass})",
+        output=reason,
+        actor=actor,
+        reason=reason,
+        batch=None,
+        force_new=True,
+    )
+
+
+def _apply_authoring_batch(
+    db: FactoryDB,
+    item: Item,
+    payload: dict[str, Any],
+    *,
+    actor: str,
+    run_id: str = "",
+) -> SupportStageResult:
+    """Apply one batch repair turn: one commit and push per member branch.
+
+    The turn does its own git work, so the daemon commits nothing here. Every
+    member must carry an outcome: fixed (with evidence), dropped (with a reason
+    and its own card) or skipped (already merged). The card closes after
+    verifying proves each member.
+    """
+    if payload.get("requires"):
+        raise SupportStageError("a repair batch takes no requires entries")
+    spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+    batch = dict(spec.get("merge_fix_batch") or {})
+    members = [dict(m) for m in batch.get("members") or [] if isinstance(m, dict)]
+    expected = {int(member.get("pr_number") or 0) for member in members}
+    reported = {int(m["pr_number"]): m for m in payload.get("members") or []}
+    if set(reported) != expected:
+        raise SupportStageError(
+            "authoring payload members must name exactly the batch's PRs: "
+            + ", ".join(f"#{number}" for number in sorted(expected))
+        )
+    for member in members:
+        number = int(member.get("pr_number") or 0)
+        result = reported[number]
+        outcome = str(result["outcome"])
+        card_id = ""
+        if outcome == "dropped":
+            card_id = _dropped_repair_card(db, item, member, result, actor=actor)
+            db.append_event(
+                "item",
+                item.id,
+                "item.repair_member_dropped",
+                actor=actor,
+                payload={
+                    "pr_number": number,
+                    "reason": str(result.get("reason") or ""),
+                    "card_id": card_id,
+                },
+            )
+        spec = set_repair_member_outcome(
+            spec,
+            number,
+            outcome,
+            reason=str(result.get("reason") or ""),
+            evidence=str(result.get("evidence") or ""),
+            commit_sha=str(result.get("commit_sha") or ""),
+            card_id=card_id,
+        )
+    recorded = [
+        dict(member)
+        for member in (spec.get("merge_fix_batch") or {}).get("members") or []
+        if isinstance(member, dict)
+    ]
+    support = dict(spec.get("support") or {})
+    artifacts = dict(support.get("artifacts") or {})
+    artifacts.update(
+        {
+            "summary": str(payload.get("summary") or ""),
+            "authored_at": utc_now_iso(),
+            "run": run_id,
+            "members": [
+                {
+                    key: member.get(key)
+                    for key in (
+                        "pr_number",
+                        "outcome",
+                        "reason",
+                        "evidence",
+                        "commit_sha",
+                        "card_id",
+                    )
+                }
+                for member in recorded
+            ],
+        }
+    )
+    support["artifacts"] = artifacts
+    spec["support"] = support
+    updated = db.transition_item(
+        item.id,
+        to_stage=Stage.VERIFYING,
+        to_status=ItemStatus.QUEUED,
+        expected_stage=item.stage,
+        expected_status=ItemStatus.RUNNING,
+        expected_version=item.version,
+        updates={
+            "retry_count": 0,
+            "last_error_sig": "",
+            "next_retry_at": 0.0,
+            "spec": spec,
+        },
+        actor=actor,
+        reason=f"repair batch authored {len(members)} PRs: {payload['reason']}"[:300],
+    )
+    return SupportStageResult(ok=True, item=updated)
+
+
 def _apply_authoring(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -1949,6 +2113,8 @@ def _apply_authoring(
 ) -> SupportStageResult:
     if ws is None:
         raise SupportStageError("authoring requires an isolated workspace")
+    if is_batch_repair(item):
+        return _apply_authoring_batch(db, item, payload, actor=actor, run_id=run_id)
     root = ws.path.resolve()
     for rel in payload["paths"]:
         target = (root / rel).resolve()
@@ -2371,21 +2537,28 @@ def _apply_verifying(
     if verdict == "pass":
         spec_now = item.spec if isinstance(item.spec, dict) else {}
         if isinstance(spec_now.get("merge_fix"), dict):
-            # The PR may have closed during this very turn; re-resolve before
-            # asking whether the repair was effective.
-            superseded = repair_supersession(item, cfg)
-            if superseded is not None:
-                retired = _retire_superseded_repair(db, item, superseded, actor=actor)
-                return SupportStageResult(
-                    ok=True,
-                    item=retired,
-                    error_class="repair_superseded",
-                    detail=_repair_supersession_detail(superseded),
-                    exec_status="superseded",
+            if is_batch_repair(item):
+                # Every member is proved separately: fixed-and-pushed, dropped
+                # with its own card, or skipped because it already landed.
+                effective, repair_reason, repair_evidence = repair_batch_effectiveness(
+                    item, cfg, db=db
                 )
-            effective, repair_reason, repair_evidence = repair_effectiveness(
-                item, cfg, pr_state=pr_state
-            )
+            else:
+                # The PR may have closed during this very turn; re-resolve
+                # before asking whether the repair was effective.
+                superseded = repair_supersession(item, cfg)
+                if superseded is not None:
+                    retired = _retire_superseded_repair(db, item, superseded, actor=actor)
+                    return SupportStageResult(
+                        ok=True,
+                        item=retired,
+                        error_class="repair_superseded",
+                        detail=_repair_supersession_detail(superseded),
+                        exec_status="superseded",
+                    )
+                effective, repair_reason, repair_evidence = repair_effectiveness(
+                    item, cfg, pr_state=pr_state
+                )
             if not effective:
                 return SupportStageResult(
                     ok=False,
@@ -3053,6 +3226,14 @@ def _run_support_boot_leg(
             logs_url=logs_url,
         )
         exec_res = executor.execute(req)
+        if exec_res.log_channel_error:
+            db.append_event(
+                "stage_run",
+                run.id,
+                "stage_run.log_channel_missing",
+                actor=actor,
+                payload={"run_id": exec_res.run_id, "error": exec_res.log_channel_error},
+            )
     except Exception as exc:
         tb = traceback.format_exc()
         db.finish_stage_run(
@@ -3437,10 +3618,15 @@ def run_support_stage(
     # One read of the linked PR feeds the verifying input and the repair
     # effectiveness guard; the agent and the daemon never probe the same PR
     # twice. An unreadable PR stays absent from the input and fails the guard
-    # closed instead of passing on a guess.
+    # closed instead of passing on a guess. A batch card probes each member.
     pr_view: dict[str, Any] | None = None
     pr_state: dict[str, Any] | None = None
-    if item.stage is Stage.VERIFYING:
+    repair_batch_context = (
+        _repair_batch_context(item, cfg, probe=item.stage is Stage.VERIFYING)
+        if is_batch_repair(item)
+        else None
+    )
+    if item.stage is Stage.VERIFYING and repair_batch_context is None:
         pr_number = linked_pr_number(item)
         if pr_number > 0:
             pr_view = probe_pr_state(cfg, pr_number)
@@ -3449,9 +3635,13 @@ def run_support_stage(
     # A repair card's verifying turn exists only to prove a fix landed on an
     # open PR. Resolve the PR's fate before any turn or boot: a closed or
     # merged PR makes the card moot, and `repair_effectiveness` must never be
-    # asked about a non-open PR.
+    # asked about a non-open PR. A batch card is judged member by member.
     fix_spec = item.spec if isinstance(item.spec, dict) else {}
-    if item.stage is Stage.VERIFYING and isinstance(fix_spec.get("merge_fix"), dict):
+    if (
+        item.stage is Stage.VERIFYING
+        and isinstance(fix_spec.get("merge_fix"), dict)
+        and repair_batch_context is None
+    ):
         view = pr_view
         if view is not None:
             superseded = repair_supersession(item, cfg, prober=lambda number: view)
@@ -3614,6 +3804,8 @@ def run_support_stage(
     }
     if item.stage in {Stage.AUTHORING, Stage.VERIFYING}:
         context["stage_runs"] = _recent_runs(db, item.id, exclude_run_id=run.id)
+    if repair_batch_context is not None:
+        context["repair_batch"] = repair_batch_context
     if pr_state is not None:
         context["pr"] = pr_state
     if delegation:
@@ -3747,6 +3939,7 @@ def run_support_stage(
             transcript_dir=transcript_dir,
             run_id=attempt_run_id,
             prompt_vars={"factory.api_url": factory_api_url},
+            item_id=item.id,
             on_output=stage_run_progress(db, run),
         )
         cost_usd += float(omp_res.cost_usd)

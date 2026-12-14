@@ -84,6 +84,12 @@ class _Handler(BaseHTTPRequestHandler):
         state["actors"].append(payload.get("actor"))
         state["reasons"].append(payload.get("reason"))
         if self.path == "/api/scheduler/pause":
+            if state.get("state_dir") is not None:
+                marker = Path(state["state_dir"]) / "deploy-in-progress.json"
+                state["marker_at_pause"] = (
+                    json.loads(marker.read_text(encoding="utf-8"))
+                    if marker.exists() else None
+                )
             state["paused"] = True
             state["pauses"] += 1
             state["last_change"] = {
@@ -112,6 +118,7 @@ class StubAPI:
             "paused": False, "head": head, "pauses": 0, "resumes": 0,
             "pause_event": threading.Event(),
             "last_change": None, "actors": [], "reasons": [],
+            "state_dir": None, "marker_at_pause": None,
             "tasks": [{
                 "name": "deploy-check", "enabled": True,
                 "next_run_at": time.time() + 3600,
@@ -178,18 +185,25 @@ class DeployFixture:
         db.execute("insert into schema_migrations values (?)", (schema,))
         db.execute(
             "create table if not exists stage_runs "
-            "(id text, item_id text, stage text, status text, started_at text)"
+            "(id text, item_id text, stage text, status text, started_at text, run_kind text)"
         )
         db.commit()
         db.close()
 
-    def add_run(self, run_id: str, *, offset_s: int = 30, status: str = "running") -> None:
+    def add_run(
+        self,
+        run_id: str,
+        *,
+        offset_s: int = 30,
+        status: str = "running",
+        run_kind: str = "stage",
+    ) -> None:
         when = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + offset_s))
         when = when + ".000000Z"
         db = sqlite3.connect(self.state / "factory.db")
         db.execute(
-            "insert into stage_runs values (?, 'item-x', 'verifying', ?, ?)",
-            (run_id, status, when),
+            "insert into stage_runs values (?, 'item-x', 'verifying', ?, ?, ?)",
+            (run_id, status, when, run_kind),
         )
         db.commit()
         db.close()
@@ -279,6 +293,12 @@ class DeployScriptTests(unittest.TestCase):
             "PASS: self-check lock-change-sync-order: "
             "pause drain fast-forward sync restart verify record-state resume",
             "PASS: self-check fence-breach-aborts-before-restart: pause",
+            "PASS: self-check post-restart-audit-records-and-resumes: "
+            "pause drain fast-forward restart record-state resume",
+            "PASS: self-check post-restart-audit-prior-paused: "
+            "pause drain fast-forward restart record-state",
+            "PASS: self-check post-restart-audit-no-resume: "
+            "pause drain fast-forward restart record-state",
         ):
             self.assertIn(line, proc.stdout)
 
@@ -301,12 +321,24 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_apply_restarts_only_after_a_fence_effective_zero(self) -> None:
         self.fx.init_state()
+        old = self.fx.head()
         new = self.fx.advance(lock=None)
         api = StubAPI(head=new)
+        api.state["state_dir"] = self.fx.state
         self.addCleanup(api.close)
         log = Path(self._tmp.name) / "systemctl.log"
         proc = self.fx.run("--apply", env=self._apply_env(api, log))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        marker = api.state["marker_at_pause"]
+        self.assertIsNotNone(marker, "the pause was posted without an in-progress marker")
+        self.assertEqual((marker["from_sha"], marker["to_sha"]), (old, new))
+        self.assertEqual(marker["drain_bound_s"], 30)
+        self.assertGreater(marker["pid"], 0)
+        self.assertTrue(marker["fence_at"])
+        self.assertFalse(
+            (self.fx.state / "deploy-in-progress.json").exists(),
+            "the in-progress marker survived a completed window",
+        )
         self.assertIn("drain: 0 live stage runs on two consecutive polls, fence proven", proc.stdout)
         self.assertIn("PASS:", proc.stdout)
         self.assertIn("timer=next@", proc.stdout)
@@ -574,7 +606,7 @@ class DeployScriptTests(unittest.TestCase):
         api = StubAPI(head=new)
         self.addCleanup(api.close)
         log = Path(self._tmp.name) / "systemctl.log"
-        self.fx.add_run("triage-live-1", offset_s=-60, status="triage")
+        self.fx.add_run("triage-live-1", offset_s=-60, status="triage", run_kind="triage")
         proc = self.fx.run(
             "--apply",
             env=dict(self._apply_env(api, log), AUTOFACTORY_DEPLOY_DRAIN_SECONDS="5"),
@@ -596,7 +628,7 @@ class DeployScriptTests(unittest.TestCase):
         def spawn() -> None:
             api.state["pause_event"].wait(timeout=10)
             time.sleep(1.0)
-            self.fx.add_run("triage-race-1", offset_s=30, status="triage")
+            self.fx.add_run("triage-race-1", offset_s=30, status="triage", run_kind="triage")
 
         thread = threading.Thread(target=spawn, daemon=True)
         thread.start()
@@ -605,6 +637,141 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("fence breach: run=triage-race-1", proc.stdout)
         self.assertFalse(log.exists(), "restarted over a triage turn that started after the pause")
+
+    def test_a_live_watch_turn_does_not_hold_the_drain(self) -> None:
+        """A watch decision turn holds no item transition; the drain ignores it."""
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        self.fx.add_run("watch-live-1", offset_s=-60, run_kind="watch")
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("drain: 0 live stage runs on two consecutive polls, fence proven", proc.stdout)
+        self.assertIn("PASS:", proc.stdout)
+        self.assertIn("restart autofactory-logs.service autofactory.service",
+                      log.read_text(encoding="utf-8"))
+        self.assertEqual(api.state["resumes"], 1)
+
+    def test_live_stage_and_triage_runs_still_hold_the_drain(self) -> None:
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        self.fx.add_run("stage-live-1", offset_s=-60)
+        self.fx.add_run("triage-live-2", offset_s=-60, status="triage", run_kind="triage")
+        proc = self.fx.run(
+            "--apply",
+            env=dict(self._apply_env(api, log), AUTOFACTORY_DEPLOY_DRAIN_SECONDS="5"),
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("2 stage run(s) still live at the 5s drain bound", proc.stdout)
+        self.assertFalse(log.exists(), "restarted over live dispatch work")
+        self.assertEqual(api.state["resumes"], 0)
+
+    def test_a_watch_decision_turn_after_the_fence_is_not_a_breach(self) -> None:
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc_env = self._apply_env(api, log)
+        proc_env["AUTOFACTORY_DEPLOY_SETTLE_SECONDS"] = "4"
+
+        def spawn() -> None:
+            api.state["pause_event"].wait(timeout=10)
+            time.sleep(1.0)  # inside the poll-then-restart window
+            self.fx.add_run("watch-race-1", offset_s=30, run_kind="watch")
+
+        thread = threading.Thread(target=spawn, daemon=True)
+        thread.start()
+        proc = self.fx.run("--apply", env=proc_env)
+        thread.join(timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("fence breach: run=watch-race-1", proc.stdout)
+        self.assertIn(
+            "note: 1 watch decision turn(s) started after the pause (not a dispatch breach)",
+            proc.stdout,
+        )
+        self.assertIn("PASS:", proc.stdout)
+        self.assertIn("restart", log.read_text(encoding="utf-8"))
+        self.assertEqual(api.state["resumes"], 1)
+
+    def _restart_writes_a_stage_run(self, api: StubAPI, log: Path) -> dict[str, str]:
+        """A systemctl stub that logs, and on restart inserts a post-pause stage run."""
+        stub_dir = Path(self._tmp.name) / "bin"
+        stub_dir.mkdir(exist_ok=True)
+        stub = stub_dir / "systemctl"
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            'printf \'%s\\n\' "$*" >> "$SYSTEMCTL_LOG"\n'
+            'case "$*" in\n'
+            "  *restart*)\n"
+            '    python3 - "$FACTORY_DB" <<\'PY\'\n'
+            "import sqlite3, sys, time\n"
+            'when = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 30))\n'
+            'db = sqlite3.connect(sys.argv[1])\n'
+            'db.execute("insert into stage_runs values (?, \'item-x\', \'verifying\', '
+            "'running', ?, 'stage')\", (\"run-post-1\", when + \".000000Z\"))\n"
+            "db.commit()\n"
+            "PY\n"
+            "    ;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        return {
+            "PATH": f"{stub_dir}:{os.environ['PATH']}",
+            "SYSTEMCTL_LOG": str(log),
+            "FACTORY_DB": str(self.fx.state / "factory.db"),
+            "AUTOFACTORY_DEPLOY_API": f"{api.base}/api",
+            "AUTOFACTORY_DEPLOY_HEALTH_URL": f"{api.base}/api/health",
+        }
+
+    def test_a_post_restart_audit_breach_records_the_head_and_resumes(self) -> None:
+        """The 05:36 window: the restart landed, the audit failed, nothing recorded."""
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        pending = self.fx.state / "deploy-pending.json"
+        pending.write_text(
+            json.dumps({"deployed_head": "a" * 40, "main_head": new,
+                        "detected_at": "2026-12-14T05:00:00.000000Z"}),
+            encoding="utf-8",
+        )
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._restart_writes_a_stage_run(api, log))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("fence breach: run=run-post-1", proc.stdout)
+        self.assertIn(
+            f"warning: post-restart audit failed after {new[:12]} went live; "
+            "recording the activated head and restoring the pause state found",
+            proc.stdout,
+        )
+        self.assertNotIn("PASS:", proc.stdout)
+        state = json.loads((self.fx.state / "deploy-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["deployed_head"], new)
+        self.assertFalse(pending.exists(), "the abort left the pending marker behind")
+        self.assertEqual(api.state["resumes"], 1)
+        self.assertFalse(api.state["paused"], "the aborted window left the scheduler paused")
+
+    def test_a_post_restart_audit_breach_keeps_a_prior_pause(self) -> None:
+        self.fx.init_state()
+        reason = "operator hold"
+        self._prior_pause("tui", reason)
+        new = self.fx.advance(lock=None)
+        api = self._paused_api(new, "tui", reason)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._restart_writes_a_stage_run(api, log))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("fence breach: run=run-post-1", proc.stdout)
+        state = json.loads((self.fx.state / "deploy-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["deployed_head"], new)
+        self.assertEqual(api.state["resumes"], 0, "lifted a pause the deploy did not set")
+        self.assertTrue(api.state["paused"])
 
     def test_apply_aborts_when_a_run_starts_after_the_fence(self) -> None:
         self.fx.init_state()
@@ -631,6 +798,10 @@ class DeployScriptTests(unittest.TestCase):
         self.assertFalse(log.exists(), "the restart ran despite the fence breach")
         self.assertEqual(api.state["pauses"], 1)
         self.assertEqual(api.state["resumes"], 0, "resumed after an aborted apply")
+        self.assertFalse(
+            (self.fx.state / "deploy-in-progress.json").exists(),
+            "an aborted window left its in-progress marker behind",
+        )
 
 
 if __name__ == "__main__":

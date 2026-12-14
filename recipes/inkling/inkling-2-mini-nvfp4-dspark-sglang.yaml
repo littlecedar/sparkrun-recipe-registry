@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: thinkingmachines/Inkling-2-Mini
-model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
+model_revision: fcd43a4241eb71e9f56f5f4d4bb125438cc613d9
 # SGLang supports Inkling-2-Mini on `main` only (landed as sgl-project/sglang#51926);
 # there is no release carrying it, so this is the vendor's prebuilt day-0 image.
 container: lmsysorg/sglang:inkling-2-mini@sha256:bc811ac7ac68c6fca116a49750baca817b8613a30abface8a347682b55d132e3

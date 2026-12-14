@@ -61,7 +61,7 @@ sweep = _load_sweep()
 
 ACCEPT_DEFAULT = "tools/recipe-updates-accepted.json"
 SWEEP_ACCEPT_DEFAULT = "tools/refresh-sweep-accepted.json"
-CHECKS = ("A", "B", "C", "D", "E", "F", "G")
+CHECKS = ("A", "B", "C", "D", "E", "F", "G", "H")
 SEVERITY_ORDER = {"high": 0, "normal": 1, "low": 2}
 STALE_AFTER_DAYS = 30
 RUN = "ran"
@@ -342,9 +342,8 @@ def _row_findings(report: dict[str, Any], plan: dict[str, tuple[str, str]],
 
 
 def check_a_container_tag_drift(ctx: dict[str, Any], *_: Any) -> dict[str, Any]:
-    """A: a container tag resolving to a new digest, a floating or a dead tag."""
+    """A: a floating or dead container tag; a newer release is report-only."""
     plan = {
-        sweep.CONTAINER_NEWER_RELEASE: ("high", "pin"),
         sweep.CONTAINER_FLOATING: ("normal", "pin"),
         sweep.CONTAINER_TAG_RETIRED: ("low", "pin"),
         sweep.CONTAINER_UNRESOLVABLE: ("normal", "pin"),
@@ -358,10 +357,9 @@ def check_a_container_tag_drift(ctx: dict[str, Any], *_: Any) -> dict[str, Any]:
 
 
 def check_b_model_revision_drift(ctx: dict[str, Any], *_: Any) -> dict[str, Any]:
-    """B: a model pin behind its Hub head; docs-only changes stay low."""
+    """B: a model pin behind its Hub head; a docs-only change is report-only."""
     plan = {
         sweep.MODEL_STALE_WEIGHTS: ("high", "pin"),
-        sweep.MODEL_STALE_DOCS: ("low", "pin"),
         sweep.MODEL_UNPINNED: ("normal", "pin"),
         sweep.MODEL_UNRESOLVABLE: ("normal", "pin"),
     }
@@ -687,6 +685,77 @@ def check_g_measured_staleness(ctx: dict[str, Any], prior: list[dict[str, Any]] 
             "coverage": {"state": RUN, "detail": detail}}
 
 
+def _declared_cves(text: str) -> list[str]:
+    """The CVE ids a recipe declares under ``metadata.security.cves`` (no YAML parser)."""
+    lines = text.splitlines()
+    start = next(
+        (i for i, line in enumerate(lines) if re.match(r"^metadata:\s*(#.*)?$", line)),
+        None,
+    )
+    if start is None:
+        return []
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if lines[i] and not lines[i][0].isspace():
+            end = i
+            break
+    block = lines[start + 1 : end]
+    for index, line in enumerate(block):
+        match = re.match(r"^(\s+)security:\s*(#.*)?$", line)
+        if not match:
+            continue
+        indent = len(match.group(1))
+        for cursor in range(index + 1, len(block)):
+            child = block[cursor]
+            if not child.strip() or child.lstrip().startswith("#"):
+                continue
+            if len(child) - len(child.lstrip()) <= indent:
+                break
+            cves_match = re.match(r"^\s*cves:\s*(.*)$", child)
+            if not cves_match:
+                continue
+            inline = cves_match.group(1).strip()
+            if inline.startswith("[") and inline.endswith("]"):
+                return [part.strip().strip("'\"") for part in inline[1:-1].split(",") if part.strip()]
+            key_indent = len(child) - len(child.lstrip())
+            cves: list[str] = []
+            for entry in block[cursor + 1 :]:
+                if not entry.strip():
+                    continue
+                if len(entry) - len(entry.lstrip()) <= key_indent:
+                    break
+                item = re.match(r"^\s*-\s*(\S+)\s*$", entry)
+                if item:
+                    cves.append(item.group(1).strip("'\""))
+            return cves
+        return []
+    return []
+
+
+def check_h_security_declaration(ctx: dict[str, Any], findings: list[dict[str, Any]] | None = None,
+                                 *_: Any) -> dict[str, Any]:
+    """H: carry each recipe's declared CVE patch onto its findings; never fetches.
+
+    The carried declaration widens a re-pin's security band; it never creates a
+    trigger. Only a feed-supplied ``security_trigger`` may propose one.
+    """
+    declared: dict[str, list[str]] = {}
+    for path in sorted(ctx["recipes"]):
+        cves = _declared_cves(_read(ctx["root"], path))
+        if cves:
+            declared[path] = cves
+    carried = 0
+    for finding in findings or []:
+        cves = declared.get(str(finding["recipe_path"]))
+        if cves:
+            finding["security"] = {"cves": cves}
+            carried += 1
+    return {"check": "H", "findings": [], "suppressed": [],
+            "coverage": {"state": RUN,
+                         "detail": f"{len(declared)} recipe(s) declare CVEs; "
+                                   f"{carried} finding(s) carry the declaration"}}
+
+
 CHECK_FUNCTIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "A": check_a_container_tag_drift,
     "B": check_b_model_revision_drift,
@@ -695,6 +764,7 @@ CHECK_FUNCTIONS: dict[str, Callable[..., dict[str, Any]]] = {
     "E": check_e_deprecated_upstream,
     "F": check_f_recipe_lint_drift,
     "G": check_g_measured_staleness,
+    "H": check_h_security_declaration,
 }
 
 
@@ -749,7 +819,7 @@ def run(argv: list[str] | None = None, *, fetch: Callable[..., Any] | None = Non
                 if check not in only:
                     continue
                 result = (CHECK_FUNCTIONS[check](ctx, findings)
-                          if check == "G" else CHECK_FUNCTIONS[check](ctx))
+                          if check in ("G", "H") else CHECK_FUNCTIONS[check](ctx))
                 coverage[check] = result["coverage"]
                 findings.extend(result["findings"])
                 suppressed.extend(result["suppressed"])
@@ -810,7 +880,7 @@ def run(argv: list[str] | None = None, *, fetch: Callable[..., Any] | None = Non
 def summary(report: dict[str, Any]) -> str:
     totals = report["totals"]
     lines = [f"recipe updates: {totals['findings']} finding(s), "
-             f"{totals['suppressed']} suppressed, {totals['checks_ran']}/7 checks ran"
+             f"{totals['suppressed']} suppressed, {totals['checks_ran']}/{len(CHECKS)} checks ran"
              + (", DRY RUN" if report["dry_run"] else "")
              + f", exit {report['exit_code']}"]
     for check in CHECKS:

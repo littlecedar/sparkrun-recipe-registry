@@ -13,6 +13,7 @@ import contextlib
 import http.server
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -696,6 +697,72 @@ class LogFilterIsNotAServe(unittest.TestCase):
                              "the control must drop the skip the guard exists for")
 
 
+class ProbeScansProc(unittest.TestCase):
+    """2026-12-11 decision lane: the image has no `pgrep`, so the pid probe read every
+    healthy serve as gone and each leg burned its full readiness ceiling. The probe scans
+    `/proc` itself, and a scan that cannot run is `unknown` -- never `gone`."""
+
+    PATTERN = "dsgb10_rank|vllm"
+
+    @staticmethod
+    def _tree(cmdlines):
+        root = Path(tempfile.mkdtemp())
+        for pid, cmd in cmdlines.items():
+            (root / pid).mkdir()
+            (root / pid / "cmdline").write_bytes(cmd)
+        return root
+
+    def _run(self, root):
+        res = subprocess.run(
+            ["sh", "-s"],
+            input=bw.probe_script(self.PATTERN),
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PROC_ROOT": str(root)},
+            timeout=30,
+        )
+        return res.stdout
+
+    def test_a_matching_cmdline_is_found(self):
+        out = self._run(
+            self._tree({"7": b"sleep\x005\n", "4242": b"python3\x00-m\x00vllm\x00serve\x00"})
+        )
+        self.assertIn("PID 4242", out)
+        self.assertNotIn("PID 7", out)
+        self.assertIn("SCAN ok", out)
+
+    def test_a_tree_with_no_match_reports_gone(self):
+        out = self._run(self._tree({"7": b"sleep\x005\n"}))
+        self.assertIn("SCAN ok", out)
+        self.assertNotIn("PID ", out)
+
+    def test_a_scan_that_cannot_run_reports_unknown(self):
+        out = self._run(Path(tempfile.mkdtemp()) / "missing")
+        self.assertIn("SCAN err", out)
+        self.assertNotIn("PID ", out)
+
+    def test_scan_err_is_unknown_not_gone(self):
+        body = "SCAN err\nLOGSIZE 5\nMEM 0\nFATAL \n"
+        with mock.patch.object(
+            bw.subprocess, "run",
+            return_value=mock.Mock(stdout=body, stderr="", returncode=0),
+        ):
+            alive, _io, logsize, _mem, _fatal = bw.serve_state("n1", "ctr", self.PATTERN)
+        self.assertIsNone(alive, "a failed scan must read as unknown")
+        self.assertEqual(logsize, 5, "a failed scan still proves the container ran the probe")
+
+    def test_an_answering_endpoint_wins_over_an_unknown_pid(self):
+        rc, calls, log = _drive(
+            [(None, None, 0, None, None)] * 3, endpoint=True, dead_grace="0"
+        )
+        self.assertEqual(rc, 0, log)
+        self.assertIn("verdict=healthy", log, log)
+        self.assertNotIn("verdict=dead", log, log)
+        self.assertFalse(
+            [argv for argv in calls if argv[:2] == ["sparkrun", "stop"]], log
+        )
+
+
 class FingerprintMissIsNotDeath(unittest.TestCase):
     """2026-11-17 (picom, task `58cddf1c62ba6578_f6e2d245df66`): the serve pattern was
     `tensorfold|llama-server|sglang|vllm|python3|python`, which matches neither
@@ -707,13 +774,14 @@ class FingerprintMissIsNotDeath(unittest.TestCase):
     GONE_CONTAINER = (False, None, None, None, None)  # docker says no such container
     UNPROBED = (None, None, None, None, None)
 
-    def test_a_pattern_miss_with_a_reachable_endpoint_holds_at_loading(self):
+    def test_a_pattern_miss_with_a_reachable_endpoint_is_healthy(self):
         rc, calls, log = _drive(
             [self.MISS, self.MISS, self.MISS, self.GONE_CONTAINER],
             endpoint=True, dead_grace="0",
         )
-        self.assertEqual(log.count("verdict=loading"), 3, log)
-        self.assertIn("verdict=healthy", log, "a gone container with an answering endpoint must end")
+        self.assertIn("verdict=healthy", log,
+                      "an answering endpoint must end the boot, never wait the ceiling")
+        self.assertNotIn("verdict=loading", log, log)
         self.assertFalse([argv for argv in calls if argv[:2] == ["sparkrun", "stop"]],
                          "a healthy, answering serve was stopped on a fingerprint miss")
         self.assertEqual(rc, 0)
@@ -732,7 +800,7 @@ class FingerprintMissIsNotDeath(unittest.TestCase):
         self.assertNotIn("verdict=healthy", log, log)
         self.assertNotIn("sparkrun stop", log)
 
-    def test_a_pattern_miss_with_an_answering_surface_holds_then_ends_healthy(self):
+    def test_a_pattern_miss_with_an_answering_surface_ends_healthy_at_once(self):
         key = Path(tempfile.mkdtemp()) / "api-key"
         key.write_text("test-key\n", encoding="utf-8")
         rc, _calls, log = _drive(
@@ -740,8 +808,8 @@ class FingerprintMissIsNotDeath(unittest.TestCase):
             endpoint=_stub_endpoint(self, 200), extra=["--api-key-file", str(key)],
             require_inference=True,
         )
-        self.assertEqual(log.count("verdict=loading"), 2, log)
         self.assertIn("verdict=healthy", log, log)
+        self.assertNotIn("verdict=loading", log, log)
         self.assertEqual(rc, 0)
 
     def test_401_from_the_model_path_is_an_answering_server(self):
@@ -784,12 +852,17 @@ class FingerprintMissIsNotDeath(unittest.TestCase):
 
     def test_control_the_pre_fix_rule_killed_the_miss(self):
         """Negative control: the pre-fix `decide` returned healthy for a miss only because the
-        endpoint was 200; with the keyed 401 it stayed dead_candidate and reaped."""
+        endpoint was 200; with the keyed 401 it stayed dead_candidate and reaped.
+
+        An answering endpoint is proof of a live server, so a pattern miss (or a pid tool
+        missing from the image) can no longer hold it at `loading`: that was the
+        2026-12-11 decision-leg defect, where every leg waited out its readiness ceiling.
+        """
         pre_fix = lambda endpoint_ok, pid_alive, n, seen_alive=False, fatal=None: (  # noqa: E731
             "healthy" if endpoint_ok else ("loading" if pid_alive else "dead_candidate"))
         self.assertEqual(pre_fix(False, False, 2), "dead_candidate")
-        self.assertEqual(bw.decide(False, False, 2, container_up=True), "dead_candidate")
-        self.assertEqual(bw.decide(True, False, 5, container_up=True), "loading")
+        self.assertEqual(bw.decide(False, False, 2), "dead_candidate")
+        self.assertEqual(bw.decide(True, False, 5), "healthy")
         self.assertEqual(pre_fix(True, False, 5), "healthy")
 
     def test_control_a_never_reaping_rule_loses_the_keep_alive_guard(self):
@@ -797,13 +870,12 @@ class FingerprintMissIsNotDeath(unittest.TestCase):
         nothing answering would never reap a keep-alive around a dead child."""
         over_broad = lambda endpoint_ok, pid_alive, n, seen_alive=False, fatal=None, container_up=None: (  # noqa: E731
             "loading" if (pid_alive is False and container_up) else
-            bw.decide(endpoint_ok, pid_alive, n, seen_alive=seen_alive, fatal=fatal,
-                      container_up=container_up))
+            bw.decide(endpoint_ok, pid_alive, n, seen_alive=seen_alive, fatal=fatal))
         mutated = over_broad(False, False, 2, container_up=True)
         self.assertEqual(mutated, "loading")
         self.assertFalse(bw.should_stop(mutated, dead_grace=0, dead_for=0),
                          "the over-broad rule would never reap the keep-alive")
-        real = bw.decide(False, False, 2, container_up=True)
+        real = bw.decide(False, False, 2)
         self.assertEqual(real, "dead_candidate")
         self.assertTrue(bw.should_stop(real, dead_grace=0, dead_for=0),
                         "the real rule must still reap when nothing answers")

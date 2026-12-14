@@ -1,0 +1,1625 @@
+{
+  "engine": {
+    "repo": "littlecedar/aneda",
+    "ref": "9c474a0ad70735c94f996c6464dc72934ede8821",
+    "image": "ghcr.io/littlecedar/aneda@sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6",
+    "version": "2.1.3"
+  },
+  "options": [
+    {
+      "name": "--max-ctx",
+      "kind": "cli",
+      "default": "65536",
+      "source": "src/engine/server/main.cpp:274",
+      "scope": "lane"
+    },
+    {
+      "name": "--slots",
+      "kind": "cli",
+      "default": "1",
+      "source": "src/engine/server/main.cpp:297",
+      "scope": "lane"
+    },
+    {
+      "name": "--big-slots",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:298",
+      "scope": "lane"
+    },
+    {
+      "name": "--small-ctx",
+      "kind": "cli",
+      "default": "0 (max_ctx / 8)",
+      "source": "src/engine/server/main.cpp:299",
+      "scope": "lane"
+    },
+    {
+      "name": "--slice",
+      "kind": "cli",
+      "default": "64",
+      "source": "src/engine/server/main.cpp:304",
+      "scope": "lane"
+    },
+    {
+      "name": "--slot",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:297",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--draft-head4",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:307",
+      "scope": "lane"
+    },
+    {
+      "name": "--draft-markov8",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:307",
+      "scope": "lane"
+    },
+    {
+      "name": "--draft-fp8",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:307",
+      "scope": "lane"
+    },
+    {
+      "name": "--draft-bf16",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:307",
+      "scope": "lane"
+    },
+    {
+      "name": "--spec",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:307",
+      "scope": "lane"
+    },
+    {
+      "name": "--no-spec",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:307",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--spec-drafts",
+      "kind": "cli",
+      "default": "-1 (draft_rows, 5)",
+      "source": "src/engine/server/main.cpp:310",
+      "scope": "lane"
+    },
+    {
+      "name": "--spec-thresh",
+      "kind": "cli",
+      "default": "-1",
+      "source": "src/engine/server/main.cpp:311",
+      "scope": "lane"
+    },
+    {
+      "name": "--spec-cost",
+      "kind": "cli",
+      "default": "19.4,3.6,3.3",
+      "source": "src/engine/server/main.cpp:312",
+      "scope": "lane"
+    },
+    {
+      "name": "--spec-gate",
+      "kind": "cli",
+      "default": "kGateThresh",
+      "source": "src/engine/server/main.cpp:313",
+      "scope": "lane"
+    },
+    {
+      "name": "--spec-row-ms",
+      "kind": "cli",
+      "default": "21.10,25.38,29.26,32.76,35.61,38.70,41.70,44.70",
+      "source": "src/engine/server/main.cpp:314",
+      "scope": "lane"
+    },
+    {
+      "name": "--draft-weights",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:309",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_BUDGET",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/server/cmd.cpp:855",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_DRAFT1",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/spec.cu:53",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_WIDE",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/spec.cu:35",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_WIDE_COST",
+      "kind": "env",
+      "default": "26,2.1,56,1.6",
+      "source": "src/engine/model/spec.cu:1482",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_HEAD4_C1",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/spec.cu:727",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_CERT",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/model.cu:1410",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_CF_ALPHA",
+      "kind": "env",
+      "default": "1.0",
+      "source": "src/engine/server/cmd.cpp:227",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_CF_MLP",
+      "kind": "env",
+      "default": "unset",
+      "source": "src/engine/model/spec.cu:820",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_DRAFT_MAX",
+      "kind": "env",
+      "default": "5",
+      "source": "src/engine/dspark/dspark.h:32",
+      "scope": "lane",
+      "parser": "src/engine/dspark/dspark.cu:718"
+    },
+    {
+      "name": "DSGB10_DRAFT_DYN",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/spec.cu:1024",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_GATE_SEP",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/impl.h:176",
+      "scope": "lane",
+      "parser": "src/engine/model/model.cu:244"
+    },
+    {
+      "name": "DSGB10_PF_TUNE",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/kernels/prefill.cu:1637",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_L2PF",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/kernels/l2pf.cu:410",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_EXACT_SOLO",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/model.cu:71",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_NORM_EXACT",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/model.cu:165",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_WIDE_EXACT",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/model.cu:145",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_WIDE_EXACT_MT",
+      "kind": "env",
+      "default": "1",
+      "source": "src/engine/model/model.cu:155",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_OEA",
+      "kind": "launcher",
+      "default": "(empty)",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:419",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_OEA",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/kernels/moe.cu:1983",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_OEA_SOLO",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/model.cu:179",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_WIDE_OEA",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/model.cu:969",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_COPY",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/server/copy.h:54",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_ROWS",
+      "kind": "env",
+      "default": "16",
+      "source": "src/engine/server/copy.h:55",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_SHARED",
+      "kind": "env",
+      "default": "c.rows (COPY_ROWS)",
+      "source": "src/engine/server/copy.h:58",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_MATCH",
+      "kind": "env",
+      "default": "8",
+      "source": "src/engine/server/copy.h:60",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_N0",
+      "kind": "env",
+      "default": "15",
+      "source": "src/engine/server/copy.h:61",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_RESET",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/server/copy.h:62",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_MODE",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/server/copy.h:63",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_ENTER",
+      "kind": "env",
+      "default": "16",
+      "source": "src/engine/server/copy.h:64",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_EXIT",
+      "kind": "env",
+      "default": "24",
+      "source": "src/engine/server/copy.h:65",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_BACKOFF",
+      "kind": "env",
+      "default": "1",
+      "source": "src/engine/server/copy.h:67",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_MINTOK",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/server/copy.h:68",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_SW",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/server/copy.h:69",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_DELTA",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/server/copy.h:70",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_COPY_LOG",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/server/copy.h:66",
+      "scope": "lane"
+    },
+    {
+      "name": "--disk-gib",
+      "kind": "cli",
+      "default": "32",
+      "source": "src/engine/server/main.cpp:292",
+      "scope": "lane"
+    },
+    {
+      "name": "--disk-dir",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:293",
+      "scope": "lane"
+    },
+    {
+      "name": "--disk-tag",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:294",
+      "scope": "lane"
+    },
+    {
+      "name": "--keep-gib",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:295",
+      "scope": "lane"
+    },
+    {
+      "name": "--keep-days",
+      "kind": "cli",
+      "default": "7",
+      "source": "src/engine/server/main.cpp:295",
+      "scope": "lane"
+    },
+    {
+      "name": "--snap-every",
+      "kind": "cli",
+      "default": "1024",
+      "source": "src/engine/server/main.cpp:296",
+      "scope": "lane"
+    },
+    {
+      "name": "--session-gib",
+      "kind": "cli",
+      "default": "12",
+      "source": "src/engine/server/main.cpp:291",
+      "scope": "lane"
+    },
+    {
+      "name": "--session-margin-gib",
+      "kind": "cli",
+      "default": "2",
+      "source": "src/engine/server/main.cpp:291",
+      "scope": "lane"
+    },
+    {
+      "name": "--step-timeout",
+      "kind": "cli",
+      "default": "120",
+      "source": "src/engine/server/main.cpp:285",
+      "scope": "lane"
+    },
+    {
+      "name": "--ring-cap",
+      "kind": "cli",
+      "default": "4u << 20 (4 MiB)",
+      "source": "src/engine/server/main.cpp:306",
+      "scope": "lane"
+    },
+    {
+      "name": "--small-rows",
+      "kind": "cli",
+      "default": "8",
+      "source": "src/engine/server/main.cpp:296",
+      "scope": "lane"
+    },
+    {
+      "name": "--engram-cache-mib",
+      "kind": "cli",
+      "default": "4096",
+      "source": "src/engine/server/main.cpp:285",
+      "scope": "lane"
+    },
+    {
+      "name": "--quiet",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:267",
+      "scope": "lane"
+    },
+    {
+      "name": "--profile",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:268",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--profile-at",
+      "kind": "cli",
+      "default": "-1",
+      "source": "src/engine/server/main.cpp:272",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--profile-from-req",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:273",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--socket",
+      "kind": "cli",
+      "default": "/tmp/dsgb10-engine.sock",
+      "source": "src/engine/server/main.cpp:290",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_RING_DIRECT",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/comm/ring.cpp:454",
+      "scope": "lane"
+    },
+    {
+      "name": "DSGB10_RING_RSBAL",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/comm/ring.cpp:458",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_COMM_STATS",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/comm/ring.cpp:460",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--listen",
+      "kind": "front",
+      "default": "127.0.0.1:18890",
+      "source": "src/frontend/src/main.rs:106",
+      "scope": "lane"
+    },
+    {
+      "name": "--engine-socket",
+      "kind": "front",
+      "default": "DEFAULT_SOCKET (/tmp/dsgb10-engine.sock)",
+      "source": "src/frontend/src/main.rs:166",
+      "scope": "lane"
+    },
+    {
+      "name": "--api-key-file",
+      "kind": "front",
+      "default": "unset",
+      "source": "src/frontend/src/main.rs:118",
+      "scope": "lane"
+    },
+    {
+      "name": "--model-name",
+      "kind": "front",
+      "default": "deepseek-v4.1-flash-uncensored",
+      "source": "src/frontend/src/main.rs:134",
+      "scope": "lane"
+    },
+    {
+      "name": "--steer-model-name",
+      "kind": "front",
+      "default": "unset",
+      "source": "src/frontend/src/main.rs:135",
+      "scope": "lane"
+    },
+    {
+      "name": "--max-tokens",
+      "kind": "front",
+      "default": "32768",
+      "source": "src/frontend/src/main.rs:144",
+      "scope": "lane"
+    },
+    {
+      "name": "--effort",
+      "kind": "front",
+      "default": "75",
+      "source": "src/frontend/src/main.rs:147",
+      "scope": "lane"
+    },
+    {
+      "name": "--encoding",
+      "kind": "front",
+      "default": "v4.1",
+      "source": "src/frontend/src/main.rs:18",
+      "scope": "lane"
+    },
+    {
+      "name": "--thinking",
+      "kind": "front",
+      "default": "off",
+      "source": "src/frontend/src/main.rs:286",
+      "scope": "lane"
+    },
+    {
+      "name": "--no-thinking",
+      "kind": "front",
+      "default": "off",
+      "source": "src/frontend/src/main.rs:286",
+      "scope": "lane"
+    },
+    {
+      "name": "--prediction",
+      "kind": "front",
+      "default": "off",
+      "source": "src/frontend/src/main.rs:145",
+      "scope": "lane"
+    },
+    {
+      "name": "--prediction-max",
+      "kind": "front",
+      "default": "65536",
+      "source": "src/frontend/src/main.rs:146",
+      "scope": "lane"
+    },
+    {
+      "name": "--temperature",
+      "kind": "front",
+      "default": "1.0",
+      "source": "src/frontend/src/main.rs:150",
+      "scope": "lane"
+    },
+    {
+      "name": "--top-p",
+      "kind": "front",
+      "default": "0.95",
+      "source": "src/frontend/src/main.rs:151",
+      "scope": "lane"
+    },
+    {
+      "name": "--no-loop-guard",
+      "kind": "front",
+      "default": "off",
+      "source": "src/frontend/src/main.rs:152",
+      "scope": "lane"
+    },
+    {
+      "name": "--stream-tool-args",
+      "kind": "front",
+      "default": "off",
+      "source": "src/frontend/src/main.rs:160",
+      "scope": "lane"
+    },
+    {
+      "name": "--dump-dir",
+      "kind": "front",
+      "default": "unset",
+      "source": "src/frontend/src/main.rs:154",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--hold-s",
+      "kind": "front",
+      "default": "600",
+      "source": "src/frontend/src/main.rs:155",
+      "scope": "lane"
+    },
+    {
+      "name": "--admin-socket",
+      "kind": "front",
+      "default": "unset",
+      "source": "src/frontend/src/main.rs:162",
+      "scope": "lane"
+    },
+    {
+      "name": "--table-file",
+      "kind": "front",
+      "default": "unset",
+      "source": "src/frontend/src/main.rs:163",
+      "scope": "lane"
+    },
+    {
+      "name": "--table-days",
+      "kind": "front",
+      "default": "7",
+      "source": "src/frontend/src/main.rs:164",
+      "scope": "lane"
+    },
+    {
+      "name": "--vision-addr",
+      "kind": "front",
+      "default": "unset",
+      "source": "src/frontend/src/main.rs:156",
+      "scope": "lane"
+    },
+    {
+      "name": "--max-body-mb",
+      "kind": "front",
+      "default": "DEFAULT_MAX_BODY_BYTES >> 20 (64 MiB)",
+      "source": "src/frontend/src/main.rs:300",
+      "scope": "lane"
+    },
+    {
+      "name": "--max-image-rows",
+      "kind": "front",
+      "default": "DEFAULT_MAX_IMAGE_ROWS (40000)",
+      "source": "src/frontend/src/main.rs:312",
+      "scope": "lane"
+    },
+    {
+      "name": "--max-image-rows-in-flight",
+      "kind": "front",
+      "default": "DEFAULT_MAX_IMAGE_ROWS_IN_FLIGHT (80000)",
+      "source": "src/frontend/src/main.rs:327",
+      "scope": "lane"
+    },
+    {
+      "name": "--stats-interval-s",
+      "kind": "front",
+      "default": "60",
+      "source": "src/frontend/src/main.rs:141",
+      "scope": "lane"
+    },
+    {
+      "name": "--tokenize-threads",
+      "kind": "front",
+      "default": "8",
+      "source": "src/frontend/src/main.rs:153",
+      "scope": "lane"
+    },
+    {
+      "name": "--tokenizer",
+      "kind": "front",
+      "default": "/data/models/DeepSeek-V4.1-Flash-UNCENSORED-FP8/tokenizer.json",
+      "source": "src/frontend/src/main.rs:5",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_NODE_RANK",
+      "kind": "launcher",
+      "default": "required",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:77",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_NODE_HOST",
+      "kind": "launcher",
+      "default": "hostname",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:41",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_RANK_TAILS",
+      "kind": "launcher",
+      "default": "(empty)",
+      "source": "recipes/ds4/mods/aneda-launcher/run.sh:268",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_DEV_A",
+      "kind": "launcher",
+      "default": "sparkrun NCCL_IB_HCA",
+      "source": "recipes/ds4/mods/aneda-launcher/run.sh:178",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_DEV_B",
+      "kind": "launcher",
+      "default": "sparkrun NCCL_IB_HCA",
+      "source": "recipes/ds4/mods/aneda-launcher/run.sh:178",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_FABRIC_A",
+      "kind": "launcher",
+      "default": "derived",
+      "source": "recipes/ds4/mods/aneda-launcher/run.sh:197",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_FABRIC_B",
+      "kind": "launcher",
+      "default": "derived",
+      "source": "recipes/ds4/mods/aneda-launcher/run.sh:199",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_GID_INDEX",
+      "kind": "launcher",
+      "default": "sparkrun NCCL_IB_GID_INDEX or derived",
+      "source": "recipes/ds4/mods/aneda-launcher/run.sh:202",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_RING_DIRECT",
+      "kind": "launcher",
+      "default": "2",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:415",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_ENGINE_ARGS",
+      "kind": "launcher",
+      "default": "launch.sh:418 fallback",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:418",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_AUTH",
+      "kind": "launcher",
+      "default": "0",
+      "source": "recipes/ds4/mods/aneda-launcher/run.sh:291",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_VISION",
+      "kind": "launcher",
+      "default": "1",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:486",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_VISION_PORT",
+      "kind": "launcher",
+      "default": "18950",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:487",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_VISION_CMD",
+      "kind": "launcher",
+      "default": "unset (image encoder)",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:493",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_STREAM_TOOL_ARGS",
+      "kind": "launcher",
+      "default": "1",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:489",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_MAX_TOKENS",
+      "kind": "launcher",
+      "default": "262144",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:568",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_HOLD_S",
+      "kind": "launcher",
+      "default": "600",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:571",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_FRONT_ARGS",
+      "kind": "launcher",
+      "default": "(empty)",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:565",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_MIN_AVAIL_GIB",
+      "kind": "launcher",
+      "default": "100",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:116",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_MIN_DISK_GIB",
+      "kind": "launcher",
+      "default": "150",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:117",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_ENGINE_READY_S",
+      "kind": "launcher",
+      "default": "900",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:122",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_ROOT",
+      "kind": "launcher",
+      "default": "/cache/runtime/aneda",
+      "source": "recipes/ds4/mods/aneda-launcher/run.sh:52",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_CACHE",
+      "kind": "launcher",
+      "default": "HF_HOME or /cache/huggingface",
+      "source": "recipes/ds4/mods/aneda-launcher/run.sh:264",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_IB_SYSFS",
+      "kind": "launcher",
+      "default": "/sys/class/infiniband",
+      "source": "recipes/ds4/mods/aneda-launcher/run.sh:132",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_ENGRAM_READ_BATCH",
+      "kind": "launcher",
+      "default": "1",
+      "source": "recipes/ds4/mods/aneda-launcher/run.sh:223",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_LISTEN_ADDR",
+      "kind": "launcher",
+      "default": "derived",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:554",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_ENCODING",
+      "kind": "launcher",
+      "default": "1017",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:586",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_LOG_MIB",
+      "kind": "launcher",
+      "default": "16",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:162",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_LOG_KEEP",
+      "kind": "launcher",
+      "default": "3",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:163",
+      "scope": "lane"
+    },
+    {
+      "name": "ANEDA_VERIFY",
+      "kind": "launcher",
+      "default": "off",
+      "source": "recipes/ds4/mods/aneda-launcher/launch.sh:329",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "WEIGHTLESS_STEER_PATH",
+      "kind": "env",
+      "default": "unset",
+      "source": "src/engine/server/main.cpp:661",
+      "scope": "lane"
+    },
+    {
+      "name": "WEIGHTLESS_STEER_ALPHA",
+      "kind": "env",
+      "default": "file (0.75 fallback)",
+      "source": "src/engine/server/main.cpp:665",
+      "scope": "lane"
+    },
+    {
+      "name": "WEIGHTLESS_STEER_LAYERS",
+      "kind": "env",
+      "default": "file",
+      "source": "src/engine/server/main.cpp:667",
+      "scope": "lane"
+    },
+    {
+      "name": "WEIGHTLESS_STEER_MODEL",
+      "kind": "env",
+      "default": "unset",
+      "source": "src/engine/server/main.cpp:670",
+      "scope": "lane"
+    },
+    {
+      "name": "WEIGHTLESS_STATS_INTERVAL",
+      "kind": "env",
+      "default": "60",
+      "source": "src/engine/server/serve.h:52",
+      "scope": "lane",
+      "parser": "src/engine/server/main.cpp:813"
+    },
+    {
+      "name": "--rank",
+      "kind": "cli",
+      "default": "-1",
+      "source": "src/engine/server/main.cpp:263",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--fleet",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:262",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--mode",
+      "kind": "cli",
+      "default": "prefill",
+      "source": "src/engine/server/main.cpp:264",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--golden",
+      "kind": "cli",
+      "default": "/data/dsgb10/golden/prose",
+      "source": "src/engine/server/main.cpp:265",
+      "scope": "test"
+    },
+    {
+      "name": "--weights",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:266",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--hashmap",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:266",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--shard1",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:332",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--shard14",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:333",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--inject",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:267",
+      "scope": "test"
+    },
+    {
+      "name": "--inject-sub",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:267",
+      "scope": "test"
+    },
+    {
+      "name": "--no-engram",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:267",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--wave-probe",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:271",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--wave-probe-at",
+      "kind": "cli",
+      "default": "-1",
+      "source": "src/engine/server/main.cpp:271",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--chunk",
+      "kind": "cli",
+      "default": "8",
+      "source": "src/engine/server/main.cpp:274",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--k",
+      "kind": "cli",
+      "default": "1",
+      "source": "src/engine/server/main.cpp:274",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--prompt",
+      "kind": "cli",
+      "default": "-1",
+      "source": "src/engine/server/main.cpp:274",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--limit",
+      "kind": "cli",
+      "default": "-1",
+      "source": "src/engine/server/main.cpp:274",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--gen",
+      "kind": "cli",
+      "default": "96",
+      "source": "src/engine/server/main.cpp:274",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--threads",
+      "kind": "cli",
+      "default": "4",
+      "source": "src/engine/server/main.cpp:274",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--layers",
+      "kind": "cli",
+      "default": "kLayers (40)",
+      "source": "src/engine/server/main.cpp:274",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--first",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:274",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--ctx",
+      "kind": "cli",
+      "default": "1024",
+      "source": "src/engine/server/main.cpp:275",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--steps",
+      "kind": "cli",
+      "default": "64",
+      "source": "src/engine/server/main.cpp:275",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--bench-stride",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:275",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--ks",
+      "kind": "cli",
+      "default": "1",
+      "source": "src/engine/server/main.cpp:276",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--ctxs",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:276",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--bench-groups",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:277",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--no-graphs",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:267",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--onset",
+      "kind": "cli",
+      "default": "-1",
+      "source": "src/engine/server/main.cpp:275",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--per-position",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:267",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--loop",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:269",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--ahead",
+      "kind": "cli",
+      "default": "1",
+      "source": "src/engine/server/main.cpp:270",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--big",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:269",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--graph-sweep",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:269",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--ced",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:269",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--exact",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:269",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--prefill-rows",
+      "kind": "cli",
+      "default": "0 (serve 8192, else 4096)",
+      "source": "src/engine/server/main.cpp:270",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--temp",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:287",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--seed",
+      "kind": "cli",
+      "default": "1",
+      "source": "src/engine/server/main.cpp:289",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--top-p (engine)",
+      "kind": "cli",
+      "default": "1.0",
+      "source": "src/engine/server/main.cpp:287",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--top-k",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:288",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--batch",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:278",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--batch-tf",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:279",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--batch-rows",
+      "kind": "cli",
+      "default": "1",
+      "source": "src/engine/server/main.cpp:280",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--snap-all",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:305",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--bgraph-bodies",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:300",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--bgraph-noif",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:301",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--bgraph-check",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:302",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--tree-probe",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:281",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--tree-sib",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:282",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--seq-list",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:283",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--route-file",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:283",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--props",
+      "kind": "cli",
+      "default": "(empty)",
+      "source": "src/engine/server/main.cpp:283",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--route-every",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:284",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--chain-every",
+      "kind": "cli",
+      "default": "0",
+      "source": "src/engine/server/main.cpp:284",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--head-raw",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:308",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--no-l2pf",
+      "kind": "cli",
+      "default": "off",
+      "source": "src/engine/server/main.cpp:308",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "--setenv",
+      "kind": "cli",
+      "default": "none",
+      "source": "src/engine/server/main.cpp:419",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_LOG_LEVEL",
+      "kind": "env",
+      "default": "kInfo (info)",
+      "source": "src/engine/common/log.h:82",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_CF_TAIL",
+      "kind": "env",
+      "default": "1,0",
+      "source": "src/engine/dspark/dspark.h:354",
+      "scope": "diagnostic",
+      "parser": "src/engine/dspark/dspark.cu:1280"
+    },
+    {
+      "name": "DSGB10_DRAFT1_GEMM",
+      "kind": "env",
+      "default": "on",
+      "source": "src/engine/dspark/dspark.cu:1459",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_WIDE_SH",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/model.cu:100",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_WIDE_S",
+      "kind": "env",
+      "default": "6",
+      "source": "src/engine/server/cmd.cpp:858",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_WIDE_AR",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/model.cu:110",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_AR_BULK",
+      "kind": "env",
+      "default": "kDecodeRows+1 (17,17)",
+      "source": "src/engine/model/model.cu:125",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_WIDE_EXACT_GQ",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/model.cu:149",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_R16_EXACT",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/model.cu:173",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_GSAMPLE",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/model.cu:80",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_FUSED16",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/model.cu:184",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_TF_SESSROWS",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/model.cu:1119",
+      "scope": "test"
+    },
+    {
+      "name": "DSGB10_TF_SOLO",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/model.cu:1241",
+      "scope": "test"
+    },
+    {
+      "name": "DSGB10_TF_DUMP",
+      "kind": "env",
+      "default": "unset",
+      "source": "src/engine/server/main.cpp:1108",
+      "scope": "test"
+    },
+    {
+      "name": "DSGB10_CERT_CHECK",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/model.cu:1437",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_CERT_FORCE",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/model.cu:1439",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_CERT_BSCALE",
+      "kind": "env",
+      "default": "1.0",
+      "source": "src/engine/model/model.cu:1440",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_HEADG",
+      "kind": "env",
+      "default": "on",
+      "source": "src/engine/model/model.cu:1489",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_ROUTE_DUMP",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/model.cu:249",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_FEAT_DUMP",
+      "kind": "env",
+      "default": "unset",
+      "source": "src/engine/model/prefill.cu:220",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_FEAT_RANK",
+      "kind": "env",
+      "default": "3",
+      "source": "src/engine/model/prefill.cu:228",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_PF_RSB",
+      "kind": "env",
+      "default": "kCombRsBlocks,kRsBlocks,kRsBlocks (32,8,8)",
+      "source": "src/engine/model/prefill.cu:522",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_RELAX",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/sample.cu:459",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_RELAX_P",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/sample.cu:455",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_RELAX_THRESH",
+      "kind": "env",
+      "default": "-1",
+      "source": "src/engine/server/cmd.cpp:222",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_STEP_LOG",
+      "kind": "env",
+      "default": "unset",
+      "source": "src/engine/server/cmd.cpp:239",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_MH_DUMP",
+      "kind": "env",
+      "default": "unset",
+      "source": "src/engine/server/cmd.cpp:243",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_MH_RANK",
+      "kind": "env",
+      "default": "3",
+      "source": "src/engine/model/spec.cu:860",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_CERT_LOG",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/server/cmd.cpp:365",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_BITS_LOG",
+      "kind": "env",
+      "default": "unset",
+      "source": "src/engine/server/cmd.cpp:477",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_FORCE_NTOP",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/server/serve.cpp:976",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_REUSE_EXACT",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/server/serve.cpp:412",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_GCOUPLE",
+      "kind": "env",
+      "default": "off",
+      "source": "src/engine/model/spec.cu:836",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_WIDE_SMIN",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/spec.cu:1479",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_CF_DBG",
+      "kind": "env",
+      "default": "0",
+      "source": "src/engine/model/spec.cu:830",
+      "scope": "diagnostic"
+    },
+    {
+      "name": "DSGB10_DRAFT_MAXB",
+      "kind": "env",
+      "default": "5",
+      "source": "src/engine/dspark/dspark.h:32",
+      "scope": "diagnostic",
+      "parser": "src/engine/dspark/dspark.cu:722"
+    }
+  ]
+}

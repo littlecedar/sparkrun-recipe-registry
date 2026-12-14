@@ -14,12 +14,14 @@ from typing import Any, Callable
 import urllib.error
 import urllib.request
 
+from autofactory import repin, repin_ingest
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
 from autofactory.models import (
     Gate,
     GateType,
     Item,
+    ItemKind,
     ItemStatus,
     LicenseStatus,
     RunnerKind,
@@ -266,6 +268,20 @@ def run_fit_stage(
     actor: str = "fit",
 ) -> FitStageResult:
     """Run deterministic HF inspection + bounded ``omp`` Fit analysis and open required gates."""
+    if item.kind is ItemKind.REPIN:
+        # Drift alone never measures: a card without a trigger retires here,
+        # before any turn or boot spends the allowance.
+        code = repin.trigger_error(item)
+        if code:
+            detail = repin.trigger_detail(code)
+            repin_ingest.retire_repin_card(
+                db, item, code=code, detail=detail,
+                note=f"no re-pin proposal: {detail}",
+                trigger=repin.trigger_of(item), actor=actor,
+            )
+            return FitStageResult(
+                ok=True, item=db.get_item(item.id) or item, fit_verdict="no"
+            )
     attempt = item.retry_count + 1
     run_id = db.new_run_id()
     run = db.create_stage_run(
@@ -290,6 +306,8 @@ def run_fit_stage(
         },
         "hf_checkpoint": hf_info.to_dict(),
     }
+    if item.kind is ItemKind.REPIN:
+        context["repin"] = {"pin": repin.pin_of(item), "recipe_path": item.recipe_path}
 
     omp_res = omp.run_stage(
         "fit",
@@ -297,6 +315,7 @@ def run_fit_stage(
         cwd=repo_dir,
         transcript_dir=transcript_dir,
         run_id=run.id,
+        item_id=item.id,
         on_output=stage_run_progress(db, run),
     )
     if not omp_res.ok:
@@ -348,7 +367,8 @@ def run_fit_stage(
     }
 
     fit_verdict = str(payload["fit"])
-    if fit_verdict == "no":
+    resolved_pin = repin.pin_of(item) if item.kind is ItemKind.REPIN else None
+    if fit_verdict == "no" and resolved_pin is None:
         retired = db.transition_item(
             item.id,
             to_stage=Stage.RETIRED,
@@ -359,8 +379,30 @@ def run_fit_stage(
             reason=f"fit_assessment rejected: {payload['rationale'][:160]}",
         )
         return FitStageResult(ok=True, item=retired, fit_verdict="no")
+    if fit_verdict == "no":
+        # A re-pin card is judged on whether its pin resolves; the pre-production
+        # boot, not the Fit verdict, proves the new pin boots.
+        fit_verdict = "conditional"
+        updates["fit"] = {
+            **updates["fit"],
+            "agent_fit": "no",
+            "repin_rule": "resolved_pin",
+        }
 
     updated = db.update_item(item.id, expected_version=item.version, actor=actor, **updates)
+    if item.kind is ItemKind.REPIN:
+        # A verified CVSS>7 security re-pin needs the operator's plain-language
+        # authorization before any boot; the card names the CVE, score and recipe.
+        needed = repin.authorization_needed(db, updated)
+        if needed is not None:
+            gate = repin.open_security_authorization_gate(
+                db, updated, needed[0], needed[1], actor=actor
+            )
+            refreshed = db.get_item(item.id) or updated
+            return FitStageResult(
+                ok=True, item=refreshed, fit_verdict=fit_verdict,
+                opened_gates=(gate,),
+            )
     gates: list[Gate] = []
 
     if updated.model_repo and effective_lic is not LicenseStatus.PERMISSIVE:
@@ -380,7 +422,8 @@ def run_fit_stage(
             actor=actor,
             pause_item=True,
         )
-        gates.append(g_lic)
+        if g_lic is not None:
+            gates.append(g_lic)
 
     g_fit = db.open_gate(
         item.id,
@@ -404,7 +447,8 @@ def run_fit_stage(
         actor=actor,
         pause_item=True,
     )
-    gates.append(g_fit)
+    if g_fit is not None:
+        gates.append(g_fit)
 
     refreshed = db.get_item(item.id) or updated
     return FitStageResult(ok=True, item=refreshed, fit_verdict=fit_verdict, opened_gates=tuple(gates))

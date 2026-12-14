@@ -26,6 +26,9 @@ from autofactory.scheduler import (
 
 COMMIT = "a" * 40
 OTHER = "b" * 40
+ARM_TIMEOUT = (
+    "PR #5 was not merged within 30 minutes of queue-arming; the arm was stopped"
+)
 
 
 def _view(number: int, branch: str, **overrides):
@@ -491,6 +494,63 @@ class ReconcileTests(unittest.TestCase):
         self.assertIsNotNone(repair)
         self.assertEqual(repair.status, ItemStatus.QUEUED)
         self.assertEqual(self.db.get_item("item-merge-pr-3").status, ItemStatus.BLOCKED)
+
+    # -- stale arm-timeout blocks and the repair hold ----------------------
+
+    def test_a_stale_arm_timeout_block_on_a_clean_pr_queues(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        _job(self.db, 5, status="blocked", reason=ARM_TIMEOUT)
+        row = self._row(self._classify([_view(5, "autofactory/owner-5")]), 5)
+        self.assertEqual(row["action"], "queue")
+        self.assertEqual(row["reason"], "stale_merge_block")
+
+    def test_a_stale_arm_timeout_block_with_a_red_check_waits(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        _job(self.db, 5, status="blocked", reason=ARM_TIMEOUT)
+        view = _view(
+            5,
+            "autofactory/owner-5",
+            statusCheckRollup=[
+                {"name": "gate", "status": "COMPLETED", "conclusion": "FAILURE"}
+            ],
+        )
+        row = self._row(self._classify([view]), 5)
+        self.assertEqual(row["action"], "wait")
+        self.assertEqual(row["reason"], "merge_blocked")
+
+    def test_a_stale_arm_timeout_block_with_a_running_repair_stays_repair(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        _job(self.db, 5, status="blocked", reason=ARM_TIMEOUT)
+        _repair(self.db, 5, status="running")
+        row = self._row(self._classify([_view(5, "autofactory/owner-5")]), 5)
+        self.assertEqual(row["action"], "repair")
+        self.assertEqual(row["reason"], "repair_active")
+
+    def test_a_queued_repair_does_not_hold_a_clean_pr(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        _job(
+            self.db,
+            5,
+            status="blocked",
+            reason="rebase onto the current base conflicted; paths: README.md",
+        )
+        _repair(self.db, 5, status="queued")
+        row = self._row(self._classify([_view(5, "autofactory/owner-5")]), 5)
+        self.assertEqual(row["action"], "queue")
+        self.assertEqual(row["reason"], "repair_not_running")
+
+    def test_a_running_repair_holds_a_clean_pr(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        _job(
+            self.db,
+            5,
+            status="blocked",
+            reason="rebase onto the current base conflicted; paths: README.md",
+        )
+        _repair(self.db, 5, status="running")
+        row = self._row(self._classify([_view(5, "autofactory/owner-5")]), 5)
+        self.assertEqual(row["action"], "repair")
+        self.assertEqual(row["reason"], "repair_active")
 
 
 class MergeRequestSourceTests(unittest.TestCase):

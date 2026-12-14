@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from autofactory.config import load_fleet_config
-from autofactory.db import GATE_PASS_CACHE_CAP, SCHEMA_VERSION, FactoryDB
+from autofactory.db import GATE_PASS_CACHE_CAP, SCHEMA_VERSION, FactoryDB, parent_run_id
 from autofactory.gaps import GapValidationError
 from autofactory.models import (
     GapState,
@@ -1791,7 +1791,7 @@ class NegativeControls(FactoryDBTestBase):
             [l.id for l in self.db.list_expired_unreleased_leases(now=600.0)], ["stale-1"]
         )
 
-        # Fence node-30 for production; non-forced removal must fail.
+        # A fence with a booked gap window; non-forced removal must fail.
         fence = self.db.create_lease(
             lease_id="prod-fence",
             holder="operator",
@@ -1799,8 +1799,23 @@ class NegativeControls(FactoryDBTestBase):
             node_ids=["node-30"],
             permanent=True,
             workload="production-gateway",
+            workload_spec={
+                "kind": "container",
+                "name": "gateway",
+                "stop": "docker stop gateway",
+                "gone_check": "docker ps -q -f name=gateway",
+                "start": "docker start gateway",
+                "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+            },
             reason="Serving live traffic",
             now=600.0,
+        )
+        self.db.create_gap(
+            fence_lease_id=fence.id,
+            start_at=4102444800.0,
+            end_at=4102448400.0,
+            reason="nightly window",
+            creator="operator",
         )
         with self.assertRaisesRegex(ConflictError, "already held by fence"):
             self.db.create_lease(
@@ -1825,6 +1840,56 @@ class NegativeControls(FactoryDBTestBase):
                 expires_at=1200.0,
                 now=600.0,
             )
+
+    def test_a_legacy_fence_audit_log_migrates_to_edit_rows(self) -> None:
+        legacy_path = self.root / "legacy-audit" / "factory.db"
+        legacy_path.parent.mkdir(parents=True)
+        raw = sqlite3.connect(str(legacy_path))
+        try:
+            raw.executescript(
+                """
+CREATE TABLE fence_audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  action TEXT NOT NULL CHECK(action IN ('fence','unfence')),
+  actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
+  node_ids_json TEXT NOT NULL,
+  workload TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+  forced INTEGER NOT NULL DEFAULT 0 CHECK(forced IN (0,1))
+);
+INSERT INTO fence_audit_log
+  (id, ts, action, actor, node_ids_json, workload, reason, forced)
+VALUES (1, '2026-12-01T00:00:00Z', 'fence', 'operator', '["node-30"]',
+        'production', 'old fence', 0);
+"""
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        migrated = FactoryDB(legacy_path)
+        migrated.initialize()
+        try:
+            entries = migrated.list_fence_audit_log()
+            self.assertEqual([entry.action.value for entry in entries], ["fence"])
+            self.assertEqual(entries[0].lease_id, "")
+            self.assertEqual(entries[0].detail, {})
+            # The widened CHECK admits the edit action the rebuild introduced.
+            migrated._conn().execute(
+                "INSERT INTO fence_audit_log "
+                "(ts, action, actor, node_ids_json, workload, reason, forced, lease_id) "
+                "VALUES ('2026-12-12T00:00:00Z', 'edit', 'operator', '[]', "
+                "'production', 'amend', 0, 'fence-1')"
+            )
+        finally:
+            migrated.close()
+        raw = sqlite3.connect(str(legacy_path))
+        try:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                raw.execute("UPDATE fence_audit_log SET reason = 'rewritten'")
+        finally:
+            raw.close()
 
     def test_append_only_triggers_block_audit_tampering(self) -> None:
         self._seed_nodes()
@@ -2194,7 +2259,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 23)
+            self.assertEqual(SCHEMA_VERSION, 32)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2526,6 +2591,28 @@ class SupportTitleTests(FactoryDBTestBase):
         )
 
 
+class DelegatedSupportLookupTests(FactoryDBTestBase):
+    def test_finds_the_support_item_delegated_from_a_gate(self) -> None:
+        wanted = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Delegated support: arm",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            spec={"delegation": {"source_gate_id": "gate-1"}},
+        )
+        self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Delegated support: other",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            spec={"delegation": {"source_gate_id": "gate-2"}},
+        )
+        self.assertEqual(self.db.find_delegated_support_item("gate-1").id, wanted.id)
+        self.assertIsNone(self.db.find_delegated_support_item("gate-missing"))
+
+
 class GatePassCacheTests(FactoryDBTestBase):
     """Local-gate pass cache: exact-key hits, passes only, count-capped retention."""
 
@@ -2534,7 +2621,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 23)
+        self.assertEqual(SCHEMA_VERSION, 32)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -2629,7 +2716,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 23)
+            self.assertEqual(SCHEMA_VERSION, 32)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
@@ -2696,7 +2783,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
 
         raw = sqlite3.connect(str(path))
         try:
-            raw.execute("DROP INDEX idx_items_dismissed")
+            raw.execute("DROP INDEX idx_items_board_order")
             raw.execute("ALTER TABLE items DROP COLUMN dismissed_at")
             raw.execute("DELETE FROM schema_migrations WHERE version >= 15")
             raw.commit()
@@ -2708,7 +2795,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 23)
+            self.assertEqual(SCHEMA_VERSION, 32)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
@@ -2719,7 +2806,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
                 str(row["name"])
                 for row in migrated._conn().execute("PRAGMA index_list(items)").fetchall()
             }
-            self.assertIn("idx_items_dismissed", indexes)
+            self.assertIn("idx_items_board_order", indexes)
             kept = migrated.get_item(item.id)
             assert kept is not None
             self.assertEqual((kept.title, kept.dismissed_at), ("Kept across v15", ""))
@@ -2731,7 +2818,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
             migrated.initialize()
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             self.assertIn(
-                "idx_items_dismissed",
+                "idx_items_board_order",
                 {
                     str(row["name"])
                     for row in migrated._conn().execute("PRAGMA index_list(items)").fetchall()
@@ -2741,11 +2828,52 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
             migrated.close()
 
 
+class BoardOrderIndexTests(FactoryDBTestBase):
+    """v31 indexes the board's two hot orderings; neither plan may sort in a temp tree."""
+
+    def test_the_indexes_exist(self) -> None:
+        items = {
+            str(row["name"])
+            for row in self.db._conn().execute("PRAGMA index_list(items)").fetchall()
+        }
+        self.assertIn("idx_items_board_order", items)
+        # The single-column index is a prefix of the composite, so it is gone.
+        self.assertNotIn("idx_items_dismissed", items)
+        gate_indexes = {
+            str(row["name"])
+            for row in self.db._conn().execute("PRAGMA index_list(gates)").fetchall()
+        }
+        self.assertIn("idx_gates_requested", gate_indexes)
+        row = self.db._conn().execute(
+            "SELECT description FROM schema_migrations WHERE version = 31"
+        ).fetchone()
+        self.assertIsNotNone(row)
+
+    def test_the_board_queries_plan_from_the_indexes(self) -> None:
+        plans = {
+            "items": self._plan(
+                "SELECT * FROM items WHERE dismissed_at = '' "
+                "ORDER BY priority_tier ASC, created_at ASC, id ASC"
+            ),
+            "gates": self._plan("SELECT * FROM gates ORDER BY requested_at ASC, id ASC"),
+        }
+        self.assertIn("idx_items_board_order", plans["items"])
+        self.assertIn("idx_gates_requested", plans["gates"])
+        for label, plan in plans.items():
+            self.assertNotIn("TEMP B-TREE", plan, label)
+
+    def _plan(self, sql: str) -> str:
+        return "\n".join(
+            str(row["detail"])
+            for row in self.db._conn().execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+        )
+
+
 class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 23)
+        self.assertEqual(SCHEMA_VERSION, 32)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -2800,7 +2928,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 23)
+            self.assertEqual(SCHEMA_VERSION, 32)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"
@@ -3037,6 +3165,98 @@ class FenceGapSchemaTests(FactoryDBTestBase):
                 expires_at=1500.0,
                 now=700.0,
             )
+
+
+    def test_v29_backfills_a_transport_interrupted_failed_gap_and_counts_it(
+        self,
+    ) -> None:
+        self._fence()
+        transport = self._gap()
+        with self.db.transaction() as c:
+            c.execute(
+                "UPDATE fence_gaps SET state = 'failed', last_retryable = 0, "
+                "start_attempts = 0, last_error = ? WHERE id = ?",
+                (
+                    "sparkrun stop unreadable: ssh transport failure (exit 255)",
+                    transport.id,
+                ),
+            )
+            c.execute(
+                "INSERT INTO fence_gaps (id, fence_lease_id, start_at, end_at, "
+                "reason, creator, created_at, state, last_error, last_retryable, "
+                "start_attempts) "
+                "SELECT ?, fence_lease_id, ?, ?, reason, creator, created_at, "
+                "'failed', ?, 0, 0 FROM fence_gaps WHERE id = ?",
+                (
+                    "gap-refusal",
+                    1800.0,
+                    2400.0,
+                    "node-30: gone check still reports a holder: abc123",
+                    transport.id,
+                ),
+            )
+            c.execute("DELETE FROM schema_migrations WHERE version = 29")
+
+        self.db.close()
+        self.db = FactoryDB(self.db_path)
+        self.db.initialize()
+        rows = {
+            str(row["id"]): row
+            for row in self.db._conn().execute(
+                "SELECT id, last_retryable, start_attempts FROM fence_gaps"
+            ).fetchall()
+        }
+        self.assertEqual(rows[transport.id]["last_retryable"], 1)
+        self.assertEqual(rows[transport.id]["start_attempts"], 0)
+        self.assertEqual(rows["gap-refusal"]["last_retryable"], 0)
+        description = str(
+            self.db._conn()
+            .execute("SELECT description FROM schema_migrations WHERE version = 29")
+            .fetchone()["description"]
+        )
+        self.assertIn("1 transport-interrupted", description)
+
+        self.db.initialize()
+        again = self.db._conn().execute(
+            "SELECT description FROM schema_migrations WHERE version = 29"
+        ).fetchall()
+        self.assertEqual(len(again), 1)
+        self.assertEqual(str(again[0]["description"]), description)
+        self.assertEqual(
+            self.db._conn()
+            .execute(
+                "SELECT last_retryable FROM fence_gaps WHERE id = ?",
+                (transport.id,),
+            )
+            .fetchone()["last_retryable"],
+            1,
+        )
+
+
+class ParentRunIdTests(unittest.TestCase):
+    def test_strips_every_leg_shape_the_factory_mints(self) -> None:
+        cases = {
+            "run-8fcae2b1f3e1": "run-8fcae2b1f3e1",
+            "run-8fcae2b1f3e1-a1": "run-8fcae2b1f3e1",
+            "run-8fcae2b1f3e1-a2": "run-8fcae2b1f3e1",
+            "run-8fcae2b1f3e1-b1": "run-8fcae2b1f3e1",
+            "run-8fcae2b1f3e1-b2": "run-8fcae2b1f3e1",
+            # support retries append -r<turn> to the stage run
+            "run-8fcae2b1f3e1-r2": "run-8fcae2b1f3e1",
+            # resolver turns: -i<iteration>, and a re-run of the re-run item -r<turn>-i<iteration>
+            "item-d2a9cecb2247-i1": "item-d2a9cecb2247",
+            "item-d2a9cecb2247-r2-i1": "item-d2a9cecb2247",
+            "item-d2a9cecb2247-review-3-a1": "item-d2a9cecb2247-review-3",
+            # a hex suffix can read as a leg on its own; it is still an id
+            "run-a61979965754": "run-a61979965754",
+            "run-b12345678901": "run-b12345678901",
+            "item-a61979965754": "item-a61979965754",
+            "run-a61979965754-a1": "run-a61979965754",
+            "": "",
+        }
+        for value, parent in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(parent_run_id(value), parent)
 
 
 if __name__ == "__main__":

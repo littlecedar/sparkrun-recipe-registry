@@ -17,7 +17,8 @@ from autofactory.api import FactoryAPI
 from autofactory.cli import main as cli_main
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
-from autofactory.limits import LimitsStore
+from autofactory.budgets import BudgetStore
+from autofactory.limits import CapsView
 from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from tests.support import FactoryTestServer, make_test_fleet_config
@@ -76,8 +77,8 @@ class CLIParityTests(unittest.TestCase):
         self.sched = FactoryScheduler(
             self.db,
             stage_handlers={stage: lambda _item: None for stage in REQUIRED_PIPELINE_STAGES},
-            limits_store=LimitsStore(
-                Path(self._td.name) / "scheduler-limits.json",
+            caps_view=CapsView(
+                BudgetStore(Path(self._td.name) / "budget.json"),
                 default_global_total=4,
                 default_support_cap=2,
             ),
@@ -86,7 +87,10 @@ class CLIParityTests(unittest.TestCase):
             self.db,
             lease_manager=self.lm,
             scheduler=self.sched,
-            discovery_trigger=lambda focus: {"focus_hint": focus},
+            discovery_trigger=lambda context="", mode="sweep": {
+                "focus_hint": context,
+                "mode": mode,
+            },
         )
         self.srv = FactoryTestServer(self.api).start(background=True)
 
@@ -125,6 +129,38 @@ class CLIParityTests(unittest.TestCase):
         self.assertEqual((rows[0]["actor"], rows[0]["source"]), ("operator", "cli"))
         self.assertTrue(rows[0]["used_at"])
 
+    def test_scheduler_resume_grant_mints_for_an_agent_without_resuming(self) -> None:
+        import json
+        import time
+
+        self.assertEqual(self._run_cli("scheduler", "pause")[0], 0)
+        with mock.patch("autofactory.cli._interactive_terminal", return_value=True):
+            rc, out = self._run_cli(
+                "scheduler",
+                "resume",
+                "--grant",
+                "--instruction",
+                "resume after the roles/fleet batch",
+            )
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.sched.paused)
+        grant = json.loads(out)
+        self.assertTrue(grant["grant_id"])
+        self.assertEqual(grant["instruction"], "resume after the roles/fleet batch")
+        self.assertEqual((grant["actor"], grant["source"]), ("operator", "cli"))
+        self.assertGreater(grant["expires_at"] - time.time(), 11 * 3600)
+        row = self.db._conn().execute(
+            "SELECT actor, source, used_at, grant_id, instruction FROM resume_intents"
+        ).fetchone()
+        self.assertEqual((row["actor"], row["source"]), ("operator", "cli"))
+        self.assertEqual(row["used_at"], "")
+        self.assertEqual(row["grant_id"], grant["grant_id"])
+        self.assertEqual(row["instruction"], "resume after the roles/fleet batch")
+        with mock.patch("autofactory.cli._interactive_terminal", return_value=False):
+            rc, out = self._run_cli("scheduler", "resume", "--intent", grant["token"])
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(self.sched.paused)
+
     def test_cli_error_carries_status_and_plain_detail(self) -> None:
         from autofactory.cli import CLIError, FactoryClient
 
@@ -140,7 +176,7 @@ class CLIParityTests(unittest.TestCase):
         self.assertNotIn("{", ctx.exception.detail)
         self.assertTrue(str(ctx.exception).startswith("HTTP 400: "))
 
-    def test_gates_reclassify_defaults_to_dry_run_then_applies(self) -> None:
+    def test_gates_selfresolve_defaults_to_dry_run_then_applies(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Legacy Strategy Gate",
@@ -150,14 +186,14 @@ class CLIParityTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
-            "legacy strategy gate",
+            "Fit failed: benchmark instrument mismatch",
             details={
                 "origin": "support_agent",
                 "decision_kind": "strategy",
                 "question": "what next?",
             },
         )
-        rc, out = self._run_cli("gates", "reclassify")
+        rc, out = self._run_cli("gates", "selfresolve")
         self.assertEqual(rc, 0)
         report = json.loads(out)
         self.assertTrue(report["dry_run"])
@@ -165,7 +201,7 @@ class CLIParityTests(unittest.TestCase):
         self.assertEqual(report["reclassified"], 0)
         self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
 
-        rc, out = self._run_cli("gates", "reclassify", "--apply")
+        rc, out = self._run_cli("gates", "selfresolve", "--apply")
         self.assertEqual(rc, 0)
         report = json.loads(out)
         self.assertFalse(report["dry_run"])
@@ -243,7 +279,10 @@ class CLIParityTests(unittest.TestCase):
         self.assertEqual(self._run_cli("gates", "approve", gate.id, "--note", "lgtm")[0], 0)
 
         # fleet reserve/release/fence/unfence
-        rc, r_out = self._run_cli("fleet", "reserve", "node-31", "--holder", "cli-op", "--ttl", "600")
+        with mock.patch("autofactory.cli._interactive_terminal", return_value=True):
+            rc, r_out = self._run_cli(
+                "fleet", "reserve", "node-31", "--holder", "cli-op", "--ttl", "600"
+            )
         self.assertEqual(rc, 0)
         lease_id = json.loads(r_out)["lease"]["id"]
         rc, s_out = self._run_cli("fleet", "status")
@@ -253,7 +292,27 @@ class CLIParityTests(unittest.TestCase):
             row for row in status_fleet["reservations"] if row["holder"] == "cli-op"
         ]
         self.assertEqual(cli_reservations[0]["priority_class"], "operator")
+        tokens = self.db._conn().execute(
+            "SELECT actor, source, used_at FROM operator_tokens"
+        ).fetchall()
+        self.assertEqual(len(tokens), 1)
+        self.assertEqual((tokens[0]["actor"], tokens[0]["source"]), ("operator", "cli"))
+        self.assertTrue(tokens[0]["used_at"])
         self.assertEqual(self._run_cli("fleet", "release", lease_id)[0], 0)
+
+        # A piped (agent) session cannot mint operator priority.
+        with mock.patch("autofactory.cli._interactive_terminal", return_value=False):
+            rc, a_out = self._run_cli(
+                "fleet", "reserve", "node-33", "--holder", "piped-op", "--ttl", "600"
+            )
+        self.assertEqual(rc, 0, a_out)
+        self.assertEqual(json.loads(a_out)["reservation"]["priority_class"], "agent")
+        rows = self.db._conn().execute("SELECT origin FROM reservations").fetchall()
+        self.assertEqual([row["origin"] for row in rows], ["operator", "agent"])
+        tokens = self.db._conn().execute(
+            "SELECT token FROM operator_tokens WHERE used_at = ''"
+        ).fetchall()
+        self.assertEqual(tokens, [])
 
         rc, f_out = self._run_cli("fleet", "fence", "node-35", "--workload", "production-x", "--reason", "prod")
         self.assertEqual(rc, 0)
@@ -289,6 +348,28 @@ class CLIParityTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0, spec_out)
         gap_fence = json.loads(spec_out)["fence"]["id"]
+        rc, e_out = self._run_cli(
+            "fleet",
+            "fence-edit",
+            gap_fence,
+            "--name",
+            "@littlecedar/knapcio-tp4",
+            "--start-command",
+            "start-serve --cluster WOPR",
+            "--healthy-check",
+            "sparkrun status | grep -qF -- @littlecedar/knapcio-tp4",
+            "--reason",
+            "correct the recorded workload",
+        )
+        self.assertEqual(rc, 0, e_out)
+        edited = json.loads(e_out)["fence"]["workload_spec"]
+        self.assertEqual(edited["name"], "@littlecedar/knapcio-tp4")
+        self.assertEqual(edited["start"], "start-serve --cluster WOPR")
+        self.assertEqual(
+            edited["healthy_check"],
+            "sparkrun status | grep -qF -- @littlecedar/knapcio-tp4",
+        )
+        self.assertEqual(self.db.get_lease(gap_fence).workload_spec["stop"], "stop-serve")
         anchor = datetime.now(timezone.utc).replace(hour=22, minute=0, second=0, microsecond=0)
         day = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[anchor.weekday()]
         rc, g_out = self._run_cli(
@@ -391,12 +472,12 @@ class CLIParityTests(unittest.TestCase):
         run_id = "disc-stream-1"
         focus = "vision models"
 
-        def trigger(hint: str) -> dict:
+        def trigger(context: str = "", mode: str = "sweep") -> dict:
             queued = self.db.append_event(
-                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": context}
             )
             self.db.append_event(
-                "discovery", run_id, "discovery.started", actor="discovery", payload={"focus_hint": hint}
+                "discovery", run_id, "discovery.started", actor="discovery", payload={"focus_hint": context}
             )
             self.db.append_event(
                 "discovery", run_id, "discovery.progress", actor="discovery", payload={"line": "scanning org/a"}
@@ -418,7 +499,7 @@ class CLIParityTests(unittest.TestCase):
                     "error": "",
                 },
             )
-            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": hint}
+            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": context}
 
         self.api._discovery_trigger = trigger
         rc, out = self._run_cli_text("discover", "--focus", focus)
@@ -433,9 +514,9 @@ class CLIParityTests(unittest.TestCase):
     def test_discover_finished_not_ok_exits_nonzero(self) -> None:
         run_id = "disc-fail-1"
 
-        def trigger(hint: str) -> dict:
+        def trigger(context: str = "", mode: str = "sweep") -> dict:
             queued = self.db.append_event(
-                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": context}
             )
             self.db.append_event(
                 "discovery",
@@ -451,7 +532,7 @@ class CLIParityTests(unittest.TestCase):
                     "error": "sweep aborted",
                 },
             )
-            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": hint}
+            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": context}
 
         self.api._discovery_trigger = trigger
         rc, out = self._run_cli_text("discover")
@@ -598,7 +679,7 @@ class NewLoggingCliParserTests(unittest.TestCase):
 
 
 class DeployUpdateCLITests(unittest.TestCase):
-    """`deploy update` gates on the pending marker and shells out to the deploy script."""
+    """`deploy update` gates on the revision check and shells out to the deploy script."""
 
     def _config(self, root: Path) -> Path:
         repo = root / "repo"
@@ -618,6 +699,12 @@ class DeployUpdateCLITests(unittest.TestCase):
             encoding="utf-8",
         )
         return cfg_dir
+
+    def _state(self, root: Path, head: str = "a" * 40) -> None:
+        (root / "state" / "deploy-state.json").write_text(
+            json.dumps({"deployed_head": head, "recorded_at": "2026-12-11T00:00:00Z"}),
+            encoding="utf-8",
+        )
 
     def _pending(self, root: Path, *, main_head: str = "b" * 40) -> Path:
         pending = root / "state" / "deploy-pending.json"
@@ -642,44 +729,70 @@ class DeployUpdateCLITests(unittest.TestCase):
         stub.chmod(0o755)
         return stub
 
-    def test_no_pending_file_exits_nonzero_and_names_the_path(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cfg_dir = self._config(root)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = cli_main(["deploy", "update", "--config-dir", str(cfg_dir)])
-            self.assertNotEqual(code, 0)
-            self.assertIn("deploy-pending.json", out.getvalue())
-            self.assertIn(str(root / "state"), out.getvalue())
+    def _run(self, cfg_dir: Path, *extra: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli_main(["deploy", "update", *extra, "--config-dir", str(cfg_dir)])
+        return code, out.getvalue()
 
-    def test_dry_run_prints_target_and_does_not_invoke_the_script(self) -> None:
+    def test_no_revision_evidence_exits_nonzero_and_names_the_reason(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cfg_dir = self._config(root)
-            pending = self._pending(root, main_head="c" * 40)
+            code, out = self._run(cfg_dir)
+            self.assertNotEqual(code, 0)
+            self.assertIn("cannot prove", out)
+            self.assertIn("deploy-state.json", out)
+
+    def test_dry_run_prints_the_pair_from_the_marker_and_does_not_invoke_the_script(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            self._pending(root, main_head="c" * 40)
             record = root / "argv.txt"
             self._stub(root, record, 0)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = cli_main(
-                    ["deploy", "update", "--dry-run", "--config-dir", str(cfg_dir)]
-                )
+            code, out = self._run(cfg_dir, "--dry-run")
             self.assertEqual(code, 0)
-            self.assertIn("c" * 40, out.getvalue())
-            self.assertIn(str(pending), out.getvalue())
-            self.assertIn("autofactory.service", out.getvalue())
+            self.assertIn(f"deployed {'a' * 12}, main {'c' * 12}", out)
+            self.assertIn("using the deploy marker", out)
+            self.assertIn("autofactory.service", out)
             self.assertFalse(record.exists(), "dry-run invoked the deploy script")
+
+    def test_dry_run_prints_the_pair_when_only_the_revision_is_ahead(self) -> None:
+        """The marker is not required: a moved origin/main is enough."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            self._state(root, "a" * 40)
+            record = root / "argv.txt"
+            self._stub(root, record, 0)
+            with mock.patch("autofactory.deploy.remote_main_head", return_value="d" * 40):
+                code, out = self._run(cfg_dir, "--dry-run")
+            self.assertEqual(code, 0)
+            self.assertIn(f"deploy update: pending (deployed {'a' * 12}, main {'d' * 12})", out)
+            self.assertFalse(record.exists())
+
+    def test_equal_revisions_refuse_and_name_both(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            self._state(root, "d" * 40)
+            with mock.patch("autofactory.deploy.remote_main_head", return_value="d" * 40):
+                code, out = self._run(cfg_dir)
+            self.assertEqual(code, 2)
+            self.assertIn(f"no pending deploy (deployed {'d' * 12}, main {'d' * 12})", out)
 
     def test_happy_path_invokes_apply_and_propagates_exit_code(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cfg_dir = self._config(root)
-            self._pending(root)
+            self._state(root, "a" * 40)
             record = root / "argv.txt"
             self._stub(root, record, 7)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = cli_main(["deploy", "update", "--config-dir", str(cfg_dir)])
+            with mock.patch("autofactory.deploy.remote_main_head", return_value="e" * 40):
+                code, out = self._run(cfg_dir)
             self.assertEqual(code, 7)
+            self.assertIn(f"applying {'e' * 40}", out)
             self.assertEqual(record.read_text(encoding="utf-8").split(), ["--apply"])

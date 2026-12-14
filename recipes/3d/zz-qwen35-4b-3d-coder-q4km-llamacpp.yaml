@@ -12,7 +12,7 @@ model: ccore/Qwen3.5-4B-3D-Coder:Qwen3.5-4B-3D-Coder-Q4_K_M.gguf
 model_revision: 4b9f05f3a0382725b679c5e32a338b88acaf0064
 runtime: llama-cpp
 max_nodes: 1
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
 # The card's own line loads the projector for image-guided scenes; it is 675,568,768 B and shared
 # by both GGUF quants, so the arm keeps it even though the first cell is prompt-only.
 mmproj: mmproj-Qwen3.5-4B-BF16.gguf

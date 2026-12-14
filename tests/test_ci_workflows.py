@@ -638,6 +638,13 @@ class Filter(unittest.TestCase):
         self.assertEqual((flags["repo"], flags["validate"], flags["syntax"]),
                          ("true", "true", "true"))
 
+    def test_the_plugin_manifest_selects_repo(self):
+        # plugin.toml is the managed-install manifest; tests/test_plugin_manifest.py
+        # guards it, so a root-only edit must still run the repo bundle.
+        self.assertEqual(self.run_filter(["plugin.toml"]),
+                         {"repo": "true", "autofactory": "false",
+                          "validate": "false", "syntax": "false"})
+
     def test_the_filter_never_pipes_into_grep_q(self):
         # merge-group run 48464237905: 1194 paths through `printf | grep -q` under
         # `pipefail` gave six "printf: Broken pipe" lines and autofactory/syntax were
@@ -820,13 +827,15 @@ class RefreshSweep(unittest.TestCase):
             report.write_text(json.dumps({
                 "generated_at": "2026-10-22T06:09:42Z", "exit_code": 1, "gated": [{}] * 12,
                 "totals": {"recipes": 52, "model_pins": 59, "container_pins": 52,
-                           "build_inputs": 13, "accepted": 8},
+                           "build_inputs": 13, "accepted": 8, "report_only": 0},
             }), encoding="utf-8")
             out = subprocess.run([sys.executable, "-B", str(MARKER_SCRIPT), str(report)],
                                  capture_output=True, text=True)
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertTrue(out.stdout.startswith("pin-drift: 12 rows (8 accepted) | exit 1 |"),
-                            out.stdout)
+            self.assertTrue(
+                out.stdout.startswith("pin-drift: 12 gating rows (8 accepted, 0 report-only) | exit 1 |"),
+                out.stdout,
+            )
             # An unreadable report must still be a marker, not a failed step.
             broken = subprocess.run([sys.executable, "-B", str(MARKER_SCRIPT),
                                      str(Path(tmp) / "absent.json")],

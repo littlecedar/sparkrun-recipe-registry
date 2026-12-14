@@ -364,6 +364,7 @@ class LeasePurpose(str, Enum):
 class FenceAction(str, Enum):
     FENCE = "fence"
     UNFENCE = "unfence"
+    EDIT = "edit"
 
 
 class GapState(str, Enum):
@@ -441,7 +442,7 @@ TRACK_TRANSITIONS: dict[Track, dict[Stage, frozenset[Stage]]] = {
             {Stage.INCLUSION_ASSESSMENT, Stage.PRE_PRODUCTION, Stage.RETIRED}
         ),
         Stage.INCLUSION_ASSESSMENT: frozenset(
-            {Stage.DONE, Stage.RETIRED, Stage.PERFORMANCE_ASSESSMENT}
+            {Stage.DONE, Stage.RETIRED, Stage.PERFORMANCE_ASSESSMENT, Stage.FIT_ASSESSMENT}
         ),
         Stage.DONE: frozenset({Stage.PERFORMANCE_ASSESSMENT}),
         Stage.RETIRED: frozenset(),
@@ -623,6 +624,8 @@ class Lease:
     workload: str = ""
     # The fence's typed workload record (kind, stop/start commands, evidence).
     workload_spec: dict[str, Any] = field(default_factory=dict)
+    # A recorded recipe replacement awaiting its next gap (or an immediate apply).
+    pending_cutover: dict[str, Any] = field(default_factory=dict)
     reason: str = ""
     window_name: str = ""
     guardrail_proof: tuple[dict[str, Any], ...] = ()
@@ -655,6 +658,7 @@ class Lease:
             "permanent": self.permanent,
             "workload": self.workload,
             "workload_spec": dict(self.workload_spec),
+            "pending_cutover": dict(self.pending_cutover),
             "reason": self.reason,
             "window_name": self.window_name,
             "guardrail_proof": list(self.guardrail_proof),
@@ -782,6 +786,10 @@ class FenceAuditEntry:
     workload: str
     reason: str
     forced: bool = False
+    # The fence this entry is about; blank on rows written before it was recorded.
+    lease_id: str = ""
+    # An edit's field names, before and after values; empty for fence/unfence.
+    detail: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -793,6 +801,8 @@ class FenceAuditEntry:
             "workload": self.workload,
             "reason": self.reason,
             "forced": self.forced,
+            "lease_id": self.lease_id,
+            "detail": dict(self.detail),
         }
 
 
@@ -827,6 +837,10 @@ class Gap:
     last_error: str = ""
     # Failed close-window start attempts for the current window (bounded in gaprunner).
     start_attempts: int = 0
+    # The last failure was a transport interruption, not a workload refusal; a
+    # live window retries it (bounded, backed off) instead of staying dead.
+    last_retryable: bool = False
+    last_attempt_at: float = 0.0
 
     @property
     def is_cancelled(self) -> bool:
@@ -859,6 +873,8 @@ class Gap:
             "window_closed_at": self.window_closed_at,
             "last_error": self.last_error,
             "start_attempts": self.start_attempts,
+            "last_retryable": self.last_retryable,
+            "last_attempt_at": self.last_attempt_at,
         }
 
 
@@ -1065,6 +1081,7 @@ class ScheduledTask:
     title: str
     owner: str
     interval_s: int
+    at_hour: str
     enabled: bool
     timeout_s: int
     next_run_at: float
@@ -1086,6 +1103,7 @@ class ScheduledTask:
             "title": self.title,
             "owner": self.owner,
             "interval_s": self.interval_s,
+            "at_hour": self.at_hour,
             "enabled": self.enabled,
             "timeout_s": self.timeout_s,
             "next_run_at": self.next_run_at,

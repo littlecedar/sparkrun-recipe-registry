@@ -40,6 +40,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOL_PATH = REPO_ROOT / "tools" / "decision-ladder.py"
@@ -474,6 +475,31 @@ class TestCli(unittest.TestCase):
                 self.assertEqual(DL.main(argv), 2, argv)
 
 
+class _ConstructedClock:
+    """Stand-in for ``DL.time``: ``perf_counter`` reads the stub's own work.
+
+    The stub increments ``hits`` once per request and sleeps ``delay`` before
+    answering, so ``hits * delay`` is the service time the client provably
+    caused.  Replacing the tool's clock with it makes the cell wall exact while
+    leaving the real request accounting (and the real servers) in place.  Every
+    other attribute (``sleep``, ``monotonic``, ...) is the real module's.
+    """
+
+    def __init__(self, stats):
+        self._stats = stats
+
+    def perf_counter(self):
+        return self._stats.hits * self._stats.delay
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def _run_on_stub_clock(base, stats, cases, concurrency):
+    with mock.patch.object(DL, "time", _ConstructedClock(stats)):
+        return _run(base, cases, concurrency)
+
+
 class NegativeControls(unittest.TestCase):
     """Each control fails if the accounting it guards is replaced by a proxy.
 
@@ -501,12 +527,24 @@ class NegativeControls(unittest.TestCase):
         self.assertEqual(row["errors"], {"short-answer 1/2": 4}, row)
 
     def test_a_faster_server_reports_a_faster_rate(self):
-        # A nominal rate (n / an assumed delay) cannot move with the server.
-        with _endpoint(delay=0.02) as (base, _stats):
-            fast = _run(base, _cases(4, 1), 1)
-        with _endpoint(delay=0.06) as (base, _stats):
-            slow = _run(base, _cases(4, 1), 1)
+        # The wall is constructed from the stub's own service (`hits * delay`),
+        # not measured, so scheduling cannot move it: the rates below are exact
+        # and need no tolerance.  An implementation printing a nominal
+        # case-count rate would report the same rate for both endpoints and
+        # fail these pins.
+        cases = _cases(4, 1)
+        with _endpoint(delay=0.02) as (base, stats):
+            fast = _run_on_stub_clock(base, stats, cases, 1)
+        with _endpoint(delay=0.06) as (base, stats):
+            slow = _run_on_stub_clock(base, stats, cases, 1)
+        # 4 requests x 0.02 s = 0.08 s -> 50.0 decisions/s;
+        # 4 requests x 0.06 s = 0.24 s -> 1/0.06 = 16.666... decisions/s.
+        # The directional guard comes first so a genuine inversion (swapped
+        # delays) trips this exact line; the 0.65 bound is far outside the gap
+        # these constructed walls can produce.
         self.assertLess(slow["decisions_per_s"], 0.65 * fast["decisions_per_s"], (fast, slow))
+        self.assertAlmostEqual(fast["decisions_per_s"], 50.0, places=6, msg=fast)
+        self.assertAlmostEqual(slow["decisions_per_s"], 1 / 0.06, places=6, msg=slow)
 
     def test_ttft_is_not_the_cell_wall(self):
         with _endpoint(delay=0.02) as (base, _stats):

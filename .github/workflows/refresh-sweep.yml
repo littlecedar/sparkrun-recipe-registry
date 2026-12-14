@@ -2,7 +2,7 @@
 #
 # Drift is this registry's normal state — a frozen digest or a publisher that stopped is a decision,
 # not an outage — so the sweep job always exits 0. Where the daily signal lands, in order:
-#   1. the run summary's first line, a stable marker: `pin-drift: <n> rows (<m> accepted) | exit …`
+#   1. the run summary's first line, a stable marker: `pin-drift: <n> gating rows (<m> accepted, <k> report-only) | exit …`
 #      (grep it with `grep '^pin-drift:'`);
 #   2. the artifact `refresh-sweep` (sweep.md + sweep.json, 90 days), fetched with
 #      `gh run download <run-id> --name refresh-sweep`;

@@ -132,7 +132,7 @@ class GateClassificationTests(unittest.TestCase):
         )
         self.assertEqual(gates.classify_gate(gate), "technical")
 
-    def test_technical_gate_on_a_support_item_creates_no_child(self) -> None:
+    def test_support_item_failure_self_repairs_without_a_child(self) -> None:
         support = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Delegated support: Technical support: example arm",
@@ -144,14 +144,18 @@ class GateClassificationTests(unittest.TestCase):
             self.db,
             support,
             GateType.FAILURE_TRIAGE,
-            "the support item's own failure",
+            "Verifying failed: truncated finish payload",
             actor="test",
         )
-        self.assertIs(gate.status, GateStatus.PENDING)
-        self.assertEqual(
-            gate.details["agent_handling"]["waiting_reason"],
-            "support item's own failure; no delegated child",
+        self.assertIs(gate.status, GateStatus.APPROVED)
+        self.assertEqual(gate.details.get("outcome"), "self_repair")
+        refreshed = self.db.get_item(support.id)
+        self.assertIs(refreshed.status, ItemStatus.QUEUED)
+        self.assertIn(
+            "fresh workspace",
+            refreshed.spec["support"]["operator_instruction"],
         )
+        self.assertEqual(refreshed.spec["support"]["self_repairs"], 1)
         self.assertEqual(
             [i.id for i in self.db.list_items(track=Track.SUPPORT)], [support.id]
         )
@@ -190,18 +194,33 @@ class GateClassificationTests(unittest.TestCase):
         )
         self.assertEqual(gate.details["agent_handling"]["tier"], 2)
 
-    def test_technical_escalation_preserves_a_long_agent_reason(self) -> None:
+    def test_owner_escalation_preserves_a_long_agent_reason(self) -> None:
         reason = "x" * 1500
-        gate = gates.open_technical_escalation(
+        gate = gates.open_owner_escalation(
             self.db,
             self.item.id,
             GateType.FAILURE_TRIAGE,
             "triage",
+            details={"boundary": "spend", "requires_owner_authority": True},
             agent_reason=reason,
-            question="what next?",
+            question="approve the spend?",
             actor="test",
         )
         self.assertEqual(gate.details["agent_reason"], reason)
+        self.assertEqual(gate.details["support_class"], "owner")
+        self.assertTrue(gate.details["story"])
+
+    def test_owner_escalation_refuses_a_technical_failure(self) -> None:
+        with self.assertRaises(ValueError):
+            gates.open_owner_escalation(
+                self.db,
+                self.item.id,
+                GateType.FAILURE_TRIAGE,
+                "truncated finish payload",
+                agent_reason="the payload was truncated",
+                question="what next?",
+                actor="test",
+            )
 
     def test_default_transition(self) -> None:
         self.assertEqual(
@@ -597,6 +616,65 @@ class RetiredSupportGateReconcileTests(unittest.TestCase):
         self.assertTrue(closed.details["voided"])
         self.assertIn(support.id, closed.details["void_reason"])
 
+    def test_no_trigger_verdict_closes_the_parent_without_requeue(self) -> None:
+        support = self._support()
+        gate = self.db.open_gate(
+            self.parent.id,
+            GateType.FAILURE_TRIAGE,
+            "technical support is still working",
+            gate_id="gate-verdict",
+            details={
+                "agent_handling": {"state": "waiting", "support_item_id": support.id}
+            },
+            pause_item=False,
+        )
+        self.db.reassess_item(
+            self.parent.id,
+            status=ItemStatus.AWAITING_APPROVAL,
+            actor="test",
+            reason="simulate a parked owner wait",
+        )
+        outcome = {
+            "verdict": "retire",
+            "code": "no_trigger",
+            "note": "the card names no trigger",
+            "detail": "no trigger propagated into the delegation",
+            "trigger": {},
+        }
+        self.db.update_item(
+            support.id,
+            expected_version=support.version,
+            spec={"repin": {"outcome": outcome}},
+            actor="support",
+        )
+        self._retire(support)
+        parent = self.db.get_item(self.parent.id)
+        self.assertEqual(
+            (parent.stage, parent.status), (Stage.RETIRED, ItemStatus.RETIRED)
+        )
+        self.assertEqual(parent.spec["repin"]["outcome"]["code"], "no_trigger")
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.REJECTED)
+        events = self.db.list_recent_events(
+            entity_type="item", entity_id=self.parent.id
+        )
+        not_required = [
+            event for event in events if event.event_type == "item.repin_not_required"
+        ]
+        self.assertEqual(len(not_required), 1)
+        self.assertEqual(
+            not_required[0].payload["source_support_item_id"], support.id
+        )
+        self.assertEqual(
+            [e for e in events if e.event_type == "item.gate_void_restored"], []
+        )
+        queued = [
+            event
+            for event in events
+            if event.event_type == "item.transitioned"
+            and str((event.payload or {}).get("to_status") or "") == "queued"
+        ]
+        self.assertEqual(queued, [])
+
     def test_startup_reconciliation_clears_a_preexisting_dangling_gate(self) -> None:
         retired_support = self._support()
         self._retire(retired_support)
@@ -950,6 +1028,291 @@ class RequirementDecisionTests(unittest.TestCase):
                 [{"kind": "host", "summary": "run on a GB10 with 80 GiB free"}]
             )
         )
+
+
+class TechnicalSelfRepairTests(unittest.TestCase):
+    """One self-repair path: support self-repairs, production delegates, both park."""
+
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _item(
+        self,
+        *,
+        track: Track = Track.PRODUCTION,
+        stage: Stage = Stage.FIT_ASSESSMENT,
+        status: ItemStatus = ItemStatus.RUNNING,
+        title: str = "Self Repair Arm",
+    ):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title=title,
+            track=track,
+            stage=stage,
+            status=status,
+        )
+
+    def test_support_failure_self_repairs_and_is_never_pending(self) -> None:
+        item = self._item(track=Track.SUPPORT, stage=Stage.VERIFYING)
+        gate = gates.open_technical_gate(
+            self.db,
+            item,
+            GateType.FAILURE_TRIAGE,
+            "Verifying failed: truncated finish payload",
+            actor="test",
+        )
+        self.assertIs(gate.status, GateStatus.APPROVED)
+        self.assertEqual(gate.details.get("outcome"), "self_repair")
+        refreshed = self.db.get_item(item.id)
+        self.assertIs(refreshed.status, ItemStatus.QUEUED)
+        self.assertIn(
+            "fresh workspace",
+            refreshed.spec["support"]["operator_instruction"],
+        )
+        self.assertEqual(refreshed.spec["support"]["failure_class"], "truncated_finish_payload")
+
+    def test_production_failure_defers_and_creates_exactly_one_child(self) -> None:
+        item = self._item()
+        gate = gates.open_technical_gate(
+            self.db,
+            item,
+            GateType.FAILURE_TRIAGE,
+            "Fit failed: benchmark instrument mismatch",
+            actor="test",
+        )
+        self.assertIs(gate.status, GateStatus.DEFERRED)
+        children = [
+            child
+            for child in self.db.list_items(track=Track.SUPPORT)
+            if (child.spec.get("delegation") or {}).get("source_gate_id") == gate.id
+        ]
+        self.assertEqual(len(children), 1)
+        self.assertIn("rebind", children[0].spec["delegation"]["instruction"])
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+
+        gates.selfresolve_technical_gates(self.db, dry_run=False, actor="test")
+        again = [
+            child
+            for child in self.db.list_items(track=Track.SUPPORT)
+            if (child.spec.get("delegation") or {}).get("source_gate_id") == gate.id
+        ]
+        self.assertEqual(len(again), 1)
+
+    def test_selfresolve_pass_is_idempotent(self) -> None:
+        item = self._item(status=ItemStatus.AWAITING_APPROVAL)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Fit failed: stale PR head",
+            details={
+                "origin": "runtime",
+                "decision_kind": "strategy",
+                "question": "what next?",
+            },
+            pause_item=False,
+        )
+        first = gates.selfresolve_technical_gates(self.db, dry_run=False, actor="test")
+        self.assertEqual(first["reclassified"], 1)
+        self.assertEqual(first["delegated"], 1)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.DEFERRED)
+        support_before = len(self.db.list_items(track=Track.SUPPORT))
+        events_before = len(self.db.list_events(limit=10000))
+        second = gates.selfresolve_technical_gates(self.db, dry_run=False, actor="test")
+        self.assertEqual(second["reclassified"], 0)
+        self.assertEqual(len(self.db.list_items(track=Track.SUPPORT)), support_before)
+        self.assertEqual(len(self.db.list_events(limit=10000)), events_before)
+
+    def test_reopened_gate_clears_resolution_fields(self) -> None:
+        item = self._item(status=ItemStatus.AWAITING_APPROVAL)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Fit failed: truncated finish payload",
+            details={
+                "origin": "runtime",
+                "decision_kind": "strategy",
+                "question": "what next?",
+                "agent_handling": {"state": "waiting", "tier": 2},
+            },
+            pause_item=False,
+        )
+        stamped = self.db.resolve_gate(
+            gate.id, GateStatus.DEFERRED, actor="test", note="delegated"
+        )
+        self.assertTrue(stamped.resolved_at)
+        reopened = self.db.escalate_gate(
+            gate.id, kind="verify", question="is the fix in?", actor="test"
+        )
+        self.assertIs(reopened.status, GateStatus.PENDING)
+        self.assertEqual(reopened.resolved_at, "")
+        self.assertEqual(reopened.resolved_by, "")
+        self.assertEqual(reopened.decision_note, "")
+
+    def test_plain_resolve_still_stamps_resolution(self) -> None:
+        item = self._item()
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Fit failed: stale PR head",
+            details={"origin": "runtime", "decision_kind": "strategy", "question": "what next?"},
+            pause_item=False,
+        )
+        resolved = self.db.resolve_gate(
+            gate.id, GateStatus.APPROVED, actor="operator", note="go ahead"
+        )
+        self.assertTrue(resolved.resolved_at)
+        self.assertEqual(resolved.resolved_by, "operator")
+        self.assertEqual(resolved.decision_note, "go ahead")
+
+    def test_stale_resolved_at_pending_gate_is_not_skipped(self) -> None:
+        item = self._item(status=ItemStatus.AWAITING_APPROVAL)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Fit failed: truncated finish payload",
+            details={
+                "origin": "runtime",
+                "decision_kind": "strategy",
+                "question": "what next?",
+                "agent_handling": {"state": "escalated", "tier": 3},
+            },
+            pause_item=False,
+        )
+        self.db.resolve_gate(gate.id, GateStatus.DEFERRED, actor="operator", note="delegated")
+        # The pre-fix reopen left the stamp on a gate it put back to pending.
+        self.db._conn().execute(
+            "UPDATE gates SET status = 'pending' WHERE id = ?", (gate.id,)
+        )
+        report = gates.selfresolve_technical_gates(self.db, dry_run=False, actor="test")
+        self.assertEqual(report["skipped"], 0)
+        self.assertEqual(report["delegated"], 1)
+        self.assertIsNot(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+    def test_unknown_class_gate_escalates_to_resolver(self) -> None:
+        item = self._item(status=ItemStatus.AWAITING_APPROVAL)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Fit failed: the flux capacitor overheated",
+            details={"origin": "runtime", "decision_kind": "strategy", "question": "what next?"},
+            pause_item=False,
+        )
+        report = gates.selfresolve_technical_gates(self.db, dry_run=False, actor="test")
+        self.assertEqual(report["escalated"], 1)
+        refreshed = self.db.get_gate(gate.id)
+        self.assertIs(refreshed.status, GateStatus.DEFERRED)
+        case_item = self.db.get_item(gates.support_item_id(refreshed))
+        self.assertIsNotNone(case_item)
+        self.assertIs(case_item.track, Track.SUPPORT)
+        case = case_item.spec["resolver_case"]
+        self.assertEqual(case["affected"], [item.id])
+        self.assertEqual(case["family"], "technical:unknown")
+        self.assertIsNot(self.db.get_item(item.id).status, ItemStatus.RETIRED)
+        events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "resolver.escalated"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["case_item_id"], case_item.id)
+
+    def test_fresh_delegated_gate_stays_skipped(self) -> None:
+        item = self._item(status=ItemStatus.AWAITING_APPROVAL)
+        child = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Live child",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.RUNNING,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Fit failed: truncated finish payload",
+            details={
+                "origin": "runtime",
+                "decision_kind": "strategy",
+                "question": "what next?",
+                "agent_handling": {
+                    "state": "waiting",
+                    "tier": 2,
+                    "support_item_id": child.id,
+                },
+            },
+            pause_item=False,
+        )
+        report = gates.selfresolve_technical_gates(self.db, dry_run=False, actor="test")
+        self.assertEqual(report["skipped"], 1)
+        self.assertEqual(report["escalated"], 0)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+    def test_owner_boundary_beats_a_technical_stamp(self) -> None:
+        gate = self.db.open_gate(
+            self.item_id(),
+            GateType.FAILURE_TRIAGE,
+            "spend decision",
+            details={
+                "support_class": "technical",
+                "boundary": "spend",
+                "requires_owner_authority": True,
+                "question": "approve $40?",
+            },
+            pause_item=False,
+        )
+        self.assertEqual(gates.classify_gate(gate), "owner")
+
+    def test_next_self_repair_after_the_bound_parks_with_a_reason(self) -> None:
+        item = self._item(track=Track.SUPPORT, stage=Stage.VERIFYING)
+        statuses = []
+        for _ in range(4):
+            gate = gates.open_technical_gate(
+                self.db,
+                item,
+                GateType.FAILURE_TRIAGE,
+                "Verifying failed: truncated finish payload",
+                actor="test",
+            )
+            statuses.append(gate.status)
+        self.assertEqual(
+            statuses,
+            [
+                GateStatus.APPROVED,
+                GateStatus.APPROVED,
+                GateStatus.APPROVED,
+                GateStatus.REJECTED,
+            ],
+        )
+        refreshed = self.db.get_item(item.id)
+        self.assertIs(refreshed.status, ItemStatus.PARKED)
+        self.assertIn("bound reached", refreshed.spec["support"]["park_reason"])
+        self.assertEqual(refreshed.spec["support"]["self_repairs"], 4)
+
+    def test_technical_action_still_works_for_legacy_pending_rows(self) -> None:
+        item = self._item(status=ItemStatus.AWAITING_APPROVAL)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "legacy tier-3 escalation",
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "escalated", "tier": 3},
+                "question": "why?",
+            },
+            pause_item=False,
+        )
+        resolved, refreshed, idempotent = gates.technical_action(
+            self.db, gate.id, "retry", instruction="try again", actor="test"
+        )
+        self.assertFalse(idempotent)
+        self.assertIs(resolved.status, GateStatus.APPROVED)
+        self.assertIs(refreshed.status, ItemStatus.QUEUED)
+
+    def item_id(self) -> str:
+        return self._item().id
 
 
 if __name__ == "__main__":

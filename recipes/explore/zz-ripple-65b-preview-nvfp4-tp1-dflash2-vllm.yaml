@@ -1,16 +1,17 @@
 recipe_version: "2"
 model: ricursiveAI/Ripple-65B-Preview-NVFP4
 model_revision: 99eea4477a001a41b86914e41feb4b2ed86105e5
-# Same engine pin as the no-drafter twin: vLLM >= 0.33.0 (nightly, cu130) is
-# the only image that carries `ricursive` (vllm-project/vllm#65745), the
-# `dflash` speculative method and the `ripple` parsers. Digest resolved
-# 2026-11-08 from Docker Hub; manifest list, linux/arm64 child `sha256:0d69205f…`.
-container: vllm/vllm-openai:nightly@sha256:390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7
+# Newer engine pin than the no-drafter twin (still 390a656b…): vLLM >= 0.33.0
+# (nightly, cu130) is the only image that carries `ricursive`
+# (vllm-project/vllm#65745), the `dflash` speculative method and the `ripple`
+# parsers. Digest re-resolved 2026-12-13 from Docker Hub (manifest list,
+# linux/arm64 child `sha256:c38edd8c…`); flags unverified.
+container: vllm/vllm-openai:nightly@sha256:201cdf355f51b9d38c41d5ea88d0b49c5dca94dc96781fa03376fce4dfe3b336
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
 description: >-
-  TRIAL PROBE (zz-), not booted: the NVFP4 TP=1 arm plus the DFlash2 drafter
+  TRIAL PROBE (zz-): the NVFP4 TP=1 arm plus the DFlash2 drafter
   (4.04B BF16, 8.07 GB, `DFlash2DraftModel` with 5 draft layers, block size 16,
   a rank-256 selector and target hidden-state taps at layers 1/20/39/58/77).
   vLLM takes it natively as `speculative_config.method = "dflash"` with the

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import hashlib
 import os
 import re
 import shlex
@@ -18,14 +19,19 @@ import urllib.request
 from autofactory.benchmarks.decision import run_decision_ladder
 from autofactory.benchmarks.eval_runner import (
     DEFAULT_MAX_TOKENS,
+    NEEDLE_TIMEOUT_CEILING_S,
     chat_completion,
+    fetch_served_window,
+    needle_request_timeout,
+    parse_needle_depths,
     quality_request_timeout,
     run_eval_suite,
     run_house_axis,
+    run_needle_axis,
 )
 from autofactory.benchmarks.media import run_media_smoke, verify_artifact_bytes
 from autofactory.benchmarks.pooling import run_pooling_ladder
-from autofactory.benchmarks.receipts import evaluate_measured
+from autofactory.benchmarks.receipts import _valid_chat_quality, evaluate_measured
 from autofactory.benchmarks.throughput import (
     GB10_MEMORY_BANDWIDTH_GB_S,
     LLAMA_BENCHY_CORPUS_PREFLIGHT,
@@ -1050,6 +1056,130 @@ class EvalSuiteTests(unittest.TestCase):
         self.assertEqual(ax.cases[0].finish_reason, "length")
 
 
+class NeedleDepthTests(unittest.TestCase):
+    """The needle ladder is a per-run request, not a hardcoded 8192.
+
+    Receipt item-07b71b0a52d5/run-ac687ff2ab3c: the 8192 cell reported 6707
+    prompt tokens, which a census then read as "the instrument stops at 8192".
+    A deep cell is now ``spec.needle_depths``; a depth above the served window
+    is refused with the window named, and the default request bytes are frozen.
+    """
+
+    # sha256 of the default prompts built by the first cut; the request must not
+    # drift when no depth is requested.
+    DEFAULT_PROMPT_SHA256 = {
+        2048: "1c134b6d0b2d411b2953782e178a5a1701f95c99e97560d2ffb53fb9395a7272",
+        8192: "750c84203e36a9a005d1134add069efe3a0ce7ebfd78c2a824f37559c0cc34f8",
+    }
+
+    @staticmethod
+    def _needle_responder(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+        if path != "/v1/chat/completions":
+            return None
+        prompt = body["messages"][-1]["content"]
+        match = re.search(r"CEDAR-\d+", prompt)
+        return 200, {
+            "choices": [{"message": {"content": match.group(0) if match else "MISSING"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": len(prompt) // 4, "completion_tokens": 4},
+        }
+
+    @staticmethod
+    def _needle_prompts(state: MockOpenAIState) -> list[str]:
+        return [
+            body["messages"][-1]["content"]
+            for path, body in state.post_bodies
+            if path == "/v1/chat/completions" and "secret passkey" in body["messages"][-1]["content"]
+        ]
+
+    def test_default_request_bytes_are_frozen(self) -> None:
+        state = MockOpenAIState(model_id="qwen-test", post_responder=self._needle_responder)
+        with MockOpenAIServer(state) as srv:
+            ax = run_needle_axis(srv.base_url, "qwen-test")
+        self.assertTrue(ax.ok)
+        self.assertEqual(ax.metadata["depths"], [2048, 8192])
+        prompts = self._needle_prompts(state)
+        self.assertEqual(
+            [hashlib.sha256(p.encode("utf-8")).hexdigest() for p in prompts],
+            [self.DEFAULT_PROMPT_SHA256[2048], self.DEFAULT_PROMPT_SHA256[8192]],
+        )
+
+    def test_requested_depth_reaches_the_request(self) -> None:
+        state = MockOpenAIState(model_id="qwen-test", post_responder=self._needle_responder)
+        with MockOpenAIServer(state) as srv:
+            ax = run_needle_axis(srv.base_url, "qwen-test", depths=(131072,))
+        prompts = self._needle_prompts(state)
+        self.assertEqual(len(prompts), 1, "one cell per requested depth")
+        self.assertGreater(len(prompts[0]), 500_000, "131k tokens is ~0.6M chars, not 39k")
+        self.assertEqual(ax.cases[0].case_id, "needle_131072")
+        self.assertIn("target_depth=131072", ax.cases[0].detail)
+        self.assertNotIn("needle_8192", [c.case_id for c in ax.cases])
+
+    def test_depth_above_the_served_window_is_refused(self) -> None:
+        def _models(path: str) -> tuple[int, dict[str, Any]] | None:
+            if path == "/v1/models":
+                return 200, {"data": [{"id": "qwen-test", "max_model_len": 32768}]}
+            return None
+
+        state = MockOpenAIState(
+            model_id="qwen-test",
+            get_responder=_models,
+            post_responder=self._needle_responder,
+        )
+        with MockOpenAIServer(state) as srv:
+            ax = run_needle_axis(srv.base_url, "qwen-test", depths=(8192, 131072))
+        self.assertFalse(ax.ok)
+        self.assertEqual(ax.refused_count, 1)
+        refused = [c for c in ax.cases if c.outcome == "refused"]
+        self.assertEqual(len(refused), 1)
+        self.assertIn("131072", refused[0].detail)
+        self.assertIn("max_model_len 32768", refused[0].detail)
+        self.assertEqual(ax.metadata["max_model_len"], 32768)
+        self.assertEqual(len(self._needle_prompts(state)), 1, "a refused depth sends no request")
+        # The receipt gate must not let a refused cell read as a measurement.
+        ok, reasons = _valid_chat_quality(
+            {"axes": {
+                "contract": {"ok": True, "passed": 2, "total": 2, "error_count": 0},
+                "needle": ax.to_dict(),
+            }},
+            require_quality=True,
+        )
+        self.assertFalse(ok)
+        self.assertTrue(any("refused" in reason for reason in reasons), reasons)
+
+    def test_window_reads_vllm_and_llamacpp_shapes(self) -> None:
+        def _vllm(path: str) -> tuple[int, dict[str, Any]] | None:
+            if path == "/v1/models":
+                return 200, {"data": [{"id": "other", "max_model_len": 4096},
+                                      {"id": "qwen-test", "max_model_len": 1048576}]}
+            return None
+
+        def _llamacpp(path: str) -> tuple[int, dict[str, Any]] | None:
+            if path == "/v1/models":
+                return 200, {"data": [{"id": "qwen-test", "meta": {"n_ctx": 131072}}]}
+            return None
+
+        with MockOpenAIServer(MockOpenAIState(model_id="qwen-test", get_responder=_vllm)) as srv:
+            self.assertEqual(fetch_served_window(srv.base_url, model_id="qwen-test"), 1048576)
+        with MockOpenAIServer(MockOpenAIState(model_id="qwen-test", get_responder=_llamacpp)) as srv:
+            self.assertEqual(fetch_served_window(srv.base_url, model_id="qwen-test"), 131072)
+
+    def test_timeout_scales_with_depth_and_keeps_the_default(self) -> None:
+        self.assertEqual(needle_request_timeout(2048, 180.0), 180.0)
+        self.assertEqual(needle_request_timeout(8192, 180.0), 180.0)
+        self.assertAlmostEqual(needle_request_timeout(262144, 180.0), 2621.44)
+        self.assertEqual(needle_request_timeout(10_000_000, 180.0), NEEDLE_TIMEOUT_CEILING_S)
+
+    def test_needle_depths_request_parsing(self) -> None:
+        self.assertIsNone(parse_needle_depths(None))
+        self.assertIsNone(parse_needle_depths(""))
+        self.assertEqual(parse_needle_depths("131072, 262144"), (131072, 262144))
+        self.assertEqual(parse_needle_depths([131072, 262144]), (131072, 262144))
+        for bad in (0, -5, 1.5, True, "abc", ["x"]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                parse_needle_depths(bad)
+
+
 class PoolingDecisionMediaTests(unittest.TestCase):
     def test_pooling_embeddings_and_score_ladders_and_dim_check(self) -> None:
         def _responder(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
@@ -1159,6 +1289,86 @@ class PoolingDecisionMediaTests(unittest.TestCase):
         self.assertIn("/v1/systemone", res.detail)
         self.assertIn("HTTP 404", res.detail)
         self.assertEqual(len(state.post_bodies), 1)
+
+    def test_decision_ladder_waits_for_model_resolution_during_load(self) -> None:
+        models_calls = {"n": 0}
+
+        def _respond(path: str) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/models":
+                return None
+            models_calls["n"] += 1
+            if models_calls["n"] <= 3:
+                return 503, {"error": "model still loading"}
+            return 200, {"data": [{"id": "LiquidAI/d1-2B-Q8_0"}]}
+
+        def _post(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/systemone":
+                return None
+            return 200, {
+                "answers": {qid: {"type": "noul", "value": 0.9} for qid in body["questions"]}
+            }
+
+        state = MockOpenAIState(
+            model_id="LiquidAI/d1-2B-Q8_0", get_responder=_respond, post_responder=_post
+        )
+        with MockOpenAIServer(state) as srv:
+            res = run_decision_ladder(srv.base_url, ready_timeout=5.0, ready_poll=0.01)
+        self.assertTrue(res.ok, res.detail)
+        self.assertEqual(len(res.cells), 2)
+        self.assertTrue(all(c.succeeded > 0 and c.failed == 0 for c in res.cells))
+        self.assertEqual(res.model_id, "LiquidAI/d1-2B-Q8_0")
+        self.assertGreaterEqual(models_calls["n"], 4)
+
+    def test_decision_ladder_waits_for_the_systemone_probe_during_load(self) -> None:
+        probe_calls = {"n": 0}
+
+        def _respond(path: str) -> tuple[int, dict[str, Any]] | None:
+            if path != "/health":
+                return None
+            return 503, {"status": "loading"}
+
+        def _post(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/systemone":
+                return None
+            probe_calls["n"] += 1
+            if probe_calls["n"] <= 3:
+                return 503, {"error": "model still loading"}
+            return 200, {
+                "answers": {qid: {"type": "noul", "value": 0.9} for qid in body["questions"]}
+            }
+
+        state = MockOpenAIState(
+            model_id="LiquidAI/d1-2B-Q8_0", get_responder=_respond, post_responder=_post
+        )
+        with MockOpenAIServer(state) as srv:
+            res = run_decision_ladder(srv.base_url, ready_timeout=5.0, ready_poll=0.01)
+        self.assertTrue(res.ok, res.detail)
+        self.assertEqual(len(res.cells), 2)
+        self.assertTrue(all(c.succeeded > 0 and c.failed == 0 for c in res.cells))
+        self.assertEqual(probe_calls["n"], 4 + sum(c.requests for c in res.cells))
+
+    def test_decision_ladder_reports_the_systemone_status_when_never_ready(self) -> None:
+        def _respond(path: str) -> tuple[int, dict[str, Any]] | None:
+            if path != "/health":
+                return None
+            return 503, {"status": "loading"}
+
+        def _post(path: str, _body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/systemone":
+                return None
+            return 503, {"error": "model still loading"}
+
+        state = MockOpenAIState(
+            model_id="LiquidAI/d1-2B-Q8_0", get_responder=_respond, post_responder=_post
+        )
+        with MockOpenAIServer(state) as srv:
+            res = run_decision_ladder(srv.base_url, ready_timeout=0.2, ready_poll=0.01)
+        self.assertFalse(res.ok)
+        self.assertEqual(res.cells, ())
+        self.assertIn("POST", res.detail)
+        self.assertIn("/v1/systemone", res.detail)
+        self.assertIn("HTTP 503", res.detail)
+        self.assertGreater(len(state.post_bodies), 1)
 
     def test_media_smoke_artifact_validation(self) -> None:
         png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32

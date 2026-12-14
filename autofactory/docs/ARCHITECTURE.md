@@ -57,7 +57,9 @@ tailer's ssh failure), container and serve-child state, the launcher rc and the 
 terminal frame carries `state`/`reason`. Reconnects resume with `tail -q -c +<off+1> -F`, rotation renames
 to `run.log.1`, and a live claim refuses a second tailer. The bash path's equivalent is
 `tools/run-log-tail.py`, the verdict reader is `tools/run-log-state.py`, and the terminal viewer (the
-sparkrun monitor has no arbitrary-file option) is `tools/run-log-view.py`.
+sparkrun monitor has no arbitrary-file option) is `tools/run-log-view.py` — a receipt's `run.log`, or
+any `omp` JSONL transcript with `--log`, rendered with each event's kind and filterable with
+`--kind`/`--no-thinking`/`--results`.
 
 ## System Topology
 
@@ -153,7 +155,31 @@ Discovery page lists them with an accept action (`POST /api/items/{id}/promote`,
 candidate to `fit_assessment` / `queued`) and a reject action (`POST /api/items/{id}/cancel`, which
 retires it); the Work DAG shows them as cards under the Discovery source node. Discovery progress is written to the
 `events` table and streamed live over SSE, so the Web UI and `autofactory discover` follow a sweep as it
-runs.
+runs. A targeted run carries the operator's prompt/URLs as the whole scope and skips the sources
+file. The stage input carries `census`: the checked-in `tools/recipe-census.json` snapshot (recipes,
+attic, one row per family), the live queued Discovery cards and the authored-but-unlanded arms. The
+census is bounded at 120,000 characters (the prompt goes on stdin, so the model context is the
+limit): over budget it keeps the newest 40 rows per list, keeps per-family/quant counts for the
+dropped rows, and names the omitted count in `census.summarised.marker`; a prompt still over the
+150,000-character stage budget is refused as `prompt_over_budget` rather than sent. Each
+candidate gets a deterministic `discovery_quality.score_candidate` score stored as
+`spec.quality`; >= 50 is refused `low_confidence`, and a same-family shipped match carrying an
+evidence/math/availability signal is refused `existing_better`. Exact `(family, size, quant,
+runtime)` equality is `duplicate_variant` and cannot be overridden.
+
+A candidate may supersede the live recipe it replaces (`spec.supersedes` = `recipe_path`,
+`served_model_name`, `why`). `discovery_screen.validate_supersede` checks the link when the card is
+created, first match wins over `malformed`, `missing_reason`, `wrong_card_kind`, `same_path`,
+`missing_recipe`, `retired_only`, `no_served_id`, `served_mismatch` and `claimed_elsewhere`; a refused
+link is kept as `spec.supersede_refused` and the card lands unlinked, and a validated link is the one
+thing that overrides an `already_published` screen rejection. Pre-Production re-asserts the authored
+recipe's served id against the link before a boot is spent (dropping the link as `served_mismatch`
+otherwise) and refuses a re-pin or maintenance card naming another arm's file. On ship,
+`pipeline/inclusion.apply_inclusion_decision` validates the whole swap before touching a file and
+lands it in one commit: the new recipe, the old file in `attic/<lane>/` with an `ARMS-MANIFEST.md`
+entry, the removed root README row and lane footnote, and only the old arm's mods/Dockerfiles that no
+surviving tracked file references (kept ones are listed in the manifest). The `supersede` decision
+class (default off) is what lets an approved ship do this unattended.
 
 Promotion is also policy-driven: `[scheduler.intake]` (`enabled`, `per_tick`, `per_day`, `kinds`,
 `min_age_s`, `max_in_flight`; disabled until a human sets `enabled = true`) lifts aged
@@ -177,6 +203,18 @@ reads each URL and runs each search term within its 12-call budget before lookin
 malformed file fails the sweep before any `omp` turn and is never overwritten, and an empty list
 leaves the stage input unchanged.
 
+A queued card can also ask for one bounded agent review (`POST /api/items/<id>/review`,
+`autofactory review <item-id>`, or the button on the card). The request claims the card under CAS
+with a TTL of the stage's time cap plus five minutes, so a second click is refused while the first
+turn is live and a dead daemon cannot wedge the card; the `discovery_review` turn ($0.50 / 600 s,
+`@task`) runs read-only (`read`/`grep`/`find`/`web_search`) over the card and the operator's context,
+and its verdict either retires the card in the same step with a cited reason or rewrites only
+`rationale`, `existing_recipe` and `why_not_duplicate` through guards in one CAS write that audits
+before and after on the item's event stream. A failed turn or a refused guard leaves the card
+untouched and counts, at three it says decide manually, and the orphan sweep skips Discovery runs
+because the card stays queued while its review runs. Reviews are manual only: nothing schedules one
+and an edit never re-runs it.
+
 The scheduler dispatches production-track items and support-track items at `backlog`,
 `researching`, `authoring`, or `verifying`; with `[scheduler] support_dispatch` false the support
 track is still ranked but only merge jobs stay eligible, so a dormant switch can never disable the
@@ -197,12 +235,15 @@ repair cards reserve no nodes and keep their prefix. Support runs under the sing
 no support stage leases a node unless a `verifying` item carries an explicit
 `spec.support.verification_boot`. The merge queue is the first exception to the
 support caps: a `merge_pr` job (the board's Merge button, `POST /api/prs/{n}/merge`) runs in a lane
-of its own — at most `scheduler.merge_lane_cap` merge jobs are active (default 1) and the next is
-skipped `at_merge_lane_limit`; it never consumes the support track or a support stage cap, it ranks
+of its own — its cap is the optional `merge_lane_cap` (`scheduler` config or
+`scheduler-limits.json`; absent or null = unlimited, the shipped default; a positive integer caps
+with skip reason `at_merge_lane_limit`; 0 is refused) — and it never consumes the support track or a
+support stage cap, it ranks
 ahead of agent work, and it is exempt from `max_parallel_runs` because it runs no `omp` turn. The
 second exception is its repair cards: a maintenance item on the support track whose spec carries the
-merge code's `merge_fix` block is a merge repair, runs under the top-level `merge_repair` lever
-(`scheduler-limits.json`, default 1, skip reason `at_repair_limit`), consumes no support track or
+merge code's `merge_fix` block is a merge repair, runs under the optional top-level `merge_repair`
+lever (`scheduler-limits.json`; absent or null = unlimited, the shipped default; a positive integer
+caps with skip reason `at_repair_limit`; 0 stops starts), consumes no support track or
 stage cap, stays bounded by `max_parallel_runs`, and ranks after merges and before production;
 `support_dispatch=false` still stops its agent work.
 Beside that lane, one reconcile pass keeps GitHub's merge queue full instead of landing one PR per
@@ -219,7 +260,11 @@ not parallel merges (20 entries at a roughly two-minute merge group is roughly f
 queue time). Per-PR state lives in `pr.merge_queue_enqueued|entered|ejected|rearmed` events:
 an ejection is routine for a stale entry once main moves, its reason is recorded, and it is
 re-armed once only after the branch actually moved; a second ejection goes to the merge-job lane,
-which repairs and re-gates rather than looping. `GET /api/prs/reconcile` reports `queued_before`,
+which repairs and re-gates rather than looping. A blocked job does not hide a healthy PR: a block
+that is the merge worker's arm timeout, with no repair card and a live PR that is green, mergeable
+and owned, classifies `queue` (`stale_merge_block`) and the fill re-arms it. A repair card holds
+its PR's branch only while its turn is running; a queued card classifies `repair_not_running`
+instead of keeping a clean PR out of the queue. `GET /api/prs/reconcile` reports `queued_before`,
 `armed_pending`, `free_slots`, `enqueued`, `merge_group_seconds` (the last completed merge-group
 run's duration) and `drain_minutes`, and the PR board shows each PR's queue state and wait.
 The job holds the DB-backed `merge_lock` row in two separate scopes
@@ -264,11 +309,12 @@ authoritative the check wait is handed over instead: a required merge queue arms
 and time) and the job requeues for a one-minute poll without holding `merge_lock` for the wait;
 the poll finishes on merged, blocks on closed, and stops the arm (`--disable-auto`, best-effort)
 and falls back when the head moved, the auto-merge request vanished (auto mode), the PR is
-dirty/draft (or behind, auto mode only — a queue entry is expected to be behind), or thirty
-minutes pass without a merge (tooling block, no card). No required check, a probe error, a refused
-arm or a second auto-mode arm keeps the synchronous path, a PR armed elsewhere blocks and is never
-adopted, and retiring an armed job stops its arm; `gate.yml` carries `merge_group:` so queue
-branches run the same gate. A second request for a blocked job (`POST
+dirty/draft (or behind, auto mode only — a queue entry is expected to be behind), or, for an
+auto-mode arm only, thirty minutes pass without a merge (tooling block, no card; a queue entry
+keeps polling, since its drain exceeds that window at a configured depth). No required check, a
+probe error, a refused arm or a second auto-mode arm keeps the synchronous path, a PR armed
+elsewhere blocks and is never adopted, and retiring an armed job stops its arm; `gate.yml` carries
+`merge_group:` so queue branches run the same gate. A second request for a blocked job (`POST
 /api/prs/{n}/merge` again, the board's Retry merge button) re-queues that same job — never a new one.
 A local-gate pass is cached in `gate_pass_cache`, keyed by the exact tree (`git rev-parse
 HEAD^{tree}` in the merge clone, after any rebase), the base commit
@@ -368,17 +414,22 @@ not know is kept in the file, ignored, warned once and surfaced as `report()["ig
 Inbox panel and `autofactory autonomy` name it), so an older daemon never silently drops a newer
 build's switch, while a known key with a non-boolean value still rejects the document. A gate resolves only
 when its class and its gate type are both on. A re-pin item's `ship_or_retire` card with
-`recommendation=ship` is the `repin` class, off by default. The producer is
+`recommendation=ship` is the `repin` class, on by default. A re-pin needs `spec.repin.trigger`
+(`security`, `improvement` above +5 % at the paired cell, `repair`, or `operator`); drift with no
+trigger retires from Discovery with `no_trigger`, and a verified CVSS>7 security pin waits on the
+operator's `security` authorization before any boot. `repin_ingest.reconcile_untriaged` applies
+this rule to every queued/awaiting card (dry-run by default; `autofactory repin reconcile --apply`). The producer is
 `FactoryDB.open_gate`: for that card it records `details.repin` from what is already on record —
 the item spec's resolved pin diff (`spec.updates.deterministic.proposed_change`), the newest boot
 receipt, a quality axis carrying a `band` (or `quality.not_applicable` with `recorded_by`), and the
 candidate receipt's own `throughput.paired_baseline` (`receipt_id`, `design` = `abba`/`interleaved`,
 `cell`, `tolerance_pct`). `resolve_owner_gates` hands that card to `repin.decide`, which approves
 only a healthy boot receipt whose resolved image/model line carries the new pin, a quality score
-inside its band, and a decode cell inside tolerance of the paired baseline; otherwise it records
-exactly one refusal — `missing_pin_diff`, `missing_boot_receipt`, `boot_unhealthy`,
-`missing_quality_cell`, `quality_regression`, `missing_paired_baseline`,
-`performance_regression` — which the inbox card shows as the reason it is still pending. A
+inside its band, and a decode cell above its paired baseline by the trigger's threshold (or, for a
+security/repair trigger, inside its widened or parity band); otherwise the evaluator records exactly
+one code — `no_trigger`, `no_measurable_improvement`, `no_measurable_quality_improvement`,
+`unverified_security_trigger`, `security_authorization_required`, or one of the evidence codes —
+which the inbox card shows as the reason it is still pending. A
 cross-window comparison is never accepted as a baseline.
 
 All four pieces are produced unattended. The census writes the resolved diff onto the card at
@@ -391,17 +442,17 @@ ingest pass (`repin_ingest.py`) promotes
 executable re-pin cards out of Discovery itself while the class is on — no agent claim, no owner
 click — one per tick, four per day, at most two in flight, stalest pin first (severity, then the
 oldest census observation, then card age), to `fit_assessment`; it refuses and records on the card
-`needs_agent`, `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable` and
-`cap_in_flight`. Cards resolving to the identical pin move promote as one measurement: the
-owner carries the boots, its siblings are linked into it (`spec.repin.group`) and promoted
-alongside, each shipping its own recipe PR. A linked card's Performance Assessment records no
-boot, defers until the owner has a measured receipt, then advances on that receipt; its ship
-gate's evidence block is built from the owner's receipts after asserting both pins equal in every
-field (`link_pin_mismatch` otherwise), and `inclusion.apply_inclusion_decision` refuses to retire
-a linked card. Pre-Production applies the card's pin to the recipe in
-its isolated clone before the authoring turn (`repin.apply_pin`) and refuses an authored file that
-lost it (`repin-pin-not-applied`). Performance Assessment records the pin the booted recipe names
-(`repin.resolved_pin` → the receipt's `image_digest`/`model_revision`), and for a re-pin arm measured
+`needs_agent`, `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable`,
+`cap_in_flight` and `retest_budget_spent` (the card's own boot allowance,
+`levels.retest.per_item`). No card inherits another card's boot: cards resolving to the identical
+pin move promote separately and each runs its own measurement; a card left at
+`inclusion_assessment` by the retired link mechanism is requeued to `fit_assessment` once by
+`repin_ingest.requeue_unmeasured`. Pre-Production stages the card's pin as a workspace-only
+`zz-<stem>-retest.yaml` probe beside the shipped recipe (`repin.retest_probe`, recorded as
+`spec.retest`) and hands the probe to the authoring turn; a pin line it cannot place fails the
+stage (`repin-pin-not-applied`). Performance Assessment records the pin the booted recipe names
+(`repin.resolved_pin` → the receipt's `image_digest`/`model_revision`) under the shipped path
+(`spec.retest.original`), and for a re-pin arm measured
 by a ladder it
 boots an ABBA pair on the same lease and host — candidate, baseline, baseline, candidate — where the
 baseline leg is the same recipe reverted to the card's `from` pin (`perf._write_baseline_recipe`).
@@ -487,7 +538,13 @@ reason `deploy_pending` while still running the owner-gate resolver and leaving 
 unreadable marker fails closed: dispatch is refused and the read error is named in health and on the
 board. The deploy command is the only writer that clears the marker; no worker may resume or clear
 it. The manual `autofactory deploy check` command still runs the recorded-head comparison for an
-operator, with exit codes 0 up to date, 1 pending, 2 cannot prove.
+operator, with exit codes 0 up to date, 1 pending, 2 cannot prove. That comparison is
+`deploy.update_pending()` -- the one answer for `deploy check`, `deploy update`, `/api/status`'s
+`update_pending`, the health banner, the web badge and the queue viewer. It caches the remote tip in
+`deploy-remote-main.json` (bounded 15 s `git ls-remote` on the CLI/hourly path); the request path
+reads the cache only, so `/api/status` never shells out to git. The marker becomes a secondary hint
+only when the revision comparison cannot run; a failed lookup returns `source: "none"` with a
+reason instead of raising.
 
 #### Per-worker model slots (`roles.py`, `<state_dir>/omp-roles.json`)
 
@@ -508,15 +565,14 @@ re-read per command build, so a change needs no daemon restart, and runs highest
 The stream table is written by hand, and a guard test asserts its union equals the stage registry's
 key set exactly once each: production `discovery`, `fit`, `preprod`, `inclusion`; support `backlog`,
 `researching`, `authoring`, `verifying`; no stream `troubleshooting`, `updates`, `watch`,
-`resolver`, `resolver_review`. The reviewer never inherits the overlay's global default — reviewer
-independence must survive one global choice — so a single global slot cannot make the resolver and
-reviewer identical; a genuinely equal pair is still refused at write time, naming the pair.
+`resolver`, `resolver_review`. The reviewer's independence is a separate agent session, not a
+separate model, so any slot choice — including one shared with the resolver — saves and resolves.
 
 The dropdown list is `omp`'s own slot table (`omp config get modelRoles --json`), offered as
 `@name` and labelled with the concrete model, cached twelve hours with one refresh endpoint that
 the page, the command line, and the terminal screen share (a failed query is surfaced, and saving
-still works). A write refuses an unknown key, stream, or step by name, an empty value, a slot the
-catalog does not list, and the equal resolver/reviewer pair. `GET`/`PUT /api/roles` and
+still works). A write refuses an unknown key, stream, or step by name, an empty value, and a slot the
+catalog does not list. `GET`/`PUT /api/roles` and
 `POST /api/roles/refresh` back the page; `autofactory roles --set default=…|track.k=…|stage.k=…`
 is the command line, and `/api/status` carries `budgets_configured`.
 
@@ -545,15 +601,17 @@ window, critical past it. The discovery stage is the operator's holding queue an
 never a stall. A deliberate state is not a defect: an `actor=operator` pause raises nothing, and
 every `stalled_item` candidate is withheld while the scheduler is paused; both appear as
 `suppressed` counts (`operator_pause`, `scheduler_paused`) in `last_detail`, `watch run` output
-and the report JSON, and return after a resume. A deploy-actor pause is critical unless a deploy
-run is live for it; a drain fence with no recorded actor is a warning. Evidence carries the
-actor, reason and age. `flaky_gate` reads the GitHub Actions API (one runs query per head sha, at
+and the report JSON, and return after a resume. A deploy-actor pause is informational while
+`<state_dir>/deploy-in-progress.json` names that pause (its `fence_at` within 120 s of the pause)
+and the marker is inside the drain bound it carries; with no marker, or past the bound (reason
+`deploy exceeded its drain bound`), it is critical. A drain fence with no recorded actor is a
+warning. Evidence carries the actor, reason, age, marker age and drain bound. `flaky_gate` reads the GitHub Actions API (one runs query per head sha, at
 most five heads per pass, `per_page=20`, the same `gh` token path) and reports a `warn` per
 distinct (job name, test id) whose job failed or was cancelled and then succeeded for the same
 head; an API failure logs as no evidence, never a finding. Three configuration notices close the
 list, all inert (never repaired, never escalated, never a model call): `role_default_fallback`
 (one standing warning per missing role setting — a stream row while any of its steps falls through,
-then one per streamless step; seven on a fresh install, each naming the generic default, and none
+then one per streamless step; eight on a fresh install, each naming the generic default, and none
 for a step inheriting a configured stream), `role_default_missing` (informational, one row per
 worker that resolves to no slot at all), and `stage_budgets_unconfigured` (informational, one row
 while no `[omp.stages.<name>]` budget is written). An operator silence is a file, not a
@@ -572,7 +630,11 @@ any rank's io across the 150 s boot-silence band (`[watch] boot_silence_s`; `io`
 heartbeat frames, so an unmeasured counter fails closed and never stalls a run) is `stalled`; a
 readable earlyoom `sending SIGTERM to process …` naming the engine turns the keep-alive's
 `Up (healthy)` into `dead` with `oom_verdict: earlyoom` and the matched line, while an unreadable
-syslog is a rung (`earlyoom=unreadable`), never a kill. A run no rung can resolve is `unresolvable`
+syslog is a rung (`earlyoom=unreadable`), never a kill. Two consecutive scans that find the run's
+container on none of its reserved nodes are `dead`, but only once the container has been seen (a
+`found` scan or a heartbeat frame with it up); a run never seen is `unknown`, and after
+`[watch] absence_grace_s` (default 900 s) of running it is the `never_appeared` warning instead — the
+pre-container window never preempts. A run no rung can resolve is `unresolvable`
 with a coverage warning. `quiet` and `unresolvable` are never `dead`, and silence alone never fails
 a run.
 
@@ -704,7 +766,9 @@ bounded log tails and a read-only `db-snapshot.db`, and must return a diagnosis,
 with exit codes, `not_fixed`, rollback and a unified diff (≤200 KiB, ≤50 files, no binary, no path
 outside the repo, never `autofactory/state`), all keyed to the daemon's `base_sha` and anomaly key. A
 fresh process with only the patch, logs and verification runs the fixed rubric on the separate
-`resolver_review` model role; an agreeing vote opens the owner gate, and any non-agree vote,
+`resolver_review` model role and must report its own session id; a review that reuses the resolver's
+session is refused, while a shared model is allowed. An agreeing vote opens the owner gate with both
+session ids and the models the runs actually used, and any non-agree vote,
 insufficient evidence, apply failure or tampered patch starts iteration n+1 with the findings, the
 previous outcome and a nudge. Money and time are fixed per turn at $5.00 and 14400 s; the iteration
 variable is the turn allowance (`20 x 1.5^(n-1)`, cap 200). The prompt and `case.json` carry the
@@ -717,10 +781,10 @@ escalation is a turn that exhausts its own $5.00 or 4 h ceiling: that opens the 
 technical escalation with every iteration's verdicts and the turn ceilings. Approval applies through the normal branch -> PR -> merge-job lane (never a
 resolver merge); the case closes `verified` only on deploy evidence, otherwise `regressed` after 24 h.
 `structural_change` is a `high` risk decision class, default off; `gate_decision` refuses to
-auto-approve it unless the review agrees, the sha is 64-hex, `on_approval` is present and the
-configured reviewer model differs from the resolver's, and `AutonomyStore.update_class` refuses to
-enable it without that separate model. `parse_autonomy` accepts a top-level `"resolver"` kill switch
-(default on); `POST /api/gates/autonomy {"resolver": false}` flips it.
+auto-approve it unless the review agrees, the sha is 64-hex and `on_approval` is present; the
+reviewer's independence is enforced earlier, at spawn, as a separate agent session.
+`parse_autonomy` accepts a top-level `"resolver"` kill switch (default on);
+`POST /api/gates/autonomy {"resolver": false}` flips it.
 
 Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
 a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and
@@ -741,7 +805,7 @@ Unresolved gates (`status IN ('pending', 'deferred')`) block any stage advance (
 Operator configuration resides outside the tracked git tree in `~/.config/autofactory/` (overrideable via `AUTOFACTORY_CONFIG_DIR`) and fails closed on missing files, malformed TOML, unknown keys, wrong types, or unsafe paths:
 
 - **`config.toml`**:
-  - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`).
+  - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`), `health_cache_s` (default `5`; accepted but ignored: the background supervisor publishes a health snapshot each tick, requests always serve the last one with `computed_at`/`cache_age_s`, and `?fresh=1` on `/api/status` or `/api/health` is the only forced sweep).
   - `[paths]`: `repo_dir` (required existing directory), `state_dir` (default `~/.local/share/autofactory`; refused if inside `repo_dir`). Derived paths: `factory.db`, `workspaces/`, `receipts/`, `logs/`, `sessions/`.
   - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting,backlog,researching,authoring,verifying,updates,watch}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s; support defaults: backlog $0.25/300 s, researching $0.75/900 s, authoring $2/900 s, verifying $0.75/600 s; the updates review is $0.50 / 600 s).
   - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).
@@ -863,12 +927,12 @@ Both the board UI (`autofactory/webdjango/templates/` with assets in `autofactor
 
 | Domain | REST / SSE Endpoints | CLI Subcommands |
 |---|---|---|
-| Live status & stream | `GET /api/status`, `GET /api/events` (SSE; optional `entity_type` / `entity_id` filters) | `autofactory status [--watch] [--json]` |
+| Live status & stream | `GET /api/status` (`?fresh=1` recomputes the health sweep instead of serving the cached one), `GET /api/health` (same `fresh`), `GET /api/events` (SSE; optional `entity_type` / `entity_id` filters) | `autofactory status [--watch] [--json]` |
 | Queue & items | `GET/POST /api/items` (`?dismissed=1` opts past the dismissal filter), `GET/PATCH /api/items/{id}`, `POST /api/items/{id}/{retry,park,cancel,retest,promote,advance,reassess,dismiss,undismiss}`, `GET /api/shipped` (done items shipped in the last 7 days, newest first), `GET /api/gc/state`, `POST /api/gc/sweep` | `autofactory queue list\|add\|show\|priority\|retry\|park\|cancel\|promote\|advance\|reassess`, `autofactory gc status\|run [--dry-run]` |
 | Lane registry | `GET/POST /api/lanes` | Web UI lane picker (dirs under `paths.repo_dir/recipes/` ∪ registered lanes ∪ item lanes; `POST` scaffolds `recipes/<lane>/README.md`, never overwriting, and registers the name) |
 | Dependency & holder graph | `GET /api/graph` (single connected work graph: `source:discovery`/`source:operator`/`source:maintenance` nodes feeding their cards, `kind` on nodes and edges (`blocker` for dependency edges), nodes with `readiness` (`blocked`/`ready`/`shippable`)/`target_lane`/`critical_path`, leaf cards flowing into the `drain:shipped` **Shipped** drain; terminal `done`/`retired` items excluded), `POST/DELETE /api/dependencies` | `autofactory graph`, `autofactory queue deps add\|rm` |
 | Approval gates | `GET /api/gates`, `GET /api/gates/{id}`, `POST /api/gates/{id}/{approve,reject,defer}`, `GET/POST /api/gates/autonomy` (report carries the `overview` rows) | `autofactory gates list\|show\|approve\|reject\|defer`, `autofactory autonomy [show] [--json]`, `autofactory autonomy set <key> on\|off`, TUI Autonomy screen (`a`) |
-| Fleet, leases & fences | `GET /api/fleet`, `POST /api/fleet/probe`, `POST /api/leases`, `DELETE /api/leases/{id}`, `POST /api/fences`, `DELETE /api/fences` | `autofactory fleet status\|probe\|reserve\|release\|fence\|unfence` |
+| Fleet, leases & fences | `GET /api/fleet`, `POST /api/fleet/probe`, `GET /api/fences`, `GET/PATCH /api/fences/{id}` (an edit changes only the recorded workload name, checks and commands, and audits before/after), `POST /api/leases`, `DELETE /api/leases/{id}`, `POST /api/fences`, `DELETE /api/fences` | `autofactory fleet status\|probe\|reserve\|release\|fence\|fence-edit\|unfence` |
 | Receipts & logs | `GET /api/receipts`, `GET /api/receipts/{id}`, `GET /api/runs/{id}/log` (`offset`/`next_offset`/`reset`, `format=progress`), `GET /api/events/recent` (`entity_type`/`entity_id`/`event_type`/`search`), `POST /api/events/prune`, `POST /api/logs/channels`, `GET /api/logs/health` | `autofactory receipts list\|show\|logs`, `runs log`, `events recent\|prune`, `logs tail` |
 | Daemon log | `GET /api/logs`, `GET /api/logs/stream` (SSE tail; `lines`, `once`) | `autofactory logs [--lines N] [--follow]` |
 | Discovery & scheduler | `GET/POST/DELETE /api/discovery/sources`, `POST /api/discovery/run`, `POST /api/scheduler/{pause,resume}` | `autofactory discover` (streams progress live), `autofactory scheduler pause\|resume` |

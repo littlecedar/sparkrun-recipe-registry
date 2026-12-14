@@ -22,7 +22,6 @@ from autofactory.gates import (
     delegated_owner_gate,
     is_tier3_technical,
     pending_gate_duplicates,
-    support_items_awaiting_without_owner_gate,
 )
 from autofactory.models import (
     GateStatus,
@@ -466,9 +465,21 @@ def awaiting_without_owner_gate(db: Any) -> list[dict[str, Any]]:
     Production work carried by a delegated support item is a normal wait, not a
     violation; ``production_waiting_on_delegation`` reports those instead.
     """
+    # One scan feeds every item: a per-item gate read turned the health snapshot
+    # into one query per parked support item.
+    gates_by_item: dict[str, list[Any]] = {}
+    for gate in db.list_gates():
+        gates_by_item.setdefault(gate.item_id, []).append(gate)
     violations: list[dict[str, Any]] = []
-    for item in support_items_awaiting_without_owner_gate(db):
-        item_gates = db.list_gates(item_id=item.id)
+    for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL):
+        if item.track is not Track.SUPPORT:
+            continue
+        item_gates = gates_by_item.get(item.id, [])
+        if any(
+            gate.status is GateStatus.PENDING and classify_gate(gate) == "owner"
+            for gate in item_gates
+        ):
+            continue
         violations.append(
             {
                 "item_id": item.id,
@@ -889,6 +900,7 @@ def snapshot(
     support_verification_boot: bool = True,
     scheduler_limits: dict[str, Any] | None = None,
     deploy_fence: Any = None,
+    update_pending: dict[str, Any] | None = None,
     budget_stopped: bool = False,
     skip_reasons: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -900,6 +912,8 @@ def snapshot(
         else None
     )
     deploy_error = str((deploy_info or {}).get("error") or "")
+    update = update_pending or {}
+    update_flag = bool(update.get("pending"))
     runs = inspect_runs(db, now=ts, silence_s=stall_silence_s)
     waits = queue_waits(
         db,
@@ -949,6 +963,7 @@ def snapshot(
         or dag_unreachable
         or dead_ends
         or deploy_info is not None
+        or update_flag
         or failing_tasks
         or budget_stopped
     )
@@ -996,15 +1011,14 @@ def snapshot(
         cap_note = f"{held} item(s) held by scheduler cap ({first})"
         banner = f"{banner}; {cap_note}" if banner else cap_note
     notes: list[str] = []
-    if deploy_info:
-        if deploy_error:
-            notes.append(f"deploy fence error: {deploy_error}")
-        else:
-            notes.append(
-                "update pending: deployed "
-                f"{str(deploy_info.get('deployed_head') or '')[:12]} is not "
-                f"origin/main {str(deploy_info.get('main_head') or '')[:12]}"
-            )
+    if deploy_error:
+        notes.append(f"deploy fence error: {deploy_error}")
+    if update_flag:
+        notes.append(
+            "update pending: "
+            f"{str(update.get('deployed') or '')[:12]} → "
+            f"{str(update.get('target') or '')[:12]}"
+        )
     if failing_tasks:
         names = ", ".join(task.name for task in failing_tasks[:2])
         more = " and more" if len(failing_tasks) > 2 else ""
@@ -1016,6 +1030,7 @@ def snapshot(
         "generated_at": utc_now_iso(),
         "scheduler_paused": paused,
         "deploy": deploy_info,
+        "update_pending": update_pending,
         "unhealthy": unhealthy,
         "banner": banner,
         "stalled_runs": [r.to_dict() for r in stalled],

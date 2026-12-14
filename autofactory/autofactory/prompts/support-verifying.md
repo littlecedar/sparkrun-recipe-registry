@@ -28,6 +28,9 @@ you judge the evidence it gives you and return one verdict.
   workspace, trigger a download or build, or accept a license.
 - If the Stage Input carries `previous_attempt`, that attempt failed validation
   or could not be applied. Correct exactly that failure and do not repeat it.
+- `support.operator_instruction` (or `delegation.instruction`) is the first
+  instruction your turn follows. A technical failure is self-repaired by the
+  factory; `escalation` is only for a real authority boundary.
 - Answer with JSON only; no prose outside the object.
 
 ## Work budget
@@ -46,6 +49,13 @@ input; when the payload marks that state stale or does not carry it, one
 `gh pr view <n> --json state,headRefOid,statusCheckRollup` is the only probe
 allowed. A merged or closed PR cannot pass; the daemon retires a superseded
 repair before the turn.
+
+A batch repair (`item.spec.merge_fix_batch`) carries `repair_batch` in the
+input: the class and each member's recorded head, outcome and live state.
+`pass` requires every member to be one of: `fixed` with an OPEN PR, a head past
+its recorded one and green checks (or already MERGED); `dropped` with its own
+repair card; or `skipped` because its PR merged or closed. The daemon proves
+each member again after your verdict (`merge.py:repair_batch_effectiveness`).
 
 ## Do not poll CI
 

@@ -4,6 +4,7 @@
   <h2>Discovery</h2>
   <div class="meta">{{ discovery_items|length }} candidate{{ discovery_items|length|pluralize }} waiting for a decision · accept moves one to Fit Assessment; reject retires it.</div>
 </div>
+{% if review_message %}<p class="status-ok" role="status">{{ review_message }}</p>{% endif %}
 
 <section class="gate-section gate-section-discovery" aria-labelledby="discovery-candidates-heading">
   <h3 id="discovery-candidates-heading">Discovered Candidates <span id="discovery-section-count" class="pill" data-live>{{ discovery_items|length }}</span></h3>
@@ -31,7 +32,11 @@
           {% if item.spec.license %}<tr><th scope="row">License</th><td>{{ item.spec.license }}</td></tr>{% endif %}
           {% if item.spec.rationale %}<tr><th scope="row">Why it was proposed</th><td>{{ item.spec.rationale }}</td></tr>{% endif %}
           {% if item.spec.existing_recipe %}<tr><th scope="row">Already ships</th><td><code>{{ item.spec.existing_recipe }}</code>{% if item.spec.why_not_duplicate %} — why not a duplicate: {{ item.spec.why_not_duplicate }}{% endif %}</td></tr>{% endif %}
+          {% if item.spec.supersedes %}<tr><th scope="row">Supersedes</th><td><code>{{ item.spec.supersedes.recipe_path }}</code> — served as {{ item.spec.supersedes.served_model_name }}{% if item.spec.supersedes.why %} — {{ item.spec.supersedes.why }}{% endif %}</td></tr>{% endif %}
+          {% if item.spec.supersede_refused %}<tr><th scope="row">Supersede refused</th><td>{{ item.spec.supersede_refused.reason }} — {{ item.spec.supersede_refused.detail }}</td></tr>{% endif %}
           {% if item.spec.previously_retired %}<tr><th scope="row">Previously retired</th><td><code>{{ item.spec.previously_retired }}</code></td></tr>{% endif %}
+          {% if item.spec.discovery_mode == "targeted" %}<tr><th scope="row">Targeted request</th><td>{{ item.spec.operator_request }}{% if item.spec.operator_urls %}<ul>{% for url in item.spec.operator_urls %}<li><a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ url }}</a></li>{% endfor %}</ul>{% endif %}</td></tr>{% endif %}
+          {% if item.spec.quality %}<tr><th scope="row">Bullshit score</th><td>{{ item.spec.quality.score }}/100 · {{ item.spec.quality.band }}{% if item.spec.quality.signals %}<ul>{% for signal in item.spec.quality.signals %}<li>+{{ signal.weight }} {{ signal.code }} — {{ signal.detail }}</li>{% endfor %}</ul>{% endif %}</td></tr>{% endif %}
           <tr><th scope="row">Item</th><td>{{ item.id }}</td></tr>
         </tbody>
       </table>
@@ -41,13 +46,36 @@
         {% else %}
         <button type="button" disabled title="no source URL recorded">more info</button>
         {% endif %}
-        <form method="post" action="{% url 'board_item_action' item.id %}">
+        {# data-action is the JS endpoint: form.action resolves the button named "action" first. #}
+        <form method="post" action="{% url 'board_item_action' item.id %}" data-action="{% url 'board_item_action' item.id %}">
           {% csrf_token %}
           <input type="hidden" name="next" value="{{ request.path }}" />
           <button name="action" value="promote">accept</button>
           <button name="action" value="cancel">reject</button>
         </form>
       </div>
+      {% with review=item.spec.review_request %}
+      <section class="card-review" aria-labelledby="review-heading-{{ item.id }}">
+        <h5 class="card-review-heading" id="review-heading-{{ item.id }}">Agent review</h5>
+        {% if review.state == "running" %}
+        <p class="card-review-state" id="review-state-{{ item.id }}"><strong>Running</strong> · requested by {{ review.requested_by|default:"an operator" }} at {{ review.requested_display|default:review.requested_at }}</p>
+        {% elif review.state == "reviewed" %}
+        <p class="card-review-state" id="review-state-{{ item.id }}"><strong>{{ review.verdict|capfirst }}</strong>{% if review.reason %} · {{ review.reason }}{% endif %}{% if review.requested_by %} · reviewed for {{ review.requested_by }}{% endif %}</p>
+        {% elif review.state == "failed" %}
+        <p class="card-review-state status-err" id="review-state-{{ item.id }}" role="alert"><strong>Failed</strong> · {{ review.error }} · failed {{ review.count }} time{{ review.count|pluralize }}{% if review.count >= 3 %} · enough attempts; decide this card manually.{% endif %}</p>
+        {% endif %}
+        <form method="post" action="{% url 'board_item_action' item.id %}" data-action="{% url 'board_item_action' item.id %}">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{{ request.path }}" />
+          <label class="card-review-label" for="review-context-{{ item.id }}">Context for the review (optional)</label>
+          <textarea id="review-context-{{ item.id }}" name="context" rows="2" maxlength="2000" class="card-review-context"
+            aria-describedby="review-help-{{ item.id }}{% if not review_ready %} review-unavailable-{{ item.id }}{% endif %}{% if review.state == 'failed' %} review-state-{{ item.id }}{% endif %}"></textarea>
+          <p class="meta" id="review-help-{{ item.id }}">Up to 2000 characters. One read-only agent turn re-checks this card; it can only rewrite this card's why and already-ships fields.</p>
+          <button name="action" value="review"{% if not review_ready or review.state == "running" %} disabled{% endif %}>request review</button>
+          {% if not review_ready %}<p class="meta" id="review-unavailable-{{ item.id }}">Disabled: the daemon reports no runner for reviews.</p>{% endif %}
+        </form>
+      </section>
+      {% endwith %}
     </article>
     {% empty %}
     <p class="meta">No discovered candidates waiting for a decision.</p>
@@ -58,8 +86,11 @@
 <form class="discovery-run" method="post" action="{% url 'board_discovery_run' %}">
   {% csrf_token %}
   <input type="hidden" name="next" value="{% url 'board_discovery' %}" />
+  <label class="meta" for="discovery-context">Prompt, URLs, or both</label>
+  <textarea id="discovery-context" name="context" rows="4" maxlength="4000" required
+    placeholder="e.g. check https://huggingface.co/org/model for an NVFP4 checkpoint">{{ form.data.context|default:"" }}</textarea>
   <button type="submit">Run Discovery</button>
-  <span class="meta">Runs one discovery sweep now; output and results appear below.</span>
+  <span class="meta">Up to 4000 characters. When you write a request or paste URLs they are the whole scope; leave them out for a general sweep. A second run while one is in flight is refused.</span>
 </form>
 
 <section class="gate-section" aria-labelledby="discovery-sources-heading">
@@ -177,6 +208,18 @@ function markDecided(card, action) {
   }
 }
 
+function showRefusal(card, detail) {
+  if (!card) return;
+  let refusal = card.querySelector(".card-refusal");
+  if (!refusal) {
+    refusal = document.createElement("p");
+    refusal.className = "status-err card-refusal";
+    refusal.setAttribute("role", "alert");
+    card.appendChild(refusal);
+  }
+  refusal.textContent = detail || "the board refused this action (network error)";
+}
+
 document.addEventListener("submit", (event) => {
   const form = event.target.closest && event.target.closest("#discovery-cards form");
   if (!form || !event.submitter || !DECIDED[event.submitter.value]) return;
@@ -185,9 +228,16 @@ document.addEventListener("submit", (event) => {
   const card = form.closest("article");
   const csrfMeta = document.querySelector('meta[name="csrf-token"]');
   const buttons = form.querySelectorAll("button");
+  // Never read form.action: the buttons are named "action", so the IDL property
+  // resolves to a RadioNodeList and the browser posts "[object RadioNodeList]".
+  const endpoint = form.dataset.action || "";
+  if (!endpoint.startsWith("/")) {
+    showRefusal(card, "this card has no server-rendered action; reload the page");
+    return;
+  }
   for (const button of buttons) button.disabled = true;
   if (card) card.setAttribute("aria-busy", "true");
-  fetch(form.action, {
+  fetch(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -209,7 +259,7 @@ document.addEventListener("submit", (event) => {
       }
       if (!contentType.includes("application/json")) {
         throw {
-          detail: `the board answered HTTP ${response.status} to ${form.action} with a non-JSON body; this board is from a different build than the server; reload the page`,
+          detail: `the board answered HTTP ${response.status} to ${endpoint} with a non-JSON body; this board is from a different build than the server; reload the page`,
         };
       }
       throw payload || { detail: `the board refused this action (${response.status})` };
@@ -222,15 +272,7 @@ document.addEventListener("submit", (event) => {
         return;
       }
       if (!card) return;
-      let refusal = card.querySelector(".card-refusal");
-      if (!refusal) {
-        refusal = document.createElement("p");
-        refusal.className = "status-err card-refusal";
-        refusal.setAttribute("role", "alert");
-        card.appendChild(refusal);
-      }
-      refusal.textContent =
-        (failure && failure.detail) || "the board refused this action (network error)";
+      showRefusal(card, failure && failure.detail);
     });
 });
 </script>

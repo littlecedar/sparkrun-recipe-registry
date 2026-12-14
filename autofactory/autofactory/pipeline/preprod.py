@@ -12,15 +12,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import posixpath
 import re
 import time
 from typing import Any, Callable
 
 from autofactory import gates
+from autofactory import recipe_index
 from autofactory import repin
 from autofactory.commit_message import authoring_commit
 from autofactory.escalation import clean_line
 from autofactory.pipeline import stage_run_progress
+from autofactory.pipeline.fit import HFCheckpointInfo, default_hf_inspector
 from autofactory.db import FactoryDB
 from autofactory.models import (
     AssetAcquisitionError,
@@ -28,6 +31,8 @@ from autofactory.models import (
     GateStatus,
     GateType,
     Item,
+    ItemKind,
+    ItemSource,
     ItemStatus,
     LicenseStatus,
     RunnerKind,
@@ -41,6 +46,7 @@ from autofactory.workspace import (
     WorkspaceValidationResult,
     ensure_engine_tool_choice_flags,
     ensure_model_revision,
+    recipe_serves_vllm,
 )
 
 
@@ -73,6 +79,68 @@ _MODS_KEY = re.compile(r"^\s*mods:\s*$")
 # Lane-local entries only: a scoped mod ("@pkg/mods/...") ships with its package.
 _MOD_ENTRY = re.compile(r"""^\s*-\s*["']?mods/([A-Za-z0-9][A-Za-z0-9._-]*)["']?\s*$""")
 
+SUPERSEDES_KEY = "supersedes"
+SUPERSEDE_REFUSED_KEY = "supersede_refused"
+
+
+def supersede_link(item: Item) -> dict[str, str] | None:
+    """The card's ``spec.supersedes`` link, or None when absent or incomplete."""
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    raw = spec.get(SUPERSEDES_KEY)
+    if not isinstance(raw, dict):
+        return None
+    path = str(raw.get("recipe_path") or "").strip()
+    served = str(raw.get("served_model_name") or "").strip()
+    if not path or not served:
+        return None
+    return {"recipe_path": path, "served_model_name": served, "why": str(raw.get("why") or "").strip()}
+
+
+def served_key(name: str) -> str:
+    """The comparison form of a served-model id: whitespace collapsed, lowercased."""
+    return " ".join(str(name or "").split()).lower()
+
+
+def supersede_gate_detail(link: dict[str, str]) -> dict[str, str]:
+    """The gate detail contract: the replaced path, its served id, and what changes."""
+    return {
+        "existing_recipe": link["recipe_path"],
+        "served_model_name": link["served_model_name"],
+        "change": link["why"],
+    }
+
+
+def record_supersede_refusal(
+    db: FactoryDB, item: Item, *, reason: str, detail: str, actor: str
+) -> Item:
+    """Record ``spec.supersede_refused``, drop the link and return the updated row."""
+    spec = dict(item.spec)
+    spec.pop(SUPERSEDES_KEY, None)
+    spec[SUPERSEDE_REFUSED_KEY] = {"reason": reason, "detail": detail[:300]}
+    updated = db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+    db.append_event(
+        "item",
+        item.id,
+        "item.supersede_refused",
+        actor=actor,
+        payload={"reason": reason, "detail": detail[:300]},
+    )
+    return updated
+
+
+def _foreign_supersede(item: Item, link: dict[str, str]) -> tuple[str, str] | None:
+    """A re-pin or maintenance card may only supersede its own recipe."""
+    if item.kind not in {ItemKind.REPIN, ItemKind.MAINTENANCE} and item.source is not ItemSource.MAINTENANCE:
+        return None
+    own = (item.recipe_path or "").strip()
+    if own and link["recipe_path"] == own:
+        return None
+    return (
+        "foreign_recipe",
+        f"{item.kind.value} card {item.id} names {link['recipe_path']!r}, "
+        f"not its own recipe {own!r}",
+    )
+
 
 def _recipe_mod_paths(recipe_text: str, recipe_path: str) -> tuple[str, ...]:
     """Repo-relative local mod directories the recipe declares under ``mods:``."""
@@ -92,6 +160,35 @@ def _recipe_mod_paths(recipe_text: str, recipe_path: str) -> tuple[str, ...]:
         if line.strip() and not line.startswith((" ", "\t")):
             in_mods = False
     return tuple(dict.fromkeys(found))
+
+
+def _split_payload_mods(
+    payload_paths: tuple[str, ...],
+    declared_mods: tuple[str, ...],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Map payload mod entries onto declared mod directories.
+
+    A payload may name a declared directory or any file beneath it; both
+    normalize to the directory sparkrun mounts and ``validate_artifacts``
+    expects. Absolute paths and ``..`` traversal never land in a declared mod
+    and stay phantom.
+    """
+    accepted: list[str] = []
+    phantom: list[str] = []
+    for raw in payload_paths:
+        normalized = posixpath.normpath(str(raw or "").strip())
+        if normalized in {"", "."} or normalized == ".." or normalized.startswith(("/", "../")):
+            phantom.append(normalized)
+            continue
+        owner = next(
+            (d for d in declared_mods if normalized == d or normalized.startswith(d + "/")),
+            None,
+        )
+        if owner is None:
+            phantom.append(normalized)
+        else:
+            accepted.append(owner)
+    return tuple(dict.fromkeys(accepted)), tuple(dict.fromkeys(phantom))
 
 
 def _asset_failure_reason(item: Item, exc: AssetAcquisitionError, verdict: Any) -> str:
@@ -125,13 +222,35 @@ def run_preprod_stage(
     sparkrun_home: Path | None = None,
     asset_checker: Callable[[Item], AssetCheckResult] | None = None,
     asset_acquirer: Callable[[Item, AssetCheckResult], None] | None = None,
+    hf_inspector: Callable[[str, str], HFCheckpointInfo] = default_hf_inspector,
     max_retries: int = 3,
     push_branch: bool = False,
     clock: Callable[[], float] = time.time,
     actor: str = "preprod",
 ) -> PreProdStageResult:
     """Run Pre-Production for ``item`` inside an isolated disposable clone."""
+    # A supersede link is consumed only by the card kind that may carry it: a
+    # re-pin or maintenance card naming another arm's file would move that arm
+    # to the attic on a card that never measured it.
+    link = supersede_link(item)
+    if link is not None:
+        refusal = _foreign_supersede(item, link)
+        if refusal is not None:
+            item = record_supersede_refusal(
+                db, item, reason=refusal[0], detail=refusal[1], actor=actor
+            )
+            link = None
+
     # 1. Asset acquisition gate (BeeGFS download / arm64 GHCR build).
+    if item.kind is ItemKind.REPIN:
+        # A CVSS>7 security pin may not reach a node before the operator's
+        # authorization; the gate names the CVE, score and recipe.
+        needed = repin.authorization_needed(db, item)
+        if needed is not None:
+            gate = repin.open_security_authorization_gate(
+                db, item, needed[0], needed[1], actor=actor
+            )
+            return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
     needs_dl = bool(item.fit.get("needs_download", False))
     needs_build = bool(item.fit.get("needs_container_build", False))
     asset_info = (
@@ -143,6 +262,19 @@ def run_preprod_stage(
             summary=f"download={needs_dl}, container_build={needs_build}",
         )
     )
+    # A re-pin card is authored before its weight pin lands on the item; the
+    # checker resolves the card's pin, so record that pair here in the same
+    # transition that opens the gate and hand the refreshed item to the acquirer.
+    pair_repo = str((asset_info.details or {}).get("model_repo") or "").strip()
+    pair_revision = str((asset_info.details or {}).get("model_revision") or "").strip()
+    if pair_repo and pair_repo != item.model_repo.strip():
+        pair_updates: dict[str, Any] = {"model_repo": pair_repo}
+        if pair_revision and not item.model_revision.strip():
+            pair_updates["model_revision"] = pair_revision
+        item = db.update_item(
+            item.id, expected_version=item.version, actor=actor, **pair_updates
+        )
+
     if (asset_info.needs_download or asset_info.needs_container_build) and not _has_approved_gate(
         db, item.id, GateType.ASSET_ACQUISITION
     ):
@@ -166,11 +298,19 @@ def run_preprod_stage(
                 }
             )
         decision = gates.requirement_decision(requirements)
+        supersede_note = (
+            f" Supersedes `{link['recipe_path']}` (served `{link['served_model_name']}`)."
+            if link is not None
+            else ""
+        )
         gate = gates.open_technical_gate(
             db,
             item,
             GateType.ASSET_ACQUISITION,
-            f"Approve asset acquisition for {item.title}: {asset_info.summary}",
+            (
+                f"Approve asset acquisition for {item.title}: {asset_info.summary}"
+                + supersede_note
+            ),
             details={
                 "needs_download": asset_info.needs_download,
                 "needs_container_build": asset_info.needs_container_build,
@@ -182,6 +322,7 @@ def run_preprod_stage(
                     kind=decision.decision_kind if decision is not None else "download",
                     requirements=requirements,
                 ),
+                **({"supersede": supersede_gate_detail(link)} if link is not None else {}),
                 **(asset_info.details or {}),
             },
             actor=actor,
@@ -246,6 +387,7 @@ def run_preprod_stage(
                     "signature_detail": error_detail,
                     "error_class": type(exc).__name__,
                     "returncode": getattr(exc, "returncode", None),
+                    **({"supersede": supersede_gate_detail(link)} if link is not None else {}),
                 },
                 actor=actor,
                 pause_item=True,
@@ -280,25 +422,64 @@ def run_preprod_stage(
     )
     ws.clone()
 
-    # A re-pin card names the exact pin its recipe must carry. Apply it here,
-    # before the authoring turn reads the file, so the booted arm is the new pin;
-    # a card whose file cannot be rewritten deterministically hands the pin to
-    # the authoring turn instead (it is in the context below) and the check after
-    # validation refuses a recipe that lost it.
+    # A re-pin card names the exact pin its recipe must carry. Stage it as a
+    # workspace-only zz- probe beside the shipped file: the authoring turn reads
+    # the probe, the boot measures it, and the shipped recipe is never edited
+    # here. A pin the factory cannot place is terminal — it never guesses a line.
     pin = repin.pin_of(item)
+    retest: dict[str, Any] | None = None
     if pin:
         target = ws.path / item.recipe_path
         if target.is_file():
             original = target.read_text(encoding="utf-8", errors="replace")
-            updated = repin.apply_pin(original, pin)
-            if updated is not None and updated != original:
-                target.write_text(updated, encoding="utf-8")
+            probe = repin.retest_probe(item.recipe_path, original, pin)
+            if probe is None and repin.pin_present(original, pin):
+                # The shipped recipe already carries the card's pin: nothing to
+                # probe, and demanding a rewrite here killed every dispatch.
                 db.append_event(
                     "item",
                     item.id,
-                    "preprod.pin_applied",
+                    "preprod.pin_already_present",
                     actor=actor,
-                    payload={"recipe_path": item.recipe_path, **pin},
+                    payload={"recipe": item.recipe_path, **pin},
+                )
+            elif probe is None:
+                detail = (
+                    f"[repin-pin-line-missing] {item.recipe_path} has no single line "
+                    f"carrying {pin['from']!r}; the factory never guesses a pin line"
+                )
+                db.finish_stage_run(
+                    run.id,
+                    status="failed",
+                    error_class="repin_pin_line_missing",
+                    error_detail=detail[:400],
+                    actor=actor,
+                )
+                return _handle_preprod_failure(
+                    db,
+                    item,
+                    err_sig="repin-pin-line-missing",
+                    detail=detail,
+                    validation=None,
+                    max_retries=max_retries,
+                    clock=clock,
+                    actor=actor,
+                    terminal=True,
+                )
+            else:
+                probe_rel, probe_text = probe
+                (ws.path / probe_rel).write_text(probe_text, encoding="utf-8")
+                retest = {
+                    "original": item.recipe_path,
+                    "probe": probe_rel,
+                    "pin": dict(pin),
+                }
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.retest_probe_staged",
+                    actor=actor,
+                    payload={"original": item.recipe_path, "probe": probe_rel, **pin},
                 )
 
     prev_errors = item.spec.get("last_validation_errors", [])
@@ -318,7 +499,9 @@ def run_preprod_stage(
         "previous_validation_errors": prev_errors,
     }
     if pin:
-        context["repin"] = {"pin": pin}
+        context["repin"] = {"pin": pin, **({"retest": retest} if retest else {})}
+    if link is not None:
+        context["supersede"] = supersede_gate_detail(link)
 
     omp_res = omp.run_stage(
         "preprod",
@@ -326,6 +509,7 @@ def run_preprod_stage(
         cwd=ws.path,
         transcript_dir=transcript_dir,
         run_id=run.id,
+        item_id=item.id,
         on_output=stage_run_progress(db, run),
     )
     if not omp_res.ok:
@@ -356,6 +540,10 @@ def run_preprod_stage(
 
     payload = omp_res.payload
     recipe_path = str(payload["recipe_path"]).strip()
+    if retest is not None:
+        # The factory handed the probe; the turn's transcription of a path is
+        # not a second recipe. Validate and boot exactly the staged probe.
+        recipe_path = str(retest["probe"])
     mod_paths = tuple(str(m).strip() for m in payload.get("mod_paths", []) if str(m).strip())
 
     # 3. Deterministic validation: spec match, sparkrun recipe validate --json, run -n, bash -n, py_compile, hygiene.
@@ -382,6 +570,29 @@ def run_preprod_stage(
                     actor=actor,
                     payload={"recipe_path": recipe_path, "expected": item.model_revision},
                 )
+        if (
+            not tool_call_parser
+            and "--tool-call-parser" not in updated
+            and recipe_serves_vllm(updated)
+        ):
+            # A fit record written before the parser detector learned this
+            # checkpoint's markup must not suppress the engine flags forever:
+            # refresh the fact from the Hub, exactly as the fit stage does.
+            inspected = hf_inspector(item.model_repo, item.model_revision)
+            tool_call_parser = inspected.tool_call_parser.strip()
+            if tool_call_parser:
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.tool_call_parser_refreshed",
+                    actor=actor,
+                    payload={
+                        "parser": tool_call_parser,
+                        "model_repo": item.model_repo,
+                        "model_revision": item.model_revision,
+                        "recipe_path": recipe_path,
+                    },
+                )
         if tool_call_parser:
             with_flags = ensure_engine_tool_choice_flags(updated, tool_call_parser)
             if with_flags != updated:
@@ -393,23 +604,53 @@ def run_preprod_stage(
                     payload={"parser": tool_call_parser, "recipe_path": recipe_path},
                 )
             updated = with_flags
+        if pin and not repin.pin_present(updated, pin):
+            # The factory holds the exact old/new pair: apply it here instead of
+            # depending on the turn's rewrite of the same line.
+            pinned = repin.apply_pin(updated, pin)
+            if pinned is not None:
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.pin_applied",
+                    actor=actor,
+                    payload={"recipe_path": recipe_path, **pin},
+                )
+                updated = pinned
         if updated != original:
             recipe_abs.write_text(updated, encoding="utf-8")
     # The recipe is the source of truth for the mods that ship: a recipe that
-    # declares `mods/name` must have that directory, and a payload entry the
-    # recipe never references is an authoring inconsistency, not a file to guess.
+    # declares `mods/name` must have that directory. A payload may name the
+    # declared directory or any file beneath it; both normalize to the
+    # directory sparkrun mounts and `validate_artifacts` expects. Anything else
+    # is an authoring inconsistency, not a file to guess.
     declared_mods: tuple[str, ...] = ()
+    normalized_mods: tuple[str, ...] = mod_paths
     if recipe_abs is not None and recipe_abs.is_file():
         declared_mods = _recipe_mod_paths(
             recipe_abs.read_text(encoding="utf-8"), recipe_path
         )
-        phantom = [path for path in mod_paths if path not in declared_mods]
+        normalized_mods, phantom = _split_payload_mods(mod_paths, declared_mods)
         if phantom:
             err_sig = "mod-not-referenced:" + "|".join(phantom)[:80]
             detail = (
                 "[mod-not-referenced] the payload declares mod path(s) the recipe never "
                 f"references: {', '.join(phantom)}; write the mod under the recipe's "
                 "`mods:` key or return mod_paths: []"
+            )
+            db.finish_stage_run(
+                run.id,
+                status="failed",
+                cost_usd=omp_res.cost_usd,
+                tokens_in=omp_res.tokens_in,
+                tokens_out=omp_res.tokens_out,
+                model=omp_res.model,
+                provider=omp_res.provider,
+                output={"omp": payload},
+                log_path=omp_res.transcript_path,
+                error_class="validation_failed",
+                error_detail=detail[:400],
+                actor=actor,
             )
             return _handle_preprod_failure(
                 db,
@@ -421,7 +662,7 @@ def run_preprod_stage(
                 clock=clock,
                 actor=actor,
             )
-    mod_paths = tuple(dict.fromkeys((*declared_mods, *mod_paths)))
+    mod_paths = tuple(dict.fromkeys((*declared_mods, *normalized_mods)))
     val = ws.validate_artifacts(
         recipe_rel_path=recipe_path,
         expected_model_repo=item.model_repo,
@@ -492,6 +733,30 @@ def run_preprod_stage(
                 actor=actor,
             )
 
+    # A supersede link claims this arm replaces another one; the boot must serve
+    # the id the link names or the swap would retire a live name and serve a
+    # different one. Refuse the link, not the card: nothing is spent on a boot.
+    supersede_refusal: dict[str, str] | None = None
+    if link is not None and recipe_abs is not None and recipe_abs.is_file():
+        authored_served = recipe_index.served_name_of(
+            recipe_abs.read_text(encoding="utf-8", errors="replace")
+        )
+        if served_key(authored_served) != served_key(link["served_model_name"]):
+            supersede_refusal = {
+                "reason": "served_mismatch",
+                "detail": (
+                    f"{recipe_path} serves {authored_served or 'no served_model_name'!r}; "
+                    f"the link names {link['served_model_name']!r}"
+                ),
+            }
+            db.append_event(
+                "item",
+                item.id,
+                "item.supersede_refused",
+                actor=actor,
+                payload=supersede_refusal,
+            )
+
     # 4. Commit validated artifacts to autofactory/<item-id> inside isolated clone.
     paths_to_commit = [recipe_path, *mod_paths]
     if payload.get("dockerfile_path"):
@@ -530,10 +795,17 @@ def run_preprod_stage(
 
     next_spec = dict(item.spec)
     next_spec.pop("last_validation_errors", None)
+    if supersede_refusal is not None:
+        # The card lands unlinked: the link is dropped and the refusal kept as
+        # evidence, so a retry ships the arm as a plain addition.
+        next_spec.pop(SUPERSEDES_KEY, None)
+        next_spec[SUPERSEDE_REFUSED_KEY] = supersede_refusal
     next_spec["workspace_path"] = str(ws.path)
     next_spec["commit_sha"] = commit_sha
     next_spec["changed_files"] = changed_files
     next_spec["mod_paths"] = list(mod_paths)
+    if retest is not None:
+        next_spec["retest"] = retest
 
     advanced = db.transition_item(
         item.id,
@@ -572,7 +844,7 @@ def _handle_preprod_failure(
     actor: str,
     terminal: bool = False,
 ) -> PreProdStageResult:
-    new_retries = item.retry_count + 1
+    new_retries = min(item.retry_count + 1, max_retries)
     same_error = bool(item.last_error_sig) and item.last_error_sig == err_sig
     next_spec = dict(item.spec)
     if validation is not None:

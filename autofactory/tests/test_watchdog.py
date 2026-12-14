@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +17,7 @@ from autofactory.watchdog import (
     WatchdogArmError,
     default_http_call,
     parse_earlyoom_kill,
+    probe_script,
 )
 from tests.support import (
     FakeClock,
@@ -601,6 +604,153 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(res.verdict, "launcher_exited")
         self.assertEqual(stops, ["t9"])
         self.assertEqual(len(res.harvested_logs), 1)
+
+
+class ProcScanProbeTests(unittest.TestCase):
+    """2026-12-11 decision lane: the image has no `pgrep`, so the pid probe read a healthy
+    serve as gone and every leg burned its full 2250 s readiness ceiling. The probe now
+    scans `/proc`; a scan that cannot run is unknown, never gone, and an answering
+    endpoint is never overridden by a pid observation."""
+
+    PATTERN = "dsgb10_rank|vllm"
+
+    def setUp(self) -> None:
+        self.fleet = make_test_fleet_config()
+        self.node0 = self.fleet.node_by_id("node-31")
+
+    @staticmethod
+    def _tree(cmdlines: dict[str, bytes]) -> Path:
+        root = Path(tempfile.mkdtemp())
+        for pid, cmd in cmdlines.items():
+            (root / pid).mkdir()
+            (root / pid / "cmdline").write_bytes(cmd)
+        return root
+
+    def _run(self, root: Path) -> str:
+        res = subprocess.run(
+            ["sh", "-s"],
+            input=probe_script(self.PATTERN),
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PROC_ROOT": str(root)},
+            timeout=30,
+        )
+        return res.stdout
+
+    def test_a_matching_cmdline_is_found(self) -> None:
+        out = self._run(
+            self._tree({"7": b"sleep\x005\n", "4242": b"python3\x00-m\x00vllm\x00serve\x00"})
+        )
+        self.assertIn("PID 4242", out)
+        self.assertNotIn("PID 7", out)
+        self.assertIn("SCAN ok", out)
+
+    def test_a_tree_with_no_match_reports_gone(self) -> None:
+        out = self._run(self._tree({"7": b"sleep\x005\n"}))
+        self.assertIn("SCAN ok", out)
+        self.assertNotIn("PID ", out)
+
+    def test_a_scan_that_cannot_run_reports_unknown(self) -> None:
+        out = self._run(Path(tempfile.mkdtemp()) / "missing")
+        self.assertIn("SCAN err", out)
+
+    def test_scan_err_is_no_probe_and_never_a_death(self) -> None:
+        """Unknown resets the dead count and never stops a boot the endpoint calls ready."""
+        ssh = FakeSSHTransport(self.fleet)
+        stops: list[str] = []
+        clock = FakeClock()
+
+        def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if cmd == "docker ps --format '{{.Names}}'":
+                return SSHResult(node.host, cmd, 0, "sparkrun_p1_solo\n", "")
+            if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                return SSHResult(
+                    node.host,
+                    cmd,
+                    0,
+                    "SCAN err\nLOGSIZE 512\nMEM 1000\nFATAL \n",
+                    "",
+                )
+            if cmd == "cat /proc/meminfo":
+                return SSHResult(
+                    node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 500 kB\n", ""
+                )
+            return None
+
+        ssh.add_handler(_handle)
+        wd = BootWatchdog(
+            ssh,
+            http_call=lambda url, _payload, _headers, _timeout: (
+                (200, b"ok") if url.endswith("/health") else None
+            ),
+            stop_fn=stops.append,
+            clock=clock.monotonic,
+            wall_clock=clock.time,
+            sleep_fn=clock.sleep,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            res = wd.wait_until_ready(
+                endpoint="http://198.51.100.31:8000",
+                task_id="p1",
+                rank0_node=self.node0,
+                log_dir=Path(td),
+                interval_s=10.0,
+            )
+        self.assertEqual(res.verdict, "healthy")
+        self.assertFalse(res.stopped)
+        self.assertEqual(stops, [])
+        self.assertTrue(
+            any("serve_pid=unprobed" in line for line in res.log_lines),
+            res.log_lines,
+        )
+        self.assertFalse(
+            any("verdict=dead" in line for line in res.log_lines), res.log_lines
+        )
+
+    def test_endpoint_200_with_no_matching_pid_is_ready(self) -> None:
+        """A completed scan that finds nothing is gone, but a 200 endpoint still wins."""
+        ssh = FakeSSHTransport(self.fleet)
+        stops: list[str] = []
+        clock = FakeClock()
+
+        def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if cmd == "docker ps --format '{{.Names}}'":
+                return SSHResult(node.host, cmd, 0, "sparkrun_p2_solo\n", "")
+            if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                return SSHResult(
+                    node.host, cmd, 0, "SCAN ok\nLOGSIZE 512\nMEM 1000\nFATAL \n", ""
+                )
+            if cmd == "cat /proc/meminfo":
+                return SSHResult(
+                    node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 500 kB\n", ""
+                )
+            return None
+
+        ssh.add_handler(_handle)
+        wd = BootWatchdog(
+            ssh,
+            http_call=lambda url, _payload, _headers, _timeout: (
+                (200, b"ok") if url.endswith("/health") else None
+            ),
+            stop_fn=stops.append,
+            clock=clock.monotonic,
+            wall_clock=clock.time,
+            sleep_fn=clock.sleep,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            res = wd.wait_until_ready(
+                endpoint="http://198.51.100.31:8000",
+                task_id="p2",
+                rank0_node=self.node0,
+                log_dir=Path(td),
+                interval_s=10.0,
+            )
+        self.assertEqual(res.verdict, "healthy")
+        self.assertEqual(stops, [])
+        self.assertEqual(res.checks, 1)
+        self.assertTrue(
+            any("serve_pid=gone" in line for line in res.log_lines), res.log_lines
+        )
 
 
 if __name__ == "__main__":
