@@ -286,6 +286,7 @@ def _card(
     kicker: str = "",
     ask: str = "",
     decision: Iterable[dict[str, str]] = (),
+    resolver: Iterable[dict[str, str]] = (),
     retest: bool = False,
     tone: str = "",
     progress: dict[str, Any] | None = None,
@@ -316,6 +317,9 @@ def _card(
         # The operator's first screen: what, why now, approve effect, risk,
         # decline, expiry, link. Everything else stays in the collapsed body.
         "decision": list(decision),
+        # The resolver's own argument: subject, cause, reviewer verdict,
+        # recent iterations, changed files, full dialogue.
+        "resolver": list(resolver),
         "retest": bool(retest),
         "tone": tone,
         "progress": progress,
@@ -1522,6 +1526,7 @@ def support_item_card(
     *,
     gate: dict[str, Any] | None = None,
     gates: Iterable[dict[str, Any]] | None = None,
+    resolver: Iterable[dict[str, str]] = (),
 ) -> dict[str, Any]:
     """One support-track item, whether or not a gate is attached.
 
@@ -1807,6 +1812,7 @@ def support_item_card(
         evidence_note="Open the item for logs and receipts." if not gate_id else "",
         kicker=SUPPORT_BUCKET_LABELS.get(bucket, "Support work"),
         ask=ask,
+        resolver=resolver,
         tone=tone,
         progress=stage_progress(item.get("stage"), item.get("status"), "support"),
         effort=effort_progress(item.get("estimate_h"), item.get("recorded_h")),
@@ -1881,6 +1887,125 @@ def _interruptions_text(rows: list[dict[str, Any]]) -> str:
     count = len(rows)
     times = "once" if count == 1 else f"{count} times"
     return f"Interrupted {times} by {' and '.join(causes)} — retried free"
+
+
+def resolve_ids(text: Any, refs: dict[str, dict[str, str]] | None) -> str:
+    """Replace raw item and gate ids in prose with their short human names."""
+    out = str(text or "")
+    for group in ("items", "gates"):
+        names = (refs or {}).get(group) or {}
+        # Longest first: a shorter id must never eat part of a longer one.
+        for ident in sorted(names, key=len, reverse=True):
+            if ident and names[ident]:
+                out = out.replace(ident, names[ident])
+    return out
+
+
+def resolver_case_sentence(
+    case: dict[str, Any], refs: dict[str, dict[str, str]] | None = None
+) -> str:
+    """One sentence naming the anomaly's subject, with the raw id only as fallback."""
+    items = (refs or {}).get("items") or {}
+    affected = [str(ident) for ident in case.get("affected") or [] if str(ident)]
+    key = str(case.get("key") or "")
+    kind = str(case.get("kind") or "")
+    parts = key.split(":")
+    if parts and parts[0] == "tier3":
+        kind = kind or "tier3"
+        if len(parts) > 1 and parts[1] not in affected:
+            affected.insert(0, parts[1])
+    subject = items.get(affected[0]) if affected else ""
+    subject = (subject or (affected[0] if affected else "") or "this item")
+    subject = _short(subject.split(" — ")[0].strip(), 140)
+    stage = str(case.get("family") or "").split(":")[0]
+    failure = f"{stage} failure" if stage else "failure"
+    if kind == "tier3":
+        return f"Resolver case for {subject}'s {failure} (tier-3 escalation)"
+    if kind == "stuck":
+        return f"Resolver case for {subject}, stuck at {stage or 'its stage'}"
+    if kind == "repeat":
+        return f"Resolver case for {subject}: repeated {stage + ' ' if stage else ''}failures"
+    if kind == "systemic":
+        return f"Resolver case for {subject}: the same {failure} on several items"
+    return f"Resolver case for {subject}"
+
+
+def resolver_case_rows(
+    case: dict[str, Any], refs: dict[str, dict[str, str]] | None = None
+) -> list[dict[str, str]]:
+    """The resolver's argument as first-screen rows; prose ids become short names."""
+    if not isinstance(case, dict) or not case:
+        return []
+    rows: list[dict[str, str]] = [
+        {
+            "key": "case",
+            "label": "Resolver case",
+            "text": resolver_case_sentence(case, refs),
+        }
+    ]
+    root = resolve_ids(_first(case.get("root_cause"), case.get("symptom"), ""), refs)
+    phrase = _reason_phrase(root, 600)
+    if phrase:
+        rows.append({"key": "root-cause", "label": "Root cause", "text": phrase})
+    review = case.get("review") if isinstance(case.get("review"), dict) else {}
+    if not review:
+        latest = (case.get("iterations") or [{}])[-1]
+        review = (
+            latest.get("review")
+            if isinstance(latest, dict) and isinstance(latest.get("review"), dict)
+            else {}
+        )
+    if review:
+        verdict = str(review.get("verdict") or "")
+        model = str(case.get("review_model") or review.get("model") or "")
+        reason = _reason_phrase(resolve_ids(review.get("reason") or "", refs), 300)
+        text = " · ".join(part for part in (verdict, model, reason) if part)
+        disagreements = [
+            _short(resolve_ids(entry, refs), 220)
+            for entry in review.get("disagreements") or []
+            if str(entry).strip()
+        ][:3]
+        if disagreements:
+            text = f"{text} — {'; '.join(disagreements)}" if text else "; ".join(disagreements)
+        if text:
+            rows.append({"key": "review", "label": "Reviewer verdict", "text": text})
+    # The same window the resolver's own next turn reads: the last three.
+    chunks: list[str] = []
+    for entry in case.get("iterations") or []:
+        if not isinstance(entry, dict):
+            continue
+        words = str(entry.get("resolver_outcome") or "").replace("_", " ")
+        verdict = str(entry.get("verdict") or "")
+        if verdict and verdict not in words:
+            words = f"{words} {verdict}".strip()
+        number = entry.get("n")
+        chunk = " ".join(
+            part
+            for part in (
+                f"#{number}" if number is not None else "",
+                str(entry.get("at") or "")[:10],
+                words,
+            )
+            if part
+        )
+        if chunk:
+            chunks.append(chunk)
+    if chunks:
+        rows.append(
+            {
+                "key": "iterations",
+                "label": "Recent iterations",
+                "text": "; ".join(reversed(chunks[-3:])),
+            }
+        )
+    changeset = case.get("changeset") if isinstance(case.get("changeset"), dict) else {}
+    files = [str(path) for path in changeset.get("files") or [] if str(path)]
+    if files:
+        text = ", ".join(files[:6])
+        if len(files) > 6:
+            text += f" (+{len(files) - 6} more)"
+        rows.append({"key": "files", "label": "Changed files", "text": text})
+    return rows
 
 
 def technical_escalation_card(
@@ -1964,16 +2089,10 @@ def technical_escalation_card(
         evidence_rows.append(field("Run log", log_path))
     details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
     rc = details.get("resolver_case") if isinstance(details.get("resolver_case"), dict) else {}
+    resolver_rows = gate.get("resolver") if isinstance(gate.get("resolver"), list) else []
+    if not resolver_rows and rc:
+        resolver_rows = resolver_case_rows(rc)
     if rc:
-        summary.append(
-            {
-                "label": "Resolver case",
-                "text": (
-                    f"{rc.get('case_item_id') or 'case'} · {rc.get('key') or ''} · "
-                    f"{str(rc.get('state') or '').replace('_', ' ')}"
-                ),
-            }
-        )
         budget = rc.get("turn_budget") if isinstance(rc.get("turn_budget"), dict) else {}
         if budget:
             summary.append(
@@ -1983,19 +2102,6 @@ def technical_escalation_card(
                         f"{budget.get('which') or 'ceiling'} at "
                         f"${float(budget.get('cost_usd') or 0):.2f} and "
                         f"{float(budget.get('time_s') or 0) / 3600:.4g}h per turn"
-                    ),
-                }
-            )
-        for entry in rc.get("iterations") or []:
-            if not isinstance(entry, dict):
-                continue
-            summary.append(
-                {
-                    "label": f"Iteration {entry.get('n')}",
-                    "text": (
-                        f"resolver {entry.get('resolver_outcome') or 'n/a'}; "
-                        f"reviewer {entry.get('verdict') or 'none'}; "
-                        f"${float(entry.get('cost_usd') or 0):.2f}"
                     ),
                 }
             )
@@ -2019,6 +2125,7 @@ def technical_escalation_card(
         last_attempt="",
         actions=_technical_actions(str(gate.get("id") or "")),
         ask="Choose how to continue: retry with an instruction, park, or retire.",
+        resolver=resolver_rows,
         tone="awaiting",
         progress=_gate_progress(gate),
         effort=_gate_effort(gate),
@@ -2565,6 +2672,7 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
         kicker=kicker,
         ask=ask,
         decision=decision_rows(gate) if card_class == "owner" else [],
+        resolver=gate.get("resolver") or (),
         retest=card_class == "owner"
         and gate_type == "ship_or_retire"
         and _recommendation(details) == "retest",
@@ -2597,9 +2705,11 @@ def item_card(
     blockers: Iterable[dict[str, Any]] = (),
     gates: Iterable[dict[str, Any]] = (),
     totals: dict[str, Any] | None = None,
+    refs: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Work-item card for the drawer; totals come from the estimates module."""
     spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+    refs = refs or {}
     fit = item.get("fit") if isinstance(item.get("fit"), dict) else {}
     hf = fit.get("hf_checkpoint") if isinstance(fit.get("hf_checkpoint"), dict) else {}
     totals = totals or {}
@@ -2655,8 +2765,7 @@ def item_card(
         iterations = case.get("iterations") if isinstance(case.get("iterations"), list) else []
         changeset = case.get("changeset") if isinstance(case.get("changeset"), dict) else {}
         fields = [
-            field("Case", item.get("id") or ""),
-            field("Anomaly", case.get("key") or ""),
+            field("Anomaly", resolver_case_sentence(case, refs)),
             field("State", str(case.get("state") or "").replace("_", " ")),
             field("Iteration", len(iterations)),
             field("Outcome", case.get("outcome") or ""),
@@ -2680,7 +2789,9 @@ def item_card(
             if isinstance(value, list):
                 value = "; ".join(str(entry) for entry in value)
             if str(value or "").strip():
-                summary.append({"label": label, "text": _short(value, 600)})
+                summary.append(
+                    {"label": label, "text": _short(resolve_ids(value, refs), 600)}
+                )
         review = case.get("review") if isinstance(case.get("review"), dict) else {}
         if not review:
             latest = (case.get("iterations") or [{}])[-1]
@@ -2692,7 +2803,7 @@ def item_card(
                     "text": (
                         f"{review.get('verdict') or 'none'} by "
                         f"{case.get('review_model') or review.get('model') or 'n/a'}: "
-                        f"{_short(review.get('reason') or '', 400)}"
+                        f"{_short(resolve_ids(review.get('reason') or '', refs), 400)}"
                     ),
                 }
             )
@@ -2736,7 +2847,7 @@ def item_card(
                 f"{float(entry.get('duration_s') or 0):.0f}s"
             )
         if case.get("nudge"):
-            notes.append(f"Next nudge: {case['nudge']}")
+            notes.append(f"Next nudge: {resolve_ids(case['nudge'], refs)}")
     estimates = _estimates(
         estimate_h=_first(totals.get("estimate_h"), item.get("estimate_h")),
         recorded_h=_first(totals.get("recorded_h"), item.get("recorded_h")),

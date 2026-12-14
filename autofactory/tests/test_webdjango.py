@@ -3519,6 +3519,102 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertNotIn("approve / reject / defer", article)
         self.assertNotIn("Retry now", article)
 
+    def test_budget_card_shows_the_resolver_argument_and_resolves_ids(self) -> None:
+        affected = self.store.create_item(
+            kind="model",
+            title="MiniCPM5-15B-A2.5B — 15B/2.5B-active MoE",
+            item_id="item-resolver-affected",
+            stage="performance_assessment",
+            status="blocked",
+        )
+        case = {
+            "key": "tier3:item-resolver-affected:gate-resolver-source",
+            "family": "performance_assessment:technical",
+            "kind": "tier3",
+            "state": "iterating",
+            "affected": [affected.id],
+            "gate_id": "",
+            "symptom": "performance_assessment for item-resolver-affected failed",
+            "root_cause": (
+                "item-resolver-affected was fitted before the detector landed, so its "
+                "stored tool_call_parser is empty."
+            ),
+            "changeset": {"files": ["autofactory/autofactory/pipeline/fit.py"]},
+            "iterations": [
+                {
+                    "n": 1,
+                    "resolver_outcome": "review_disagreed",
+                    "verdict": "disagree",
+                    "at": "2026-12-13T10:00:00Z",
+                }
+            ],
+            "review": {
+                "verdict": "disagree",
+                "model": "deepseek",
+                "reason": "The patch does not entail the next attempt is healed.",
+                "disagreements": ["the diff does not test the alternative"],
+            },
+            "review_model": "deepseek",
+        }
+        case_item = self.store.create_item(
+            kind="maintenance",
+            title="Resolver case: performance_assessment failed",
+            item_id="item-resolver-case",
+            track="support",
+            stage="backlog",
+            status="queued",
+            spec={"resolver_case": case},
+        )
+        budget_gate = self.store.open_gate(
+            case_item.id,
+            "failure_triage",
+            "Item budget exceeded for Resolver case",
+            gate_id="gate-resolver-budget",
+            actor="operator",
+            details={
+                "origin": "item_budget",
+                "boundary": "spend",
+                "question": "Extend the budget or retire the affected work?",
+                "allowed_h": 4.0,
+                "allowed_usd": 2.0,
+            },
+        )
+        # The page's global "last blocker" count is shared across this class.
+        self.addCleanup(
+            self.store.resolve_gate,
+            budget_gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            note="test cleanup",
+        )
+        self.store.create_stage_run(
+            item_id=case_item.id,
+            stage="backlog",
+            attempt=1,
+            runner_kind="omp",
+            run_id="item-resolver-case-review-i1",
+            log_path=str(
+                Path(self._td.name)
+                / "omp-resolver_review-item-resolver-case-review-1-a1.jsonl"
+            ),
+            actor="operator",
+        )
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        start = body.index(f'id="gate-{budget_gate.id}"')
+        article = body[start : body.index("</article>", start)]
+        self.assertIn(
+            "Resolver case for MiniCPM5-15B-A2.5B&#x27;s performance_assessment failure "
+            "(tier-3 escalation)",
+            article,
+        )
+        self.assertIn("stored tool_call_parser is empty", article)
+        self.assertIn("disagree", article)
+        self.assertIn("the diff does not test the alternative", article)
+        self.assertIn("pipeline/fit.py", article)
+        self.assertIn("omp-resolver_review-item-resolver-case-review-1-a1.jsonl", article)
+        self.assertNotIn(affected.id, article)
+        self.assertNotIn("gate-resolver-source", article)
+
     def test_support_tab_alerts_an_approval_wait_without_an_owner_gate(self) -> None:
         self.store.create_item(
             kind="model",

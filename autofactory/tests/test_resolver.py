@@ -986,10 +986,14 @@ class ResolverTests(unittest.TestCase):
         )
         resolver._save(self.db, case_item, case, actor="test")
         item = self.db.get_item(case_item.id).to_dict()
-        card = cards.item_card(item)
+        card = cards.item_card(item, refs={"items": {affected.id: "Affected work"}, "gates": {}})
         labels = [row["label"] for row in card["fields"]]
-        self.assertIn("Case", labels)
+        self.assertNotIn("Case", labels)
+        self.assertIn("Anomaly", labels)
         self.assertIn("Patch sha", labels)
+        anomaly = next(row["value"] for row in card["fields"] if row["label"] == "Anomaly")
+        self.assertEqual(anomaly, "Resolver case for Affected work: repeated backlog failures")
+        self.assertNotIn(case["key"], anomaly)
         summary = {row["label"]: row.get("text") for row in card["summary"]}
         self.assertIn("Symptom", summary)
         self.assertIn("Reviewer verdict", summary)
@@ -1016,9 +1020,12 @@ class ResolverTests(unittest.TestCase):
         card = cards.technical_escalation_card(
             gate, "Affected work", {"failure": {"class": "ValueError"}}
         )
-        text = json.dumps(card["summary"])
-        self.assertIn("Iteration 1", text)
-        self.assertIn("Exhausted turn ceiling", text)
+        summary = json.dumps(card["summary"])
+        self.assertIn("Exhausted turn ceiling", summary)
+        self.assertNotIn("Iteration 1", summary)
+        resolver_text = json.dumps(card["resolver"])
+        self.assertIn("Recent iterations", resolver_text)
+        self.assertIn("#1", resolver_text)
 
 
 if __name__ == "__main__":
