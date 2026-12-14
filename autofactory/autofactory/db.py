@@ -42,6 +42,7 @@ from .models import (
     TERMINAL_STAGES,
     TRACK_STAGES,
     TRACK_TRANSITIONS,
+    CROSS_TRACK_TRANSITIONS,
     VALID_NODE_COSTS,
     ConflictError,
     CycleError,
@@ -84,13 +85,14 @@ from .models import (
     WATCH_SEVERITIES,
     WATCH_STATES,
     fold_support_title,
+    holding_stage_for,
     http_urls,
     normalize_item_budget,
     model_card_url,
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -176,7 +178,8 @@ def _signature_is_live(signature: str) -> bool | None:
 _ITEMS_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS {table} (
   id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
-  track TEXT NOT NULL DEFAULT 'production' CHECK(track IN ('production','support')),
+  track TEXT NOT NULL DEFAULT 'production'
+    CHECK(track IN ('production','support','discovery')),
   source TEXT NOT NULL DEFAULT 'operator' CHECK(source IN ('discovery','operator','maintenance')),
   kind TEXT NOT NULL CHECK(kind IN ('model','runtime','combo','repin','maintenance','merge_pr')),
   title TEXT NOT NULL CHECK(length(trim(title)) > 0),
@@ -194,7 +197,7 @@ CREATE TABLE IF NOT EXISTS {table} (
   priority_tier INTEGER NOT NULL DEFAULT 10,
   estimate_h REAL NOT NULL DEFAULT 1.0 CHECK(estimate_h > 0),
   stage TEXT NOT NULL CHECK(stage IN (
-    'discovery','fit_assessment','pre_production',
+    'intake_new','intake_repin','fit_assessment','pre_production',
     'performance_assessment','inclusion_assessment',
     'backlog','researching','authoring','verifying','done','retired')),
   status TEXT NOT NULL CHECK(status IN (
@@ -215,24 +218,28 @@ CREATE TABLE IF NOT EXISTS {table} (
   CHECK(tp * pp = node_cost),
   CHECK (
     (track = 'production' AND stage IN (
-      'discovery','fit_assessment','pre_production','performance_assessment',
+      'fit_assessment','pre_production','performance_assessment',
       'inclusion_assessment','done','retired'))
     OR
     (track = 'support' AND stage IN (
       'backlog','researching','authoring','verifying','done','retired'))
+    OR
+    (track = 'discovery' AND stage IN ('intake_new','intake_repin','retired'))
   )
 )
 """
 
 # Single DDL source for the stage_runs table: the v8 migration rebuilds it under
 # a temporary name to widen the stage CHECK to support stages, and the same
-# rebuild carries the ``watch`` decision stage and run kind on an older table.
+# rebuild carries the ``watch`` decision stage, the discovery intake stages and
+# run kind on an older table. ``discovery`` stays only for historical rows: the
+# scout turn never records a stage run, and no item holds that stage any more.
 _STAGE_RUNS_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS {table} (
   id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
   item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
   stage TEXT NOT NULL CHECK(stage IN (
-    'discovery','fit_assessment','pre_production',
+    'discovery','intake_new','intake_repin','fit_assessment','pre_production',
     'performance_assessment','inclusion_assessment',
     'backlog','researching','authoring','verifying','done','retired','watch')),
   attempt INTEGER NOT NULL CHECK(attempt >= 1),
@@ -253,13 +260,41 @@ CREATE TABLE IF NOT EXISTS {table} (
 )
 """
 
-# Column list of the pre-v4 items table, shared by both table-rebuild migrations.
-_ITEMS_PRE_TRACK_COLUMNS = (
-    "id, kind, title, model_repo, model_revision, runtime_name, target_lane, "
-    "recipe_path, node_cost, tp, pp, memory_risky, license_status, priority_tier, "
-    "estimate_h, stage, status, retry_count, last_error_sig, next_retry_at, "
-    "pr_branch, pr_url, spec_json, fit_json, inclusion_json, version, created_at, updated_at"
+# Migration 33 moved the holding stage onto the discovery track. Every items
+# rebuild (each pre-v33 helper and the migration itself) copies rows through
+# this mapping, or a legacy row at stage 'discovery' violates the new CHECK.
+_LEGACY_DISCOVERY_STAGE_SQL = (
+    "CASE WHEN stage = 'discovery' THEN "
+    "CASE kind WHEN 'repin' THEN 'intake_repin' ELSE 'intake_new' END "
+    "ELSE stage END"
 )
+_LEGACY_DISCOVERY_TRACK_SQL = (
+    "CASE WHEN stage = 'discovery' THEN 'discovery' ELSE track END"
+)
+
+
+def _items_copy_sql(
+    new_table: str, old_columns: Iterable[str], new_columns: Iterable[str]
+) -> str:
+    """``INSERT INTO <new_table> SELECT ... FROM items`` with the discovery mapping.
+
+    Columns missing from either table are dropped; a pre-track table gains the
+    mapped ``track`` column, and stage/track always come from the mapping.
+    """
+    new_set = set(new_columns)
+    shared = [col for col in old_columns if col in new_set]
+    select = [
+        _LEGACY_DISCOVERY_STAGE_SQL
+        if col == "stage"
+        else _LEGACY_DISCOVERY_TRACK_SQL
+        if col == "track"
+        else col
+        for col in shared
+    ]
+    if "track" not in shared:
+        shared.append("track")
+        select.append("CASE WHEN stage = 'discovery' THEN 'discovery' ELSE 'production' END")
+    return f"INSERT INTO {new_table} ({', '.join(shared)}) SELECT {', '.join(select)} FROM items"
 
 _SCHEMA_SQL = (
     """
@@ -513,6 +548,31 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gap_audit_once
 
 CREATE INDEX IF NOT EXISTS idx_stage_runs_item ON stage_runs(item_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_stage_runs_started ON stage_runs(started_at);
+
+-- A candidate the intake screen refused: terminal, deleted from the queue, and
+-- read back by the scout's dedupe so an identical card is never re-offered.
+CREATE TABLE IF NOT EXISTS discovery_refusals (
+  key TEXT PRIMARY KEY CHECK(length(trim(key)) > 0),
+  kind TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  model_repo TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+  detail TEXT NOT NULL DEFAULT '',
+  item_id TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_discovery_refusals_at ON discovery_refusals(at);
+
+-- One row per tick-driven stage: the pass's cadence guard and its last verdict.
+CREATE TABLE IF NOT EXISTS stage_state (
+  stage TEXT PRIMARY KEY CHECK(length(trim(stage)) > 0),
+  last_started_at TEXT NOT NULL DEFAULT '',
+  last_finished_at TEXT NOT NULL DEFAULT '',
+  last_outcome TEXT NOT NULL DEFAULT '',
+  last_detail TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
 
 -- Derived spend history: one row per day/week/month bucket. stage_runs stays
 -- the raw source of truth; these rows are recomputed from it (absolute values,
@@ -1365,15 +1425,21 @@ class FactoryDB:
         ).fetchone()
         if row is None or "node_cost IN (1,2,4)" not in str(row["sql"]):
             return
+        old_columns = [
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()
+        ]
+        if not old_columns:
+            return
         conn.execute("PRAGMA foreign_keys = OFF")
         try:
             with self.transaction() as c:
                 c.execute("DROP TRIGGER IF EXISTS trg_gates_no_id_collision_with_items")
                 c.execute(_ITEMS_TABLE_DDL.replace("{table}", "items_new"))
-                c.execute(
-                    f"INSERT INTO items_new ({_ITEMS_PRE_TRACK_COLUMNS}) "
-                    f"SELECT {_ITEMS_PRE_TRACK_COLUMNS} FROM items"
-                )
+                new_columns = [
+                    str(r["name"])
+                    for r in c.execute("PRAGMA table_info(items_new)").fetchall()
+                ]
+                c.execute(_items_copy_sql("items_new", old_columns, new_columns))
                 c.execute("DROP TABLE items")
                 c.execute("ALTER TABLE items_new RENAME TO items")
                 violations = c.execute("PRAGMA foreign_key_check").fetchall()
@@ -1386,18 +1452,21 @@ class FactoryDB:
 
     def _migrate_items_tracks(self, conn: sqlite3.Connection) -> None:
         """Rebuild a pre-v4 items table with the track column and per-track stage CHECK."""
-        columns = {str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()}
-        if not columns or "track" in columns:
+        old_columns = [
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()
+        ]
+        if not old_columns or "track" in old_columns:
             return
         conn.execute("PRAGMA foreign_keys = OFF")
         try:
             with self.transaction() as c:
                 c.execute("DROP TRIGGER IF EXISTS trg_gates_no_id_collision_with_items")
                 c.execute(_ITEMS_TABLE_DDL.replace("{table}", "items_new"))
-                c.execute(
-                    f"INSERT INTO items_new ({_ITEMS_PRE_TRACK_COLUMNS}) "
-                    f"SELECT {_ITEMS_PRE_TRACK_COLUMNS} FROM items"
-                )
+                new_columns = [
+                    str(r["name"])
+                    for r in c.execute("PRAGMA table_info(items_new)").fetchall()
+                ]
+                c.execute(_items_copy_sql("items_new", old_columns, new_columns))
                 c.execute("DROP TABLE items")
                 c.execute("ALTER TABLE items_new RENAME TO items")
                 violations = c.execute("PRAGMA foreign_key_check").fetchall()
@@ -1442,15 +1511,11 @@ class FactoryDB:
             with self.transaction() as c:
                 c.execute("DROP TRIGGER IF EXISTS trg_gates_no_id_collision_with_items")
                 c.execute(_ITEMS_TABLE_DDL.replace("{table}", "items_new"))
-                new_columns = {
+                new_columns = [
                     str(r["name"])
                     for r in c.execute("PRAGMA table_info(items_new)").fetchall()
-                }
-                shared = [col for col in old_columns if col in new_columns]
-                column_list = ", ".join(shared)
-                c.execute(
-                    f"INSERT INTO items_new ({column_list}) SELECT {column_list} FROM items"
-                )
+                ]
+                c.execute(_items_copy_sql("items_new", old_columns, new_columns))
                 c.execute("DROP TABLE items")
                 c.execute("ALTER TABLE items_new RENAME TO items")
                 violations = c.execute("PRAGMA foreign_key_check").fetchall()
@@ -1478,15 +1543,11 @@ class FactoryDB:
             with self.transaction() as c:
                 c.execute("DROP TRIGGER IF EXISTS trg_gates_no_id_collision_with_items")
                 c.execute(_ITEMS_TABLE_DDL.replace("{table}", "items_new"))
-                new_columns = {
+                new_columns = [
                     str(r["name"])
                     for r in c.execute("PRAGMA table_info(items_new)").fetchall()
-                }
-                shared = [col for col in old_columns if col in new_columns]
-                column_list = ", ".join(shared)
-                c.execute(
-                    f"INSERT INTO items_new ({column_list}) SELECT {column_list} FROM items"
-                )
+                ]
+                c.execute(_items_copy_sql("items_new", old_columns, new_columns))
                 c.execute("DROP TABLE items")
                 c.execute("ALTER TABLE items_new RENAME TO items")
                 violations = c.execute("PRAGMA foreign_key_check").fetchall()
@@ -1497,15 +1558,54 @@ class FactoryDB:
         finally:
             conn.execute("PRAGMA foreign_keys = ON")
 
+    def _migrate_items_discovery_track(self, conn: sqlite3.Connection) -> None:
+        """Rebuild items onto the discovery track (migration 33).
+
+        A production card at the old single holding stage ``discovery`` becomes a
+        discovery-track card at ``intake_repin`` (kind repin) or ``intake_new``;
+        everything else keeps its track and stage.
+        """
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'items'"
+        ).fetchone()
+        if row is None or "intake_new" in str(row["sql"]):
+            return
+        old_columns = [
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()
+        ]
+        if not old_columns:
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.transaction() as c:
+                c.execute("DROP TRIGGER IF EXISTS trg_gates_no_id_collision_with_items")
+                c.execute(_ITEMS_TABLE_DDL.replace("{table}", "items_new"))
+                new_columns = [
+                    str(r["name"])
+                    for r in c.execute("PRAGMA table_info(items_new)").fetchall()
+                ]
+                c.execute(_items_copy_sql("items_new", old_columns, new_columns))
+                c.execute("DROP TABLE items")
+                c.execute("ALTER TABLE items_new RENAME TO items")
+                violations = c.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise DatabaseError(
+                        "items discovery-track migration left "
+                        f"{len(violations)} foreign-key violation(s)"
+                    )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
     def _migrate_stage_runs_support_stages(self, conn: sqlite3.Connection) -> None:
-        """Rebuild a stage_runs table whose CHECK omits support stages or ``watch``."""
+        """Rebuild a stage_runs table whose CHECK omits support, watch or intake stages."""
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'stage_runs'"
         ).fetchone()
         sql = str(row["sql"]) if row is not None else ""
-        # Both widened values must be present: a v8 table already carries the
-        # support stages but not the watch decision stage or run kind.
-        if row is None or ("'backlog'" in sql and "'watch'" in sql):
+        # Every widened value must be present: a v8 table already carries the
+        # support stages, and migration 33 adds the discovery intake stages
+        # while keeping ``discovery`` for historical rows.
+        if row is None or ("'backlog'" in sql and "'watch'" in sql and "'intake_new'" in sql):
             return
         old_columns = [
             str(r["name"]) for r in conn.execute("PRAGMA table_info(stage_runs)").fetchall()
@@ -1604,6 +1704,7 @@ class FactoryDB:
         self._migrate_items_source_shipped(conn)
         self._migrate_items_status_domain(conn)
         self._migrate_items_kind_merge_pr(conn)
+        self._migrate_items_discovery_track(conn)
         self._migrate_stage_runs_support_stages(conn)
         self._migrate_fence_audit_edits(conn)
         conn.executescript(_SCHEMA_SQL)
@@ -2015,6 +2116,18 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (32, now_iso, "add scheduled_tasks.at_hour for fixed-hour schedules"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    33,
+                    now_iso,
+                    "move the discovery holding stage onto its own track "
+                    "(intake_new/intake_repin), add discovery_refusals and stage_state",
+                ),
             )
 
     def close_thread_connection(self) -> None:
@@ -2529,9 +2642,13 @@ class FactoryDB:
         track_enum = Track(track)
         source_enum = ItemSource(source)
         stage_enum = (
-            Stage(stage) if stage is not None
-            else Stage.BACKLOG if track_enum is Track.SUPPORT
-            else Stage.DISCOVERY
+            Stage(stage)
+            if stage is not None
+            else Stage.BACKLOG
+            if track_enum is Track.SUPPORT
+            else holding_stage_for(kind_enum)
+            if track_enum is Track.DISCOVERY
+            else Stage.FIT_ASSESSMENT
         )
         status_enum = ItemStatus(status)
         _validate_track_stage(track_enum, stage_enum)
@@ -4047,6 +4164,7 @@ class FactoryDB:
         *,
         to_status: ItemStatus | str,
         to_stage: Stage | str | None = None,
+        to_track: Track | str | None = None,
         expected_stage: Stage | str | None = None,
         expected_status: ItemStatus | str | None = None,
         expected_version: int | None = None,
@@ -4125,15 +4243,28 @@ class FactoryDB:
                         allow_pending_gates = True
 
             target_stage = Stage(to_stage) if to_stage is not None else current.stage
-            _validate_track_stage(current.track, target_stage)
-            if target_stage is not current.stage:
-                allowed = TRACK_TRANSITIONS.get(current.track, {})
-                if target_stage not in allowed.get(current.stage, frozenset()):
-                    raise InvalidTransitionError(
-                        f"illegal stage transition for {item_id!r} on the "
-                        f"{current.track.value} track: "
-                        f"{current.stage.value} -> {target_stage.value}"
-                    )
+            target_track = Track(to_track) if to_track is not None else current.track
+            _validate_track_stage(target_track, target_stage)
+            if (
+                target_track is not current.track
+                or target_stage is not current.stage
+            ):
+                if target_track is not current.track:
+                    edge = (current.track, current.stage, target_track, target_stage)
+                    if edge not in CROSS_TRACK_TRANSITIONS:
+                        raise InvalidTransitionError(
+                            f"undeclared cross-track transition for {item_id!r}: "
+                            f"{current.track.value}/{current.stage.value} -> "
+                            f"{target_track.value}/{target_stage.value}"
+                        )
+                else:
+                    allowed = TRACK_TRANSITIONS.get(current.track, {})
+                    if target_stage not in allowed.get(current.stage, frozenset()):
+                        raise InvalidTransitionError(
+                            f"illegal stage transition for {item_id!r} on the "
+                            f"{current.track.value} track: "
+                            f"{current.stage.value} -> {target_stage.value}"
+                        )
             _validate_stage_status_pair(target_stage, target_status)
             if (
                 target_stage is Stage.DONE
@@ -4205,6 +4336,9 @@ class FactoryDB:
             now = utc_now_iso()
             assignments = ["stage = ?", "status = ?"]
             params: list[Any] = [target_stage.value, target_status.value]
+            if target_track is not current.track:
+                assignments.append("track = ?")
+                params.append(target_track.value)
             if target_stage is Stage.DONE and current.stage is not Stage.DONE:
                 assignments.append("shipped_at = ?")
                 params.append(now)
@@ -4232,6 +4366,8 @@ class FactoryDB:
                 "item.transitioned",
                 actor,
                 {
+                    "from_track": current.track.value,
+                    "to_track": target_track.value,
                     "from_stage": current.stage.value,
                     "to_stage": target_stage.value,
                     "from_status": current.status.value,

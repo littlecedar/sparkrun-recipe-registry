@@ -295,9 +295,20 @@ def redact_secrets(text: str, *, limit: int = 2000) -> str:
 class Track(str, Enum):
     PRODUCTION = "production"
     SUPPORT = "support"
+    DISCOVERY = "discovery"
 
 
 class Stage(str, Enum):
+    # A scout turn only: no card may hold this stage (the items CHECK refuses
+    # it), exactly like WATCH. The scout's own OMP runner step keeps the name
+    # ``discovery``.
+    SCOUT = "scout"
+    # The two holding stages of the discovery track: a card waits here until a
+    # promotion moves it to production ``fit_assessment``.
+    INTAKE_NEW = "intake_new"
+    INTAKE_REPIN = "intake_repin"
+    # Legacy: historical stage_runs rows recorded the old single holding stage.
+    # No track declares it, the items CHECK refuses it, and nothing writes it.
     DISCOVERY = "discovery"
     FIT_ASSESSMENT = "fit_assessment"
     PRE_PRODUCTION = "pre_production"
@@ -404,7 +415,9 @@ TERMINAL_STAGES: frozenset[Stage] = frozenset({Stage.DONE, Stage.RETIRED})
 # to the dispatch queue (same predicate as the watch detectors and the TUI's
 # "Discovery hold"). Admission is a property of the stage, never the track or
 # source: a discovery-sourced card promoted to an admitted stage can starve.
-HOLDING_STAGES: frozenset[Stage] = frozenset({Stage.DISCOVERY})
+HOLDING_STAGES: frozenset[Stage] = frozenset({Stage.INTAKE_NEW, Stage.INTAKE_REPIN})
+# The same predicate for payloads that carry stage values as plain strings.
+HOLDING_STAGE_VALUES: frozenset[str] = frozenset(stage.value for stage in HOLDING_STAGES)
 
 SUPPORT_DISPATCH_STAGES: tuple[Stage, ...] = (
     Stage.BACKLOG,
@@ -415,7 +428,6 @@ SUPPORT_DISPATCH_STAGES: tuple[Stage, ...] = (
 
 TRACK_STAGES: dict[Track, tuple[Stage, ...]] = {
     Track.PRODUCTION: (
-        Stage.DISCOVERY,
         Stage.FIT_ASSESSMENT,
         Stage.PRE_PRODUCTION,
         Stage.PERFORMANCE_ASSESSMENT,
@@ -431,11 +443,19 @@ TRACK_STAGES: dict[Track, tuple[Stage, ...]] = {
         Stage.DONE,
         Stage.RETIRED,
     ),
+    # SCOUT is a run-only stage (like WATCH): declared in the ladder, refused by
+    # the items CHECK. A card waits at one of the two intake stages until a
+    # promotion moves it to production ``fit_assessment``.
+    Track.DISCOVERY: (
+        Stage.SCOUT,
+        Stage.INTAKE_NEW,
+        Stage.INTAKE_REPIN,
+        Stage.RETIRED,
+    ),
 }
 
 TRACK_TRANSITIONS: dict[Track, dict[Stage, frozenset[Stage]]] = {
     Track.PRODUCTION: {
-        Stage.DISCOVERY: frozenset({Stage.FIT_ASSESSMENT, Stage.RETIRED}),
         Stage.FIT_ASSESSMENT: frozenset({Stage.PRE_PRODUCTION, Stage.RETIRED}),
         Stage.PRE_PRODUCTION: frozenset({Stage.PERFORMANCE_ASSESSMENT, Stage.RETIRED}),
         Stage.PERFORMANCE_ASSESSMENT: frozenset(
@@ -463,7 +483,30 @@ TRACK_TRANSITIONS: dict[Track, dict[Stage, frozenset[Stage]]] = {
         Stage.DONE: frozenset({Stage.VERIFYING}),
         Stage.RETIRED: frozenset(),
     },
+    Track.DISCOVERY: {
+        # No item holds SCOUT; the ladder only names it so stage runs can.
+        Stage.SCOUT: frozenset(),
+        # The forward exit is production fit_assessment, declared as a
+        # cross-track edge below; a same-track move there is impossible.
+        Stage.INTAKE_NEW: frozenset({Stage.FIT_ASSESSMENT, Stage.RETIRED}),
+        Stage.INTAKE_REPIN: frozenset({Stage.FIT_ASSESSMENT, Stage.RETIRED}),
+        Stage.RETIRED: frozenset(),
+    },
 }
+
+# The only moves that change an item's track: a holding-stage promotion lands on
+# production ``fit_assessment``. Every other cross-track move is refused.
+CROSS_TRACK_TRANSITIONS: frozenset[tuple[Track, Stage, Track, Stage]] = frozenset(
+    {
+        (Track.DISCOVERY, Stage.INTAKE_NEW, Track.PRODUCTION, Stage.FIT_ASSESSMENT),
+        (Track.DISCOVERY, Stage.INTAKE_REPIN, Track.PRODUCTION, Stage.FIT_ASSESSMENT),
+    }
+)
+
+
+def holding_stage_for(kind: ItemKind | str) -> Stage:
+    """The discovery-track stage a new card of ``kind`` waits at."""
+    return Stage.INTAKE_REPIN if ItemKind(kind) is ItemKind.REPIN else Stage.INTAKE_NEW
 
 RESOLVED_GATE_STATUSES: frozenset[GateStatus] = frozenset(
     {GateStatus.APPROVED, GateStatus.REJECTED}
@@ -493,7 +536,7 @@ class Item:
     license_status: LicenseStatus = LicenseStatus.UNKNOWN
     priority_tier: int = 10
     estimate_h: float = 1.0
-    stage: Stage = Stage.DISCOVERY
+    stage: Stage = Stage.FIT_ASSESSMENT
     status: ItemStatus = ItemStatus.QUEUED
     retry_count: int = 0
     last_error_sig: str = ""

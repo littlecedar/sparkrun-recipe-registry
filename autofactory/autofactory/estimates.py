@@ -8,9 +8,13 @@ from typing import Any, Iterable, Mapping
 from .config import OMP_STAGE_DEFAULTS
 from .models import TRACK_STAGES, Stage, Track
 
-# OMP stage names do not always match the production stage names.
+# OMP stage names do not always match the production stage names. Both discovery
+# intake stages run the one review turn, whose budget step keeps the name
+# ``discovery``; SCOUT is a scheduled sweep, never a card stage, so it maps to
+# nothing and contributes no step budget.
 _STAGE_OMP_NAMES: dict[str, str] = {
-    Stage.DISCOVERY.value: "discovery",
+    Stage.INTAKE_NEW.value: "discovery",
+    Stage.INTAKE_REPIN.value: "discovery",
     Stage.FIT_ASSESSMENT.value: "fit",
     Stage.PRE_PRODUCTION.value: "preprod",
     Stage.PERFORMANCE_ASSESSMENT.value: "performance",

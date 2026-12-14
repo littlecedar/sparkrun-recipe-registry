@@ -139,9 +139,10 @@ def parse_limits(payload: Any, *, max_cap: int = MAX_LIMIT) -> dict[str, Any]:
 class SchedulerLimits:
     """One resolved cap set; every dispatch check reads only this object.
 
-    ``tracks`` always carries both track caps (production and support), so a
-    start is gated by exactly one track lever. ``stages`` carries only the
-    explicitly capped stages; a missing stage is unlimited within its track.
+    ``tracks`` always carries every track cap (production, support and the
+    inert discovery track), so a start is gated by exactly one track lever.
+    ``stages`` carries only the explicitly capped stages; a missing stage is
+    unlimited within its track.
     ``merge_repair`` bounds merge-repair cards, whose work is exempt from the
     track and stage caps but not from ``global_total``: ``None`` is unlimited
     (the shipped default), ``0`` stops repair starts, a positive integer caps.
@@ -216,6 +217,10 @@ class CapsView:
             tracks={
                 "production": self._default_global_total,
                 "support": self._default_support_cap,
+                # Inert: no discovery-track stage is ever dispatched, so this
+                # cap can never bind; it resolves like production so a card that
+                # is promoted keeps the track lever it had.
+                "discovery": self._default_global_total,
             },
             merge_repair=None,
             merge_lane_cap=self._default_merge_lane_cap,
@@ -245,6 +250,9 @@ class CapsView:
                 ),
                 "support": int(
                     track_overrides.get("support", self._default_support_cap)
+                ),
+                "discovery": int(
+                    track_overrides.get("discovery", global_total)
                 ),
             },
             stages=dict(overrides.get("stages", {})),
