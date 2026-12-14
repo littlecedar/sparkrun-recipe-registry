@@ -9,6 +9,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The item detail pane hands one item to the resolver: `e` previews the exact case id, the live
+  per-turn ceiling and every refusal (a running turn, an unanswered gate, a terminal item, the
+  resolver switch), then parks the item and opens the `operator:<item_id>` case in one
+  transaction. The case survives the sweep, a repeat `e` folds into the open case, and the deploy
+  path requeues the subject. `GET`/`POST /api/items/<id>/evict` back it; a pending gate that
+  already carries `resolved_at` counts as answered and does not block the handoff.
 - Re-pin proposals now require recorded evidence: `spec.repin.trigger` is one of `security`,
   `improvement`, `repair` or `operator`, and one evaluator (`repin.evaluate`) ships a security fix
   inside its verified band, a measured +5 % serve (or paired quality) improvement, or a repair at
