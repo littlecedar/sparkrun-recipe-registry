@@ -1329,6 +1329,37 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertIn("run-tui-evict", queue.note)
 
+    async def test_queue_evict_confirm_creates_case_and_parks(self) -> None:
+        item = self._item("Evict from the queue")
+        async with self._running() as (app, pilot):
+            queue = app.screen
+            await self.wait_for(pilot, lambda: queue.query_one(DataTable).row_count == 2)
+            await pilot.press("j")
+            await pilot.press("e")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            message = app.screen.message
+            case_id = resolver.case_id_for(f"operator:{item.id}")
+            self.assertIn("Evict from the queue", message)
+            self.assertIn(f"case: {case_id} (new)", message)
+            await pilot.press("y")
+            await self.wait_for(pilot, lambda: app.screen is queue)
+            await self.wait_for(
+                pilot,
+                lambda: [it for it in self.db.list_items() if resolver.is_case(it)],
+            )
+            self.assertIs(self.db.get_item(item.id).status, ItemStatus.PARKED)
+            self.assertIn(case_id, queue.note)
+
+    async def test_queue_evict_on_empty_queue_is_noop(self) -> None:
+        async with self._running() as (app, pilot):
+            queue = app.screen
+            await self.wait_for(pilot, lambda: queue.query_one(DataTable).row_count == 0)
+            await pilot.press("e")
+            await pilot.pause(0.3)
+            self.assertIs(app.screen, queue)
+            self.assertEqual(queue.note, "")
+            self.assertEqual(self.db.list_items(), [])
+
 
 @unittest.skipUnless(HAVE_TEXTUAL, "install autofactory[tui]")
 class ScreenPreComposeTests(unittest.TestCase):

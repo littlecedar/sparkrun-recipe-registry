@@ -390,7 +390,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | Screen | Cite | Keys | Purpose |
 |---|---|---|---|
 | `FactoryTui` | autofactory/tui.py::FactoryTui | `q` Quit | Application shell; owns the daemon client and screen stack |
-| `QueueScreen` | autofactory/tui.py::QueueScreen | `j` Down, `k` Up, `l` Log, `L` Receipts, `r` Refresh, `p` Pause/resume, `c` Caps, `b` Budgets, `m` Roles, `a` Autonomy | Live queue table with per-item actions |
+| `QueueScreen` | autofactory/tui.py::QueueScreen | `j` Down, `k` Up, `l` Log, `L` Receipts, `r` Refresh, `p` Pause/resume, `c` Caps, `b` Budgets, `m` Roles, `a` Autonomy, `e` Evict to resolver | Live queue table with per-item actions |
 | `DetailScreen` | autofactory/tui.py::DetailScreen | `escape` Close, `e` Evict to resolver | One item's gates, runs, receipts and blockers |
 | `LogScreen` | autofactory/tui.py::LogScreen | `escape` Back, `f` Follow, `t` Source, `j` Down, `k` Up | Live stage-run log, follow/scroll |
 | `ReceiptScreen` | autofactory/tui.py::ReceiptScreen | `j` Next, `k` Prev, `f` Follow, `space` Page, `b` Page, `g` Top, `G` Bottom, `r` Re-read, `escape` Back | Receipt browser with the persisted run log verdict |
