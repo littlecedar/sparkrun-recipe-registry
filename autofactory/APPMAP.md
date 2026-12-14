@@ -306,7 +306,7 @@ into one run, and failures back off 60 s doubling up to the interval.
 
 | Task | Interval | Handler | Calls | Spend | Nodes |
 |---|---|---|---|---|---|
-| `deploy-check` | 3600s | `run_deploy_check` autofactory/deploycheck.py::run_deploy_check | deploycheck.run_deploy_check: compare HEAD with origin/main | no | no |
+| `deploy-check` | 600s | `run_deploy_check` autofactory/deploycheck.py::run_deploy_check | deploycheck.run_deploy_check: compare HEAD with origin/main | no | no |
 | `discovery` | 3600s | `run_discovery` autofactory/scheduled.py::run_discovery | runtime discovery sweep: omp discovery turn + screening | yes | no |
 | `fence-keepalive` | 60s | `run_fence_keepalive` autofactory/scheduled.py::run_fence_keepalive | keepalive.keepalive_pass: probe a permanent fence, file a case, restart it | no | yes |
 | `gap-sweep` | 60s | `run_gap_sweep` autofactory/scheduled.py::run_gap_sweep | gaprunner.reconcile: open/close fence windows, restart workloads | no | yes |

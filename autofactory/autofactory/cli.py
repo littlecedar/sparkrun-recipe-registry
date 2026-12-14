@@ -1695,6 +1695,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"(deployed {fence.deployed_head[:12]}, main {fence.main_head[:12]})"
             )
             return 1
+        if not fence.deployed_head:
+            # A live deploy window owns the fence; there is nothing to compare.
+            print("deploy check: deploy window in progress; nothing checked")
+            return 2
         print(
             "deploy check: up to date "
             f"(deployed {fence.deployed_head[:12]} = origin/main)"

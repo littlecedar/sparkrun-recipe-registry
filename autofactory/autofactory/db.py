@@ -3385,6 +3385,31 @@ class FactoryDB:
             )
         return self.require_scheduled_task(clean)
 
+    def set_scheduled_task_interval(
+        self, name: str, *, interval_s: int, actor: str = "operator"
+    ) -> ScheduledTask:
+        """Change one task's cadence, leaving its next run where it is."""
+        clean = str(name).strip()
+        interval = int(interval_s)
+        if interval < 60:
+            raise ValueError("scheduled task interval_s must be at least 60")
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE scheduled_tasks SET interval_s = ?, updated_at = ? WHERE name = ?",
+                (interval, utc_now_iso(), clean),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(f"scheduled task not found: {clean!r}")
+            self._insert_event(
+                conn,
+                "scheduled_task",
+                clean,
+                "scheduled_task.interval",
+                actor,
+                {"interval_s": interval},
+            )
+        return self.require_scheduled_task(clean)
+
     def set_scheduled_next_run(
         self,
         name: str,

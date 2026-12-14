@@ -208,6 +208,36 @@ class SelfDeployTests(unittest.TestCase):
             self.assertIn("no pending update", result.detail)
         self.assertEqual(child.calls, [])
 
+    def test_a_cleared_marker_with_a_stale_record_still_deploys(self) -> None:
+        """The 05:36 window cleared the marker before the head was recorded."""
+        (self.root / "deploy-state.json").write_text(
+            json.dumps({"deployed_head": DEPLOYED, "recorded_at": "2026-12-14T05:00:00Z"}),
+            encoding="utf-8",
+        )
+        (self.root / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": MAIN, "checked_at": "2026-12-14T05:30:00Z"}),
+            encoding="utf-8",
+        )
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(child=child))
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(result.outcome, "ok")
+        self.assertIn(f"({DEPLOYED[:12]}->{MAIN[:12]})", result.detail)
+
+    def test_an_equal_revision_with_no_marker_is_in_sync(self) -> None:
+        (self.root / "deploy-state.json").write_text(
+            json.dumps({"deployed_head": MAIN, "recorded_at": "2026-12-14T05:00:00Z"}),
+            encoding="utf-8",
+        )
+        (self.root / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": MAIN, "checked_at": "2026-12-14T05:30:00Z"}),
+            encoding="utf-8",
+        )
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(child=child))
+        self.assertEqual(result.outcome, "in_sync")
+        self.assertEqual(child.calls, [])
+
     def test_a_live_deploy_window_blocks_the_attempt(self) -> None:
         self._pending()
         (self.root / DEPLOY_IN_PROGRESS_FILE_NAME).write_text(

@@ -13,7 +13,7 @@ next pass instead of replaying every window.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace, field
 from datetime import datetime, timedelta
 import logging
 from pathlib import Path
@@ -30,12 +30,17 @@ LOGGER = logging.getLogger(__name__)
 
 MIN_INTERVAL_S = 60
 RETRY_BASE_S = 60.0
+# The pre-2026-12-14 seed of ``deploy-check``; a row still at this value was
+# seeded, not edited, and is migrated to the ten-minute cadence once.
+LEGACY_DEPLOY_CHECK_INTERVAL_S = 3600
 
 # The seed specs: a row is only ever written for a name the handler registry has.
 TASK_SPECS: dict[str, dict[str, Any]] = {
+    # Ten minutes: the hourly cadence let a merged fix sit from 04:44 to 05:26
+    # behind an overrun watch pass on the shared worker (2026-12-14).
     "deploy-check": {
         "title": "Deployed code matches origin/main",
-        "interval_s": 3600,
+        "interval_s": 600,
         "timeout_s": 120,
     },
     "discovery": {
@@ -140,6 +145,8 @@ class ScheduledContext:
     omp: Any | None = None
     clock: Callable[[], float] = time.time
     started_at: float = 0.0
+    # The row's own timeout as an absolute clock deadline; 0.0 means none (a CLI run).
+    deadline_at: float = 0.0
     gc: GcConfig = GcConfig()
     # The merged ``[scheduler.tasks.<name>]`` + ``schedules.toml`` layer; config wins.
     schedules: dict[str, TaskSchedule] = field(default_factory=dict)
@@ -329,6 +336,12 @@ class ScheduledTaskRunner:
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="autofactory-scheduled"
         )
+        # The deploy check gets its own worker: a watch pass that overran its
+        # 300 s timeout held the shared worker and delayed the check from 04:44
+        # to 05:26 on 2026-12-14.
+        self._deploy_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="autofactory-deploy-check"
+        )
 
     def ensure_seeded(self) -> list[str]:
         """Insert the seed rows whose handlers exist, then apply the schedule layers.
@@ -398,6 +411,15 @@ class ScheduledTaskRunner:
             if row is None:
                 continue
             if schedule is None:
+                if (
+                    name == "deploy-check"
+                    and int(row.interval_s) == LEGACY_DEPLOY_CHECK_INTERVAL_S
+                ):
+                    # One-time: a row still at the old hourly seed was seeded,
+                    # not edited; any other value is the operator's.
+                    self._db.set_scheduled_task_interval(
+                        name, interval_s=int(spec["interval_s"]), actor="config"
+                    )
                 if name in {"repo_sync", "self-deploy", "registry_sync"} and (
                     bool(row.enabled) != enabled
                 ):
@@ -438,7 +460,12 @@ class ScheduledTaskRunner:
             if not self._db.claim_scheduled_task(task.name, "scheduled", now=now):
                 continue
             started.append(task.name)
-            self._executor.submit(self._run, task.name)
+            executor = (
+                self._deploy_executor
+                if task.name == "deploy-check"
+                else self._executor
+            )
+            executor.submit(self._run, task.name)
         return started
 
     def stop(self) -> None:
@@ -449,6 +476,7 @@ class ScheduledTaskRunner:
         # being cleaned up (measured 2026-12-10: LifespanTests tearDown failed in
         # TemporaryDirectory.cleanup()).
         self._executor.shutdown(wait=True, cancel_futures=True)
+        self._deploy_executor.shutdown(wait=True, cancel_futures=True)
 
     def _run(self, name: str) -> None:
         task = self._db.get_scheduled_task(name)
@@ -460,10 +488,13 @@ class ScheduledTaskRunner:
             self._finish(name, "failed", "no handler registered", started, task)
             return
         outcome: dict[str, Any] = {}
+        # The handler's own view of its timeout: a loop it owns can stop at the
+        # deadline instead of running on after this thread abandons it.
+        ctx = replace(self._ctx, deadline_at=started + float(task.timeout_s))
 
         def _call() -> None:
             try:
-                outcome["result"] = handler(self._ctx)
+                outcome["result"] = handler(ctx)
             except Exception as exc:  # noqa: BLE001 - a handler failure is a row, not a crash
                 outcome["error"] = f"{type(exc).__name__}: {exc}"
 

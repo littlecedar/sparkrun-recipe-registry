@@ -22,6 +22,7 @@ from autofactory import health
 from autofactory.cli import main as cli_main
 from autofactory.db import FactoryDB
 from autofactory.deploy import (
+    DEPLOY_IN_PROGRESS_FILE_NAME,
     DEPLOY_PENDING_FILE_NAME,
     DEPLOY_REMOTE_FILE_NAME,
     DEPLOY_STATE_FILE_NAME,
@@ -151,6 +152,23 @@ class DeployCheckTests(unittest.TestCase):
                 self.state, self.repo, runner=self._runner(returncode=1)
             )
         self.assertFalse((self.state / DEPLOY_PENDING_FILE_NAME).exists())
+
+    def test_a_live_deploy_window_leaves_the_marker_untouched(self) -> None:
+        self._state(DEPLOYED)  # main has moved: an unguarded check would raise
+        pending = self.state / DEPLOY_PENDING_FILE_NAME
+        _write_pending(pending)
+        before = pending.read_text(encoding="utf-8")
+        (self.state / DEPLOY_IN_PROGRESS_FILE_NAME).write_text(
+            json.dumps({"pid": 1}),  # init is alive on every host
+            encoding="utf-8",
+        )
+
+        def boom(*_args, **_kwargs):
+            raise AssertionError("a live window must not run git")
+
+        fence = check_deploy_pending(self.state, self.repo, runner=boom)
+        self.assertTrue(fence.pending)
+        self.assertEqual(pending.read_text(encoding="utf-8"), before)
 
 
 class DeployCheckCommandTests(unittest.TestCase):
