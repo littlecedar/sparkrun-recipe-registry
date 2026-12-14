@@ -161,6 +161,63 @@ class ThroughputTests(unittest.TestCase):
         # Zero SSH calls were issued because slot check refused pre-launch.
         self.assertEqual(ssh.calls, [])
 
+    def test_slot_grant_waiver_for_one_slot_repin_probe(self) -> None:
+        """A repin probe may measure a one-slot arm; the waiver is recorded in detail."""
+        note = check_slot_grant(
+            granted_slots=1,
+            concurrency_rungs=(1, 2, 5, 10),
+            runtime_name="llamacpp",
+            allow_few_slots=True,
+        )
+        self.assertIn("slot grant waived", note)
+        self.assertIn("granted_slots=1", note)
+        self.assertIn("max concurrency rung 10", note)
+        self.assertEqual(
+            check_slot_grant(granted_slots=10, concurrency_rungs=(1, 2, 5, 10)),
+            "",
+            "a granted ladder needs no waiver note",
+        )
+        with self.assertRaises(SlotGrantError):
+            check_slot_grant(granted_slots=1, concurrency_rungs=(1, 2, 5, 10), runtime_name="llamacpp")
+
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ready_ctx(Path(td))
+
+            def _handle(node: NodeConfig, cmd: str, _stdin: str | None) -> SSHResult | None:
+                if "benchmark performance" in cmd:
+                    remote_dir = "/home/op/.local/share/autofactory-stage/run-bench-1/outputs/throughput"
+                    payload = json.dumps(
+                        [
+                            {"concurrency": c, "depth": 0, "n_gen": 128, "is_context_prefill_phase": False, "ts": 100.0 + c}
+                            for c in (1, 2, 5, 10)
+                        ]
+                    ).encode("utf-8")
+                    ssh.set_remote_files(
+                        fleet.head_node,
+                        remote_dir,
+                        {"ladder.yaml": b"summary: ok\n", "runs/run-1.json": payload},
+                    )
+                    return SSHResult(node.host, cmd, 0, "done\n", "")
+                if cmd.startswith("mkdir -p "):
+                    return SSHResult(node.host, cmd, 0, "", "")
+                return None
+
+            ssh.add_handler(_handle)
+            res = run_throughput_benchmark(
+                ctx,
+                ssh,
+                granted_slots=1,
+                concurrency_rungs=(1, 2, 5, 10),
+                runtime_name="llamacpp",
+                slot_cap=1,
+                allow_few_slots=True,
+            )
+        self.assertTrue(res.ok, res.detail)
+        self.assertTrue(res.detail.startswith("slot grant waived"), res.detail)
+        self.assertEqual([c.concurrency for c in res.cells], [1, 2, 5, 10])
+
     def test_vllm_two_slot_grant_refuses_before_launch(self) -> None:
         """max_num_seqs=2 cannot serve the shared c=1/2/5/10 ladder; 10 can."""
         fleet = make_test_fleet_config()
