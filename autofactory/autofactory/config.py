@@ -192,7 +192,15 @@ _SCHEDULER_KEYS = frozenset(
     }
 )
 _INTAKE_KEYS = frozenset(
-    {"enabled", "per_tick", "per_day", "kinds", "min_age_s", "max_in_flight"}
+    {
+        "enabled",
+        "min_interval_s",
+        "per_tick",
+        "per_day",
+        "kinds",
+        "min_age_s",
+        "max_in_flight",
+    }
 )
 _REPAIR_BATCH_KEYS = frozenset({"enabled", "batch_size"})
 _SPARKRUN_KEYS = frozenset({"binary", "home_override"})
@@ -837,6 +845,9 @@ def _parse_intake(table: dict[str, Any]) -> IntakePolicy:
         )
     return IntakePolicy(
         enabled=_optional_bool(table, "enabled", False, "scheduler.intake"),
+        min_interval_s=_optional_float(
+            table, "min_interval_s", 300.0, "scheduler.intake", min_value=0.0
+        ),
         per_tick=_optional_int(table, "per_tick", 1, "scheduler.intake", min_value=1),
         per_day=_optional_int(table, "per_day", 8, "scheduler.intake", min_value=1),
         max_in_flight=_optional_int(

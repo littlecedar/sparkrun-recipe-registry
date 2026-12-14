@@ -10,6 +10,8 @@ from unittest import mock
 import unittest
 
 from autofactory.db import FactoryDB
+from autofactory.intake import IntakePolicy
+from autofactory.trackpolicy import RepinPolicy, TrackPolicies
 from autofactory.health import reservation_states
 from autofactory.leases import LeaseManager
 from autofactory.models import (
@@ -1051,6 +1053,8 @@ import tempfile
 from pathlib import Path
 
 from autofactory.db import FactoryDB
+from autofactory.intake import IntakePolicy
+from autofactory.trackpolicy import RepinPolicy, TrackPolicies
 from autofactory.scheduler import FactoryScheduler, ResumeRefusedError
 
 
@@ -1144,3 +1148,121 @@ class SchedulerAuditTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DiscoveryTrackPassTests(unittest.TestCase):
+    """The two tick-driven discovery passes: cadence, switches and their state."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        (self.root / "recipes").mkdir()
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.now = [time.time() + 10.0]
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _card(self, title: str) -> object:
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title=title,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
+            status=ItemStatus.QUEUED,
+            source="discovery",
+            model_repo=f"org/{title}",
+            spec={"source": "discovery"},
+        )
+
+    def _scheduler(self, policies, **kwargs) -> FactoryScheduler:
+        return FactoryScheduler(
+            self.db,
+            clock=lambda: self.now[0],
+            intake_repo_dir=self.root,
+            track_policies=policies,
+            **kwargs,
+        )
+
+    def test_a_second_tick_inside_the_cadence_promotes_nothing(self) -> None:
+        first = self._card("a")
+        second = self._card("b")
+        policy = IntakePolicy(enabled=True, min_age_s=0.0, per_tick=1, min_interval_s=300.0)
+        sched = self._scheduler(TrackPolicies(intake_new=policy))
+
+        self.assertEqual(sched.tick().intake["promoted"], [first.id])
+        self.assertEqual(sched.tick().intake["promoted"], [])
+        self.assertEqual(self.db.get_item(second.id).stage, Stage.INTAKE_NEW)
+
+        self.now[0] += 301.0
+        self.assertEqual(sched.tick().intake["promoted"], [second.id])
+
+    def test_a_disabled_policy_leaves_the_queue_identical(self) -> None:
+        card = self._card("a")
+        sched = self._scheduler(
+            TrackPolicies(
+                intake_new=IntakePolicy(enabled=False),
+                intake_repin=RepinPolicy(enabled=False),
+            )
+        )
+        before = self.db.get_item(card.id)
+
+        report = sched.tick()
+
+        after = self.db.get_item(card.id)
+        self.assertFalse(report.intake["enabled"])
+        self.assertEqual(
+            (after.stage, after.status, after.version),
+            (before.stage, before.status, before.version),
+        )
+        self.assertEqual(self.db.list_stage_state(), [])
+
+    def test_a_pass_records_stage_state_and_an_audit_event(self) -> None:
+        self._card("a")
+        sched = self._scheduler(
+            TrackPolicies(intake_new=IntakePolicy(enabled=True, min_age_s=0.0))
+        )
+
+        sched.tick()
+
+        state = self.db.get_stage_state(Stage.INTAKE_NEW)
+        self.assertIsNotNone(state)
+        self.assertEqual(state["last_outcome"], "ok")
+        self.assertIn("promoted 1", state["last_detail"])
+        events = [
+            event
+            for event in self.db.list_events(entity_type="scheduler")
+            if event.event_type == "scheduler.intake_new_pass"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["outcome"], "ok")
+
+    def test_the_pass_runs_while_dispatch_is_paused(self) -> None:
+        card = self._card("a")
+        sched = self._scheduler(
+            TrackPolicies(intake_new=IntakePolicy(enabled=True, min_age_s=0.0)),
+            initially_paused=True,
+        )
+
+        report = sched.tick()
+
+        self.assertTrue(report.paused)
+        self.assertEqual(report.intake["promoted"], [card.id])
+        self.assertEqual(self.db.get_item(card.id).stage, Stage.FIT_ASSESSMENT)
+
+    def test_the_tick_reads_the_live_policy_each_tick(self) -> None:
+        card = self._card("a")
+        live = {"enabled": False}
+        sched = self._scheduler(
+            lambda: TrackPolicies(
+                intake_new=IntakePolicy(enabled=live["enabled"], min_age_s=0.0)
+            )
+        )
+
+        sched.tick()
+        self.assertEqual(self.db.get_item(card.id).stage, Stage.INTAKE_NEW)
+        live["enabled"] = True
+        sched.tick()
+        self.assertEqual(self.db.get_item(card.id).stage, Stage.FIT_ASSESSMENT)

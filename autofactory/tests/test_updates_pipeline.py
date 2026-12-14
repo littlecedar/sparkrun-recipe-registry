@@ -93,6 +93,13 @@ class LandingTests(unittest.TestCase):
         result = self._land([finding(key="k2")])
         self.assertEqual(len(result.landed), 1)
 
+    def test_a_refused_key_stays_known_to_the_scout(self):
+        from autofactory.pipeline.discovery import collect_known_models
+
+        self.db.record_discovery_refusal("org/refused", reason="low_confidence")
+
+        self.assertIn("org/refused", collect_known_models(self.root, self.db))
+
     def test_an_attic_filename_skips(self):
         write(self.root / "attic/x/arm.yaml", "model: acme/thing\n")
         attic = collect_attic_models(self.root)

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 import logging
 import time
 
+from .discovery_screen import ScreenVerdict, screen_candidate, validate_supersede
 from .models import (
     CROSS_TRACK_TRANSITIONS,
     GateStatus,
@@ -34,6 +35,7 @@ from .models import (
     Track,
     utc_now_iso,
 )
+from .recipe_index import scan_recipe_arms
 
 if TYPE_CHECKING:  # db imports config, so importing db here would close a cycle
     from .db import FactoryDB
@@ -54,19 +56,12 @@ DEFAULT_KINDS: tuple[str, ...] = (
 DISCOVERY_KINDS = frozenset(DEFAULT_KINDS)
 TERMINAL_STATUSES = frozenset({ItemStatus.DONE, ItemStatus.RETIRED})
 
-# The stage that begins each kind's pipeline.  A production discovery card has exactly
-# one legal cross-track exit — ``fit_assessment`` (``CROSS_TRACK_TRANSITIONS``, enforced
-# by ``db.transition_item``) — so every production kind enters there; for a repin the
-# fit turn re-confirms the license/size/node shape of the new revision.  Support work
-# has no discovery holding stage, so a maintenance card found there is refused instead
-# of moved across tracks.
-PROMOTION_STAGE: dict[ItemKind, tuple[Track, Stage]] = {
-    ItemKind.MODEL: (Track.PRODUCTION, Stage.FIT_ASSESSMENT),
-    ItemKind.RUNTIME: (Track.PRODUCTION, Stage.FIT_ASSESSMENT),
-    ItemKind.COMBO: (Track.PRODUCTION, Stage.FIT_ASSESSMENT),
-    ItemKind.REPIN: (Track.PRODUCTION, Stage.FIT_ASSESSMENT),
-    ItemKind.MAINTENANCE: (Track.SUPPORT, Stage.BACKLOG),
-}
+# A discovery card has exactly one legal cross-track exit — production
+# ``fit_assessment`` (``CROSS_TRACK_TRANSITIONS``, enforced by
+# ``db.transition_item``); the fit turn re-confirms the license/size/node shape.
+# Support work has no discovery holding stage, so a maintenance card found there
+# is refused instead of moved across tracks.
+PROMOTION_TARGET: tuple[Track, Stage] = (Track.PRODUCTION, Stage.FIT_ASSESSMENT)
 
 
 @dataclass(frozen=True)
@@ -74,6 +69,8 @@ class IntakePolicy:
     """The ``[scheduler.intake]`` knob set; disabled until a human enables it."""
 
     enabled: bool = False
+    # The tick pass runs at most once per this many seconds (0 = every tick).
+    min_interval_s: float = 300.0
     # Promotions per scheduler tick, per UTC day, and live intake-promoted items allowed.
     per_tick: int = 1
     per_day: int = 8
@@ -94,6 +91,8 @@ class IntakeReport:
 
     enabled: bool = False
     promoted: list[str] = field(default_factory=list)
+    # Screening refusals: the card was logged, then deleted from the queue.
+    screened_out: list[str] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
     counts: dict[str, int] = field(default_factory=dict)
     promoted_today: int = 0
@@ -104,6 +103,7 @@ class IntakeReport:
         return {
             "enabled": self.enabled,
             "promoted": list(self.promoted),
+            "screened_out": list(self.screened_out),
             "refused": dict(self.counts),
             "promoted_today": self.promoted_today,
             "in_flight": self.in_flight,
@@ -185,13 +185,7 @@ def _blocked_reason(
     spec = _spec(item)
     if item.kind is ItemKind.MERGE_PR or isinstance(spec.get("merge_fix"), dict):
         return "merge_lane"  # never touched: the merge lane has its own queue
-    mapping = PROMOTION_STAGE.get(item.kind)
-    if mapping is None or (
-        item.track,
-        item.stage,
-        mapping[0],
-        mapping[1],
-    ) not in CROSS_TRACK_TRANSITIONS:
+    if (item.track, item.stage, *PROMOTION_TARGET) not in CROSS_TRACK_TRANSITIONS:
         return "wrong_track"
     if ts - _epoch(item.created_at) < float(policy.min_age_s):
         return "too_young"
@@ -207,7 +201,7 @@ def _blocked_reason(
     if budget:
         if str(budget.get("status") or "") == "stop":
             return "spend_stop"
-        scope = (budget.get("scopes") or {}).get(f"track:{mapping[0].value}")
+        scope = (budget.get("scopes") or {}).get(f"track:{PROMOTION_TARGET[0].value}")
         if isinstance(scope, dict) and float(scope.get("spent_usd", 0.0)) >= float(
             scope.get("limit_usd", 0.0)
         ):
@@ -215,6 +209,83 @@ def _blocked_reason(
     if item.id in gated:
         return "unresolved_gate"
     return ""
+
+
+def _candidate(item: Item) -> dict[str, Any]:
+    """The card as the scout's screen reads a candidate."""
+    spec = _spec(item)
+    return {
+        "title": item.title,
+        "kind": item.kind.value,
+        "model_repo": item.model_repo,
+        "runtime_name": item.runtime_name,
+        "quantization": str(spec.get("quantization") or ""),
+        "license": str(spec.get("license") or ""),
+        "source_urls": list(spec.get("source_urls") or []),
+        "existing_recipe": str(spec.get("existing_recipe") or ""),
+        "why_not_duplicate": str(spec.get("why_not_duplicate") or ""),
+    }
+
+
+def _screen(
+    item: Item,
+    *,
+    repo_dir: Path,
+    arms: list[Any],
+    items: list[Item],
+    refused: set[str],
+) -> ScreenVerdict:
+    """Re-run the scout's screen over a queued card before promotion.
+
+    A card whose recorded ``supersedes`` link re-validates may replace a shipped
+    recipe; that is the same excuse the sweep accepts for ``already_published``.
+    """
+    spec = _spec(item)
+    candidate = _candidate(item)
+    quality = spec.get("quality") if isinstance(spec.get("quality"), dict) else None
+    verdict = screen_candidate(
+        candidate, arms=arms, items=items, quality=quality, refused=refused
+    )
+    link = spec.get("supersedes")
+    if (
+        not verdict.accepted
+        and verdict.reason == "already_published"
+        and isinstance(link, dict)
+    ):
+        revalidated = validate_supersede(
+            link, card=candidate, repo_dir=repo_dir, arms=arms, items=items
+        )
+        if revalidated.accepted:
+            return ScreenVerdict(accepted=True)
+    return verdict
+
+
+def _refuse_screen(
+    db: "FactoryDB", item: Item, verdict: ScreenVerdict, *, key: str
+) -> None:
+    """Terminal refusal: log the key so the scout never re-offers it, then delete."""
+    db.record_discovery_refusal(
+        key,
+        kind=item.kind.value,
+        title=item.title,
+        model_repo=item.model_repo,
+        reason=verdict.reason,
+        detail=verdict.detail,
+        item_id=item.id,
+    )
+    db.append_event(
+        "discovery",
+        item.id,
+        "discovery.screened_out",
+        actor=INTAKE_ACTOR,
+        payload={
+            "key": key,
+            "reason": verdict.reason,
+            "detail": verdict.detail,
+            "title": item.title,
+        },
+    )
+    db.delete_item(item.id, actor=INTAKE_ACTOR)
 
 
 def _write_decision(
@@ -301,12 +372,18 @@ def run_intake(
     db: "FactoryDB",
     policy: IntakePolicy,
     *,
+    stage: Stage = Stage.INTAKE_NEW,
     now: float | None = None,
     budget: Mapping[str, Any] | None = None,
     usable_nodes: int | None = None,
     repo_dir: Path | None = None,
 ) -> IntakeReport:
-    """Promote aged discovery candidates in ``(priority_tier, age)`` order, within budget."""
+    """Promote aged ``stage`` candidates in ``(priority_tier, age)`` order, within budget.
+
+    Only cards waiting at exactly ``stage`` are read; the re-pin queue has its own
+    pass. Screening runs after every cheap check and only with headroom: it scans
+    the tree once per pass, and a refusal is terminal (logged, then deleted).
+    """
     if not policy.enabled:
         return IntakeReport(enabled=False)
     ts = time.time() if now is None else float(now)
@@ -319,17 +396,17 @@ def run_intake(
         (
             item
             for item in items
-            if item.stage in HOLDING_STAGES and item.status is ItemStatus.QUEUED
+            if item.stage is stage and item.status is ItemStatus.QUEUED
         ),
         key=lambda item: (int(item.priority_tier), str(item.created_at), item.id),
     )
-    # Dedupe subjects already moving: a live card outside the holding stage owns its
+    # Dedupe subjects already moving: a live card outside this holding stage owns its
     # subject, and within this pass the first (highest-ranked) candidate wins.
     claimed: dict[str, str] = {}
     for item in items:
         if item.status in TERMINAL_STATUSES:
             continue
-        if item.stage in HOLDING_STAGES and item.status is ItemStatus.QUEUED:
+        if item.stage is stage and item.status is ItemStatus.QUEUED:
             continue
         key = subject_key(item)
         if key:
@@ -348,6 +425,13 @@ def run_intake(
     except Exception:  # noqa: BLE001 - conservative: treat every candidate as gated
         report.error = "gate read failed"
         gated = {item.id for item in candidates}
+    arms: list[Any] | None = None
+    refused: set[str] = set()
+    if repo_dir is not None:
+        # Local import: db imports config, which imports this module.
+        from .pipeline.discovery import collect_refused_keys
+
+        refused = collect_refused_keys(db)
     for item in candidates:
         reason = _blocked_reason(
             item,
@@ -369,7 +453,34 @@ def run_intake(
             bucket = reason.split(":", 1)[0]
             report.counts[bucket] = report.counts.get(bucket, 0) + 1
             continue
-        target_track, target_stage = PROMOTION_STAGE[item.kind]
+        if repo_dir is not None and headroom > 0:
+            if arms is None:
+                arms = scan_recipe_arms(repo_dir)
+            verdict = _screen(
+                item,
+                repo_dir=repo_dir,
+                arms=arms,
+                # The holding queue is not yet pipeline work; a card is
+                # screened against admitted items, never against its siblings.
+                items=[
+                    other
+                    for other in items
+                    if not (other.stage in HOLDING_STAGES and other.status is ItemStatus.QUEUED)
+                ],
+                refused=refused,
+            )
+            if not verdict.accepted:
+                _refuse_screen(db, item, verdict, key=key or item.id)
+                report.screened_out.append(item.id)
+                report.counts["screened_out"] = report.counts.get("screened_out", 0) + 1
+                LOGGER.info(
+                    "intake: screened out %s (%s: %s)",
+                    item.id,
+                    verdict.reason,
+                    verdict.detail,
+                )
+                continue
+        target_track, target_stage = PROMOTION_TARGET
         if not _promote(db, item, target_track, target_stage):
             _write_decision(db, item, decision="refused", reason="race", target_stage=None)
             report.refused[item.id] = "race"

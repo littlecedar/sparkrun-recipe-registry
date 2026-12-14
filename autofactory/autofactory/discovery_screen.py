@@ -6,7 +6,8 @@ deploy at all. This module answers that question with no LLM and one reason code
 per rule, so the report can name why each candidate was refused.
 
 Precedence, first match wins: ``already_published``, ``in_pipeline``,
-``ring_topology``, ``exceeds_tp6``, ``superseded_by``, ``deprecated_attic``.
+``previously_refused``, ``ring_topology``, ``exceeds_tp6``, ``superseded_by``,
+``deprecated_attic``.
 A live recipe outranks everything; the hard deployment limits outrank the
 retirement history (a switchless-only or > 6-node model is unusable whatever we
 once tried).
@@ -306,8 +307,13 @@ def screen_candidate(
     items: Iterable[Item] = (),
     census: Mapping[str, Any] | None = None,
     quality: Mapping[str, Any] | None = None,
+    refused: Iterable[str] = (),
 ) -> ScreenVerdict:
-    """Return the first deterministic reason this candidate must not be queued."""
+    """Return the first deterministic reason this candidate must not be queued.
+
+    ``refused`` carries the keys of candidates a previous screen refused for good;
+    an identical card is never re-offered.
+    """
     arms = list(arms)
     items = list(items)
     keys = _candidate_keys(candidate)
@@ -331,6 +337,13 @@ def screen_candidate(
                     reason="in_pipeline",
                     detail=f"item {item.id} is at {item.stage.value}/{item.status.value}",
                 )
+
+    refused_keys = {str(key) for key in refused if str(key)}
+    if keys & refused_keys:
+        return ScreenVerdict(
+            reason="previously_refused",
+            detail="an earlier screen refused this candidate for good",
+        )
 
     why = str(candidate.get("why_not_duplicate") or "").strip()
     family_arm = _shipped_family_match(candidate, live)

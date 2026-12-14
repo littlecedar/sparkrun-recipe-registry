@@ -232,6 +232,7 @@ CONFIG_INFO = {
     ("scheduler", "support_queue_alert_depth"): "Support depth that raises the alert",
     ("scheduler", "gate_stuck_s"): "Pending-gate age that counts as stuck",
     ("scheduler.intake", "enabled"): "Policy promotion out of discovery",
+    ("scheduler.intake", "min_interval_s"): "Minimum gap between intake_new passes",
     ("scheduler.intake", "per_tick"): "Intake promotions per tick",
     ("scheduler.intake", "per_day"): "Intake promotions per day",
     ("scheduler.intake", "max_in_flight"): "Intake-promoted items in flight",

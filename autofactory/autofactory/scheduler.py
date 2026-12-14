@@ -36,6 +36,7 @@ from datetime import datetime
 import json
 import logging
 import os
+from datetime import datetime
 from pathlib import Path
 import re
 import subprocess
@@ -59,6 +60,7 @@ from autofactory.deploy import DeployFence, read_deploy_pending
 from autofactory.leases import LeaseManager
 from autofactory.limits import MAX_LIMIT, CapsView, SchedulerLimits
 from autofactory.intake import IntakePolicy, IntakeReport, run_intake
+from autofactory.trackpolicy import TrackPolicies, resolve_track_policies
 from autofactory.pipeline.merge import (
     arm_mode,
     check_rollup_verdict,
@@ -87,6 +89,14 @@ from autofactory.models import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _iso_epoch(text: Any) -> float:
+    """Seconds for a stored ISO stamp; an absent or malformed stamp is 0."""
+    try:
+        return datetime.fromisoformat(str(text or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
 
 # The merge lane is its own slot: it never consumes the support track or a
 # support stage cap, because a mechanical merge is not agent work. The cap is
@@ -2857,6 +2867,7 @@ class FactoryScheduler:
         intake_repo_dir: Path | None = None,
         intake_usable_nodes: int | None = None,
         repin_limits: RepinLimits | None = None,
+        track_policies: TrackPolicies | Callable[[], TrackPolicies] | None = None,
         retest_allowance_fn: Callable[[], int] | None = None,
         repair_batch: RepairBatchConfig | None = None,
     ) -> None:
@@ -2893,6 +2904,9 @@ class FactoryScheduler:
         # Re-pin ceilings from [scheduler.repin] / env; the loader already
         # refused an invalid one, so nothing here clamps.
         self._repin_limits = repin_limits or DEFAULT_REPIN_LIMITS
+        # Both discovery policies come from one accessor; slice C backs it with
+        # the live policy store, and a test may inject a fixed pair.
+        self._track_policies_source = track_policies
         # The one budget row bounds how many times a card may be retested; the
         # scheduler reads it through this callable so a live edit applies.
         self._retest_allowance_fn = retest_allowance_fn
@@ -2962,25 +2976,116 @@ class FactoryScheduler:
         """What the last intake pass did; empty until the first tick with the policy on."""
         return dict(self._last_intake)
 
+    def track_policies(self) -> TrackPolicies:
+        """The two discovery-track policies in force for this tick."""
+        source = self._track_policies_source
+        if callable(source):
+            return source()
+        if source is not None:
+            return source
+        return resolve_track_policies(
+            intake=self._intake, repin=self._repin_limits, autonomy=self._autonomy
+        )
+
+    def _stage_state(self, stage: Stage) -> dict[str, Any]:
+        try:
+            return self._db.get_stage_state(stage) or {}
+        except Exception:  # noqa: BLE001 - a state read must not stop the pass
+            LOGGER.exception("stage state read failed for %s", stage.value)
+            return {}
+
+    def _stage_due(self, stage: Stage, min_interval_s: float, now: float) -> bool:
+        """False while the stage's last pass is younger than its cadence."""
+        if min_interval_s <= 0:
+            return True
+        last = _iso_epoch(self._stage_state(stage).get("last_started_at"))
+        return not last or now - last >= float(min_interval_s)
+
+    def _record_stage_state(
+        self,
+        stage: Stage,
+        *,
+        started_at: str,
+        outcome: str,
+        detail: str,
+        actor: str,
+    ) -> None:
+        """Stamp one pass's cadence and verdict, then audit it."""
+        finished_at = utc_now_iso()
+        try:
+            self._db.upsert_stage_state(
+                stage,
+                started_at=started_at,
+                finished_at=finished_at,
+                outcome=outcome,
+                detail=detail,
+            )
+        except Exception:  # noqa: BLE001 - bookkeeping must not stop the pass
+            LOGGER.exception("stage state write failed for %s", stage.value)
+        try:
+            self._db.append_event(
+                "scheduler",
+                "scheduler",
+                f"scheduler.{stage.value}_pass",
+                actor=actor,
+                payload={
+                    "started_at": started_at,
+                    "finished_at": finished_at,
+                    "outcome": outcome,
+                    "detail": detail,
+                },
+            )
+        except Exception:  # noqa: BLE001 - the audit trail is best effort here
+            LOGGER.exception("stage pass audit write failed for %s", stage.value)
+
     def _run_intake(self, budget: Mapping[str, Any] | None) -> dict[str, Any]:
-        """Promote discovery cards within the configured budget; never fatal to a tick."""
+        """Promote intake_new cards under the live policy; never fatal to a tick."""
+        policy = self.track_policies().intake_new
+        if not policy.enabled:
+            self._last_intake = IntakeReport(enabled=False).to_dict()
+            return self._last_intake
+        stage = Stage.INTAKE_NEW
+        now = self._clock()
+        if not self._stage_due(stage, policy.min_interval_s, now):
+            # Inside the cadence: this tick ran no pass, so it reports none.
+            return IntakeReport(enabled=True).to_dict()
+        started_at = utc_now_iso()
+        outcome = "ok"
         try:
             report: IntakeReport = run_intake(
                 self._db,
-                self._intake,
-                now=self._clock(),
+                policy,
+                stage=stage,
+                now=now,
                 budget=budget,
                 usable_nodes=self._intake_usable_nodes,
                 repo_dir=self._intake_repo_dir,
             )
         except Exception:  # noqa: BLE001 - intake must never stop dispatch
             LOGGER.exception("intake pass failed")
-            report = IntakeReport(enabled=self._intake.enabled, error="intake pass failed")
+            report = IntakeReport(enabled=True, error="intake pass failed")
+        if report.error:
+            outcome = "error"
         self._last_intake = report.to_dict()
-        if report.promoted:
+        detail = (
+            f"promoted {len(report.promoted)}, "
+            f"refused {sum(report.counts.values())}, "
+            f"screened out {len(report.screened_out)}"
+        )
+        if report.error:
+            detail = f"{report.error}; {detail}"
+        self._record_stage_state(
+            stage,
+            started_at=started_at,
+            outcome=outcome,
+            detail=detail,
+            actor="scheduler:intake",
+        )
+        if report.promoted or report.screened_out:
             LOGGER.info(
-                "intake: promoted %d item(s) out of discovery: %s",
+                "intake_new: promoted %d, screened out %d: %s",
                 len(report.promoted),
+                len(report.screened_out),
                 ", ".join(report.promoted[:8]),
             )
         return self._last_intake
@@ -3225,22 +3330,26 @@ class FactoryScheduler:
         )
 
     def _repin_ingest_pass(self, budget: Mapping[str, Any] | None = None) -> None:
-        """With the `repin` class on, promote executable re-pin cards from Discovery.
+        """Promote executable re-pin cards while the intake_repin policy is on.
 
         Promotion is a stage transition, not a launch, so it runs even while
         dispatch is paused: the same card would be promoted by the resuming tick,
         and every refusal is recorded on the card. The tick's one budget read is
         passed through; promotion stops when it cannot cover the next item.
+        The switch and the ceilings come from the one track-policy accessor.
         """
-        if self._autonomy is None or self._repo_dir is None:
+        if self._repo_dir is None:
             return
-        try:
-            class_on = bool(self._autonomy.resolve_classes().get("repin", False))
-        except Exception:  # noqa: BLE001 - a policy read must not stop dispatch
-            LOGGER.exception("repin ingest could not read the autonomy store")
+        policy = self.track_policies().intake_repin
+        if not policy.enabled:
             return
-        if not class_on:
+        stage = Stage.INTAKE_REPIN
+        now = self._clock()
+        if not self._stage_due(stage, policy.min_interval_s, now):
             return
+        started_at = utc_now_iso()
+        outcome = "ok"
+        detail = "promoted 0, requeued 0"
         try:
             reconciled = repin_ingest.reconcile_untriaged(
                 self._db, actor="repin-reconcile", apply=True, now=self._clock()
@@ -3261,19 +3370,34 @@ class FactoryScheduler:
             )
             report = repin_ingest.promote_repin_discovery(
                 self._db,
-                class_on=True,
+                enabled=True,
                 repo_dir=self._repo_dir,
                 available_nodes=self._available_nodes_fn,
                 recipe_validator=self._recipe_validator,
-                limits=self._repin_limits,
+                limits=policy.limits,
                 budget=budget,
                 retest_allowance=allowance,
-                now=self._clock(),
+                now=now,
                 actor="repin-ingest",
             )
         except Exception:  # noqa: BLE001 - one bad card must not stop the tick
             LOGGER.exception("repin ingest pass failed")
+            self._record_stage_state(
+                stage,
+                started_at=started_at,
+                outcome="error",
+                detail="repin ingest pass failed",
+                actor="repin-ingest",
+            )
             return
+        detail = (
+            f"promoted {len(report['promoted'])}, "
+            f"requeued {len(report['requeued'])}, "
+            f"refused {len(report['refused'])}"
+        )
+        self._record_stage_state(
+            stage, started_at=started_at, outcome=outcome, detail=detail, actor="repin-ingest"
+        )
         if report["promoted"] or report["requeued"]:
             LOGGER.info(
                 "repin ingest: promoted %d card(s), requeued %d unmeasured card(s)",
@@ -4088,12 +4212,15 @@ class FactoryScheduler:
         # tick would refuse. Dispatch and the merge/repair queueing pass stay
         # fenced below.
         self._resolve_gates_pass(budget)
-        # A re-pin card becomes executable work the same way a gate decision
-        # does: no launch is spent, so it runs ahead of the pause fence below.
+        # The two discovery admission passes are stage transitions, not launches:
+        # a promoted card is admitted by this same tick when dispatch is open, and
+        # a paused or fenced factory admits nothing it would not dispatch anyway.
+        # So they run ahead of the pause/fence gates, like a gate decision does.
+        intake = self._run_intake(budget)
         self._repin_ingest_pass(budget)
         if self._paused:
             self._last_skipped = {}
-            return SchedulerTickReport(paused=True)
+            return SchedulerTickReport(paused=True, intake=intake)
         fence = self.deploy_fence()
         if fence.pending:
             # A pending deploy fence refuses stage, support and merge dispatch
@@ -4105,13 +4232,12 @@ class FactoryScheduler:
             }
             self._last_skipped = dict(skipped)
             return SchedulerTickReport(
-                paused=False, fenced="deploy_pending", skipped_reasons=skipped
+                paused=False,
+                fenced="deploy_pending",
+                skipped_reasons=skipped,
+                intake=intake,
             )
         self._merge_queue_pass()
-
-        # Intake runs after the pause/fence gates: a paused or fenced factory never
-        # mutates the queue, and a promotion can be dispatched by this same tick.
-        intake = self._run_intake(budget)
 
         now = self._clock()
         # The single resolution point for this tick; every check below reads it.

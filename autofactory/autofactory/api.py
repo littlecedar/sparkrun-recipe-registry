@@ -3073,6 +3073,7 @@ class FactoryAPI:
         support_count = len(placeholder_buckets["technical"])
         health_snap = self.get_health(fresh=fresh)
         lease_count, fence_count = self.db.lease_counts()
+        stage_state = {row["stage"]: row for row in self.db.list_stage_state()}
         return {
             "generated_at": utc_now_iso(),
             "version": __version__,
@@ -3097,6 +3098,12 @@ class FactoryAPI:
             "support_dispatch": bool(
                 self.scheduler.support_dispatch if self.scheduler is not None else False
             ),
+            # The two tick-driven discovery stages: each one's last pass, read
+            # from the state the scheduler stamps (cadence guard + verdict).
+            "discovery_track": {
+                stage.value: stage_state.get(stage.value, {})
+                for stage in (Stage.INTAKE_NEW, Stage.INTAKE_REPIN)
+            },
             # The re-pin promotion policy in force: each ceiling (null when it is
             # budget-driven), where it came from, and the operator budget's
             # remaining money, which is what actually stops promotion.

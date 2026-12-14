@@ -58,6 +58,8 @@ def _candidate_identity(model_repo: str, source_urls: Any) -> str:
 
 
 _URL_RE = re.compile(r"http[s]://[^\s<>\"']+")
+# A recipe's top-level model line, the one ``collect_known_models`` reads.
+_MODEL_LINE_RE = re.compile(r"(?m)^[ \t]*model:[ \t]*['\"]?([^'\"\s#]+)")
 _URL_TRAILING = ".,;:!?)]}'\""
 TARGETED_URL_CAP = 20
 TARGETED_CONTEXT_MAX = 4000
@@ -107,6 +109,15 @@ class DiscoverySweepResult:
     error_class: str = ""
 
 
+def collect_refused_keys(db: FactoryDB) -> set[str]:
+    """Keys a screening pass refused for good; the scout must never re-offer them."""
+    return {
+        str(row["key"])
+        for row in db.list_discovery_refusals()
+        if str(row.get("key") or "").strip()
+    }
+
+
 def collect_known_item_keys(db: FactoryDB) -> set[str]:
     """Identities of items already tracked in SQLite; the recipe tree is matched separately."""
     keys: set[str] = set()
@@ -135,6 +146,8 @@ def collect_known_models(repo_dir: Path, db: FactoryDB) -> set[str]:
                 known.add(m.group(1).strip().lower())
     # Dismissed items stay known: GC must not resurrect them as candidates.
     known.update(collect_known_item_keys(db))
+    # A refused candidate is terminal: its key stays known to the scout.
+    known.update(collect_refused_keys(db))
     return known
 
 
@@ -195,9 +208,11 @@ def run_discovery_sweep(
         emit(f"operator sources: {len(sources)}")
     arms = scan_recipe_arms(repo_dir)
     item_keys = collect_known_item_keys(db)
+    refused_keys = collect_refused_keys(db)
     known = {arm.model.lower() for arm in arms if arm.model}
     known.update(arm.served.lower() for arm in arms if arm.served)
     known.update(item_keys)
+    known.update(refused_keys)
     emit(f"collecting known models: {len(known)}; tracked arms: {len(arms)}")
     live_arms = {
         arm.path: arm.served for arm in arms if not arm.archived and arm.served
@@ -294,7 +309,12 @@ def run_discovery_sweep(
                 )
         quality = score_candidate(cand, arms=arms, census=census)
         verdict = screen_candidate(
-            cand, arms=arms, items=items, census=census, quality=quality
+            cand,
+            arms=arms,
+            items=items,
+            census=census,
+            quality=quality,
+            refused=refused_keys,
         )
         if not verdict.accepted and not (
             verdict.reason == "already_published" and link is not None and link.accepted

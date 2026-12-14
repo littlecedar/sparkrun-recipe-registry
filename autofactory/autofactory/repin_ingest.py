@@ -245,7 +245,7 @@ def requeue_unmeasured(db: Any, *, actor: str = "repin-ingest") -> list[str]:
 def promote_repin_discovery(
     db: Any,
     *,
-    class_on: bool,
+    enabled: bool,
     repo_dir: Path,
     available_nodes: Callable[[], int] | None = None,
     recipe_validator: Callable[[str], Sequence[Any]] | None = None,
@@ -255,8 +255,10 @@ def promote_repin_discovery(
     now: float | None = None,
     actor: str = "repin-ingest",
 ) -> dict[str, Any]:
-    """Promote executable re-pin cards from Discovery; record every refusal.
+    """Promote executable re-pin cards from the intake_repin queue; record every refusal.
 
+    ``enabled`` is the live ``intake_repin`` policy switch (slice B); the old
+    autonomy class is audit-only once the policy store exists.
     ``retest_allowance`` is ``BudgetStore.retest_allowance()["value"]``: a card
     that already dispatched its own Performance Assessment is refused
     ``retest_budget_spent`` when that count is spent. ``None`` means the budget
@@ -266,9 +268,9 @@ def promote_repin_discovery(
         "promoted": [],
         "requeued": [],
         "refused": [],
-        "class_on": bool(class_on),
+        "enabled": bool(enabled),
     }
-    if not class_on:
+    if not enabled:
         return report
     stamp = float(now) if now is not None else datetime.now(timezone.utc).timestamp()
     report["requeued"] = requeue_unmeasured(db, actor=actor)
