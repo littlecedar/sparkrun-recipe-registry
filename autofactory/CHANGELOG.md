@@ -177,8 +177,13 @@ named in `AGENTS.md`; PATCH releases do not.
   fence with no recorded workload is refused with `no-workload`.
 
 - Gaps now run themselves: a one-minute `gap-sweep` scheduled task opens a due window by
-  stopping the recorded workload and proving it gone before the fence steps aside, and at the
-  deadline it drains loans (one informational record, no alarm) and starts the workload back,
+  probing every fenced node, then stopping the recorded workload and proving it gone before the
+  fence steps aside. An unreadable probe is a failed open that keeps the fence protecting and is
+  persisted to the node row (so the fleet board shows it): an ssh `no_probe` retries inside the
+  window like any transport interruption, while a `docker ps` error or empty probe output is a
+  refusal with no retry, and a BeeGFS-degraded probe that still lists containers does not block.
+  At the deadline the sweep drains loans (one informational record, no alarm) and starts the
+  workload back,
   retrying a failed start at most five times. A finished (idle) or cancelled gap no longer blocks
   the next booking on the same fence; a gap still opening, open or closing, or holding an
   uncancelled future window, does. Durable state reconciles from a daemon restart,
@@ -187,8 +192,10 @@ named in `AGENTS.md`; PATCH releases do not.
   (kind, name, stop and start commands, gone and healthy evidence, optional port) through the
   API, `fleet fence` flags and the board form. The watch pass gains a `gap_state` detector:
   stop and opening problems warn, a draining close is informational until a configurable
-  `gap_drain_alert_s` (six hours by default), a missed window is informational, and a failed
-  workload start after five attempts is the only critical.
+  `gap_drain_alert_s` (six hours by default), a missed window is informational, a failed open
+  (including an unreadable pre-open fleet probe) warns with the fence still protecting, and a
+  serve restart that fails all five attempts after the window opened is the only critical; a
+  failed open never is.
 
 - Gap booking gets its operator surfaces. `fleet gap add --fence <id> --start ISO --end ISO
   [--days mon,tue --from HH:MM --to HH:MM --tz ZONE --until ISO] --reason …` sends the same body the

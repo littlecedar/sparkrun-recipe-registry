@@ -2,9 +2,10 @@
 
 One sweep per minute drives every booked window through the plan's state
 machine.  Opening is evidence-based: the recorded state changes to ``opening``,
-the workload is stopped through the sanctioned teardown path, the same evidence
-is re-asserted, and only then does the fence step aside (``open``).  A failed
-stop records ``failed`` and the fence keeps protecting.
+every fenced node must answer a live fleet probe, the workload is stopped through
+the sanctioned teardown path, the same evidence is re-asserted, and only then does
+the fence step aside (``open``).  An unreadable probe is a failed open: the fence
+keeps protecting and only an ssh interruption is retried inside the window.
 
 Closing is time-based: the deadline already blocks placement.  State becomes
 ``closing``; a lease loaned under this gap keeps the workload stopped and the
@@ -40,6 +41,7 @@ from autofactory.fleet import (
     check_port_conflicts,
     find_recipe_containers,
     normalize_bare_task_id,
+    probe_node,
     probe_sparkrun_recipe_present,
     reap_and_verify,
     reconcile_dead_claims,
@@ -533,6 +535,60 @@ def _record_drain_once(db: FactoryDB, gap: Gap, loans: list[Lease], now: float) 
     )
 
 
+def _preopen_fleet_probe(
+    db: FactoryDB,
+    transport: SSHTransport,
+    gap: Gap,
+    fence: Lease,
+) -> StepResult:
+    """Prove every fenced node answers before the fence steps aside.
+
+    The recorded workload evidence cannot tell an empty node from an unreadable
+    one, so the open is refused unless a live probe answers on each fenced node.
+    Each probe result is persisted (the failing one too) so the fleet board shows
+    what decided the open.  Only an ssh interruption is retryable; a docker error
+    or an empty/truncated probe is a readable refusal with no in-window retry.  A
+    probe that reads the container list and only reports BeeGFS unavailable is a
+    readable answer and does not block: the requirement is visibility.
+    """
+    nodes = _fence_nodes(transport, fence)
+    if nodes is None:
+        return _fail("fence names a node that is not in the fleet config")
+    for node in nodes:
+        probe = probe_node(node, transport, timeout=CHECK_TIMEOUT_S)
+        db.update_node_probe(
+            node.node_id,
+            health=probe.health,
+            mem_avail_pct=probe.mem_avail_pct,
+            beegfs_ok=probe.beegfs_ok,
+            running_containers=list(probe.running_containers),
+            probed_at=probe.probed_at,
+        )
+        if probe.health == "unreachable":
+            LOGGER.warning(
+                "gap %s: fleet probe unreadable on %s: %s; the window stays closed",
+                gap.id,
+                node.node_id,
+                probe.detail,
+            )
+            return _fail(
+                f"fleet probe unreadable on {node.node_id}: {probe.detail}",
+                retryable=True,
+            )
+        if probe.detail.startswith("docker ps failed") or probe.detail.startswith(
+            "incomplete probe output"
+        ):
+            LOGGER.warning(
+                "gap %s: fleet probe unreadable on %s: %s; the window stays closed",
+                gap.id,
+                node.node_id,
+                probe.detail,
+            )
+            return _fail(
+                f"fleet probe unreadable on {node.node_id}: {probe.detail}",
+                retryable=False,
+            )
+    return StepResult(True, f"fleet probe answered on {len(nodes)} fenced node(s)")
 def _apply_pending_cutover(
     db: FactoryDB, gap: Gap, fence: Lease
 ) -> tuple[Lease, str]:
@@ -559,7 +615,7 @@ def _begin_open(
     window: tuple[float, float],
     now: float,
 ) -> str:
-    """Record opening, stop the workload, and open only on the same evidence."""
+    """Record opening, probe the fenced nodes, stop the workload, and open only on the same evidence."""
     start_at, end_at = window
     # A retry of the same window keeps its attempt count; a new window starts
     # the count over.
@@ -584,7 +640,9 @@ def _begin_open(
         if prior
         else "",
     )
-    outcome = stop_workload(transport, fence, fence.workload_spec)
+    outcome = _preopen_fleet_probe(db, transport, gap, fence)
+    if outcome.ok:
+        outcome = stop_workload(transport, fence, fence.workload_spec)
     if outcome.ok:
         fence, note = _apply_pending_cutover(db, gap, fence)
         if note:

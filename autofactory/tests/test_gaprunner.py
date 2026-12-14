@@ -62,10 +62,50 @@ class WorkloadSim:
         self.running: dict[str, bool] = {}
         self.stops = 0
         self.starts = 0
+        self.probes = 0
         self.stop_fails = False
         self.start_fails = False
+        # Per-host probe mode: "healthy", "beegfs_bad", "docker_rc", "truncated"
+        # or "no_probe"; an absent host answers healthy.
+        self.probe_mode: dict[str, str] = {}
+
+    def _probe(self, node, command: str):
+        mode = self.probe_mode.get(node.host, "healthy")
+        if mode == "no_probe":
+            return SSHResult(
+                node.host, command, 255, "", "",
+                transport_error="ssh transport failure (exit 255)",
+            )
+        if mode == "docker_rc":
+            body = (
+                "__DOCKER_START__\n"
+                "Cannot connect to the Docker daemon\n"
+                "__DOCKER_RC__=1\n"
+                "__MEM_START__\n"
+                "MemTotal: 1000000 kB\n"
+                "MemAvailable: 500000 kB\n"
+                "__BEEGFS_START__\n"
+                "BEEGFS=ok\n"
+            )
+            return SSHResult(node.host, command, 0, body, "")
+        if mode == "truncated":
+            return SSHResult(node.host, command, 0, "__DOCKER_START__\n", "")
+        beegfs = "bad" if mode == "beegfs_bad" else "ok"
+        body = (
+            "__DOCKER_START__\n"
+            "__DOCKER_RC__=0\n"
+            "__MEM_START__\n"
+            "MemTotal: 1000000 kB\n"
+            "MemAvailable: 500000 kB\n"
+            "__BEEGFS_START__\n"
+            f"BEEGFS={beegfs}\n"
+        )
+        return SSHResult(node.host, command, 0, body, "")
 
     def __call__(self, node, command: str, stdin_text: str | None):
+        if command == "sh -s" and stdin_text and "__DOCKER_START__" in stdin_text:
+            self.probes += 1
+            return self._probe(node, command)
         if command == self.stop_cmd:
             self.stops += 1
             if self.stop_fails:
@@ -261,6 +301,100 @@ class OpeningTests(GapRunnerTestBase):
         self.assertIn(GapAuditAction.OPENING, actions)
         self.assertIn(GapAuditAction.FAILED, actions)
         self.assertNotIn(GapAuditAction.OPENED, actions)
+
+    def _assert_probe_refused(self, mode: str, *, retryable: bool):
+        self.sim.probe_mode[HOST] = mode
+        gap = self._gap()
+
+        with self.assertLogs("autofactory.gaprunner", level="WARNING") as logs:
+            report = reconcile(self.db, self.transport, WINDOW[0])
+
+        self.assertEqual(report.failed, (gap.id,))
+        failed = self.db.get_gap(gap.id)
+        assert failed is not None
+        self.assertIs(failed.state, GapState.FAILED)
+        self.assertIn("fleet probe unreadable", failed.last_error)
+        self.assertIn(NODE, failed.last_error)
+        if retryable:
+            self.assertTrue(failed.last_retryable)
+        else:
+            self.assertFalse(failed.last_retryable)
+        self.assertEqual(failed.start_attempts, 1)
+        self.assertEqual(self.sim.stops, 0, "the fence never steps aside for an unreadable node")
+        self.assertIn(NODE, self.db.held_node_ids(WINDOW[0]))
+        with self.assertRaisesRegex(ConflictError, "already held by fence"):
+            self._loan(WINDOW[0] + 10)
+        actions = [e.action for e in self.db.list_gap_audit_log(gap_id=gap.id)]
+        self.assertIn(GapAuditAction.FAILED, actions)
+        self.assertNotIn(GapAuditAction.OPENED, actions)
+        self.assertTrue(
+            any("fleet probe unreadable" in line and NODE in line for line in logs.output),
+            logs.output,
+        )
+        findings = gap_state(self._snapshot(WINDOW[0] + 5))
+        self.assertEqual([f.severity for f in findings], ["warn"])
+        self.assertIn("fleet probe unreadable", findings[0].evidence["reason"])
+        return gap
+
+    def test_an_unreadable_probe_retries_inside_the_window_and_opens(self) -> None:
+        gap = self._assert_probe_refused("no_probe", retryable=True)
+        unreadable = self.db.get_node(NODE)
+        assert unreadable is not None
+        self.assertEqual(unreadable.health, "unreachable")
+
+        # Backed off: the same sweep does not hammer the transport.
+        reconcile(self.db, self.transport, WINDOW[0] + 30)
+        self.assertEqual(self.db.get_gap(gap.id).start_attempts, 1)
+
+        self.sim.probe_mode[HOST] = "healthy"
+        reconcile(self.db, self.transport, WINDOW[0] + 60)
+        opened = self.db.get_gap(gap.id)
+        assert opened is not None
+        self.assertIs(opened.state, GapState.OPEN)
+        self.assertFalse(self.sim.running[HOST])
+        self.assertEqual(self.sim.stops, 1)
+        healthy = self.db.get_node(NODE)
+        assert healthy is not None
+        self.assertEqual(healthy.health, "healthy")
+
+    def test_a_docker_error_probe_refuses_the_window(self) -> None:
+        gap = self._assert_probe_refused("docker_rc", retryable=False)
+        self.assertIn("docker ps failed", self.db.get_gap(gap.id).last_error)
+        probes = self.sim.probes
+
+        reconcile(self.db, self.transport, WINDOW[0] + 61)
+
+        still = self.db.get_gap(gap.id)
+        assert still is not None
+        self.assertIs(still.state, GapState.FAILED)
+        self.assertEqual(self.sim.probes, probes, "a refusal is not re-probed inside the window")
+        self.assertEqual(self.sim.stops, 0)
+
+    def test_a_truncated_probe_refuses_the_window(self) -> None:
+        gap = self._assert_probe_refused("truncated", retryable=False)
+        self.assertIn("incomplete probe output", self.db.get_gap(gap.id).last_error)
+        probes = self.sim.probes
+
+        reconcile(self.db, self.transport, WINDOW[0] + 61)
+
+        still = self.db.get_gap(gap.id)
+        assert still is not None
+        self.assertIs(still.state, GapState.FAILED)
+        self.assertEqual(self.sim.probes, probes, "a refusal is not re-probed inside the window")
+        self.assertEqual(self.sim.stops, 0)
+
+    def test_a_beegfs_bad_probe_still_opens(self) -> None:
+        self.sim.probe_mode[HOST] = "beegfs_bad"
+        gap = self._gap()
+
+        report = reconcile(self.db, self.transport, WINDOW[0])
+
+        self.assertEqual(report.opened, (gap.id,))
+        self.assertFalse(self.sim.running[HOST])
+        node = self.db.get_node(NODE)
+        assert node is not None
+        self.assertEqual(node.health, "degraded")
+        self.assertFalse(node.beegfs_ok)
 
     def test_a_successful_open_allows_placement(self) -> None:
         gap = self._gap()
