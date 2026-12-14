@@ -210,6 +210,20 @@ launcher silently ignored `--serve-debug acceptance` and the campaign still repo
 refreshing the clone on all three hosts (the head and both serving nodes) is what engaged the instrument. This
 applies to any shared-mod edit a boot must pick up, not only to a pin bump.
 
+**The scheduled `registry_sync` task keeps those clones current, and a fence start proves the
+recipe.** Seeded every ten minutes (`[registry_sync] registries = ["littlecedar"]`, `branch`,
+`interval_s`), it fast-forwards each configured clone on the head and — when one already exists — on
+the daemon host through a private ref, deepening a shallow clone in bounded rounds before it calls a
+refusal; a dirty, detached or locally-diverged clone is refused with its sha and nothing is written.
+One `registry_sync.synced` fact per pass is the history, and `watch` reports a clone that cannot
+serve as `registry_freshness`. A `kind = "sparkrun"` fence start is gated on content, never a
+timestamp: the head, as the start's own ssh user and environment, must list exactly one entry for
+the fence's `@littlecedar/…` ref inside `~/.cache/sparkrun/registries/<name>`, and that file's
+sha256 must equal the fence's recorded `recipe_revision` (`registry-clone-unreadable` /
+`recipe-absent` / `recipe-ambiguous` / `recipe-revision-missing` / `recipe-revision-mismatch`).
+A commit to a pinned recipe therefore blocks that fence's next start until the fence is re-pinned
+with the new sha; the watch `warn` names it, and the re-pin is one fence edit.
+
 **And extend that to the pin itself: commit before you boot, re-tag after a pull.** Two ways a bump
 campaign silently measures the previous engine, both hit on 2026-10-22. (1) `docker pull
 repo:tag@sha256:…` stores the image **untagged** — a peer's `docker image prune` on the shared fleet
@@ -556,7 +570,19 @@ remove what the session created** — a leftover is anything undocumented, unkno
   serve is fenced, not merely leased**: a permanent fence in autofactoryd names its ranks, workload
   and reason, holds them until the fence is removed, and is refused by name by every placement path
   and even by `--takeover` — `autofactory fleet unfence` (or `tools/fleet-fence.py release --force`)
-  is the only thing that opens the hosts.
+  is the only thing that opens the hosts. **A fence may name a shipped recipe** (`fleet fence
+  --recipe @littlecedar/<name> --cluster WOPR`): the stored record is the recipe path, the sha256 of
+  its bytes and the cluster name, and no commands; the factory derives stop/start/health at every
+  use as `-H <hosts> --cluster <name>` (a recipe without a cluster is refused `cluster-missing`,
+  because a bare `-H` launch is an anonymous cluster where `skip_fan_out` is unset). The menu is sparkrun's
+  own catalog (`sparkrun recipe list --registry littlecedar --json`), never a filesystem scan; a
+  catalog failure is `catalog-unavailable` and the board form disables rather than guesses. Any
+  drift in that file (missing, `attic/`, or a changed sha256 — every container/model pin lives in
+  it) raises `RECIPE IN FENCE WILL BE REPLACED`; the next start refuses `cutover-pending` while a
+  running serve keeps running. A recipe change is a **cutover**, never an inline restart: it
+  records a replacement and applies `Now` (stop → rewrite → start) or `Next Gap` (after the gap's
+  proven stop); `apply_fence_cutover` rewrites the record, audits before/after, and clears the
+  pending row. Removing a fence that holds a recipe serve or any non-cancelled gap needs `--force`.
 - **`.30` may not be rebooted without owner approval; every other node may be rebooted at your
   discretion** (`TP4-BGFS Q9`). Ranks may be split across any free nodes — the fleet shares one switch
   and one interconnect shape — and a node's controller or mgmtd duty is never a reason to exclude it
@@ -1107,7 +1133,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
   that was fixed cannot linger.
   **Where the daily drift signal lands, in order** — a green run is not a subscription, so read
   these and not the run's colour: (1) the run summary's **first line is a stable marker**,
-  `pin-drift: <n> rows (<m> accepted) | exit <code> | <recipe/pin/build-input counts> | generated
+  `pin-drift: <n> gating rows (<m> accepted, <k> report-only) | exit <code> | <recipe/pin/build-input counts> | generated
   <ts>`, written by `.github/scripts/sweep-marker.py`; find the run with
   `gh run list --workflow refresh-sweep.yml --limit 1` and grep `^pin-drift:` in its log or page.
   (2) the artifact **`refresh-sweep`** is the retained copy — `sweep.md` + `sweep.json`, retention

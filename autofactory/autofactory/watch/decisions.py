@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from autofactory.models import RunnerKind, Stage
+from autofactory.scheduler import read_paused
 from autofactory.watch import repairs
 
 DECISION_ACTOR = "watch"
@@ -28,14 +29,18 @@ DEFAULT_PASS_BUDGET_USD = 1.00
 CANDIDATE_REPAIRS: dict[str, str] = {
     "stalled_item": "requeue_item",
     "dead_run": "fail_dead_run",
+    "log_run_fatal": "fail_fatal_run",
     "orphan_lease": "clear_orphan_lease",
     "cadence_broken": "fail_cadence",
+    "loop_with_defect": "apply_terminal_verdict",
 }
 _REPAIR_FUNCS = {
     "requeue_item": repairs.requeue_item,
     "fail_dead_run": repairs.fail_dead_run,
+    "fail_fatal_run": repairs.fail_fatal_run,
     "clear_orphan_lease": repairs.clear_orphan_lease,
     "fail_cadence": repairs.fail_cadence,
+    "apply_terminal_verdict": repairs.apply_terminal_verdict,
 }
 
 
@@ -178,13 +183,32 @@ def decide(
     *,
     report_run_id: str,
     snapshot_counts: dict[str, Any] | None = None,
+    max_time_s: float | None = None,
 ) -> DecisionResult:
-    """One bounded turn over one finding; a bound or a bad answer repairs nothing."""
+    """One bounded turn over one finding; a bound or a bad answer repairs nothing.
+
+    ``max_time_s`` is the pass's remaining time, clamped to the configured
+    per-decision bound so no call outlives the watch pass that started it.
+    """
     base = DecisionResult(
         key=str(finding.key),
         detector=str(finding.detector),
         subject=str(finding.subject),
     )
+    state_dir = Path(ctx.state_dir)
+    if read_paused(state_dir):
+        return replace(
+            base,
+            outcome="paused",
+            refusal="the scheduler is paused; the next pass re-decides this finding",
+        )
+    deadline = float(getattr(ctx, "deadline_at", 0.0) or 0.0)
+    if deadline and float(ctx.clock()) >= deadline:
+        return replace(
+            base,
+            outcome="deadline",
+            refusal="the watch pass passed its deadline; the next pass re-decides this finding",
+        )
     omp = getattr(ctx, "omp", None)
     if omp is None:
         return replace(
@@ -198,8 +222,10 @@ def decide(
             refusal="the finding names no work card to carry the money record",
         )
     bounds = decision_bounds(ctx)
+    time_limit_s = float(bounds["timeout_s"])
+    if max_time_s is not None:
+        time_limit_s = max(1.0, min(time_limit_s, float(max_time_s)))
     db = ctx.db
-    state_dir = Path(ctx.state_dir)
     transcript_dir = state_dir / "sessions" / "watch" / report_run_id
     run_id = db.new_run_id()
     log_path = str(omp.transcript_path("watch", run_id, transcript_dir))
@@ -237,7 +263,7 @@ def decide(
             transcript_dir=transcript_dir,
             run_id=run_id,
             max_cost_usd=bounds["budget_usd"],
-            max_time_s=bounds["timeout_s"],
+            max_time_s=time_limit_s,
             prompt_vars={"state_dir": str(state_dir), "run_id": report_run_id},
         )
     except Exception as exc:  # noqa: BLE001 - a runner failure is a row, not a crash

@@ -9,7 +9,7 @@ import re
 import shutil
 from typing import Any
 
-from autofactory import autonomy, gates, recipe_index, reclaim as reclaim_mod, repin
+from autofactory import autonomy, gates, recipe_index, reclaim as reclaim_mod, repin, repin_ingest, security
 from autofactory.commit_message import inclusion_commit, inclusion_pr_body
 from autofactory.pipeline import stage_run_progress
 from autofactory.pipeline.preprod import (
@@ -23,6 +23,7 @@ from autofactory.models import (
     GateStatus,
     GateType,
     Item,
+    ItemKind,
     ItemSource,
     ItemStatus,
     RunnerKind,
@@ -39,9 +40,6 @@ class InclusionStageResult:
     gate: Gate | None = None
     pr: PublishedPR | None = None
     error: str = ""
-
-
-RETEST_CAP = 1
 
 
 def retests_consumed(db: FactoryDB, item_id: str) -> int:
@@ -371,20 +369,7 @@ def _manifest_list(paths: list[str]) -> str:
 
 
 def _assessment_receipts(db: FactoryDB, item: Item) -> list[Any]:
-    """The receipts this assessment may cite.
-
-    A linked re-pin card owns no boots (its perf run deduped onto the owner),
-    so it cites the owner's receipts — but only when the two cards carry an
-    identical, resolvable pin. Every other case stays item-scoped.
-    """
-    group = repin.group_of(item)
-    if group:
-        owner_id = str(group.get("owner") or "").strip()
-        owner = db.get_item(owner_id) if owner_id else None
-        card_key = repin.pin_key(repin.pin_of(item))
-        owner_key = repin.pin_key(repin.pin_of(owner)) if owner is not None else None
-        if owner is not None and card_key is not None and card_key == owner_key:
-            return db.list_receipts(item_id=owner.id)
+    """The receipts this assessment may cite: the card's own, always."""
     return db.list_receipts(item_id=item.id)
 
 
@@ -396,12 +381,14 @@ def run_inclusion_assessment(
     repo_dir: Path,
     transcript_dir: Path,
     actor: str = "inclusion",
-    retest_allowed: bool = True,
+    retest_allowance: int | None = None,
 ) -> InclusionStageResult:
     """Synthesize verified receipts vs lane READMEs and open the mandatory ``ship_or_retire`` gate."""
     link = supersede_link(item)
     supersede_detail = supersede_gate_detail(link) if link is not None else None
     receipts = _assessment_receipts(db, item)
+    consumed = retests_consumed(db, item.id)
+    retest_allowed = retest_allowance is None or consumed < int(retest_allowance)
     if not receipts:
         gate = gates.open_technical_gate(
             db,
@@ -446,8 +433,8 @@ def run_inclusion_assessment(
         if lane_readme.is_file()
         else "",
         "retest_budget": {
-            "retests_consumed": retests_consumed(db, item.id),
-            "retest_cap": RETEST_CAP,
+            "retests_consumed": consumed,
+            "retest_allowance": retest_allowance,
             "retest_allowed": retest_allowed,
         },
     }
@@ -497,6 +484,117 @@ def run_inclusion_assessment(
         inclusion=payload,
         actor=actor,
     )
+    if item.kind is ItemKind.REPIN:
+        # The machine verdict reads the receipts; the agent's recommendation is
+        # shown on the card but never creates a proposal the evidence refuses.
+        block = repin.evidence(db, updated)
+        trigger = repin.trigger_of(updated)
+        outcome = repin.evaluate(db, updated, block)
+        trigger_code = repin.trigger_error(updated)
+        if trigger_code:
+            detail = repin.trigger_detail(trigger_code)
+            repin_ingest.retire_repin_card(
+                db, updated, code=trigger_code, detail=detail,
+                note=f"no re-pin proposal: {detail}", trigger=trigger, actor=actor,
+            )
+            return InclusionStageResult(ok=True, item=db.get_item(item.id) or updated)
+        if outcome.verdict == "retire":
+            note = outcome.note()
+            if trigger is not None:
+                note = f"{note}; {trigger.get('kind')} trigger"
+            repin_ingest.retire_repin_card(
+                db, updated, code=outcome.code or repin.NO_MEASURABLE_IMPROVEMENT,
+                detail=outcome.detail or note, note=note, trigger=trigger, actor=actor,
+            )
+            return InclusionStageResult(ok=True, item=db.get_item(item.id) or updated)
+        if outcome.verdict == "authorize":
+            needed = repin.authorization_needed(db, updated)
+            gate = (
+                repin.open_security_authorization_gate(
+                    db, updated, needed[0], needed[1], actor=actor
+                )
+                if needed is not None
+                else None
+            )
+            return InclusionStageResult(
+                ok=True, item=db.get_item(item.id) or updated, gate=gate
+            )
+        evidence_details = {
+            **block,
+            "trigger": trigger,
+            "outcome": outcome.to_dict(),
+        }
+        if outcome.verdict == "incomplete":
+            if retest_allowed:
+                gate = db.open_gate(
+                    item.id,
+                    GateType.SHIP_OR_RETIRE,
+                    summary=(
+                        f"Inclusion found incomplete re-pin evidence for {item.title}: "
+                        f"retest budget remains"
+                    )[:300],
+                    details={
+                        "recommendation": "retest",
+                        "target_lane": payload["target_lane"],
+                        "summary": outcome.detail or outcome.note(),
+                        "latest_receipt_id": receipts[-1].id,
+                        "repin": evidence_details,
+                    },
+                    actor=actor,
+                    pause_item=True,
+                )
+                return InclusionStageResult(
+                    ok=True, item=db.get_item(item.id) or updated, gate=gate
+                )
+            if receipts:
+                gate = gates.open_technical_gate(
+                    db,
+                    item,
+                    GateType.FAILURE_TRIAGE,
+                    f"Retest budget spent for {item.title}: decide how to produce the evidence",
+                    details={
+                        "stage": Stage.INCLUSION_ASSESSMENT.value,
+                        "decision_kind": "missing_evidence",
+                        "retest_cap_exhausted": True,
+                        "question": outcome.detail or outcome.note(),
+                        "repin": evidence_details,
+                    },
+                    actor=actor,
+                )
+                return InclusionStageResult(
+                    ok=True, item=db.get_item(item.id) or updated, gate=gate
+                )
+            repin_ingest.retire_repin_card(
+                db, updated, code=outcome.code or repin.MISSING_BOOT_RECEIPT,
+                detail=outcome.detail or outcome.note(),
+                note=f"retest budget spent with no evidence: {outcome.note()}",
+                trigger=trigger, actor=actor,
+            )
+            return InclusionStageResult(ok=True, item=db.get_item(item.id) or updated)
+        gate = db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            summary=(
+                f"Inclusion recommendation=ship for {item.title} ({item.target_lane}): "
+                f"{outcome.note()[:140]}"
+            )[:300],
+            details={
+                "recommendation": "ship",
+                "target_lane": payload["target_lane"],
+                "readme_row_md": payload.get("readme_row_md", ""),
+                "readme_flags": payload.get("readme_flags", []),
+                "footnote_md": payload.get("footnote_md", ""),
+                "attic_reason": payload.get("attic_reason", ""),
+                "summary": outcome.note(),
+                "latest_receipt_id": receipts[-1].id,
+                **({"supersede": supersede_detail} if supersede_detail is not None else {}),
+                "repin": evidence_details,
+            },
+            actor=actor,
+            pause_item=True,
+        )
+        return InclusionStageResult(ok=True, item=db.get_item(item.id) or updated, gate=gate)
+
     rec = payload["recommendation"]
     retest_blocked = rec == "retest" and not retest_allowed
     summary = (
@@ -534,6 +632,106 @@ def run_inclusion_assessment(
     return InclusionStageResult(ok=True, item=db.get_item(item.id) or updated, gate=gate)
 
 
+def _ship_evidence(
+    approved: list[Gate], auto: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The re-pin evidence block the ship reads: the approved gate's, else the event's."""
+    details: Any = {}
+    if approved:
+        details = approved[-1].details
+    elif auto is not None:
+        payload = auto.get("payload") if isinstance(auto.get("payload"), dict) else {}
+        details = payload.get("evidence")
+    block = details.get("repin") if isinstance(details, dict) else None
+    return block if isinstance(block, dict) else {}
+
+
+def _security_declaration(
+    db: FactoryDB, item: Item, block: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The ``metadata.security`` block to ship, and the tolerated regression if any."""
+    verified = block.get("security") if isinstance(block.get("security"), dict) else {}
+    if not security.declared(verified):
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        verified = spec.get("security") if isinstance(spec.get("security"), dict) else {}
+    if not security.declared(verified):
+        return {}, None
+    declaration: dict[str, Any] = {
+        "cves": list(verified.get("cves") or []),
+        "max_cvss": verified.get("max_cvss"),
+        "kev": bool(verified.get("kev")),
+        "evidence": [
+            {key: entry.get(key) for key in ("cve", "cvss", "kev", "source", "fetched_at")}
+            for entry in verified.get("evidence") or []
+            if isinstance(entry, dict)
+        ],
+    }
+    regression = repin.paired_regression(db, block)
+    if regression:
+        regression = {**regression, "pin": dict(block.get("pin") or {})}
+        declaration["regression"] = regression
+    return declaration, regression
+
+
+def _security_bullet(
+    shipped_path: str,
+    pin: dict[str, Any],
+    declaration: dict[str, Any],
+    regression: dict[str, Any],
+) -> str:
+    evidence = declaration.get("evidence") or []
+    cves = ", ".join(
+        f"{entry.get('cve')} (CVSS {float(entry.get('cvss') or 0):g}"
+        f"{', KEV' if entry.get('kev') else ''})"
+        for entry in evidence
+    )
+    sources = "; ".join(
+        f"{entry.get('source')} (fetched {entry.get('fetched_at')})" for entry in evidence
+    )
+    return (
+        f"- `{shipped_path}`: `{pin.get('field') or 'pin'}` `{pin.get('from')}` → "
+        f"`{pin.get('to')}`; CVEs {cves}; band {float(regression['tolerated_pct']):g}%; "
+        f"measured {float(regression['measured']):g} {regression['metric']} vs baseline "
+        f"{float(regression['baseline']):g} ({float(regression['delta_pct']):+.2f}%); "
+        f"receipt `{regression['receipt_id']}`; sources: {sources}."
+    )
+
+
+def _append_security_readme(path: Path, bullet: str) -> bool:
+    """Add the bullet under ``## Security re-pins``, creating the section at the end."""
+    heading = "## Security re-pins"
+    prev = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if bullet in prev:
+        return False
+    lines = prev.splitlines()
+    if heading in lines:
+        index = lines.index(heading)
+        end = len(lines)
+        for i in range(index + 1, len(lines)):
+            if lines[i].startswith("## "):
+                end = i
+                break
+        insert = end
+        while insert > index + 1 and not lines[insert - 1].strip():
+            insert -= 1
+        lines.insert(insert, bullet)
+        text = "\n".join(lines) + "\n"
+    else:
+        prefix = prev.rstrip("\n")
+        text = (prefix + "\n\n" if prefix else "") + heading + "\n\n" + bullet + "\n"
+    path.write_text(text, encoding="utf-8")
+    return True
+
+
+def _pr_number(pr: PublishedPR | None) -> int | None:
+    if pr is None:
+        return None
+    try:
+        return int(pr.pr_url.rstrip("/").rsplit("/", 1)[-1])
+    except (TypeError, ValueError):
+        return None
+
+
 def apply_inclusion_decision(
     db: FactoryDB,
     item: Item,
@@ -550,14 +748,18 @@ def apply_inclusion_decision(
     """Apply an operator-approved ``ship`` or ``retire`` decision inside an isolated clone and open a PR."""
     if decision not in {"ship", "retire"}:
         raise ValueError(f"decision must be 'ship' or 'retire', got {decision!r}")
-    if decision == "retire" and repin.is_linked(item):
-        # A linked card carries its own recipe edit and ships it against the
-        # owner's receipts; retiring it would drop a recipe nobody measured.
-        group = repin.group_of(item) or {}
-        raise WorkspaceError(
-            f"cannot retire {item.id!r}: it is linked to the measurement owner "
-            f"{group.get('owner')!r}; a linked card resolves by shipping its own PR"
+    if decision == "retire" and item.kind is ItemKind.REPIN:
+        # A re-pin card retires by closing the card: the shipped arm keeps its
+        # pin and nothing is atticed. Only a ship PR ever touches recipes/.
+        finished = db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_version=item.version,
+            actor=actor,
+            reason="inclusion retire closed the re-pin card; the shipped arm keeps its pin",
         )
+        return InclusionStageResult(ok=True, item=finished)
 
     approved = db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE, status=GateStatus.APPROVED)
     auto = None
@@ -594,37 +796,88 @@ def apply_inclusion_decision(
     plan = _plan_supersede(db, item, link, ws, actor=actor) if link is not None else None
 
     if decision == "ship":
-        row_md = str(inc.get("readme_row_md") or f"| `{item.recipe_path}` | {item.title} |").strip()
-        footnote_md = str(inc.get("footnote_md") or f"- `{item.recipe_path}`: verified by autofactory.").strip()
-
-        # Insert the index row inside the lane's root README table.
-        root_readme = ws.path / "README.md"
-        if root_readme.is_file():
-            content = root_readme.read_text(encoding="utf-8")
-            if row_md not in content:
-                root_readme.write_text(
-                    insert_root_index_row(content, lane=lane, row_md=row_md),
-                    encoding="utf-8",
+        retest = repin.retest_of(item) or {}
+        probe_pin = retest.get("pin") if isinstance(retest.get("pin"), dict) else None
+        shipped_path = str(retest.get("original") or item.recipe_path)
+        if probe_pin and shipped_path:
+            # A zz- probe ships as its pin line only: the probe is workspace-only,
+            # so no index row, no lane footnote and no authored file is copied.
+            dest = ws.path / shipped_path
+            if not dest.is_file():
+                raise WorkspaceError(
+                    f"cannot ship {item.id!r}: {shipped_path} is not in the clone"
                 )
-                touched.append("README.md")
+            text = dest.read_text(encoding="utf-8")
+            updated = repin.apply_pin(text, probe_pin)
+            if updated is None:
+                # A clone that already carries the new pin needs no rewrite.
+                if not repin.pin_present(text, probe_pin):
+                    raise WorkspaceError(
+                        f"[repin-pin-not-applied] {shipped_path} has no single line "
+                        f"carrying {probe_pin['from']!r}; the ship never guesses a pin line"
+                    )
+            else:
+                dest.write_text(updated, encoding="utf-8")
+                touched.append(shipped_path)
+        else:
+            row_md = str(inc.get("readme_row_md") or f"| `{item.recipe_path}` | {item.title} |").strip()
+            footnote_md = str(inc.get("footnote_md") or f"- `{item.recipe_path}`: verified by autofactory.").strip()
 
-        lane_readme = ws.path / "recipes" / lane / "README.md"
-        lane_readme.parent.mkdir(parents=True, exist_ok=True)
-        prev = lane_readme.read_text(encoding="utf-8") if lane_readme.is_file() else f"# {lane} lane\n"
-        if footnote_md not in prev:
-            lane_readme.write_text(prev.rstrip() + "\n\n" + footnote_md + "\n", encoding="utf-8")
-            touched.append(f"recipes/{lane}/README.md")
+            # Insert the index row inside the lane's root README table.
+            root_readme = ws.path / "README.md"
+            if root_readme.is_file():
+                content = root_readme.read_text(encoding="utf-8")
+                if row_md not in content:
+                    root_readme.write_text(
+                        insert_root_index_row(content, lane=lane, row_md=row_md),
+                        encoding="utf-8",
+                    )
+                    touched.append("README.md")
 
-        # Carry the preprod-authored recipe into the PR when it differs from the
-        # clone (the lane move may have landed an earlier revision on main).
-        pre_ws = Path(str(item.spec.get("workspace_path") or ""))
-        authored = pre_ws / item.recipe_path if item.recipe_path else None
-        if authored is not None and authored.is_file():
-            dest = ws.path / item.recipe_path
-            if not dest.is_file() or dest.read_bytes() != authored.read_bytes():
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(authored, dest)
-                touched.append(item.recipe_path)
+            lane_readme = ws.path / "recipes" / lane / "README.md"
+            lane_readme.parent.mkdir(parents=True, exist_ok=True)
+            prev = lane_readme.read_text(encoding="utf-8") if lane_readme.is_file() else f"# {lane} lane\n"
+            if footnote_md not in prev:
+                lane_readme.write_text(prev.rstrip() + "\n\n" + footnote_md + "\n", encoding="utf-8")
+                touched.append(f"recipes/{lane}/README.md")
+
+            # Carry the preprod-authored recipe into the PR when it differs from the
+            # clone (the lane move may have landed an earlier revision on main).
+            pre_ws = Path(str(item.spec.get("workspace_path") or ""))
+            authored = pre_ws / item.recipe_path if item.recipe_path else None
+            if authored is not None and authored.is_file():
+                dest = ws.path / item.recipe_path
+                if not dest.is_file() or dest.read_bytes() != authored.read_bytes():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(authored, dest)
+                    touched.append(item.recipe_path)
+
+        # The declaration ships with the pin, in the same PR: the recipe's
+        # metadata.security and, only for a tolerated regression, the lane README.
+        declaration, regression = _security_declaration(
+            db, item, _ship_evidence(approved, auto)
+        )
+        if declaration:
+            dest = ws.path / shipped_path
+            text = dest.read_text(encoding="utf-8")
+            updated = repin.declare_security(text, declaration)
+            if updated is None:
+                raise WorkspaceError(
+                    f"[security-declaration-failed] {shipped_path}: metadata.security "
+                    "could not be rewritten unambiguously"
+                )
+            dest.write_text(updated, encoding="utf-8")
+            if shipped_path not in touched:
+                touched.append(shipped_path)
+            if regression:
+                readme_rel = f"recipes/{lane}/README.md"
+                bullet = _security_bullet(
+                    shipped_path, dict(probe_pin or repin.pin_of(item) or {}),
+                    declaration, regression,
+                )
+                if _append_security_readme(ws.path / readme_rel, bullet):
+                    if readme_rel not in touched:
+                        touched.append(readme_rel)
 
         if plan is not None and plan.old_present:
             # The swap is one commit: the new arm, the old arm's index row and
@@ -720,7 +973,10 @@ def apply_inclusion_decision(
     if not touched:
         raise WorkspaceError("inclusion decision produced no file changes to publish")
 
-    artifact = item.recipe_path or item.title
+    artifact = (
+        str((repin.retest_of(item) or {}).get("original") or item.recipe_path)
+        or item.title
+    )
     summary = str(inc.get("summary") or "no assessment summary recorded").strip()
     commit_msg = inclusion_commit(
         decision=decision,
@@ -786,6 +1042,17 @@ def apply_inclusion_decision(
         # index row or lane footnote still points at it.
         prior = spec.get("supersede") if isinstance(spec.get("supersede"), dict) else {}
         spec["supersede"] = {**prior, "already_gone": True}
+    if decision == "ship":
+        declaration, regression = _security_declaration(
+            db, item, _ship_evidence(approved, auto)
+        )
+        if declaration:
+            spec["security"] = dict(declaration)
+            if regression:
+                spec["security"]["regression"] = {
+                    **regression,
+                    "pr_number": _pr_number(pr),
+                }
     if pr is not None:
         # Cache the PR's GitHub state so the Pull Requests tab never has to call
         # GitHub on page render; it reports "state not cached" for older rows.

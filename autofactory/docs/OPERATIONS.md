@@ -21,6 +21,9 @@ Never commit cluster IPs, hostnames, or tokens to git. Create `~/.config/autofac
 [server]
 host = "127.0.0.1"
 port = 8420
+# Accepted but ignored: the background supervisor publishes a health snapshot
+# each tick; /api/status and /api/health always serve it (?fresh=1 forces a sweep).
+health_cache_s = 5
 
 [paths]
 repo_dir = "/absolute/path/to/sparkrun-recipe-registry"
@@ -192,6 +195,17 @@ decision uses, and records `gate.resolved` plus `gate.auto_resolved` events with
 recommendation is `retest` (or absent) are never auto-resolved; the latter two warn once with a
 `gate.auto_resolve_skipped` event and stay pending. Accept/reject on the Discovery page remains the
 operator's routine decision.
+
+A re-pin card is proposed only from a recorded `spec.repin.trigger`: `security` (a CVE/GHSA
+advisory the new pin patches), `improvement` (a +5 % paired serve win, or a paired quality win above
+its stated noise floor), `repair` (the old pin no longer resolves; parity only), or `operator` (the
+same improvement/security thresholds). Drift alone is report-only and retires with `no_trigger`; a
+neutral measurement retires with its number. A verified CVSS>7 security boot waits on the
+`security` class (off by default and never auto-approved): the card names the CVE, score and recipe,
+and approving it records `spec.repin.security_authorization` before any node is used.
+`autofactory repin reconcile` applies the policy to every queued/awaiting re-pin card; it is a
+dry-run unless `--apply` is passed, records every disposition (`item.repin_not_required`,
+`spec.repin.outcome`), and is idempotent.
 
 The live switch is one boolean per gate type in `<state_dir>/gate-autonomy.json` (atomic writes,
 re-read every tick, no restart needed; a missing entry means the `[gates.auto_approve]` config
@@ -630,6 +644,12 @@ and fast-forwards with `git merge --ff-only` only when **all** of these hold:
 - `git status --porcelain --untracked-files=no` is empty (untracked peer scratch is allowed),
 - HEAD is an ancestor of the fetched tip.
 
+The schedule itself is three layers: the `TASK_SPECS` seed, `config.toml`
+`[scheduler.tasks.<name>]`, and `<config_dir>/schedules.toml` overriding both per key. Every named
+task is re-applied on start, so a hand-edited row is replaced. A fixed-hour task runs once a day at
+its local `at_hour` in `[scheduler] time_zone`; it never catches up at startup, and `Run now` is the
+catch-up. Edit it from the Scheduled page or `autofactory scheduled set <name> --at-hour HH:MM`.
+
 Anything else is refused with the reason in the task's `last_detail` (shown on the Scheduled page
 and in `GET /api/scheduled-tasks`) and nothing is written:
 
@@ -654,13 +674,70 @@ existing `shared_checkout_off_main` finding already reports a clone left on anot
 carrying tracked modifications, and being merely behind is the state this task corrects rather
 than an alarm.
 
-## 6f. Self-deploy while the queue is paused (`self-deploy`)
+## 6e-bis. Keeping the registry clones current (`registry_sync`)
 
-A paused queue with a pending update deploys itself: the seeded `self-deploy` scheduled task
-(300 s interval, 3600 s timeout) runs the deployed checkout's `autofactory-deploy --apply` — the
-same audited command an operator runs — so no person or agent is needed to restart the factory after
-an aborted window leaves it paused. It ships **on**; a host can switch it off in its untracked
-`config.toml`:
+A `@<registry>/…` ref resolves from that registry's per-host clone
+(`~/.cache/sparkrun/registries/<name>`), and the manifest pins no commit, so a clone is whatever
+that host last fetched. `registry_sync` is a seeded scheduled task (600 s interval, 120 s timeout)
+that fast-forwards each configured clone on **both** launch hosts — the head, which runs a fence's
+`sparkrun run`, and the daemon host, whose in-process listings read it. It ships **on**; a host
+changes the list in its untracked `config.toml`:
+
+```toml
+[registry_sync]
+enabled = true
+registries = ["littlecedar"]  # names only; the head's registries.yaml is remote
+branch = "main"
+interval_s = 600
+```
+
+`registries` is a non-empty list of registry names (`^[A-Za-z0-9][A-Za-z0-9_.-]*$`), deduped in
+order. An empty list or an impossible name is a config error; an unknown name is not — existence is
+proven per target at sync time, where sparkrun's own `registry update <name>` refuses it and the
+target records `unknown-registry:<name>@<host>`. `enabled` is re-applied to the task row at every
+daemon start. The daemon host's clone is synced only when it already exists, so no cache is
+populated on a machine that never read one.
+
+Each pass probes the clone (path, branch, HEAD, tracked dirt), creates an absent one through
+`sparkrun registry update <name>`, and otherwise fetches `branch` into
+`refs/autofactory/registry-sync/<branch>` and fast-forwards with `git merge --ff-only`. A shallow
+clone cannot prove ancestry, so a refused merge is retried after `fetch --deepen=500` (up to eight
+rounds) and then `fetch --unshallow`; only then is a refusal reported. There is no reset, checkout,
+stash, clean or force anywhere in this task:
+
+| detail | meaning |
+| --- | --- |
+| `dirty:<n> paths (…)` | tracked paths modified; HEAD and worktree untouched |
+| `detached:<sha>` | HEAD is detached; nothing written |
+| `diverged: head=<sha> tip=<sha> ahead=<n> behind=<n>` | a local commit or a rewritten remote |
+| `fetch-failed` / `create-failed` / `merge-failed` / `switch-failed` | the call failed; nothing applied |
+| `unknown-registry:<name>@<host>` | the target's own `registries.yaml` has no such name |
+
+A whole pass is `ok`, `in_sync`, `refused` (a deliberate safe no-op) or `failed`; the worst target
+wins and the detail lists every target. One `registry_sync.synced` event per pass carries the fact
+per registry per host (`head`, `origin`, `behind_by`, `advanced`, `dirty`, `outcome`); `watch`
+reports a clone that cannot serve as `registry_freshness` (critical: missing, unreadable, detached,
+dirty, diverged or never synced; warn: a fence's recipe is absent or at a different revision). The
+finding is inert — its repair is the task row, a re-pin, or Run now, not a resolver turn.
+
+**The fence start is gated on content.** Before a `kind = "sparkrun"` fence start, the head — as
+the start's own ssh user and environment, no `HOME` override — must show `$p/.git`, list exactly
+one entry whose name is the fence's `@<registry>/<name>` ref with its path under `$p/`, and that
+file's `sha256sum` must equal the fence's recorded `recipe_revision`. Refusals are distinct and
+fail closed: `registry-clone-unreadable` (head unreachable, `sparkrun` not on the start's PATH, no
+`.git`, unreadable path), `recipe-absent`, `recipe-ambiguous`, `recipe-revision-missing`,
+`recipe-revision-mismatch` (both shas named). The proof never reads the daemon host's clone, and it
+runs for the ref's registry whether or not that registry is listed in `[registry_sync]`. A commit
+to a pinned recipe therefore blocks that fence's next start until the fence records the new sha.
+
+## 6f. Self-deploy a paused or idle queue (`self-deploy`)
+
+A paused queue, or an idle one with no live stage run, deploys itself when an update is pending: the
+seeded `self-deploy` scheduled task (300 s interval, 3600 s timeout) runs the deployed checkout's
+`autofactory-deploy --apply` — the same audited command an operator runs — so no person or agent is
+needed to restart the factory after an aborted window leaves it paused, or when the pending fence
+has stopped dispatch and nothing is running. It ships **on**; a host can switch it off in its
+untracked `config.toml`:
 
 ```toml
 [scheduler.self_deploy]
@@ -671,11 +748,15 @@ max_attempts_per_head = 3           # then it stops and records self_deploy_fail
 deploy_script = "bin/autofactory-deploy"  # relative to the running checkout's autofactory/
 ```
 
-An unknown key refuses start naming itself. All of the trigger conditions are required: the
-scheduler is paused, `deploy-pending.json` is present (the daemon's hourly `deploy-check` raised it),
-no live `deploy-in-progress.json` window holds the queue, and this head has attempts left and is
-past `retry_after_s` since the last one. A window killed hard leaves its marker with a dead pid; that
-marker (or, with no readable pid, one past its drain bound) does not block recovery.
+An unknown key refuses start naming itself. All of the trigger conditions are required:
+`deploy-pending.json` is present (the daemon's hourly `deploy-check` raised it), the scheduler is
+paused **or** no live stage run exists (the deploy script's own drain predicate: `stage_runs` with
+status `running` or `triage`, or an `interrupted` run that never finished), no live
+`deploy-in-progress.json` window holds the queue, and this head has attempts left and is past
+`retry_after_s` since the last one. An unpaused factory with live work is refused with the run ids
+named and retried on the next tick; a pending marker with no pending update is `in_sync`. A window
+killed hard leaves its marker with a dead pid; that marker (or, with no readable pid, one past its
+drain bound) does not block recovery.
 
 The child runs in a transient `systemd-run --user --scope` when the user manager is available:
 `autofactory-deploy` restarts `autofactory.service`, and a child inside that unit's cgroup would be
@@ -692,6 +773,39 @@ matches the recorded target, the row reads `updated <old>-><new>`, and the log l
 `checked <utc>; last attempt <utc>; updated|refused: …|failed: …; deployed head <sha>`. After
 `max_attempts_per_head` the task records one `self_deploy_failed` event naming the head and the
 deploy's last lines and refuses further attempts for that head until a new head is pending.
+
+## 6g. Fence recipes and the cutover gate
+
+A fence may select a shipped arm instead of free-text commands: `autofactory fleet fence <node>...
+--recipe @littlecedar/<name> --reason "<why>"` (or `tools/fleet-fence.py fence ... --recipe`).
+The stored workload record is `{"kind":"sparkrun","name":"@littlecedar/<name>",
+"recipe":"recipes/<lane>/<file>.yaml","recipe_revision":"<sha256 of the file bytes>",
+"cluster":"<sparkrun cluster>"}`; it carries **no commands** — stop, start and the health/gone
+checks are derived from the recipe at every use, on the fence's own hosts, as
+`-H <hosts> --cluster <name>`. A recipe fence without a cluster is refused `cluster-missing`:
+a bare `-H` launch is an anonymous cluster with the default distribution prefs, where
+`skip_fan_out` is unset. `recipe-mixed` refuses a record that also carries commands.
+
+The menu is sparkrun's own catalog: the daemon runs `sparkrun recipe list --registry littlecedar
+--json` (its own `$HOME`), keeps `@littlecedar/` names whose `file` does not start `zz-`, and maps
+each clone path onto `recipes/...` in `paths.repo_dir`. A non-zero exit, unparsable JSON, or an
+empty menu is `400 catalog-unavailable` with sparkrun's stderr tail; there is no filesystem
+fallback, and the board disables the form while the catalog cannot answer.
+
+The stored revision is the approval watermark. Any drift — the file missing, archived, or its
+sha256 changed (a container digest or model pin moved) — raises the gate whose exact text is
+`RECIPE IN FENCE WILL BE REPLACED`. Drift never stops a running serve; the next start refuses with
+`cutover-pending` and the gap fails with the gate open. The operator records a replacement from
+the menu; **an edit is a cutover, never an inline restart**: it writes
+`leases.pending_cutover_json` (`apply: next_gap`, or `now`). `Next Gap` applies after the gap's
+stop has been proven, and `Now` stops, rewrites, restarts and health-checks immediately. One
+transaction (`apply_fence_cutover`) rewrites recipe/revision/name/display, audits before/after in
+`fence_audit_log`, and clears the pending row; the successful start's `closed` gap audit detail
+names the booted `recipe=<path>@<sha>`.
+
+Removing a fence needs `--force` when it holds a recipe serve or any non-cancelled gap. The rule
+is derived from the daemon's own rows (not a display label): `release --force` /
+`autofactory fleet unfence --force`, and the board's confirmation checkbox.
 
 ## 7. Versioning & Releases
 

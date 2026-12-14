@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Declare which fleet nodes may be used and which are reserved for production.
+"""Declare which fleet nodes may be used and which are reserved for a shipped serve.
 
 Why this exists.  `autofactoryd` owns the fleet's claim state: a live lease holds its ranks
-until it expires, and a permanent fence holds a production serve's ranks **until the fence is
-removed** -- every placement path in the factory refuses a fenced node by name.  Declaring or
-opening a fence by hand is how a fence gets a typo'd node set or no audit entry at all.  This
-command checks the request against the fleet's own files and hands the write to the daemon over
-HTTP (`POST`/`DELETE /api/fences`), so one writer and one `fence_audit_log` cover every fence;
-this tool never writes local state.
+until it expires, and a permanent fence holds a serve's ranks **until the fence is removed** --
+every placement path in the factory refuses a fenced node by name.  Declaring or opening a
+fence by hand is how a fence gets a typo'd node set or no audit entry at all.  This command
+checks the request against the fleet's own files and hands the write to the daemon over HTTP
+(`POST`/`PATCH`/`DELETE /api/fences`), so one writer and one `fence_audit_log` cover every
+fence; this tool never writes local state.
 
 What it checks.  A daemon that is not configured, unreachable or answers non-2xx is a refusal
-(exit 2): a fence that no scheduler reads is worse than none.  `fence` refuses a host no fleet
-source names (the daemon's node list, the window lock, `.local/fleet.yaml`, `--nodes`).
-`release` needs the exact node set, so a node another session fenced is never unfenced as a side
-effect.  A fence whose workload begins with `production` is a production reservation, and
-`release` refuses it without `--force`, naming what the fence protects.  `list` and `check` read
-the daemon's state read-only.
+(exit 2), and its detail is printed verbatim: a fence that no scheduler reads is worse than
+none.  `fence` refuses a host no fleet source names (the daemon's node list, the window lock,
+`.local/fleet.yaml`, `--nodes`).  `fence --recipe` names an arm from sparkrun's own catalog and
+the daemon derives the workload record; a catalog that cannot answer is surfaced as-is, never
+replaced by a filesystem scan.  `release` needs the exact node set, so a node another session
+fenced is never unfenced as a side effect; the daemon refuses a fence that holds a shipped
+serve or booked gap windows without `--force`, naming what it protects.  `cutover` records a
+shipped recipe replacement and applies it now or at the next gap.  `list` and `check` read the
+daemon's state read-only.
 
 Usage:
-    tools/fleet-fence.py fence <node>... --for <workload> --reason "<why>" [--by <who>]
+    tools/fleet-fence.py fence <node>... (--for <workload> | --recipe <name>) --reason "<why>" [--by <who>]
     tools/fleet-fence.py release <node>... [--reason "<why>"] [--force] [--by <who>]
+    tools/fleet-fence.py cutover <lease-id> --recipe <name> [--now|--next-gap] [--reason "<why>"]
     tools/fleet-fence.py list
     tools/fleet-fence.py check <node>...
 
@@ -50,16 +54,15 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 #: This session's untracked fleet file (`research:` list); absent on a clone with no fleet set.
 FLEET = REPO / ".local" / "fleet.yaml"
 #: The same pair every reader honours: canonical first, legacy second.
 WINDOW_LOCKS = (REPO / ".local" / "fleet-window.lock", REPO / ".scratch" / "fleet-window.lock")
-#: A fence whose workload's first word is this is a production reservation: `release` needs
-#: `--force`, because the record is the only thing keeping a serve's ranks out of every plan.
-PRODUCTION = "production"
+#: A fence whose workload is a shipped recipe, or which carries a booked gap,
+#: needs ``release --force``; the daemon decides that from its own rows.
 TIMEOUT = 15.0
 
 
@@ -204,11 +207,6 @@ def resolve(nodes: list[str], ids: dict[str, str]) -> list[str]:
     return resolved
 
 
-def is_production(fence: dict) -> bool:
-    words = str(fence.get("workload") or "").split()
-    return bool(words) and words[0].lower() == PRODUCTION
-
-
 def fence_text(fence: dict) -> str:
     """The wording every reader prints, so a refusal is checkable by eye."""
     return (f"fence: {fence.get('reason') or 'no reason recorded'} "
@@ -294,11 +292,11 @@ def state_of(node: str, fleet: dict, window: tuple | None, now: float) -> tuple[
     covering = [fence for fence in fences(fleet)
                 if any(covers(node, host) for host in hosts_of(fence))]
     if covering:
-        fence = next((item for item in covering if is_production(item)), covering[0])
+        fence = covering[0]
         reason = fence_text(fence)
         if fence.get("workload"):
             reason = f"{fence['workload']}: {reason}"
-        return ("production" if is_production(fence) else "fenced",
+        return ("fenced",
                 str(fence.get("holder") or "?"),
                 str(fence.get("acquired_at") or "?"),
                 reason)
@@ -338,9 +336,12 @@ def main(argv: list[str] | None = None) -> int:
     fence = commands.add_parser("fence", parents=[common],
                                 help="reserve nodes until the fence is released")
     fence.add_argument("nodes", nargs="+")
-    fence.add_argument("--for", dest="workload", required=True,
-                       help="what the reservation is for; a workload starting with `production` "
-                            "needs --force to release")
+    fence.add_argument("--for", dest="workload", default="",
+                       help="what the reservation is for (free text)")
+    fence.add_argument("--recipe", default="",
+                       help="shipped recipe name from sparkrun's catalog (@littlecedar/...)")
+    fence.add_argument("--cluster", default="",
+                       help="sparkrun cluster the recipe launch must name (with --recipe)")
     fence.add_argument("--reason", required=True, help="why, in the operator's words")
 
     release = commands.add_parser("release", parents=[common],
@@ -348,7 +349,23 @@ def main(argv: list[str] | None = None) -> int:
     release.add_argument("nodes", nargs="+")
     release.add_argument("--reason", default="released via tools/fleet-fence.py",
                          help="why, recorded in the append-only fence_audit_log")
-    release.add_argument("--force", action="store_true", help="release a production fence")
+    release.add_argument("--force", action="store_true",
+                         help="release a fence that holds a shipped serve or booked gaps")
+
+    cutover = commands.add_parser(
+        "cutover", parents=[common],
+        help="record a shipped recipe replacement and apply it now or at the next gap")
+    cutover.add_argument("lease_id")
+    cutover.add_argument("--recipe", required=True,
+                         help="shipped recipe name from sparkrun's catalog")
+    cutover.add_argument("--cluster", default="",
+                         help="sparkrun cluster the replacement launch must name")
+    mode = cutover.add_mutually_exclusive_group()
+    mode.add_argument("--now", action="store_true",
+                      help="stop the serve, rewrite the fence and restart immediately")
+    mode.add_argument("--next-gap", dest="next_gap", action="store_true",
+                      help="apply at the next gap start (default)")
+    cutover.add_argument("--reason", default="recorded via tools/fleet-fence.py")
 
     commands.add_parser("list", parents=[common], help="node, state, who, since, reason")
     check = commands.add_parser("check", parents=[common],
@@ -363,9 +380,13 @@ def main(argv: list[str] | None = None) -> int:
         now = datetime.now().timestamp()
         if args.command == "fence":
             nodes = [node.strip() for node in args.nodes if node.strip()]
-            workload, reason = args.workload.strip(), args.reason.strip()
-            if not workload or not reason:
-                raise Refused("a fence records what it is for (`--for`) and why (`--reason`)")
+            workload = args.workload.strip()
+            recipe = args.recipe.strip()
+            reason = args.reason.strip()
+            if not reason or not (workload or recipe):
+                raise Refused(
+                    "a fence records what it is for (`--for` or `--recipe`) and why "
+                    "(`--reason`)")
             fleet = load_fleet(url)
             window = read_window()
             known = known_nodes(fleet, extra, window)
@@ -377,12 +398,26 @@ def main(argv: list[str] | None = None) -> int:
                     f"{','.join(sorted(known.values())) or '(none)'}")
             ids = resolve(nodes, node_ids(fleet))
             token = mint_operator_token(url)
-            request(url, "POST", "/api/fences",
-                    {"node_ids": ids, "workload": workload, "reason": reason,
-                     "actor": args.by},
+            body: dict = {"node_ids": ids, "reason": reason, "actor": args.by}
+            if recipe:
+                body["recipe"] = recipe
+                if args.cluster.strip():
+                    body["cluster"] = args.cluster.strip()
+            else:
+                body["workload"] = workload
+            request(url, "POST", "/api/fences", body,
                     headers={"X-Autofactory-Operator": token} if token else None)
-            print(f"fenced {','.join(ids)} for {workload} ({args.by}"
+            print(f"fenced {','.join(ids)} for {recipe or workload} ({args.by}"
                   + (", operator-class)" if token else ", agent-class)"))
+            return 0
+        if args.command == "cutover":
+            request(url, "PATCH", f"/api/fences/{quote(args.lease_id, safe='')}",
+                    {"recipe": args.recipe.strip(),
+                     "cluster": args.cluster.strip(),
+                     "apply": "now" if args.now else "next_gap",
+                     "reason": args.reason.strip(), "actor": args.by})
+            print(f"recorded {args.recipe.strip()} on {args.lease_id} "
+                  f"({'now' if args.now else 'next gap'})")
             return 0
         if args.command == "release":
             nodes = [node.strip() for node in args.nodes if node.strip()]
@@ -399,13 +434,6 @@ def main(argv: list[str] | None = None) -> int:
                 present = "; ".join(",".join(hosts_of(fence)) for fence in fences(fleet))
                 raise Refused(f"no fence covers exactly {','.join(wanted)}"
                               + (f"; fenced now: {present}" if present else "; nothing is fenced"))
-            protected = [fence for fence in matching if is_production(fence)]
-            if protected and not args.force:
-                raise Refused(
-                    "refusing to release a production fence without --force: "
-                    + "; ".join(f"{','.join(hosts_of(fence))} "
-                                f"({fence.get('workload') or 'production'})"
-                                for fence in protected))
             request(url, "DELETE", "/api/fences",
                     {"node_ids": wanted, "actor": args.by, "reason": args.reason.strip(),
                      "force": bool(args.force)})
@@ -441,9 +469,7 @@ def main(argv: list[str] | None = None) -> int:
                 covering = [fence for fence in fences(fleet)
                             if any(covers(node, host) for host in hosts_of(fence))]
                 if covering:
-                    fence = next((item for item in covering if is_production(item)),
-                                 covering[0])
-                    hits.append((node, fence))
+                    hits.append((node, covering[0]))
             for node, fence in hits:
                 print(f"fenced {node}: {fence_text(fence)}")
             if hits:

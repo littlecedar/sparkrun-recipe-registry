@@ -5,7 +5,7 @@ runtime: llama-cpp
 # The same fork-built tier as the Q4_K sibling (recipes/explore/Dockerfile.kolibri1-llamacpp):
 # stock llama.cpp cannot load `kolibri1` at all. Rebuilt 2026-12-08 on the CUDA 13.5.0
 # devel/runtime pair through `.github/workflows/llamacpp-engine.yml`.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:a1b09d85740298fb954cddeb1f2985b0b0b4755edd1eef54a116c92d25d8f2c1
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:72ff107bbf6315494d20b012eec082dec4bfd42639e033d8f2b149f5b9130213
 min_nodes: 1
 max_nodes: 1
 
@@ -45,7 +45,8 @@ defaults:
   host: 0.0.0.0
   served_model_name: Myric/Kolibri-1-APEX-GGUF
   ctx_size: 262144
-  parallel: 4
+  # --kv-unified makes ctx_size one shared pool, so ten slots cost the same ~5 GiB KV.
+  parallel: 10
   n_gpu_layers: 999
   flash_attn: auto
   reasoning_format: deepseek

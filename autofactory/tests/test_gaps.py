@@ -13,6 +13,7 @@ from autofactory.gaps import (
     GAP_MIN_WINDOW_S,
     GapValidationError,
     gap_has_future_window,
+    fence_removal_needs_confirmation,
     gap_lifts,
     next_window,
     sparkrun_checks,
@@ -239,17 +240,12 @@ class WorkloadValidationTests(unittest.TestCase):
         # The gone test is the positive form of the health test, never health
         # with a trailing `&& false` (a check that can never pass).
         self.assertNotIn("&& false", normalized["gone_check"])
-        # sparkrun status prints the recipe path, so the match is the trailing
-        # <name>.yaml component, not the @registry/name ref.
-        self.assertIn(
-            "/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
-            normalized["healthy_check"],
-        )
-        self.assertNotIn("@littlecedar", normalized["healthy_check"])
-        self.assertEqual(
-            sparkrun_status_match(self.RECIPE),
-            "/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
-        )
+        # A ref launch prints the ref verbatim, so the match is the ref plus the
+        # space that ends its label; a staged path launch keeps the trailing
+        # <name>.yaml component.
+        self.assertIn(f"{self.RECIPE} ", normalized["healthy_check"])
+        self.assertNotIn(".yaml", normalized["healthy_check"])
+        self.assertEqual(sparkrun_status_match(self.RECIPE), f"{self.RECIPE} ")
         self.assertEqual(
             sparkrun_status_match(
                 "/home/red/.local/share/autofactory-stage/run-x/recipes/"
@@ -276,23 +272,21 @@ class WorkloadValidationTests(unittest.TestCase):
                     ["sh", "-c", command], capture_output=True, text=True, env=env
                 )
 
-        # The shape of a real head line: the recipe path under a staged run dir.
-        present = (
-            "Job: /home/red/.local/share/autofactory-stage/run-b5cc80882212-a2/"
-            "recipes/littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml  "
-            "(tp=4)  [abc123]"
-        )
-        other_arm = (
-            "Job: /home/red/.local/share/autofactory-stage/run-x/recipes/"
-            "littlecedar/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml  [def456]"
-        )
+        # The shape of a real head line for a launch by registry ref.
+        present = f"Job: {self.RECIPE}  (tp=4)  [abc123]"
+        other_arm = "Job: @littlecedar/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea  [def456]"
+        # A longer name with the same prefix must not match: the label's
+        # trailing space is part of the pattern.
+        prefix_arm = f"Job: {self.RECIPE}2  [ghi789]"
         self.assertEqual(run(checks["gone_check"], "no jobs").returncode, 0)
         self.assertNotEqual(run(checks["gone_check"], present).returncode, 0)
         self.assertEqual(run(checks["gone_check"], other_arm).returncode, 0)
+        self.assertEqual(run(checks["gone_check"], prefix_arm).returncode, 0)
         # An unreadable status sweep is not proof the workload is gone.
         self.assertNotEqual(run(checks["gone_check"], "no jobs", 1).returncode, 0)
         self.assertEqual(run(checks["healthy_check"], present).returncode, 0)
         self.assertNotEqual(run(checks["healthy_check"], other_arm).returncode, 0)
+        self.assertNotEqual(run(checks["healthy_check"], prefix_arm).returncode, 0)
         self.assertNotEqual(run(checks["healthy_check"], "no jobs").returncode, 0)
 
     def test_every_workload_refusal_has_a_named_reason(self) -> None:
@@ -416,6 +410,105 @@ class GapValidationTests(unittest.TestCase):
         for reason, (raw, fence) in cases.items():
             with self.subTest(reason=reason):
                 self.assertEqual(self._reason(raw, fence), reason)
+
+
+
+class RecipeWorkloadTests(unittest.TestCase):
+    """A recipe record names the file and its sha256; commands are derived, not stored."""
+
+    REVISION = "a" * 64
+
+    def _spec(self, **overrides):
+        return {
+            "kind": "sparkrun",
+            "name": "@littlecedar/arm",
+            "recipe": "recipes/lane/arm.yaml",
+            "recipe_revision": self.REVISION,
+            "cluster": "WOPR",
+            **overrides,
+        }
+
+    def test_a_recipe_record_normalizes_to_path_and_revision_only(self) -> None:
+        self.assertEqual(validate_workload(self._spec()), self._spec())
+
+    def test_legacy_command_records_stay_byte_identical(self) -> None:
+        legacy = dict(WORKLOAD)
+        self.assertEqual(validate_workload(dict(legacy)), legacy)
+
+    def test_recipe_refusals_are_stable_codes(self) -> None:
+        cases = {
+            "recipe-kind": self._spec(kind="container"),
+            "recipe-mixed": self._spec(stop="sparkrun stop @littlecedar/arm"),
+            "recipe-path": self._spec(recipe="../escape/arm.yaml"),
+            "recipe-archived": self._spec(recipe="recipes/attic/arm.yaml"),
+        }
+        for reason, spec in cases.items():
+            with self.assertRaises(GapValidationError) as caught:
+                validate_workload(spec)
+            self.assertEqual(caught.exception.reason, reason)
+        with self.assertRaises(GapValidationError) as caught:
+            validate_workload(self._spec(recipe_revision="not-a-digest"))
+        self.assertEqual(caught.exception.reason, "recipe-path")
+        with self.assertRaises(GapValidationError) as caught:
+            validate_workload({"kind": "sparkrun", "name": "x", "recipe": "recipes/l/x.yaml"})
+        self.assertEqual(caught.exception.reason, "recipe-path")
+
+    def test_a_recipe_without_a_cluster_is_refused(self) -> None:
+        spec = self._spec()
+        del spec["cluster"]
+        with self.assertRaises(GapValidationError) as caught:
+            validate_workload(spec)
+        self.assertEqual(caught.exception.reason, "cluster-missing")
+        with self.assertRaises(GapValidationError) as caught:
+            validate_workload(self._spec(cluster="two words"))
+        self.assertEqual(caught.exception.reason, "bad-cluster")
+        with self.assertRaises(GapValidationError) as caught:
+            validate_workload({"kind": "container", "name": "x", "cluster": "WOPR", **WORKLOAD})
+        self.assertEqual(caught.exception.reason, "recipe-mixed")
+
+    def test_removal_needs_confirmation_from_owned_rows(self) -> None:
+        recipe_fence = Lease(
+            id="f1",
+            item_id=None,
+            holder="op",
+            purpose=LeasePurpose.FENCE,
+            node_ids=("node-30",),
+            permanent=True,
+            workload="@littlecedar/arm",
+            workload_spec=self._spec(),
+        )
+        self.assertTrue(fence_removal_needs_confirmation(recipe_fence, []))
+
+        plain = Lease(
+            id="f2",
+            item_id=None,
+            holder="op",
+            purpose=LeasePurpose.FENCE,
+            node_ids=("node-30",),
+            permanent=True,
+            workload="production-serve",
+            workload_spec=dict(WORKLOAD),
+        )
+        self.assertFalse(fence_removal_needs_confirmation(plain, []))
+        gap = Gap(
+            id="g1",
+            fence_lease_id="f2",
+            start_at=1000.0,
+            end_at=1600.0,
+            reason="window",
+            creator="op",
+        )
+        self.assertTrue(fence_removal_needs_confirmation(plain, [gap]))
+        cancelled = Gap(
+            id="g2",
+            fence_lease_id="f2",
+            start_at=1000.0,
+            end_at=1600.0,
+            reason="window",
+            creator="op",
+            cancelled_at="2026-12-12T00:00:00Z",
+        )
+        self.assertFalse(fence_removal_needs_confirmation(plain, [cancelled]))
 
 
 if __name__ == "__main__":

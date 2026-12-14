@@ -442,7 +442,7 @@ TRACK_TRANSITIONS: dict[Track, dict[Stage, frozenset[Stage]]] = {
             {Stage.INCLUSION_ASSESSMENT, Stage.PRE_PRODUCTION, Stage.RETIRED}
         ),
         Stage.INCLUSION_ASSESSMENT: frozenset(
-            {Stage.DONE, Stage.RETIRED, Stage.PERFORMANCE_ASSESSMENT}
+            {Stage.DONE, Stage.RETIRED, Stage.PERFORMANCE_ASSESSMENT, Stage.FIT_ASSESSMENT}
         ),
         Stage.DONE: frozenset({Stage.PERFORMANCE_ASSESSMENT}),
         Stage.RETIRED: frozenset(),
@@ -624,6 +624,8 @@ class Lease:
     workload: str = ""
     # The fence's typed workload record (kind, stop/start commands, evidence).
     workload_spec: dict[str, Any] = field(default_factory=dict)
+    # A recorded recipe replacement awaiting its next gap (or an immediate apply).
+    pending_cutover: dict[str, Any] = field(default_factory=dict)
     reason: str = ""
     window_name: str = ""
     guardrail_proof: tuple[dict[str, Any], ...] = ()
@@ -656,6 +658,7 @@ class Lease:
             "permanent": self.permanent,
             "workload": self.workload,
             "workload_spec": dict(self.workload_spec),
+            "pending_cutover": dict(self.pending_cutover),
             "reason": self.reason,
             "window_name": self.window_name,
             "guardrail_proof": list(self.guardrail_proof),
@@ -1078,6 +1081,7 @@ class ScheduledTask:
     title: str
     owner: str
     interval_s: int
+    at_hour: str
     enabled: bool
     timeout_s: int
     next_run_at: float
@@ -1099,6 +1103,7 @@ class ScheduledTask:
             "title": self.title,
             "owner": self.owner,
             "interval_s": self.interval_s,
+            "at_hour": self.at_hour,
             "enabled": self.enabled,
             "timeout_s": self.timeout_s,
             "next_run_at": self.next_run_at,

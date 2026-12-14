@@ -286,6 +286,8 @@ def _card(
     kicker: str = "",
     ask: str = "",
     decision: Iterable[dict[str, str]] = (),
+    resolver: Iterable[dict[str, str]] = (),
+    retest: bool = False,
     tone: str = "",
     progress: dict[str, Any] | None = None,
     effort: dict[str, Any] | None = None,
@@ -315,6 +317,10 @@ def _card(
         # The operator's first screen: what, why now, approve effect, risk,
         # decline, expiry, link. Everything else stays in the collapsed body.
         "decision": list(decision),
+        # The resolver's own argument: subject, cause, reviewer verdict,
+        # recent iterations, changed files, full dialogue.
+        "resolver": list(resolver),
+        "retest": bool(retest),
         "tone": tone,
         "progress": progress,
         "effort": effort,
@@ -874,7 +880,42 @@ def _decision_commands(details: dict[str, Any]) -> list[str]:
 
 def _recommendation(details: dict[str, Any]) -> str:
     value = str(details.get("recommendation") or "").strip().lower()
-    return value if value in {"ship", "retire"} else ""
+    return value if value in {"ship", "retire", "retest"} else ""
+
+
+def _repin_evidence_sentence(details: dict[str, Any]) -> str:
+    """What a re-pin's trigger and outcome measured, in one plain sentence."""
+    block = details.get("repin") if isinstance(details.get("repin"), dict) else {}
+    trigger = block.get("trigger") if isinstance(block.get("trigger"), dict) else {}
+    outcome = block.get("outcome") if isinstance(block.get("outcome"), dict) else {}
+    if not trigger:
+        return ""
+    kind = str(trigger.get("kind") or "").strip().lower()
+    cell = outcome.get("cell")
+    delta = outcome.get("delta_pct")
+    if kind == "security":
+        cves = ", ".join(str(ref) for ref in trigger.get("ref") or []) or "a verified CVE"
+        measured = (
+            f" and the boot measured {float(delta):+.2f}% at c{cell}"
+            if isinstance(delta, (int, float)) else ""
+        )
+        return f"a security trigger patches {cves}{measured}."
+    if kind in {"improvement", "operator"}:
+        metric = str(outcome.get("metric") or "")
+        if metric == "quality" and isinstance(delta, (int, float)):
+            return (
+                f"the {kind} trigger gained {float(delta):+.3f} on quality cell "
+                f"`{cell}`, above its stated noise floor."
+            )
+        if isinstance(delta, (int, float)):
+            return (
+                f"the {kind} trigger measured {float(delta):+.2f}% at c{cell} "
+                "against its paired baseline."
+            )
+        return f"an {kind} trigger authorizes this measurement."
+    if kind == "repair":
+        return "a repair trigger restores a pin that no longer resolves, at parity."
+    return ""
 
 
 def _decision_what(gate_type: str, details: dict[str, Any], ask: str) -> str:
@@ -894,6 +935,12 @@ def _decision_what(gate_type: str, details: dict[str, Any], ask: str) -> str:
     if boundary == "structural_change":
         stored = str(details.get("on_approval") or "").strip()
         return stored or "Apply the reviewed factory code changeset."
+    if boundary == "security":
+        cves = ", ".join(str(cve) for cve in details.get("cves") or []) or "a security patch"
+        score = details.get("max_cvss")
+        where = str(details.get("recipe_path") or "the recipe")
+        at = f" (CVSS {float(score):g})" if isinstance(score, (int, float)) else ""
+        return f"Authorize booting `{where}` to verify {cves}{at}."
     if boundary and gate_type == "failure_triage":
         return {
             "spend": "Commit the spend the failed step needs.",
@@ -975,6 +1022,15 @@ def _decision_why(gate_type: str, details: dict[str, Any], skip: str) -> str:
             "A factory code change is a structural change no agent applies on its own, "
             "even after an independent review."
         )
+    if boundary == "security":
+        cves = ", ".join(str(cve) for cve in details.get("cves") or []) or "a security patch"
+        score = details.get("max_cvss")
+        where = str(details.get("recipe_path") or "the recipe")
+        at = f" (CVSS {float(score):g})" if isinstance(score, (int, float)) else ""
+        return (
+            f"`{where}` carries a security fix for {cves}{at}; booting candidate "
+            "code that patches it is your plain-language decision."
+        )
     decision_kind = str(details.get("decision_kind") or "").lower()
     if gate_type == "asset_acquisition":
         steps = _ask_steps(details, limit=3)
@@ -1008,7 +1064,18 @@ def _decision_why(gate_type: str, details: dict[str, Any], skip: str) -> str:
         return "No agent may commit fleet money, so this spend needs your authority."
     if gate_type == "ship_or_retire":
         recommendation = _recommendation(details)
+        if recommendation == "retest":
+            return (
+                "The factory recommends retest — another measurement run on the same "
+                "pin — instead of shipping or retiring; only you can approve that."
+            )
         if recommendation:
+            evidence = _repin_evidence_sentence(details)
+            if evidence:
+                return (
+                    f"The factory recommends “{recommendation}”: {evidence} Publishing "
+                    "a registry change still needs your authority."
+                )
             return (
                 f"The factory recommends “{recommendation}”, but changing what the "
                 "registry ships needs your authority."
@@ -1045,6 +1112,10 @@ def _decision_approve(gate_type: str, details: dict[str, Any], what: str) -> str
         effect = {
             "ship": "The promotion PR merges and the item is marked done.",
             "retire": "The attic PR merges and the item is retired.",
+            "retest": (
+                "The item re-runs its performance assessment on the same pin; "
+                "nothing ships or retires."
+            ),
         }.get(recommendation, "The chosen outcome is published to the registry.")
     elif gate_type == "post_fit":
         effect = "The item moves to pre-production and the build work starts."
@@ -1062,6 +1133,8 @@ def _decision_approve(gate_type: str, details: dict[str, Any], what: str) -> str
         )
     elif gate_type == "license_unlock" or boundary in {"licence", "license"}:
         effect = "The license is recorded as accepted and the item continues."
+    elif boundary == "security":
+        effect = "The security authorization is recorded and the boot proceeds."
     elif boundary == "external_access":
         effect = "The factory makes the outside request for this step, then the item resumes."
     elif boundary == "credentials":
@@ -1108,7 +1181,11 @@ def _decision_risk(gate_type: str, details: dict[str, Any]) -> str:
     if gate_type == "ship_or_retire":
         if recommendation == "retire":
             return "Retiring closes this work for good; nothing from it reaches the registry."
+        if recommendation == "retest":
+            return "A retest spends fleet time on another measurement; it publishes nothing."
         return "Shipping publishes the change to the registry, for everyone who pulls it."
+    if boundary == "security":
+        return "Declining leaves the pin unbooted and its security fix unverified."
     if gate_type == "license_unlock" or boundary in {"licence", "license"}:
         return "Accepting the license is recorded against this item; its usage terms then apply to you."
     if _carries_build(details):
@@ -1136,6 +1213,13 @@ def _decision_decline(
 ) -> str:
     if gate_type == "ship_or_retire":
         recommendation = _recommendation(details)
+        if recommendation == "retest":
+            text = "Declining skips the retest; nothing ships or retires."
+            if reject_retires is True:
+                text += " This gate is the item's last blocker, so rejecting retires the item for good."
+            elif reject_retires is False:
+                text += " Rejecting closes this gate only; another gate or blocker still holds the item."
+            return text
         return {
             "ship": "Declining means retiring instead — the work closes for good.",
             "retire": "Declining means shipping instead — the change publishes to the registry.",
@@ -1143,6 +1227,11 @@ def _decision_decline(
             recommendation,
             "Declining leaves the work where it is; nothing ships or retires.",
         )
+    if _decision_boundary(details) == "security":
+        text = "Declining leaves the pin unbooted; nothing ships or retires."
+        if reject_retires is True:
+            text += " This gate is the item's last blocker, so rejecting retires the item for good."
+        return text
     stored = str(details.get("on_decline") or "").strip()
     text = stored or DEFAULT_ON_DECLINE
     if reject_retires is True:
@@ -1437,6 +1526,7 @@ def support_item_card(
     *,
     gate: dict[str, Any] | None = None,
     gates: Iterable[dict[str, Any]] | None = None,
+    resolver: Iterable[dict[str, str]] = (),
 ) -> dict[str, Any]:
     """One support-track item, whether or not a gate is attached.
 
@@ -1722,6 +1812,7 @@ def support_item_card(
         evidence_note="Open the item for logs and receipts." if not gate_id else "",
         kicker=SUPPORT_BUCKET_LABELS.get(bucket, "Support work"),
         ask=ask,
+        resolver=resolver,
         tone=tone,
         progress=stage_progress(item.get("stage"), item.get("status"), "support"),
         effort=effort_progress(item.get("estimate_h"), item.get("recorded_h")),
@@ -1796,6 +1887,125 @@ def _interruptions_text(rows: list[dict[str, Any]]) -> str:
     count = len(rows)
     times = "once" if count == 1 else f"{count} times"
     return f"Interrupted {times} by {' and '.join(causes)} — retried free"
+
+
+def resolve_ids(text: Any, refs: dict[str, dict[str, str]] | None) -> str:
+    """Replace raw item and gate ids in prose with their short human names."""
+    out = str(text or "")
+    for group in ("items", "gates"):
+        names = (refs or {}).get(group) or {}
+        # Longest first: a shorter id must never eat part of a longer one.
+        for ident in sorted(names, key=len, reverse=True):
+            if ident and names[ident]:
+                out = out.replace(ident, names[ident])
+    return out
+
+
+def resolver_case_sentence(
+    case: dict[str, Any], refs: dict[str, dict[str, str]] | None = None
+) -> str:
+    """One sentence naming the anomaly's subject, with the raw id only as fallback."""
+    items = (refs or {}).get("items") or {}
+    affected = [str(ident) for ident in case.get("affected") or [] if str(ident)]
+    key = str(case.get("key") or "")
+    kind = str(case.get("kind") or "")
+    parts = key.split(":")
+    if parts and parts[0] == "tier3":
+        kind = kind or "tier3"
+        if len(parts) > 1 and parts[1] not in affected:
+            affected.insert(0, parts[1])
+    subject = items.get(affected[0]) if affected else ""
+    subject = (subject or (affected[0] if affected else "") or "this item")
+    subject = _short(subject.split(" — ")[0].strip(), 140)
+    stage = str(case.get("family") or "").split(":")[0]
+    failure = f"{stage} failure" if stage else "failure"
+    if kind == "tier3":
+        return f"Resolver case for {subject}'s {failure} (tier-3 escalation)"
+    if kind == "stuck":
+        return f"Resolver case for {subject}, stuck at {stage or 'its stage'}"
+    if kind == "repeat":
+        return f"Resolver case for {subject}: repeated {stage + ' ' if stage else ''}failures"
+    if kind == "systemic":
+        return f"Resolver case for {subject}: the same {failure} on several items"
+    return f"Resolver case for {subject}"
+
+
+def resolver_case_rows(
+    case: dict[str, Any], refs: dict[str, dict[str, str]] | None = None
+) -> list[dict[str, str]]:
+    """The resolver's argument as first-screen rows; prose ids become short names."""
+    if not isinstance(case, dict) or not case:
+        return []
+    rows: list[dict[str, str]] = [
+        {
+            "key": "case",
+            "label": "Resolver case",
+            "text": resolver_case_sentence(case, refs),
+        }
+    ]
+    root = resolve_ids(_first(case.get("root_cause"), case.get("symptom"), ""), refs)
+    phrase = _reason_phrase(root, 600)
+    if phrase:
+        rows.append({"key": "root-cause", "label": "Root cause", "text": phrase})
+    review = case.get("review") if isinstance(case.get("review"), dict) else {}
+    if not review:
+        latest = (case.get("iterations") or [{}])[-1]
+        review = (
+            latest.get("review")
+            if isinstance(latest, dict) and isinstance(latest.get("review"), dict)
+            else {}
+        )
+    if review:
+        verdict = str(review.get("verdict") or "")
+        model = str(case.get("review_model") or review.get("model") or "")
+        reason = _reason_phrase(resolve_ids(review.get("reason") or "", refs), 300)
+        text = " · ".join(part for part in (verdict, model, reason) if part)
+        disagreements = [
+            _short(resolve_ids(entry, refs), 220)
+            for entry in review.get("disagreements") or []
+            if str(entry).strip()
+        ][:3]
+        if disagreements:
+            text = f"{text} — {'; '.join(disagreements)}" if text else "; ".join(disagreements)
+        if text:
+            rows.append({"key": "review", "label": "Reviewer verdict", "text": text})
+    # The same window the resolver's own next turn reads: the last three.
+    chunks: list[str] = []
+    for entry in case.get("iterations") or []:
+        if not isinstance(entry, dict):
+            continue
+        words = str(entry.get("resolver_outcome") or "").replace("_", " ")
+        verdict = str(entry.get("verdict") or "")
+        if verdict and verdict not in words:
+            words = f"{words} {verdict}".strip()
+        number = entry.get("n")
+        chunk = " ".join(
+            part
+            for part in (
+                f"#{number}" if number is not None else "",
+                str(entry.get("at") or "")[:10],
+                words,
+            )
+            if part
+        )
+        if chunk:
+            chunks.append(chunk)
+    if chunks:
+        rows.append(
+            {
+                "key": "iterations",
+                "label": "Recent iterations",
+                "text": "; ".join(reversed(chunks[-3:])),
+            }
+        )
+    changeset = case.get("changeset") if isinstance(case.get("changeset"), dict) else {}
+    files = [str(path) for path in changeset.get("files") or [] if str(path)]
+    if files:
+        text = ", ".join(files[:6])
+        if len(files) > 6:
+            text += f" (+{len(files) - 6} more)"
+        rows.append({"key": "files", "label": "Changed files", "text": text})
+    return rows
 
 
 def technical_escalation_card(
@@ -1879,16 +2089,10 @@ def technical_escalation_card(
         evidence_rows.append(field("Run log", log_path))
     details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
     rc = details.get("resolver_case") if isinstance(details.get("resolver_case"), dict) else {}
+    resolver_rows = gate.get("resolver") if isinstance(gate.get("resolver"), list) else []
+    if not resolver_rows and rc:
+        resolver_rows = resolver_case_rows(rc)
     if rc:
-        summary.append(
-            {
-                "label": "Resolver case",
-                "text": (
-                    f"{rc.get('case_item_id') or 'case'} · {rc.get('key') or ''} · "
-                    f"{str(rc.get('state') or '').replace('_', ' ')}"
-                ),
-            }
-        )
         budget = rc.get("turn_budget") if isinstance(rc.get("turn_budget"), dict) else {}
         if budget:
             summary.append(
@@ -1898,19 +2102,6 @@ def technical_escalation_card(
                         f"{budget.get('which') or 'ceiling'} at "
                         f"${float(budget.get('cost_usd') or 0):.2f} and "
                         f"{float(budget.get('time_s') or 0) / 3600:.4g}h per turn"
-                    ),
-                }
-            )
-        for entry in rc.get("iterations") or []:
-            if not isinstance(entry, dict):
-                continue
-            summary.append(
-                {
-                    "label": f"Iteration {entry.get('n')}",
-                    "text": (
-                        f"resolver {entry.get('resolver_outcome') or 'n/a'}; "
-                        f"reviewer {entry.get('verdict') or 'none'}; "
-                        f"${float(entry.get('cost_usd') or 0):.2f}"
                     ),
                 }
             )
@@ -1934,6 +2125,7 @@ def technical_escalation_card(
         last_attempt="",
         actions=_technical_actions(str(gate.get("id") or "")),
         ask="Choose how to continue: retry with an instruction, park, or retire.",
+        resolver=resolver_rows,
         tone="awaiting",
         progress=_gate_progress(gate),
         effort=_gate_effort(gate),
@@ -2359,8 +2551,11 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
     cost = _cost_text(details.get("cost_usd"), details.get("duration_h"))
     if cost:
         curated.append(field("Cost", cost))
+    story = " ".join(str(details.get("story") or "").split())
     gate_why = _reason_phrase(str(details.get("why") or gate.get("summary") or "").replace("=", ": "))
-    if gate_why and not _repeats(gate_why, action_text):
+    if story:
+        curated.append(field("Why", _short(story, 900)))
+    elif gate_why and not _repeats(gate_why, action_text):
         curated.append(field("Why", gate_why))
     approval = str(details.get("on_approval") or "")
     if approval:
@@ -2480,6 +2675,10 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
         kicker=kicker,
         ask=ask,
         decision=decision_rows(gate) if card_class == "owner" else [],
+        resolver=gate.get("resolver") or (),
+        retest=card_class == "owner"
+        and gate_type == "ship_or_retire"
+        and _recommendation(details) == "retest",
         tone=tone,
         progress=stage_progress(
             item.get("stage") or details.get("stage"),
@@ -2509,9 +2708,11 @@ def item_card(
     blockers: Iterable[dict[str, Any]] = (),
     gates: Iterable[dict[str, Any]] = (),
     totals: dict[str, Any] | None = None,
+    refs: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Work-item card for the drawer; totals come from the estimates module."""
     spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+    refs = refs or {}
     fit = item.get("fit") if isinstance(item.get("fit"), dict) else {}
     hf = fit.get("hf_checkpoint") if isinstance(fit.get("hf_checkpoint"), dict) else {}
     totals = totals or {}
@@ -2567,8 +2768,7 @@ def item_card(
         iterations = case.get("iterations") if isinstance(case.get("iterations"), list) else []
         changeset = case.get("changeset") if isinstance(case.get("changeset"), dict) else {}
         fields = [
-            field("Case", item.get("id") or ""),
-            field("Anomaly", case.get("key") or ""),
+            field("Anomaly", resolver_case_sentence(case, refs)),
             field("State", str(case.get("state") or "").replace("_", " ")),
             field("Iteration", len(iterations)),
             field("Outcome", case.get("outcome") or ""),
@@ -2592,7 +2792,9 @@ def item_card(
             if isinstance(value, list):
                 value = "; ".join(str(entry) for entry in value)
             if str(value or "").strip():
-                summary.append({"label": label, "text": _short(value, 600)})
+                summary.append(
+                    {"label": label, "text": _short(resolve_ids(value, refs), 600)}
+                )
         review = case.get("review") if isinstance(case.get("review"), dict) else {}
         if not review:
             latest = (case.get("iterations") or [{}])[-1]
@@ -2604,7 +2806,7 @@ def item_card(
                     "text": (
                         f"{review.get('verdict') or 'none'} by "
                         f"{case.get('review_model') or review.get('model') or 'n/a'}: "
-                        f"{_short(review.get('reason') or '', 400)}"
+                        f"{_short(resolve_ids(review.get('reason') or '', refs), 400)}"
                     ),
                 }
             )
@@ -2648,7 +2850,7 @@ def item_card(
                 f"{float(entry.get('duration_s') or 0):.0f}s"
             )
         if case.get("nudge"):
-            notes.append(f"Next nudge: {case['nudge']}")
+            notes.append(f"Next nudge: {resolve_ids(case['nudge'], refs)}")
     estimates = _estimates(
         estimate_h=_first(totals.get("estimate_h"), item.get("estimate_h")),
         recorded_h=_first(totals.get("recorded_h"), item.get("recorded_h")),

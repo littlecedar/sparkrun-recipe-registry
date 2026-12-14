@@ -151,6 +151,7 @@ Lane doc: [`recipes/qwen4/README.md`](recipes/qwen4/README.md).
 | qwen4-35b-a3b-nvfp4-solo-vllm | — | 49.2 | 88.7 | 142.1 | 181.5 | — | — | 1 | [Model](https://huggingface.co/primitive-ai/Qwen4-35B-A3B-NVFP4) |
 | qwen4-35b-a3b-q4km-mtp-llamacpp | 🚀 | 72.3 | 106.4 | 116.1 | 98.0 | — | — | 1 | [Model](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF) |
 | qwen4-35b-a3b-nvfp4-mtp-sglang | 🚀 | 63.9 | 110.4 | 200.4 | 223.6 | — | 65% | 2 | [Model](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) |
+| zz-qwen3.8-flash-next-ud-q3k-xl-llamacpp | 🐢 | 32.3 | 43.4 | 42.9 | 47.8 | 83GB | — | 1 | [Model](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) |
 
 * _The solo row's C10 sits below C5 because `max_num_seqs: 8` binds at ten streams, not because the KV pool is short._
 
@@ -172,10 +173,9 @@ Lane doc: [`recipes/glm/README.md`](recipes/glm/README.md).
 
 | Recipe                                           | Flags   | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size |  Mem% | TP | Model Cards                                                                                                                                                                                                                |
 |:-------------------------------------------------|:--------|-------:|-------:|-------:|--------:|---------------------:|------:|---:|:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang      | 🚚🚀🧠🔧👀   |   83.0 |  102.4 |   79.5 |    73.4 |  176GB + 2.3GB draft | 41%\* |  4 | [Model][Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold] [Draft][incoai/GLM-5.3-Flash-DFlash2]                                                                                                                                |
+| glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang      | 🚚🚀🧠🔧👀   |   97.5 |  118.9 |   95.9 |    87.2 |  176GB + 2.3GB draft | 41%\* |  4 | [Model][Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold] [Draft][incoai/GLM-5.3-Flash-DFlash2]                                                                                                                                |
 | glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang      | 🚚🧠🔧      |   28.8 |   37.4 |   76.3 |   145.8 |       273GB | 94%\* |  4 | [Model][bertholomus/GLM-5.3-EXL3-3.0bpw]                                                                                                                                                                                   |
 
-* _The 4bpw row is a first boot and its quality battery is still unproven; the 3.0bpw row is the window-3 ladder._
 * _`*` Mem% is the engine's own startup estimate, not a configured util._
 
 ## Decision
@@ -199,6 +199,7 @@ Prefill-only scorers, not chat models: the ladder columns are **req/s**, and a `
 | laya-decision-serve         | 🤏🖥🚮   |    36.1% |    0.449 |        — |        — |         — |      — |    — |   /v1/systemone |  1 | [Model][convaiinnovations/laya]        |
 | timestral-209m-forecast-cpu | 🤏🖥    |        — |        — |        — |        — |         — | 0.84GB |    — |   POST /forecast |  1 | [Model][mistralai/Timestral-209M]      |
 | liquidai-d1-2b-q8-systemone-llamacpp | 🤏🚮📜 | — | 9.204 | 9.609 | 9.641 | 9.641 | 2.05GB | — | /v1/systemone | 1 | [Model][LiquidAI/d1-2B-GGUF] |
+| liquidai-d1-omni-2b-q8-systemone-llamacpp | 🤏🚮📜 | — | — | — | — | — | 2.18GB | — | /v1/systemone | 1 | [Model](https://huggingface.co/LiquidAI/d1-Omni-2B-GGUF) |
 
 * _Mem% is what the launches served at: vLLM `--gpu-memory-utilization=0.92`, SGLang `mem_fraction_static=0.82`._
 * _jev-27b and d3-edge have no measured cells: the 27B has no receipt yet, and d3-edge has never booted._
@@ -262,6 +263,9 @@ Lane doc: [`recipes/explore/README.md`](recipes/explore/README.md).
 | ernie-5.5-flash-base-tp4-flashinfer-sparse-sglang | ✨📜 | — | — | — | — | 268.65GB | 78% | /v1/completions | 4 | [Model][baidu/ERNIE-5.5-Flash-Base] |
 | twil-8b-bf16-reasoning-sglang                 | 🧠📜    |           — |      — |      — |       — |               17.6GB |     — | /v1/chat/completions |  1 | [Model][webAI-Official/TwIL-8B] |
 | zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm | ✨🚚🧠🦾🔧 | 9.4 | 16.8 | 24.5 | 35.4 | 57.2GB + 8.1GB draft | 75% | /v1/chat/completions | 1 | [Model](https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4) + DFlash2 draft |
+| zz-ripple-65b-preview-nvfp4-tp1-vllm | ✨🚚🧠🦾🔧 | 3.9 | 7.6 | 17.0 | 25.3 | 57.2GB | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4) |
+| minicpm5-15b-a2.5b-bf16-longctx-tools-vllm | 🐢🚚🔧 | 38.23 | 56.04 | 82.30 | 110.50 | 15B-A2.5B bf16 · 524k ctx | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) |
+| minicpm5-15b-a2.5b-bf16-longctx-tools-vllm | 🐢🚚🔧 | 37.82 | 55.96 | 82.14 | 109.60 | 15B-A2.5B bf16 · 524k ctx | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) |
 
 * _Mellum2.1 is the selected single-node easy-traffic arm; Flint passed the same gate and is the alternative, not the selection._
 * _ERNIE is `other`-licensed (non-commercial, or commercial below US$50M revenue); TwIL is authored and never booted, and is eval-only._
@@ -273,6 +277,8 @@ Lane doc: [`recipes/liquidai/README.md`](recipes/liquidai/README.md).
 | Recipe | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s | Size | Mem% | API | TP | Model Cards |
 |:----------------------------------------------|:------|------------:|-------:|-------:|--------:|---------------------:|------:|---------------------:|---:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | liquidai-lfm3-1.7b-q4km-llamacpp | ✨🤏📜 | — | — | — | — | 1.10GB | — | /v1/chat/completions | 1 | [Model][LiquidAI/LFM3-1.7B-GGUF] |
+| zz-liquidai-lfm3-audio-2b-llamacpp | ✨🤏👂👄🎼📜 | — | — | — | — | 3.47GB + 0.57 mmproj | — | /v1/audio/transcriptions, /tts | 1 | [Model](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF) |
+| zz-liquidai-lfm3-1.7b-base-f16-llamacpp | 🤏📜 | 63.19 | 116.53 | 227.15 | 309.72 | 3.47GB | — | /v1/completions | 1 | [Model](https://huggingface.co/LiquidAI/LFM3-1.7B-Base) |
 
 * _Booted and measured 2026-11-07 at C1 137.51 ± 2.90 t/s on one slot; C2–C10 stay `—` because they time queuing, not concurrency._
 
@@ -289,6 +295,7 @@ Lane doc: [`recipes/cybersec/README.md`](recipes/cybersec/README.md).
 | orcacyber-nano-1.0-15.7g-gguf-llamacpp                      | 👀🏴📜  |   25.6 |    —   |    —   |     —   | 15.7GB + 0.9 mmproj  |   —   |  1 | [Model][orcarouter/OrcaCyber-Nano-1.0]                                                                                                                                    |
 | orcacyber-nano-1.0-15.7g-dflash2-llamacpp                   | 👀🏴📜  |   31.2 |   41.0 |   35.6 |    31.0 | 15.7GB + 2.0GB draft |   —   |  1 | [Model][orcarouter/OrcaCyber-Nano-1.0]                                                                                                                                    |
 | orcacyber-nano-1.0-13g-gguf-llamacpp                        | 👀🏴📜  |   28.1 |   46.3 |   38.3 |   34.1 |  12.1GB + 0.9 mmproj  |   —   |  1 | [Model][orcarouter/OrcaCyber-Nano-1.0]                                                                    |
+| orcacyber-nano-1.0-13g-gguf-llamacpp | 👀🏴📜 | 28.1 | 46.3 | 38.3 | 34.1 | 12.1GB + 0.9 mmproj | — | 1 | [Model][orcarouter/OrcaCyber-Nano-1.0] |
 
 * _`*` no recipe util — the arm's documented `≤ 0.85` ceiling. Every arm in this lane is gated on the Hub (`gated: auto`): each node needs an `HF_TOKEN` with that repo's release accepted._
 * _Four route records keep their recipes but have no row: `nex-n2.5-mini-uncensored-nvfp4-{sglang,vllm}` and `qwen3.8-flash-next-uncensored-nvfp4-{sglang,vllm}` cannot serve on the engines tried; see [`recipes/cybersec/README.md`](recipes/cybersec/README.md)._
@@ -302,19 +309,21 @@ Lane doc: [`recipes/inkling/README.md`](recipes/inkling/README.md).
 | inkling-2-mini-nvfp4-dspark-sglang   | ✨     |     94 |    139 |    224 |     317 | 19.5GB + 0.6GB draft |  45% |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
 | inkling-2-mini-q4km-llamacpp         | —     |     43 |      — |      — |       — |              16.61GB |   — |  1 | [Model][unsloth/Inkling-2-Mini-GGUF]           |
 | inkling-2-mini-nvfp4-dflash2-vllm    | 🧠     |      — |      — |      — |       — | 19.5GB + 0.99GB draft |   — |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
-| inkling-2-mini-nvfp4-dflash2-sglang  | 🧠     |      — |      — |      — |       — | 19.5GB + 0.99GB draft |   — |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
+| inkling-2-mini-nvfp4-dflash2-sglang  | 🚀🧠   |     53 |     79 |    136 |     191 | 19.5GB + 0.99GB draft |   — |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
 | inkling-2-mini-pi-adapted-lora       | 🧠     |      — |      — |      — |       — |              27.82GB |   — |  1 | [Adapter][harness-hub/Inkling-2-Mini-pi-adapted] |
 | inkling-2-mini-rightnow-dflash2-vllm | 🧠     |     99 |      — |      — |       — | 19.5GB + 1.9GB draft | 65% |  1 | [Model][thinkingmachines/Inkling-2-Mini] [Engine][RightNowAI/RightNow-Mini] |
 | zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm | 🧠 |  — |     — |      — |       — |             366.47GB |   — |  4 | [Model][thinkingmachines/Inkling-2-Small]      |
+| inkling-2-mini-q4km-llamacpp | — | 40 | 55 | 65 | 43 | 16.61GB | — | 1 | [Model][unsloth/Inkling-2-Mini-GGUF] |
 
-* _Both Mini base arms booted 2026-11-29. The SGLang row is a flushed-cache ladder measured on a quiet `.30`_
+* _Both Mini base arms booted 2026-11-29. The SGLang dspark row is a flushed-cache ladder measured on a quiet `.30`_
   _(medians of seven runs per cell, 1,006-token prompt, 256-token outputs; decode rates exclude_
   _prefill). The llama.cpp C1 is still a contended sample from the shared pool write — a floor, not_
   _an A/B. Third-party single-GB10 SGLang figures (~66 t/s) are third-party, not reproduced here; see_
   _[`recipes/inkling/README.md`](recipes/inkling/README.md)._
 * _The PI adapter booted 2026-12-01 on `.34` (a chat turn from the cached merged Q8_0) with no quality cell._
   _The RightNow engine arm booted 2026-12-02 on `.34` at C1 99.3 t/s and also served the PI adapter as a LoRA_
-  _in the same process; the DFlash2 A/B pair and the `zz-` 594B TP4 arm are authored and unmeasured._
+  _in the same process; the DFlash2 SGLang arm was measured 2026-12-12 (row above), while the vLLM sibling_
+  _and the `zz-` 594B TP4 arm are authored and unmeasured._
   _`zz-` marks a trial probe. No flag is a measured capability claim beyond the boot: 🧠 says the arm serves_
   _a thinking channel, not that a tool-calling battery passed._
 

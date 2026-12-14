@@ -33,7 +33,8 @@ node, and all four processes take the same argv except `--rank`.
 
 - rank 0: prepares rank 0's artifacts, starts the engine, waits for its socket, then
   runs `dsfront` in the foreground and stops the engine on `SIGTERM`;
-- ranks 1-3: prepare their artifacts and `exec` the engine.
+- ranks 1-3: prepare their artifacts and run the engine as a supervised child, ending
+  the container with its engine rc (a fatal path, never a keeper).
 
 ## The tail list assembles itself
 
@@ -102,6 +103,12 @@ recipe covers the first boot; later boots start in minutes.
 A failed conversion exits non-zero, so sparkrun sees a dead arm instead of a serve that
 silently used a stale artifact.
 
+The sizes a completed stage left (`weights_bytes`, `engram_bytes` and the marker mtimes,
+in `staging.rank<r>.json`) are compared before the markers are trusted on the next boot:
+a short file beside a live marker is reported as a `PARTIAL artifact` at its measured
+size and the markers are dropped, so the stage re-runs loudly instead of serving the
+truncation. `staging_record.py` is the stdlib helper that writes and compares it.
+
 ## First boot after the fork
 
 The runtime-cache leaf is keyed by `model@revision`, so this arm has its own leaf; inside it
@@ -138,7 +145,7 @@ All are env (recipe `env:` or `-o env.KEY=value`):
 | `ANEDA_VISION_PORT` | `18950` | encoder's loopback port (same address in `--vision-addr`) |
 | `ANEDA_VISION_CMD` | the image's encoder | override the encoder command; `--host 127.0.0.1 --port <ANEDA_VISION_PORT>` is appended |
 | `ANEDA_STREAM_TOOL_ARGS` | `1` | upstream PR #7: stream a tool call's name early and its arguments as they arrive; `0` is the pre-PR single chunk |
-| `ANEDA_MAX_TOKENS` | `262144` | `dsfront --max-tokens`: the default *and* the hard cap on one reply's generated tokens (upstream clamps a larger request, never refuses it). The vendor's maximum; every slot holds the full 1,048,576 positions, so a request that omits the field needs a prompt up to 786,432 |
+| `ANEDA_MAX_TOKENS` | `262144` | `dsfront --max-tokens`: the default *and* the hard cap on one reply's generated tokens (upstream clamps a larger request, never refuses it). The vendor's maximum; the four big slots hold the full 1,048,576 positions and the twelve small ones 262,144, so a request that omits the field claims a big slot and needs a prompt up to 786,432 |
 | `ANEDA_HOLD_S` | `600` | `dsfront --hold-s`: how long a request waits while the engine is down (a ring lend or a restart) before it is answered 503 with `Retry-After: 60` |
 | `ANEDA_FRONT_ARGS` | empty | extra `dsfront` args |
 | `ANEDA_MIN_AVAIL_GIB` / `ANEDA_MIN_DISK_GIB` | `100` / `150` | fail-closed start gates |
@@ -200,6 +207,54 @@ copy retries on the next tick. The live filename never changes.
 `front.start`, `front.stop`, `log.level`, `req.done`, `req.plan`, `req.refused`, `req.stop`, `stats`.
 `src=vision`: `vision.exit`, `vision.log`, `vision.start`. `src=launcher` / `src=mod` / the
 filter: `launcher.log`, `mod.log`, `log.line`.
+
+**Is it stalled?** `stallprobe.py` (stdlib, beside this README) decides a silent stall
+from two samples of the rank log's size plus the endpoint, in one line. The predicate is
+two-signal: a byte-flat log **with no endpoint answer** is `state=stalled`; a byte-flat log
+**behind a 200** is `engine-wedged` (the shape the 2026-12-13 boot hid behind a live
+front-end); a flat run shorter than one interval is `state=quiet`; a growing log is progress
+whatever GPU utilisation reads (a 3.5-minute prefill at 96 % was normal). The line carries
+`oea=` — `ANEDA_OEA` `unset`, `""` or its value — because the documented falsifier for a
+steady-state stall is a boot with `ANEDA_OEA=""`. In rank 0's container:
+`python3 /workspace/mods/aneda-launcher/stallprobe.py --port <port>`. On the node (the guard
+ships the file, so it never drifts from this one):
+`python3 stallprobe.py --dump --root <host runtime dir>` captures the wedged engine's gdb
+backtrace, task states, `nvidia-smi` and last 200 records into `<root>/stalls/<ts>/`.
+
+**When a serve dies.** `fail_container()` ends the container with the failing process's rc
+on every fatal path (`die`, a non-zero engine/front exit; never `on_term`, never the vision
+loop, whose rc is a restart). Before exiting it TERMs the producers, drains the recorded
+filters on their FIFOs (10 s bound; `flush=timeout` when a producer will not release the
+pipe) and stages `rank.<r>.log*`, rank 0's `front.log*`/`vision.log*`, the fatal records and
+the `rc`/`flush=` marker into `${ROOT}/postmortem/<cluster-id>/<ts>/` — the mounted host
+ext4, never `/cache/huggingface`. The directory is chowned to the cache owner before
+anything is written, because the host guard pulls it as that user; mode 0750, newest 8 per
+node. Ranks 1-3 run the engine as a supervised child, so their container exits with it
+instead of staying `Up` on a dead serve.
+
+**The guard and the keeper.** `tools/aneda-serve-guard.py` samples every 30 s, runs the
+dump for a wedged engine, and pulls the staged postmortem into
+`.scratch/aneda-serve-guard/postmortem/<cluster>/<ts>/` with a verified manifest before any
+restart. `autofactory`'s `fence-keepalive` task asks the fence's own `healthy_check` on the
+head node: a recipe fence records its served **port** in the fence record (the API's one
+legal extra beside a recipe), and the derivation turns it into an endpoint `curl` — never
+`sparkrun status`, which a keeper PID 1 can keep green while the serve is dead. A failed
+probe records a deduplicated troubleshooting case, then stops and starts through the gap
+runner: single-flight, at most 3 starts in a rolling hour, 60/300/900 s backoff, and no
+start while the queue is paused or inside this fence's own gap window. A refused start (the
+recipe revision gate) marks the case `blocked` with the refusal; the first healthy probe
+closes it with the receipt.
+
+The guard is a detached job of the session that started it: it does not survive
+a workstation reboot or a logout. Re-arm it with
+
+    setsid nohup python3 -B tools/aneda-serve-guard.py \
+      --host red@<rank0> --host red@<rank1> --host red@<rank2> --host red@<rank3> \
+      --api http://<rank0>:8000/v1/models >> .scratch/anedafix/guard.out 2>&1 &
+
+`systemd-run --user --unit aneda-serve-guard --collect` with that argv is the
+durable form this workstation already uses for its scratch observer, and it
+re-arms across a reboot once the unit is enabled.
 
 ## Patch series integrated (image side)
 

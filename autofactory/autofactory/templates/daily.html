@@ -1,0 +1,200 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h2>Daily report</h2>
+  <div class="meta">
+    {% if report %}
+    UTC day {{ report.date }}{% if report.in_progress %} (in progress){% endif %}
+    · <a href="{% url 'board_daily' %}?date={{ report.previous_date }}">previous day</a>
+    {% if report.next_date %}· <a href="{% url 'board_daily' %}?date={{ report.next_date }}">next day</a>{% endif %}
+    {% else %}UTC day{% endif %}
+  </div>
+</div>
+{% if api_error %}<p class="status-err" role="alert">{{ api_error }}</p>{% endif %}
+{% if report %}
+<p class="meta">All times UTC. This page reads stored records only: the band above is the configured budget window, the money block below is this UTC day.</p>
+
+<section>
+  <h3>Money</h3>
+  {% if report.money.run_count == 0 %}
+  <p class="meta">No stage run was recorded on this UTC day.{% if report.money.before_ledger %} The run ledger starts at {{ report.money.ledger_start }}.{% endif %}</p>
+  {% elif report.money.spent_usd == 0 %}
+  <p class="meta">{{ report.money.run_count }} run{{ report.money.run_count|pluralize }} recorded, none billed.</p>
+  {% else %}
+  <div class="field"><span class="field-label">Measured spend</span><span class="field-value"><a href="{% url 'board_budget' %}">${{ report.money.spent_usd|floatformat:2 }}</a></span></div>
+  <div class="field"><span class="field-label">Agent turns</span><span class="field-value">${{ report.money.agent_spend_usd|floatformat:2 }}</span></div>
+  <div class="field"><span class="field-label">Fleet time</span><span class="field-value">${{ report.money.fleet_usd|floatformat:2 }} ({{ report.money.node_hours|floatformat:2 }} node-hours)</span></div>
+  <p class="meta">{{ report.money.run_count }} run{{ report.money.run_count|pluralize }} recorded, {{ report.money.billed_count }} billed.</p>
+  {% if report.money.by_stage %}
+  <table class="limits-table">
+    <thead><tr><th>Stage</th><th>Spend</th></tr></thead>
+    <tbody>
+      {% for row in report.money.by_stage %}<tr><td>{{ row.name }}</td><td>${{ row.usd|floatformat:2 }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if report.money.by_model %}
+  <table class="limits-table">
+    <thead><tr><th>Model</th><th>Spend</th></tr></thead>
+    <tbody>
+      {% for row in report.money.by_model %}<tr><td>{{ row.name }}</td><td>${{ row.usd|floatformat:2 }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if report.money.unattributed_usd is not None %}
+  <p class="meta">unattributed ${{ report.money.unattributed_usd|floatformat:2 }}: the split does not name every dollar of the agent total, so the total above is the one number.</p>
+  {% endif %}
+  {% endif %}
+</section>
+
+<section>
+  <h3>Ships</h3>
+  {% for ship in report.ships %}
+  <div class="field">
+    <span class="field-label"><a href="/board/items/{{ ship.item_id }}/detail/">{{ ship.title }}</a></span>
+    <span class="field-value">PR #{{ ship.pr_number }}{% if ship.merge_commit %} · {{ ship.merge_commit|slice:":12" }}{% endif %} · {{ ship.shipped_at }}{% if ship.cached %} · cached{% endif %}</span>
+  </div>
+  {% empty %}
+  <p class="meta">No PR was merged on this day.</p>
+  {% endfor %}
+  {% if report.ships %}
+  <p class="meta">Ship time is the merge job's shipped_at (the merge moment). A cached row uses the Pull Requests page's pr_merged_at, which can lag.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h3>Re-pins</h3>
+  {% for repin in report.repins.rows %}
+  <div class="field">
+    <span class="field-label"><a href="/board/items/{{ repin.item_id }}/detail/">{{ repin.title }}</a></span>
+    <span class="field-value">
+      {% if repin.pin %}{{ repin.pin.field }}: {{ repin.pin.from }} → {{ repin.pin.to }} · {% endif %}PR #{{ repin.pr_number }}{% if repin.merge_commit %} · {{ repin.merge_commit|slice:":12" }}{% endif %}
+    </span>
+  </div>
+  <p class="meta">
+    {% if repin.decision == "auto" %}Approved by autonomy at {{ repin.resolved_at }}{% if repin.boot_receipt %} · boot receipt <a href="{% url 'board_receipts' %}">{{ repin.boot_receipt }}</a>{% endif %}{% if repin.performance.candidate_receipt %} · paired {{ repin.performance.candidate_receipt }} vs {{ repin.performance.baseline_receipt }}{% endif %}
+    {% elif repin.decision == "gate" %}Approved by {{ repin.resolved_by }} at {{ repin.resolved_at }}{% if repin.decision_note %} — {{ repin.decision_note }}{% endif %}{% if repin.boot_receipt %} · boot receipt <a href="{% url 'board_receipts' %}">{{ repin.boot_receipt }}</a>{% endif %}
+    {% else %}no ship decision is recorded for this item{% endif %}
+    · <a href="{% url 'board_gates' %}">decision inbox</a>
+  </p>
+  {% empty %}
+  <p class="meta">No re-pin shipped on this day.</p>
+  {% endfor %}
+</section>
+
+<section>
+  <h3>Security re-pins</h3>
+  {% for row in report.security.rows %}
+  <div class="field">
+    <span class="field-label"><a href="/board/items/{{ row.item_id }}/detail/">{{ row.title }}</a></span>
+    <span class="field-value">
+      {% if row.pin %}{{ row.pin.field }}: {{ row.pin.from }} → {{ row.pin.to }} · {% endif %}{{ row.recipe_path }} · PR #{{ row.pr_number }}{% if row.receipt_id %} · receipt <a href="{% url 'board_receipts' %}">{{ row.receipt_id }}</a>{% endif %}
+    </span>
+  </div>
+  <p class="meta">
+    {% for cve in row.cves %}{{ cve.id }}{% if cve.cvss %} CVSS {{ cve.cvss }}{% endif %}{% if cve.kev %} KEV{% endif %}{% if not forloop.last %} · {% endif %}{% endfor %}
+    · {{ row.metric }} {{ row.cell }}: {{ row.measured }} vs {{ row.baseline }} ({{ row.delta_pct }}% within a {{ row.tolerated_pct }}% band) · shipped {{ row.shipped_at }}
+  </p>
+  {% empty %}
+  <p class="meta">No security-tolerated regression was shipped on this day.</p>
+  {% endfor %}
+</section>
+
+<section>
+  <h3>Failures</h3>
+  {% if not report.failures.runs and not report.failures.findings %}
+  <p class="meta">No failed run and no watch finding was recorded.</p>
+  {% else %}
+  {% if report.failures.runs %}
+  <table class="limits-table">
+    <thead><tr><th>Stage</th><th>Class</th><th>Runs</th><th>Items</th><th>First error</th></tr></thead>
+    <tbody>
+      {% for group in report.failures.runs %}<tr><td>{{ group.stage }}</td><td>{{ group.error_class }}</td><td>{{ group.count }}</td><td><a href="/board/items/{{ group.items.0 }}/detail/">{{ group.items|length }}</a></td><td>{{ group.detail }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% if report.failures.run_more %}<p class="meta">and {{ report.failures.run_more }} more run group{{ report.failures.run_more|pluralize }}.</p>{% endif %}
+  {% endif %}
+  {% if report.failures.findings %}
+  <table class="limits-table">
+    <thead><tr><th>Detector</th><th>Severity</th><th>Raised</th><th>Still firing</th></tr></thead>
+    <tbody>
+      {% for group in report.failures.findings %}<tr><td>{{ group.detector }}</td><td>{{ group.severity }}</td><td>{{ group.raised }}</td><td>{{ group.firing }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% if report.failures.finding_more %}<p class="meta">and {{ report.failures.finding_more }} more finding group{{ report.failures.finding_more|pluralize }}.</p>{% endif %}
+  <p class="meta"><a href="{% url 'board_watch' %}">Watch</a> carries the findings themselves.</p>
+  {% endif %}
+  {% endif %}
+</section>
+
+<section>
+  <h3>Discovery</h3>
+  {% if not report.discoveries.available %}
+  <p class="meta">Discovery results are unavailable: the newest 500 finished-sweep events were read, so this day's refused candidates may be incomplete.</p>
+  {% elif report.discoveries.sweeps == 0 %}
+  <p class="meta">No Discovery sweep finished on this UTC day.</p>
+  {% else %}
+  <p class="meta">{{ report.discoveries.sweeps }} sweep{{ report.discoveries.sweeps|pluralize }} · {{ report.discoveries.accepted }} candidate{{ report.discoveries.accepted|pluralize }} accepted · {{ report.discoveries.refused }} refused.</p>
+  {% if report.discoveries.by_reason %}
+  <table class="limits-table">
+    <thead><tr><th>Reason</th><th>Refused</th><th>Examples</th></tr></thead>
+    <tbody>
+      {% for group in report.discoveries.by_reason %}<tr><td><code>{{ group.reason }}</code></td><td>{{ group.count }}</td><td>{{ group.examples|join:"; " }}{% if group.more %} … {{ group.more }} more{% endif %}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="meta">Every candidate this day was accepted or no candidate was refused.</p>
+  {% endif %}
+  {% endif %}
+</section>
+
+<section>
+  <h3>Gates</h3>
+  {% if report.gates.decisions or report.gates.auto %}
+  {% if report.gates.decisions %}
+  <table class="limits-table">
+    <thead><tr><th>Class</th><th>Gate type</th><th>Decisions</th></tr></thead>
+    <tbody>
+      {% for row in report.gates.decisions %}<tr><td>{{ row.class }}</td><td>{{ row.gate_type }}</td><td>{{ row.count }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if report.gates.auto %}
+  <table class="limits-table">
+    <thead><tr><th>Auto-answered class</th><th>Gate type</th><th>Decisions</th></tr></thead>
+    <tbody>
+      {% for row in report.gates.auto %}<tr><td>{{ row.class }}</td><td>{{ row.gate_type }}</td><td>{{ row.count }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% if report.gates.bypass_truncated %}<p class="meta">Auto-answered decisions: the newest 500 bypass events were read; older ones may exist.</p>{% endif %}
+  {% endif %}
+  {% if report.gates.owner_gates %}
+  <table class="limits-table">
+    <thead><tr><th>Owner decision</th><th>By</th><th>At</th><th>Note</th></tr></thead>
+    <tbody>
+      {% for gate in report.gates.owner_gates %}<tr><td><a href="/board/items/{{ gate.item_id }}/detail/">{{ gate.summary }}</a></td><td>{{ gate.resolved_by }}</td><td>{{ gate.resolved_at }}</td><td>{{ gate.decision_note }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% else %}
+  <p class="meta">The factory recorded no decision on this day.</p>
+  {% endif %}
+  <p class="meta">{% if report.gates.waiting %}{{ report.gates.waiting }} waiting on you now.{% else %}Nothing is waiting on you now.{% endif %} <a href="{% url 'board_gates' %}">Approval Inbox</a> · <a href="{% url 'board_activity' %}">Activity</a></p>
+</section>
+
+<section>
+  <h3>Boots</h3>
+  {% if report.boots.rows %}
+  <table class="limits-table">
+    <thead><tr><th>Item</th><th>Recipe</th><th>Verdict</th><th>Measured</th><th>Readiness</th></tr></thead>
+    <tbody>
+      {% for boot in report.boots.rows %}<tr><td><a href="/board/items/{{ boot.item_id }}/detail/">{{ boot.item_id }}</a></td><td>{{ boot.recipe_path }}</td><td>{{ boot.boot_verdict }}</td><td>{% if boot.measured %}yes{% else %}no{% endif %}</td><td>{% if boot.ttr_s is not None %}{{ boot.ttr_s|floatformat:0 }} s{% else %}—{% endif %}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  <p class="meta">{{ report.boots.total }} receipt{{ report.boots.total|pluralize }} this day · <a href="{% url 'board_receipts' %}">Receipts</a></p>
+  {% else %}
+  <p class="meta">No boot receipt was recorded. <a href="{% url 'board_receipts' %}">Receipts</a></p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

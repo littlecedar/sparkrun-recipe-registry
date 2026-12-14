@@ -43,6 +43,9 @@
           {% if entry.gate.gate_type == "ship_or_retire" %}
           <button name="decision" value="ship">ship</button>
           <button name="decision" value="retire">retire</button>
+          {% if entry.card.retest %}
+          <button name="decision" value="retest">retest</button>
+          {% endif %}
           {% else %}
           <button name="decision" value="approve">approve</button>
           {% if entry.retires_on_reject %}
@@ -55,7 +58,7 @@
           <button name="decision" value="other">other — have an agent do it</button>
         </div>
         {% if entry.gate.gate_type == "ship_or_retire" %}
-        <div class="meta">ship: merge the promotion PR and mark the item done · retire: merge the attic PR and retire the item · other: delegate the next step to a factory agent</div>
+        <div class="meta">ship: merge the promotion PR and mark the item done · retire: merge the attic PR and retire the item · {% if entry.card.retest %}retest: re-run the performance assessment on this pin, publishing nothing · {% endif %}other: delegate the next step to a factory agent</div>
         {% elif entry.retires_on_reject %}
         <div class="meta">reject closes this gate and retires the item — it leaves the factory for good. other: hand the next step to a factory agent instead of deciding now.</div>
         {% else %}

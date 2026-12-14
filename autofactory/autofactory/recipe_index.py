@@ -19,10 +19,16 @@ from typing import Any, Iterable, Mapping, Sequence
 _TOP_MODEL_RE = re.compile(r"(?m)^model:[ \t]*['\"]?([^'\"\s#]+)")
 _TOP_REVISION_RE = re.compile(r"(?m)^model_revision:[ \t]*['\"]?([^'\"\s#]+)")
 _TOP_RUNTIME_RE = re.compile(r"(?m)^runtime:[ \t]*['\"]?([^'\"\s#]+)")
+_TOP_CONTAINER_RE = re.compile(r"(?m)^container:[ \t]*['\"]?([^'\"\s#]+)")
+_TOP_DRAFT_RE = re.compile(r"(?m)^speculative_draft_model:[ \t]*['\"]?([^'\"\s#]+)")
+_TOP_MIN_NODES_RE = re.compile(r"(?m)^min_nodes:[ \t]*['\"]?(\d+)")
+_TOP_MAX_NODES_RE = re.compile(r"(?m)^max_nodes:[ \t]*['\"]?(\d+)")
 _QUANT_DTYPE_RE = re.compile(r"(?m)^[ \t]*model_dtype:[ \t]*['\"]?([^'\"\s#]+)")
 _QUANT_KEY_RE = re.compile(r"(?m)^[ \t]*quantization:[ \t]*['\"]?([^'\"\s#]+)")
 _SERVED_KEY_RE = re.compile(r"(?m)^[ \t]*served_model_name:[ \t]*['\"]?([^'\"\s#]+)")
 _SERVED_ARG_RE = re.compile(r"--served-model-name[ \t]+['\"]?([^'\"\s{]+)")
+_METADATA_KEY_RE = re.compile(r"^metadata:[ \t]*$")
+_META_SCALAR_RE = re.compile(r"^  ([A-Za-z_][A-Za-z0-9_]*):[ \t]*(.*?)[ \t]*$")
 _MODS_KEY_RE = re.compile(r"^\s*mods:\s*$")
 # Lane-local entries only: a scoped mod ("@pkg/mods/...") ships with its package.
 _MOD_ENTRY_RE = re.compile(r"""^\s*-\s*["']?mods/([A-Za-z0-9][A-Za-z0-9._-]*)["']?\s*$""")
@@ -108,6 +114,105 @@ def normalize_family(value: str) -> str:
     return "-".join(_tokens(strip_org(value)))
 
 
+_QUANT_PREFIXES = (
+    ("nvfp4", "nvfp4"), ("fp4", "nvfp4"), ("fp8", "fp8"),
+    ("gguf-q4", "gguf-q4"), ("q4_k_", "gguf-q4"),
+)
+
+
+def normalize_quant(value: str) -> str:
+    """One quant key for equality: ``fp4``/``nvfp4``, ``fp8*``, ``gguf-q4*``."""
+    text = str(value or "").strip().lower()
+    for prefix, canonical in _QUANT_PREFIXES:
+        if text.startswith(prefix):
+            return canonical
+    return text
+
+
+def normalize_runtime(value: str) -> str:
+    """One runtime key for equality: ``llamacpp`` and ``vllm`` families."""
+    text = str(value or "").strip().lower().replace("_", "-")
+    if text in {"llamacpp", "llama-cpp", "llama.cpp"}:
+        return "llamacpp"
+    if text.startswith("vllm"):
+        return "vllm"
+    return text
+
+
+def size_token(*values: str) -> str:
+    """The first size token (``32b``, ``1.5t``) in the values, else ``""``."""
+    for value in values:
+        for token in re.split(r"[^a-z0-9.]+", str(value or "").lower()):
+            if token and _SIZE_RE.match(token):
+                return token
+    return ""
+
+
+def _scalar(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if text[0] in "\"'":
+        quote = text[0]
+        end = text.find(quote, 1)
+        return text[1:end] if end > 0 else text[1:]
+    if " #" in text:
+        text = text.split(" #", 1)[0]
+    return text.strip()
+
+
+def _metadata_block(text: str) -> dict[str, str]:
+    """2-space scalars under a column-0 ``metadata:``; block scalars yield ``""``."""
+    fields: dict[str, str] = {}
+    inside = False
+    for line in str(text or "").splitlines():
+        if not inside:
+            inside = bool(_METADATA_KEY_RE.match(line))
+            continue
+        if line and not line.startswith((" ", "\t")):
+            break
+        match = _META_SCALAR_RE.match(line)
+        if not match:
+            continue
+        value = _scalar(match.group(2))
+        if value in {"|", ">", "|-", ">-", "|+", ">+"}:
+            value = ""
+        fields[match.group(1)] = value
+    return fields
+
+
+def recipe_facts(text: str) -> dict[str, Any]:
+    """Every recipe fact the census prints, from one recipe's text.
+
+    Top-level keys win for identity/serving fields; ``metadata:`` carries the
+    descriptive ones. ``license`` is ``unstated`` when absent, never inferred.
+    """
+    body = str(text or "")
+    meta = _metadata_block(body)
+    model = _first(_TOP_MODEL_RE, body) or _first(_HF_URL_RE, body)
+    tags = [tag.strip() for tag in meta.get("tags", "").split(",") if tag.strip()]
+    return {
+        "model": model,
+        "model_revision": _first(_TOP_REVISION_RE, body),
+        "served": served_name_of(body) or "",
+        "runtime": _first(_TOP_RUNTIME_RE, body),
+        # ``quantization`` is the recipe's own word; the served dtype is the fallback.
+        "quant": meta.get("quantization", "") or meta.get("model_dtype", ""),
+        "model_params": meta.get("model_params", ""),
+        "model_dtype": meta.get("model_dtype", ""),
+        "kv_dtype": meta.get("kv_dtype", ""),
+        "tags": tags,
+        "license": meta.get("license", "") or "unstated",
+        "eval_only": meta.get("eval_only", "").lower() in {"true", "yes"},
+        "base_model": meta.get("base_model", ""),
+        "draft_model": meta.get("draft_model", "") or _first(_TOP_DRAFT_RE, body),
+        "container": _first(_TOP_CONTAINER_RE, body),
+        "min_nodes": int(_first(_TOP_MIN_NODES_RE, body) or 0),
+        "max_nodes": int(_first(_TOP_MAX_NODES_RE, body) or 0),
+        "family": normalize_family(model),
+    }
+
+
 def _contains(haystack: Sequence[str], needle: Sequence[str]) -> bool:
     if not needle or len(needle) > len(haystack):
         return False
@@ -166,22 +271,23 @@ def scan_recipe_arms(repo_dir: Path) -> list[RecipeArm]:
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            model = _first(_TOP_MODEL_RE, text)
-            if not model:
-                model = _first(_HF_URL_RE, text)
-            if not model:
+            facts = recipe_facts(text)
+            if not facts["model"]:
                 continue
-            served = _first(_SERVED_KEY_RE, text) or _first(_SERVED_ARG_RE, text)
             arms.append(
                 RecipeArm(
                     path=str(path.relative_to(repo_dir)),
-                    model=model,
-                    revision=_first(_TOP_REVISION_RE, text),
-                    served=served,
-                    family=normalize_family(model),
+                    model=facts["model"],
+                    revision=facts["model_revision"],
+                    served=facts["served"],
+                    family=facts["family"],
                     archived=archived,
-                    runtime=_first(_TOP_RUNTIME_RE, text),
-                    quant=_first(_QUANT_DTYPE_RE, text) or _first(_QUANT_KEY_RE, text),
+                    runtime=facts["runtime"],
+                    quant=(
+                        facts["quant"]
+                        or _first(_QUANT_DTYPE_RE, text)
+                        or _first(_QUANT_KEY_RE, text)
+                    ),
                 )
             )
     return arms

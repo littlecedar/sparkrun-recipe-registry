@@ -68,6 +68,7 @@ STEP_TRACK: dict[str, str] = {
 }
 WATCH_DEFAULTS: dict[str, Any] = {
     "timeout_s": 900,
+    "task_timeout_s": 960,
     "budget_usd": 0.25,
     "pass_budget_usd": 1.00,
 }
@@ -91,6 +92,9 @@ _FACTORY_KEYS = frozenset({"allowed_h", "allowed_usd", "turn_usd", "turn_time_s"
 _STREAM_KEYS = frozenset({"allowed_h", "allowed_usd", "turn_usd", "turn_time_s"})
 _STEP_KEYS = frozenset({"max_cost_usd", "max_time_s"})
 _WATCH_KEYS = frozenset(WATCH_DEFAULTS)
+#: The one retest allowance: how many boot attempts a card's pin may spend.
+RETEST_DEFAULT: dict[str, Any] = {"per_item": 1}
+_RETEST_KEYS = frozenset(RETEST_DEFAULT)
 _DEFAULT_TURN_USD = max(cost for cost, _ in OMP_STAGE_DEFAULTS.values())
 _DEFAULT_TURN_TIME_S = max(seconds for _, seconds in OMP_STAGE_DEFAULTS.values())
 
@@ -215,12 +219,33 @@ def _step_rows(raw: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _retest_row(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise BudgetsError("levels.retest must be a JSON object")
+    _keys(raw, _RETEST_KEYS, "levels.retest")
+    return {
+        "per_item": _int(
+            raw.get("per_item", RETEST_DEFAULT["per_item"]),
+            "levels.retest.per_item",
+            minimum=0,
+        )
+    }
+
+
 def _watch_row(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise BudgetsError("levels.watch must be a JSON object")
     _keys(raw, _WATCH_KEYS, "levels.watch")
+    timeout_s = _int(
+        raw.get("timeout_s", WATCH_DEFAULTS["timeout_s"]), "levels.watch.timeout_s"
+    )
     row = {
-        "timeout_s": _int(raw.get("timeout_s", WATCH_DEFAULTS["timeout_s"]), "levels.watch.timeout_s"),
+        "timeout_s": timeout_s,
+        # The scheduled row's enforced limit: the pass plus the startup margin.
+        "task_timeout_s": _int(
+            raw.get("task_timeout_s", timeout_s + 60),
+            "levels.watch.task_timeout_s",
+        ),
         "budget_usd": _number(
             raw.get("budget_usd", WATCH_DEFAULTS["budget_usd"]),
             "levels.watch.budget_usd",
@@ -235,6 +260,10 @@ def _watch_row(raw: Any) -> dict[str, Any]:
     if row["pass_budget_usd"] < row["budget_usd"]:
         raise BudgetsError(
             "levels.watch.pass_budget_usd must be >= levels.watch.budget_usd"
+        )
+    if row["task_timeout_s"] < row["timeout_s"] + 60:
+        raise BudgetsError(
+            "levels.watch.task_timeout_s must be >= levels.watch.timeout_s + 60"
         )
     return row
 
@@ -271,7 +300,7 @@ def parse_budgets(payload: Any, *, max_cap: int = limits_mod.MAX_LIMIT) -> dict[
     raw_levels = payload.get("levels", {})
     if not isinstance(raw_levels, Mapping):
         raise BudgetsError("levels must be a JSON object")
-    _keys(raw_levels, frozenset({"factory", "stream", "step", "watch"}), "levels")
+    _keys(raw_levels, frozenset({"factory", "stream", "step", "watch", "retest"}), "levels")
     factory = _factory_row(raw_levels.get("factory", {}))
     # The retired spend key is accepted as a factory alias, never stored.
     raw_item_default = payload.get("item_default_budget")
@@ -299,6 +328,7 @@ def parse_budgets(payload: Any, *, max_cap: int = limits_mod.MAX_LIMIT) -> dict[
             "stream": _stream_rows(raw_levels.get("stream", {})),
             "step": _step_rows(raw_levels.get("step", {})),
             "watch": _watch_row(raw_levels.get("watch", {})),
+            "retest": _retest_row(raw_levels.get("retest", {})),
         },
     }
     return document
@@ -374,6 +404,9 @@ def seed_document(
             getattr(decisions, "pass_budget_usd", WATCH_DEFAULTS["pass_budget_usd"])
         ),
     }
+    # The scheduled row outlives the pass by one startup margin, so the row
+    # never kills a pass that is still inside its own limit.
+    watch["task_timeout_s"] = int(watch["timeout_s"]) + 60
     return parse_budgets(
         {
             **{key: brake[key] for key in _BRAKE_KEYS},
@@ -387,6 +420,7 @@ def seed_document(
                 },
                 "step": steps,
                 "watch": watch,
+                "retest": dict(RETEST_DEFAULT),
             },
         },
         max_cap=max_cap,
@@ -450,6 +484,11 @@ def _watch_resolved(document: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     return {key: _value(row[key], "watch") for key in _WATCH_KEYS}
 
 
+def _retest_resolved(document: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    row = document["levels"]["retest"]
+    return {"per_item": _value(row["per_item"], "levels.retest.per_item")}
+
+
 def _resolved(document: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "factory": _factory_resolved(document),
@@ -458,6 +497,7 @@ def _resolved(document: Mapping[str, Any]) -> dict[str, Any]:
             stage: _step_resolved(document, stage) for stage in OMP_STAGE_DEFAULTS
         },
         "watch": _watch_resolved(document),
+        "retest": _retest_resolved(document),
     }
 
 
@@ -585,6 +625,10 @@ class BudgetStore:
     def resolve_watch(self) -> dict[str, dict[str, Any]]:
         return _watch_resolved(self.document())
 
+    def retest_allowance(self) -> dict[str, Any]:
+        """``{value, source}`` for ``levels.retest.per_item``: the only read of it."""
+        return _retest_resolved(self.document())["per_item"]
+
     def resolved(self) -> dict[str, Any]:
         return _resolved(self.document())
 
@@ -682,6 +726,11 @@ class BudgetStore:
             merged["levels"]["watch"] = {
                 **merged["levels"]["watch"],
                 **levels["watch"],
+            }
+        if "retest" in levels:
+            merged["levels"]["retest"] = {
+                **merged["levels"]["retest"],
+                **levels["retest"],
             }
         if "step" in levels:
             steps = merged["levels"]["step"]

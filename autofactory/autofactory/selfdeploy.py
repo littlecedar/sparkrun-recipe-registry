@@ -1,11 +1,12 @@
-"""The paused-queue self-deploy: the ``self-deploy`` scheduled task.
+"""The self-deploy: the ``self-deploy`` scheduled task.
 
-When the scheduler is paused and ``deploy-pending.json`` says the running code is
-behind ``origin/main``, run the deployed checkout's ``autofactory-deploy
---apply`` so the factory updates and restarts itself with no outside
-intervention. The drain, fast-forward, restart, verification and pause rule all
-stay in that script; this task only decides when, how often, and records the
-outcome on its row.
+When ``deploy-pending.json`` says the running code is behind ``origin/main`` and
+the factory is either paused or idle (no live stage run), run the deployed
+checkout's ``autofactory-deploy --apply`` so the factory updates and restarts
+itself with no outside intervention. The drain, fast-forward, restart,
+verification and pause rule all stay in that script; this task only decides
+when, how often, and records the outcome on its row. It never pauses or resumes
+the scheduler: the script's own pause restores the state it found.
 
 The child runs as a transient systemd unit when the user manager is available:
 the deploy restarts ``autofactory.service``, and a child inside that unit's
@@ -19,7 +20,9 @@ One attempt per head per ``retry_after_s`` and at most
 ``max_attempts_per_head`` attempts, after which the row records a
 ``self_deploy_failed`` event and stops. A successful deploy needs no record from
 this process — it is killed by the restart — so the next daemon start sees the
-target head running and records ``updated``.
+target head running and records ``updated`` once ``deploy-state.json`` agrees.
+Until it does, the row records a ``self_deploy_record_stale`` event and launches
+the script's already-at-main branch, the only writer of that record.
 """
 
 from __future__ import annotations
@@ -32,13 +35,18 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from autofactory.config import SelfDeployConfig
 from autofactory.deploy import (
-    DEPLOY_IN_PROGRESS_FILE_NAME,
     DEPLOY_PENDING_FILE_NAME,
+    DEPLOY_STATE_FILE_NAME,
+    DeployCheckError,
+    deploy_window_reason,
     read_deploy_pending,
+    read_deploy_state,
+    read_remote_main,
+    update_pending,
 )
 from autofactory.scheduled import HandlerResult
 
@@ -46,11 +54,15 @@ LOGGER = logging.getLogger(__name__)
 
 STATE_FILE_NAME = "self-deploy.json"
 EVENT_TYPE_FAILED = "self_deploy_failed"
+EVENT_TYPE_RECORD_STALE = "self_deploy_record_stale"
 ACTOR = "scheduled_task"
+# ``bin/autofactory-deploy``'s pause identity: a pause carrying it is the
+# script's own drain, not a person's hold (the script's leftover-pause check
+# reads the same two strings).
+DEPLOY_ACTOR = "autofactory-deploy"
+DRAIN_PAUSE_PREFIX = f"{DEPLOY_ACTOR}: drain before restart"
 UNIT_PREFIX = "autofactory-selfdeploy-"
 NO_MANAGER_REASON = "self_deploy_no_user_manager"
-# A pending head without its pid or fence time older than this is a dead window.
-STALE_MARKER_GRACE_S = 600.0
 # ``bin/autofactory-deploy`` relative paths resolve here: the project dir of the
 # running checkout, so the script is the one the daemon was started from.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -100,46 +112,6 @@ class SelfDeployStore:
         os.replace(tmp, self.path)
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
-    except OSError:
-        return False
-    tail = stat.rpartition(")")[2].split()
-    return bool(tail) and tail[0] != "Z"
-
-
-def _in_progress(state_dir: Path, now: float) -> str:
-    """The refusal reason while a deploy window is in progress; ``""`` otherwise.
-
-    A window killed hard leaves its marker behind. A dead pid (or, with no
-    readable pid, a fence past its drain bound) is not a window in progress:
-    blocking on it would strand exactly the paused queue this task recovers.
-    """
-    path = Path(state_dir) / DEPLOY_IN_PROGRESS_FILE_NAME
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return ""
-    except (OSError, ValueError) as exc:
-        return f"deploy-in-progress.json is unreadable ({exc})"
-    if not isinstance(payload, dict):
-        return "deploy-in-progress.json is not a JSON object"
-    pid = payload.get("pid")
-    if isinstance(pid, int) and not isinstance(pid, bool):
-        return f"a deploy window is in progress (pid {pid})" if _pid_alive(pid) else ""
-    try:
-        fence = datetime.fromisoformat(
-            str(payload.get("fence_at") or "").replace("Z", "+00:00")
-        )
-        bound = float(payload.get("drain_bound_s") or 0.0)
-    except (TypeError, ValueError):
-        return "deploy-in-progress.json has no readable pid or fence time"
-    if fence.timestamp() + bound + STALE_MARKER_GRACE_S > now:
-        return "a deploy window is in progress (fence is inside its drain bound)"
-    return ""
-
-
 def _script(cfg: SelfDeployConfig) -> Path:
     script = Path(cfg.deploy_script).expanduser()
     return script if script.is_absolute() else PROJECT_ROOT / script
@@ -178,6 +150,21 @@ def _default_runner(argv: list[str], unit: str) -> DeployLaunch:
     return DeployLaunch(unit=unit, started=True)
 
 
+def _live_stage_runs(db: Any) -> list[str]:
+    """The deploy script's own drain predicate, as run ids.
+
+    ``bin/autofactory-deploy`` ``live_runs`` counts ``stage_runs`` with status
+    ``running`` or ``triage``; a run that says ``interrupted`` but never got its
+    ``finished_at`` stamp is the same unfinished work. Read from the daemon's
+    own DB, the file the script reads.
+    """
+    return [
+        run.id
+        for run in db.list_stage_runs(status=("running", "triage", "interrupted"))
+        if run.status != "interrupted" or not run.finished_at
+    ]
+
+
 def _detail(now: float, attempt_at: str, phrase: str, deployed: str) -> str:
     return (
         f"checked {_iso(now)}; last attempt {attempt_at or 'never'}; "
@@ -185,8 +172,60 @@ def _detail(now: float, attempt_at: str, phrase: str, deployed: str) -> str:
     )
 
 
-def run_self_deploy(ctx: Any) -> HandlerResult:
-    """One check: update and restart only when paused, pending and not exhausted."""
+def stale_record_reason(
+    state_dir: Path, *, deployed: str, paused: Mapping[str, Any], now: float
+) -> str:
+    """Why the running head's deploy record disagrees; ``""`` when it does not.
+
+    ``bin/autofactory-deploy`` is the only writer of ``deploy-state.json`` and
+    the only owner of the pause its drain sets, so the daemon never repairs the
+    record itself: it names the evidence here and lets one forced deploy run the
+    script's already-at-main branch. A missing or unreadable record, a live
+    window, or a record that matches the running head is not evidence of
+    staleness on its own.
+    """
+    deployed = str(deployed or "").strip()
+    state_dir = Path(state_dir)
+    if not deployed:
+        return ""
+    live = deploy_window_reason(state_dir, now=now)
+    if live:
+        return ""
+    try:
+        recorded = read_deploy_state(state_dir / DEPLOY_STATE_FILE_NAME)
+    except DeployCheckError:
+        return ""
+    if _same_head(recorded, deployed):
+        return ""
+    record = f"deploy-state.json records {recorded[:12] or 'nothing'}"
+    target, _checked_at = read_remote_main(state_dir)
+    if target and _same_head(target, deployed):
+        return f"the cached origin/main {target[:12]} is the running head but {record}"
+    if (
+        paused.get("paused") is True
+        and str(paused.get("actor") or "") == DEPLOY_ACTOR
+        and str(paused.get("reason") or "").startswith(DRAIN_PAUSE_PREFIX)
+    ):
+        return f"the deploy script's own drain pause is still in force and {record}"
+    state = SelfDeployStore(state_dir / STATE_FILE_NAME).read()
+    if str(state.get("outcome") or "") in {"attempting", "updated"} and _same_head(
+        state.get("head"), deployed
+    ):
+        return (
+            f"self-deploy.json says {state.get('outcome')} for the running head "
+            f"but {record}"
+        )
+    return ""
+
+
+def run_self_deploy(ctx: Any, *, force_reconcile: str = "") -> HandlerResult:
+    """One check: update and restart when pending and paused or idle.
+
+    ``force_reconcile`` is a startup-detected stale-record reason: it skips the
+    no-pending return, the backoff and the attempt cap for one attempt, because
+    the script's already-at-main branch is idempotent and is the record's only
+    repair. The enabled, script, live-window and live-run gates still apply.
+    """
     cfg = getattr(ctx, "self_deploy", None) or SelfDeployConfig()
     now = float(ctx.clock())
     state_dir = Path(ctx.state_dir)
@@ -195,8 +234,22 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
     deployed = str(getattr(ctx, "deployed_head", "") or "").strip()
     paused = bool(getattr(ctx, "paused", lambda: False)())
     fence = read_deploy_pending(state_dir / DEPLOY_PENDING_FILE_NAME)
-    target = str(fence.main_head or state.get("head") or deployed or "").strip()
+    # A cleared marker is not proof of in-sync: the recorded head and the cached
+    # remote tip can still disagree (the 05:36 window cleared the marker first).
+    revision = update_pending(state_dir, refresh=False)
+    pending = fence.pending or revision.pending
+    target = str(
+        fence.main_head
+        or revision.target
+        or state.get("head")
+        or deployed
+        or ""
+    ).strip()
     attempt_at = str(state.get("attempt_at") or "")
+    # The running head alone is not proof the deploy landed: deploy-state.json
+    # is written by the script after the restart, and a window that died before
+    # that leaves the old head recorded with the script's drain pause still on.
+    record_agrees = bool(revision.deployed) and _same_head(revision.deployed, deployed)
 
     def done(outcome: str, phrase: str, *, retry: bool = True) -> HandlerResult:
         return HandlerResult(
@@ -204,37 +257,74 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
         )
 
     # The deploy restarts this process, so a landed update is recorded here on
-    # the next daemon start rather than by the attempt that performed it.
-    if (
-        target
-        and state.get("outcome") == "attempting"
-        and _same_head(state.get("head"), target)
-        and _same_head(deployed, target)
-    ):
-        old = str(state.get("old_head") or "")
-        state.update(outcome="updated", detail=f"updated {old[:12]}->{target[:12]}")
-        store.write(state)
-        LOGGER.info(
-            "self-deploy: updated %s->%s; deployed head %s",
-            old[:12] or "unknown",
-            target[:12],
-            deployed[:12],
-        )
+    # the next daemon start rather than by the attempt that performed it. The
+    # record must agree: a window that restarted onto the new head and died
+    # before the script wrote deploy-state.json leaves the old head recorded and
+    # the script's drain pause in force, and reporting ``updated`` then strands
+    # both — the script's already-at-main branch is their only repair.
+    landed = bool(target) and _same_head(deployed, target)
+    claiming = state.get("outcome") == "updated" or (
+        state.get("outcome") == "attempting" and _same_head(state.get("head"), target)
+    )
+    if landed and claiming:
+        if record_agrees and not revision.pending:
+            if state.get("outcome") == "attempting":
+                old = str(state.get("old_head") or "")
+                state.update(
+                    outcome="updated", detail=f"updated {old[:12]}->{target[:12]}"
+                )
+                store.write(state)
+                LOGGER.info(
+                    "self-deploy: updated %s->%s; deployed head %s",
+                    old[:12] or "unknown",
+                    target[:12],
+                    deployed[:12],
+                )
+        elif not _same_head(state.get("stale_head"), target):
+            ctx.db.append_event(
+                "scheduled_task",
+                "self-deploy",
+                EVENT_TYPE_RECORD_STALE,
+                actor=ACTOR,
+                payload={
+                    "running_head": deployed,
+                    "recorded_head": str(revision.deployed or ""),
+                    "target_head": target,
+                    "reason": "the running head has no matching deploy-state record",
+                },
+            )
+            state["stale_head"] = target
+            store.write(state)
+            LOGGER.warning(
+                "self-deploy: the running head %s has no matching deploy-state "
+                "record (%s)",
+                deployed[:12],
+                str(revision.deployed or "missing")[:12],
+            )
 
     if not cfg.enabled:
         return done("refused", "refused: self-deploy is disabled")
-    if not paused:
-        return done("refused", "refused: the scheduler is not paused", retry=False)
-    if not fence.pending:
+    if not pending and not force_reconcile:
         return done("in_sync", "no pending update", retry=False)
+    # The deploy script pauses, drains and restores the pause it found, so an
+    # unpaused factory is deployable exactly when its drain would not wait: the
+    # pending fence already halts dispatch, and in-flight runs finish first.
+    if not paused:
+        live = _live_stage_runs(ctx.db)
+        if live:
+            return done(
+                "refused",
+                f"refused: {len(live)} live stage run(s) ({', '.join(live)})",
+            )
 
     if target and not _same_head(state.get("head"), target):
         state = {"head": target}
     attempts = int(state.get("attempts") or 0)
     if state.get("outcome") == "updated" and _same_head(state.get("head"), target):
-        old = str(state.get("old_head") or "")
-        return done("ok", f"updated {old[:12]}->{target[:12]}", retry=False)
-    if attempts >= int(cfg.max_attempts_per_head):
+        if record_agrees and not revision.pending:
+            old = str(state.get("old_head") or "")
+            return done("ok", f"updated {old[:12]}->{target[:12]}", retry=False)
+    if not force_reconcile and attempts >= int(cfg.max_attempts_per_head):
         if not state.get("failed_notified"):
             ctx.db.append_event(
                 "scheduled_task",
@@ -265,8 +355,13 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
         )
     # ``attempting`` also backs off: the unit is detached and its outcome is
     # unknown to this process, so a restart that did not land the head must not
-    # start a second window on the next tick.
-    if state.get("outcome") in {"failed", "refused", "attempting"}:
+    # start a second window on the next tick. A startup reconcile is one forced
+    # attempt and skips this gate; the next tick records its outcome normally.
+    if not force_reconcile and state.get("outcome") in {
+        "failed",
+        "refused",
+        "attempting",
+    }:
         retry_at = float(state.get("attempt_epoch") or 0.0) + float(cfg.retry_after_s)
         if now < retry_at:
             return done(
@@ -274,14 +369,16 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
                 f"refused: backing off until {_iso(retry_at)}",
                 retry=False,
             )
-    in_progress = _in_progress(state_dir, now)
+    in_progress = deploy_window_reason(state_dir, now=now)
     if in_progress:
         return done("refused", f"refused: {in_progress}", retry=False)
     script = _script(cfg)
     if not script.is_file():
         return done("refused", f"refused: deploy script missing at {script}", retry=False)
 
-    old = str(fence.deployed_head or deployed or state.get("old_head") or "")
+    old = str(
+        fence.deployed_head or revision.deployed or deployed or state.get("old_head") or ""
+    )
     attempt = attempts + 1
     stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     unit = f"{UNIT_PREFIX}{stamp}"
@@ -298,6 +395,8 @@ def run_self_deploy(ctx: Any) -> HandlerResult:
         f"attempt {attempt}/{cfg.max_attempts_per_head}: started {launch.unit} "
         f"({old[:12]}->{target[:12]})"
     )
+    if force_reconcile:
+        phrase += f"; reconcile: {force_reconcile}"
     state.update(
         head=target,
         old_head=old,

@@ -9,6 +9,7 @@ import errno
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 from pathlib import Path
 import shutil
@@ -22,7 +23,9 @@ from typing import Any, Callable, Mapping
 
 from autofactory import escalation as escalation_evidence
 from autofactory import estimates
+from autofactory import failure_classes
 from autofactory import gates, health
+from autofactory import repin
 from autofactory.autonomy import (
     GATE_AUTONOMY_FILE_NAME,
     AutonomyStore,
@@ -33,6 +36,7 @@ from autofactory.autonomy import (
 from autofactory.config import (
     FactoryConfig,
     GcConfig,
+    RegistrySyncConfig,
     RepoSyncConfig,
     SelfDeployConfig,
     TroubleshootingConfig,
@@ -44,7 +48,13 @@ from autofactory.containerbuild import (
     ContainerImageBuilder,
 )
 from autofactory.db import FactoryDB, parent_run_id
-from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, update_pending
+from autofactory.deploy import (
+    DEPLOY_PENDING_FILE_NAME,
+    DEPLOY_STATE_FILE_NAME,
+    DeployCheckError,
+    read_deploy_state,
+    update_pending,
+)
 from autofactory.executor import ArmExecutor
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.fleet import (
@@ -70,6 +80,7 @@ from autofactory.models import (
     ConflictError,
     GateType,
     GateStatus,
+    InvalidTransitionError,
     Item,
     ItemKind,
     ItemStatus,
@@ -93,6 +104,7 @@ from autofactory.workspace import IsolatedWorkspace, run_recipe_validate
 from autofactory.discovery_sources import DISCOVERY_SOURCES_FILE_NAME
 from autofactory.pipeline.discovery import (
     REVIEW_CONTEXT_LIMIT,
+    extract_operator_urls,
     REVIEW_STAGE,
     record_review_failure,
     review_request_of,
@@ -101,7 +113,6 @@ from autofactory.pipeline.discovery import (
 )
 from autofactory.pipeline.fit import run_fit_stage
 from autofactory.pipeline.inclusion import (
-    RETEST_CAP,
     apply_inclusion_decision,
     retests_consumed,
     run_inclusion_assessment,
@@ -152,6 +163,12 @@ class _StageFailure:
     receipt: Any = None
     verdict: Any = None
     stale: bool = False
+    origin_run_id: str = ""
+
+
+def _hf_repo_id(value: str) -> str:
+    """The bare HF repo id, dropping a llama.cpp ``repo:tier`` selector."""
+    return value.strip().split(":", 1)[0].strip()
 
 
 def make_head_asset_checker(
@@ -169,18 +186,30 @@ def make_head_asset_checker(
             if isinstance(fitted_build, dict)
             else {}
         )
-        if not item.model_repo.strip():
-            return AssetCheckResult(
-                needs_download=False,
-                needs_container_build=needs_build,
-                summary="no model_repo; no checkpoint to probe",
-                details=build_details or None,
-            )
+        model_repo = _hf_repo_id(item.model_repo)
+        model_revision = item.model_revision.strip()
+        if not model_repo:
+            # A re-pin card is authored before its weight pin is recorded on the
+            # item: resolve the card's pin against the recipe's top-level model
+            # so the probe and the later download name the same new revision.
+            resolved = _resolved_repin_model(cfg, item)
+            if resolved is None:
+                return AssetCheckResult(
+                    needs_download=False,
+                    needs_container_build=needs_build,
+                    summary="no model_repo; no checkpoint to probe",
+                    details=build_details or None,
+                )
+            model_repo, model_revision = resolved
+        resolved_details = {
+            "model_repo": model_repo,
+            "model_revision": model_revision,
+        }
         snap_path = snapshot_dir_for_model(
-            cfg.fleet.cluster.beegfs_hf_hub, item.model_repo, item.model_revision
+            cfg.fleet.cluster.beegfs_hf_hub, model_repo, model_revision
         )
         snap = check_beegfs_snapshot(
-            cfg.fleet.head_node, item.model_repo, item.model_revision, transport
+            cfg.fleet.head_node, model_repo, model_revision, transport
         )
         # Only an absent or corrupt snapshot is fixed by downloading it. A sick
         # pool or an unprobeable host must not turn into a download approval.
@@ -199,11 +228,47 @@ def make_head_asset_checker(
                 "snapshot_path": snap_path,
                 "snapshot_status": snap.status,
                 "snapshot_detail": snap.detail,
+                **resolved_details,
                 **build_details,
             },
         )
 
     return _check
+
+
+_REVISION_TOKEN = re.compile(r"^[0-9a-f]{40}$")
+_RECIPE_MODEL_LINE = re.compile(r"^model:\s*[\"']?([^\"'\s#]+)", re.MULTILINE)
+
+
+def _resolved_repin_model(
+    cfg: FactoryConfig, item: Item
+) -> tuple[str, str] | None:
+    """The model pair a re-pin card's weight pin moves to, if it resolves."""
+    pin = repin.pin_of(item)
+    if pin is None:
+        return None
+    if str(pin.get("field") or "").strip() not in {"", "model", "model_revision"}:
+        return None
+    revision = str(pin.get("to") or "").strip()
+    if _REVISION_TOKEN.match(revision) is None:
+        return None
+    repo = _hf_repo_id(item.model_repo)
+    if not repo:
+        if not item.recipe_path:
+            return None
+        try:
+            text = (Path(cfg.app.paths.repo_dir) / item.recipe_path).read_text(
+                encoding="utf-8"
+            )
+        except OSError:
+            return None
+        match = _RECIPE_MODEL_LINE.search(text)
+        if match is None:
+            return None
+        repo = _hf_repo_id(match.group(1))
+    if not repo:
+        return None
+    return repo, revision
 
 
 # Consecutive daemon-restart requeues allowed before an item is gated instead.
@@ -347,7 +412,7 @@ def make_head_asset_acquirer(
         if not item.model_repo.strip():
             raise AssetAcquisitionError("asset download approved but item has no model_repo")
         hub = cfg.fleet.cluster.beegfs_hf_hub
-        cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(item.model_repo)}"
+        cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(_hf_repo_id(item.model_repo))}"
         if item.model_revision.strip():
             cmd += f" --revision {shlex.quote(item.model_revision)}"
         res = transport.run_head(cmd, timeout=6 * 3600.0)
@@ -409,12 +474,14 @@ class BackgroundLoops:
         probe_interval_s: float = 0.0,
         health_fn: Callable[[], Any] | None = None,
         scheduled_fn: Callable[[], Any] | None = None,
+        snapshot_fn: Callable[[], Any] | None = None,
     ) -> None:
         self.scheduler_tick = scheduler_tick
         self.maintenance_fn = maintenance_fn
         self.prober = prober
         self.health_fn = health_fn
         self.scheduled_fn = scheduled_fn
+        self.snapshot_fn = snapshot_fn
         self.db = db
         self.scheduler_interval_s = float(scheduler_interval_s)
         self.probe_interval_s = float(probe_interval_s)
@@ -461,6 +528,11 @@ class BackgroundLoops:
                         self.health_fn()
                     except Exception:
                         logger.exception("stall supervision failed")
+                if self.snapshot_fn is not None:
+                    try:
+                        self.snapshot_fn()
+                    except Exception:
+                        logger.exception("board snapshot refresh failed")
                 now = time.monotonic()
                 open_fds = open_fd_count()
                 soft = fd_soft_limit()
@@ -508,6 +580,48 @@ def _logs_url(cfg: Any) -> str:
     return f"http://{host}:{cfg.app.logs.port}"
 
 
+def empty_health_snapshot() -> dict[str, Any]:
+    """A full-shape health placeholder for a cache that was never published.
+
+    Every key ``/api/health`` and ``/api/status`` index is present so a cold
+    read cannot raise before the first background supervision tick.
+    """
+    return {
+        "generated_at": None,
+        "scheduler_paused": False,
+        "deploy": None,
+        "update_pending": {},
+        "unhealthy": False,
+        "banner": "health snapshot not yet computed",
+        "stalled_runs": [],
+        "silent_runs": [],
+        "starved_items": [],
+        "not_yet_admitted_items": [],
+        "parked_items": [],
+        "awaiting_without_owner_gate": [],
+        "duplicate_pending_gates": [],
+        "waiting_on_deploy": [],
+        "production_waiting_on_delegation": [],
+        "reservations": [],
+        "blocking": [],
+        "queue": {
+            "support_depth": 0,
+            "support_alert_depth": 0,
+            "depth_alert": False,
+            "support_oldest_wait_s": 0,
+            "production_depth": 0,
+            "not_yet_admitted_depth": 0,
+        },
+        "waiting_items": [],
+        "dag_unreachable": [],
+        "dag_dead_ends": [],
+        "stuck_gates": [],
+        "recent_actions": [],
+        "scheduler_limits": None,
+        "worktree": {"state": "unknown", "count": 0},
+    }
+
+
 @dataclass
 class FactoryRuntime:
     """Owns the worker pool and every stage handler registered on the scheduler."""
@@ -528,6 +642,16 @@ class FactoryRuntime:
     _stopping: threading.Event = field(init=False, default_factory=threading.Event)
     _last_discovery: float = field(init=False, default=0.0)
     _last_lease_sweep: float = field(init=False, default=0.0)
+    # Request-path health cache: the last snapshot the background supervisor
+    # published; plain reads serve it as-is and ``?fresh=1`` forces a sweep.
+    _health_lock: threading.Lock = field(init=False, default_factory=threading.Lock)
+    _health_sweep: threading.Event | None = field(init=False, default=None)
+    _health_error: BaseException | None = field(init=False, default=None)
+    _health_snap: dict[str, Any] | None = field(init=False, default=None)
+    _health_computed_wall: float = field(init=False, default=0.0)
+    _health_computed_mono: float = field(init=False, default=0.0)
+    # Tick-driven board snapshot builder, set by the ASGI entrypoint.
+    _board_builder: Callable[[], Any] | None = field(init=False, default=None)
     roles_store: RolesStore = field(init=False)
     budget_store: BudgetStore = field(init=False)
     _last_budget_revision: int = field(init=False, default=-1)
@@ -657,6 +781,9 @@ class FactoryRuntime:
             spend_store=self.budget_store,
             intake=getattr(scheduler_cfg, "intake", None),
             repin_limits=getattr(scheduler_cfg, "repin", None),
+            retest_allowance_fn=lambda: int(
+                self.budget_store.retest_allowance()["value"]
+            ),
             repair_batch=getattr(scheduler_cfg, "repair_batch", None),
             intake_repo_dir=Path(self.cfg.app.paths.repo_dir),
             intake_usable_nodes=sum(
@@ -681,10 +808,16 @@ class FactoryRuntime:
             worktree=lambda: health.worktree_status(repo_dir),
             discovery=lambda: self.maybe_scheduled_discovery(force=True),
             omp=self.omp,
+            budget_store=self.budget_store,
             clock=time.time,
             started_at=self._started_at,
             gc=getattr(self.cfg.app, "gc", GcConfig()),
+            schedules=dict(getattr(scheduler_cfg, "tasks", {}) or {}),
+            time_zone=str(getattr(scheduler_cfg, "time_zone", "America/Detroit")),
             repo_sync=getattr(self.cfg.app, "repo_sync", RepoSyncConfig()),
+            registry_sync=getattr(
+                self.cfg.app, "registry_sync", RegistrySyncConfig()
+            ),
             paused=lambda: self.scheduler.paused,
             self_deploy=getattr(scheduler_cfg, "self_deploy", SelfDeployConfig()),
             gh_bin=str(getattr(github_cfg, "gh_binary", "gh") or "gh"),
@@ -707,6 +840,7 @@ class FactoryRuntime:
             db=self.db,
             health_fn=self.supervise_stalls,
             scheduled_fn=self._scheduled.pass_due,
+            snapshot_fn=self.refresh_board_snapshot,
         )
 
     def _budget_cap(self) -> int:
@@ -773,6 +907,9 @@ class FactoryRuntime:
     # ---- construction ----
     @classmethod
     def from_config(cls, cfg: FactoryConfig, db: FactoryDB) -> "FactoryRuntime":
+        db.self_repair_limit = cfg.app.gates.technical_max_self_repairs
+        db.technical_self_resolve = cfg.app.gates.technical_self_resolve
+        db.technical_park_on_exhaustion = cfg.app.gates.technical_park_on_exhaustion
         transport = SSHClient(cfg.fleet)
         lm = LeaseManager(db, cfg.fleet, transport=transport)
         executor = ArmExecutor(
@@ -818,6 +955,7 @@ class FactoryRuntime:
     ) -> None:
         result: Any = None
         refused = False
+        turn_run_before = self.db.latest_stage_run_id(item.id)
         try:
             if dispatched and self.scheduler.paused:
                 # The scheduler admitted this turn before the pause; the run
@@ -854,6 +992,7 @@ class FactoryRuntime:
                     detail=traceback.format_exc()[-2000:],
                     exec_status="stale",
                     stale=True,
+                    origin_run_id=self._turn_origin_run(item.id, turn_run_before, current),
                 )
             else:
                 logging.getLogger(__name__).exception(
@@ -930,17 +1069,122 @@ class FactoryRuntime:
                 "could not evaluate the item budget for %s", item.id
             )
 
+    def _turn_origin_run(self, item_id: str, previous: str, current: Item) -> str:
+        """The stage run this turn created, if the handler made one itself.
+
+        A run started at or after the item's latest version advance cannot be
+        this turn's: that advance was either a spec write or a newer dispatch,
+        and a newer dispatch's run starts after its transition.
+        """
+        runs = self.db.list_stage_runs(item_id=item_id)
+        if previous:
+            ids = [run.id for run in runs]
+            index = ids.index(previous) if previous in ids else -1
+            candidates = runs[index + 1 :] if index >= 0 else []
+        else:
+            candidates = runs
+        if not candidates:
+            return ""
+        candidate = candidates[0]
+        if candidate.started_at >= current.updated_at:
+            return ""
+        return candidate.id
+
+    def _newer_run_owns(self, item: Item, origin_run_id: str) -> bool:
+        """True when a stage run newer than this turn's owns the item."""
+        runs = self.db.list_stage_runs(item_id=item.id)
+        if origin_run_id:
+            for index, run in enumerate(runs):
+                if run.id == origin_run_id:
+                    return index + 1 < len(runs)
+            # The result names an execution id rather than a stage-run id: fall
+            # through to the open-run test instead of dropping a result this
+            # turn may own.
+        # Any run still open and started at or after this turn's dispatch
+        # belongs to a newer dispatch.
+        return any(
+            not run.finished_at and run.started_at >= item.updated_at for run in runs
+        )
+
+    def _settle_stale_turn(self, item: Item, result: Any) -> None:
+        """Drop a stale result only when a live newer owner exists; else requeue."""
+        current = self.db.get_item(item.id)
+        execution = getattr(result, "execution", None)
+        origin_run_id = parent_run_id(
+            str(
+                getattr(result, "origin_run_id", "")
+                or getattr(execution, "run_id", "")
+                or ""
+            )
+        )
+        if current is None:
+            return
+        if current.status is not ItemStatus.RUNNING or current.stage is not item.stage:
+            self._drop_stale_result(item, "the item moved past the dispatched stage")
+            return
+        if self._newer_run_owns(item, origin_run_id):
+            self._drop_stale_result(item, "a newer stage run owns the item")
+            return
+        gates = [
+            gate
+            for gate in self.db.list_gates(item_id=item.id)
+            if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
+        ]
+        if gates:
+            self._drop_stale_result(item, f"pending gate {gates[0].id} holds the item")
+            return
+        leases = [
+            lease for lease in self.db.list_active_leases() if lease.item_id == item.id
+        ]
+        if leases:
+            self._drop_stale_result(item, f"active lease {leases[0].id} holds the item")
+            return
+        try:
+            self.db.transition_item(
+                item.id,
+                to_status=ItemStatus.QUEUED,
+                expected_stage=item.stage,
+                expected_status=ItemStatus.RUNNING,
+                expected_version=current.version,
+                updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
+                actor="runtime",
+                reason=(
+                    f"stale {item.stage.value} turn requeued: item advanced "
+                    f"v{item.version} -> v{current.version} without a newer dispatch"
+                )[:300],
+            )
+        except (ConflictError, InvalidTransitionError):
+            self._drop_stale_result(item, "the item changed while settling the stale turn")
+            return
+        self.db.append_event(
+            "item",
+            item.id,
+            "item.stale_turn_requeued",
+            actor="runtime",
+            payload={
+                "stage": item.stage.value,
+                "dispatched_version": item.version,
+                "current_version": current.version,
+                "origin_run_id": origin_run_id,
+            },
+        )
+
+    def _drop_stale_result(self, item: Item, why: str) -> None:
+        logging.getLogger(__name__).warning(
+            "dropping stale result for item %s in %s (dispatched at v%s): %s",
+            item.id,
+            item.stage.value,
+            item.version,
+            why,
+        )
+
     def _settle(self, item: Item, result: Any) -> None:
         """No item may stay ``running`` after its handler returns."""
         if bool(getattr(result, "stale", False)):
-            # The turn was dispatched at an older item version; the item (and any
-            # live run) belongs to a newer dispatch and must not be settled here.
-            logging.getLogger(__name__).warning(
-                "dropping stale result for item %s in %s (dispatched at v%s)",
-                item.id,
-                item.stage.value,
-                item.version,
-            )
+            # A version advance alone is not a newer dispatch: an operator spec
+            # write bumps it mid-turn. Only a live newer owner may absorb the
+            # result; otherwise the item is requeued rather than stranded running.
+            self._settle_stale_turn(item, result)
             return
         if str(getattr(result, "exec_status", "") or "") == "superseded" or str(
             getattr(result, "error_class", "") or ""
@@ -1898,6 +2142,12 @@ class FactoryRuntime:
             "transcript_path": transcript_path,
             "recommended_next_step": agent_reason[:500],
         }
+        failure_cls = failure_classes.classify(
+            summary,
+            details.get("exec_detail"),
+            details.get("agent_reason"),
+        )
+        details["failure_class"] = failure_cls.name if failure_cls is not None else ""
         try:
             gate = gates.open_technical_gate(
                 self.db,
@@ -2089,11 +2339,13 @@ class FactoryRuntime:
                     item,
                     repo_dir=self.cfg.app.paths.repo_dir,
                     transcript_dir=self._sessions("inclusion"),
+                    retest_allowance=int(self.budget_store.retest_allowance()["value"]),
                 )
             decision = str(auto["payload"].get("recommendation") or "")
         if decision == "retest":
-            if retests_consumed(self.db, item.id) >= RETEST_CAP:
-                # The one-retest budget is spent: reassess on the fresh receipt and
+            allowance = int(self.budget_store.retest_allowance()["value"])
+            if retests_consumed(self.db, item.id) >= allowance:
+                # The budget row is spent: reassess on the fresh receipt and
                 # let only an explicit ship/retire decision close the gate.
                 return run_inclusion_assessment(
                     self.db,
@@ -2101,7 +2353,7 @@ class FactoryRuntime:
                     item,
                     repo_dir=self.cfg.app.paths.repo_dir,
                     transcript_dir=self._sessions("inclusion"),
-                    retest_allowed=False,
+                    retest_allowance=allowance,
                 )
             return self.db.transition_item(
                 item.id,
@@ -2126,26 +2378,34 @@ class FactoryRuntime:
     # ---- discovery & probing ----
     def trigger_discovery(
         self,
-        focus_hint: str = "",
+        context: str = "",
         *,
+        mode: str = "sweep",
+        focus_hint: str = "",
         run_id: str | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        """Run one sweep synchronously; a targeted run carries the operator's request."""
         self._last_discovery = time.time()
+        text = str(context or focus_hint or "")
+        mode = str(mode or "sweep").strip().lower()
         result = run_discovery_sweep(
             self.db,
             self.omp,
             repo_dir=self.cfg.app.paths.repo_dir,
             transcript_dir=self._sessions("discovery"),
             run_id=run_id or f"disc-{uuid.uuid4().hex[:12]}",
-            focus_hint=focus_hint,
+            focus_hint=focus_hint or text,
             actor="discovery",
             on_progress=on_progress,
             sources_path=Path(self.cfg.app.paths.state_dir)
             / DISCOVERY_SOURCES_FILE_NAME,
+            mode=mode,
+            context=text,
         )
         return {
             "ok": result.ok,
+            "mode": mode,
             "discovered": [it.id for it in result.discovered],
             "skipped_duplicates": list(result.skipped_duplicates),
             "screen_report": [row.to_dict() for row in result.screen_report],
@@ -2155,28 +2415,71 @@ class FactoryRuntime:
             "error_class": result.error_class,
         }
 
-    def request_discovery(self, focus_hint: str = "") -> dict[str, Any]:
-        """Queue a Discovery sweep on the worker pool so API callers never block on an omp turn."""
-        self._last_discovery = time.time()
-        run_id = f"disc-{uuid.uuid4().hex[:12]}"
-        event = self.db.append_event(
-            "discovery",
-            run_id,
-            "discovery.queued",
-            actor="discovery",
-            payload={"focus_hint": focus_hint},
-        )
-        self._pool.submit(self._discovery_guarded, run_id, focus_hint)
-        return {"queued": True, "run_id": run_id, "event_id": event.id, "focus_hint": focus_hint}
-
-    def _discovery_guarded(self, run_id: str, focus_hint: str) -> None:
+    def request_discovery(self, context: str = "", *, mode: str = "sweep") -> dict[str, Any]:
+        """Queue a Discovery turn; a second turn while one runs is refused ``discovery_running``."""
+        mode = str(mode or "sweep").strip().lower()
+        text = str(context or "")
+        if mode == "targeted":
+            if not text.strip():
+                raise ValueError("a targeted Discovery run needs a request")
+            if len(text) > 4000:
+                raise ValueError("the Discovery request exceeds 4000 characters")
+        if not hasattr(self, "_discovery_lock"):
+            self._discovery_lock = threading.Lock()
+        if not self._discovery_lock.acquire(blocking=False):
+            raise ConflictError(
+                "a Discovery turn is already running; wait for it to finish"
+            )
         try:
-            self.db.append_event(
+            self._last_discovery = time.time()
+            run_id = f"disc-{uuid.uuid4().hex[:12]}"
+            urls = extract_operator_urls(text) if mode == "targeted" else []
+            payload = {
+                "mode": mode,
+                "context": text,
+                "context_chars": len(text),
+                "operator_urls": urls,
+                "focus_hint": text,
+            }
+            event = self.db.append_event(
                 "discovery",
                 run_id,
-                "discovery.started",
+                "discovery.queued",
                 actor="discovery",
-                payload={"focus_hint": focus_hint},
+                payload=payload,
+            )
+            self._pool.submit(self._discovery_guarded, run_id, text, mode, urls)
+        except BaseException:
+            self._discovery_lock.release()
+            raise
+        return {
+            "queued": True,
+            "run_id": run_id,
+            "event_id": event.id,
+            "mode": mode,
+            "context_chars": len(text),
+            "operator_urls": urls,
+            "focus_hint": text,
+        }
+
+    def _discovery_guarded(
+        self,
+        run_id: str,
+        context: str,
+        mode: str = "sweep",
+        operator_urls: list[str] | None = None,
+    ) -> None:
+        operator_urls = list(operator_urls or [])
+        try:
+            payload = {
+                "mode": mode,
+                "context": context,
+                "context_chars": len(context),
+                "operator_urls": operator_urls,
+                "focus_hint": context,
+            }
+            self.db.append_event(
+                "discovery", run_id, "discovery.started", actor="discovery", payload=payload
             )
 
             def _progress(line: str) -> None:
@@ -2185,19 +2488,27 @@ class FactoryRuntime:
                     run_id,
                     "discovery.progress",
                     actor="discovery",
-                    payload={"line": str(line)[:2000]},
+                    payload={"line": str(line)[:2000], "mode": mode},
                 )
 
-            out = self.trigger_discovery(focus_hint, run_id=run_id, on_progress=_progress)
-            self.db.append_event("discovery", run_id, "discovery.finished", actor="discovery", payload=out)
+            out = self.trigger_discovery(
+                context, mode=mode, run_id=run_id, on_progress=_progress
+            )
+            self.db.append_event(
+                "discovery", run_id, "discovery.finished", actor="discovery", payload=out
+            )
         except Exception as exc:
             self.db.append_event(
                 "discovery",
                 run_id,
                 "discovery.failed",
                 actor="discovery",
-                payload={"error": f"{type(exc).__name__}: {exc}"},
+                payload={"error": f"{type(exc).__name__}: {exc}", "mode": mode},
             )
+        finally:
+            lock = getattr(self, "_discovery_lock", None)
+            if lock is not None and lock.locked():
+                lock.release()
 
     # A card review turns in the worker pool while the card stays queued, so its
     # claim is the only dedupe: a claim younger than the stage's own time cap
@@ -2605,6 +2916,41 @@ class FactoryRuntime:
                 "; ".join(row["reason"] for row in policy["skipped"]) or "none",
             )
         self._apply_startup_pause_policy(gates_before)
+        # A window that restarted this daemon onto the new head and died before
+        # the script recorded it leaves deploy-state.json on the old head and
+        # the script's own drain pause in force. Name the evidence and force one
+        # deploy: the script's already-at-main branch is the record's only writer
+        # and the pause's only owner.
+        from autofactory.selfdeploy import run_self_deploy, stale_record_reason
+
+        state_dir = Path(self.cfg.app.paths.state_dir)
+        running_head = code_identity()
+        stale = stale_record_reason(
+            state_dir,
+            deployed=running_head,
+            paused=self.scheduler.persisted_state() or {},
+            now=time.time(),
+        )
+        if stale:
+            try:
+                recorded_head = read_deploy_state(state_dir / DEPLOY_STATE_FILE_NAME)
+            except DeployCheckError:
+                recorded_head = ""
+            self.db.append_event(
+                "deploy",
+                "startup-reconcile",
+                "deploy.record_stale",
+                actor="startup-reconcile",
+                payload={
+                    "reason": stale,
+                    "running_head": running_head,
+                    "recorded_head": recorded_head,
+                },
+            )
+            result = run_self_deploy(self.scheduled_context, force_reconcile=stale)
+            logging.getLogger(__name__).info(
+                "scheduler startup: reconcile %s: %s", result.outcome, result.detail
+            )
         if cleared:
             try:
                 self.scheduler.tick(max_dispatches=len(cleared))
@@ -2942,6 +3288,92 @@ class FactoryRuntime:
             skip_reasons=self.scheduler.skip_reasons,
         )
 
+    def health_snapshot_cached(self, *, fresh: bool = False) -> dict[str, Any]:
+        """The request path's health read: the last published snapshot.
+
+        A plain read never sweeps.  It serves the snapshot the background
+        supervisor published on its last ``supervise_stalls`` tick (or the one
+        stored at startup), however old, stamped with ``computed_at``,
+        ``computed_at_iso`` and its own ``cache_age_s``.  ``fresh=True``
+        (``?fresh=1``) is the only path that sweeps here; concurrent callers
+        join that single sweep, and its result becomes the served snapshot.
+        The live scheduler tick publishes its supervision sweep here, so the
+        board's status build reuses it instead of sweeping twice.
+        """
+        while True:
+            with self._health_lock:
+                if not fresh:
+                    return self._health_copy(now=time.monotonic())
+                event = self._health_sweep
+                if event is None:
+                    event = self._health_sweep = threading.Event()
+                    self._health_error = None
+                    break
+            event.wait()
+            with self._health_lock:
+                error = self._health_error
+                computed = self._health_snap is not None
+            if error is not None:
+                raise error
+            if computed:
+                return self._health_copy(now=time.monotonic())
+            # That sweep failed before any snapshot existed; join the next one.
+        try:
+            snap = self.health_snapshot()
+            self._cache_health_snapshot(snap)
+        except BaseException as exc:
+            with self._health_lock:
+                self._health_error = exc
+            raise
+        finally:
+            with self._health_lock:
+                self._health_sweep = None
+            event.set()
+        return self._health_copy(now=time.monotonic())
+
+    def _cache_health_snapshot(self, snap: dict[str, Any]) -> None:
+        with self._health_lock:
+            self._health_snap = snap
+            self._health_computed_wall = time.time()
+            self._health_computed_mono = time.monotonic()
+            self._health_error = None
+
+    def refresh_health_cache(self) -> dict[str, Any]:
+        """Sweep once and publish the result as the snapshot requests serve."""
+        snap = self.health_snapshot()
+        self._cache_health_snapshot(snap)
+        return snap
+
+    def _health_copy(self, *, now: float) -> dict[str, Any]:
+        # Callers may already hold ``_health_lock`` (``health_snapshot_cached``
+        # reads under it), so this reads the published fields without locking.
+        stored = self._health_snap
+        if stored is None:
+            snap = empty_health_snapshot()
+            snap["computed_at"] = None
+            snap["computed_at_iso"] = None
+            snap["cache_age_s"] = None
+            return snap
+        snap = dict(stored)
+        snap["computed_at"] = self._health_computed_wall
+        snap["computed_at_iso"] = (
+            datetime.fromtimestamp(self._health_computed_wall, timezone.utc)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        snap["cache_age_s"] = round(max(0.0, now - self._health_computed_mono), 3)
+        return snap
+
+    def set_board_builder(self, builder: Callable[[], Any] | None) -> None:
+        self._board_builder = builder
+
+    def refresh_board_snapshot(self) -> Any:
+        """Rebuild the request-path board snapshot off the request thread."""
+        builder = self._board_builder
+        if builder is None:
+            return None
+        return builder()
+
     def sweep_stale_leases(self) -> StaleLeaseReapReport | None:
         """Run the verified stale-lease reap, at most once per ``STALE_LEASE_SWEEP_S``.
 
@@ -2975,6 +3407,13 @@ class FactoryRuntime:
     def supervise_stalls(self, *, now: float | None = None) -> dict[str, Any]:
         """Fail stale runs with recorded evidence and record why a queued item waits."""
         snap = self.health_snapshot(now=now)
+        # Publish this sweep so the board snapshot's status build, which runs
+        # later in the same tick, reuses it instead of sweeping health again.
+        with self._health_lock:
+            if self._health_sweep is None:
+                self._health_snap = snap
+                self._health_computed_wall = time.time()
+                self._health_computed_mono = time.monotonic()
         try:
             self.sweep_stale_leases()
         except Exception:  # noqa: BLE001 - supervision must not fail on a lease retry
@@ -3144,6 +3583,7 @@ class FactoryRuntime:
             )
         except Exception:  # noqa: BLE001 - the supervisor sweep must keep going
             logging.getLogger(__name__).exception("resolver sweep failed")
+        self._cache_health_snapshot(snap)
         return snap
 
     def reconcile_cluster(self) -> Any:
@@ -3159,6 +3599,11 @@ class FactoryRuntime:
             self._scheduled.pass_due()
         except Exception:  # noqa: BLE001 - the loop retries on its own cadence
             logging.getLogger(__name__).exception("scheduled startup pass failed")
+        # Warm the cache so the first request already has a snapshot to serve.
+        try:
+            self.refresh_health_cache()
+        except Exception:  # noqa: BLE001 - the loop retries on its own cadence
+            logging.getLogger(__name__).exception("health startup refresh failed")
         self._background.start()
 
     def stop_background_loops(self) -> None:

@@ -59,3 +59,10 @@ Return one JSON object only:
 `base_sha` and `anomaly_key` must equal the daemon's values. On the
 insufficient-evidence path return only `insufficient_evidence`, `reason`, and the
 two identity fields.
+
+If the evidence shows the anomaly cannot be fixed at all — the work it blocks is
+obsolete, or no change inside this repository can clear it — do not guess or
+iterate: set `"recommendation": "no_fix"` with a non-empty `"reason"`. That is
+the only reply that retires the affected work; it carries the verdict into the
+retirement record. Return only the two identity fields, `recommendation`, and
+`reason`.

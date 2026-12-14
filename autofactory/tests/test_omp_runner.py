@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import errno
 import inspect
 import json
 from pathlib import Path
+import re
 import shlex
+import subprocess
 import tempfile
 import unittest
 
@@ -93,7 +96,6 @@ class OmpRunnerTests(unittest.TestCase):
                 DEFAULT_STAGE_SPECS["authoring"],
                 cwd=root,
                 session_dir=session,
-                prompt_text="prompt",
             )
             index = cmd.index("--config")
             overlay = Path(cmd[index + 1])
@@ -145,7 +147,12 @@ class OmpRunnerTests(unittest.TestCase):
     def test_live_budget_store_sets_the_per_turn_ceiling(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            omp = _write_fake_omp(root / "omp", "echo '{\"type\":\"result\",\"text\":\"{}\"}'")
+            captured = root / "stdin.txt"
+            omp = _write_fake_omp(
+                root / "omp",
+                f"cat > {shlex.quote(str(captured))}\n"
+                "echo '{\"type\":\"result\",\"text\":\"{}\"}'",
+            )
             runner = OmpRunner(omp_bin=str(omp))
             runner.budget_store = _FakeBudgetStore(0.25, 600)
             result = runner.run_stage(
@@ -158,7 +165,53 @@ class OmpRunnerTests(unittest.TestCase):
             cmd = list(result.command)
             self.assertEqual(cmd[cmd.index("--max-cost") + 1], "0.25")
             self.assertEqual(cmd[cmd.index("--max-time") + 1], "600")
-            self.assertIn("You have 600 seconds of wall clock", " ".join(cmd))
+            # The prompt rides on stdin; the argv carries flags only.
+            self.assertIn(
+                "You have 600 seconds of wall clock",
+                captured.read_text(encoding="utf-8"),
+            )
+            self.assertNotIn("wall clock", " ".join(cmd))
+
+    def test_two_megabyte_prompt_rides_on_stdin_and_never_in_argv(self) -> None:
+        # The discovery census outgrew ARG_MAX as an argv element (Errno 7,
+        # seven dead sweeps).  A prompt far past ARG_MAX must still arrive whole.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            delivered_path = root / "stdin.txt"
+            argv_path = root / "argv.txt"
+            omp = _write_fake_omp(
+                root / "omp",
+                f"cat > {shlex.quote(str(delivered_path))}\n"
+                f"printf '%s\\n' \"$@\" > {shlex.quote(str(argv_path))}\n"
+                "echo '{\"type\":\"result\",\"text\":\"{}\"}'",
+            )
+            runner = OmpRunner(omp_bin=str(omp))
+            payload = "CENSUS-BEGIN\n" + "r" * 2_000_000 + "\nCENSUS-END"
+            result = runner.run_stage(
+                "resolver",
+                context_block=payload,
+                cwd=root,
+                transcript_dir=root / "transcripts",
+                run_id="argmax",
+                max_cost_usd=1.0,
+                max_time_s=60,
+            )
+            delivered = delivered_path.read_text(encoding="utf-8")
+            argv = argv_path.read_text(encoding="utf-8").splitlines()
+            # Byte-identical: the whole context block lands at the prompt's tail,
+            # and the delivered length is the one the transcript records.
+            self.assertTrue(delivered.endswith(f"## Stage Input\n\n{payload}\n"))
+            start = Path(result.transcript_path).read_text(encoding="utf-8").split("\n", 1)[0]
+            self.assertEqual(int(re.search(r"prompt_chars=(\d+)", start).group(1)), len(delivered))
+            # The argv is flags only, an order of magnitude under any exec limit.
+            self.assertEqual(argv[0], "-p")
+            self.assertNotIn("CENSUS-BEGIN", "\n".join(argv))
+            self.assertLess(sum(len(arg) + 1 for arg in argv), 4096)
+            # Negative control: the old shape, prompt as one argv element, is the
+            # exact spawn that fails; Linux caps a single argument at 128 KiB.
+            with self.assertRaises(OSError) as ctx:
+                subprocess.run([str(omp), "-p", delivered], capture_output=True, check=False)
+            self.assertEqual(ctx.exception.errno, errno.E2BIG)
 
     def test_support_stage_payload_contracts(self) -> None:
         backlog = validate_stage_payload(
@@ -937,6 +990,8 @@ class OmpRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             args_file = root / "args.txt"
+            first_prompt = root / "first-prompt.txt"
+            finish_prompt = root / "finish-prompt.txt"
             session_id = "01a24aab-8656-708d-bafa-3865a1dadb82"
             payload = {
                 "action": "dispatch",
@@ -985,10 +1040,11 @@ class OmpRunnerTests(unittest.TestCase):
                 f'for a in "$@"; do printf \'%s\\n\' "$a" >> "{args_file}"; done\n'
                 f'printf \'%s\\n\' "---" >> "{args_file}"\n'
                 "case \"$*\" in\n"
-                f"  *--resume*) printf '%s\\n' "
+                f"  *--resume*) cat > {shlex.quote(str(finish_prompt))}; printf '%s\\n' "
                 + " ".join(shlex.quote(ev) for ev in finish)
                 + " ; exit 0 ;;\n"
                 "esac\n"
+                f"cat > {shlex.quote(str(first_prompt))}\n"
                 f"printf '%s\\n' " + " ".join(shlex.quote(ev) for ev in first) + "\n"
                 "exit 1",
             )
@@ -1007,13 +1063,17 @@ class OmpRunnerTests(unittest.TestCase):
             self.assertEqual(blocks[-1], "")
             first_args, finish_args = blocks[0].splitlines(), blocks[1].splitlines()
             self.assertEqual(first_args[first_args.index("--max-time") + 1], "1800")
-            self.assertTrue(any("You have 1800 seconds" in arg for arg in first_args))
             self.assertIn("--resume", finish_args)
             self.assertIn(session_id, finish_args)
             self.assertEqual(finish_args[finish_args.index("--max-time") + 1], "180")
             self.assertIn("--no-tools", finish_args)
             self.assertEqual(finish_args[finish_args.index("--tools") + 1], "")
-            self.assertTrue(any("wall-clock limit" in arg for arg in finish_args))
+            # Each turn's prompt arrives on stdin, never in its argv.
+            self.assertIn("You have 1800 seconds", first_prompt.read_text(encoding="utf-8"))
+            self.assertIn("wall-clock limit", finish_prompt.read_text(encoding="utf-8"))
+            self.assertFalse(
+                any("wall-clock limit" in arg or "You have 1800" in arg for arg in first_args + finish_args)
+            )
 
     def test_empty_turn_without_a_session_is_an_empty_response(self) -> None:
         with tempfile.TemporaryDirectory() as td:

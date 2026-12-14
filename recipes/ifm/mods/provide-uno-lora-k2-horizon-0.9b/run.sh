@@ -47,9 +47,10 @@ set -euo pipefail
 # `"revision": null`, i.e. it names no base commit. Its conversion_summary.json
 # pins base_weight_sha256 6392cc67c8dcc7aef1575f94ecdf3c7113b7d0e8f4e7058c4c3c74d4d876c365,
 # and the base repo's single weight shard carries that same LFS sha256 at
-# 9fa6faa5 (rl_stem), 76db896c and 383cb663 -- the commits after 9fa6faa5 change
-# chat templates only. So the recipe's 383cb663 pin is the weights this adapter
-# was trained against; there is no older-base pairing to honour.
+# 9fa6faa5 (rl_stem), 76db896c, 383cb663 and 6b4f28e8 -- the commits after
+# 9fa6faa5 change only non-weight files (chat templates, license, card, README).
+# So the recipe's 6b4f28e8 pin is the weights this adapter was trained against;
+# there is no older-base pairing to honour.
 #####################################################################
 
 #####################################################################

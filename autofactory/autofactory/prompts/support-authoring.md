@@ -36,6 +36,9 @@ the git work yourself (see `## Merge-repair items`).
 - If the Stage Input carries `previous_attempt`, that attempt failed validation
   or could not be applied. Fix exactly the reported failure (the injected error
   and prior payload are the contract) and do not repeat it.
+- `support.operator_instruction` (or `delegation.instruction`) is the first
+  instruction your turn follows. A technical failure is self-repaired by the
+  factory; `escalation` is only for a real authority boundary.
 - Answer with JSON only; no prose outside the object.
 
 ## Work budget

@@ -41,8 +41,8 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `events prune` | `--progress-days PROGRESS_DAYS` `--include-evidence` `--keep-days KEEP_DAYS` `--dry-run` `--yes` | write |
 | `events recent` | `--limit LIMIT` `--entity-type ENTITY_TYPE` `--entity-id ENTITY_ID` `--event-type EVENT_TYPE` `--search SEARCH` | read |
 | `export` | `--format FMT` `--output OUTPUT` | read |
-| `fleet fence-edit` | `lease_id` `--name NAME` `--start-command START_COMMAND` `--stop-command STOP_COMMAND` `--gone-check GONE_CHECK` `--healthy-check HEALTHY_CHECK` `--reason REASON!` | write |
-| `fleet fence` | `nodes` `--workload WORKLOAD!` `--reason REASON!` `--workload-kind WORKLOAD_KIND` `--workload-name WORKLOAD_NAME` `--workload-stop WORKLOAD_STOP` `--workload-gone-check WORKLOAD_GONE_CHECK` `--workload-start WORKLOAD_START` `--workload-healthy-check WORKLOAD_HEALTHY_CHECK` `--workload-port WORKLOAD_PORT` | write |
+| `fleet fence-edit` | `lease_id` `--name NAME` `--start-command START_COMMAND` `--stop-command STOP_COMMAND` `--gone-check GONE_CHECK` `--healthy-check HEALTHY_CHECK` `--recipe RECIPE` `--cluster CLUSTER` `--apply APPLY` `--reason REASON!` | write |
+| `fleet fence` | `nodes` `--workload WORKLOAD` `--recipe RECIPE` `--cluster CLUSTER` `--reason REASON!` `--workload-kind WORKLOAD_KIND` `--workload-name WORKLOAD_NAME` `--workload-stop WORKLOAD_STOP` `--workload-gone-check WORKLOAD_GONE_CHECK` `--workload-start WORKLOAD_START` `--workload-healthy-check WORKLOAD_HEALTHY_CHECK` `--workload-port WORKLOAD_PORT` | write |
 | `fleet gap add` | `--fence FENCE!` `--start START!` `--end END!` `--reason REASON!` `--creator CREATOR` `--days DAYS` `--from RECUR_START` `--to RECUR_END` `--tz TIMEZONE` `--until RECUR_UNTIL` | write |
 | `fleet gap cancel` | `gap_id` `--reason REASON` | write |
 | `fleet gap list` | — | read |
@@ -54,8 +54,8 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `gates approve` | `gate_id` `--note NOTE` `--actor ACTOR` | write |
 | `gates defer` | `gate_id` `--note NOTE` `--actor ACTOR` | write |
 | `gates list` | `--status STATUS` `--type GATE_TYPE` | read |
-| `gates reclassify` | `--dry-run` `--apply` `--actor ACTOR` | write |
 | `gates reject` | `gate_id` `--note NOTE` `--actor ACTOR` | write |
+| `gates selfresolve` | `--dry-run` `--apply` `--actor ACTOR` | write |
 | `gates show` | `gate_id` | read |
 | `gc run` | `--dry-run` | write |
 | `gc status` | — | read |
@@ -83,9 +83,12 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `receipts list` | `--item-id ITEM_ID` | read |
 | `receipts logs` | `run_id` `--format LOG_FORMAT` `--follow` | read |
 | `receipts show` | `receipt_id` | read |
+| `repin propose` | `--recipe RECIPE!` `--field FIELD` `--from PIN_FROM!` `--to PIN_TO!` `--kind KIND!` `--ref REF` `--reason REASON!` `--title TITLE` `--lane LANE` `--actor ACTOR` | write |
+| `repin reconcile` | `--apply` `--actor ACTOR` | write |
 | `review` | `item_id` `--context CONTEXT` `--actor ACTOR` | write |
 | `roles` | `--set KEY=SLOT` `--refresh` `--actor ACTOR` `--json` | write |
 | `runs log` | `run_id` `--format LOG_FORMAT` `--follow` `--lines LINES` | read |
+| `scheduled set` | `name` `--enabled` `--disabled` `--at-hour AT_HOUR` `--interval INTERVAL_S` `--actor ACTOR` `--config-dir CONFIG_DIR` | write |
 | `scheduler limits` | `--set KEY=VALUE` `--reseed` `--apply` `--config-dir CONFIG_DIR` `--json` | write |
 | `scheduler pause` | `--actor ACTOR` | write |
 | `scheduler resume` | `--grant` `--instruction INSTRUCTION` `--ttl-s TTL_S` `--intent INTENT` | write |
@@ -129,6 +132,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | GET | `/api/gc/state` | autofactory/api.py::_dispatch | no |
 | GET | `/api/graph` | autofactory/api.py::_dispatch | no |
 | GET | `/api/health` | autofactory/api.py::_dispatch | no |
+| GET | `/api/item-titles` | autofactory/api.py::_dispatch | no |
 | GET | `/api/items/{id}` | autofactory/api.py::_dispatch[items] | no |
 | GET | `/api/items` | autofactory/api.py::_dispatch | no |
 | GET | `/api/lanes` | autofactory/api.py::_dispatch | no |
@@ -140,6 +144,8 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | GET | `/api/receipts/{id}/files` | autofactory/api.py::_dispatch[receipts] | no |
 | GET | `/api/receipts/{id}` | autofactory/api.py::_dispatch[receipts] | no |
 | GET | `/api/receipts` | autofactory/api.py::_dispatch | no |
+| GET | `/api/recipes` | autofactory/api.py::_dispatch | no |
+| GET | `/api/report/daily` | autofactory/api.py::_dispatch | no |
 | GET | `/api/roles` | autofactory/api.py::_dispatch | no |
 | GET | `/api/runs/{id}/log` | autofactory/api.py::_dispatch[runs] | no |
 | GET | `/api/scheduled-tasks` | autofactory/api.py::_dispatch | no |
@@ -159,7 +165,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | POST | `/api/fleet/probe` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/gaps` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/gates/autonomy` | autofactory/api.py::_dispatch | yes |
-| POST | `/api/gates/reclassify` | autofactory/api.py::_dispatch | yes |
+| POST | `/api/gates/selfresolve` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/gates/{id}/support/{action}` | autofactory/api.py::_dispatch[gates] | yes |
 | POST | `/api/gates/{id}/{action}` | autofactory/api.py::_dispatch[gates] | yes |
 | POST | `/api/gc/sweep` | autofactory/api.py::_dispatch | yes |
@@ -169,6 +175,8 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | POST | `/api/leases` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/prs/(\d+)/merge` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/prs/reconcile` | autofactory/api.py::_dispatch | yes |
+| POST | `/api/repin/propose` | autofactory/api.py::_dispatch | yes |
+| POST | `/api/repin/reconcile` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/roles/refresh` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/scheduled-tasks/run` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/scheduled-tasks/update` | autofactory/api.py::_dispatch | yes |
@@ -203,6 +211,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/discovery/sources/add/` | `board_discovery_source_add` | `discovery_source_add` autofactory/webdjango/views.py::discovery_source_add | required | write |
 | `/board/events/` | `board_events` | `board_events` autofactory/webdjango/views.py::board_events | — | read |
 | `/board/export/` | `board_export` | `export_view` autofactory/webdjango/views.py::export_view | — | read |
+| `/board/fences/<str:lease_id>/cutover/` | `board_fence_cutover` | `fence_cutover` autofactory/webdjango/views.py::fence_cutover | required | write |
 | `/board/fences/<str:lease_id>/edit/` | `board_fence_edit` | `fence_edit` autofactory/webdjango/views.py::fence_edit | required | write |
 | `/board/fences/<str:lease_id>/unfence/` | `board_fence_unfence` | `fence_unfence` autofactory/webdjango/views.py::fence_unfence | required | write |
 | `/board/fences/create/` | `board_fence_create` | `fence_create` autofactory/webdjango/views.py::fence_create | required | write |
@@ -222,6 +231,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/lanes/create/` | `board_lane_create` | `lane_create` autofactory/webdjango/views.py::lane_create | required | write |
 | `/board/leases/<str:lease_id>/release/` | `board_lease_release` | `lease_release` autofactory/webdjango/views.py::lease_release | required | write |
 | `/board/leases/create/` | `board_lease_create` | `lease_create` autofactory/webdjango/views.py::lease_create | required | write |
+| `/board/live/` | `board_live` | `board_live` autofactory/webdjango/views.py::board_live | — | read |
 | `/board/prs/<str:number>/merge/` | `board_pr_merge` | `board_pr_merge` autofactory/webdjango/views.py::board_pr_merge | required | write |
 | `/board/pull-requests/` | `board_pull_requests` | `pull_requests_page` autofactory/webdjango/views.py::pull_requests_page | — | read |
 | `/board/receipts/` | `board_receipts` | `receipts_page` autofactory/webdjango/views.py::receipts_page | — | read |
@@ -231,9 +241,11 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/roles/save/` | `board_roles_save` | `roles_save` autofactory/webdjango/views.py::roles_save | required | write |
 | `/board/scheduled/<str:name>/run/` | `board_scheduled_run` | `scheduled_run` autofactory/webdjango/views.py::scheduled_run | required | write |
 | `/board/scheduled/<str:name>/toggle/` | `board_scheduled_toggle` | `scheduled_toggle` autofactory/webdjango/views.py::scheduled_toggle | required | write |
+| `/board/scheduled/<str:name>/update/` | `board_scheduled_update` | `scheduled_schedule` autofactory/webdjango/views.py::scheduled_schedule | required | write |
 | `/board/scheduled/` | `board_scheduled` | `scheduled_page` autofactory/webdjango/views.py::scheduled_page | — | read |
 | `/board/scheduler/toggle/` | `board_scheduler_toggle` | `scheduler_toggle` autofactory/webdjango/views.py::scheduler_toggle | required | write |
 | `/board/shipped/` | `board_shipped` | `shipped_page` autofactory/webdjango/views.py::shipped_page | — | read |
+| `/board/spend/daily/` | `board_daily` | `daily_page` autofactory/webdjango/views.py::daily_page | — | read |
 | `/board/support/<str:gate_id>/<str:action>/` | `board_support_action` | `support_action` autofactory/webdjango/views.py::support_action | required | write |
 | `/board/support/` | `board_support` | `technical_page` autofactory/webdjango/views.py::technical_page | — | read |
 | `/board/support/items/<str:item_id>/<str:action>/` | `board_support_item_action` | `support_item_action` autofactory/webdjango/views.py::support_item_action | required | write |
@@ -294,11 +306,13 @@ into one run, and failures back off 60 s doubling up to the interval.
 
 | Task | Interval | Handler | Calls | Spend | Nodes |
 |---|---|---|---|---|---|
-| `deploy-check` | 3600s | `run_deploy_check` autofactory/deploycheck.py::run_deploy_check | deploycheck.run_deploy_check: compare HEAD with origin/main | no | no |
+| `deploy-check` | 600s | `run_deploy_check` autofactory/deploycheck.py::run_deploy_check | deploycheck.run_deploy_check: compare HEAD with origin/main | no | no |
 | `discovery` | 3600s | `run_discovery` autofactory/scheduled.py::run_discovery | runtime discovery sweep: omp discovery turn + screening | yes | no |
+| `fence-keepalive` | 60s | `run_fence_keepalive` autofactory/scheduled.py::run_fence_keepalive | keepalive.keepalive_pass: probe a permanent fence, file a case, restart it | no | yes |
 | `gap-sweep` | 60s | `run_gap_sweep` autofactory/scheduled.py::run_gap_sweep | gaprunner.reconcile: open/close fence windows, restart workloads | no | yes |
 | `gc-sweep` | 3600s | `run_gc_sweep` autofactory/gc.py::run_gc_sweep | gc.run_gc_sweep: dismiss cards, expire receipts | no | no |
 | `recipe-updates` | 86400s | `run_recipe_updates` autofactory/scheduled.py::run_recipe_updates | pipeline.updates census: recipe lint + omp updates turn | yes | no |
+| `registry_sync` | 600s | `run_registry_sync` autofactory/registrysync.py::run_registry_sync | registrysync.run_registry_sync: fast-forward the registry clones | no | yes |
 | `repo_sync` | 600s | `run_repo_sync` autofactory/reposync.py::run_repo_sync | reposync.run_repo_sync: fast-forward the shared clone | no | no |
 | `self-deploy` | 300s | `run_self_deploy` autofactory/selfdeploy.py::run_self_deploy | selfdeploy.run_self_deploy: deploy while the queue is paused | no | no |
 | `spend-rollups` | 300s | `run_spend_rollups` autofactory/scheduled.py::run_spend_rollups | spend.rollup_tick: refresh open and missing closed spend buckets | no | no |
@@ -353,11 +367,12 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | `discovery` | `/board/discovery/` | `discovery_page` autofactory/webdjango/views.py::discovery_page | Discovered candidates and the source list | Work: Discovery | `GET /api/discovery/sources` | read |
 | `support` | `/board/support/` | `technical_page` autofactory/webdjango/views.py::technical_page | Technical support queue and its episodes | Work: Technical Support | `GET /api/items?track=support` | read |
 | `shipped` | `/board/shipped/` | `shipped_page` autofactory/webdjango/views.py::shipped_page | Recently shipped and retired items | Ship: Shipped | `GET /api/items?track=support`, `GET /api/shipped` | read |
-| `pull_requests` | `/board/pull-requests/` | `pull_requests_page` autofactory/webdjango/views.py::pull_requests_page | Open factory PRs, CI state and merge readiness | Ship: Pull Requests | `GET /api/prs`, `GET /api/prs/live?persist=1` | read |
-| `fleet` | `/board/fleet/` | `fleet_page` autofactory/webdjango/views.py::fleet_page | Node inventory, leases, reservations, fences and gaps | Operate: WOPR Fleet | `GET /api/fleet` | read |
+| `pull_requests` | `/board/pull-requests/` | `pull_requests_page` autofactory/webdjango/views.py::pull_requests_page | Open factory PRs, CI state and merge readiness | Ship: Pull Requests | `GET /api/item-titles?…`, `GET /api/prs`, `GET /api/prs/live?persist=1` | read |
+| `fleet` | `/board/fleet/` | `fleet_page` autofactory/webdjango/views.py::fleet_page | Node inventory, leases, reservations, fences and gaps | Operate: WOPR Fleet | `GET /api/fleet`, `GET /api/item-titles?…`, `GET /api/recipes` | read |
 | `scheduled` | `/board/scheduled/` | `scheduled_page` autofactory/webdjango/views.py::scheduled_page | Scheduled task rows: cadence, last outcome, controls | Operate: Scheduled | `GET /api/scheduled-tasks` | read |
 | `watch` | `/board/watch/` | `watch_page` autofactory/webdjango/views.py::watch_page | Persisted watch findings, suppressions and escalations | Operate: Watch | `GET /api/watch?state=…` | read |
-| `receipts` | `/board/receipts/` | `receipts_page` autofactory/webdjango/views.py::receipts_page | Performance receipts and their log tails | Operate: Receipts | `GET /api/receipts?include_drained=…` | read |
+| `receipts` | `/board/receipts/` | `receipts_page` autofactory/webdjango/views.py::receipts_page | Performance receipts and their log tails | Operate: Receipts | `GET /api/item-titles?…`, `GET /api/receipts?include_drained=…` | read |
+| `daily` | `/board/spend/daily/` | `daily_page` autofactory/webdjango/views.py::daily_page | One UTC day: money, ships, re-pins, failures, gates, boots | Spend: Daily report | `GET /api/report/daily?date=…` | read |
 | `roles` | `/board/roles/` | `roles_page` autofactory/webdjango/views.py::roles_page | Per-worker model slots and the effective slot list | Spend: Model roles | `GET /api/roles` | read |
 | `budget` | `/board/budget/` | `budget_page` autofactory/webdjango/views.py::budget_page | Spend windows, limits and per-item allowance defaults | Spend: Budget | `GET /api/budget`, `GET /api/spend/history?range=…` | read |
 | `activity` | `/board/activity/` | `activity_page` autofactory/webdjango/views.py::activity_page | Recent operator/daemon activity feed | Spend: Activity | — | read |
@@ -374,7 +389,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 |---|---|---|---|
 | `FactoryTui` | autofactory/tui.py::FactoryTui | `q` Quit | Application shell; owns the daemon client and screen stack |
 | `QueueScreen` | autofactory/tui.py::QueueScreen | `j` Down, `k` Up, `l` Log, `L` Receipts, `r` Refresh, `p` Pause/resume, `c` Caps, `b` Budgets, `m` Roles, `a` Autonomy | Live queue table with per-item actions |
-| `DetailScreen` | autofactory/tui.py::DetailScreen | `escape` Close | One item's gates, runs, receipts and blockers |
+| `DetailScreen` | autofactory/tui.py::DetailScreen | `escape` Close, `e` Evict to resolver | One item's gates, runs, receipts and blockers |
 | `LogScreen` | autofactory/tui.py::LogScreen | `escape` Back, `f` Follow, `t` Source, `j` Down, `k` Up | Live stage-run log, follow/scroll |
 | `ReceiptScreen` | autofactory/tui.py::ReceiptScreen | `j` Next, `k` Prev, `f` Follow, `space` Page, `b` Page, `g` Top, `G` Bottom, `r` Re-read, `escape` Back | Receipt browser with the persisted run log verdict |
 | `LimitsScreen` | autofactory/tui.py::LimitsScreen | `escape` Close, `plus` +1, `minus` -1, `x` Clear, `enter` Exact, `s` Save | Per-stage/track/global concurrency caps |
@@ -397,6 +412,8 @@ repository root unless the docstring says otherwise.
 | `tools/agent-worktree.py` | Give every session its own checkout, so no worker branches this shared clone. |
 | `tools/agentic-battery.py` | Agentic coding battery: does a serve finish real multi-step code work, and how fast? |
 | `tools/agentic-horizon-probe.py` | Long-horizon agentic loop probe for the Ornith 1.5 35B SGLang lane (Plan C, C1/C3). |
+| `tools/aneda-doc-defaults.py` | Check the Aneda documentation's defaults against the pinned engine tree. |
+| `tools/aneda-serve-guard.py` | Read-only guard for the Aneda TP=4 serve: sample, verdict, dump, postmortem. |
 | `tools/audio-asr-tts-probe.py` | ASR + TTS probe for an audio arm served by llama-server. |
 | `tools/bash-ism-lint.py` | Flag bash-only syntax in shell that declares `sh`, `dash` or `/bin/sh`. |
 | `tools/bench-table-to-json.py` | bench-table-to-json.py — turn a llama-benchy printed table into a labelled JSON file. |
@@ -419,7 +436,7 @@ repository root unless the docstring says otherwise.
 | `tools/engine-exit-capture.sh` | engine-exit-capture.sh <capture-dir> <max-seconds> [label-filter] |
 | `tools/ensure-sparkrun-plugins.py` | Keep the registry's plugin distribution in the sparkrun tool venv. |
 | `tools/eval-suite.py` | The standard evaluation suite for a live sparkrun serve (SOP). |
-| `tools/fleet-fence.py` | Declare which fleet nodes may be used and which are reserved for production. |
+| `tools/fleet-fence.py` | Declare which fleet nodes may be used and which are reserved for a shipped serve. |
 | `tools/forecast-bench.py` | Scorer for probabilistic forecasts -- the instrument the Timestral arm is gated on. |
 | `tools/forecast-fixtures.py` | Committed forecast fixtures for the Timestral probe (tools/forecast-bench.py). |
 | `tools/gate-37111-design.md` | `gate-37111.py` — design memo (W4 / `recipes/qwen4`) |
@@ -440,6 +457,8 @@ repository root unless the docstring says otherwise.
 | `tools/py-runtime-bench.py` | py-runtime-bench.py — how much of a serving loop is the interpreter? |
 | `tools/quality-battery.py` | Held-out quality battery for chat LLMs behind an OpenAI-compatible endpoint. |
 | `tools/qwen4-quality-eval.py` | W3 quality eval for the Qwen3.8-Flash-Next labquant export. |
+| `tools/recipe-census.json` | — |
+| `tools/recipe-census.py` | Generate or verify ``tools/recipe-census.json``. |
 | `tools/recipe-updates-accepted.json` | Recorded accepted recipe-updates findings (test fixture) |
 | `tools/recipe-updates.py` | Daily recipe-updates census: what about the shipped arms could move. |
 | `tools/refresh-sweep-accepted.json` | Recorded accepted refresh-sweep findings (test fixture) |
@@ -473,13 +492,16 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 |---|---|---|---|
 | `[server]` | `host` | `127.0.0.1` | Bind address of the HTTP/SSE daemon |
 | `[server]` | `port` | `8420` | Port of the daemon |
+| `[server]` | `health_cache_s` | `5.0` | Accepted but ignored; the background supervisor publishes a snapshot each tick and requests serve it (?fresh=1 forces a sweep) |
 | `[paths]` | `repo_dir` | required | Tracked recipe registry the factory works in |
 | `[paths]` | `state_dir` | `~/.local/share/autofactory` | Out-of-tree state: DB, workspaces, receipts, logs, sessions |
 | `[omp]` | `binary` | `omp` | omp executable the stage runner spawns |
 | `[omp]` | `default_model` | `@task` | Model when a stage/roles file pins none |
 | `[scheduler]` | `poll_interval_s` | `10.0` | Scheduler tick cadence |
 | `[scheduler]` | `fleet_probe_ttl_s` | `20.0` | How long a node probe stays fresh |
-| `[scheduler]` | `discovery_interval_s` | `21600.0` | Accepted but ignored; the hourly task drives discovery |
+| `[scheduler]` | `discovery_interval_s` | `21600.0` | Accepted but ignored; the nightly Discovery task drives discovery |
+| `[scheduler]` | `time_zone` | `America/Detroit` | IANA zone for fixed-hour schedules and the Scheduled page |
+| `[scheduler]` | `tasks` | ∅ | Per-task enabled/interval_s/at_hour layer; schedules.toml overrides it per key |
 | `[scheduler]` | `max_parallel_runs` | `4` | Production stage runs in flight |
 | `[scheduler]` | `pool_capacity` | `64` | Worker pool size and live-cap ceiling |
 | `[scheduler]` | `merge_lane_cap` | — | PRs preparing/merging at once |
@@ -506,7 +528,7 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[scheduler.intake]` | `per_tick` | `1` | Intake promotions per tick |
 | `[scheduler.intake]` | `per_day` | `8` | Intake promotions per day |
 | `[scheduler.intake]` | `max_in_flight` | `8` | Intake-promoted items in flight |
-| `[scheduler.intake]` | `kinds` | (model, runtime, combo, repin, maintenance) | Item kinds eligible for intake |
+| `[scheduler.intake]` | `kinds` | (model, runtime, combo) | Item kinds eligible for intake |
 | `[scheduler.intake]` | `min_age_s` | `3600.0` | Candidate age before intake |
 | `[scheduler.repin]` | `per_tick` | `0` | Re-pin promotions per tick |
 | `[scheduler.repin]` | `per_day` | `0` | Re-pin promotions per day |
@@ -544,6 +566,9 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[logs]` | `reconnect_max_s` | `15.0` | Backoff ceiling for reconnects |
 | `[logs]` | `heartbeat_s` | `60.0` | Keepalive interval |
 | `[gates]` | `auto_approve` | `asset_acquisition=True, failure_triage=True, license_unlock=True, post_fit=True, ship_or_retire=True` | Initial per-gate-type autonomy; gate-autonomy.json overrides |
+| `[gates]` | `technical_self_resolve` | `True` | Self-repair technical failures instead of opening an owner card |
+| `[gates]` | `technical_max_self_repairs` | `3` | Self-repairs per item before it parks with a reason |
+| `[gates]` | `technical_park_on_exhaustion` | `True` | Park at the repair bound instead of retrying forever |
 | `[resolver]` | `turn_cost_usd` | `5.0` | Fallback resolver turn cost ceiling (budget store wins) |
 | `[resolver]` | `turn_time_s` | `14400` | Fallback resolver turn wall-clock ceiling (budget store wins) |
 | `[resolver]` | `grace_s` | `900.0` | Silence before a case is checked |
@@ -559,6 +584,7 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[gc]` | `shipped_card_grace_s` | `10800.0` | Shipped-card retention |
 | `[gc]` | `reclaim_grace_hours` | `24.0` | Superseded artifact retention |
 | `[gc]` | `dry_run` | `False` | Report without deleting |
+| `[watch]` | `auto_repair` | `True` | Apply deterministic class repairs inside the watch timer |
 | `[watch]` | `shared_checkout_path` | `~/src/sparkrun-recipe-registry` | Shared clone the off-main detector reads |
 | `[watch]` | `boot_silence_s` | `150.0` | Boot silence that marks a child stalled |
 | `[watch]` | `absence_grace_s` | `900.0` | Never-seen run before the warning |
@@ -570,6 +596,10 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[repo_sync]` | `enabled` | `False` | Enable the repo_sync task |
 | `[repo_sync]` | `remote` | `origin` | Remote to fetch |
 | `[repo_sync]` | `branch` | `main` | Branch to fast-forward to |
+| `[registry_sync]` | `enabled` | `True` | Enable the registry_sync task (re-applied at start) |
+| `[registry_sync]` | `registries` | `["littlecedar"]` | Registry clones to keep current on each launch host |
+| `[registry_sync]` | `branch` | `main` | Branch the clones fast-forward to |
+| `[registry_sync]` | `interval_s` | `600` | Sync cadence at first seed (floor 60 s) |
 | `[cluster]` | `name` | required | Cluster name |
 | `[cluster]` | `ssh_user` | required | SSH user on every node |
 | `[cluster]` | `head_node_id` | required | Node id that is the head |

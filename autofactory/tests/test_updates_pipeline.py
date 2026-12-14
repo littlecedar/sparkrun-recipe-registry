@@ -39,8 +39,8 @@ def finding(key="k1", path="recipes/x/arm.yaml", kind="pin", severity="normal",
     return {
         "finding_id": finding_id or key,
         "key": key,
-        "check": "A",
-        "check_class": "A:container-newer-release",
+        "check": "B",
+        "check_class": "B:model-unresolvable",
         "recipe_path": path,
         "update_kind": kind,
         "severity": severity,
@@ -129,6 +129,32 @@ class LandingTests(unittest.TestCase):
         self.assertEqual(item.priority_tier, 30)
         self.assertEqual(item.estimate_h, 4.0)
         self.assertEqual(updates["expected_delta"], {"kind": "unknown"})
+
+    def test_container_drift_and_docs_changes_land_no_item(self):
+        drift = finding(key="k1")
+        drift["check"], drift["check_class"] = "A", "A:container-newer-release"
+        docs = finding(key="k2")
+        docs["check"], docs["check_class"] = "B", "B:model-stale-docs"
+        result = self._land([drift, docs])
+        self.assertEqual(result.landed, ())
+        self.assertEqual(
+            result.skip_reasons(), {"no trigger": 2}
+        )
+        self.assertEqual(self.db.list_items(), [])
+
+    def test_a_repair_finding_lands_a_triggered_repin(self):
+        result = self._land([finding(key="k3")])
+        item = self.db.get_item(result.landed[0])
+        self.assertEqual(item.kind.value, "repin")
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "repair")
+        self.assertEqual(item.spec["repin"]["trigger"]["ref"], "k3")
+
+    def test_a_lint_finding_still_lands_a_maintenance_item(self):
+        lint = finding(key="k4", kind="lint", observed="")
+        lint["check"], lint["check_class"] = "F", "F:non-american-spelling"
+        result = self._land([lint])
+        item = self.db.get_item(result.landed[0])
+        self.assertEqual(item.kind.value, "maintenance")
 
 
 class SweepTests(unittest.TestCase):

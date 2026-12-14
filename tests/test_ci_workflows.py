@@ -827,13 +827,15 @@ class RefreshSweep(unittest.TestCase):
             report.write_text(json.dumps({
                 "generated_at": "2026-10-22T06:09:42Z", "exit_code": 1, "gated": [{}] * 12,
                 "totals": {"recipes": 52, "model_pins": 59, "container_pins": 52,
-                           "build_inputs": 13, "accepted": 8},
+                           "build_inputs": 13, "accepted": 8, "report_only": 0},
             }), encoding="utf-8")
             out = subprocess.run([sys.executable, "-B", str(MARKER_SCRIPT), str(report)],
                                  capture_output=True, text=True)
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertTrue(out.stdout.startswith("pin-drift: 12 rows (8 accepted) | exit 1 |"),
-                            out.stdout)
+            self.assertTrue(
+                out.stdout.startswith("pin-drift: 12 gating rows (8 accepted, 0 report-only) | exit 1 |"),
+                out.stdout,
+            )
             # An unreadable report must still be a marker, not a failed step.
             broken = subprocess.run([sys.executable, "-B", str(MARKER_SCRIPT),
                                      str(Path(tmp) / "absent.json")],

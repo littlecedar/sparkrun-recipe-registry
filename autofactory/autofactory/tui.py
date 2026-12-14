@@ -55,6 +55,11 @@ TONE_STYLES = {
     "done": "dim",
 }
 WIDE_TERMINAL = 100
+# One tick drives every snapshot; an endpoint is fetched only when its own
+# interval is due, and a failure backs off only that endpoint.
+POLL_INTERVALS = {"items": 5.0, "health": 5.0, "limits": 10.0, "status": 15.0}
+TICK_SECONDS = 2.0
+QUEUE_STALE_SECONDS = 10.0
 VERDICT_STYLES = {
     "quiet": "green",
     "dead": "red",
@@ -233,6 +238,28 @@ def state_text(item: dict[str, Any]) -> Text:
     return Text(clean(human_status(status), 40), style=TONE_STYLES.get(tone, ""))
 
 
+def _evict_message(item: dict[str, Any], preview: dict[str, Any]) -> str:
+    """The confirmation text: exactly what the POST will do, from the preview."""
+    turn = preview.get("turn") or {}
+    cost_usd = float(turn.get("cost_usd") or 0.0)
+    minutes = max(int(turn.get("time_s") or 0), 0) // 60
+    hours, rest = divmod(minutes, 60)
+    case_id = clean(preview.get("case_id"), 60)
+    case_note = "folds into the open case" if preview.get("case_exists") else "new"
+    return (
+        f"Evict {clean(item.get('title'), 80)} to the resolver?\n"
+        f"{clean(human_track(item.get('track')), 40)} · "
+        f"{clean(human_stage(item.get('stage')), 40)} · "
+        f"{clean(human_status(item.get('status')), 40)}\n"
+        f"case: {case_id} ({case_note})\n"
+        f"resolver turn ceiling: ${cost_usd:.2f} and {hours}h{rest:02d}m per turn "
+        "(budget step resolver); iterates until verified, rejected, or a ceiling "
+        "opens an owner card\n"
+        "parks until the case's fix deploys, then requeues\n"
+        "undo: cancel the case card, then retry"
+    )
+
+
 class FactoryTui(App[None]):
     """The viewer: one queue screen, modal detail/log/limits/confirm screens."""
 
@@ -240,7 +267,7 @@ class FactoryTui(App[None]):
     BINDINGS = [Binding("q", "quit", "Quit")]
     CSS = """
     Screen { layout: vertical; }
-    #health { height: auto; padding: 0 1; }
+    #health { height: 1; text-overflow: ellipsis; padding: 0 1; }
     DataTable { height: 1fr; }
     #receipt-table { height: 10; }
     #receipt-state { height: auto; padding: 0 1; }
@@ -289,20 +316,26 @@ class FactoryTui(App[None]):
         self.health: dict[str, Any] = {}
         self.status: dict[str, Any] = {}
         self.limits: dict[str, Any] = {}
-        self.error_text = ""
+        # One error per endpoint: a health success must not hide a failed items
+        # poll. Insertion order is recency, so the last value is the newest.
+        self.errors: dict[str, str] = {}
         self.offline = False
-        self._failures = 0
-        self._next_poll = 0.0
+        self._unreachable: set[str] = set()
+        self._failures: dict[str, int] = {}
+        self._next_poll: dict[str, float] = {}
+        self._items_ok_at = time.monotonic()
         self._confirm_action: Callable[[], None] | None = None
+
+    @property
+    def error_text(self) -> str:
+        """The newest endpoint error; the header shows one line."""
+        return next(reversed(self.errors.values()), "")
 
     # ---- lifecycle ----
     def on_mount(self) -> None:
         self.push_screen(QueueScreen())
         self.refresh_all()
-        self.set_interval(5.0, self.refresh_items)
-        self.set_interval(5.0, self.refresh_health)
-        self.set_interval(15.0, self.refresh_status)
-        self.set_interval(10.0, self.refresh_limits)
+        self.set_interval(TICK_SECONDS, self._tick)
 
     # ---- cross-thread plumbing ----
     def _ui(self, callback: Callable[..., Any], *args: Any) -> None:
@@ -312,56 +345,62 @@ class FactoryTui(App[None]):
         except RuntimeError:
             pass
 
-    def _poll_allowed(self) -> bool:
-        return time.monotonic() >= self._next_poll
+    def _tick(self) -> None:
+        """Fetch what is due; do nothing while a modal covers the queue."""
+        if self.screen is not self._queue_screen():
+            return
+        for group, interval in POLL_INTERVALS.items():
+            if time.monotonic() >= self._next_poll.get(group, 0.0):
+                self.refresh_group(group)
 
     # ---- snapshots and errors ----
     def refresh_all(self) -> None:
-        self._next_poll = 0.0
-        self.refresh_items()
-        self.refresh_health()
-        self.refresh_status()
-        self.refresh_limits()
+        for group in POLL_INTERVALS:
+            self.refresh_group(group)
+
+    def refresh_group(self, group: str) -> None:
+        self._next_poll[group] = time.monotonic() + POLL_INTERVALS[group]
+        getattr(self, f"fetch_{group}")()
 
     def refresh_items(self) -> None:
-        if self._poll_allowed():
-            self.fetch_items()
+        self.refresh_group("items")
 
     def refresh_health(self) -> None:
-        if self._poll_allowed():
-            self.fetch_health()
+        self.refresh_group("health")
 
     def refresh_status(self) -> None:
-        if self._poll_allowed():
-            self.fetch_status()
+        self.refresh_group("status")
 
     def refresh_limits(self) -> None:
-        if self._poll_allowed():
-            self.fetch_limits()
+        self.refresh_group("limits")
 
-    def _succeed(self) -> None:
-        self._failures = 0
-        self._next_poll = 0.0
-        if self.error_text:
-            self.error_text = ""
-            self.offline = False
-            self._refresh_chrome()
-
-    def _fail(self, exc: CLIError) -> None:
-        self._failures += 1
-        if exc.status is None:
-            self.offline = True
-            self._next_poll = time.monotonic() + min(
-                30.0, 5.0 * float(2 ** min(self._failures - 1, 3))
-            )
-            self.error_text = f"Cannot reach autofactoryd at {self.client.base_url}"
-        else:
-            self.offline = False
-            self.error_text = f"Error: {clean(exc.detail or str(exc), 300)}"
+    def _succeed(self, group: str) -> None:
+        self.errors.pop(group, None)
+        self._unreachable.discard(group)
+        self._failures.pop(group, None)
+        self.offline = bool(self._unreachable)
+        if group == "items":
+            self._items_ok_at = time.monotonic()
         self._refresh_chrome()
-        screen = self._queue_screen()
-        if screen is not None:
-            screen.render_queue()
+
+    def _fail(self, group: str, exc: CLIError) -> None:
+        if exc.status is None:
+            message = f"Cannot reach autofactoryd at {self.client.base_url}"
+            self._unreachable.add(group)
+        else:
+            message = f"Error: {clean(exc.detail or str(exc), 300)}"
+            self._unreachable.discard(group)
+        # Re-insert so the header shows the newest failure, and back off only
+        # this endpoint: a broken limits route must not silence the queue.
+        self.errors.pop(group, None)
+        self.errors[group] = message
+        self.offline = bool(self._unreachable)
+        failures = self._failures.get(group, 0) + 1
+        self._failures[group] = failures
+        self._next_poll[group] = time.monotonic() + min(
+            30.0, 5.0 * float(2 ** min(failures - 1, 3))
+        )
+        self._refresh_chrome()
 
     def _refresh_chrome(self) -> None:
         screen = self._queue_screen()
@@ -405,9 +444,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/items")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "items", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "items")
         self._ui(self._apply_items, payload)
 
     @work(thread=True, exclusive=True, group="health")
@@ -415,9 +454,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/health")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "health", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "health")
         self._ui(self._apply_health, payload)
 
     @work(thread=True, exclusive=True, group="status")
@@ -425,9 +464,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/status")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "status", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "status")
         self._ui(self._apply_status, payload)
 
     @work(thread=True, exclusive=True, group="limits")
@@ -435,9 +474,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/scheduler/limits")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "limits", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "limits")
         self._ui(self._apply_limits, payload)
 
     @work(thread=True, exclusive=True, group="autonomy")
@@ -445,9 +484,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/gates/autonomy")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "autonomy", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "autonomy")
         self._ui(self._push_autonomy, payload)
 
     def _push_autonomy(self, payload: dict[str, Any]) -> None:
@@ -476,9 +515,9 @@ class FactoryTui(App[None]):
                 body=body,
             )
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "autonomy", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "autonomy")
         self._ui(self._push_autonomy, payload)
 
     # ---- workers: detail, log, controls ----
@@ -487,9 +526,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", f"/api/items/{quote(item_id, safe='')}")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "detail", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "detail")
         self._ui(self._push_detail, payload)
 
     def _push_detail(self, payload: dict[str, Any]) -> None:
@@ -502,14 +541,72 @@ class FactoryTui(App[None]):
     def open_detail(self, item_id: str) -> None:
         self.fetch_detail(item_id)
 
+    def begin_evict(self, item_id: str) -> None:
+        self.fetch_evict_preview(item_id)
+
+    @work(thread=True, exclusive=True, group="evict")
+    def fetch_evict_preview(self, item_id: str) -> None:
+        try:
+            payload = self.client.request(
+                "GET", f"/api/items/{quote(item_id, safe='')}/evict"
+            )
+        except CLIError as exc:
+            self._ui(self._fail, "evict", exc)
+            return
+        self._ui(self._succeed, "evict")
+        self._ui(self._ask_evict, payload)
+
+    def _ask_evict(self, payload: dict[str, Any]) -> None:
+        preview = payload.get("preview") or {}
+        item = payload.get("item") or {}
+        if not preview.get("allowed"):
+            self._pop_detail()
+            self._note(str(preview.get("reason") or "the resolver refused this eviction"))
+            return
+        item_id = str(item.get("id") or "")
+        self.ask(
+            _evict_message(item, preview), lambda: self.send_evict(item_id)
+        )
+
+    @work(thread=True, exclusive=True, group="evict")
+    def send_evict(self, item_id: str) -> None:
+        try:
+            payload = self.client.request(
+                "POST",
+                f"/api/items/{quote(item_id, safe='')}/evict",
+                body={"actor": "tui", "reason": "evicted from the item detail pane"},
+            )
+        except CLIError as exc:
+            self._ui(self._fail, "evict", exc)
+            self._ui(self._pop_detail)
+            return
+        self._ui(self._succeed, "evict")
+        self._ui(self._evicted, payload)
+
+    def _evicted(self, payload: dict[str, Any]) -> None:
+        self._pop_detail()
+        item = payload.get("item") or {}
+        case = payload.get("case") or {}
+        self._note(
+            f"evicted {clean(item.get('title'), 60)} → {clean(case.get('id'), 40)}"
+        )
+        self.refresh_all()
+
+    def _pop_detail(self) -> None:
+        """Dismiss the detail pane: the row it describes just changed."""
+        for screen in reversed(self.screen_stack):
+            if isinstance(screen, DetailScreen):
+                screen.dismiss()
+                return
+
     @work(thread=True, exclusive=True, group="open-log")
     def fetch_run_for_log(self, item_id: str) -> None:
         try:
             payload = self.client.request("GET", f"/api/items/{quote(item_id, safe='')}")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "open-log", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "open-log")
         runs = list(payload.get("stage_runs") or [])
         if not runs:
             self._ui(self._note, "No stage run yet for this item.")
@@ -524,7 +621,8 @@ class FactoryTui(App[None]):
         self.fetch_run_for_log(item_id)
 
     def _note(self, message: str) -> None:
-        self.error_text = ""
+        self.errors.clear()
+        self._unreachable.clear()
         self.offline = False
         screen = self._queue_screen()
         if screen is not None:
@@ -566,9 +664,9 @@ class FactoryTui(App[None]):
         try:
             payload = self.client.request("GET", "/api/status")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "status", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "status")
         self._ui(self._apply_status, payload)
         self._ui(self._confirm_pause, bool(payload.get("scheduler_paused")))
 
@@ -594,15 +692,15 @@ class FactoryTui(App[None]):
             try:
                 token = mint_resume_intent(self.db_path, actor="tui", source="tui")
             except Exception as exc:  # noqa: BLE001 - a failed mint must show on the error bar
-                self._ui(self._fail, CLIError(f"cannot mint a resume intent: {exc}"))
+                self._ui(self._fail, "control", CLIError(f"cannot mint a resume intent: {exc}"))
                 return
             body = {"intent": token, "reason": "queue viewer"}
         try:
             self.client.request("POST", path, body=body)
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "control", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "control")
         self._ui(self.refresh_status)
         self._ui(self.refresh_health)
 
@@ -617,9 +715,9 @@ class FactoryTui(App[None]):
         try:
             report = self.client.request("GET", "/api/budget")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "budget", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "budget")
         self._ui(self._push_budget, report)
 
     def _push_budget(self, report: dict[str, Any]) -> None:
@@ -647,7 +745,7 @@ class FactoryTui(App[None]):
         except CLIError as exc:
             self._ui(sink, None, exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "budget")
         self._ui(sink, report, None)
 
     @work(thread=True, exclusive=True, group="control")
@@ -655,9 +753,9 @@ class FactoryTui(App[None]):
         try:
             report = self.client.request("GET", "/api/scheduler/limits")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "limits", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "limits")
         self._ui(self._apply_limits, report)
         self._ui(self._push_limits, report)
 
@@ -678,7 +776,7 @@ class FactoryTui(App[None]):
         except CLIError as exc:
             self._ui(sink, None, exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "limits")
         self._ui(self._apply_limits, report)
         self._ui(sink, report, None)
 
@@ -690,9 +788,9 @@ class FactoryTui(App[None]):
         try:
             report = self.client.request("GET", "/api/roles")
         except CLIError as exc:
-            self._ui(self._fail, exc)
+            self._ui(self._fail, "roles", exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "roles")
         self._ui(self._push_roles, report)
 
     def _push_roles(self, report: dict[str, Any]) -> None:
@@ -720,7 +818,7 @@ class FactoryTui(App[None]):
         except CLIError as exc:
             self._ui(sink, None, exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "roles")
         self._ui(sink, report, None)
 
     @work(thread=True, exclusive=True, group="roles-refresh")
@@ -733,7 +831,7 @@ class FactoryTui(App[None]):
         except CLIError as exc:
             self._ui(sink, None, exc)
             return
-        self._ui(self._succeed)
+        self._ui(self._succeed, "roles")
         self._ui(sink, report, None)
 
     # ---- confirmations ----
@@ -763,8 +861,9 @@ class QueueScreen(Screen[None]):
 
     def __init__(self) -> None:
         super().__init__()
-        self.row_items: dict[int, str] = {}
+        self.row_keys: list[str] = []
         self._wide: bool | None = None
+        self._resumed = False
         self.note = ""
 
     def compose(self) -> ComposeResult:
@@ -783,7 +882,18 @@ class QueueScreen(Screen[None]):
     # ---- rendering ----
     def current_item_id(self) -> str:
         table = self.query_one(DataTable)
-        return self.row_items.get(table.cursor_row, "")
+        row = table.cursor_row
+        if 0 <= row < len(self.row_keys):
+            return self._item_id(self.row_keys[row])
+        return ""
+
+    @staticmethod
+    def _item_id(key: str) -> str:
+        return key[len("item:") :] if key.startswith("item:") else ""
+
+    def _columns(self) -> tuple[str, ...]:
+        wide = ("state", "stage", "title", "age", "nodes", "tries")
+        return wide if self._wide else wide[:4]
 
     def _ensure_columns(self, wide: bool) -> None:
         if wide == self._wide:
@@ -791,13 +901,42 @@ class QueueScreen(Screen[None]):
         self._wide = wide
         table = self.query_one(DataTable)
         table.clear(columns=True)
+        # The cleared table lost every keyed row; the next render must rebuild.
+        self.row_keys = []
         table.add_column("State", key="state")
         table.add_column("Stage", key="stage")
         table.add_column("Title", key="title")
-        table.add_column("Age", key="age")
+        table.add_column("Age", key="age", width=7)
         if wide:
-            table.add_column("Nodes", key="nodes")
-            table.add_column("Tries", key="tries")
+            table.add_column("Nodes", key="nodes", width=5)
+            table.add_column("Tries", key="tries", width=5)
+
+    def _plan(self, items: list[dict[str, Any]]) -> list[tuple[str, list[Text]]]:
+        """One (row key, cells) pair per drawn row, in drawing order."""
+        rows: list[tuple[str, list[Text]]] = []
+        for label, group in group_items(items):
+            group_cells = [
+                Text(f"{label} ({len(group)})", style="bold"),
+                Text(""),
+                Text(""),
+                Text(""),
+            ]
+            if self._wide:
+                group_cells += [Text(""), Text("")]
+            rows.append((f"group:{label}", group_cells))
+            for item in group:
+                title = clean(display_support_title(str(item.get("title") or "")), 80)
+                cells = [
+                    state_text(item),
+                    Text(clean(human_stage(item.get("stage")), 40)),
+                    Text(title),
+                    Text(age_text(item.get("created_at"))),
+                ]
+                if self._wide:
+                    cells.append(Text(str(item.get("node_cost") or 1)))
+                    cells.append(Text(str(int(item.get("retry_count") or 0))))
+                rows.append((f"item:{item.get('id')}", cells))
+        return rows
 
     def render_queue(self) -> None:
         # A snapshot can land while this screen is on the stack but before its
@@ -810,44 +949,33 @@ class QueueScreen(Screen[None]):
         app = self.app
         self._ensure_columns(app.size.width >= WIDE_TERMINAL)
         table = self.query_one(DataTable)
-        current = self.current_item_id()
+        rows = self._plan(app.items)
+        keys = [key for key, _ in rows]
+        columns = self._columns()
+        if keys == self.row_keys:
+            # Same rows in the same order: repaint only the cells that changed.
+            # update_cell touches neither the cursor nor the scroll offset.
+            for key, cells in rows:
+                for column, cell in zip(columns, cells):
+                    if table.get_cell(key, column) != cell:
+                        table.update_cell(key, column, cell)
+            return
+        cursor_row = table.cursor_row
+        cursor_key = self.row_keys[cursor_row] if 0 <= cursor_row < len(self.row_keys) else ""
+        top = int(table.scroll_y)
+        top_key = self.row_keys[top] if 0 <= top < len(self.row_keys) else ""
         table.clear()
-        self.row_items = {}
-        row = 0
-        for label, group in group_items(app.items):
-            group_cells = [
-                Text(f"{label} ({len(group)})", style="bold"),
-                Text(""),
-                Text(""),
-                Text(""),
-            ]
-            if self._wide:
-                group_cells += [Text(""), Text("")]
-            table.add_row(*group_cells)
-            self.row_items[row] = ""
-            row += 1
-            for item in group:
-                title = clean(display_support_title(str(item.get("title") or "")), 80)
-                cells = [
-                    state_text(item),
-                    Text(clean(human_stage(item.get("stage")), 40)),
-                    Text(title),
-                    Text(age_text(item.get("created_at"))),
-                ]
-                if self._wide:
-                    cells.append(Text(str(item.get("node_cost") or 1)))
-                    cells.append(Text(str(int(item.get("retry_count") or 0))))
-                table.add_row(*cells, key=f"item:{item.get('id')}")
-                self.row_items[row] = str(item.get("id") or "")
-                row += 1
-        target = next(
-            (index for index, item_id in self.row_items.items() if current and item_id == current),
-            None,
-        )
-        if target is not None:
-            table.move_cursor(row=target)
-        elif table.row_count:
-            table.move_cursor(row=min(table.cursor_row, table.row_count - 1))
+        self.row_keys = keys
+        for key, cells in rows:
+            table.add_row(*cells, key=key)
+        if not rows:
+            return
+        target = keys.index(cursor_key) if cursor_key in keys else min(cursor_row, len(rows) - 1)
+        # scroll=False: the cursor watcher still scrolls it into view, so the
+        # previously top row is restored after the refresh, below.
+        table.move_cursor(row=target, scroll=False)
+        top_row = keys.index(top_key) if top_key in keys else min(top, len(rows) - 1)
+        table.call_after_refresh(table.scroll_to, y=top_row, animate=False)
 
     def header_text(self) -> Text:
         app = self.app
@@ -870,6 +998,9 @@ class QueueScreen(Screen[None]):
             text.append(f" · {int(counts.get('awaiting_approval') or 0)} need you")
             if status.get("pipeline_ready") is False:
                 text.append(" · pipeline not ready", style="yellow")
+        stale = time.monotonic() - app._items_ok_at
+        if stale > QUEUE_STALE_SECONDS:
+            text.append(f" · queue stale {int(stale)}s", style="yellow")
         banner = clean((app.health or {}).get("banner") or "", 200)
         if banner:
             text.append(f" · {banner}", style="yellow")
@@ -930,14 +1061,25 @@ class QueueScreen(Screen[None]):
         self.note = ""
         self.app.push_screen(ReceiptScreen(self.app.receipt_roots))
 
+    def on_screen_resume(self) -> None:
+        # Ticks are suspended while a modal covers the queue; returning takes a
+        # fresh snapshot. The first resume lands right after on_mount's fetch.
+        if self._resumed:
+            self.app.refresh_all()
+        self._resumed = True
+
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        item_id = self.row_items.get(event.cursor_row, "")
-        if item_id:
-            self.app.open_detail(item_id)
+        if 0 <= event.cursor_row < len(self.row_keys):
+            item_id = self._item_id(self.row_keys[event.cursor_row])
+            if item_id:
+                self.app.open_detail(item_id)
 
 
 class DetailScreen(ModalScreen[None]):
-    BINDINGS = [Binding("escape", "close", "Close")]
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("e", "evict", "Evict to resolver"),
+    ]
 
     def __init__(
         self,
@@ -962,6 +1104,11 @@ class DetailScreen(ModalScreen[None]):
 
     def action_close(self) -> None:
         self.dismiss()
+
+    def action_evict(self) -> None:
+        item_id = str((self.payload.get("item") or {}).get("id") or "")
+        if item_id:
+            self.app.begin_evict(item_id)
 
     def _decision_block(
         self, gate: dict[str, Any], rows: list[dict[str, str]], text: Text
@@ -1091,6 +1238,7 @@ class LogScreen(Screen[None]):
         self._pinned_by_user = False
         self._generation = 0
         self._pending = False
+        self._poll_started: float | None = None
         self._timer: Any = None
         self._error = ""
 
@@ -1137,6 +1285,12 @@ class LogScreen(Screen[None]):
             )
         if self._error:
             text.append(" · " + self._error, style="bold red")
+        # A read in flight over 2s means the pane is stale; say so instead of
+        # letting it sit there looking current.
+        if self._pending and self._poll_started is not None:
+            age = time.monotonic() - self._poll_started
+            if age >= 2.0:
+                text.append(f" · poll {int(age)}s", style="yellow")
         return text
 
     def _following(self) -> bool:
@@ -1156,11 +1310,17 @@ class LogScreen(Screen[None]):
 
     def poll(self) -> None:
         if self._pending:
+            if (
+                self._poll_started is not None
+                and time.monotonic() - self._poll_started >= 2.0
+            ):
+                self._update_head()
             return
         run_id = str(self.run.get("id") or "")
         if not run_id:
             return
         self._pending = True
+        self._poll_started = time.monotonic()
         self._generation += 1
         self.app.load_log(
             run_id,
@@ -1178,6 +1338,7 @@ class LogScreen(Screen[None]):
         generation: int,
     ) -> None:
         self._pending = False
+        self._poll_started = None
         if generation != self._generation or not self.is_attached:
             return
         log = self.query_one(RichLog)
@@ -1266,6 +1427,7 @@ class LogScreen(Screen[None]):
         # Abandon any in-flight read of the previous source; its reply is stale.
         self._generation += 1
         self._pending = False
+        self._poll_started = None
         if self.is_attached:
             self.query_one(RichLog).clear()
             self._update_head()

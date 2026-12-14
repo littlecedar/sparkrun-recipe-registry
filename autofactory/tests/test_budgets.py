@@ -64,7 +64,12 @@ class SeedTests(unittest.TestCase):
         )
         self.assertEqual(
             document["levels"]["watch"],
-            {"timeout_s": 900, "budget_usd": 0.25, "pass_budget_usd": 1.0},
+            {
+                "timeout_s": 900,
+                "task_timeout_s": 960,
+                "budget_usd": 0.25,
+                "pass_budget_usd": 1.0,
+            },
         )
         self.assertIsNone(document["total_usd"])
 
@@ -114,6 +119,100 @@ class SeedTests(unittest.TestCase):
             again = BudgetStore(path, cfg=cfg).report()
             self.assertEqual(again["document"]["levels"]["step"]["authoring"]["max_cost_usd"], 2.0)
             self.assertEqual(again["document"]["levels"]["factory"]["allowed_h"], 12.0)
+
+
+class WatchTaskTimeoutTests(unittest.TestCase):
+    """The watch row's enforced limit is budget-owned and outlives the pass."""
+
+    def test_the_seed_sets_the_task_timeout_above_the_pass_limit(self) -> None:
+        document = seed_document(_cfg(), None)
+        watch = document["levels"]["watch"]
+        self.assertEqual((watch["timeout_s"], watch["task_timeout_s"]), (900, 960))
+
+    def test_a_task_timeout_below_the_pass_plus_the_margin_is_refused(self) -> None:
+        document = seed_document(_cfg(), None)
+        levels = {
+            **document["levels"],
+            "watch": {**document["levels"]["watch"], "task_timeout_s": 930},
+        }
+        with self.assertRaisesRegex(BudgetsError, "task_timeout_s"):
+            parse_budgets({**document, "levels": levels})
+
+    def test_the_document_round_trips_through_the_one_write_route(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BudgetStore(Path(tmp) / "budget.json", cfg=_cfg())
+            fields = {
+                row["field"]: row["value"]
+                for section in budgetpage.rows(store.report())
+                for row in section["rows"]
+                if row["field"]
+            }
+            fields["watch.task_timeout_s"] = "1200"
+            store.update(budgetpage.document(fields), actor="test")
+            self.assertEqual(store.resolve_watch()["task_timeout_s"]["value"], 1200)
+            # A pass limit raised past the stored task timeout is refused.
+            fields["watch.task_timeout_s"] = "930"
+            with self.assertRaisesRegex(BudgetsError, "task_timeout_s"):
+                store.update(budgetpage.document(fields), actor="test")
+
+    def test_the_rows_show_each_scheduled_task_timeout_and_its_cost(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BudgetStore(Path(tmp) / "budget.json", cfg=_cfg())
+            report = store.report()
+            report["scheduled"] = [
+                {"name": "watch", "title": "Headless board watch", "timeout_s": 960},
+                {
+                    "name": "deploy-check",
+                    "title": "Deployed code matches origin/main",
+                    "timeout_s": 120,
+                },
+            ]
+            sections = {row["key"]: row for row in budgetpage.rows(report)}
+            tasks = {
+                row["label"]: row for row in sections["per-task"]["rows"]
+            }
+            watch = tasks["Headless board watch — task timeout (s)"]
+            self.assertEqual(watch["field"], "watch.task_timeout_s")
+            self.assertEqual(watch["value"], "960")
+            self.assertEqual(watch["effective"], "960")
+            self.assertIn("Cost equivalent", watch["note"])
+            self.assertIn("0 nodes", watch["note"])
+            other = tasks["Deployed code matches origin/main — task timeout (s)"]
+            self.assertEqual(other["field"], "")
+            self.assertEqual(other["effective"], "120")
+            # A report without scheduled rows has no per-task section at all.
+            self.assertNotIn(
+                "per-task", {row["key"] for row in budgetpage.rows(store.report())}
+            )
+
+
+class RetestBudgetTests(unittest.TestCase):
+    def test_the_shipped_row_is_one_and_the_accessor_names_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BudgetStore(Path(tmp) / "budget.json", cfg=_cfg())
+            self.assertEqual(
+                store.retest_allowance(),
+                {"value": 1, "source": "levels.retest.per_item"},
+            )
+            rows = {
+                row["field"]: row
+                for section in budgetpage.rows(store.report())
+                for row in section["rows"]
+            }
+            self.assertEqual(rows["retest.per_item"]["effective"], "1")
+            store.update(budgetpage.document({"retest.per_item": "2"}), actor="test")
+            self.assertEqual(store.retest_allowance()["value"], 2)
+            store.update(budgetpage.document({"retest.per_item": "0"}), actor="test")
+            self.assertEqual(store.retest_allowance()["value"], 0)
+            self.assertEqual(store.document()["levels"]["retest"]["per_item"], 0)
+
+    def test_a_negative_or_non_integer_row_is_refused(self) -> None:
+        with self.assertRaises(BudgetsError):
+            parse_budgets({"levels": {"retest": {"per_item": -1}}})
+        with self.assertRaises(BudgetsError):
+            parse_budgets({"levels": {"retest": {"per_item": 1.5}}})
+        with self.assertRaises(BudgetsError):
+            parse_budgets({"levels": {"retest": {"other": 1}}})
 
 
 class ParseTests(unittest.TestCase):

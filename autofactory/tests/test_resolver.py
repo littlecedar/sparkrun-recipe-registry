@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from autofactory import health, resolver
+from autofactory import gates, health, resolver
 from autofactory.autonomy import AutonomyStore
 from autofactory.config import (
     GitHubConfig,
@@ -259,14 +259,18 @@ class ResolverTests(unittest.TestCase):
         tier_item = self._affected()
         from autofactory import gates as gates_mod
 
-        gates_mod.open_technical_escalation(
-            self.db,
+        # A legacy tier-3 technical card: no new code path opens one, but the
+        # resolver still has to recognise the rows already on disk.
+        self.db.open_gate(
             tier_item.id,
             GateType.FAILURE_TRIAGE,
             "technical escalation",
-            agent_reason="exhausted",
-            question="Retry or retire?",
-            options=["retry", "retire"],
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "escalated", "tier": 3},
+                "agent_reason": "exhausted",
+                "question": "Retry or retire?",
+            },
             actor="test",
         )
         stuck = self.db.create_item(
@@ -354,7 +358,7 @@ class ResolverTests(unittest.TestCase):
     def _case(self, *, key: str = "sig:backlog:ValueError:boom"):
         item = self._affected()
         case_item = resolver.ensure_case(
-            self.db, self._candidate(item, key), cfg=self.cfg, actor="test"
+            self.db, self._candidate(item, key), repo_dir=self.cfg.app.paths.repo_dir, actor="test"
         )
         assert case_item is not None
         return item, case_item
@@ -717,6 +721,33 @@ class ResolverTests(unittest.TestCase):
         branches = _git(self.bare, "branch", "--list")
         self.assertNotIn("autofactory/", branches)
 
+    def test_apply_composes_a_six_section_pr_body(self) -> None:
+        affected, case_item, _patch = self._prepared_case()
+        published = SimpleNamespace(
+            branch=f"autofactory/{case_item.id}",
+            commit_sha="0" * 40,
+            pr_url="https://github.com/example/repo/pull/7",
+            created=True,
+            title="Resolver",
+        )
+        with mock.patch(
+            "autofactory.workspace.IsolatedWorkspace.open_or_update_pr",
+            return_value=published,
+        ) as opener:
+            saved = resolver.apply_case(self.db, self.cfg, case_item, actor="test")
+        self.assertEqual(resolver.case_spec(saved)["state"], "applied")
+        body = opener.call_args.kwargs["body"]
+        for heading in (
+            "## What and why",
+            "## Mechanism",
+            "## Verification",
+            "## Risk and rollback",
+            "## Not covered",
+            "## Checklist",
+        ):
+            self.assertIn(heading, body)
+        self.assertIn("- [x]", body)
+
     # 4. A tampered patch after review starts a new iteration; never applied.
     def test_tampered_patch_starts_a_new_iteration(self) -> None:
         affected, case_item, patch = self._prepared_case()
@@ -899,11 +930,201 @@ class ResolverTests(unittest.TestCase):
         self.assertFalse(self.db.list_gates(item_id=case_item.id))
         self.assertEqual(len(omp.review_calls), 2)
 
+    def _defer_gate_to_case(self, item, case_item):
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "the flux capacitor is gone",
+            details={
+                "support_class": "technical",
+                "question": "what next?",
+                "agent_handling": {
+                    "state": "waiting",
+                    "tier": 2,
+                    "support_item_id": case_item.id,
+                },
+            },
+            pause_item=False,
+        )
+        return self.db.defer_gate(gate.id, actor="test")
+
+    # 6b. Only the resolver's own no-fix verdict retires the affected work.
+    def test_no_fix_outcome_retires_with_verdict(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        gate = self._defer_gate_to_case(affected, case_item)
+        verdict = "the arm was retired upstream; no change in this repository clears it"
+        omp = FakeOmp(
+            [
+                {
+                    "recommendation": "no_fix",
+                    "reason": verdict,
+                    "base_sha": self.base,
+                    "anomaly_key": key,
+                }
+            ],
+            [],
+        )
+        result = resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(omp.review_calls, [])
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "not_fixable")
+        self.assertEqual(case["no_fix_reason"], verdict)
+        # The turn records the verdict; only the sweep retires.
+        self.assertIsNot(self.db.get_item(affected.id).status, ItemStatus.RETIRED)
+
+        report = resolver.sweep(self.db, self.cfg, {})
+        self.assertIn(case_item.id, report["no_fix"])
+        retired = self.db.get_item(affected.id)
+        self.assertIs(retired.status, ItemStatus.RETIRED)
+        self.assertEqual(self.db.get_item(case_item.id).stage, Stage.RETIRED)
+        rejected = self.db.get_gate(gate.id)
+        self.assertIs(rejected.status, GateStatus.REJECTED)
+        self.assertIn("not fixable:", rejected.decision_note)
+        self.assertIn(verdict, rejected.decision_note)
+        events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=case_item.id)
+            if event.event_type == "resolver.no_fix"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["reason"], verdict)
+        self.assertEqual(events[0].payload["affected"], [affected.id])
+
+    def test_no_fix_without_a_reason_never_retires(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [{"recommendation": "no_fix", "base_sha": self.base, "anomaly_key": key}],
+            [],
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "iterating")
+        self.assertEqual(case["iterations"][-1]["resolver_outcome"], "invalid_no_fix")
+        self.assertIsNot(self.db.get_item(affected.id).status, ItemStatus.RETIRED)
+
+    # 6c. An owner rejection is not a no-fix verdict: the case reopens with the note.
+    def test_owner_rejected_fix_reopens_case_with_note(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)],
+            [review_payload(verdict="agree")],
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "awaiting_approval")
+        gate = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)[0]
+        tech_gate = self._defer_gate_to_case(affected, case_item)
+        note = "this rewrites a shipped fixture; fix the instrument instead"
+        self.db.resolve_gate(
+            gate.id,
+            GateStatus.REJECTED,
+            actor="operator",
+            note=note,
+            next_item_status=ItemStatus.BLOCKED,
+        )
+        report = resolver.sweep(self.db, self.cfg, {})
+        self.assertIn(case_item.id, report["rejected"])
+        self.assertIsNot(self.db.get_item(affected.id).status, ItemStatus.RETIRED)
+        self.assertEqual(self.db.get_item(case_item.id).stage, Stage.RETIRED)
+        reopened = [
+            item
+            for item in self.db.list_items(track=Track.SUPPORT)
+            if item.id != case_item.id
+            and str(resolver.case_spec(item).get("key") or "") == key
+        ]
+        self.assertEqual(len(reopened), 1)
+        new_case = reopened[0]
+        self.assertNotEqual(new_case.id, case_item.id)
+        case = resolver.case_spec(new_case)
+        self.assertEqual(case["evidence"][0]["rejection_note"], note)
+        self.assertEqual(case["evidence"][0]["prior_case"], case_item.id)
+        handoffs = [
+            gate
+            for gate in self.db.list_gates(item_id=affected.id)
+            if gate.status is GateStatus.DEFERRED
+        ]
+        self.assertEqual(len(handoffs), 1)
+        self.assertEqual(gates.support_item_id(handoffs[0]), new_case.id)
+        self.assertIs(self.db.get_gate(tech_gate.id).status, GateStatus.REJECTED)
+        events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=affected.id)
+            if event.event_type == "resolver.reopened_after_rejection"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["prior_case"], case_item.id)
+        self.assertEqual(events[0].payload["case_item_id"], new_case.id)
+
+    # 6d. Negative control: a fixable case never retires the affected work.
+    def test_fixable_item_never_retires(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)],
+            [review_payload(verdict="agree")],
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        gate = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)[0]
+        self.db.resolve_gate(
+            gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            next_item_status=ItemStatus.BLOCKED,
+        )
+        report = resolver.sweep(self.db, self.cfg, {}, actor="resolver", autonomy=AutonomyStore(None))
+        self.assertIn(case_item.id, report["applied"])
+        refreshed = self.db.get_item(affected.id)
+        self.assertIsNot(refreshed.status, ItemStatus.RETIRED)
+        self.assertNotIn(refreshed.stage, {Stage.RETIRED, Stage.DONE})
+        self.assertFalse(
+            [
+                event
+                for event in self.db.list_events(entity_type="item", entity_id=affected.id)
+                if event.event_type == "resolver.no_fix"
+            ]
+        )
+
     # 7. Dedup, family merge, wrong-diagnosis successor with a cited predecessor.
     def test_dedup_and_family_merge(self) -> None:
         affected, case_item = self._case()
         again = resolver.ensure_case(
-            self.db, self._candidate(affected), cfg=self.cfg, actor="test"
+            self.db, self._candidate(affected), repo_dir=self.cfg.app.paths.repo_dir, actor="test"
         )
         self.assertEqual(again.id, case_item.id)
         other = self.db.create_item(
@@ -915,7 +1136,7 @@ class ResolverTests(unittest.TestCase):
         merged = resolver.ensure_case(
             self.db,
             self._candidate(other, key="sig:backlog:ValueError:other"),
-            cfg=self.cfg,
+            repo_dir=self.cfg.app.paths.repo_dir,
             actor="test",
         )
         self.assertEqual(merged.id, case_item.id)
@@ -935,7 +1156,7 @@ class ResolverTests(unittest.TestCase):
             actor="test",
         )
         successor = resolver.ensure_case(
-            self.db, self._candidate(affected), cfg=self.cfg, actor="test"
+            self.db, self._candidate(affected), repo_dir=self.cfg.app.paths.repo_dir, actor="test"
         )
         self.assertEqual(successor.id, f"{case_item.id}-r1")
         successor_case = resolver.case_spec(successor)
@@ -956,7 +1177,7 @@ class ResolverTests(unittest.TestCase):
             actor="test",
         )
         self.assertIsNone(
-            resolver.ensure_case(self.db, self._candidate(affected), cfg=self.cfg, actor="test")
+            resolver.ensure_case(self.db, self._candidate(affected), repo_dir=self.cfg.app.paths.repo_dir, actor="test")
         )
 
     # 8. Board renders the case blocks and the iteration history.
@@ -986,10 +1207,14 @@ class ResolverTests(unittest.TestCase):
         )
         resolver._save(self.db, case_item, case, actor="test")
         item = self.db.get_item(case_item.id).to_dict()
-        card = cards.item_card(item)
+        card = cards.item_card(item, refs={"items": {affected.id: "Affected work"}, "gates": {}})
         labels = [row["label"] for row in card["fields"]]
-        self.assertIn("Case", labels)
+        self.assertNotIn("Case", labels)
+        self.assertIn("Anomaly", labels)
         self.assertIn("Patch sha", labels)
+        anomaly = next(row["value"] for row in card["fields"] if row["label"] == "Anomaly")
+        self.assertEqual(anomaly, "Resolver case for Affected work: repeated backlog failures")
+        self.assertNotIn(case["key"], anomaly)
         summary = {row["label"]: row.get("text") for row in card["summary"]}
         self.assertIn("Symptom", summary)
         self.assertIn("Reviewer verdict", summary)
@@ -1016,9 +1241,75 @@ class ResolverTests(unittest.TestCase):
         card = cards.technical_escalation_card(
             gate, "Affected work", {"failure": {"class": "ValueError"}}
         )
-        text = json.dumps(card["summary"])
-        self.assertIn("Iteration 1", text)
-        self.assertIn("Exhausted turn ceiling", text)
+        summary = json.dumps(card["summary"])
+        self.assertIn("Exhausted turn ceiling", summary)
+        self.assertNotIn("Iteration 1", summary)
+        resolver_text = json.dumps(card["resolver"])
+        self.assertIn("Recent iterations", resolver_text)
+        self.assertIn("#1", resolver_text)
+
+
+class OperatorEvictTests(unittest.TestCase):
+    """The operator handoff: one case, idempotent, and it survives a sweep."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.cfg = _cfg(self.root)
+        self.db = FactoryDB(self.root / "state" / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _evict(self, item, reason: str = "diagnose the failure"):
+        return resolver.evict(
+            self.db,
+            item,
+            actor="operator",
+            reason=reason,
+            repo_dir=self.cfg.app.paths.repo_dir,
+        )
+
+    def test_operator_case_survives_sweep(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Evict me", stage=Stage.FIT_ASSESSMENT, actor="test"
+        )
+        subject, case, preview = self._evict(item)
+        key = f"operator:{item.id}"
+        self.assertEqual(case.id, resolver.case_id_for(key))
+        self.assertEqual(resolver.case_spec(case)["key"], key)
+        self.assertIs(case.track, Track.SUPPORT)
+        self.assertIs(subject.status, ItemStatus.PARKED)
+        self.assertEqual(subject.spec["resolver_evict"]["case_item_id"], case.id)
+        self.assertTrue(preview.allowed)
+        self.assertTrue(preview.case_exists)
+
+        report = resolver.sweep(self.db, self.cfg, {})
+        self.assertEqual(report["cleared"], [])
+        survivor = self.db.get_item(case.id)
+        self.assertEqual(resolver.case_spec(survivor)["state"], "new")
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.PARKED)
+        self.assertFalse(
+            resolver._anomaly_clear(self.db, self.cfg, resolver.case_spec(survivor))
+        )
+        unknown = {"key": "sig:backlog:ValueError:boom", "family": ""}
+        self.assertTrue(resolver._anomaly_clear(self.db, self.cfg, unknown))
+
+    def test_evict_reuses_the_live_case_and_writes_no_second_transition(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Evict me", stage=Stage.FIT_ASSESSMENT, actor="test"
+        )
+        _subject, case, _preview = self._evict(item, reason="first")
+        parked = self.db.get_item(item.id)
+        again, same_case, preview = self._evict(parked, reason="second")
+        self.assertEqual(same_case.id, case.id)
+        self.assertTrue(preview.case_exists)
+        self.assertEqual(again.version, parked.version)
+        self.assertEqual(
+            [it.id for it in self.db.list_items() if resolver.is_case(it)], [case.id]
+        )
 
 
 if __name__ == "__main__":
