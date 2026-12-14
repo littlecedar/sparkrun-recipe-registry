@@ -1053,8 +1053,10 @@ def self_repair_item(
     return db.get_item(refreshed.id) or refreshed
 
 
-def selfresolve_gate(db: Any, gate: Gate, *, actor: str = "system") -> str:
-    """Resolve one technical gate by self-repair; returns leave/self_repair/delegate/park."""
+def selfresolve_gate(
+    db: Any, gate: Gate, *, actor: str = "system", cfg: Any = None
+) -> str:
+    """Resolve one technical gate: self-repair, delegate, or hand to the resolver."""
     if classify_gate(gate) != "technical":
         return "leave"
     if gate.status not in {GateStatus.PENDING, GateStatus.DEFERRED}:
@@ -1073,12 +1075,23 @@ def selfresolve_gate(db: Any, gate: Gate, *, actor: str = "system") -> str:
     cls = failure_classes.classify(failure, instruction)
     support = item.spec.get("support") if isinstance(item.spec, dict) else None
     prior = int(support.get("self_repairs") or 0) if isinstance(support, Mapping) else 0
-    park = cls is None or prior >= _self_repair_limit(db)
-    self_repair_item(
-        db, item, failure, actor=actor, instruction=instruction, park=park
-    )
-    if park:
-        return "park"
+    if cls is None or prior >= _self_repair_limit(db):
+        from . import resolver
+
+        attempts = details.get("attempts")
+        evidence = {
+            "summary": failure[:2000],
+            "signature": failure[:2000],
+            "gate_id": gate.id,
+            "stage": str(details.get("stage") or ""),
+            "tier": _technical_tier(db, item.id, gate.gate_type, details),
+            "attempts": len(attempts) if isinstance(attempts, list) else 0,
+        }
+        created = resolver.escalate_failure(
+            db, item, gate, signature=failure, evidence=evidence, cfg=cfg, actor=actor
+        )
+        return "escalate" if created is not None else "leave"
+    self_repair_item(db, item, failure, actor=actor, instruction=instruction)
     return "self_repair" if item.track is Track.SUPPORT else "delegate"
 
 
@@ -1091,6 +1104,10 @@ def _needs_retry(gate: Gate) -> bool:
     handling = details.get("agent_handling")
     if not isinstance(handling, Mapping):
         return False
+    if gate.status is GateStatus.PENDING and str(gate.resolved_at or "").strip():
+        # A pending gate carrying a resolution stamp was never answered: the
+        # reopen used to leave the stamp behind.  Re-run the sweep on it.
+        return True
     if handling.get("support_item_id"):
         return False
     return str(handling.get("waiting_reason") or "").startswith("delegation create failed")
@@ -1713,13 +1730,14 @@ def _planned_selfresolve(db: Any, gate: Gate, item: Item) -> str:
     support = item.spec.get("support") if isinstance(item.spec, dict) else None
     prior = int(support.get("self_repairs") or 0) if isinstance(support, Mapping) else 0
     if cls is None or prior >= _self_repair_limit(db):
-        return "park"
+        return "escalate"
     return "self_repair" if item.track is Track.SUPPORT else "delegate"
 
 
 def selfresolve_technical_gates(
     db: Any,
     *,
+    cfg: Any = None,
     dry_run: bool = True,
     actor: str = "operator",
     max_gates: int = 200,
@@ -1744,6 +1762,7 @@ def selfresolve_technical_gates(
         "delegated": 0,
         "self_repair": 0,
         "parked": 0,
+        "escalated": 0,
         "story_backfilled": 0,
         "skipped": 0,
         "failed": 0,
@@ -1819,14 +1838,16 @@ def selfresolve_technical_gates(
         }
         if dry_run:
             counts[
-                {"self_repair": "self_repair", "delegate": "delegated", "park": "parked"}[
-                    action
-                ]
+                {
+                    "self_repair": "self_repair",
+                    "delegate": "delegated",
+                    "escalate": "escalated",
+                }[action]
             ] += 1
             results.append(entry)
             continue
         try:
-            applied_action = selfresolve_gate(db, gate, actor=actor)
+            applied_action = selfresolve_gate(db, gate, actor=actor, cfg=cfg)
         except Exception as exc:  # noqa: BLE001 - one bad gate never blocks the rest
             LOGGER.warning("selfresolve %s failed: %s", gate.id, exc)
             counts["failed"] += 1
@@ -1843,7 +1864,7 @@ def selfresolve_technical_gates(
             {
                 "self_repair": "self_repair",
                 "delegate": "delegated",
-                "park": "parked",
+                "escalate": "escalated",
             }.get(applied_action, "skipped")
         ] += 1
         refreshed = db.get_gate(gate.id)
@@ -1863,7 +1884,7 @@ def selfresolve_technical_gates(
         "tier_caps": tier_caps,
     }
     LOGGER.info(
-        "gates selfresolve%s: resolved=%d owner=%d technical=%d delegated=%d self_repair=%d parked=%d story_backfilled=%d tier_capped=%d skipped=%d failed=%d",
+        "gates selfresolve%s: resolved=%d owner=%d technical=%d delegated=%d self_repair=%d parked=%d escalated=%d story_backfilled=%d tier_capped=%d skipped=%d failed=%d",
         " (dry-run)" if dry_run else "",
         counts["reclassified"],
         counts["owner"],
@@ -1871,6 +1892,7 @@ def selfresolve_technical_gates(
         counts["delegated"],
         counts["self_repair"],
         counts["parked"],
+        counts["escalated"],
         counts["story_backfilled"],
         counts["tier_capped"],
         counts["skipped"],

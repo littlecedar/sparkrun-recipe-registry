@@ -1,4 +1,4 @@
-"""Self-resolution: legacy technical pending gates self-repair, delegate or park."""
+"""Self-resolution: legacy technical pending gates self-repair, delegate or escalate."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class SelfResolvePendingGatesTests(unittest.TestCase):
         self.owner_ids: list[str] = []
         self.technical_ids: list[str] = []
         self.support_ids: list[str] = []
-        self.parked_ids: list[str] = []
+        self.escalated_ids: list[str] = []
         self._seed_live_shapes()
 
     def tearDown(self) -> None:
@@ -100,7 +100,7 @@ class SelfResolvePendingGatesTests(unittest.TestCase):
                     },
                 ).id
             )
-        self.parked_ids.append(
+        self.escalated_ids.append(
             self._gate(
                 self._item("traceback-gate"),
                 GateType.FAILURE_TRIAGE,
@@ -142,7 +142,8 @@ class SelfResolvePendingGatesTests(unittest.TestCase):
         self.assertEqual(report["technical"], 7)
         self.assertEqual(report["delegated"], 4)
         self.assertEqual(report["self_repair"], 2)
-        self.assertEqual(report["parked"], 1)
+        self.assertEqual(report["parked"], 0)
+        self.assertEqual(report["escalated"], 1)
         self.assertEqual(report["reclassified"], 0)
         self.assertEqual(len(self.db.list_gates(status=GateStatus.PENDING)), 12)
         self.assertEqual(len(self.db.list_items(track=Track.SUPPORT)), 2)
@@ -174,13 +175,16 @@ class SelfResolvePendingGatesTests(unittest.TestCase):
             item = self.db.get_item(gate.item_id)
             self.assertIs(item.status, ItemStatus.QUEUED)
             self.assertTrue(item.spec["support"]["operator_instruction"])
-        for gate_id in self.parked_ids:
+        for gate_id in self.escalated_ids:
             gate = self.db.get_gate(gate_id)
-            self.assertIs(gate.status, GateStatus.REJECTED)
-            self.assertTrue(gate.details.get("parked"))
+            self.assertIs(gate.status, GateStatus.DEFERRED)
+            case_item = self.db.get_item(gates.support_item_id(gate))
+            self.assertIsNotNone(case_item)
+            self.assertIs(case_item.track, Track.SUPPORT)
+            self.assertEqual(case_item.spec["resolver_case"]["affected"], [gate.item_id])
             item = self.db.get_item(gate.item_id)
-            self.assertIs(item.status, ItemStatus.PARKED)
-            self.assertTrue(item.spec["support"]["park_reason"])
+            self.assertIsNot(item.status, ItemStatus.PARKED)
+            self.assertIsNot(item.status, ItemStatus.RETIRED)
 
     def test_second_apply_is_a_no_op(self) -> None:
         gates.selfresolve_technical_gates(self.db, dry_run=False, actor="test")

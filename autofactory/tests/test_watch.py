@@ -2673,6 +2673,23 @@ class TechnicalFailureWatchTests(_DBTestCase):
         self.assertEqual(len(found[0].evidence["items"]), 2)
         self.assertEqual(len(found[0].evidence["items"][0]["gate_ids"]), 1)
 
+    def test_technical_failure_reports_quality_transport_error(self):
+        self._tech_item(
+            "BFCL",
+            "quality.axes.bfcl had 2 transport/HTTP error(s): "
+            'HTTP 400: "auto" tool choice requires --enable-auto-tool-choice and '
+            "--tool-call-parser to be set",
+        )
+        finding = self._class_finding(self._snapshot(), "quality_transport_error")
+        self.assertEqual(len(finding.evidence["items"]), 1)
+        self.assertIn(
+            "--enable-auto-tool-choice", finding.evidence["items"][0]["instruction"]
+        )
+
+    def test_unrelated_failure_text_yields_no_finding(self):
+        self._tech_item("Quiet", "Fit failed: everything is fine")
+        self.assertEqual(technical_failure(self._snapshot()), [])
+
     def test_owner_gate_and_terminal_item_are_skipped(self):
         owner_item, _ = self._tech_item("Owner", "Fit failed: truncated finish payload")
         self.db.open_gate(
