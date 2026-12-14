@@ -265,6 +265,7 @@ Lane doc: [`recipes/explore/README.md`](recipes/explore/README.md).
 | zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm | ✨🚚🧠🦾🔧 | 9.4 | 16.8 | 24.5 | 35.4 | 57.2GB + 8.1GB draft | 75% | /v1/chat/completions | 1 | [Model](https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4) + DFlash2 draft |
 | zz-ripple-65b-preview-nvfp4-tp1-vllm | ✨🚚🧠🦾🔧 | 3.9 | 7.6 | 17.0 | 25.3 | 57.2GB | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4) |
 | minicpm5-15b-a2.5b-bf16-longctx-tools-vllm | 🐢🚚🔧 | 38.23 | 56.04 | 82.30 | 110.50 | 15B-A2.5B bf16 · 524k ctx | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) |
+| minicpm5-15b-a2.5b-bf16-longctx-tools-vllm | 🐢🚚🔧 | 37.82 | 55.96 | 82.14 | 109.60 | 15B-A2.5B bf16 · 524k ctx | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) |
 
 * _Mellum2.1 is the selected single-node easy-traffic arm; Flint passed the same gate and is the alternative, not the selection._
 * _ERNIE is `other`-licensed (non-commercial, or commercial below US$50M revenue); TwIL is authored and never booted, and is eval-only._
