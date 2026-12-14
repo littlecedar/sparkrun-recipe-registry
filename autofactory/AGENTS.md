@@ -448,7 +448,11 @@ while the scheduler is paused and `deploy-pending.json` is pending it runs the d
 `autofactory-deploy --apply` in a transient systemd scope, once per head per `retry_after_s`, at
 most `max_attempts_per_head`, then records a `self_deploy_failed` event naming the head and the
 deploy's last lines; the restart kills the task, so the next daemon start records
-`updated <old>-><new>`, and an owner pause stays because the script's own resume rule applies).
+`updated <old>-><new>` only once `deploy-state.json` agrees with the running head — a record that
+disagrees records a `self_deploy_record_stale` event and the launch falls through to the script's
+already-at-main branch (the record's only writer, and the only owner of its drain pause), which the
+startup reconcile also forces once with a `deploy.record_stale` event. An owner pause stays because
+the script's own resume rule applies).
 A row
 in `scheduled_tasks` carries `interval_s` (≥60), `at_hour` (a fixed local `HH:MM`, empty for an
 interval task), `timeout_s`, `enabled`, `next_run_at` and the last

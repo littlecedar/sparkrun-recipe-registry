@@ -48,7 +48,13 @@ from autofactory.containerbuild import (
     ContainerImageBuilder,
 )
 from autofactory.db import FactoryDB, parent_run_id
-from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, update_pending
+from autofactory.deploy import (
+    DEPLOY_PENDING_FILE_NAME,
+    DEPLOY_STATE_FILE_NAME,
+    DeployCheckError,
+    read_deploy_state,
+    update_pending,
+)
 from autofactory.executor import ArmExecutor
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.fleet import (
@@ -2910,6 +2916,41 @@ class FactoryRuntime:
                 "; ".join(row["reason"] for row in policy["skipped"]) or "none",
             )
         self._apply_startup_pause_policy(gates_before)
+        # A window that restarted this daemon onto the new head and died before
+        # the script recorded it leaves deploy-state.json on the old head and
+        # the script's own drain pause in force. Name the evidence and force one
+        # deploy: the script's already-at-main branch is the record's only writer
+        # and the pause's only owner.
+        from autofactory.selfdeploy import run_self_deploy, stale_record_reason
+
+        state_dir = Path(self.cfg.app.paths.state_dir)
+        running_head = code_identity()
+        stale = stale_record_reason(
+            state_dir,
+            deployed=running_head,
+            paused=self.scheduler.persisted_state() or {},
+            now=time.time(),
+        )
+        if stale:
+            try:
+                recorded_head = read_deploy_state(state_dir / DEPLOY_STATE_FILE_NAME)
+            except DeployCheckError:
+                recorded_head = ""
+            self.db.append_event(
+                "deploy",
+                "startup-reconcile",
+                "deploy.record_stale",
+                actor="startup-reconcile",
+                payload={
+                    "reason": stale,
+                    "running_head": running_head,
+                    "recorded_head": recorded_head,
+                },
+            )
+            result = run_self_deploy(self.scheduled_context, force_reconcile=stale)
+            logging.getLogger(__name__).info(
+                "scheduler startup: reconcile %s: %s", result.outcome, result.detail
+            )
         if cleared:
             try:
                 self.scheduler.tick(max_dispatches=len(cleared))
