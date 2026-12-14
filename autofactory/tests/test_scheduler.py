@@ -191,6 +191,38 @@ class SchedulerTests(unittest.TestCase):
         )
         self.assertFalse(sched.paused)
 
+    def test_grant_records_consuming_agent_and_is_single_use(self) -> None:
+        sched = self._wired(initially_paused=False)
+        sched.pause(actor="tui", reason="queue viewer", source="tui")
+        grant = sched.mint_resume_intent(
+            actor="operator",
+            source="cli",
+            instruction="resume after the roles/fleet batch",
+        )
+        self.assertTrue(grant["grant_id"])
+        self.assertEqual(grant["instruction"], "resume after the roles/fleet batch")
+        self.assertTrue(
+            sched.resume(
+                intent=grant["token"],
+                actor="agent",
+                source="cli",
+                reason="delegated",
+            )
+        )
+        resumed = self._scheduler_events("scheduler.resumed")[-1]
+        self.assertEqual(resumed.payload["consuming_actor"], "agent")
+        self.assertEqual(resumed.payload["grant_actor"], "operator")
+        self.assertEqual(resumed.payload["grant_id"], grant["grant_id"])
+        self.assertEqual(
+            resumed.payload["instruction"], "resume after the roles/fleet batch"
+        )
+        self.assertNotIn("token", resumed.payload)
+        sched.pause(actor="tui", reason="queue viewer", source="tui")
+        with self.assertRaises(ResumeRefusedError) as ctx:
+            sched.resume(intent=grant["token"], actor="agent", source="cli")
+        self.assertEqual(ctx.exception.code, "scheduler.resume_refused_intent_used")
+        self.assertTrue(sched.paused)
+
     def test_deploy_resumes_only_the_pause_it_wrote(self) -> None:
         sched = self._wired(initially_paused=False)
         self.assertTrue(
@@ -238,6 +270,89 @@ class SchedulerTests(unittest.TestCase):
             self.assertTrue(
                 after.resume(
                     actor="autofactory-deploy", reason="activation complete", source="api"
+                )
+            )
+            self.assertFalse(after.paused)
+
+    def test_worker_self_release_requires_its_own_actor_and_reason(self) -> None:
+        sched = self._wired(initially_paused=False)
+        self.assertTrue(
+            sched.pause(actor="agent-session", reason="agent stampede", source="api")
+        )
+        self.assertTrue(
+            sched.resume(actor="agent-session", reason="agent stampede", source="api")
+        )
+        self.assertFalse(sched.paused)
+        resumed = self._scheduler_events("scheduler.resumed")[-1]
+        self.assertTrue(resumed.payload["self_release"])
+        self.assertEqual(resumed.payload["pause_actor"], "agent-session")
+        self.assertEqual(resumed.payload["pause_reason"], "agent stampede")
+
+        self.assertTrue(
+            sched.pause(actor="agent-session", reason="agent stampede", source="api")
+        )
+        for actor, reason in (
+            ("agent-session", "a different reason"),
+            ("agent-guard", "agent stampede"),
+            ("operator", "agent stampede"),
+        ):
+            with self.subTest(actor=actor, reason=reason):
+                with self.assertRaises(ResumeRefusedError) as ctx:
+                    sched.resume(actor=actor, reason=reason, source="api")
+                self.assertIn("only a pause it set itself", str(ctx.exception))
+                self.assertTrue(sched.paused)
+        refused = self._scheduler_events("scheduler.resume_refused")
+        self.assertEqual(len(refused), 3)
+        self.assertTrue(
+            all(e.payload["pause_reason"] == "agent stampede" for e in refused)
+        )
+
+        # A reason-less worker pause self-releases for the same actor only.
+        bare = self._wired(initially_paused=False)
+        self.assertTrue(bare.pause(actor="agent-session"))
+        self.assertTrue(bare.resume(actor="agent-session"))
+        self.assertFalse(bare.paused)
+        self.assertTrue(bare.pause(actor="agent-session"))
+        with self.assertRaises(ResumeRefusedError):
+            bare.resume(actor="agent-guard")
+        self.assertTrue(bare.paused)
+
+    def test_second_pause_cannot_overwrite_human_attribution(self) -> None:
+        sched = self._wired(initially_paused=False)
+        self.assertTrue(sched.pause(actor="tui", reason="human hold", source="tui"))
+        self.assertFalse(
+            sched.pause(actor="agent-session", reason="agent stampede", source="api")
+        )
+        self.assertEqual(sched.last_change["actor"], "tui")
+        self.assertEqual(sched.last_change["reason"], "human hold")
+        with self.assertRaises(ResumeRefusedError):
+            sched.resume(actor="agent-session", reason="agent stampede", source="api")
+        self.assertTrue(sched.paused)
+        self.assertEqual(
+            self._scheduler_events("scheduler.resume_refused")[-1].payload[
+                "pause_actor"
+            ],
+            "tui",
+        )
+
+    def test_worker_self_release_survives_a_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td) / "scheduler-state.json"
+            handlers = {
+                stage: (lambda _it: None) for stage in REQUIRED_PIPELINE_STAGES
+            }
+            before = FactoryScheduler(self.db, stage_handlers=handlers, state_path=state)
+            before.pause(actor="agent-session", reason="agent stampede", source="api")
+            after = FactoryScheduler(
+                self.db,
+                stage_handlers=handlers,
+                state_path=state,
+                initially_paused=True,
+            )
+            self.assertTrue(after.paused)
+            self.assertTrue(
+                after.resume(
+                    actor="agent-session", reason="agent stampede", source="api"
                 )
             )
             self.assertFalse(after.paused)

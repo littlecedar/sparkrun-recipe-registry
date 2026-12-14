@@ -10,25 +10,40 @@ import asyncio
 import contextlib
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
+from autofactory import resolver
 from autofactory.api import FactoryAPI
 from autofactory.autonomy import AutonomyStore
+from autofactory.budgets import BudgetStore
+from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
-from autofactory.limits import LimitsStore
-from autofactory.models import GateType, ItemKind, ItemStatus, RunnerKind, Stage
+from autofactory.limits import CapsView
+from autofactory.models import (
+    GateType,
+    ItemKind,
+    ItemStatus,
+    LeasePurpose,
+    NodeRole,
+    RunnerKind,
+    Stage,
+)
+from autofactory.roles import RolesStore
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from tests.support import FactoryTestServer
 
 try:
     import textual  # noqa: F401
 
-    from textual.widgets import DataTable, RichLog
+    from textual.widgets import DataTable, RichLog, Select, Static
 
     HAVE_TEXTUAL = True
 except ImportError:  # the tui extra is optional
@@ -43,6 +58,7 @@ if HAVE_TEXTUAL:
         LimitsScreen,
         LogScreen,
         ReceiptScreen,
+        RolesScreen,
         age_text,
         cap_changes,
         clean,
@@ -139,19 +155,48 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self._td.name)
         self.db = FactoryDB(self.root / "factory.db")
         self.db.initialize()
-        self.limits_path = self.root / "scheduler-limits.json"
+        self.limits_path = self.root / "budget.json"
         self.scheduler = FactoryScheduler(
             self.db,
             stage_handlers={stage: (lambda item: None) for stage in REQUIRED_PIPELINE_STAGES},
-            limits_store=LimitsStore(
-                self.limits_path,
+            caps_view=CapsView(
+                BudgetStore(self.limits_path, max_cap=8),
                 default_global_total=4,
                 default_support_cap=2,
                 max_cap=8,
             ),
             autonomy_store=AutonomyStore(self.root / "gate-autonomy.json"),
         )
-        self.api = FactoryAPI(self.db, scheduler=self.scheduler)
+        self.roles_path = self.root / "omp-roles.json"
+        self.roles_store = RolesStore(
+            self.roles_path,
+            omp=SimpleNamespace(
+                binary="omp",
+                default_model="",
+                stages={},
+                configured_models=frozenset(),
+            ),
+        )
+        self.roles_store._catalog = {
+            "slots": [
+                {"slot": "@plan", "model": "m/plan"},
+                {"slot": "@task", "model": "m/task"},
+            ],
+            "fetched_at": "2026-01-01T00:00:00Z",
+            "fetched_epoch": 1.0,
+            "error": None,
+        }
+        self.api = FactoryAPI(
+            self.db,
+            scheduler=self.scheduler,
+            roles_store=self.roles_store,
+            budget_store=BudgetStore(
+                self.root / "evict-budget.json",
+                cfg=SimpleNamespace(
+                    resolver=SimpleNamespace(turn_cost_usd=5.0, turn_time_s=4 * 3600)
+                ),
+            ),
+        )
         self.srv = FactoryTestServer(self.api).start(background=True)
 
     def tearDown(self) -> None:
@@ -238,6 +283,26 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertNotIn("Zeta done", json.dumps(rows))
 
+    async def test_update_pending_renders_one_line_from_the_status_key(self) -> None:
+        deployed, target = "a" * 40, "b" * 40
+        (self.root / "deploy-state.json").write_text(
+            json.dumps({"deployed_head": deployed, "recorded_at": "2026-12-11T00:00:00Z"}),
+            encoding="utf-8",
+        )
+        (self.root / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": target, "checked_at": "2026-12-11T00:00:00Z"}),
+            encoding="utf-8",
+        )
+        self._item("Work")
+        line = f"update pending: {deployed[:12]} → {target[:12]}"
+        async with self._running() as (app, pilot):
+            await self.wait_for(
+                pilot, lambda: line in app.screen.query_one("#health").content.plain
+            )
+            self.assertEqual(
+                app.screen.query_one("#health").content.plain.count(line), 1
+            )
+
     async def test_navigation_moves_the_cursor_and_enter_opens_detail(self) -> None:
         self._item("First item")
         self._item("Second item")
@@ -321,6 +386,88 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         updated = self._events("gate.autonomy_updated")
         self.assertEqual([event.actor for event in updated], ["tui"])
         self.assertEqual(updated[-1].payload["decision_class"], "licence")
+
+    async def test_roles_screen_mounts_every_setting_and_saves_one_merged_put(self) -> None:
+        self.roles_path.write_text(json.dumps({"default": "@task"}), encoding="utf-8")
+        self._item("Work")
+        async with self._running(size=(140, 48)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count >= 1)
+            with mock.patch.object(
+                app.client, "request", wraps=app.client.request
+            ) as request:
+                await pilot.press("m")
+                await self.wait_for(pilot, lambda: isinstance(app.screen, RolesScreen))
+                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == 17)
+                screen = app.screen
+                authoring = screen.query_one("#role-stage-authoring", Select)
+                prompts = [prompt for prompt, _value in authoring._options]
+                self.assertEqual(prompts[0], "inherit")
+                self.assertIn("@task — m/task", prompts)
+                self.assertIn("@plan — m/plan", prompts)
+                self.assertEqual(screen.query_one("#role-default", Select).value, "@task")
+                authoring.value = "@plan"
+                await pilot.pause()
+                await pilot.press("ctrl+s")
+                await self.wait_for(
+                    pilot,
+                    lambda: any(
+                        call.args[:2] == ("PUT", "/api/roles")
+                        for call in request.call_args_list
+                    ),
+                )
+            puts = [
+                call
+                for call in request.call_args_list
+                if call.args[:2] == ("PUT", "/api/roles")
+            ]
+            self.assertEqual(len(puts), 1)
+            self.assertEqual(
+                puts[0].kwargs["body"]["roles"],
+                {"default": "@task", "stage": {"authoring": "@plan"}},
+            )
+        report = self.roles_store.report()
+        self.assertEqual(report["choices"]["default"], "@task")
+        self.assertEqual(report["choices"]["stage"]["authoring"], "@plan")
+
+    async def test_roles_refresh_issues_one_post(self) -> None:
+        self._item("Work")
+        self.roles_store.refresh_catalog = lambda: self.roles_store.catalog()
+        async with self._running(size=(140, 48)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count >= 1)
+            with mock.patch.object(
+                app.client, "request", wraps=app.client.request
+            ) as request:
+                await pilot.press("m")
+                await self.wait_for(pilot, lambda: isinstance(app.screen, RolesScreen))
+                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == 17)
+                await pilot.press("ctrl+r")
+                await self.wait_for(
+                    pilot,
+                    lambda: any(
+                        call.args[:2] == ("POST", "/api/roles/refresh")
+                        for call in request.call_args_list
+                    ),
+                )
+                await pilot.pause()
+            posts = [
+                call
+                for call in request.call_args_list
+                if call.args[:2] == ("POST", "/api/roles/refresh")
+            ]
+            self.assertEqual(len(posts), 1)
+
+    async def test_roles_screen_shows_file_and_catalog_errors(self) -> None:
+        self.roles_path.write_text("{not json", encoding="utf-8")
+        self.roles_store._catalog["slots"] = []
+        self.roles_store._catalog["error"] = "RuntimeError: boom"
+        self._item("Work")
+        async with self._running(size=(140, 48)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count >= 1)
+            await pilot.press("m")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, RolesScreen))
+            errors = app.screen.query_one("#roles-errors", Static).content.plain
+            self.assertIn("omp-roles.json", errors)
+            self.assertIn("RuntimeError: boom", errors)
 
     async def test_pending_decision_opens_with_what_why_and_the_action(self) -> None:
         item = self._item("t100 arm64 build")
@@ -425,19 +572,23 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_limits_save_preserves_untouched_keys_and_shows_400_detail(self) -> None:
         self._item("Work")
-        self.limits_path.write_text(json.dumps({"stages": {"authoring": 2}}), encoding="utf-8")
+        self.limits_path.write_text(
+            json.dumps({"caps": {"stages": {"authoring": 2}}}), encoding="utf-8"
+        )
         async with self._running() as (app, pilot):
             await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count > 0)
             await pilot.press("c")
             await self.wait_for(pilot, lambda: isinstance(app.screen, LimitsScreen))
             screen = app.screen
             table = screen.query_one(DataTable)
-            self.assertEqual(table.row_count, 13)
+            self.assertEqual(table.row_count, 14)
             self.assertEqual(self._rows(table)[0][:2], ["Overall", "4"])
             self.assertEqual(self._rows(table)[0][3], "config default")
-            self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "1"])
+            self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "unlimited"])
             self.assertEqual(self._rows(table)[1][3], "config default")
-            self.assertEqual(self._rows(table)[4][:2], ["Stage: fit check", "no cap"])
+            self.assertEqual(self._rows(table)[2][:2], ["Merge lane", "unlimited"])
+            self.assertEqual(self._rows(table)[2][3], "config default")
+            self.assertEqual(self._rows(table)[5][:2], ["Stage: fit check", "no cap"])
 
             await pilot.press("plus")
             await pilot.pause(0.1)
@@ -449,40 +600,59 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("next scheduler tick", confirm)
             await pilot.press("y")
             await self.wait_for(
-                pilot, lambda: json.loads(self.limits_path.read_text()).get("max_parallel_runs") == 5
+                pilot, lambda: json.loads(self.limits_path.read_text())["caps"].get("max_parallel_runs") == 5
             )
-            written = json.loads(self.limits_path.read_text())
+            written = json.loads(self.limits_path.read_text())["caps"]
             self.assertEqual(written["stages"], {"authoring": 2})
             audit = self._events("scheduler.limits_updated")
             self.assertEqual([event.actor for event in audit], ["tui"])
             self.assertIn("Saved", screen.query_one("#limits-status").content.plain)
             self.assertIs(app.screen, screen)
 
-            # The repair lever round-trips through the save path too.
+            # The repair lever round-trips through the save path too: unlimited
+            # first becomes 1, then 2, and the confirm speaks the words.
             table.move_cursor(row=1)
+            await pilot.press("plus")
+            await pilot.pause(0.1)
+            self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "1"])
             await pilot.press("plus")
             await pilot.pause(0.1)
             self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "2"])
             await pilot.press("s")
             await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
             confirm = app.screen.query_one("#confirm-box").children[0].content.plain
-            self.assertIn("Merge repairs: 1 → 2", confirm)
+            self.assertIn("Merge repairs: unlimited → 2", confirm)
             await pilot.press("y")
             await self.wait_for(
                 pilot,
-                lambda: json.loads(self.limits_path.read_text()).get("merge_repair") == 2,
+                lambda: json.loads(self.limits_path.read_text())["caps"].get("merge_repair") == 2,
             )
             self.assertEqual(
-                json.loads(self.limits_path.read_text())["stages"], {"authoring": 2}
+                json.loads(self.limits_path.read_text())["caps"]["stages"], {"authoring": 2}
+            )
+
+            # The merge-lane lever round-trips too: unlimited becomes 1 in the file.
+            table.move_cursor(row=2)
+            await pilot.press("plus")
+            await pilot.pause(0.1)
+            self.assertEqual(self._rows(table)[2][:2], ["Merge lane", "1"])
+            await pilot.press("s")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            confirm = app.screen.query_one("#confirm-box").children[0].content.plain
+            self.assertIn("Merge lane: unlimited → 1", confirm)
+            await pilot.press("y")
+            await self.wait_for(
+                pilot,
+                lambda: json.loads(self.limits_path.read_text())["caps"].get("merge_lane_cap") == 1,
             )
 
             # A cap above the daemon's ceiling is refused by the API, naming it.
-            table.move_cursor(row=4)
+            table.move_cursor(row=5)
             await pilot.press("enter")
             await pilot.press("9")
             await pilot.press("enter")
             await pilot.pause(0.1)
-            self.assertEqual(self._rows(table)[4][:2], ["Stage: fit check", "9"])
+            self.assertEqual(self._rows(table)[5][:2], ["Stage: fit check", "9"])
             await pilot.press("s")
             await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
             await pilot.press("y")
@@ -491,7 +661,10 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Error: stages.fit_assessment must be <= 8", status)
             self.assertNotIn("{", status)
             self.assertIs(app.screen, screen)
-            self.assertEqual(json.loads(self.limits_path.read_text())["stages"], {"authoring": 2})
+            self.assertEqual(
+                json.loads(self.limits_path.read_text())["caps"]["stages"],
+                {"authoring": 2},
+            )
 
     async def test_log_screen_follows_appends_and_handles_reset(self) -> None:
         item = self._item("Log item")
@@ -524,6 +697,154 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             lines = [line.text for line in log.lines]
             self.assertIn("── log reset ──", lines)
             self.assertNotIn("second line", lines)
+
+    # ---- boot log sources ----
+    def _perf_run(self, run_id: str = "run-boot-1") -> tuple[Any, Path]:
+        """A performance stage run whose live stream lands in ``legs/<label>``."""
+        item = self._item("Boot log item")
+        receipt = self.root / "receipts" / item.id / run_id
+        receipt.mkdir(parents=True)
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+            run_id=run_id,
+            log_path=str(receipt / "run.log"),
+        )
+        return item, receipt
+
+    async def _open_log(self, app, pilot) -> LogScreen:
+        await self.wait_for(
+            pilot, lambda: app.screen.query_one(DataTable).row_count == 2
+        )
+        app.screen.query_one(DataTable).move_cursor(row=1)
+        await pilot.press("l")
+        await self.wait_for(pilot, lambda: isinstance(app.screen, LogScreen))
+        return app.screen
+
+    async def test_log_screen_opens_a_perf_run_on_its_boot_log(self) -> None:
+        _item, receipt = self._perf_run()
+        boot = receipt / "legs" / "a1" / "run.log"
+        boot.parent.mkdir(parents=True)
+        boot.write_text("serve: model loaded\n", encoding="utf-8")
+        (receipt / "run.log").write_text("", encoding="utf-8")
+        async with self._running(size=(120, 30)) as (app, pilot):
+            screen = await self._open_log(app, pilot)
+            log = screen.query_one(RichLog)
+            await self.wait_for(
+                pilot, lambda: any("model loaded" in line.text for line in log.lines)
+            )
+            self.assertEqual(screen.source, "boot:a1")
+            head = screen.query_one("#log-head").content.plain
+            self.assertIn("boot log a1", head)
+            self.assertNotIn("absent", head)
+
+    async def test_log_screen_cycles_sources_and_reports_absent_ones(self) -> None:
+        _item, receipt = self._perf_run("run-boot-cycle")
+        leg = receipt / "legs" / "a1"
+        leg.mkdir(parents=True)
+        (leg / "run.log").write_text("boot line\n", encoding="utf-8")
+        (leg / "serve-live-node-a.log").write_text("serve line\n", encoding="utf-8")
+        async with self._running(size=(120, 30)) as (app, pilot):
+            screen = await self._open_log(app, pilot)
+            log = screen.query_one(RichLog)
+            await self.wait_for(pilot, lambda: len(screen.sources) == 5)
+            self.assertEqual(screen.source, "boot:a1")
+            seen = [screen.source]
+            for _ in range(4):
+                await pilot.press("t")
+                await pilot.pause(0.05)
+                seen.append(screen.source)
+            self.assertEqual(
+                seen,
+                [
+                    "boot:a1",
+                    "serve:a1:node-a",
+                    "launch:a1",
+                    "watchdog:a1",
+                    "transcript",
+                ],
+            )
+            # The absent sources say so in the head and in the pane, never blank.
+            head = screen.query_one("#log-head").content.plain
+            self.assertIn("(absent)", head)
+            self.assertIn(
+                "waiting for stage transcript",
+                "\n".join(line.text for line in log.lines),
+            )
+            # A present source is reachable again by cycling.
+            await pilot.press("t")
+            await self.wait_for(
+                pilot, lambda: any("boot line" in line.text for line in log.lines)
+            )
+            self.assertEqual(screen.source, "boot:a1")
+
+    async def test_log_screen_tails_a_growing_boot_log_and_holds_a_scrolled_view(self) -> None:
+        _item, receipt = self._perf_run("run-boot-grow")
+        boot = receipt / "legs" / "a1" / "run.log"
+        boot.parent.mkdir(parents=True)
+        boot.write_text("".join(f"boot {i:03d}\n" for i in range(200)), encoding="utf-8")
+        async with self._running(size=(100, 24)) as (app, pilot):
+            screen = await self._open_log(app, pilot)
+            log = screen.query_one(RichLog)
+            await self.wait_for(pilot, lambda: len(log.lines) >= 200)
+            await pilot.pause(0.3)
+            self.assertEqual(screen.source, "boot:a1")
+            self.assertTrue(screen._following())
+            with boot.open("a", encoding="utf-8") as handle:
+                handle.write("appended live\n")
+            await self.wait_for(
+                pilot, lambda: any("appended live" in line.text for line in log.lines)
+            )
+            await pilot.pause(0.3)
+            self.assertEqual(log.scroll_y, log.max_scroll_y)
+
+            for _ in range(5):
+                await pilot.press("k")
+            await pilot.pause(0.2)
+            scrolled = log.scroll_y
+            self.assertLess(scrolled, log.max_scroll_y)
+            self.assertFalse(screen._following())
+            with boot.open("a", encoding="utf-8") as handle:
+                handle.write("appended while scrolled\n")
+            await self.wait_for(
+                pilot,
+                lambda: any("appended while scrolled" in line.text for line in log.lines),
+            )
+            await pilot.pause(0.3)
+            self.assertAlmostEqual(log.scroll_y, scrolled, delta=0.5)
+            self.assertFalse(screen._following())
+
+    async def test_log_screen_waits_for_a_boot_log_with_run_and_node(self) -> None:
+        item, receipt = self._perf_run("run-boot-wait")
+        self.db.upsert_node("node-a", NodeRole.HEAD)
+        self.db.create_lease(
+            holder=f"perf:{item.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-a"],
+            item_id=item.id,
+            expires_at=time.time() + 3600,
+            reason="test boot",
+        )
+        async with self._running(size=(120, 30)) as (app, pilot):
+            screen = await self._open_log(app, pilot)
+            log = screen.query_one(RichLog)
+            await self.wait_for(
+                pilot,
+                lambda: any("waiting for boot log" in line.text for line in log.lines),
+            )
+            waiting = "\n".join(line.text for line in log.lines)
+            self.assertIn("run-boot-wait", waiting)
+            self.assertIn("node-a", waiting)
+            # The boot log appears while the screen waits: the pane adopts it.
+            boot = receipt / "legs" / "a1" / "run.log"
+            boot.parent.mkdir(parents=True)
+            boot.write_text("boot appears\n", encoding="utf-8")
+            await self.wait_for(
+                pilot, lambda: any("boot appears" in line.text for line in log.lines)
+            )
+            self.assertEqual(screen.source, "boot:a1")
 
     # ---- position across a refresh ----
     def _long_log(self, lines: int = 200, name: str = "long.log") -> Path:
@@ -816,6 +1137,196 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(token, blob)
 
 
+    async def test_a_title_change_repaints_without_moving_the_cursor_or_view(self) -> None:
+        items = [self._item(f"Item {index:02d}") for index in range(30)]
+        async with self._running(size=(100, 16)) as (app, pilot):
+            queue = app.screen
+            table = queue.query_one(DataTable)
+            await self.wait_for(pilot, lambda: table.row_count == 31)
+            # Settle the cursor's own scroll before choosing a viewport, so the
+            # recorded values are exactly what the operator left on screen.
+            table.move_cursor(row=20)
+            await pilot.pause()
+            table.scroll_to(y=8, animate=False, immediate=True)
+            await pilot.pause()
+            cursor = queue.current_item_id()
+            top = table.scroll_y
+            self.assertEqual(top, 8)
+            self.assertTrue(cursor)
+            self.db.update_item(items[0].id, title="Renamed item")
+            await pilot.press("r")
+            await self.wait_for(
+                pilot,
+                lambda: any("Renamed item" in row for row in self._rows(table)),
+            )
+            self.assertEqual(queue.current_item_id(), cursor)
+            self.assertEqual(table.scroll_y, top)
+
+    async def test_an_appended_item_keeps_the_cursor_and_the_top_row(self) -> None:
+        for index in range(30):
+            self._item(f"Item {index:02d}")
+        async with self._running(size=(100, 16)) as (app, pilot):
+            queue = app.screen
+            table = queue.query_one(DataTable)
+            await self.wait_for(pilot, lambda: table.row_count == 31)
+            table.move_cursor(row=20)
+            await pilot.pause()
+            table.scroll_to(y=8, animate=False, immediate=True)
+            await pilot.pause()
+            cursor = queue.current_item_id()
+            top = table.scroll_y
+            self.assertEqual(top, 8)
+            self._item("Appended item")
+            await pilot.press("r")
+            await self.wait_for(pilot, lambda: table.row_count == 32)
+            self.assertEqual(queue.current_item_id(), cursor)
+            self.assertEqual(table.scroll_y, top)
+
+    async def test_ticks_pause_under_a_modal_and_resume_with_one_fetch(self) -> None:
+        self._item("Work")
+        async with self._running() as (app, pilot):
+            queue = app.screen
+            table = queue.query_one(DataTable)
+            await self.wait_for(pilot, lambda: table.row_count == 2)
+            with mock.patch.object(
+                app.client, "request", wraps=app.client.request
+            ) as request:
+                def item_fetches() -> list:
+                    return [
+                        call
+                        for call in request.call_args_list
+                        if call.args[:2] == ("GET", "/api/items")
+                    ]
+
+                table.move_cursor(row=1)
+                await pilot.press("enter")
+                await self.wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+                await pilot.pause(2.3)
+                await pilot.pause(2.3)
+                self.assertEqual(item_fetches(), [])
+                # A due tick would race the resume; park the schedule so the
+                # only possible fetch is the one resume forces.
+                app._next_poll = {
+                    group: time.monotonic() + 300.0
+                    for group in ("items", "health", "status", "limits")
+                }
+                await pilot.press("escape")
+                await self.wait_for(pilot, lambda: app.screen is queue)
+                await self.wait_for(pilot, lambda: len(item_fetches()) == 1)
+                self.assertEqual(len(item_fetches()), 1)
+
+    async def test_one_endpoint_failure_survives_another_endpoints_success(self) -> None:
+        self._item("Work")
+        async with self._running() as (app, pilot):
+            await self.wait_for(
+                pilot, lambda: app.screen.query_one(DataTable).row_count == 2
+            )
+            app._fail("limits", CLIError("HTTP 500", status=500))
+            app._succeed("items")
+            await pilot.pause()
+            self.assertIn("HTTP 500", app.error_text)
+            self.assertIn("HTTP 500", app.screen.query_one("#health").content.plain)
+            app._items_ok_at = time.monotonic() - 11.0
+            app._succeed("limits")
+            await pilot.pause()
+            head = app.screen.query_one("#health").content.plain
+            self.assertNotIn("HTTP 500", head)
+            self.assertIn("queue stale ", head)
+
+    async def test_two_item_snapshots_keep_the_same_id_order(self) -> None:
+        created = [self._item(f"Item {index}") for index in range(6)]
+        client = FactoryClient(self.srv.base_url)
+        first = [str(row["id"]) for row in client.request("GET", "/api/items")["items"]]
+        second = [str(row["id"]) for row in client.request("GET", "/api/items")["items"]]
+        self.assertEqual(first, second)
+        self.assertEqual(first, [item.id for item in created])
+
+    async def test_evict_confirm_creates_case_and_parks(self) -> None:
+        item = self._item("Evict me")
+        async with self._running() as (app, pilot):
+            queue = app.screen
+            await self.wait_for(pilot, lambda: queue.query_one(DataTable).row_count == 2)
+            await pilot.press("j")
+            await pilot.press("enter")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+            await pilot.press("e")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            message = app.screen.message
+            case_id = resolver.case_id_for(f"operator:{item.id}")
+            self.assertIn("Evict me", message)
+            self.assertIn(f"case: {case_id} (new)", message)
+            self.assertIn("resolver turn ceiling: $5.00 and 4h00m per turn", message)
+            await pilot.press("y")
+            await self.wait_for(pilot, lambda: app.screen is queue)
+            await self.wait_for(
+                pilot,
+                lambda: [it for it in self.db.list_items() if resolver.is_case(it)],
+            )
+            parked = self.db.get_item(item.id)
+            self.assertIs(parked.status, ItemStatus.PARKED)
+            cases = [it for it in self.db.list_items() if resolver.is_case(it)]
+            self.assertEqual([case.id for case in cases], [case_id])
+            self.assertEqual(resolver.case_spec(cases[0])["key"], f"operator:{item.id}")
+            self.assertEqual(
+                parked.spec["resolver_evict"]["case_item_id"], case_id
+            )
+            events = self._events("resolver.evicted")
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].payload["case_item_id"], case_id)
+            self.assertIn(case_id, queue.note)
+
+    async def test_evict_cancel_changes_nothing(self) -> None:
+        item = self._item("Keep me")
+        async with self._running() as (app, pilot):
+            queue = app.screen
+            await self.wait_for(pilot, lambda: queue.query_one(DataTable).row_count == 2)
+            await pilot.press("j")
+            await pilot.press("enter")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+            before = self.db.get_item(item.id)
+            before_items = [it.to_dict() for it in self.db.list_items()]
+            before_events = [
+                event.to_dict() for event in self.db.list_recent_events(limit=1000)
+            ]
+            await pilot.press("e")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            await pilot.press("n")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+            await pilot.pause(0.3)
+            self.assertEqual(self.db.get_item(item.id), before)
+            self.assertEqual(
+                [it.to_dict() for it in self.db.list_items()], before_items
+            )
+            self.assertEqual(
+                [event.to_dict() for event in self.db.list_recent_events(limit=1000)],
+                before_events,
+            )
+
+    async def test_evict_refuses_running_item(self) -> None:
+        item = self._running_item("Running now")
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PRE_PRODUCTION,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            run_id="run-tui-evict",
+            actor="test",
+        )
+        async with self._running() as (app, pilot):
+            queue = app.screen
+            await self.wait_for(pilot, lambda: queue.query_one(DataTable).row_count == 2)
+            await pilot.press("j")
+            await pilot.press("enter")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+            await pilot.press("e")
+            await self.wait_for(pilot, lambda: app.screen is queue and queue.note)
+            self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
+            self.assertEqual(
+                [it for it in self.db.list_items() if resolver.is_case(it)], []
+            )
+            self.assertIn("run-tui-evict", queue.note)
+
+
 @unittest.skipUnless(HAVE_TEXTUAL, "install autofactory[tui]")
 class ScreenPreComposeTests(unittest.TestCase):
     """A snapshot callback can land while a screen is on the stack but before its
@@ -872,6 +1383,74 @@ class TuiTtyTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("needs an interactive terminal", result.stderr)
+
+
+
+class TuiLauncherTests(unittest.TestCase):
+    """`bin/autofactory-tui`: executable, POSIX shebang, passthrough, fast path."""
+
+    SCRIPT = PROJECT_ROOT / "bin" / "autofactory-tui"
+
+    def _run(self, argv, probe_rc, tui_rc=0):
+        """Run the launcher against stubbed python3/uv; return (result, argv lines)."""
+        root = Path(tempfile.mkdtemp())
+        stub = root / "bin"
+        stub.mkdir()
+        log = root / "argv.log"
+        (stub / "python3").write_text(
+            "#!/bin/sh\n"
+            f"printf 'python3 %s\\n' \"$*\" >> '{log}'\n"
+            'case " $* " in\n'
+            f'  *" -c "*) exit {probe_rc} ;;\n'
+            f'  *" -m autofactory.cli "*) exit {tui_rc} ;;\n'
+            "esac\n"
+            "exit 0\n"
+        )
+        (stub / "uv").write_text(
+            "#!/bin/sh\n"
+            f"printf 'uv %s\\n' \"$*\" >> '{log}'\n"
+            "exit 0\n"
+        )
+        for name in ("python3", "uv"):
+            (stub / name).chmod(0o755)
+        env = dict(os.environ, PATH=f"{stub}{os.pathsep}{os.environ['PATH']}")
+        result = subprocess.run(
+            [str(self.SCRIPT), *argv], cwd=str(root), env=env,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=30, check=False,
+        )
+        lines = log.read_text().splitlines() if log.exists() else []
+        return result, lines
+
+    def test_script_is_executable_with_a_posix_shebang(self) -> None:
+        self.assertTrue(os.access(self.SCRIPT, os.X_OK), "not executable")
+        self.assertEqual(self.SCRIPT.read_text().splitlines()[0], "#!/bin/sh")
+
+    def test_fallback_execs_uv_with_every_passthrough_arg(self) -> None:
+        args = ["--url", "http://127.0.0.1:9999", "--help"]
+        result, lines = self._run(args, probe_rc=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(lines and lines[-1].startswith("uv run --project "), lines)
+        last = lines[-1]
+        self.assertIn("--extra web --extra tui", last)
+        self.assertIn(f"{PROJECT_ROOT}/bin/autofactory tui", last)
+        self.assertTrue(last.endswith(" ".join(args)), last)
+
+    def test_import_probe_fast_path_is_preferred_when_it_succeeds(self) -> None:
+        result, lines = self._run(["--help"], probe_rc=0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(lines), 2, lines)  # probe, then the exec'd interpreter
+        self.assertIn("python3 -B -c import textual; import autofactory", lines[0])
+        self.assertEqual(lines[1], "python3 -B -m autofactory.cli tui --help")
+        self.assertFalse(any(line.startswith("uv ") for line in lines), lines)
+
+    def test_fast_path_failure_names_the_uv_fallback_once(self) -> None:
+        result, lines = self._run(["--help"], probe_rc=0, tui_rc=1)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("retry with: uv run --project ", result.stderr)
+        self.assertIn("--extra web --extra tui", result.stderr)
+        self.assertEqual(result.stderr.count("retry with:"), 1, result.stderr)
+        self.assertFalse(any(line.startswith("uv ") for line in lines), lines)
 
 
 if __name__ == "__main__":

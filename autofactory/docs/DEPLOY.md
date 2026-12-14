@@ -24,10 +24,10 @@ Whenever system code changes are waiting for a restart, the sequence is:
 3. **Fast-forward** the deployed checkout, syncing the venv when `autofactory/uv.lock` moved.
 4. **Restart** both units.
 5. **Verify**, record the deployed head in `<state_dir>/deploy-state.json`, clear any
-   `<state_dir>/deploy-pending.json`, then **resume** the scheduler — only when it was running before,
-   `--no-resume` was not asked for, and the pause in force is the deploy's own (`autofactory-deploy`).
-   A pause a human set (`operator` or the TUI) is left for the human; the daemon refuses a worker
-   lifting it.
+   `<state_dir>/deploy-pending.json`, then **resume** the scheduler — only when `--no-resume` was
+   not asked for and the pause in force is the deploy's own (`autofactory-deploy`): either it was
+   running before, or the pause is a leftover from an aborted window. A pause a human set
+   (`operator` or the TUI) is left for the human; the daemon refuses a worker lifting it.
 
 ## Dry run first (the default)
 
@@ -76,35 +76,53 @@ local commits (a fast-forward is impossible).
    and resume the scheduler. `timer=` is the probed next run of the in-daemon `deploy-check`
    task; missing, disabled or never-scheduled fails the verification.
 
+`<state_dir>/deploy-in-progress.json` (`fence_at`, `from_sha`, `to_sha`, `drain_bound_s`, `pid`;
+atomic, written before the pause and removed on any exit) is what the watch reads to keep a
+deploy's in-flight drain quiet; with no marker, or past its bound, the pause is critical.
+
 `--no-resume` leaves the scheduler paused at the end (maintenance windows). The scheduler is never
-resumed when it was already paused before the command ran.
+resumed over a pause a person or another actor set. A pause the deploy itself left behind when an
+earlier window aborted (actor `autofactory-deploy`, reason starting `autofactory-deploy: drain
+before restart`) is its own state: a later successful window logs it and clears it.
 
 When the checkout is already at `origin/main`, a dry run prints `PASS: already at origin/main` and
-changes nothing. `--apply` there records the deployed head, clears any pending marker, and prints
+changes nothing; if the only pause in force is the deploy's own leftover, it adds
+`dry-run: would resume the deploy's leftover pause`. `--apply` there records the deployed head,
+clears any pending marker, and — again only for its own leftover — resumes the scheduler and
+prints `resume: cleared the deploy's leftover pause`, then
 `PASS: already at origin/main (<sha>); deploy state recorded`.
+
+`autofactory deploy update` is the same `--apply` path from the CLI: it refuses with exit 2
+and one line naming `<state_dir>/deploy-pending.json` when no update is pending, and
+`--dry-run` prints the target sha, marker path and unit names without changing anything.
+Otherwise it runs the deployed checkout's `autofactory-deploy --apply` and returns its exit
+code.
 
 ## The deploy-pending fence
 
 A deploy restart is not the only way the deployed checkout and `origin/main` can disagree: when a
 fix merges while the daemon keeps running, nothing stopped the old code from dispatching the next
 item. One small state file closes that gap: the deploy command clears it after a proven activation,
-the daemon's own hourly `deploy-check` scheduled task raises it, and the deploy command is still the
-only writer that clears it.
+the daemon's own ten-minute `deploy-check` scheduled task raises it, and the deploy command is still
+the only writer that clears it.
 
 | File | Writer | Contents |
 |---|---|---|
 | `<state_dir>/deploy-state.json` | `autofactory-deploy --apply` after a proven activation | `deployed_head`, `recorded_at` |
 | `<state_dir>/deploy-pending.json` | the daemon's `deploy-check` task (or the manual command below) | `deployed_head`, `main_head`, `detected_at` |
+| `<state_dir>/deploy-remote-main.json` | `deploy check`/`deploy update`/the `deploy-check` task | `main_head`, `checked_at` |
 
-**What runs it:** the seeded `deploy-check` scheduled task, in the daemon, hourly
-(`interval_s=3600`, `timeout_s=120`, due at startup). It compares the daemon's pinned code identity
+**What runs it:** the seeded `deploy-check` scheduled task, in the daemon, every ten minutes
+(`interval_s=600`, `timeout_s=120`, due at startup; a row still at the old 3600 s seed migrates
+once). It compares the daemon's pinned code identity
 (`AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`) with `git ls-remote origin refs/heads/main` and
 checks that the serving worktree is clean. A dirty worktree or a head that is not `origin/main`
 raises the marker and finishes `behind`; an unreachable origin or unknown worktree finishes
 `unknown` and changes nothing. When the heads match, the marker is cleared only on evidence that
-changed since it was raised (a new process signature, or different heads). A pool of one worker and
-a per-task timeout keep a slow `ls-remote` from stalling the tick. Disabling the task stops new
-raises; an existing pending marker keeps refusing.
+changed since it was raised (a new process signature, or different heads). The check has its own
+worker, and a per-task timeout keeps a slow `ls-remote` from stalling the tick; while a deploy
+window is live it refuses and leaves the marker alone. Disabling the task stops new raises; an
+existing pending marker keeps refusing.
 
 The manual path still exists for an operator:
 
@@ -119,12 +137,38 @@ It compares the recorded `deploy-state.json` head with the remote and prints one
 error marker before exiting 2, so the fence fails closed rather than open; a remote-lookup failure
 leaves any existing marker untouched and invents none, so a GitHub blip cannot fence the factory.
 
+`autofactory deploy update` uses the same comparison, so it no longer needs the pending marker to
+exist: `--dry-run` prints `deploy update: pending (deployed <sha>, main <sha>)` and exits 0; a
+refusal prints `deploy update: no pending deploy (deployed <sha>, main <sha>)` and exits 2. The
+marker is only a secondary hint when the revision comparison cannot run — the command says so and
+deploys the marker's pair.
+
 The daemon reads only the marker, on every scheduler tick. While it exists, stage, support and merge
 dispatch is refused with the stable reason `deploy_pending`; the owner-gate resolver still runs,
 in-flight runs finish, and queued items report `deploy_pending` rather than starvation. Health and
-the board show `update pending: deployed <sha> is not origin/main <sha>`; a malformed marker fails
+the board show `update pending: <deployed> → <main>` from `update_pending`; a malformed marker fails
 closed and its read error is named in health. A deploy that a new daemon process proves clears it;
 no worker may resume or clear it by hand.
+
+**The seeded `self-deploy` task is what acts on a pending marker with no operator.** It needs no
+pause: it runs `autofactory-deploy --apply` when the factory is paused, or when it is unpaused and
+no stage run is live (the script's own drain predicate — `stage_runs` with status `running` or
+`triage`, or an `interrupted` run that never finished). Live work refuses the attempt with the run
+ids named and is retried on the next tick. The task never pauses or resumes the scheduler; the
+script's own pause covers the drain and restores the state it found (see OPERATIONS.md §6f).
+
+### One answer to "is an update pending"
+
+`autofactory.deploy.update_pending(state_dir, repo_dir, refresh=...)` is the only comparison:
+`deploy check`, `deploy update`, `GET /api/status` (`update_pending`), the health banner, the web
+badge and the queue viewer all read it. Its result is `{pending, deployed, target, source,
+checked_at, reason}` where `source` is `revision` (the recorded head against `origin/main`),
+`marker` (the revision check failed, the marker says pending), or `none` (with a reason).
+
+`refresh=True` runs a bounded `git ls-remote` (`REMOTE_TIMEOUT_S`, 15 s) and updates
+`deploy-remote-main.json`; `refresh=False` reads only that cache, so a request path never shells
+out to git or stalls on the network. The cache is filled by the ten-minute `deploy-check` task and the
+CLI commands; a missing cache is `source: "none"` with a reason, never a crash.
 
 ### Marker schema and importable API (stable)
 
@@ -135,14 +179,17 @@ Any scheduled deploy-check handler binds to `autofactory/deploy.py`; do not writ
 | `<state_dir>/deploy-state.json` | `{"deployed_head": "<git sha>", "recorded_at": "<UTC ISO-8601>"}` |
 | `<state_dir>/deploy-pending.json` (pending) | `{"deployed_head": "<git sha>", "main_head": "<git sha>", "detected_at": "<UTC ISO-8601>"}` |
 | `<state_dir>/deploy-pending.json` (fail-closed) | `{"error": "<sentence naming the unreadable state/marker>", "detected_at": "<UTC ISO-8601>"}` |
+| `<state_dir>/deploy-remote-main.json` | `{"main_head": "<git sha>", "checked_at": "<UTC ISO-8601>"}` |
 
 Git shas are full lowercase hex (`[0-9a-f]{7,64}` is accepted on read). The importable API is
-`autofactory.deploy`: `check_deploy_pending(state_dir, repo_dir)` performs the compare and the
+`autofactory.deploy`: `update_pending(state_dir, repo_dir, refresh=...)` is the one comparison
+(never raises; see above); `check_deploy_pending(state_dir, repo_dir)` performs the compare and the
 write/clear, returning a `DeployFence` and raising `DeployCheckError` when it cannot prove the
 comparison; `read_deploy_pending(path)` parses for the daemon without raising (a malformed file is
 `pending=True` with `error`); `clear_deploy_pending(path)` removes the marker; `write_deploy_pending(path,
 deployed_head, main_head, detected_at)` is the single atomic writer; `read_deploy_state(path)`
-returns the recorded head and raises on missing/malformed state.
+returns the recorded head and raises on missing/malformed state; `read_remote_main(state_dir)` and
+`write_remote_main(state_dir, head, checked_at)` own the cached remote tip.
 
 ## When verification fails
 

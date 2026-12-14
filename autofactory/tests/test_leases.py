@@ -8,15 +8,20 @@ import unittest
 from autofactory.config import ClusterConfig, FleetConfig, NodeConfig
 from autofactory.db import SCHEMA_VERSION, FactoryDB
 from autofactory.fleet import ReapResult
+from autofactory.gaps import GapValidationError
 from autofactory.guardrails import CRITICAL_UNITS, GuardrailError
 from autofactory.leases import LeaseManager, LeasePolicyError, reservation_priority
 from autofactory.models import (
+    ORIGIN_AGENT,
+    ORIGIN_OPERATOR,
+    GapState,
     ConflictError,
     FenceAction,
     GateStatus,
     GateType,
     ItemKind,
     ItemStatus,
+    Lease,
     LeasePurpose,
     NodeRole,
     NotFoundError,
@@ -155,10 +160,18 @@ class LeaseManagerTests(unittest.TestCase):
             )
 
     def test_production_fence_override_refusal_and_audit_log_negative_control(self) -> None:
-        """Negative control: fenced nodes reject leases; production unfence requires force=True."""
+        """Negative control: fenced nodes reject leases; a booked gap needs force=True."""
         fence = self.mgr.fence(
             ["node-30", "node-35"],
             workload="production-agent-serve",
+            workload_spec={
+                "kind": "container",
+                "name": "agent-serve",
+                "stop": "docker stop agent-serve",
+                "gone_check": "docker ps -q -f name=agent-serve",
+                "start": "docker start agent-serve",
+                "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+            },
             reason="live operator production model",
             actor="operator",
         )
@@ -190,7 +203,14 @@ class LeaseManagerTests(unittest.TestCase):
         with self.assertRaises(NotFoundError):
             self.mgr.unfence(node_ids=["node-30"], actor="operator", reason="partial", force=True)
 
-        # Removing production fence without force=True refuses.
+        # A fence with a booked gap window refuses removal without force=True.
+        self.db.create_gap(
+            fence_lease_id=fence.id,
+            start_at=4102444800.0,
+            end_at=4102448400.0,
+            reason="nightly window",
+            creator="operator",
+        )
         with self.assertRaises(ConflictError):
             self.mgr.unfence(
                 node_ids=["node-30", "node-35"],
@@ -556,8 +576,13 @@ class ReservationQueueTests(unittest.TestCase):
         reservation = self.mgr.reserve(
             holder="alice", reason="wide batch", ttl_s=600.0, node_cost=6
         )
-        self.assertEqual(sorted(self._held(reservation)), ["node-34", "node-35", "node-36", "node-37"])
-        self.assertLess(len(self._held(reservation)), 6)
+        # All-or-nothing: four free nodes are not a six-node hold.
+        self.assertEqual(self._held(reservation), [])
+        self.assertEqual(
+            self.db.get_reservation(reservation.id).blocked_reason,
+            "blocked-by:node-30:other, blocked-by:node-31:other, "
+            "blocked-by:node-32:other, blocked-by:node-33:other",
+        )
         with self.assertRaises(ConflictError) as caught:
             self.mgr.acquire_nodes(
                 ["node-34"],
@@ -575,7 +600,7 @@ class ReservationQueueTests(unittest.TestCase):
             )
         self.assertIn(reservation.id, str(caught.exception))
 
-    def test_reservation_accumulates_nodes_until_complete(self) -> None:
+    def test_reservation_takes_its_full_node_set_or_nothing(self) -> None:
         held = {
             node_id: self._hold(node_id)
             for node_id in ("node-30", "node-31", "node-32", "node-33", "node-34", "node-35")
@@ -583,19 +608,18 @@ class ReservationQueueTests(unittest.TestCase):
         reservation = self.mgr.reserve(
             holder="alice", reason="four-node batch", ttl_s=600.0, node_cost=4, tp=4
         )
-        self.assertEqual(sorted(self._held(reservation)), ["node-36", "node-37"])
+        # Two free nodes are not a four-node hold.
+        self.assertEqual(self._held(reservation), [])
         self.assertFalse(self.db.get_reservation(reservation.id).released_at)
         self.mgr.release(held["node-34"].id, actor="test", reason="free one")
-        self.mgr.fulfill_reservations()
-        self.assertEqual(
-            sorted(self._held(self.db.get_reservation(reservation.id))),
-            ["node-34", "node-36", "node-37"],
-        )
+        self.assertEqual(self._held(self.db.get_reservation(reservation.id)), [])
         self.mgr.release(held["node-35"].id, actor="test", reason="free one")
-        self.mgr.fulfill_reservations()
         done = self.db.get_reservation(reservation.id)
-        self.assertEqual(len(self._held(done)), 4)
-        self.assertFalse(done.released_at)
+        self.assertEqual(
+            sorted(self._held(done)), ["node-34", "node-35", "node-36", "node-37"]
+        )
+        self.assertEqual(len(done.lease_ids), 1)
+        self.assertEqual(done.blocked_reason, "")
         self.assertNotIn(done.id, [row.id for row in self.mgr.pending_reservations()])
 
     def test_larger_reservation_outranks_an_older_smaller_one(self) -> None:
@@ -606,30 +630,27 @@ class ReservationQueueTests(unittest.TestCase):
         self.assertEqual(
             [row.id for row in self.mgr.pending_reservations()], [big.id, small.id]
         )
-        first = next(
-            lease
-            for lease in self.db.list_leases(include_released=False)
-            if "node-30" in lease.node_ids
-        )
-        self.mgr.release(first.id, actor="test", reason="free one node")
-        self.mgr.fulfill_reservations()
-        self.assertEqual(len(self._held(self.db.get_reservation(big.id))), 1)
-        self.assertEqual(self._held(self.db.get_reservation(small.id)), [])
-        for node_id in ("node-31", "node-32", "node-33", "node-34", "node-35"):
+        for index, node_id in enumerate(("node-30", "node-31", "node-32", "node-33", "node-34")):
             lease = next(
                 row
                 for row in self.db.list_leases(include_released=False)
                 if node_id in row.node_ids
             )
             self.mgr.release(lease.id, actor="test", reason="free one node")
-            self.mgr.fulfill_reservations()
+            # Fewer than six free nodes: the larger hold still takes nothing.
+            self.assertEqual(self._held(self.db.get_reservation(big.id)), [])
+            self.assertEqual(self._held(self.db.get_reservation(small.id)), [])
+            self.assertIn("blocked-by:", self.db.get_reservation(big.id).blocked_reason)
+        lease = next(
+            row for row in self.db.list_leases(include_released=False) if "node-35" in row.node_ids
+        )
+        self.mgr.release(lease.id, actor="test", reason="free one node")
         self.assertEqual(len(self._held(self.db.get_reservation(big.id))), 6)
         self.assertEqual(self._held(self.db.get_reservation(small.id)), [])
         last = next(
             row for row in self.db.list_leases(include_released=False) if "node-36" in row.node_ids
         )
         self.mgr.release(last.id, actor="test", reason="free one node")
-        self.mgr.fulfill_reservations()
         self.assertEqual(len(self._held(self.db.get_reservation(small.id))), 1)
 
     def test_equal_size_reservations_go_strictly_by_age(self) -> None:
@@ -706,14 +727,14 @@ class ReservationQueueTests(unittest.TestCase):
         self.assertEqual(self._held(second), [])
         for index, node_id in enumerate(target_first):
             self.mgr.release(held[node_id].id, actor="test", reason="free")
-            self.mgr.fulfill_reservations()
+            # All-or-nothing: the 3-node hold appears only when all three are free.
             self.assertEqual(
-                len(self._held(self.db.get_reservation(first.id))), index + 1
+                len(self._held(self.db.get_reservation(first.id))),
+                3 if index == len(target_first) - 1 else 0,
             )
         self.assertEqual(self._held(self.db.get_reservation(second.id)), [])
         for node_id in target_second:
             self.mgr.release(held[node_id].id, actor="test", reason="free")
-            self.mgr.fulfill_reservations()
         self.assertEqual(len(self._held(self.db.get_reservation(first.id))), 3)
         self.assertEqual(len(self._held(self.db.get_reservation(second.id))), 3)
         self.assertFalse(self.db.get_reservation(first.id).released_at)
@@ -739,7 +760,8 @@ class ReservationQueueTests(unittest.TestCase):
                 for lease_id in reservation.lease_ids
                 for nid in (db.get_lease(lease_id).node_ids if db.get_lease(lease_id) else ())
             ]
-            self.assertEqual(held, ["node-35"])
+            # Six nodes are not free (and the head is protected): take nothing.
+            self.assertEqual(held, [])
             # node-30 is free and the risky reservation cannot use it: a safe
             # one-node shape may still take it.
             lease = mgr.acquire_for_shape(
@@ -750,7 +772,7 @@ class ReservationQueueTests(unittest.TestCase):
             db.close()
 
     def test_the_reservations_table_and_schema_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 20)
+        self.assertEqual(SCHEMA_VERSION, 32)
         row = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 18"
         ).fetchone()
@@ -760,7 +782,162 @@ class ReservationQueueTests(unittest.TestCase):
             str(r["name"])
             for r in self.db._conn().execute("PRAGMA table_info(reservations)")
         }
-        self.assertIn("holder_item_id", columns)
+        for column in ("holder_item_id", "origin", "fence", "workload", "blocked_reason"):
+            self.assertIn(column, columns)
+
+    def test_operator_reservation_outranks_a_larger_agent_reservation(self) -> None:
+        for node_id in self.fleet.node_ids:
+            self._hold(node_id)
+        agent_big = self.mgr.reserve(holder="item:agent", ttl_s=600.0, node_cost=6)
+        operator_small = self.mgr.reserve(
+            holder="operator", ttl_s=600.0, node_cost=1, origin=ORIGIN_OPERATOR
+        )
+        self.assertEqual(
+            [row.id for row in self.mgr.pending_reservations()],
+            [operator_small.id, agent_big.id],
+        )
+        self.assertEqual(operator_small.priority_class, "operator")
+        self.assertEqual(agent_big.priority_class, "agent")
+        self.assertEqual(self._held(operator_small), [])
+        self.assertEqual(self._held(agent_big), [])
+
+    def test_operator_class_keeps_size_then_age_order(self) -> None:
+        for node_id in self.fleet.node_ids:
+            self._hold(node_id)
+        small = self.mgr.reserve(
+            holder="operator-small", ttl_s=600.0, node_cost=1, origin=ORIGIN_OPERATOR
+        )
+        six = self.mgr.reserve(
+            holder="operator-six", ttl_s=600.0, node_cost=6, origin=ORIGIN_OPERATOR
+        )
+        six_later = self.mgr.reserve(
+            holder="operator-six-later", ttl_s=600.0, node_cost=6, origin=ORIGIN_OPERATOR
+        )
+        # Larger first, then oldest first, never insertion order alone.
+        self.assertEqual(
+            [row.id for row in self.mgr.pending_reservations()],
+            [six.id, six_later.id, small.id],
+        )
+
+    def test_blocked_operator_reservation_is_greedy_atomic_and_never_evicts(self) -> None:
+        owner = self._item("running stage", node_cost=1)
+        running = self.mgr.acquire_nodes(
+            ["node-30"],
+            holder=f"stage:{owner.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=6000.0,
+            item_id=owner.id,
+        )
+        self.mgr.record_launch(running.id, {"sparkrun_task_id": "live"}, actor="executor")
+        run = self.db.create_stage_run(
+            item_id=owner.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind="omp",
+        )
+        holders = {"node-30": running}
+        for node_id in ("node-31", "node-32", "node-33", "node-34", "node-35"):
+            holders[node_id] = self._hold(node_id, holder="worker")
+
+        reservation = self.mgr.reserve(
+            tuple(holders),
+            holder="operator",
+            ttl_s=600.0,
+            origin=ORIGIN_OPERATOR,
+        )
+        pending = self.db.get_reservation(reservation.id)
+        self.assertEqual(self._held(pending), [])
+        self.assertIn("blocked-by:node-30:stage:", pending.blocked_reason)
+        self.assertIn("blocked-by:node-31:worker", pending.blocked_reason)
+
+        # Five of six nodes free is not a six-node hold.
+        for node_id in ("node-31", "node-32", "node-33", "node-34", "node-35"):
+            self.mgr.release(holders[node_id].id, actor="test", reason="free")
+        pending = self.db.get_reservation(reservation.id)
+        self.assertEqual(self._held(pending), [])
+        self.assertEqual(pending.blocked_reason, "blocked-by:node-30:stage:" + owner.id)
+
+        # The running stage and its lease are untouched while the hold waits.
+        live = self.db.get_lease(running.id)
+        self.assertFalse(live.released_at)
+        self.assertEqual(live.launch_meta["sparkrun_task_id"], "live")
+        self.assertEqual(self.db.get_item(owner.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.get_stage_run(run.id).status, "running")
+
+        # Releasing the running lease is the only way the hold can take node-30.
+        self.mgr.release(running.id, actor="test", reason="stage finished")
+        done = self.db.get_reservation(reservation.id)
+        self.assertEqual(sorted(self._held(done)), sorted(holders))
+        self.assertEqual(len(done.lease_ids), 1)
+        self.assertEqual(done.blocked_reason, "")
+
+    def test_pending_fence_queues_then_applies_permanently(self) -> None:
+        held = {node_id: self._hold(node_id) for node_id in self.fleet.node_ids}
+        pending = self.mgr.fence(
+            ["node-30", "node-31"],
+            workload="production-x",
+            reason="keep the production serve",
+            actor="operator",
+            origin=ORIGIN_OPERATOR,
+        )
+        self.assertIsInstance(pending, Reservation)
+        self.assertTrue(pending.fence)
+        self.assertEqual(pending.priority_class, "operator")
+        self.assertEqual(self.mgr.list_fences(), [])
+        self.assertIn("blocked-by:node-30:other", pending.blocked_reason)
+
+        # All-or-nothing: one free node is not the fence.
+        self.mgr.release(held["node-30"].id, actor="test", reason="free one")
+        self.assertEqual(self.mgr.list_fences(), [])
+        self.assertEqual(self._held(self.db.get_reservation(pending.id)), [])
+
+        self.mgr.release(held["node-31"].id, actor="test", reason="free one")
+        fences = self.mgr.list_fences()
+        self.assertEqual(len(fences), 1)
+        self.assertEqual(fences[0].node_ids, ("node-30", "node-31"))
+        self.assertTrue(fences[0].permanent)
+        self.assertIsNone(fences[0].expires_at)
+        self.assertEqual(fences[0].origin, ORIGIN_OPERATOR)
+        audit = self.db.list_fence_audit_log()
+        self.assertEqual([entry.action for entry in audit], [FenceAction.FENCE])
+        closed = self.db.get_reservation(pending.id)
+        self.assertEqual(closed.release_reason, "fenced")
+        self.assertEqual(self.mgr.pending_reservations(), [])
+
+    def test_cross_class_order_between_fences_and_reservations(self) -> None:
+        for node_id in self.fleet.node_ids:
+            self._hold(node_id)
+        agent_reservation = self.mgr.reserve(
+            ["node-32"], holder="item:agent", ttl_s=600.0, origin=ORIGIN_AGENT
+        )
+        operator_fence = self.mgr.fence(
+            ["node-33"],
+            workload="production-y",
+            reason="operator keeps it",
+            actor="operator",
+            origin=ORIGIN_OPERATOR,
+        )
+        operator_reservation = self.mgr.reserve(
+            ["node-34"], holder="operator", ttl_s=600.0, origin=ORIGIN_OPERATOR
+        )
+        agent_fence = self.mgr.fence(
+            ["node-35"],
+            workload="agent-hold",
+            reason="agent asks for it",
+            actor="agent",
+            origin=ORIGIN_AGENT,
+        )
+        order = [row.id for row in self.mgr.pending_reservations()]
+        self.assertEqual(len(order), 4)
+        self.assertEqual(
+            set(order[:2]), {operator_fence.id, operator_reservation.id}
+        )
+        self.assertLess(order.index(operator_fence.id), order.index(agent_reservation.id))
+        self.assertLess(order.index(operator_reservation.id), order.index(agent_fence.id))
+        self.assertIsInstance(operator_fence, Reservation)
+        self.assertIsInstance(agent_fence, Reservation)
+        self.assertEqual(self._held(agent_reservation), [])
+        self.assertEqual(self.mgr.list_fences(), [])
 
     def _item(
         self,
@@ -910,6 +1087,287 @@ class ReservationQueueTests(unittest.TestCase):
         tie_a = Reservation(id="res-a", holder="d", reason="", node_cost=6, requested_at=stamp)
         tie_b = Reservation(id="res-b", holder="e", reason="", node_cost=6, requested_at=stamp)
         self.assertLess(reservation_priority(tie_a), reservation_priority(tie_b))
+        # A tie in class, size and age breaks on the id, never on insertion order.
+        self.assertEqual(sorted([tie_b, tie_a], key=reservation_priority), [tie_a, tie_b])
+        self.assertEqual(sorted([tie_a, tie_b], key=reservation_priority), [tie_a, tie_b])
+        operator_tie = Reservation(
+            id="res-c",
+            holder="f",
+            reason="",
+            node_cost=6,
+            requested_at=stamp,
+            origin=ORIGIN_OPERATOR,
+        )
+        self.assertLess(reservation_priority(operator_tie), reservation_priority(tie_a))
+        # An operator fence outranks an agent reservation at equal size and age.
+        operator_fence = Reservation(
+            id="res-z",
+            holder="g",
+            reason="",
+            node_cost=6,
+            requested_at=stamp,
+            origin=ORIGIN_OPERATOR,
+            fence=True,
+        )
+        self.assertEqual(
+            sorted([tie_b, operator_fence, operator_tie], key=reservation_priority),
+            [operator_tie, operator_fence, tie_b],
+        )
+
+
+class GapLiftPlacementTests(unittest.TestCase):
+    """A gap lifts exactly one fence for exactly its window; placement follows it."""
+
+    _WORKLOAD = {
+        "kind": "container",
+        "name": "spark-serve",
+        "stop": "docker stop spark-serve",
+        "gone_check": "docker ps -q -f name=spark-serve",
+        "start": "docker start spark-serve",
+        "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+    }
+
+    def setUp(self) -> None:
+        self.fleet = make_test_fleet_config()
+        self.clock = FakeClock(wall=1000.0)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.ssh = FakeSSHTransport(self.fleet)
+        self.ssh.add_handler(valid_guardrail_handler())
+        self.mgr = LeaseManager(
+            self.db, self.fleet, transport=self.ssh, clock=self.clock.time
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _fence(self) -> None:
+        self.db.create_lease(
+            lease_id="fence-30",
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=["node-30"],
+            permanent=True,
+            workload="production-serve",
+            workload_spec=self._WORKLOAD,
+            reason="keeps the serve",
+            now=100.0,
+        )
+
+    def _gap(self, *, start_at: float = 900.0, end_at: float = 1600.0):
+        return self.db.create_gap(
+            fence_lease_id="fence-30",
+            start_at=start_at,
+            end_at=end_at,
+            reason="nightly window",
+            creator="operator",
+        )
+
+    def _open(self, gap) -> None:
+        self.db.set_gap_state(
+            gap.id,
+            GapState.OPEN,
+            window_start_at=gap.start_at,
+            window_end_at=gap.end_at,
+        )
+
+    def _held(self, reservation: Reservation) -> list[str]:
+        nodes: list[str] = []
+        for lease_id in reservation.lease_ids:
+            lease = self.db.get_lease(lease_id)
+            if lease is not None and not lease.released_at:
+                nodes.extend(lease.node_ids)
+        return nodes
+
+    def test_fenced_refuses_both_acquisition_paths_and_an_open_gap_accepts(self) -> None:
+        self._fence()
+        with self.assertRaisesRegex(ConflictError, "fenced"):
+            self.mgr.acquire_nodes(
+                ["node-30"],
+                holder="worker",
+                purpose=LeasePurpose.MANUAL,
+                ttl_s=600.0,
+            )
+        with self.assertRaisesRegex(ConflictError, "insufficient free nodes"):
+            self.mgr.acquire_for_shape(
+                6, holder="worker", purpose=LeasePurpose.BENCHMARK, ttl_s=600.0
+            )
+
+        gap = self._gap()
+        self._open(gap)
+        lease = self.mgr.acquire_nodes(
+            ["node-30"], holder="worker", purpose=LeasePurpose.MANUAL, ttl_s=600.0
+        )
+        self.assertEqual(lease.node_ids, ("node-30",))
+
+    def test_idle_failed_and_past_deadline_gaps_keep_the_fence(self) -> None:
+        self._fence()
+        gap = self._gap(start_at=600.0, end_at=1000.0)
+        for state in (GapState.IDLE, GapState.FAILED):
+            self.db.set_gap_state(
+                gap.id, state, window_start_at=gap.start_at, window_end_at=gap.end_at
+            )
+            with self.assertRaisesRegex(ConflictError, "fenced"):
+                self.mgr.acquire_nodes(
+                    ["node-30"],
+                    holder="worker",
+                    purpose=LeasePurpose.MANUAL,
+                    ttl_s=600.0,
+                )
+        # Open, but the window ended exactly at the clock: end is exclusive.
+        self._open(gap)
+        with self.assertRaisesRegex(ConflictError, "fenced"):
+            self.mgr.acquire_nodes(
+                ["node-30"],
+                holder="worker",
+                purpose=LeasePurpose.MANUAL,
+                ttl_s=600.0,
+            )
+
+    def test_the_direct_create_lease_path_also_honours_the_lift(self) -> None:
+        self._fence()
+        with self.assertRaisesRegex(ConflictError, "already held by fence"):
+            self.db.create_lease(
+                holder="worker",
+                purpose=LeasePurpose.BENCHMARK,
+                node_ids=["node-30"],
+                expires_at=2000.0,
+                now=1000.0,
+            )
+        gap = self._gap()
+        self._open(gap)
+        lease = self.db.create_lease(
+            holder="worker",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-30"],
+            expires_at=2000.0,
+            now=1000.0,
+        )
+        self.assertEqual(lease.node_ids, ("node-30",))
+
+    def test_a_reservation_booked_on_the_fence_takes_the_node_at_open(self) -> None:
+        self._fence()
+        gap = self._gap()
+        reservation = self.mgr.reserve(
+            ["node-30"], holder="booked", reason="runs in the window", ttl_s=600.0
+        )
+        self.assertEqual(self._held(reservation), [])
+        with self.assertRaisesRegex(ConflictError, "fenced"):
+            self.mgr.acquire_nodes(
+                ["node-30"], holder="ordinary", purpose=LeasePurpose.MANUAL, ttl_s=60.0
+            )
+
+        self._open(gap)
+        # The ordinary item's own acquire pass fulfils the queued reservation
+        # first, so the node is already taken when its lease is attempted.
+        with self.assertRaises(ConflictError):
+            self.mgr.acquire_nodes(
+                ["node-30"], holder="ordinary", purpose=LeasePurpose.MANUAL, ttl_s=60.0
+            )
+        self.assertEqual(self._held(self.db.get_reservation(reservation.id)), ["node-30"])
+
+    def test_a_reservation_needs_a_scheduled_gap_for_a_fenced_node(self) -> None:
+        self._fence()
+        with self.assertRaisesRegex(ConflictError, "scheduled gap"):
+            self.mgr.reserve(["node-30"], holder="early", ttl_s=600.0)
+
+        past = self._gap(start_at=600.0, end_at=1000.0)
+        with self.assertRaisesRegex(ConflictError, "scheduled gap"):
+            self.mgr.reserve(["node-30"], holder="early", ttl_s=600.0)
+
+        self.db.cancel_gap(past.id, actor="operator", reason="moved")
+        upcoming = self._gap(start_at=1200.0, end_at=1600.0)
+        reservation = self.mgr.reserve(["node-30"], holder="booked", ttl_s=600.0)
+        self.assertEqual(self._held(reservation), [])
+        self.assertEqual(self.db.get_gap(upcoming.id).cancelled_at, "")
+
+
+class FenceWorkloadCarryTests(unittest.TestCase):
+    """A workload recorded at request time survives the queue and lands on the lease."""
+
+    _WORKLOAD = {
+        "kind": "container",
+        "name": "spark-serve",
+        "stop": "docker stop spark-serve",
+        "gone_check": "docker ps -q -f name=spark-serve",
+        "start": "docker start spark-serve",
+        "healthy_check": "curl -fsS http://127.0.0.1:8000/healthz",
+    }
+
+    def setUp(self) -> None:
+        self.fleet = make_test_fleet_config()
+        self.clock = FakeClock(wall=1000.0)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.mgr = LeaseManager(self.db, self.fleet, clock=self.clock.time)
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _hold(self, node_id: str) -> Lease:
+        return self.mgr.acquire_nodes(
+            [node_id], holder="other", purpose=LeasePurpose.MANUAL, ttl_s=6000.0
+        )
+
+    def test_a_queued_manager_fence_keeps_its_workload(self) -> None:
+        held = {node_id: self._hold(node_id) for node_id in self.fleet.node_ids}
+        pending = self.mgr.fence(
+            ["node-30", "node-31"],
+            workload="production-x",
+            reason="keep the production serve",
+            actor="operator",
+            origin=ORIGIN_OPERATOR,
+            workload_spec=self._WORKLOAD,
+        )
+        self.assertIsInstance(pending, Reservation)
+        self.assertEqual(pending.workload_spec, self._WORKLOAD)
+
+        self.mgr.release(held["node-30"].id, actor="test", reason="free one")
+        self.mgr.release(held["node-31"].id, actor="test", reason="free one")
+        fences = self.mgr.list_fences()
+        self.assertEqual(len(fences), 1)
+        self.assertEqual(fences[0].node_ids, ("node-30", "node-31"))
+        self.assertEqual(fences[0].workload_spec, self._WORKLOAD)
+
+    def test_a_reservation_with_a_workload_keeps_it_after_fulfilment(self) -> None:
+        held = {node_id: self._hold(node_id) for node_id in self.fleet.node_ids}
+        reservation = self.mgr.reserve(
+            holder="alice",
+            reason="booked",
+            ttl_s=600.0,
+            node_cost=2,
+            workload_spec=self._WORKLOAD,
+        )
+        self.assertEqual(reservation.workload_spec, self._WORKLOAD)
+        for node_id in ("node-30", "node-31"):
+            self.mgr.release(held[node_id].id, actor="test", reason="free one")
+
+        done = self.db.get_reservation(reservation.id)
+        self.assertEqual(done.workload_spec, self._WORKLOAD)
+        self.assertEqual(len(done.lease_ids), 1)
+        lease = self.db.get_lease(done.lease_ids[0])
+        self.assertEqual(lease.workload_spec, self._WORKLOAD)
+
+    def test_a_manager_fence_with_no_workload_still_refuses_a_gap(self) -> None:
+        fence = self.mgr.fence(
+            ["node-30"],
+            workload="production-y",
+            reason="keep the serve",
+            actor="operator",
+        )
+        self.assertIsInstance(fence, Lease)
+        self.assertEqual(fence.workload_spec, {})
+        with self.assertRaises(GapValidationError) as caught:
+            self.db.create_gap(
+                fence_lease_id=fence.id,
+                start_at=2000.0,
+                end_at=3000.0,
+                reason="nightly window",
+                creator="operator",
+            )
+        self.assertEqual(caught.exception.reason, "no-workload")
 
 
 if __name__ == "__main__":

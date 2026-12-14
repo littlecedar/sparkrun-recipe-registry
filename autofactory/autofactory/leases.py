@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Mapping
 
 from .config import FleetConfig, NodeConfig
 from .db import FactoryDB
@@ -23,8 +23,12 @@ from .fleet import (
     reap_and_verify,
     stop_detached_launcher,
 )
+from .gaps import gap_has_future_window
 from .guardrails import GuardrailError, GuardrailProof, prove_waiver
 from .models import (
+    ORIGIN_AGENT,
+    ORIGIN_OPERATOR,
+    ORIGINS,
     AutofactoryError,
     ConfigError,
     ConflictError,
@@ -76,14 +80,20 @@ def is_memory_risky_shape(rank_count: int, *, memory_risky: bool = False) -> boo
     return bool(memory_risky) or rank_count >= 4
 
 
-def reservation_priority(reservation: Reservation) -> tuple[int, str, str]:
-    """Total order over reservations: node count descending, then age, then id.
+def reservation_priority(reservation: Reservation) -> tuple[int, int, str, str]:
+    """Total order over reservations and fence requests.
 
-    The id is the final tie-break so two reservations created in the same
-    instant still rank deterministically; a smaller reservation can never
-    outrank a larger one.
+    Operator holds outrank every agent hold. Inside a class the order is node
+    count descending, then request time ascending, then id, so the ranking is
+    deterministic and never depends on insertion order.
     """
-    return (-reservation.node_count, reservation.requested_at, reservation.id)
+    class_rank = 0 if reservation.origin == ORIGIN_OPERATOR else 1
+    return (
+        class_rank,
+        -reservation.node_count,
+        reservation.requested_at,
+        reservation.id,
+    )
 
 
 class LeaseManager:
@@ -220,11 +230,9 @@ class LeaseManager:
                 )
 
         # Reject fenced nodes immediately before running SSH guardrail probes.
-        fenced_nodes: dict[str, Lease] = {}
-        for existing in self._db.list_leases(include_released=False):
-            if existing.purpose is LeasePurpose.FENCE:
-                for nid in existing.node_ids:
-                    fenced_nodes[nid] = existing
+        fenced_nodes = {
+            nid: lease for lease in self._db.fence_blockers(now) for nid in lease.node_ids
+        }
         hit_fences = [
             f"{n.node_id} (fence {fenced_nodes[n.node_id].id}, workload={fenced_nodes[n.node_id].workload!r})"
             for n in nodes
@@ -319,9 +327,7 @@ class LeaseManager:
         # Pre-select candidates to determine whether any waived excluded node needs live proof
         # before opening the SQLite write transaction (never hold a DB lock across SSH).
         def _eligible_candidates(blocked_ids: set[str]) -> list[NodeConfig]:
-            held_ids: set[str] = set()
-            for existing in self._db.list_leases(include_released=False):
-                held_ids.update(existing.node_ids)
+            held_ids = self._db.held_node_ids(now)
             eligible: list[NodeConfig] = []
             for node in self._fleet_config.nodes:
                 if pinned_set and node.node_id not in pinned_set:
@@ -433,12 +439,8 @@ class LeaseManager:
     # ---- reservations: a total-order queue above ordinary dispatch ----
 
     def _held_nodes(self) -> set[str]:
-        """Nodes any unreleased lease holds, including fences and expired-unreaped holds."""
-        return {
-            nid
-            for lease in self._db.list_leases(include_released=False)
-            for nid in lease.node_ids
-        }
+        """Nodes no lease releases now, including fences and expired-unreaped holds."""
+        return self._db.held_node_ids(self._clock())
 
     def _reservation_leases(self, reservation: Reservation) -> list[Lease]:
         leases: list[Lease] = []
@@ -465,7 +467,8 @@ class LeaseManager:
         pending = [
             reservation
             for reservation in self._db.list_reservations()
-            if reservation.expires_at > ts and self._reservation_remaining(reservation) > 0
+            if (reservation.fence or reservation.expires_at > ts)
+            and self._reservation_remaining(reservation) > 0
         ]
         pending.sort(key=reservation_priority)
         return pending
@@ -489,6 +492,26 @@ class LeaseManager:
             and not (risky and node.memory_risky_exclude)
         )
 
+    def blocking_nodes(self, reservation: Reservation) -> list[str]:
+        """The held nodes keeping a pending reservation from its full node set."""
+        held = self._held_nodes()
+        return [nid for nid in self.waiting_on(reservation) if nid in held]
+
+    def blocked_reason(self, reservation: Reservation) -> str:
+        """Bounded ``blocked-by:<node>:<holder>`` pairs for a waiting hold."""
+        if self._reservation_remaining(reservation) <= 0:
+            return ""
+        blockers = self.blocking_nodes(reservation)
+        if not blockers:
+            return "insufficient-free-nodes"
+        holders: dict[str, str] = {}
+        for lease in self._db.list_leases(include_released=False):
+            for nid in lease.node_ids:
+                holders.setdefault(nid, lease.holder)
+        return ", ".join(
+            f"blocked-by:{nid}:{holders.get(nid, 'lease')}" for nid in blockers[:4]
+        )
+
     def _reservation_refusal(
         self,
         reservation: Reservation,
@@ -506,7 +529,7 @@ class LeaseManager:
         if overlap:
             parts.append("has priority on " + ", ".join(sorted(overlap)))
         parts.append("is waiting on " + (", ".join(self.waiting_on(reservation)) or "no free node"))
-        parts.append(f"refusing a {requested}-node allocation until it is satisfied or expires")
+        parts.append(f"refusing a {requested}-node allocation until it is satisfied")
         return "; ".join(parts)
 
     def _shape_claim_nodes(self, reservation: Reservation, free: set[str]) -> set[str]:
@@ -608,32 +631,51 @@ class LeaseManager:
         item_id: str | None = None,
         holder_item_id: str | None = None,
         actor: str | None = None,
+        origin: str = ORIGIN_AGENT,
+        workload_spec: Mapping[str, Any] | None = None,
     ) -> Reservation:
-        """Queue a reservation; it takes free nodes incrementally and never preempts.
+        """Queue a reservation; it takes its full node set or nothing, never preempts.
 
-        Rank is ``node_count`` descending, then ``requested_at`` ascending, so a
-        larger reservation always precedes a smaller one and equal sizes go
-        strictly by age. A reservation takes only nodes no earlier pending
-        reservation still needs.
+        Operator holds rank before every agent hold. Inside a class the order is
+        ``node_count`` descending then ``requested_at`` ascending, with the id as
+        the final tie-break, so equal holds never depend on insertion order. A
+        reservation takes only nodes no earlier pending hold still needs.
         """
+        clean_origin = origin.strip()
+        if clean_origin not in ORIGINS:
+            raise ValueError(f"reservation origin must be one of {sorted(ORIGINS)}")
         purpose_enum = LeasePurpose(purpose)
         if purpose_enum is LeasePurpose.FENCE:
             raise LeasePolicyError("use fence() to create a permanent production fence")
         if ttl_s <= 0.0:
             raise ValueError("ttl_s must be > 0")
+        now = self._clock()
         explicit = list(dict.fromkeys(node_ids))
         if explicit:
             nodes = self._resolve_nodes(explicit)
+            # A fenced node may be reserved only while a gap is scheduled for
+            # its fence; that booking is how the job gets to run at open.
+            scheduled_fences = {
+                gap.fence_lease_id
+                for gap in self._db.list_gaps(include_cancelled=False)
+                if gap_has_future_window(gap, now)
+            }
+            blockers = {
+                nid: lease
+                for lease in self._db.fence_blockers(now)
+                if lease.id not in scheduled_fences
+                for nid in lease.node_ids
+            }
             fenced = [
-                f"{node.node_id} (fence {lease.id}, workload={lease.workload!r})"
+                f"{node.node_id} (fence {blockers[node.node_id].id}, "
+                f"workload={blockers[node.node_id].workload!r})"
                 for node in nodes
-                for lease in self._db.list_leases(include_released=False)
-                if lease.purpose is LeasePurpose.FENCE and node.node_id in lease.node_ids
+                if node.node_id in blockers
             ]
             if fenced:
                 raise ConflictError(
-                    "cannot reserve permanently fenced node(s) "
-                    "(takeover is impossible; unfence first): " + "; ".join(fenced)
+                    "cannot reserve permanently fenced node(s) without a scheduled "
+                    "gap (takeover is impossible; unfence first): " + "; ".join(fenced)
                 )
             if len(nodes) >= 4 or memory_risky:
                 protected = [n.node_id for n in nodes if n.memory_risky_exclude]
@@ -650,7 +692,6 @@ class LeaseManager:
         elif int(node_cost) < 1 or int(count) < 1:
             raise ValueError("reservation node_cost and count must be >= 1")
 
-        now = self._clock()
         reservation = self._db.create_reservation(
             holder=holder,
             reason=reason,
@@ -666,6 +707,8 @@ class LeaseManager:
             holder_item_id=holder_item_id,
             now=now,
             actor=actor or holder,
+            origin=clean_origin,
+            workload_spec=workload_spec,
         )
         self.fulfill_reservations(now=now, actor=actor or holder)
         return self._db.get_reservation(reservation.id) or reservation
@@ -673,56 +716,99 @@ class LeaseManager:
     def fulfill_reservations(
         self, *, now: float | None = None, actor: str = "reservation"
     ) -> list[str]:
-        """Give every pending reservation the free nodes it can take, in rank order."""
+        """Give every pending hold its full node set, in rank order, or nothing.
+
+        A hold takes only nodes no earlier pending hold still needs and never
+        evicts a lease, a stage or a container. A queued fence becomes the
+        permanent fence the moment all of its nodes are free.
+        """
         ts = self._clock() if now is None else float(now)
         self.expire_reservations(now=ts, actor=actor)
         leased: list[str] = []
         if not self._ranked_pending(now=ts):
             return leased
         with self._db.transaction():
+            claimed: set[str] = set()
             for reservation in self._ranked_pending(now=ts):
                 remaining = self._reservation_remaining(reservation)
                 if remaining <= 0:
                     continue
                 held = self._held_nodes()
+                free = {
+                    node.node_id
+                    for node in self._fleet_config.nodes
+                    if node.node_id not in held
+                }
                 if reservation.node_ids:
+                    claim = set(reservation.node_ids)
                     candidates = [
                         nid
                         for nid in reservation.node_ids
-                        if nid not in held and nid not in self._reservation_held(reservation)
+                        if nid not in held and nid not in claimed
                     ]
                 else:
                     risky = is_memory_risky_shape(
                         reservation.node_count, memory_risky=reservation.memory_risky
                     )
-                    candidates = [
+                    eligible = [
                         node.node_id
                         for node in self._fleet_config.nodes
-                        if node.node_id not in held
+                        if node.node_id in free
                         and not (risky and node.memory_risky_exclude)
                     ]
-                if not candidates:
+                    claim = set(eligible)
+                    candidates = [nid for nid in eligible if nid not in claimed]
+                if len(candidates) < remaining:
+                    # A lower-ranked hold may not take nodes this one still needs.
+                    claimed |= claim
+                    reason = self.blocked_reason(reservation)
+                    if reason != reservation.blocked_reason:
+                        self._db.set_reservation_blocked_reason(reservation.id, reason)
                     continue
                 chosen = tuple(candidates[:remaining])
                 try:
-                    lease = self._db.create_lease(
-                        holder=reservation.holder,
-                        purpose=reservation.purpose,
-                        node_ids=chosen,
-                        item_id=reservation.item_id,
-                        permanent=False,
-                        reason=f"reservation {reservation.id}: {reservation.reason}"[:300]
-                        if reservation.reason
-                        else f"reservation {reservation.id}",
-                        window_name=reservation.window_name,
-                        expires_at=max(ts + 1.0, reservation.expires_at),
-                        now=ts,
-                        actor=actor,
-                    )
+                    if reservation.fence:
+                        lease = self._db.create_lease(
+                            holder=reservation.holder,
+                            purpose=LeasePurpose.FENCE,
+                            node_ids=chosen,
+                            permanent=True,
+                            workload=reservation.workload,
+                            workload_spec=reservation.workload_spec or None,
+                            reason=reservation.reason,
+                            expires_at=None,
+                            now=ts,
+                            actor=actor,
+                            origin=reservation.origin,
+                        )
+                    else:
+                        lease = self._db.create_lease(
+                            holder=reservation.holder,
+                            purpose=reservation.purpose,
+                            node_ids=chosen,
+                            item_id=reservation.item_id,
+                            permanent=False,
+                            reason=f"reservation {reservation.id}: {reservation.reason}"[:300]
+                            if reservation.reason
+                            else f"reservation {reservation.id}",
+                            window_name=reservation.window_name,
+                            workload_spec=reservation.workload_spec or None,
+                            expires_at=max(ts + 1.0, reservation.expires_at),
+                            now=ts,
+                            actor=actor,
+                            origin=reservation.origin,
+                        )
                 except ConflictError:
                     # A concurrent or stale hold consumed the pick; the next pass retries.
                     continue
                 self._db.attach_reservation_lease(reservation.id, lease.id, actor=actor)
+                if reservation.fence:
+                    # The permanent fence is the durable record; the request is done.
+                    self._db.release_reservation(
+                        reservation.id, actor=actor, reason="fenced"
+                    )
+                elif reservation.blocked_reason:
+                    self._db.set_reservation_blocked_reason(reservation.id, "")
                 leased.append(reservation.id)
         return leased
 
@@ -733,6 +819,9 @@ class LeaseManager:
         ts = self._clock() if now is None else float(now)
         expired: list[str] = []
         for reservation in self._db.list_reservations():
+            if reservation.fence:
+                # A fence request is permanent until it applies or is removed.
+                continue
             reason = ""
             if reservation.holder_item_id:
                 holder = self._db.get_item(reservation.holder_item_id)
@@ -815,7 +904,10 @@ class LeaseManager:
             raise LeasePolicyError(
                 f"lease {lease_id!r} is a permanent fence; use unfence() instead of release()"
             )
-        return self._db.release_lease(lease_id, actor=actor, reason=reason, forced=False)
+        released = self._db.release_lease(lease_id, actor=actor, reason=reason, forced=False)
+        # A queued hold takes the freed nodes now, never before the release.
+        self.fulfill_reservations(actor=actor)
+        return released
 
     def fence(
         self,
@@ -824,13 +916,21 @@ class LeaseManager:
         workload: str,
         reason: str,
         actor: str,
-        lease_id: str | None = None,
-    ) -> Lease:
-        """Create a permanent production/operator fence recorded in ``fence_audit_log``."""
+        origin: str = ORIGIN_AGENT,
+        workload_spec: Mapping[str, Any] | None = None,
+    ) -> Lease | Reservation:
+        """Queue a permanent production fence and apply it as soon as its nodes are free.
+
+        Returns the fence lease when the nodes were free and the request ranked
+        first, otherwise the pending fence request. Never evicts a live lease.
+        """
         nodes = self._resolve_nodes(node_ids)
         clean_workload = workload.strip()
         clean_reason = reason.strip()
         clean_actor = actor.strip()
+        clean_origin = origin.strip()
+        if clean_origin not in ORIGINS:
+            raise ValueError(f"fence origin must be one of {sorted(ORIGINS)}")
         if not clean_workload:
             raise ValueError("fence requires a non-empty workload")
         if not clean_reason:
@@ -838,18 +938,26 @@ class LeaseManager:
         if not clean_actor:
             raise ValueError("fence requires a non-empty actor")
 
-        return self._db.create_lease(
+        request = self._db.create_reservation(
             holder=clean_actor,
-            purpose=LeasePurpose.FENCE,
-            node_ids=tuple(n.node_id for n in nodes),
-            lease_id=lease_id,
-            permanent=True,
-            workload=clean_workload,
             reason=clean_reason,
-            expires_at=None,
-            now=self._clock(),
+            expires_at=0.0,
+            node_ids=tuple(n.node_id for n in nodes),
+            purpose=LeasePurpose.MANUAL,
+            fence=True,
+            workload=clean_workload,
+            workload_spec=workload_spec,
+            origin=clean_origin,
             actor=clean_actor,
         )
+        self.fulfill_reservations(actor=clean_actor)
+        current = self._db.get_reservation(request.id) or request
+        applied = [
+            lease
+            for lease in self._reservation_leases(current)
+            if lease.purpose is LeasePurpose.FENCE
+        ]
+        return applied[0] if applied else current
 
     def unfence(
         self,
@@ -897,7 +1005,10 @@ class LeaseManager:
                 raise LeasePolicyError(f"lease {target_id!r} is not a fence")
 
         assert target_id is not None
-        return self._db.release_lease(target_id, actor=actor, reason=reason, forced=force)
+        released = self._db.release_lease(target_id, actor=actor, reason=reason, forced=force)
+        # The freed nodes may satisfy a queued operator hold on the next look.
+        self.fulfill_reservations(actor=actor)
+        return released
 
     def list_fences(self) -> list[Lease]:
         """Return all active permanent fences."""

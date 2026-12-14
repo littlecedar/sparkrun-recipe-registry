@@ -63,6 +63,8 @@ def _read_log(path_text: str) -> tuple[list[str], str]:
     last_command = ""
     for raw in lines[-400:]:
         stripped = raw.strip()
+        if stripped.startswith("#"):
+            continue  # the runner's own boundary/allowance lines, not the child's words
         if not stripped.startswith("{"):
             text = clean_line(stripped)
             if _meaningful(text):

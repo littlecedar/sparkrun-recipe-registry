@@ -14,11 +14,12 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `safe_text.py` | every lane's log/template handling | guard: `tests/test_safe_text.py`; run before any DeepSeek log or 400 dump is read |
 | `agent-worktree.py` | every session that needs a scratch checkout (session start) | **a worker starts with `tools/agent-worktree.py new <slug>`** — it creates `agent/<slug>` in a per-session worktree under `${XDG_CACHE_HOME:-~/.cache}/omp/worktrees/<slug>` from a bare mirror of this repo, prints the `cd`, and never opens the shared clone's `.git/config`/index for write; `list`, `path <slug>`, `rm <slug> [--force]`; **landing a change pushes `agent/<slug>` from that worktree, never from this clone**; guarded by `tests/test_agent_worktree.py` |
 | `shared-clone-guard.py` | the session-start check on the operator's shared clone | exits non-zero with a one-line reason when the clone is off `main`/`master` or its worktree is dirty, so a worker's branch switch is caught before it strands peer edits; `git status` runs with `GIT_OPTIONAL_LOCKS=0` so the check never rewrites the shared index; guarded by the same test |
+| `install-shared-hooks.py` | a session that writes in the operator's shared clone (opt-in per clone) | installs `pre-commit` and `pre-push` hooks that run `shared-clone-guard.py`'s policy at the write: a commit or push is refused off `main`/`master` (`off-branch:<name>`) or with tracked edits left in the worktree (`dirty:<n> tracked paths`), naming the branch and the remedy (`git switch main`, or `tools/agent-worktree.py new <slug>`); inert in a linked worktree, never overwrites a foreign hook, `--check` states, `--remove` removes only its own; guarded by `tests/test_install_shared_hooks.py` |
 | `check-pr-body.py` | every PR description (`.github/pull_request_template.md`), run by `pr-body.yml` on open/synchronize/reopen/edit | requires the six `##` sections, a substantive `Verification` and at least one ticked checklist item; reads `--body-file` or stdin; guarded by `tests/test_check_pr_body.py` |
 | `skill-cites.py` | every skill that points at this tree (repo-scope `.omp/skills/*`, managed `~/.omp/agent/managed-skills/*` on demand) | resolves each `path:line`/`path:line-line` against `--repo` then `--extra-root` (repeatable), first root containing the path, and checks the anchor named beside it, YAML `name`/`description`, `autofactory`/`sparkrun` verbs in `--help`, and `skill://` self-names; exit 0 clean / 1 drift / 2 cannot run; `--json` for machines; `--fix` rewrites only a shifted line whose anchor is unique within +/-40 and prints each rewrite. `push-gate.py` runs it for **repo-scope skills only** (CI without `$HOME` skills passes); managed skills are checked with `tools/skill-cites.py --repo . --include-managed` on demand and by whoever changes the factory. Guarded by `tests/test_skill_cites.py` |
-| `pooling-bench.py` | `recipes/embed/` + `recipes/rerank/` | imports `synthetic_png.py` by sibling path; guarded by `tests/test_qwen3_vl_embeddings.py` |
+| `pooling-bench.py` | `recipes/embed/` + `recipes/rerank/` | the implementation is `plugins/tools/pooling-bench.py` (this root path is a wrapper that re-exports it) so a managed plugin payload ships it; imports `synthetic_png.py` by sibling path; guarded by `tests/test_qwen3_vl_embeddings.py` |
 | `../plugins/pooling_bench_framework.py` | the same two lanes, driven through a `sparkrun benchmark` profile | the `BenchmarkingPlugin` that runs `pooling-bench.py` as its subprocess; out-of-tree, so it loads via the clone's `sparkrun.plugins` entry point (see §plugins/); guarded by `tests/test_pooling_bench_framework.py` |
-| `synthetic_png.py` | library for `pooling-bench.py` | also loaded by the same embed/rerank guard |
+| `synthetic_png.py` | library for `pooling-bench.py` | the implementation is `plugins/tools/synthetic_png.py` (root path is a wrapper); also loaded by the same embed/rerank guard |
 | `quality-battery.py` | `recipes/ds4/` benchmarks rig | imported verbatim by `recipes/ds4/benchmarks/run_benchmarks.py`; scoring kinds reused by `qwen4-quality-eval.py` |
 | `build-dsv41-engram.py` | ds4 TP=2 lanes | still cuts the Engram tables from a repo that carries them (the open 1017 refresh path uses it); the bundled copy lives in `recipes/cybersec/mods/dsv41-engram-fetch/`, which **no shipped recipe mounts** as of 2026-10-17; guarded by `tests/test_dsv41_engram_builder.py` |
 | `build-dsv41-combined.py` | cybersec arm 5 (the combined `littlecedar` stock it grafts onto) | shells out to `build-dsv41-engram.py`; reached through the launcher's `--stock-model` — the ds4 TP=2 arm now serves the 1017 pack and pre-warms `hub/dsv41-engram` instead; guarded by `tests/test_dsv41_combined_tool.py` |
@@ -55,8 +56,10 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `stage-audit.py` | every queued arm, before it costs a window | proves an arm can launch: the pinned image resolves by digest on the free nodes, the pinned revision's **recursive** entry count matches upstream's, and its largest weight is over 1 MB by `stat -L`. Repo presence is not readiness — four partial snapshots on 2026-10-29 each burned a boot — and both traps are encoded here: a retagged image has an empty `Digest` column, and `du`/`ls -la` on an HF cache measure link paths, not bytes. **Presence is resolved, not directory-sized**: on 2026-11-08 `du -sb` on a pool snapshot read 8,179 B for a complete 442.87 GiB body while `find -L <snapshot> -printf '%s' \| awk '{s+=$1} END {print s}'` returned the Hub figure byte for byte — and where the repo is a cache checkout at all, `hf cache verify <repo> --revision <sha>` (rc=0, `All checksums match`) is the definitive check. **The walk is now a summary, not the gate**: `sparkrun model-cache inspect <repo> --revision <pin>` compares the saved manifest's per-file identity and exact sizes against the pool and is the declared-vs-present gate (the walk answers "roughly how big is this tree", `inspect` answers "is this pin complete"), so a run that needs a verdict cites `inspect`; the manifest has to exist first (`model-cache resolve` then `import`), and this tool is kept for the arms whose repo has no manifest yet. Exit 1 lists the arms needing staging. **Pass `--manifest <path>` for any arm set that is not the tp12 manifest**: the default is that campaign's manifest, which every other session reads, and overwriting it to audit three arms cost this repo a 42-entry manifest on 2026-11-03 (restored byte-identically from a peer clone — same sha256 — because `.scratch` is neither tracked nor synced, so a peer's copy was the only one) |
 | `bench-table-to-json.py` | any arm whose `sparkrun benchmark` printed a table and wrote no `--output` file (four on 2026-10-29) | transcribes llama-benchy's printed cells into `ladder.json`'s shape with a `source` field naming the log and stating the framework wrote nothing, so a receipt can carry machine-readable numbers whose provenance is checkable; `run-arm.sh` calls it when an expected output is missing. Guarded by `tests/test_bench_table_to_json.py` |
 | `py-runtime-bench.py` | any executor whose interpreter we might change (the py314 experiment) | measures the **Python-side** serving work in isolation — pure loop, streaming-delta `json.dumps`, detokenize, request-body `json.loads`, asyncio scheduler — under whichever interpreter runs it, so an engine's gain can be bounded by what these pieces gain. Stdlib only; run it under each candidate with `--json`. Guarded by `tests/test_py_runtime_bench.py` |
-| `boot-watchdog.py` | every boot on the shared fleet (any lane) | the keep-alive-masks-dead-serve defect (`21e5ec6`): endpoint `/v1/models` + in-container serve-pid liveness + `/proc/<pid>/io` deltas separate *loading* from *dead*, so no session sits on a boot that will never be ready. A death the probe observes — the child gone after it was seen alive, or `/tmp/sparkrun_serve.log` ending on a fatal line — is stopped on the second consecutive observation, no loading grace; a *failed* probe (`ssh`/exec error, no `LOGSIZE`) is `no_probe` and never counts, because a loading boot's endpoint is down too; `--dead-grace` (120 s) covers only a child never found, and `--stall` (600 s with no rank showing io, log or memory progress — 4x the 150 s worst silence measured over 46 healthy boots; group-scoped over every rank in the lease (`--rank NODE:CONTAINER`, repeatable) because a TP=4 rendezvous leaves rank 0 quiet while its peers stream shards, memory counts only past a 128 MiB floor so allocator jitter cannot mask a frozen boot, and an unprobeable rank is `no_probe`: it adds no progress and blocks the stall verdict) a live-but-frozen one (`--interval 10` from `run-arm.sh`, which also polls this pid so a dead boot ends the arm in one probe rather than its readiness loop (`ARM_READY_TIMEOUT`, 2250 s default)); evidence log, exit 3 = dead+killed / 0 = healthy. **The crash edge arms only on evidence the serve exists**: the pattern also matches plain `python` (2026-10-26), and a mod's short `pre_exec` hook matched, exited, and got a healthy boot stopped on `.35` (2026-11-11, ERNIE attempt 1) -- so a matched process arms the crash rule only once `/tmp/sparkrun_serve.log` is non-empty, and a serve that never logs falls back to the never-seen-alive candidate with its `--dead-grace` timer. **`--require-inference` is opt-in and guards the picom and aneda arms** (their `/health` answers ~90 s before the engine): `run-arm.sh` passes it for `recipes/ds4/*picom*` and `recipes/ds4/*aneda*`, and a manual launch of either must pass it too. Healthy then needs authenticated `/v1/models` **and** one tiny 2xx on the engine's own surface — `/v1/chat/completions`, else `/v1/completions`, else `/v1/embeddings`, else `/v1/rerank` (the `recipes/embed/` and `recipes/rerank/` pooling lanes serve only the last two), named in the check line as `inference=ok surface=embeddings` — so a `/health` 200 with nothing answering reads `loading`, never `healthy`, never exit 0: receipt `head:~/benchmarks/picom-bareh-20261120-head/watchdog.log` recorded `verdict=healthy` at t=1 s on a boot that could not answer, because picom's `dsfront` binds `/health` ~90 s before the engine. Bearer comes from `--api-key-file` — the host path first, then the same path inside `--node`'s container by `docker exec cat`, since the watchdog runs on the control machine, where that container path is absent. The shipped picom arms write **no** key and serve keyless (`PICOM_AUTH=0` by default, the network proxy fronts auth); only `PICOM_AUTH=1` creates the bearer at `/cache/runtime/picom/run/api-key` on rank 0, so the path matters only with auth on. A keyless engine on either front end answers `/v1/models` 200 and probes the same way, and when no key reads *and* the front end refuses a keyless `/v1/models`, every check reads `no_probe` with the attempted locations named — **never `healthy`, never a `/health` fallback** (field report 2026-11-20: the container path does not exist on the host). The trap is that keyless `/health` is only the front-end process listening, not readiness. Off by default, so every arm that does not pass it keeps its existing verdict. Guarded by `tests/test_boot_watchdog.py::HookIsNotAServe`, `::InferenceProbe` |
+| `boot-watchdog.py` | every boot on the shared fleet (any lane) | the keep-alive-masks-dead-serve defect (`21e5ec6`): endpoint `/v1/models` + in-container serve-pid liveness + `/proc/<pid>/io` deltas separate *loading* from *dead*, so no session sits on a boot that will never be ready. A death the probe observes — the child gone after it was seen alive, or `/tmp/sparkrun_serve.log` ending on a fatal line — is stopped on the second consecutive observation, no loading grace; a *failed* probe (`ssh`/exec error, no `LOGSIZE`) is `no_probe` and never counts, because a loading boot's endpoint is down too; `--dead-grace` (120 s) covers only a child never found, and `--stall` (600 s with no rank showing io, log or memory progress — 4x the 150 s worst silence measured over 46 healthy boots; group-scoped over every rank in the lease (`--rank NODE:CONTAINER`, repeatable) because a TP=4 rendezvous leaves rank 0 quiet while its peers stream shards, memory counts only past a 128 MiB floor so allocator jitter cannot mask a frozen boot, and an unprobeable rank is `no_probe`: it adds no progress and blocks the stall verdict) a live-but-frozen one (`--interval 10` from `run-arm.sh`, which also polls this pid so a dead boot ends the arm in one probe rather than its readiness loop (`ARM_READY_TIMEOUT`, 2250 s default)); evidence log, exit 3 = dead+killed / 0 = healthy. **The crash edge arms only on evidence the serve exists**: the pattern also matches plain `python` (2026-10-26), and a mod's short `pre_exec` hook matched, exited, and got a healthy boot stopped on `.35` (2026-11-11, ERNIE attempt 1) -- so a matched process arms the crash rule only once `/tmp/sparkrun_serve.log` is non-empty, and a serve that never logs falls back to the never-seen-alive candidate with its `--dead-grace` timer. **`--require-inference` is opt-in and guards the picom and aneda arms** (their `/health` answers ~90 s before the engine): `run-arm.sh` passes it for `recipes/ds4/*picom*` and `recipes/ds4/*aneda*`, and a manual launch of either must pass it too. Healthy then needs authenticated `/v1/models` **and** one tiny 2xx on the engine's own surface — `/v1/chat/completions`, else `/v1/completions`, else `/v1/embeddings`, else `/v1/rerank` (the `recipes/embed/` and `recipes/rerank/` pooling lanes serve only the last two), named in the check line as `inference=ok surface=embeddings` — so a `/health` 200 with nothing answering reads `loading`, never `healthy`, never exit 0: receipt `head:~/benchmarks/picom-bareh-20261120-head/watchdog.log` recorded `verdict=healthy` at t=1 s on a boot that could not answer, because picom's `dsfront` binds `/health` ~90 s before the engine. Bearer comes from `--api-key-file` — the host path first, then the same path inside `--node`'s container by `docker exec cat`, since the watchdog runs on the control machine, where that container path is absent. The shipped picom arms write **no** key and serve keyless (`PICOM_AUTH=0` by default, the network proxy fronts auth); only `PICOM_AUTH=1` creates the bearer at `/cache/runtime/picom/run/api-key` on rank 0, so the path matters only with auth on. A keyless engine on either front end answers `/v1/models` 200 and probes the same way, and when no key reads *and* the front end refuses a keyless `/v1/models`, every check reads `no_probe` with the attempted locations named — **never `healthy`, never a `/health` fallback** (field report 2026-11-20: the container path does not exist on the host). The trap is that keyless `/health` is only the front-end process listening, not readiness. Off by default, so every arm that does not pass it keeps its existing verdict. **The serve pid is found by a `/proc` scan, not `pgrep`** (a bare image ships none, and its absence read every healthy serve as `gone` on the 2026-12-11 decision lane): a scan that cannot run is `unknown`, `unknown` never fails readiness, and a 200 endpoint is never held back by a pid observation. Guarded by `tests/test_boot_watchdog.py::HookIsNotAServe`, `::InferenceProbe`, `::ProbeScansProc` |
+| `aneda-serve-guard.py` | the Aneda TP=4 production serve (a permanent fence) | the promoted observer: 30 s ssh samples of the container, `/v1/models` and the newest rank-log generation, verdict `progress|quiet|stalled|engine-wedged|fatal|absent`; at 20 s or more of a flat log it ships the tracked `stallprobe.py --dump` to the node (gdb backtrace of the engine, task states, nvidia-smi, last 200 records under the runtime cache's `stalls/`), and on a new fatal record it pulls the node's staged postmortem, log generations, non-secret `docker inspect` and stall dump into `.scratch/aneda-serve-guard/postmortem/<cluster>/<ts>/` with a verified `manifest.json` (an empty or partial bundle is not evidence). Read-only on the fleet; hosts are arguments because a tracked file carries no address. Guard: `tests/test_aneda_serve_guard.py`. |
 | `doc-census.py` | the documentation corpus itself — and the only source for its counts | derives the three exactly-derivable counts (tracked recipes, test modules, benchmark profiles) as facts, and fails `--check` when `AGENTS.md` or `README.md` states one of them (the suite total included; the dated strict-validate snapshot paragraph is the one exemption); `--fix` rewrites legacy numeric wording to a pointer and never inserts a number, printing each line it changed (and the root it is fixing, so an archive is never confused with the worktree); prints the per-zone census (files, lines, largest docs); guarded by `tests/test_doc_hygiene.py`; the zone policy is `AGENTS.md` §"Documentation zones" |
+| `aneda-doc-defaults.py` | the Aneda documentation's configuration tables (`recipes/ds4/ANEDA-WEIGHTLESS-PICOM.md`) | `--check --engine ~/src/aneda` re-reads every cited `file:line` in the pinned engine tree against the tracked fixture `tests/fixtures/aneda-defaults.json` and exits 2 naming the first drifted option (a default that moved is a review item, not a rewrite); `--write` refreshes only the fixture's `source` line numbers after a pin move; guarded by `tests/test_aneda_doc.py` |
 | `engine-exit-capture.sh` | every boot `run-arm.sh` launches (any lane) | runs **on the node**, armed before the launch, because an engine that dies during init takes its own stdout with it: sparkrun launches containers `--rm` (`auto_remove` defaults true, `orchestration/executors/docker.py:555`), so the daemon deletes one ~26 ms after its `die` event — measured on the fleet head 2026-11-08, where a `docker logs` started **on** that event already answered "No such container", and the marlin arm's two printed lines were lost exactly that way. On each `create` (scoped by `--filter label=sparkrun.recipe=<recipe>`, so a peer's boot on a shared node is untouched) it attaches `docker logs -f` by id; on `die` it appends the exit code the event carries to `<container>.die`. `run-arm.sh` harvests the files into `docker-<rank>.log` before the stop, and a host whose capture produced nothing says `# capture failed:` in `cap-<host>.log` — never an empty file that reads as "the engine printed nothing". The event client is restarted, not trusted: on the 2026-11-08 marlin lease the watcher reported `no container … was created in 5 s` because the first `read -t` timeout was read as a clean stream end (`rc=$?` after an `if`), while the boot was still loading; a stream that ends with no container now records docker's word and rc in `events.err` and restarts until the deadline, and `no-capture.txt` names the watch reason. The 5 s is the read poll interval, never the wait itself: a four-rank distribution creates its ranks minutes apart (2026-11-08: four ranks at 12:12:10, the relay carrying the stdout at 12:12:45), so the container is followed by its `create` event up to the deadline and the late-arrival plus bounded-failure pair is pinned by `tests/test_engine_exit_capture.py::LateAppearance`. Exits on its deadline (`ARM_READY_TIMEOUT + 900`), an idle window after every created container died, or the SIGTERM `run-arm.sh` sends at teardown; the watcher is its own `docker events` client, so that kill is not optional. Guarded by `tests/test_engine_exit_capture.py`, which runs the real script against a stub `docker` and keeps a negative control for both writes. **The serve text is no longer this row's job**: `run-arm.sh` harvests it with `sparkrun logs <cluster-id> -a -H <ranks> --cluster WOPR`, split per host into `logs/<host>-serve.log`; the capture remains for the stdout-at-die race and the exit/OOM attribution, which no log reader can answer |
 | `mem-floor-probe.py` | a load-only boot that never serves (the Kimi `--load-format dummy` probe, any `--load-format dummy` arm) | samples every rank's `MemAvailable` through the load at `--interval`, keeps each rank's minimum and when it happened, folds the launcher's own floor lines (`available_bytes=`, `full_token=`, `MemAvailable`, `low memory`/earlyoom) from `--log`, and writes `mem-floor.json` plus the fixed `quality.json` envelope the measured set reads; fails closed — a lost rank, a task id that never appeared, or fewer than `--min-samples` rounds writes **nothing** and exits 1, because a floor built on partial data would read measured; armed before the readiness wait through `ARM_EXTRA_CLIENT_AT=pre-ready`; guarded by `tests/test_mem_floor_probe.py` |
 | `ensure-sparkrun-plugins.py` | the head's sparkrun tool venv, for every Aneda relaunch | restores the registry's editable plugin distribution when a channel-moving `sparkrun update` recreates the tool venv and drops it: resolves the venv from the `sparkrun` launcher's shebang, reads the `sparkrun-recipe-registry-plugins` dist-info, and only when absent runs `uv pip install --python <venv python> --config-settings editable_mode=compat -e <clone>/plugins`; `--check` reports only (exit 1), exit 2 is fail-closed naming the launcher/venv it looked for; guarded by `tests/test_ensure_sparkrun_plugins.py` |
@@ -121,6 +124,7 @@ kills the launcher pid as well as the task, so a launch abandoned there cannot o
 - [enable-io-uring.py / enable-io-uring.sh](#enable-io-uringpy--enable-io-uringsh)
 - [upgrade-picom.sh](#upgrade-picomsh)
 - [fleet-fence.py](#fleet-fencepy)
+- [Shared-clone hooks](#shared-clone-hooks)
 
 ## head-boot.sh
 
@@ -535,6 +539,19 @@ Either way **no standard profile produces a pooling number.** This tool measures
 Single file, stdlib only, Python 3.12+. Nothing here knows about hostnames or cluster
 nodes — everything is a flag.
 
+**Where it lives.** The implementation is `plugins/tools/pooling-bench.py`, next to its
+`synthetic_png.py` fixture; `tools/pooling-bench.py` (this section's path) is a thin
+wrapper that re-exports it, and both root paths keep working. The move is what lets a
+managed `sparkrun plugins add` install run pooling lanes: the engine copies only the
+plugin's `plugins/` source tree, recursively (`core/plugin_store.py`:222-224), so the
+instrument ships inside the payload. `plugins/pooling_bench_framework.py` resolves it
+package-first (`plugins/tools/`, then the root `tools/` wrapper), and a payload trimmed
+of `tools/` refuses through `check_prerequisites` by name. Three layout options were
+considered: (a) ship under `plugins/tools/` and resolve package-first — chosen;
+(b) widen `plugin.toml` `source` to the repo root, which copies the whole tree and
+every recipe — rejected; (c) leave the manifest alone and rely on the named refusal —
+kept as the trimmed-payload fallback.
+
 ```sh
 # Encoder: the INSTRUCTED chat form (see the note below before choosing a mode)
 python3 tools/pooling-bench.py embed \
@@ -598,12 +615,13 @@ first-class subcommand.
 discovery is config-driven and separate from the registry it clones: a `RegistryEntry` is
 `subpath` / `tuning_subpath` / `benchmark_subpath` / `mods_subpath` / `format` and nothing
 else (`sparkrun/core/registry.py:170-181`), so no registry field can point at a plugin
-directory. Out-of-tree plugins arrive two ways — a `plugins.paths` directory
+directory. Out-of-tree plugins arrive three ways — a `plugins.paths` directory
 (`sparkrun/core/external_plugins.py`, every module inside is imported and each must declare
-`SPARKRUN_PLUGIN_API_VERSION = 1`) or a distribution entry point in the `sparkrun.plugins`
-group — and **both are user actions on the machine running `sparkrun`, not registry
-content.** The clone therefore ships the modules and the docs ship the two lines; without
-them the framework is simply not registered.
+`SPARKRUN_PLUGIN_API_VERSION = 1`), a distribution entry point in the `sparkrun.plugins`
+group, or a managed source copy installed by `sparkrun plugins add` from a repo root carrying
+`plugin.toml` — and **all are user actions on the machine running `sparkrun`, not registry
+content.** The clone therefore ships the modules and the docs ship the lines; without them
+the framework is simply not registered.
 
 This clone ships both modules as one small distribution (`plugins/pyproject.toml`) with two
 `sparkrun.plugins` entry points, installed **editable** into the tool that runs sparkrun, so
@@ -633,13 +651,51 @@ returns `source is not PluginSource.INSTALLED`).
 Only the head that drives the sweep imports it — never the serving nodes: the scheduler runs
 the instrument locally and hands it the endpoint URL.
 
+**Managed install (`sparkrun plugins add`).** The repo root carries `plugin.toml` and static
+`[project]` metadata, so a stock `sparkrun` installs the same two modules as a source copy,
+with no edit to its tool venv:
+
+```sh
+sparkrun plugins add https://github.com/littlecedar/sparkrun-recipe-registry --trust
+# a local clone works too; --ref pins a branch, tag, or commit:
+sparkrun plugins add <path to this clone> --trust
+```
+
+`plugins add` copies `plugins/` into
+`~/.config/sparkrun/plugins/sparkrun-recipe-registry-plugins/<generation>/payload/sparkrun_recipe_registry_plugins/`
+and imports it as `sparkrun_recipe_registry_plugins`; the package re-exports both classes, so
+class discovery registers them without an entry point. The first install also enables
+`core.external_plugins`. Four consequences:
+
+- The copy is a snapshot: `sparkrun plugins update sparkrun-recipe-registry-plugins` picks up
+  an edit, and `sparkrun update` leaves the copy in place.
+- Only `plugins/` is copied, recursively. The instrument and its `synthetic_png.py`
+  fixture live in `plugins/tools/`, so the payload is self-contained: the framework
+  resolves `payload/sparkrun_recipe_registry_plugins/tools/pooling-bench.py`
+  package-first and runs it in place. A payload trimmed of `tools/` still loads, but
+  `check_prerequisites` names the missing file and the editable route
+  (`uv pip install -e <clone>/plugins` with `--config-settings editable_mode=compat`)
+  before any command is built. Layout options: (a) ship under `plugins/tools/` and
+  resolve package-first — chosen; (b) widen `plugin.toml` `source` to the repo root —
+  rejected, the copy would carry every recipe; (c) leave the manifest alone and rely
+  on the named refusal — retained as the trimmed-payload fallback.
+- Load validation executes the plugin in a child process (`core/plugin_validation.py`), and
+  every later `sparkrun` call imports it in-process.
+- Do not enable both routes on one host: both register `runtime_name = "aneda"`, so the
+  second one is a plugin conflict.
+
+`uv sync` stays at jinja2: the root `sparkrun` requirement is manifest metadata, and
+`[tool.uv] exclude-dependencies` keeps it out of this checkout's venv.
+`tests/test_plugin_manifest.py` guards the manifest, the API literal, and that exclusion.
+
 **Why not `plugins.paths`.** A directory plugin has no distribution, so stock sparkrun has
 no Python range to read and prints `Python compatibility unknown`. Release 0.4.3 reads
 `requires_python` in only three places (`core/plugin_compatibility.py`): a distribution's
 `Requires-Python` (bundled or `plugin.package`), a managed plugin's stored
 `requires_python` (from its `pyproject.toml`), and the in-tree `sparkrun` distribution — a
-sidecar key it is not. The `distribution` route above is the one that needs no plugin store
-and no per-plugin repo. The row's Sparkrun range comes from the `dependencies` requirement,
+sidecar key it is not. Both the `distribution` and the managed routes carry a stored Python
+range; the managed one needs this repo's root manifest, the distribution one needs no plugin
+store. The row's Sparkrun range comes from the `dependencies` requirement,
 the Python range from `requires-python = ">=3.12"`; `tests/test_plugin_package.py` guards
 both. **The `a0` floor is load-bearing** — every build in use is a PEP 440 pre-release
 (`0.4.2-alpha+g36d8a44`, `0.4.3-alpha+g561b14b`), and a pre-release is *outside* a plain
@@ -651,10 +707,9 @@ commit did not move; that recreates the tool environment and drops this install.
 2026-11-30: after `sparkrun update` the distribution and both rows were gone; re-running the
 `uv pip install` line restored `installed  compatible`. Until it is re-run the plugins are
 not registered at all — `aneda` recipes lose their runtime — so the install belongs in the
-post-update step. A managed plugin survives updates, but it needs one git repo per plugin
-with `plugin.toml`/`pyproject.toml` at its root and copies the payload into
-`~/.config/sparkrun/plugins/`, which this single clone cannot supply (its root manifest plus
-`[project] dependencies` would turn the checkout into a uv project).
+post-update step. A managed install survives `sparkrun update` because it lives in
+`~/.config/sparkrun/plugins/`, not in the tool venv, but its source copy goes stale on an
+edit: re-run `sparkrun plugins update` after touching `plugins/`.
 
 **The repair is a command, not a reminder.** `tools/ensure-sparkrun-plugins.py` resolves the
 tool venv from the `sparkrun` launcher's own shebang, reads the
@@ -1003,6 +1058,12 @@ load-bearing, and the tool got both wrong in its first cut (`VERIFIED`
   retrieval miss; the per-depth `finish_reason` is in the artifact.  The first
   llama-cpp arm hit this at the suite's 256-token needle default (a thinking
   template spent it inside the think block).
+
+A `--context-length` above the served window is **REFUSED**, never clamped:
+the depth record carries `status: REFUSED` and a note naming the requested
+depth and the served `max_model_len`, no request is spent, and the verdict is
+`REFUSED` (exit 3).  Clamping is what let a shallow cell answer and read as a
+pass at a depth the model never served.
 
 The first cut's failure mode was quiet until you watched the server logs: on a
 too-long error it shrank the *chars-per-token ratio* and rebuilt an equally-long
@@ -1429,8 +1490,11 @@ damage (bad signature, truncated chunk, CRC mismatch, no `IEND`) — used by the
 rather than hand-computed offsets, which is exactly the kind of arithmetic a self-check
 should not get wrong.
 
-**Where it is imported from.** `tools/pooling-bench.py` loads it by sibling path in
-`_synthetic_png_module()` (`importlib.util.spec_from_file_location("synthetic_png",
+**Where it is imported from.** The implementation is `plugins/tools/synthetic_png.py`,
+beside `plugins/tools/pooling-bench.py`; `tools/synthetic_png.py` is a wrapper that
+re-exports it, and `tools/vl-arm-probe.py` and the tests keep loading the root path. The
+instrument loads its sibling in `_synthetic_png_module()`
+(`importlib.util.spec_from_file_location("synthetic_png",
 Path(__file__).resolve().parent / "synthetic_png.py")`) — by path rather than by name
 because that file runs three ways (as a script, by path from a recipe, and via importlib from
 tests), and pooling-bench exits with a message if the module is missing. It is consumed by
@@ -1590,6 +1654,8 @@ tools/refresh-sweep.py --lane explore --only container-newer-release --exit-code
 tools/refresh-sweep.py --recipe recipes/explore/kolibri-1-apex-24bpw-llamacpp.yaml
 tools/refresh-sweep.py --cache ~/.cache/refresh-sweep.json --apply               # containers only
 tools/refresh-sweep.py --accept-file tools/refresh-sweep-accepted.json --exit-code
+# container-newer-release and model-stale-docs are report-only (printed, never gating);
+# exit 1 means gating drift (floating/dead/unresolvable pins), 2 means the sweep could not run
 ```
 
 **What it answers.** Per pin, a class from a fixed vocabulary — `model-current`,
@@ -1927,6 +1993,13 @@ the tool refuses rather than write into a state no scheduler reads. Nodes may be
 fleet files name them (`node-31`, `.31`, or an address form): they resolve by their last numeric
 component against the daemon's own node ids.
 
+**`fence` is operator-class on a human's terminal.** It mints the same single-use 120 s
+`X-Autofactory-Operator` token `autofactory fleet fence` spends, into the loopback daemon's own
+database, so a fence queued behind busy nodes outranks agent holds. A piped or agent session has no
+tty, so its fence stays agent-class; a non-loopback endpoint mints nothing because the row must
+land in the daemon's database. The class is an intent marker, not a security boundary: any
+same-UID process can write the same row.
+
 **What is written.** The tool never writes local state: `fence` checks the fleet sources and
 `POST`s one permanent fence with the workload, reason and actor; `release` `DELETE`s only the fence
 whose node set is exactly those nodes (recorded in the daemon's `fence_audit_log`). A `production`
@@ -1947,3 +2020,21 @@ its write and prints each released node's new state, so "what will now be schedu
 answered from the daemon, not from the tool's optimism. Guarded by `tests/test_fleet_fence.py`,
 whose fake daemon pins every request and a failed-write control proves nothing local is touched.
 
+## Shared-clone hooks
+
+`tools/install-shared-hooks.py` is opt-in per clone (`--check` reports, `--remove` undoes). Its
+`pre-commit` and `pre-push` hooks refuse a write in the operator's shared clone when it is off
+`main`/`master` or tracked edits are left in the worktree, naming the branch, the reason
+(`off-branch:<name>`, `dirty:<n> tracked paths`) and the remedy: `git switch main`, or move the
+work to `tools/agent-worktree.py new <slug>`. `pre-commit` counts edits outside the index because
+the staged index is the commit being written; `pre-push` asks the guard, so it also refuses
+staged-but-uncommitted work. A linked worktree is untouched, a foreign hook is never overwritten or
+removed, and `--no-verify` is the owner's deliberate override.
+
+## recipe-census.py — the tracked inventory Discovery reads
+
+`python3 tools/recipe-census.py --write` regenerates `tools/recipe-census.json`; `--check` fails when
+the tracked snapshot no longer matches `recipes/` and `attic/` (headers, pins, metadata, families).
+The document has no timestamps and is deterministic, so two runs are byte-identical. Discovery reads
+it at sweep time and adds the live queue and unlanded arms; `source_commit` is informational and
+does not drift the check.

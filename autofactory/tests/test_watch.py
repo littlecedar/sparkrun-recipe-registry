@@ -16,10 +16,20 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 
+from autofactory import roles
 from autofactory.db import FactoryDB
-from autofactory.models import ItemKind, ItemStatus, LeasePurpose, Stage, Track
-from autofactory.watch import logs, repairs
+from autofactory.models import (
+    GateStatus,
+    GateType,
+    ItemKind,
+    ItemStatus,
+    LeasePurpose,
+    Stage,
+    Track,
+)
+from autofactory.watch import decisions, repairs
 from autofactory.watch.detectors import (
     Finding,
     aged_gate,
@@ -28,18 +38,38 @@ from autofactory.watch.detectors import (
     dead_run,
     deploy_drift,
     detectors,
+    dirty_teardown,
     loop,
+    loop_with_defect,
     orphan_lease,
     repeat_failure,
+    role_default_fallback,
+    role_default_missing,
+    registry_freshness,
     shared_checkout_off_main,
     flaky_gate,
+    stage_budgets_unconfigured,
     stalled_item,
     suppression_reason,
     stray_pause,
+    technical_failure,
 )
 from autofactory.watch import suppressions
-from autofactory.watch.evidence import collect_run_evidence, classify_flakes, epoch, github_flakes
-from autofactory.watch.handler import escalate_finding, run_watch
+from autofactory.watch.evidence import (
+    ABSENCE_GRACE_S,
+    collect_run_evidence,
+    classify_flakes,
+    epoch,
+    github_flakes,
+    next_absent_scans,
+)
+from autofactory.watch.handler import (
+    INERT_DETECTORS,
+    escalate_finding,
+    prior_container_scan,
+    record_container_scans,
+    run_watch,
+)
 from tests.support import make_test_fleet_config
 
 NOW = 1_800_000_000.0
@@ -114,6 +144,15 @@ class DetectorFixtures(unittest.TestCase):
             run_evidence={"r1": {"run_id": "r1", "verdict": "dead", "reason": "gone"}},
         )
         self.assertEqual([f.severity for f in dead_run(dead)], ["critical"])
+        stalled = snapshot(
+            open_runs=[run("r1", finished=False)],
+            run_evidence={"r1": {"run_id": "r1", "verdict": "stalled", "reason": "no movement",
+                                 "silence_band_s": 150, "log_age_s": 1500,
+                                 "engine": "vllm", "receipt_id": "rcpt-1"}},
+        )
+        found = dead_run(stalled)
+        self.assertEqual((found[0].severity, found[0].signature), ("critical", "stalled|"))
+        self.assertEqual(found[0].evidence["log_age_s"], 1500)
         quiet = snapshot(
             open_runs=[run("r1", finished=False)],
             run_evidence={"r1": {"run_id": "r1", "verdict": "quiet", "reason": "silent"}},
@@ -126,6 +165,20 @@ class DetectorFixtures(unittest.TestCase):
         found = dead_run(unresolvable)
         self.assertEqual((found[0].state, found[0].severity), ("open", "warn"))
         self.assertIn("coverage_warning", found[0].evidence)
+        never = dead_run(
+            snapshot(
+                open_runs=[run("r1", finished=False)],
+                run_evidence={
+                    "r1": {
+                        "run_id": "r1",
+                        "verdict": "never_appeared",
+                        "reason": "no container was ever seen",
+                    }
+                },
+            )
+        )
+        self.assertEqual((never[0].severity, never[0].state), ("warn", "open"))
+        self.assertIn("never_appeared", never[0].signature)
         # Mutation: the verdict is what decides, never the detector's mood.
         self.assertEqual(dead_run(snapshot(open_runs=[run("r1", finished=False)])), [])
 
@@ -153,6 +206,52 @@ class DetectorFixtures(unittest.TestCase):
         done = snapshot(items=[item(stage="done", status="done")], runs=three["runs"])
         self.assertEqual(loop(done), [])
 
+    def test_loop_with_defect(self):
+        looping = dict(
+            item(),
+            track="production",
+            retry_count=3,
+            last_error_sig="repin-pin-not-applied",
+        )
+        voided = {"id": "g1", "item_id": "item-1", "status": "rejected",
+                  "details": {"voided": True}}
+        positive = snapshot(items=[looping], gates=[voided], runs=[run()])
+        fired = loop_with_defect(positive)
+        self.assertEqual([f.detector for f in fired], ["loop_with_defect"])
+        self.assertEqual(fired[0].severity, "critical")
+        self.assertEqual(
+            fired[0].signature, "fit_assessment|tool_error|repin-pin-not-applied"
+        )
+        self.assertEqual(fired[0].evidence["budget"], 3)
+        self.assertEqual(fired[0].evidence["voided_gate_ids"], ["g1"])
+        self.assertEqual(fired[0].evidence["failed_run_ids"], ["run-1"])
+        # A delegated card's retire verdict rides the evidence for the repair.
+        support = dict(item("item-support"), track="support",
+                       spec={"repin": {"outcome": {"verdict": "retire",
+                                                   "code": "no_trigger"}}})
+        delegated = {"id": "g2", "item_id": "item-1", "status": "rejected",
+                     "requested_at": iso(NOW - 60),
+                     "details": {"voided": True,
+                                 "agent_handling": {"support_item_id": "item-support"}}}
+        with_verdict = loop_with_defect(
+            snapshot(items=[looping, support], gates=[delegated], runs=[run()])
+        )
+        self.assertEqual(with_verdict[0].evidence["support_item_id"], "item-support")
+        self.assertEqual(
+            with_verdict[0].evidence["terminal_verdict"]["code"], "no_trigger"
+        )
+        # Negative: below the retry budget.
+        below = snapshot(items=[dict(looping, retry_count=2)], gates=[voided],
+                         runs=[run()])
+        self.assertEqual(loop_with_defect(below), [])
+        # Negative: at the budget but with no voided gate and no repeat failure.
+        quiet = snapshot(items=[looping], gates=[], runs=[run()])
+        self.assertEqual(loop_with_defect(quiet), [])
+        # Negative: support rows are not the fixer's business.
+        support_row = snapshot(items=[dict(looping, track="support")], gates=[voided],
+                               runs=[run()])
+        self.assertEqual(loop_with_defect(support_row), [])
+
     def test_orphan_lease(self):
         lease = {"id": "l1", "item_id": "item-1", "released_at": "",
                  "node_ids": ["node-31"], "purpose": "benchmark", "workload": "",
@@ -174,12 +273,35 @@ class DetectorFixtures(unittest.TestCase):
         deploy = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
                                      "reason": "autofactory-deploy: drain before restart",
                                      "at": iso(NOW - 3600)})
-        self.assertEqual([f.severity for f in stray_pause(deploy)], ["critical"])
-        live = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
+        self.assertEqual([f.severity for f in stray_pause(deploy)], ["critical"],
+                         "a deploy pause with no marker is a leftover")
+        in_flight = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
+                                        "reason": "autofactory-deploy: drain before restart",
+                                        "at": iso(NOW - 60)},
+                             deploy={"in_progress_fence_at": NOW - 60,
+                                     "in_progress_bound_s": 2700})
+        found = stray_pause(in_flight)
+        self.assertEqual([f.severity for f in found], ["info"],
+                         "a deploy's own live drain is quiet")
+        self.assertTrue(found[0].evidence["deploy_in_flight"])
+        self.assertEqual(found[0].evidence["deploy_drain_bound_s"], 2700)
+        past = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
                                    "reason": "autofactory-deploy: drain before restart",
-                                   "at": iso(NOW - 60)},
-                        deploy={"drain_fence_at": NOW - 60, "drain_recorded_at": 0})
-        self.assertEqual(stray_pause(live), [], "a live deploy drain is not a defect")
+                                   "at": iso(NOW - 3000)},
+                        deploy={"in_progress_fence_at": NOW - 3000,
+                                "in_progress_bound_s": 2700})
+        exceeded = stray_pause(past)
+        self.assertEqual([f.severity for f in exceeded], ["critical"])
+        self.assertEqual(exceeded[0].evidence["reason"], "deploy exceeded its drain bound")
+        # Mutation: a marker from an earlier window does not silence this pause.
+        stale = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
+                                    "reason": "autofactory-deploy: drain before restart",
+                                    "at": iso(NOW - 60)},
+                         deploy={"in_progress_fence_at": NOW - 7200,
+                                 "in_progress_bound_s": 2700})
+        self.assertEqual([f.severity for f in stray_pause(stale)], ["critical"])
+        self.assertNotEqual(stray_pause(stale)[0].evidence["reason"],
+                            "deploy exceeded its drain bound")
         unattributed = snapshot(scheduler={"paused": True, "reason":
                                            "autofactory-deploy: drain before restart",
                                            "at": iso(NOW - 60)})
@@ -212,6 +334,51 @@ class DetectorFixtures(unittest.TestCase):
                                           "origin_head": "a" * 40})),
             [],
         )
+
+    def test_dirty_teardown(self):
+        def dirty(age_s=60.0, **record):
+            row = run("r1", stage="performance_assessment", age_s=age_s)
+            row["output"] = {"teardown": record}
+            return snapshot(runs=[row], nodes=[])
+
+        record = {"clean": True, "task_id": "t1", "survivors": [],
+                  "port_conflicts": [], "unprobeable_nodes": []}
+        self.assertEqual(dirty_teardown(dirty(**record)), [], "a clean record is not a finding")
+        # Negative control: a peer task with no ended run of ours never fires.
+        peer = snapshot(
+            nodes=[{"node_id": "node-31", "running_containers": ["sparkrun_foreign_node_0"]}]
+        )
+        self.assertEqual(dirty_teardown(peer), [])
+
+        survivor = dirty(clean=False, task_id="t1",
+                         survivors=[["node-32", "sparkrun_t1_node_1"]])
+        fired = dirty_teardown(survivor)
+        self.assertEqual([f.detector for f in fired], ["dirty_teardown"])
+        self.assertEqual(fired[0].severity, "info")
+        self.assertEqual(fired[0].evidence["survivors"], ["node-32:sparkrun_t1_node_1"])
+        # Mutation: past the normal stop window the same record is critical.
+        aged = dirty_teardown(dirty(age_s=3600.0, clean=False, task_id="t1",
+                                    survivors=[["node-32", "sparkrun_t1_node_1"]]))
+        self.assertEqual(aged[0].severity, "critical")
+
+    def test_dirty_teardown_node_cross_reference(self):
+        ended = run("r1", stage="performance_assessment", age_s=60.0)
+        ended["output"] = {"teardown": {"clean": True, "task_id": "t2",
+                                        "survivors": [], "port_conflicts": [],
+                                        "unprobeable_nodes": []}}
+        held = snapshot(
+            runs=[ended],
+            nodes=[{"node_id": "node-32", "running_containers": ["sparkrun_t2_node_1"]}],
+        )
+        found = dirty_teardown(held)
+        self.assertEqual([f.subject for f in found], ["node:node-32"])
+        self.assertIn("sparkrun_t2_node_1", found[0].evidence["container"])
+        # Mutation: the same container with no ended run of that task is silent.
+        orphan = snapshot(
+            runs=[],
+            nodes=[{"node_id": "node-32", "running_containers": ["sparkrun_t2_node_1"]}],
+        )
+        self.assertEqual(dirty_teardown(orphan), [])
 
     def test_cadence_broken(self):
         task = {"name": "watch", "enabled": True, "interval_s": 300,
@@ -288,6 +455,104 @@ class DetectorFixtures(unittest.TestCase):
         )
         self.assertEqual(off_clean[0].severity, "warn")
         self.assertEqual(off_clean[0].evidence["behind_by"], 300)
+
+    def test_registry_freshness(self):
+        def state(
+            *,
+            head_state="present",
+            head_dirty=0,
+            head_branch="main",
+            fact_outcome="in_sync",
+            fact=True,
+            fences=(),
+        ):
+            targets = [
+                {
+                    "registry": "littlecedar", "kind": "head", "host": "head",
+                    "path": "/cache/registries/littlecedar", "state": head_state,
+                    "branch": head_branch, "head": "a" * 40,
+                    "detached": head_state == "present" and not head_branch,
+                    "dirty": head_dirty, "first": " M a.py" if head_dirty else "",
+                }
+            ]
+            recorded = (
+                [
+                    {
+                        "registry": "littlecedar", "kind": "head", "host": "head",
+                        "path": "/cache/registries/littlecedar",
+                        "outcome": fact_outcome, "head": "a" * 40, "origin": "a" * 40,
+                        "behind_by": 3 if fact_outcome == "ok" else 0,
+                        "advanced": 3 if fact_outcome == "ok" else 0,
+                        "dirty": 0, "detail": "" if fact_outcome in {"ok", "in_sync"} else "boom",
+                    }
+                ]
+                if fact
+                else []
+            )
+            return {
+                "registries": ["littlecedar"], "branch": "main",
+                "fact": {"at": "2026-12-12T00:00:00Z", "targets": recorded} if fact else None,
+                "targets": targets, "fences": list(fences),
+            }
+
+        self.assertEqual(registry_freshness(snapshot()), [], "no key is no evidence")
+        self.assertEqual(registry_freshness(snapshot(registry_freshness=state())), [])
+
+        # A live probe that cannot serve is critical whatever the fact says.
+        absent = registry_freshness(snapshot(registry_freshness=state(head_state="absent")))
+        self.assertEqual(
+            [(f.severity, f.subject) for f in absent],
+            [("critical", "registry_freshness:littlecedar:head")],
+        )
+        detached = registry_freshness(snapshot(registry_freshness=state(head_branch="")))
+        self.assertEqual(detached[0].severity, "critical")
+        dirty = registry_freshness(snapshot(registry_freshness=state(head_dirty=2)))
+        self.assertEqual((dirty[0].severity, dirty[0].evidence["dirty"]), ("critical", 2))
+        failed = registry_freshness(snapshot(registry_freshness=state(fact_outcome="failed")))
+        self.assertEqual(failed[0].severity, "critical")
+        self.assertIn("boom", failed[0].evidence["reason"])
+        no_fact = registry_freshness(snapshot(registry_freshness=state(fact=False)))
+        self.assertEqual(
+            [(f.severity, f.subject) for f in no_fact],
+            [("critical", "registry_freshness:littlecedar:sync")],
+        )
+        behind = registry_freshness(snapshot(registry_freshness=state(fact_outcome="ok")))
+        self.assertEqual(behind, [], "a successful fast-forward is the state the task makes")
+
+        # The carrying proof: a different revision warns, a missing one is critical.
+        mismatch = {
+            "fence_id": "lease-1", "ref": "@littlecedar/x",
+            "recipe_revision": "a" * 64, "outcome": "recipe-revision-mismatch",
+            "path": "/cache/registries/littlecedar/x.yaml", "found": "b" * 64,
+            "detail": "recorded=sha256:aaaa found=sha256:bbbb",
+        }
+        warned = registry_freshness(
+            snapshot(registry_freshness=state(fences=[mismatch]))
+        )
+        self.assertEqual(
+            [(f.severity, f.subject) for f in warned],
+            [("warn", "registry_freshness:fence:lease-1")],
+        )
+        missing = registry_freshness(
+            snapshot(
+                registry_freshness=state(
+                    fences=[{**mismatch, "outcome": "recipe-revision-missing"}]
+                )
+            )
+        )
+        self.assertEqual(missing[0].severity, "critical")
+        unreadable = registry_freshness(
+            snapshot(
+                registry_freshness=state(
+                    fences=[{**mismatch, "outcome": "registry-clone-unreadable"}]
+                )
+            )
+        )
+        self.assertEqual(unreadable[0].severity, "critical")
+        carried = registry_freshness(
+            snapshot(registry_freshness=state(fences=[{**mismatch, "outcome": "carried"}]))
+        )
+        self.assertEqual(carried, [])
 
     def test_all_eleven_detectors_run_in_order(self):
         names = [detector.__name__ for detector in detectors(snapshot()) or []]
@@ -422,38 +687,425 @@ class DeadRunEvidenceFixtures(unittest.TestCase):
         quiet = collect_run_evidence(self.db, run_row, self.db.item, now=NOW)
         self.assertEqual(quiet.verdict, "quiet")
 
+    def _live_frames(self, *, io_from, io_to):
+        def frame(at, io):
+            return {
+                "t": iso(at),
+                "task": "abc123",
+                "nodes": {"node-30": {"node": "up", "ctr": "up", "serve": "alive", "io": io}},
+                "ctr": "up",
+                "serve": "alive",
+                "tail": "attached",
+                "state": "running",
+                "sources": [{"src": "serve.log", "age_s": 1500}],
+            }
+
+        return [frame(NOW - 240, io_from), frame(NOW - 30, io_to)]
+
+    def test_live_child_flat_past_the_silence_band_is_stalled(self):
+        # Recorded shape: the serve child is alive, the heartbeat is fresh, and
+        # neither the log nor any rank's io moved for 1500 s — past the 150 s band.
+        run_row = self._run_with_heartbeat(self._live_frames(io_from=[10, 20], io_to=[10, 20]))
+        proof = collect_run_evidence(self.db, run_row, self.db.item, now=NOW)
+        self.assertEqual(proof.verdict, "stalled")
+        self.assertIn("no log or io movement for 1500s", proof.reason)
+        self.assertEqual(proof.silence_band_s, 150)
+        self.assertIn("band 150s", proof.reason)
+        # Negative control: io moved between the two frames, so the child is working.
+        moving = self._run_with_heartbeat(self._live_frames(io_from=[10, 20], io_to=[10, 60]))
+        self.assertEqual(
+            collect_run_evidence(self.db, moving, self.db.item, now=NOW).verdict, "quiet"
+        )
+
+    def test_stall_fails_closed_without_io_evidence(self):
+        # A pre-io heartbeat has no counters: unmoving log alone is never a stall.
+        legacy = self._run_with_heartbeat(
+            [
+                {"t": iso(NOW - 30), "task": "abc123", "nodes": {"node-30": {"node": "up"}},
+                 "ctr": "up", "serve": "alive", "tail": "attached", "state": "running",
+                 "sources": [{"src": "serve.log", "age_s": 1500}]},
+                {"t": iso(NOW - 240), "task": "abc123", "nodes": {"node-30": {"node": "up"}},
+                 "ctr": "up", "serve": "alive", "tail": "attached", "state": "running",
+                 "sources": [{"src": "serve.log", "age_s": 1500}]},
+            ]
+        )
+        self.assertEqual(
+            collect_run_evidence(self.db, legacy, self.db.item, now=NOW).verdict, "quiet"
+        )
+
+    def test_earlyoom_sigterm_of_the_engine_is_a_dead_run_with_a_line(self):
+        class _Transport:
+            """A running keep-alive whose serve child is gone, plus its syslog."""
+
+            def __init__(self, line):
+                self.line = line
+
+            def resolve_node(self, node_id):
+                return node_id
+
+            def run(self, node, command, *, timeout=30.0, stdin_text=None):
+                def result(stdout="", returncode=0):
+                    return types.SimpleNamespace(
+                        returncode=returncode, stdout=stdout, stderr="",
+                        no_probe=False, ok=returncode == 0,
+                    )
+
+                if command.startswith("docker ps -a"):
+                    return result("sparkrun_abc123_node_0|running|Up 10 minutes\n")
+                if command.startswith("docker exec -i"):
+                    return result("LOGSIZE 2048\nPID 42\nrchar: 10\nwchar: 20\n")
+                return result(self.line)
+
+        frames = [
+            {"t": iso(NOW - 30), "task": "abc123", "nodes": {"node-30": {"node": "up"}},
+             "ctr": "up", "serve": "gone", "tail": "attached", "state": "running",
+             "sources": [{"src": "serve.log", "age_s": 1500}]}
+        ]
+        run_row = self._run_with_heartbeat(frames)
+        line = (
+            f"{iso(NOW - 600)} node-30 earlyoom[412]: sending SIGTERM to process "
+            '1234 "VLLM::EngineCor"\n'
+        )
+        proof = collect_run_evidence(
+            self.db, run_row, self.db.item, now=NOW, transport=_Transport(line)
+        )
+        self.assertEqual(proof.verdict, "dead")
+        self.assertEqual(proof.oom_verdict, "earlyoom")
+        self.assertIn("sending SIGTERM", proof.earlyoom_line)
+        self.assertIn("VLLM::EngineCor", proof.reason)
+        # Negative control: a readable syslog with no earlyoom line leaves it quiet.
+        none = collect_run_evidence(
+            self.db, run_row, self.db.item, now=NOW, transport=_Transport("")
+        )
+        self.assertEqual(none.verdict, "quiet")
+        self.assertEqual(none.oom_verdict, "unknown")
+        # Fail closed: an unreadable log is a rung, never a kill.
+        unreadable = collect_run_evidence(
+            self.db, run_row, self.db.item, now=NOW,
+            transport=type("_X", (), {
+                "resolve_node": lambda self, node_id: node_id,
+                "run": lambda self, node, command, **kw: types.SimpleNamespace(
+                    returncode=1, stdout="", stderr="", transport_error="",
+                    no_probe=False, ok=False,
+                ),
+            })(),
+        )
+        self.assertEqual(unreadable.verdict, "quiet")
+        self.assertEqual(unreadable.oom_verdict, "unknown")
+        self.assertTrue(
+            any(rung["rung"] == "earlyoom" and rung["verdict"] == "unreadable"
+                for rung in unreadable.ladder)
+        )
+
+
+class _ContainerTransport:
+    """A transport whose ``docker ps -a`` answer is scripted per node."""
+
+    def __init__(self, by_node, *, unknown=()):
+        self.by_node = dict(by_node)
+        self.unknown = set(unknown)
+
+    def resolve_node(self, node_id):
+        return node_id
+
+    def run(self, node, command, *, timeout=30.0, stdin_text=None):
+        def result(stdout="", returncode=0, no_probe=False):
+            return types.SimpleNamespace(
+                returncode=returncode, stdout=stdout, stderr="",
+                transport_error="ssh no_probe" if no_probe else "",
+                no_probe=no_probe, ok=returncode == 0 and not no_probe,
+            )
+
+        if command.startswith("docker ps -a"):
+            if str(node) in self.unknown:
+                return result(returncode=255)
+            return result(self.by_node.get(str(node), ""))
+        if command == "sh -s":
+            # The earlyoom rung: one readable node clock, no kill line.
+            return result(f"__NODE_CLOCK__ {int(NOW)} +0000\n")
+        return result("")
+
+
+class ContainerAbsenceTests(unittest.TestCase):
+    """Two consecutive scans with no container on any reserved node are death."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        self.db = _StubDB()
+
+    def _run(self, frames, *, log_age=1500, started_age=3600):
+        run_dir = self.root / "receipts" / "item-1" / "run-1"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        log = run_dir / "run.log"
+        log.write_text("boot message\n", encoding="utf-8")
+        os.utime(log, (NOW - log_age, NOW - log_age))
+        (run_dir / "run.heartbeat.jsonl").write_text(
+            "\n".join(json.dumps(frame) for frame in frames) + "\n", encoding="utf-8"
+        )
+        run_row = _RunStub(str(log))
+        run_row.started_at = iso(NOW - started_age)
+        return run_row
+
+    def _alive_frame(self, nodes=("node-30", "node-35")):
+        return {
+            "t": iso(NOW - 30), "task": "abc123",
+            "nodes": {node: {"node": "up"} for node in nodes},
+            "ctr": "up", "serve": "alive", "tail": "attached", "state": "running",
+            "sources": [{"src": "serve.log", "age_s": 1500}],
+        }
+
+    def _absent_frame(self, nodes=("node-30", "node-35")):
+        """A frame from the pre-container window: every node up, no container yet."""
+        return {
+            "t": iso(NOW - 30), "task": "abc123",
+            "nodes": {node: {"node": "up", "ctr": "absent"} for node in nodes},
+            "ctr": "absent", "serve": "unprobed", "tail": "attaching",
+            "state": "running",
+            "sources": [{"src": "launch.log", "age_s": 30}],
+        }
+
+    def _evidence(self, run_row, transport, *, prior=0, prior_state="", prior_seen=""):
+        return collect_run_evidence(
+            self.db, run_row, self.db.item, now=NOW,
+            transport=transport, prior_absent=prior, prior_scan_state=prior_state,
+            prior_seen_at=prior_seen,
+        )
+
+    def test_two_absent_scans_are_dead_even_when_the_heartbeat_says_alive(self):
+        run_row = self._run([self._alive_frame()])
+        gone = _ContainerTransport({})
+        first = self._evidence(run_row, gone)
+        self.assertEqual(
+            (first.scan_state, first.absent_scans, first.verdict), ("absent", 1, "quiet")
+        )
+        second = self._evidence(
+            run_row, gone, prior=first.absent_scans, prior_state=first.scan_state
+        )
+        self.assertEqual(second.verdict, "dead")
+        self.assertIn(
+            "no container on any reserved node (node-30, node-35) for 2 consecutive scans",
+            second.reason,
+        )
+        # The same frame still said ctr=up and serve=alive: the rule outranks it.
+        self.assertIn("ctr=up serve=alive", second.ladder[0]["detail"])
+
+    def test_never_seen_absent_scans_are_unknown_not_dead(self):
+        # The pre-container window: every node up, no container yet, never seen.
+        run_row = self._run([self._absent_frame()], started_age=300)
+        gone = _ContainerTransport({})
+        first = self._evidence(run_row, gone)
+        self.assertEqual(
+            (first.scan_state, first.absent_scans, first.verdict), ("absent", 1, "unknown")
+        )
+        self.assertFalse(first.seen)
+        second = self._evidence(
+            run_row, gone, prior=first.absent_scans, prior_state=first.scan_state
+        )
+        self.assertEqual((second.absent_scans, second.verdict), (2, "unknown"))
+        self.assertFalse(second.seen)
+        self.assertIn("not death", second.reason)
+
+    def test_never_seen_past_the_grace_is_a_warning_not_a_kill(self):
+        gone = _ContainerTransport({})
+        inside = self._run([self._absent_frame()], started_age=ABSENCE_GRACE_S - 1)
+        self.assertEqual(
+            self._evidence(inside, gone, prior=1, prior_state="absent").verdict, "unknown"
+        )
+        at_bound = self._run([self._absent_frame()], started_age=ABSENCE_GRACE_S)
+        proof = self._evidence(at_bound, gone, prior=1, prior_state="absent")
+        self.assertEqual(proof.verdict, "never_appeared")
+        self.assertNotEqual(proof.verdict, "dead")
+        self.assertIn("ever seen", proof.reason)
+        self.assertEqual(proof.seen, False)
+        self.assertEqual(proof.absence_grace_s, int(ABSENCE_GRACE_S))
+
+    def test_a_seen_run_absent_twice_is_dead(self):
+        run_row = self._run([self._absent_frame()])
+        gone = _ContainerTransport({})
+        proof = self._evidence(
+            run_row, gone, prior=1, prior_state="absent", prior_seen=iso(NOW - 120)
+        )
+        self.assertTrue(proof.seen)
+        self.assertEqual(proof.seen_at, iso(NOW - 120))
+        self.assertEqual((proof.absent_scans, proof.verdict), (2, "dead"))
+
+    def test_unknown_between_absents_still_reaches_death(self):
+        run_row = self._run([self._alive_frame()])
+        seen = iso(NOW - 120)
+        unknown = _ContainerTransport({}, unknown=("node-30",))
+        mid = self._evidence(run_row, unknown, prior=1, prior_state="absent", prior_seen=seen)
+        self.assertEqual((mid.scan_state, mid.absent_scans), ("unknown", 1))
+        self.assertNotEqual(mid.verdict, "dead")
+        self.assertEqual(mid.seen_at, seen)
+        gone = _ContainerTransport({})
+        last = self._evidence(
+            run_row, gone, prior=mid.absent_scans, prior_state=mid.scan_state,
+            prior_seen=mid.seen_at,
+        )
+        self.assertEqual((last.absent_scans, last.verdict), (2, "dead"))
+
+    def test_two_unknown_scans_before_a_sighting_stay_unknown(self):
+        run_row = self._run([self._absent_frame()], started_age=300)
+        unknown = _ContainerTransport({}, unknown=("node-30", "node-35"))
+        proof = self._evidence(run_row, unknown, prior=0, prior_state="unknown")
+        self.assertEqual(
+            (proof.scan_state, proof.absent_scans, proof.verdict), ("unknown", 0, "unknown")
+        )
+        self.assertFalse(proof.seen)
+
+    def test_the_frame_order_decides_rank_not_a_sorted_node_list(self):
+        # The lease lists node-35 first; the containers follow that rank order.
+        run_row = self._run([self._alive_frame(nodes=("node-35", "node-30"))])
+        ordered = _ContainerTransport({
+            "node-35": "sparkrun_abc123_node_0|running|Up 5 minutes\n",
+            "node-30": "sparkrun_abc123_node_1|running|Up 5 minutes\n",
+        })
+        proof = self._evidence(run_row, ordered, prior=1, prior_state="absent")
+        self.assertEqual(list(proof.node_ids), ["node-35", "node-30"])
+        self.assertEqual((proof.scan_state, proof.absent_scans), ("found", 0))
+        self.assertNotEqual(proof.verdict, "dead")
+        container = next(rung for rung in proof.ladder if rung["rung"] == "container")
+        self.assertIn("2 running, 0 absent", container["detail"])
+
+    def test_absent_then_found_is_not_dead(self):
+        run_row = self._run([self._alive_frame()])
+        found = _ContainerTransport({
+            "node-30": "sparkrun_abc123_node_0|running|Up 5 minutes\n",
+            "node-35": "sparkrun_abc123_node_1|running|Up 5 minutes\n",
+        })
+        proof = self._evidence(run_row, found, prior=1, prior_state="absent")
+        self.assertEqual((proof.scan_state, proof.absent_scans), ("found", 0))
+        self.assertNotEqual(proof.verdict, "dead")
+        self.assertEqual(next_absent_scans(1, "found"), 0)
+
+    def test_unknown_between_two_absents_keeps_the_run(self):
+        self.assertEqual(next_absent_scans(1, "unknown"), 1)
+        self.assertEqual(next_absent_scans(1, "absent"), 2)
+        run_row = self._run([self._alive_frame()])
+        unknown = _ContainerTransport({}, unknown=("node-30",))
+        proof = self._evidence(run_row, unknown, prior=1, prior_state="absent")
+        self.assertEqual((proof.scan_state, proof.absent_scans), ("unknown", 1))
+        self.assertNotEqual(proof.verdict, "dead")
+
+    def test_two_unknown_scans_are_nothing(self):
+        run_row = self._run([self._alive_frame()])
+        unknown = _ContainerTransport({}, unknown=("node-30", "node-35"))
+        first = self._evidence(run_row, unknown)
+        self.assertEqual((first.scan_state, first.absent_scans), ("unknown", 0))
+        self.assertNotEqual(first.verdict, "dead")
+        second = self._evidence(
+            run_row, unknown, prior=first.absent_scans, prior_state=first.scan_state
+        )
+        self.assertEqual(second.absent_scans, 0)
+        self.assertNotEqual(second.verdict, "dead")
+
+    def test_one_node_found_and_one_absent_is_partial_not_death(self):
+        run_row = self._run([self._alive_frame()])
+        partial = _ContainerTransport({
+            "node-30": "sparkrun_abc123_node_0|running|Up 5 minutes\n",
+        })
+        proof = self._evidence(run_row, partial, prior=1, prior_state="absent")
+        self.assertEqual((proof.scan_state, proof.absent_scans), ("found", 0))
+        self.assertNotEqual(proof.verdict, "dead")
+        container = next(rung for rung in proof.ladder if rung["rung"] == "container")
+        self.assertIn("1 running, 1 absent", container["detail"])
+
+    def test_solo_container_name_counts_as_found(self):
+        run_row = self._run([self._alive_frame(nodes=("node-30",))])
+        solo = _ContainerTransport({
+            "node-30": "sparkrun_abc123_solo|running|Up 5 minutes\n",
+        })
+        proof = self._evidence(run_row, solo, prior=1, prior_state="absent")
+        self.assertEqual((proof.scan_state, proof.absent_scans), ("found", 0))
+        self.assertNotEqual(proof.verdict, "dead")
+
 
 class _CFG:
     def __init__(self, root: Path):
         self.app = types.SimpleNamespace(
             resolver=types.SimpleNamespace(
-                turn_cost_usd=5.0, turn_time_s=14400, turn_start=20,
-                turn_growth=1.5, turn_cap=200,
+                turn_cost_usd=5.0, turn_time_s=14400,
             ),
             paths=types.SimpleNamespace(repo_dir=str(root)),
-            omp=types.SimpleNamespace(stages={}),
-            watch=types.SimpleNamespace(shared_checkout_path=root / "no-checkout"),
+            omp=types.SimpleNamespace(
+                stages={},
+                default_model="@task",
+                configured_models=frozenset(),
+                configured_budgets=frozenset(),
+            ),
+            watch=types.SimpleNamespace(
+                shared_checkout_path=root / "no-checkout",
+                decisions=types.SimpleNamespace(
+                    timeout_s=900, budget_usd=0.25, pass_budget_usd=1.0
+                ),
+            ),
         )
 
 
 class _Ctx:
-    def __init__(self, db, state_dir, clock, cfg=None, transport=None):
+    def __init__(self, db, state_dir, clock, cfg=None, transport=None, omp=None):
         self.db = db
         self.state_dir = state_dir
         self.clock = clock
         self.cfg = cfg
         self.transport = transport
+        self.omp = omp
         self.gc = types.SimpleNamespace(interval_s=3600, enabled=True)
         self.deployed_head = "a" * 40
         self.repo_dir = state_dir
         self.remote = "origin"
         self.base_branch = "main"
+        self.deadline_at = 0.0
 
     def origin_tip(self):
         return "a" * 40
 
     def worktree(self):
         return {"state": "clean"}
+
+
+class _FakeRunner:
+    """A stage runner that records calls and answers with one canned payload."""
+
+    def __init__(self, payload=None, *, cost_usd=0.0, error_class="", returncode=0):
+        self.payload = payload
+        self.cost_usd = cost_usd
+        self.error_class = error_class
+        self.returncode = returncode
+        self.calls: list[dict[str, object]] = []
+
+    def transcript_path(self, stage, run_id, transcript_dir):
+        return Path(transcript_dir) / f"omp-{stage}-{run_id}.jsonl"
+
+    def run_stage(self, stage, **kwargs):
+        from autofactory.omp_runner import OmpRunResult
+
+        self.calls.append({"stage": stage, **kwargs})
+        finding: dict[str, object] = {}
+        block = kwargs.get("context_block")
+        if isinstance(block, str):
+            try:
+                finding = json.loads(block)["findings"][0]
+            except (KeyError, IndexError, TypeError, ValueError):
+                finding = {}
+        payload = self.payload(finding) if callable(self.payload) else self.payload
+        failed = bool(self.error_class) or self.returncode not in (0, None)
+        return OmpRunResult(
+            ok=not failed,
+            stage=stage,
+            returncode=self.returncode,
+            payload={} if failed else dict(payload or {}),
+            cost_usd=self.cost_usd,
+            model="@task",
+            provider="fake",
+            transcript_path=self.transcript_path(
+                stage, kwargs.get("run_id", ""), kwargs.get("transcript_dir", Path("."))
+            ),
+            error_class=self.error_class,
+            error_detail=f"fake failure ({self.error_class})" if failed else "",
+        )
 
 
 class _DBTestCase(unittest.TestCase):
@@ -465,11 +1117,13 @@ class _DBTestCase(unittest.TestCase):
         self.db.initialize()
         self.addCleanup(self.db.close)
         self.db.sync_nodes_from_fleet(make_test_fleet_config())
-        self._journal_lines = logs._journal_lines
-        logs._journal_lines = lambda unit, window: (
-            [], {"ok": False, "error": "test: journal isolated"}
+        # Watch reads the host journal; pin it to a unit that has no entries so
+        # a live daemon's log signatures never leak into these tests.
+        unit_env = mock.patch.dict(
+            os.environ, {"AUTOFACTORY_UNIT": "autofactory-test-nonexistent.service"}
         )
-        self.addCleanup(setattr, logs, "_journal_lines", self._journal_lines)
+        unit_env.start()
+        self.addCleanup(unit_env.stop)
 
     def _age_item(self, item_id: str, age_s: float = 3600) -> None:
         raw = sqlite3.connect(str(self.db.db_path))
@@ -487,6 +1141,71 @@ class _DBTestCase(unittest.TestCase):
         )
         self._age_item(item.id)
         return item
+
+
+class ContainerScanRecordTests(_DBTestCase):
+    """The scan event carries the absence run so the next pass can count it."""
+
+    def _proof(
+        self, state, streak, prior_state="", prior_streak=0, seen_at="", prior_seen_at=""
+    ):
+        return {
+            "run_evidence": {
+                "run-1": {
+                    "scan_state": state,
+                    "absent_scans": streak,
+                    "prior_scan_state": prior_state,
+                    "prior_absent_scans": prior_streak,
+                    "seen": bool(seen_at),
+                    "seen_at": seen_at,
+                    "prior_seen_at": prior_seen_at,
+                    "task_id": "abc123",
+                    "node_ids": ["node-30", "node-35"],
+                }
+            }
+        }
+
+    def _events(self):
+        return self.db.list_recent_events(
+            entity_type="stage_run", entity_id="run-1",
+            event_type="watch.container_scan", limit=10,
+        )
+
+    def test_one_event_per_change_and_the_streak_reads_back(self):
+        seen = iso(NOW - 120)
+        record_container_scans(self.db, self._proof("found", 0, seen_at=seen))
+        self.assertEqual(len(self._events()), 1)
+        self.assertEqual(prior_container_scan(self.db, "run-1"), ("found", 0, seen))
+        # The same scan repeated is not a second event.
+        record_container_scans(
+            self.db,
+            self._proof("found", 0, "found", 0, seen_at=seen, prior_seen_at=seen),
+        )
+        self.assertEqual(len(self._events()), 1)
+        record_container_scans(self.db, self._proof("absent", 1, "found", 0, seen_at=seen))
+        record_container_scans(
+            self.db, self._proof("absent", 2, "absent", 1, seen_at=seen)
+        )
+        events = self._events()
+        self.assertEqual(len(events), 3)
+        self.assertEqual(prior_container_scan(self.db, "run-1"), ("absent", 2, seen))
+        self.assertTrue(events[-1].payload["seen"])
+        self.assertEqual(events[-1].payload["seen_at"], seen)
+        self.assertEqual(
+            events[-1].payload["detail"],
+            "no container on any reserved node (node-30, node-35); scan 2/2 absent",
+        )
+
+    def test_a_first_sighting_is_recorded_without_a_state_change(self):
+        # Seen is its own fact: an unchanged unknown/0 scan gains the sighting.
+        record_container_scans(self.db, self._proof("unknown", 0))
+        self.assertEqual(prior_container_scan(self.db, "run-1"), ("unknown", 0, ""))
+        seen = iso(NOW - 60)
+        record_container_scans(
+            self.db, self._proof("unknown", 0, "unknown", 0, seen_at=seen)
+        )
+        self.assertEqual(len(self._events()), 2)
+        self.assertEqual(prior_container_scan(self.db, "run-1"), ("unknown", 0, seen))
 
 
 class RepairTests(_DBTestCase):
@@ -556,6 +1275,87 @@ class RepairTests(_DBTestCase):
         self.assertTrue(repairs.fail_dead_run(self.db, dead, snap).applied)
         self.assertEqual(self.db.get_stage_run(run_row.id).status, "failed")
 
+    def test_absent_scan_death_is_repaired_while_the_scheduler_is_paused(self):
+        item = self.db.create_item(
+            item_id="item-absent", kind=ItemKind.MODEL, title="Vanished container",
+            stage=Stage.PERFORMANCE_ASSESSMENT, status=ItemStatus.RUNNING,
+        )
+        run_row = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        snap = self._snapshot()
+        snap["open_runs"] = [run_row.to_dict()]
+        snap["scheduler"] = {"paused": True, "reason": "deploy drain"}
+        snap["run_evidence"] = {
+            run_row.id: {
+                "run_id": run_row.id,
+                "item_id": item.id,
+                "verdict": "dead",
+                "reason": (
+                    "no container on any reserved node (node-30, node-35) "
+                    "for 2 consecutive scans"
+                ),
+                "scan_state": "absent",
+                "absent_scans": 2,
+            }
+        }
+        found = dead_run(snap)
+        self.assertEqual(
+            [(finding.detector, finding.severity) for finding in found],
+            [("dead_run", "critical")],
+        )
+        self.assertEqual(found[0].evidence["absent_scans"], 2)
+        result = repairs.apply_allowlist(self.db, found[0], snap)
+        self.assertTrue(result.applied)
+        self.assertEqual(self.db.get_stage_run(run_row.id).status, "failed")
+        self.assertEqual(self.db.get_stage_run(run_row.id).error_class, "watch_dead_run")
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+
+    def test_fail_dead_run_releases_a_stalled_row_and_the_item(self):
+        item = self.db.create_item(
+            item_id="item-stall", kind=ItemKind.MODEL, title="Stalled boot",
+            stage=Stage.PERFORMANCE_ASSESSMENT, status=ItemStatus.RUNNING,
+        )
+        run_row = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        self.db.create_lease(
+            lease_id="lease-stall", item_id=item.id, holder="perf:item-stall",
+            purpose=LeasePurpose.BENCHMARK, node_ids=["node-31"],
+            workload="sparkrun task 9", expires_at=time.time() + 7200,
+        )
+        snap = self._snapshot()
+        snap["open_runs"] = [run_row.to_dict()]
+        stalled = self._finding(
+            "dead_run",
+            {"run_id": run_row.id, "verdict": "stalled", "oom_verdict": "unknown",
+             "reason": "serve child alive but no log or io movement for 1512s"},
+            severity="critical",
+        )
+        result = repairs.fail_dead_run(self.db, stalled, snap)
+        self.assertTrue(result.applied)
+        # The row leaves ``running``: no open run, item re-queued at its own stage.
+        self.assertEqual(self.db.get_stage_run(run_row.id).status, "failed")
+        self.assertEqual(self.db.get_stage_run(run_row.id).error_class, "watch_stalled_run")
+        reopened = [r for r in self.db.list_stage_runs(item_id=item.id) if not r.finished_at]
+        self.assertEqual(reopened, [])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        # An earlyoom verdict rides the row's detail so the cause is never "unknown".
+        early = self._finding(
+            "dead_run",
+            {"run_id": self.db.create_stage_run(
+                item_id=item.id, stage=item.stage, attempt=2, runner_kind="ssh_exec"
+            ).id, "verdict": "dead", "oom_verdict": "earlyoom",
+             "reason": "earlyoom SIGTERM'd VLLM::EngineCor"},
+            severity="critical",
+        )
+        snap["open_runs"] = [r.to_dict() for r in self.db.list_stage_runs(item_id=item.id)]
+        snap["runs"] = [r.to_dict() for r in self.db.list_stage_runs()]
+        self.assertTrue(repairs.fail_dead_run(self.db, early, snap).applied)
+        self.assertIn("oom_verdict=earlyoom", self.db.get_stage_run(
+            early.evidence["run_id"]
+        ).error_detail)
+
     def test_clear_orphan_lease_refuses_a_live_lease(self):
         item = self.db.create_item(
             item_id="item-live", kind=ItemKind.MODEL, title="Live lease",
@@ -609,6 +1409,384 @@ class RepairTests(_DBTestCase):
         self.assertGreater(task.next_run_at, 100.0)
 
 
+class TerminalVerdictRepairTests(_DBTestCase):
+    """The watch repair closes a looping item on its delegated card's verdict."""
+
+    OUTCOME = {
+        "verdict": "retire",
+        "code": "no_trigger",
+        "note": "the card names no trigger",
+        "detail": "no trigger propagated",
+        "trigger": {},
+    }
+
+    def _fixture(self, *, verdict=True):
+        parent = self.db.create_item(
+            item_id="item-parent",
+            kind=ItemKind.MODEL,
+            title="Looping re-pin",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.update_item(
+            parent.id, expected_version=parent.version, retry_count=3, actor="test"
+        )
+        support = self.db.create_item(
+            item_id="item-support",
+            kind=ItemKind.MODEL,
+            title="Delegated re-pin",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.update_item(
+            support.id,
+            expected_version=support.version,
+            spec={"repin": {"outcome": self.OUTCOME}} if verdict else {},
+            actor="test",
+        )
+        gate = self.db.open_gate(
+            parent.id,
+            GateType.FAILURE_TRIAGE,
+            "technical support is still working",
+            gate_id="gate-defect",
+            details={
+                "agent_handling": {"state": "waiting", "support_item_id": support.id}
+            },
+            pause_item=False,
+        )
+        self.db.void_gate(gate.id, reason="delegated support retired", actor="test")
+        return self.db.get_item(parent.id), self.db.get_item(support.id)
+
+    def _snapshot(self):
+        return {
+            "now": time.time(),
+            "items": [row.to_dict() for row in self.db.list_items()],
+            "runs": [row.to_dict() for row in self.db.list_stage_runs()],
+            "open_runs": [],
+            "gates": [gate.to_dict() for gate in self.db.list_gates()],
+            "leases": [lease.to_dict() for lease in self.db.list_leases()],
+        }
+
+    def _finding(self, parent, support, verdict=None):
+        return Finding(
+            "loop_with_defect",
+            "critical",
+            f"item:{parent.id}",
+            "sig",
+            {
+                "item_id": parent.id,
+                "support_item_id": support.id if support is not None else "",
+                "terminal_verdict": dict(
+                    self.OUTCOME if verdict is None else verdict
+                ),
+            },
+        )
+
+    def test_it_retires_the_item_on_the_card_verdict(self):
+        parent, support = self._fixture()
+        result = repairs.apply_terminal_verdict(
+            self.db, self._finding(parent, support), self._snapshot()
+        )
+        self.assertTrue(result.applied, result.refusal)
+        fresh = self.db.get_item(parent.id)
+        self.assertEqual(
+            (fresh.stage, fresh.status), (Stage.RETIRED, ItemStatus.RETIRED)
+        )
+        self.assertEqual(fresh.spec["repin"]["outcome"]["code"], "no_trigger")
+        events = self.db.list_recent_events(entity_type="item", entity_id=parent.id)
+        not_required = [
+            event for event in events if event.event_type == "item.repin_not_required"
+        ]
+        self.assertEqual(len(not_required), 1)
+        self.assertEqual(
+            not_required[0].payload["source_support_item_id"], support.id
+        )
+        blocked = [
+            event
+            for event in events
+            if event.event_type == "item.transitioned"
+            and str((event.payload or {}).get("to_status") or "") == "blocked"
+        ]
+        self.assertEqual(blocked, [])
+        self.assertIn("apply_terminal_verdict", repairs.REPAIRS)
+
+    def test_it_refuses_without_a_retire_verdict(self):
+        parent, support = self._fixture(verdict=False)
+        result = repairs.apply_terminal_verdict(
+            self.db, self._finding(parent, support, verdict={}), self._snapshot()
+        )
+        self.assertFalse(result.applied)
+        self.assertIn("no retire verdict", result.refusal)
+        self.assertEqual(self.db.get_item(parent.id).status, ItemStatus.QUEUED)
+
+    def test_it_refuses_while_a_gate_is_open(self):
+        parent, support = self._fixture()
+        self.db.open_gate(
+            parent.id, GateType.POST_FIT, "owner decision", pause_item=False
+        )
+        result = repairs.apply_terminal_verdict(
+            self.db, self._finding(parent, support), self._snapshot()
+        )
+        self.assertFalse(result.applied)
+        self.assertIn("open gate", result.refusal)
+        self.assertEqual(self.db.get_item(parent.id).status, ItemStatus.QUEUED)
+
+    def test_it_refuses_a_missing_support_and_a_terminal_item(self):
+        parent, support = self._fixture()
+        missing = Finding(
+            "loop_with_defect",
+            "critical",
+            f"item:{parent.id}",
+            "sig",
+            {
+                "item_id": parent.id,
+                "support_item_id": "item-ghost",
+                "terminal_verdict": dict(self.OUTCOME),
+            },
+        )
+        refused = repairs.apply_terminal_verdict(
+            self.db, missing, self._snapshot()
+        )
+        self.assertFalse(refused.applied)
+        self.assertIn("missing", refused.refusal)
+        self.db.transition_item(
+            parent.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor="test",
+            reason="already retired",
+        )
+        refused = repairs.apply_terminal_verdict(
+            self.db, self._finding(parent, support), self._snapshot()
+        )
+        self.assertFalse(refused.applied)
+        self.assertIn("terminal", refused.refusal)
+
+
+class LoopWithDefectHandlerTests(_DBTestCase):
+    """The pass escalates the defect, and the timer closes it on the verdict."""
+
+    def _ctx(self):
+        return _Ctx(self.db, self.root, lambda: time.time(), _CFG(self.root))
+
+    def _looping_item(self):
+        item = self.db.create_item(
+            item_id="item-loop",
+            kind=ItemKind.MODEL,
+            title="Looping re-pin",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.update_item(
+            item.id,
+            expected_version=item.version,
+            retry_count=3,
+            last_error_sig="repin-pin-not-applied",
+            actor="test",
+        )
+        support = self.db.create_item(
+            item_id="item-support",
+            kind=ItemKind.MODEL,
+            title="Delegated re-pin",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.update_item(
+            support.id,
+            expected_version=support.version,
+            spec={
+                "repin": {
+                    "outcome": {
+                        "verdict": "retire",
+                        "code": "no_trigger",
+                        "note": "no trigger",
+                    }
+                }
+            },
+            actor="test",
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "technical support is still working",
+            gate_id="gate-loop",
+            details={
+                "agent_handling": {"state": "waiting", "support_item_id": support.id}
+            },
+            pause_item=False,
+        )
+        self.db.void_gate(gate.id, reason="delegated support retired", actor="test")
+        return self.db.get_item(item.id), self.db.get_item(support.id)
+
+    def test_escalation_carries_the_finding_signature(self):
+        item, _support = self._looping_item()
+        result = run_watch(
+            self._ctx(), dry_run=False, apply_repairs=False, escalate=True
+        )
+        finding = next(
+            row for row in result.findings if row["detector"] == "loop_with_defect"
+        )
+        outcome = next(
+            row for row in result.escalations if row["key"] == finding["key"]
+        )
+        self.assertTrue(outcome["escalated"])
+        from autofactory.resolver import case_spec
+
+        case = self.db.get_item(outcome["case_item_id"])
+        evidence = case_spec(case)["evidence"][0]
+        self.assertEqual(evidence["signature"], finding["evidence"]["signature"])
+        self.assertEqual(evidence["item_id"], item.id)
+
+    def test_the_timer_applies_the_verdict_and_never_blocks(self):
+        item, support = self._looping_item()
+        result = run_watch(
+            self._ctx(), dry_run=False, apply_repairs=True, escalate=False
+        )
+        applied = [
+            row
+            for row in result.repairs
+            if row["repair"] == "apply_terminal_verdict" and row["applied"]
+        ]
+        self.assertEqual(len(applied), 1)
+        fresh = self.db.get_item(item.id)
+        self.assertEqual(
+            (fresh.stage, fresh.status), (Stage.RETIRED, ItemStatus.RETIRED)
+        )
+        self.assertEqual(fresh.spec["repin"]["outcome"]["code"], "no_trigger")
+        self.assertEqual(
+            [row for row in self.db.list_items() if row.status is ItemStatus.BLOCKED],
+            [],
+        )
+
+
+class _PassStore:
+    def __init__(self, limit: float) -> None:
+        self.limit = limit
+
+    def resolve_watch(self):
+        return {
+            "timeout_s": {"value": self.limit, "source": "watch"},
+            "task_timeout_s": {"value": self.limit + 60, "source": "watch"},
+        }
+
+
+class _SleepyRunner(_FakeRunner):
+    def __init__(self, payload, *, delay: float, limit: float) -> None:
+        super().__init__(payload)
+        self.delay = delay
+        self.budget_store = _PassStore(limit)
+
+    def run_stage(self, stage, **kwargs):
+        time.sleep(self.delay)
+        return super().run_stage(stage, **kwargs)
+
+
+class _StepClock:
+    def __init__(self, start: float = 1000.0, step: float = 0.0) -> None:
+        self.value = start
+        self.step = step
+
+    def __call__(self) -> float:
+        now = self.value
+        self.value += self.step
+        return now
+
+
+class WatchPassDeadlineTests(_DBTestCase):
+    """The pass is bounded by the budget store's watch limit."""
+
+    def _blocked(self, item_id: str):
+        item = self.db.create_item(
+            item_id=item_id,
+            kind=ItemKind.MODEL,
+            title=item_id,
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.BLOCKED,
+        )
+        self._age_item(item.id)
+        return item
+
+    def test_a_slow_decision_stops_the_pass_at_the_deadline(self):
+        self._blocked("item-a")
+        self._blocked("item-b")
+        runner = _SleepyRunner(
+            lambda finding: {
+                "finding_key": finding.get("key"),
+                "action": "decline",
+                "reason": "not this pass",
+                "evidence_keys": [],
+                "confidence": "low",
+            },
+            delay=0.6,
+            limit=0.5,
+        )
+        ctx = _Ctx(
+            self.db, self.root, lambda: time.time(), _CFG(self.root), omp=runner
+        )
+        result = run_watch(ctx, dry_run=False, apply_repairs=True, escalate=False)
+        self.assertEqual(result.decisions_stopped, "pass_deadline")
+        self.assertEqual(len(result.decisions), 1)
+        self.assertGreaterEqual(result.decisions_rows_left, 1)
+
+    def test_a_deterministic_repair_is_skipped_past_the_deadline(self):
+        self._blocked("item-a")
+        self._blocked("item-b")
+        clock = _StepClock(start=time.time())
+        ctx = _Ctx(self.db, self.root, clock, _CFG(self.root))
+        real = repairs.requeue_item
+
+        def bump(db, finding, snapshot):
+            result = real(db, finding, snapshot)
+            clock.value += 5000.0  # the pass runs past its limit after one repair
+            return result
+
+        with mock.patch.object(repairs, "requeue_item", bump):
+            result = run_watch(
+                ctx, dry_run=False, apply_repairs=True, escalate=False
+            )
+        repaired = [
+            row
+            for row in result.repairs
+            if row["repair"] == "requeue_item" and row["applied"]
+        ]
+        self.assertEqual(len(repaired), 1)
+        self.assertEqual(result.decisions_stopped, "pass_deadline")
+        self.assertEqual(result.decisions_rows_left, 1)
+        statuses = sorted(
+            row.status.value
+            for row in self.db.list_items()
+            if row.id in {"item-a", "item-b"}
+        )
+        self.assertEqual(statuses, ["blocked", "queued"])
+
+    def test_a_decision_never_exceeds_the_pass_time_that_remains(self):
+        item = self._blocked("item-a")
+        ctx = _Ctx(
+            self.db,
+            self.root,
+            lambda: time.time(),
+            _CFG(self.root),
+            omp=_FakeRunner({}),
+        )
+        finding = Finding(
+            "stalled_item", "warn", f"item:{item.id}", "sig",
+            {"item_id": item.id, "age_s": 3600},
+        )
+        snap = {"items": [item.to_dict()], "gates": [], "open_runs": []}
+        decisions.decide(
+            ctx, finding, snap, report_run_id="watch-test", max_time_s=5
+        )
+        self.assertEqual(ctx.omp.calls[-1]["max_time_s"], 5.0)
+        decisions.decide(
+            ctx, finding, snap, report_run_id="watch-test", max_time_s=100000
+        )
+        self.assertEqual(ctx.omp.calls[-1]["max_time_s"], 900.0)
+        decisions.decide(ctx, finding, snap, report_run_id="watch-test")
+        self.assertEqual(ctx.omp.calls[-1]["max_time_s"], 900.0)
+
+
 class HandlerTests(_DBTestCase):
     def _ctx(self, now: float | None = None):
         return _Ctx(self.db, self.root, lambda: now or time.time(), _CFG(self.root))
@@ -642,6 +1820,34 @@ class HandlerTests(_DBTestCase):
         result = run_watch(self._ctx(), dry_run=False, apply_repairs=False)
         self.assertEqual(self.db.get_watch_finding(stalled.key).state, "closed")
         self.assertEqual(result.counts["closed"], 1)
+
+    def test_deploy_in_progress_pause_is_info_and_closes_after_success(self):
+        now = time.time()
+        reason = "autofactory-deploy: drain before restart " + "a" * 12 + "->" + "b" * 12
+        (self.root / "scheduler-state.json").write_text(
+            json.dumps({"paused": True, "actor": "autofactory-deploy",
+                        "reason": reason, "at": iso(now - 60), "source": "api"}),
+            encoding="utf-8",
+        )
+        (self.root / "deploy-in-progress.json").write_text(
+            json.dumps({"fence_at": iso(now - 60), "from_sha": "a" * 40,
+                        "to_sha": "b" * 40, "drain_bound_s": 2700, "pid": 1234}),
+            encoding="utf-8",
+        )
+        first = run_watch(self._ctx(now), dry_run=False, apply_repairs=False)
+        found = [row for row in first.findings if row["detector"] == "stray_pause"]
+        self.assertEqual([row["severity"] for row in found], ["info"])
+        key = found[0]["key"]
+        # The window completed: the deploy cleared its marker and resumed.
+        (self.root / "deploy-in-progress.json").unlink()
+        (self.root / "scheduler-state.json").write_text(
+            json.dumps({"paused": False}), encoding="utf-8"
+        )
+        second = run_watch(self._ctx(now + 30), dry_run=False, apply_repairs=False)
+        self.assertEqual(
+            [row for row in second.findings if row["detector"] == "stray_pause"], []
+        )
+        self.assertEqual(self.db.get_watch_finding(key).state, "closed")
 
     def test_escalation_dedupe_opens_one_pair(self):
         self._stalled_item()
@@ -969,3 +2175,638 @@ class SuppressionFileTests(unittest.TestCase):
 
 def stat_mode(path):
     return path.stat().st_mode & 0o777
+
+
+class RoleNoticeTests(unittest.TestCase):
+    """The three configuration notices: eight warnings, one budget info, inert."""
+
+    def _settings(self, **overrides):
+        base = {"default_model": "@task", "choices": {}, "configured_budgets": []}
+        base.update(overrides)
+        return {"settings": base}
+
+    def test_fresh_install_is_exactly_eight_warnings_naming_the_default(self):
+        found = role_default_fallback(snapshot(**self._settings()))
+        self.assertEqual(len(found), 8)
+        self.assertEqual({f.detector for f in found}, {"role_default_fallback"})
+        self.assertEqual({f.severity for f in found}, {"warn"})
+        self.assertEqual(
+            {f.subject for f in found},
+            {
+                "track:production",
+                "track:support",
+                *(f"stage:{step}" for step in roles.GLOBAL_ONLY),
+            },
+        )
+        self.assertTrue(all(f.evidence["inherits"] == "@task" for f in found))
+        self.assertEqual(len(roles.GLOBAL_ONLY), 6)
+
+    def test_a_step_inheriting_a_configured_stream_raises_nothing(self):
+        found = role_default_fallback(
+            snapshot(
+                **self._settings(
+                    choices={"track": {"production": "@fast"}, "stage": {}}
+                )
+            )
+        )
+        subjects = {f.subject for f in found}
+        self.assertNotIn("track:production", subjects)
+        self.assertIn("track:support", subjects)
+        self.assertEqual(len(found), 7)
+
+    def test_configuring_a_step_row_removes_its_key(self):
+        found = role_default_fallback(
+            snapshot(**self._settings(choices={"track": {}, "stage": {"watch": "@fast"}}))
+        )
+        self.assertNotIn("stage:watch", {f.subject for f in found})
+        self.assertEqual(len(found), 7)
+
+    def test_no_generic_default_is_the_missing_notice_not_a_fallback(self):
+        snap = snapshot(
+            settings={
+                "default_model": "",
+                "choices": {},
+                "resolved": {"watch": {"slot": "", "source": "none"}},
+                "configured_budgets": ["fit"],
+            }
+        )
+        self.assertEqual(role_default_fallback(snap), [])
+        missing = role_default_missing(snap)
+        self.assertEqual([(f.severity, f.subject) for f in missing], [("info", "stage:watch")])
+        self.assertEqual(stage_budgets_unconfigured(snap), [])
+
+    def _budget(self, source: str):
+        return {
+            "budget": {
+                "resolved": {
+                    "step": {
+                        "fit": {
+                            "max_cost_usd": {"value": 0.75, "source": source},
+                            "max_time_s": {"value": 1800, "source": source},
+                        }
+                    }
+                }
+            }
+        }
+
+    def test_budget_notice_reads_the_store_and_clears_once_a_row_exists(self):
+        empty = stage_budgets_unconfigured(snapshot(**self._budget("default")))
+        self.assertEqual(
+            [(f.severity, f.subject) for f in empty], [("info", "budget:levels.step")]
+        )
+        self.assertEqual(empty[0].evidence["steps"], ["fit"])
+        written = stage_budgets_unconfigured(snapshot(**self._budget("step:fit")))
+        self.assertEqual(written, [])
+        self.assertEqual(stage_budgets_unconfigured(snapshot()), [], "no store is no evidence")
+
+    def test_every_notice_is_inert(self):
+        from autofactory.watch.detectors import WATCH_DETECTORS
+
+        self.assertEqual(
+            INERT_DETECTORS,
+            {
+                "role_default_fallback",
+                "role_default_missing",
+                "stage_budgets_unconfigured",
+                "registry_freshness",
+            },
+        )
+        self.assertTrue(INERT_DETECTORS <= set(WATCH_DETECTORS))
+
+
+class RegistryFreshnessHandlerTests(_DBTestCase):
+    """A registry row opens on the mismatch and closes on the next good pass."""
+
+    def _ctx(self):
+        return _Ctx(self.db, self.root, lambda: time.time(), _CFG(self.root))
+
+    def _state(self, outcome, *, found=""):
+        return {
+            "registries": ["littlecedar"],
+            "branch": "main",
+            "fact": {
+                "at": "2026-12-12T00:00:00Z",
+                "targets": [
+                    {
+                        "registry": "littlecedar", "kind": "local",
+                        "host": "localhost", "path": "/cache/registries/littlecedar",
+                        "outcome": "in_sync", "head": "a" * 40, "origin": "a" * 40,
+                        "behind_by": 0, "advanced": 0, "dirty": 0, "detail": "",
+                    }
+                ],
+            },
+            "targets": [
+                {
+                    "registry": "littlecedar", "kind": "local", "host": "localhost",
+                    "path": "/cache/registries/littlecedar", "state": "present",
+                    "branch": "main", "head": "a" * 40, "detached": False,
+                    "dirty": 0, "first": "",
+                }
+            ],
+            "fences": [
+                {
+                    "fence_id": "lease-1", "ref": "@littlecedar/x",
+                    "recipe_revision": "a" * 64, "outcome": outcome,
+                    "path": "/cache/registries/littlecedar/x.yaml", "found": found,
+                    "detail": "recorded=sha256:aaaa found=sha256:bbbb",
+                }
+            ],
+        }
+
+    def _pass(self, state):
+        with mock.patch(
+            "autofactory.watch.handler.registry_freshness_state", return_value=state
+        ):
+            return run_watch(self._ctx(), dry_run=False, apply_repairs=False)
+
+    def test_a_warn_row_closes_on_the_next_good_pass(self):
+        self._pass(self._state("recipe-revision-mismatch", found="b" * 64))
+        rows = [
+            f for f in self.db.list_watch_findings() if f.detector == "registry_freshness"
+        ]
+        self.assertEqual(
+            [(f.severity, f.subject) for f in rows],
+            [("warn", "registry_freshness:fence:lease-1")],
+        )
+
+        second = self._pass(self._state("carried", found="a" * 64))
+
+        self.assertEqual(self.db.get_watch_finding(rows[0].key).state, "closed")
+        self.assertEqual(second.counts["closed"], 1)
+
+    def test_a_missing_revision_is_critical(self):
+        self._pass(self._state("recipe-revision-missing"))
+
+        rows = [
+            f for f in self.db.list_watch_findings() if f.detector == "registry_freshness"
+        ]
+        self.assertEqual([f.severity for f in rows], ["critical"])
+        self.assertEqual(rows[0].subject, "registry_freshness:fence:lease-1")
+
+
+class DecisionTests(_DBTestCase):
+    def _ctx(self, runner=None, *, pass_budget=None):
+        ctx = _Ctx(self.db, self.root, lambda: time.time(), _CFG(self.root), omp=runner)
+        if pass_budget is not None:
+            ctx.cfg.app.watch.decisions.pass_budget_usd = pass_budget
+        return ctx
+
+    def _persist(self, report_only=True):
+        result = run_watch(
+            self._ctx(), dry_run=False, apply_repairs=False, escalate=False
+        )
+        return result
+
+    def _payload(self, row, action="requeue_item", **overrides):
+        key = row if isinstance(row, str) else row.key
+        payload = {
+            "finding_key": key,
+            "action": action,
+            "reason": "no open gate and no open run" if action != "decline" else "needs a human",
+            "evidence_keys": ["age_s"],
+            "confidence": "high",
+        }
+        payload.update(overrides)
+        return payload
+
+    def _act(self, payload, *, cost_usd=0.0, error_class="", returncode=0, escalate=False):
+        runner = _FakeRunner(payload, cost_usd=cost_usd, error_class=error_class, returncode=returncode)
+        result = run_watch(
+            self._ctx(runner), dry_run=False, apply_repairs=True, escalate=escalate
+        )
+        return runner, result
+
+    def _stalled_row(self):
+        item = self._stalled_item(status=ItemStatus.BLOCKED)
+        self._persist()
+        row = next(
+            f for f in self.db.list_watch_findings() if f.detector == "stalled_item"
+        )
+        return item, row
+
+    def test_decline_repairs_nothing_and_keeps_the_row_open(self):
+        item, row = self._stalled_row()
+        runner, result = self._act(self._payload(row, action="decline"), cost_usd=0.11)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(runner.calls[0]["max_cost_usd"], 0.25)
+        # Bounded by the pass's remaining time: the configured 900 s less the
+        # fraction the pass already spent.
+        self.assertLessEqual(runner.calls[0]["max_time_s"], 900)
+        self.assertGreater(runner.calls[0]["max_time_s"], 880)
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(result.decisions[0]["action"], "decline")
+        self.assertFalse(result.decisions[0]["applied"])
+        self.assertAlmostEqual(result.decisions_spend_usd, 0.11)
+        # The money record: a watch run on the item's card, priced and attributed.
+        runs = self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0].run_kind, "watch")
+        self.assertAlmostEqual(runs[0].cost_usd, 0.11)
+        self.assertEqual((runs[0].model, runs[0].provider), ("@task", "fake"))
+        self.assertEqual(runs[0].status, "succeeded")
+        self.assertIn("decline", runs[0].output["decision"]["action"])
+
+    def test_valid_action_repairs_and_closes_the_row(self):
+        item, row = self._stalled_row()
+        runner, result = self._act(self._payload(row), cost_usd=0.02)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "repaired")
+        self.assertTrue(result.decisions[0]["applied"])
+        self.assertEqual(result.repairs[0]["repair"], "requeue_item")
+
+    def test_foreign_finding_key_is_refused(self):
+        item, row = self._stalled_row()
+        payload = self._payload(row, finding_key="abcdef012345")
+        runner, result = self._act(payload)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
+        self.assertEqual(result.decisions[0]["outcome"], "refused")
+        self.assertIn("finding_key", result.decisions[0]["refusal"])
+        self.assertEqual(result.repairs, ())
+        run = self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH)[0]
+        self.assertEqual(run.status, "failed")
+        self.assertEqual(run.error_class, "foreign_decision")
+
+    def test_foreign_repair_for_the_detector_is_refused(self):
+        item, row = self._stalled_row()
+        runner, result = self._act(self._payload(row, action="clear_orphan_lease"))
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(result.decisions[0]["outcome"], "refused")
+        self.assertIn("clear_orphan_lease", result.decisions[0]["refusal"])
+        self.assertEqual(repairs.REPAIRS.count("clear_orphan_lease"), 1)
+
+    def test_timeout_repairs_nothing_and_records_the_bound(self):
+        item, row = self._stalled_row()
+        runner, result = self._act(
+            self._payload(row), error_class="timeout", returncode=124
+        )
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
+        self.assertEqual(result.decisions[0]["outcome"], "timeout")
+        run = self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH)[0]
+        self.assertEqual((run.status, run.error_class), ("failed", "timeout"))
+        self.assertIn("timeout", self.db.get_watch_finding(row.key).action)
+        self.assertEqual(result.repairs, ())
+
+    def test_budget_exceeded_repairs_nothing_and_records_the_bound(self):
+        item, row = self._stalled_row()
+        runner, result = self._act(
+            self._payload(row), error_class="budget_exceeded", returncode=3
+        )
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(result.decisions[0]["outcome"], "budget_exceeded")
+        run = self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH)[0]
+        self.assertEqual((run.status, run.error_class), ("failed", "budget_exceeded"))
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
+
+    def test_pass_budget_stops_before_the_second_row(self):
+        first = self._stalled_item(status=ItemStatus.BLOCKED)
+        self.db.create_item(
+            item_id="item-stalled-2",
+            kind=ItemKind.MODEL,
+            title="Second stalled arm",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.BLOCKED,
+        )
+        self._age_item("item-stalled-2")
+        self._persist()
+        rows = [
+            f
+            for f in self.db.list_watch_findings()
+            if f.detector == "stalled_item"
+        ]
+        self.assertEqual(len(rows), 2)
+        runner = _FakeRunner(
+            lambda finding: self._payload(str(finding.get("key") or ""), action="decline"),
+            cost_usd=0.05,
+        )
+        result = run_watch(
+            self._ctx(runner, pass_budget=0.25),
+            dry_run=False,
+            apply_repairs=True,
+            escalate=False,
+        )
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(len(result.decisions), 1)
+        self.assertEqual(result.decisions_stopped, "pass_budget")
+        self.assertEqual(result.decisions_rows_left, 1)
+        report = json.loads(Path(result.report_path).read_text(encoding="utf-8"))
+        self.assertEqual(report["decisions_stopped"], "pass_budget")
+        self.assertEqual(report["decisions_rows_left"], 1)
+        self.assertEqual(len(report["decisions"]), 1)
+
+    def test_the_timer_path_spends_nothing(self):
+        item, row = self._stalled_row()
+        runner = _FakeRunner(self._payload(row))
+        result = run_watch(
+            self._ctx(runner), dry_run=False, apply_repairs=False, escalate=False
+        )
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(result.decisions, ())
+        self.assertAlmostEqual(result.decisions_spend_usd, 0.0)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH), [])
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "open")
+
+    def test_a_paused_factory_spawns_no_decision_turn(self):
+        item, row = self._stalled_row()
+        (self.root / "scheduler-state.json").write_text(
+            json.dumps({"paused": True, "actor": "autofactory-deploy"}),
+            encoding="utf-8",
+        )
+        runner = _FakeRunner(self._payload(row))
+        result = run_watch(
+            self._ctx(runner), dry_run=False, apply_repairs=True, escalate=False
+        )
+        self.assertEqual(runner.calls, [], "a paused factory spawned a decision turn")
+        self.assertEqual(result.decisions, ())
+        self.assertEqual(result.decisions_stopped, "scheduler_paused")
+        self.assertEqual(result.decisions_rows_left, 1)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH), [])
+
+    def test_a_pass_past_its_deadline_spawns_no_decision_turn(self):
+        item, row = self._stalled_row()
+        runner = _FakeRunner(self._payload(row))
+        ctx = self._ctx(runner)
+        ctx.deadline_at = time.time() - 1.0
+        result = run_watch(ctx, dry_run=False, apply_repairs=True, escalate=False)
+        self.assertEqual(runner.calls, [], "an overrun pass spawned a decision turn")
+        self.assertEqual(result.decisions, ())
+        self.assertEqual(result.decisions_stopped, "pass_deadline")
+        self.assertEqual(result.decisions_rows_left, 1)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id, stage=Stage.WATCH), [])
+
+    def test_configuration_notices_are_never_escalated(self):
+        runner = _FakeRunner({})
+        ctx = self._ctx(runner)
+        with mock.patch(
+            "autofactory.watch.handler.escalate_finding"
+        ) as escalator:
+            result = run_watch(ctx, dry_run=False, apply_repairs=True, escalate=True)
+        self.assertEqual(escalator.call_args_list, [])
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(result.escalations, ())
+        self.assertEqual(
+            [i for i in self.db.list_items() if i.id.startswith("item-resolver-")], []
+        )
+        role_rows = [
+            f
+            for f in self.db.list_watch_findings()
+            if f.detector
+            in {
+                "role_default_fallback",
+                "role_default_missing",
+                "stage_budgets_unconfigured",
+            }
+        ]
+        # Eight role fallbacks; the budget notice needs a store, and this ctx has none.
+        self.assertEqual(len(role_rows), 8)
+
+    def test_fresh_install_persists_eight_role_rows_naming_the_default(self):
+        run_watch(self._ctx(_FakeRunner({})), dry_run=False, apply_repairs=False)
+        rows = [
+            f
+            for f in self.db.list_watch_findings()
+            if f.detector == "role_default_fallback"
+        ]
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(all(f.evidence["inherits"] == "@task" for f in rows))
+        self.assertEqual(
+            len([f for f in self.db.list_watch_findings() if f.detector == "role_default_missing"]),
+            0,
+            "the config generic default leaves no worker without a slot",
+        )
+
+    def test_configuring_a_row_closes_its_key(self):
+        omp_cfg = _CFG(self.root).app.omp
+        store = roles.RolesStore(self.root / "omp-roles.json", omp=omp_cfg)
+        ctx = _Ctx(
+            self.db,
+            self.root,
+            lambda: time.time(),
+            _CFG(self.root),
+            omp=types.SimpleNamespace(roles_store=store),
+        )
+        run_watch(ctx, dry_run=False, apply_repairs=False)
+        row = next(
+            f
+            for f in self.db.list_watch_findings()
+            if f.detector == "role_default_fallback" and f.subject == "stage:watch"
+        )
+        store.write({"stage": {"watch": "@task"}})
+        run_watch(ctx, dry_run=False, apply_repairs=False)
+        self.assertEqual(self.db.get_watch_finding(row.key).state, "closed")
+        remaining = [
+            f
+            for f in self.db.list_watch_findings()
+            if f.detector == "role_default_fallback" and f.state != "closed"
+        ]
+        self.assertEqual(len(remaining), 7)
+
+
+class TechnicalFailureWatchTests(_DBTestCase):
+    """One finding per class, and one deterministic repair for every affected item."""
+
+    def _snapshot(self):
+        return {
+            "now": time.time(),
+            "items": [row.to_dict() for row in self.db.list_items()],
+            "runs": [row.to_dict() for row in self.db.list_stage_runs()],
+            "open_runs": [],
+            "gates": [gate.to_dict() for gate in self.db.list_gates()],
+            "leases": [],
+            "scheduled": [],
+        }
+
+    def _ctx(self):
+        return _Ctx(self.db, self.root, lambda: time.time(), _CFG(self.root))
+
+    def _tech_item(
+        self,
+        title: str,
+        failure: str,
+        *,
+        status: ItemStatus = ItemStatus.RUNNING,
+        spec: dict | None = None,
+        track: Track = Track.PRODUCTION,
+        stage: Stage = Stage.FIT_ASSESSMENT,
+    ):
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title=title,
+            track=track,
+            stage=stage,
+            status=status,
+            spec=spec,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            failure,
+            details={
+                "origin": "runtime",
+                "decision_kind": "strategy",
+                "question": f"what next for {title}?",
+            },
+            pause_item=False,
+        )
+        return item, gate
+
+    def _class_finding(self, snapshot, name: str):
+        return next(
+            finding
+            for finding in technical_failure(snapshot)
+            if finding.subject == f"class:{name}"
+        )
+
+    def test_one_finding_per_class_with_every_item(self):
+        self._tech_item("A", "Fit failed: truncated finish payload")
+        self._tech_item("B", "Fit failed: truncated finish payload")
+        self._tech_item("C", "Fit failed: sqlite write lock")
+        found = technical_failure(self._snapshot())
+        self.assertEqual(
+            [finding.subject for finding in found],
+            ["class:truncated_finish_payload", "class:sqlite_write_lock"],
+        )
+        self.assertEqual(len(found[0].evidence["items"]), 2)
+        self.assertEqual(len(found[0].evidence["items"][0]["gate_ids"]), 1)
+
+    def test_technical_failure_reports_quality_transport_error(self):
+        self._tech_item(
+            "BFCL",
+            "quality.axes.bfcl had 2 transport/HTTP error(s): "
+            'HTTP 400: "auto" tool choice requires --enable-auto-tool-choice and '
+            "--tool-call-parser to be set",
+        )
+        finding = self._class_finding(self._snapshot(), "quality_transport_error")
+        self.assertEqual(len(finding.evidence["items"]), 1)
+        self.assertIn(
+            "--enable-auto-tool-choice", finding.evidence["items"][0]["instruction"]
+        )
+
+    def test_unrelated_failure_text_yields_no_finding(self):
+        self._tech_item("Quiet", "Fit failed: everything is fine")
+        self.assertEqual(technical_failure(self._snapshot()), [])
+
+    def test_owner_gate_and_terminal_item_are_skipped(self):
+        owner_item, _ = self._tech_item("Owner", "Fit failed: truncated finish payload")
+        self.db.open_gate(
+            owner_item.id,
+            GateType.SHIP_OR_RETIRE,
+            "spend decision",
+            details={
+                "boundary": "spend",
+                "requires_owner_authority": True,
+                "question": "approve $40?",
+            },
+            pause_item=False,
+        )
+        done_item, _ = self._tech_item(
+            "Done", "Fit failed: truncated finish payload", status=ItemStatus.QUEUED
+        )
+        self.db.reassess_item(
+            done_item.id,
+            stage=Stage.DONE,
+            status=ItemStatus.DONE,
+            actor="test",
+            reason="terminal fixture",
+        )
+        self.assertEqual(technical_failure(self._snapshot()), [])
+
+    def test_second_pass_dedupes_by_finding_key(self):
+        self._tech_item("D", "Fit failed: truncated finish payload")
+        ctx = self._ctx()
+        run_watch(ctx, dry_run=False, apply_repairs=False)
+        rows = [
+            row
+            for row in self.db.list_watch_findings()
+            if row.detector == "technical_failure"
+        ]
+        self.assertEqual(len(rows), 1)
+        first_seen = rows[0].first_seen
+        run_watch(ctx, dry_run=False, apply_repairs=False)
+        rows = [
+            row
+            for row in self.db.list_watch_findings()
+            if row.detector == "technical_failure"
+        ]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].first_seen, first_seen)
+
+    def test_repair_requeues_and_records(self):
+        item, gate = self._tech_item(
+            "R",
+            "Fit failed: truncated finish payload",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+        )
+        snapshot = self._snapshot()
+        finding = self._class_finding(snapshot, "truncated_finish_payload")
+        result = repairs.apply_allowlist(self.db, finding, snapshot)
+        self.assertTrue(result.applied)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        events = [
+            event
+            for event in self.db.list_events(limit=10000)
+            if event.event_type == "watch.repair_applied"
+        ]
+        self.assertEqual(len(events), 1)
+
+    def test_repair_refuses_an_owner_gate(self):
+        item, _ = self._tech_item("O", "Fit failed: truncated finish payload")
+        self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "spend decision",
+            details={
+                "boundary": "spend",
+                "requires_owner_authority": True,
+                "question": "approve $40?",
+            },
+            pause_item=False,
+        )
+        finding = Finding(
+            "technical_failure",
+            "warn",
+            "class:truncated_finish_payload",
+            "open",
+            {
+                "class": "truncated_finish_payload",
+                "items": [
+                    {
+                        "item_id": item.id,
+                        "gate_ids": [],
+                        "instruction": "start fresh",
+                    }
+                ],
+            },
+        )
+        result = repairs.self_repair_failure(self.db, finding, self._snapshot())
+        self.assertFalse(result.applied)
+        self.assertIn("owner gate", result.refusal)
+
+    def test_sqlite_class_sets_next_retry_at(self):
+        item, _ = self._tech_item(
+            "S",
+            "Fit failed: sqlite write lock",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+        )
+        snapshot = self._snapshot()
+        finding = self._class_finding(snapshot, "sqlite_write_lock")
+        self.assertTrue(repairs.apply_allowlist(self.db, finding, snapshot).applied)
+        self.assertGreater(self.db.get_item(item.id).next_retry_at, time.time() + 60)
+
+    def test_truncated_class_clears_workspace_path(self):
+        item, _ = self._tech_item(
+            "T",
+            "Fit failed: truncated finish payload",
+            spec={"workspace_path": "/tmp/workspace"},
+        )
+        snapshot = self._snapshot()
+        finding = self._class_finding(snapshot, "truncated_finish_payload")
+        self.assertTrue(repairs.apply_allowlist(self.db, finding, snapshot).applied)
+        self.assertNotIn("workspace_path", self.db.get_item(item.id).spec)

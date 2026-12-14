@@ -422,6 +422,77 @@ class SupervisorTests(unittest.TestCase):
             1,
         )
 
+    def test_discovery_holding_stage_is_not_starved(self) -> None:
+        db = FactoryDB(":memory:")
+        db.initialize()
+        try:
+            waiting = db.create_item(
+                kind=ItemKind.MODEL,
+                title="discovery hold",
+                track=Track.PRODUCTION,
+                stage=Stage.DISCOVERY,
+            )
+            db._conn().execute(
+                "UPDATE items SET updated_at = ? WHERE id = ?",
+                ("2026-12-06T10:00:00.000000Z", waiting.id),
+            )
+            snap = health.snapshot(db, now=time.time() + 100000.0, queue_starve_s=900.0)
+            self.assertFalse(snap["unhealthy"])
+            self.assertEqual(snap["starved_items"], [])
+            held = {w["item_id"]: w for w in snap["not_yet_admitted_items"]}
+            self.assertIn(waiting.id, held)
+            self.assertFalse(held[waiting.id]["admitted"])
+            self.assertEqual(snap["queue"]["not_yet_admitted_depth"], 1)
+            row = {w["item_id"]: w for w in snap["waiting_items"]}[waiting.id]
+            self.assertEqual(row["reason"], "not_yet_admitted:discovery")
+        finally:
+            db.close()
+
+    def test_admitted_stage_item_behind_capacity_still_starves(self) -> None:
+        db = FactoryDB(":memory:")
+        db.initialize()
+        try:
+            waiting = db.create_item(
+                kind=ItemKind.MODEL,
+                title="fit backlog",
+                track=Track.PRODUCTION,
+                stage=Stage.FIT_ASSESSMENT,
+            )
+            db._conn().execute(
+                "UPDATE items SET updated_at = ? WHERE id = ?",
+                ("2026-12-06T10:00:00.000000Z", waiting.id),
+            )
+            snap = health.snapshot(db, now=time.time() + 100000.0, queue_starve_s=900.0)
+            self.assertTrue(snap["unhealthy"])
+            starved = {w["item_id"]: w for w in snap["starved_items"]}
+            self.assertIn(waiting.id, starved)
+            self.assertTrue(starved[waiting.id]["admitted"])
+            self.assertEqual(snap["not_yet_admitted_items"], [])
+        finally:
+            db.close()
+
+    def test_discovery_holding_stage_writes_no_starve_event(self) -> None:
+        waiting = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="discovery hold",
+            track=Track.PRODUCTION,
+            stage=Stage.DISCOVERY,
+        )
+        self.db._conn().execute(
+            "UPDATE items SET updated_at = ? WHERE id = ?",
+            ("2026-12-06T10:00:00.000000Z", waiting.id),
+        )
+        snap = self.rt.supervise_stalls(now=time.time() + 100000.0)
+        self.assertNotIn(waiting.id, [w["item_id"] for w in snap["starved_items"]])
+        events = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=waiting.id)
+            if e.event_type == "factory.starve"
+        ]
+        self.assertEqual(events, [])
+        row = {w["item_id"]: w for w in snap["waiting_items"]}[waiting.id]
+        self.assertEqual(row["reason"], "not_yet_admitted:discovery")
+
 
 class EndedLeaseSweepTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -931,6 +1002,27 @@ class HealthApiTests(unittest.TestCase):
         items = {it["id"]: it for it in self.api.handle("GET", "/api/items").body["items"]}
         self.assertIn("waiting_reason", items[self.item_id])
         self.assertIn("queued_s", items[self.item_id])
+
+    def test_status_carries_the_repin_policy_and_remaining_budget(self) -> None:
+        from autofactory.repin import RepinLimits
+
+        self.api.scheduler = FactoryScheduler(
+            self.db,
+            repin_limits=RepinLimits(per_day=6, sources={"per_day": "file"}),
+        )
+        limits = self.api.handle("GET", "/api/status").body["repin_limits"]
+        self.assertEqual(limits["per_day"], {"value": 6, "source": "file"})
+        # An unset ceiling renders as budget-driven, never as a fixed number.
+        self.assertEqual(limits["per_tick"], {"value": None, "source": "default"})
+        self.assertFalse(limits["budget_driven"])
+        self.assertIn("remaining_usd", limits["budget"])
+
+    def test_status_renders_unbounded_repin_ceilings_as_budget_driven(self) -> None:
+        self.api.scheduler = FactoryScheduler(self.db)
+        limits = self.api.handle("GET", "/api/status").body["repin_limits"]
+        self.assertTrue(limits["budget_driven"])
+        self.assertIsNone(limits["max_in_flight"]["value"])
+        self.assertIsNone(limits["budget"]["remaining_usd"])
 
     def test_gate_blocked_item_is_explained_not_called_starved(self) -> None:
         self.db.open_gate(

@@ -370,7 +370,9 @@ class ThirtyFiveBArmPinsTheDraftWithARefSeed(unittest.TestCase):
 
     def test_negative_controls(self):
         # Drop the pre_exec block: the seed must disappear with it.
-        without_hook = re.sub(r"(?ms)^pre_exec:\n(?:.*\n)*?(?=^[a-z0-9_]+:)", "",
+        # `[^\n]*\n` per line: a DOTALL `.*\n` under a lazy star backtracks
+        # exponentially (36 s on a 3 KB recipe) and matches past `defaults:`.
+        without_hook = re.sub(r"(?m)^pre_exec:\n(?:[^\n]*\n)*?(?=^[a-z0-9_]+:|\Z)", "",
                               self.r["stripped"])
         self.assertNotIn("refs/main", without_hook)
         # A hook that writes a literal SHA instead of the pin must not pass.

@@ -29,7 +29,8 @@ from unittest import mock
 import urllib.error
 import urllib.request
 import warnings
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from autofactory.api import FactoryAPI
 from autofactory.cli import main as cli_main
@@ -211,7 +212,11 @@ class WebdjangoBoardTests(unittest.TestCase):
     def setUp(self) -> None:
         # The sources file lives in the class-wide temp state dir; start each test clean.
         (Path(self._td.name) / "discovery-sources.json").unlink(missing_ok=True)
-        (Path(self._td.name) / "spend-budget.json").unlink(missing_ok=True)
+        (Path(self._td.name) / "budget.json").unlink(missing_ok=True)
+        # The board snapshot is tick-refreshed in production; these tests seed the
+        # shared store directly, so start each one cold instead of inheriting the
+        # rows another test published.
+        self.api.invalidate_board_snapshot()
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -414,10 +419,18 @@ class WebdjangoBoardTests(unittest.TestCase):
         cls.api = FactoryAPI(
             cls.store,
             lease_manager=cls.lm,
-            discovery_trigger=lambda focus: {
+            schedules_dir=Path(cls._td.name),
+            discovery_trigger=lambda context="", mode="sweep": {
                 "queued": True,
                 "run_id": "disc-t9",
-                "focus_hint": focus,
+                "mode": mode,
+                "focus_hint": context,
+            },
+            review_trigger=lambda item_id, context, actor: {
+                "ok": True,
+                "review_ready": True,
+                "item_id": item_id,
+                "requested_at": "2026-12-11T00:00:00Z",
             },
         )
         cls.server = FactoryTestServer(cls.api).start(background=True)
@@ -491,6 +504,809 @@ class WebdjangoBoardTests(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, body)
 
+    def test_board_live_returns_status_counts_and_no_page_endpoints(self) -> None:
+        from autofactory.webdjango import views
+
+        real_call = views._call
+        paths: list[str] = []
+
+        def counting(method, path, body=None, **kwargs):
+            paths.append(path)
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=counting):
+            response = self.client.get("/board/live/", {"url": "/board/"})
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["page"], "/board/")
+        for fragment_id in (
+            "sched-badge",
+            "deploy-badge",
+            "spend-band",
+            "gate-count",
+            "discovery-count",
+            "support-count",
+        ):
+            self.assertIn(fragment_id, payload["fragments"])
+        roots = {path.split("?", 1)[0] for path in paths}
+        self.assertEqual(
+            roots,
+            {"/api/status", "/api/spend"},
+            f"a /board/ live update must read status and spend only: {paths}",
+        )
+
+    def test_board_live_fragments_match_a_fresh_render(self) -> None:
+        from autofactory.webdjango import views
+        import re
+
+        def normalize(fragment: str) -> str:
+            fragment = re.sub(r'title="[^"]*"', 'title=""', fragment)
+            return re.sub(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?", "", fragment)
+
+        live = self.client.get("/board/live/", {"url": "/board/"}).json()["fragments"]
+        fresh = self.client.get("/board/")
+        self.assertEqual(fresh.status_code, 200)
+        parser = views._LiveFragmentParser()
+        parser.feed(fresh.content.decode("utf-8"))
+        parser.close()
+        for fragment_id, fragment in live.items():
+            self.assertIn(fragment_id, parser.fragments)
+            self.assertEqual(
+                normalize(fragment),
+                normalize(parser.fragments[fragment_id]),
+                f"live fragment {fragment_id} diverged from the fresh page",
+            )
+
+    def test_board_live_keeps_content_page_fragments_fresh(self) -> None:
+        payload = self.client.get("/board/live/", {"url": "/board/fleet/"}).json()
+        self.assertIn("fleet-nodes", payload["fragments"])
+        self.assertIn("node-31", payload["fragments"]["fleet-nodes"])
+
+    def test_board_live_rejects_non_board_and_absolute_urls(self) -> None:
+        for url in (
+            "https://example.com/board/",
+            "//example.com/board/",
+            "/api/status",
+            "/board/live/",
+            "/board/live/?url=/board/",
+            "/board/../api/status",
+        ):
+            response = self.client.get("/board/live/", {"url": url})
+            self.assertEqual(response.status_code, 400, url)
+
+    def test_fleet_page_resolves_card_titles_and_unknown_marker(self) -> None:
+        self.store.create_reservation(
+            holder="item:item-t9",
+            reason="card title reservation",
+            expires_at=time.time() + 3600,
+            node_ids=["node-34"],
+            reservation_id="res-card-known",
+        )
+        self.store.create_lease(
+            holder="item:item-missing",
+            purpose="manual",
+            node_ids=["node-35"],
+            lease_id="lease-card-missing",
+            reason="missing card lease",
+            expires_at=time.time() + 3600,
+        )
+        try:
+            response = self.client.get("/board/fleet/")
+            self.assertEqual(response.status_code, 200)
+            body = response.content.decode("utf-8")
+            self.assertIn("t9 seeded item", body)
+            self.assertIn('href="/board/items/item-t9/detail/"', body)
+            self.assertIn("item-missing", body)
+            self.assertIn("unknown card", body)
+        finally:
+            self.store.release_lease("lease-card-missing", actor="test", reason="cleanup")
+            self.store.release_reservation("res-card-known", actor="test", reason="cleanup")
+
+    def test_fleet_page_card_lookup_is_one_batch(self) -> None:
+        from autofactory.webdjango import views
+
+        self.store.create_reservation(
+            holder="item:item-t9",
+            reason="card title reservation",
+            expires_at=time.time() + 3600,
+            node_ids=["node-34"],
+            reservation_id="res-card-batch",
+        )
+        self.store.create_lease(
+            holder="item:item-missing",
+            purpose="manual",
+            node_ids=["node-35"],
+            lease_id="lease-card-batch",
+            reason="missing card lease",
+            expires_at=time.time() + 3600,
+        )
+        real_call = views._call
+        paths: list[str] = []
+
+        def counting(method, path, body=None, **kwargs):
+            paths.append(path)
+            return real_call(method, path, body, **kwargs)
+
+        try:
+            with mock.patch.object(views, "_call", side_effect=counting):
+                response = self.client.get("/board/fleet/")
+            self.assertEqual(response.status_code, 200)
+        finally:
+            self.store.release_lease("lease-card-batch", actor="test", reason="cleanup")
+            self.store.release_reservation("res-card-batch", actor="test", reason="cleanup")
+        item_lookups = [path for path in paths if path.startswith("/api/items")]
+        title_looks = [path for path in paths if path.startswith("/api/item-titles?")]
+        self.assertEqual(len(title_looks), 1)
+        self.assertTrue(title_looks[0].startswith("/api/item-titles?dismissed=1&ids="))
+        self.assertIn("item-t9", title_looks[0])
+        self.assertIn("item-missing", title_looks[0])
+        self.assertEqual(
+            [path for path in item_lookups if not path.startswith("/api/items?")], []
+        )
+
+    def test_receipts_page_looks_up_only_its_own_titles(self) -> None:
+        from autofactory.webdjango import views
+
+        real_call = views._call
+        paths: list[str] = []
+
+        def counting(method, path, body=None, **kwargs):
+            paths.append(path)
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=counting):
+            response = self.client.get("/board/receipts/")
+        self.assertEqual(response.status_code, 200)
+        title_looks = [path for path in paths if path.startswith("/api/item-titles?ids=")]
+        self.assertEqual(len(title_looks), 1)
+        self.assertIn("item-t9", title_looks[0])
+        self.assertNotIn("item-disc", title_looks[0])
+
+    def test_board_render_query_counts_stay_bounded(self) -> None:
+        """One render reads items/gates a handful of times, never once per row."""
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        db = FactoryDB(Path(td.name) / "bounded.db")
+        db.initialize()
+        self.addCleanup(db.close)
+        for n in range(60):
+            item_id = f"item-bounded-parked-{n}"
+            db.create_item(
+                kind="model",
+                title=f"bounded parked {n}",
+                item_id=item_id,
+                track="support",
+                stage="backlog",
+                actor="test",
+            )
+            db._conn().execute(
+                "UPDATE items SET status = 'awaiting_approval', version = version + 1 "
+                "WHERE id = ?",
+                (item_id,),
+            )
+        for n in range(1):
+            item_id = f"item-bounded-card-{n}"
+            db.create_item(
+                kind="model",
+                title=f"bounded card {n}",
+                item_id=item_id,
+                stage="fit_assessment",
+                actor="test",
+            )
+            db.open_gate(
+                item_id,
+                "post_fit",
+                f"bounded gate {n}",
+                gate_id=f"gate-bounded-{n}",
+                actor="operator",
+            )
+
+        server = FactoryTestServer(FactoryAPI(db)).start(background=True)
+        self.addCleanup(server.stop)
+        old_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
+        os.environ["AUTOFACTORY_BOARD_API_URL"] = server.base_url
+
+        def restore() -> None:
+            if old_url is None:
+                os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+            else:
+                os.environ["AUTOFACTORY_BOARD_API_URL"] = old_url
+
+        self.addCleanup(restore)
+        with (
+            mock.patch.object(db, "list_items", wraps=db.list_items) as items_call,
+            mock.patch.object(db, "list_gates", wraps=db.list_gates) as gates_call,
+        ):
+            self.assertEqual(self.client.get("/board/").status_code, 200)
+            board_items, board_gates = items_call.call_count, gates_call.call_count
+            items_call.reset_mock()
+            gates_call.reset_mock()
+            self.assertEqual(self.client.get("/board/receipts/").status_code, 200)
+            receipt_items = items_call.call_count
+            receipt_gates = gates_call.call_count
+
+        # Measured 17 items / 20 gate reads with 61 rows: every scan is one
+        # query, so a per-row read reappearing would blow this ceiling.
+        self.assertLessEqual(board_items, 22)
+        self.assertLessEqual(board_gates, 24)
+        self.assertLessEqual(receipt_items, 22)
+        self.assertLessEqual(receipt_gates, 24)
+
+    def test_board_render_makes_one_call_per_surface(self) -> None:
+        """One render makes a fixed handful of API calls, never one per item or gate."""
+        from autofactory.webdjango import views
+
+        paths: list[str] = []
+        real_call = views._call
+
+        def counting(method, path, body=None, **kwargs):
+            paths.append(path)
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=counting):
+            self.assertEqual(self.client.get("/board/").status_code, 200)
+        # status, awaiting items, active gates, discovery items, spend, lanes, graph.
+        self.assertLessEqual(len(paths), 7, paths)
+        self.assertEqual(len(set(paths)), len(paths), paths)
+
+    def test_board_reads_chrome_from_the_published_snapshot(self) -> None:
+        """Once the tick publishes it, the board chrome is a dict read."""
+        from autofactory.webdjango import services
+
+        services.configure(self.api)
+        self.addCleanup(services.reset)
+        self.api.refresh_board_snapshot()
+        with (
+            mock.patch.object(
+                self.api, "get_status", side_effect=AssertionError("status rebuilt")
+            ),
+            mock.patch.object(
+                self.api, "get_spend", side_effect=AssertionError("spend rebuilt")
+            ),
+        ):
+            response = self.client.get("/board/")
+        self.assertEqual(response.status_code, 200)
+
+    def test_fleet_reservation_form_renders_one_checkbox_per_node(self) -> None:
+        body = self.client.get("/board/fleet/").content.decode("utf-8")
+        self.assertEqual(body.count('class="node-picks"'), 2)
+        self.assertNotIn('<input name="node_ids"', body)
+        section = body.split("Reserve Nodes (TTL Lease)", 1)[1].split(
+            "Permanent Production Fence", 1
+        )[0]
+        self.assertEqual(section.count('<input type="checkbox" name="node_ids"'), 6)
+        for node_id in ("node-30", "node-31", "node-32", "node-33", "node-34", "node-35"):
+            self.assertIn(f'value="{node_id}"', section)
+        self.assertIn("held by lease-t9: t9 seeded lease", section)
+
+        posted = self.client.post(
+            "/board/leases/create/",
+            {
+                "node_ids": ["node-34", "node-35"],
+                "holder": "operator",
+                "ttl_s": "3600",
+                "reason": "checkbox reservation",
+                "next": "/board/fleet/",
+            },
+        )
+        self.assertEqual(posted.status_code, 302)
+        reservations = [
+            reservation
+            for reservation in self.store.list_reservations()
+            if set(reservation.node_ids) == {"node-34", "node-35"}
+        ]
+        self.assertEqual(len(reservations), 1)
+        for lease_id in reservations[0].lease_ids:
+            self.store.release_lease(lease_id, actor="test", reason="cleanup")
+        self.store.release_reservation(
+            reservations[0].id, actor="test", reason="cleanup"
+        )
+
+        refused = self.client.post(
+            "/board/leases/create/",
+            {
+                "node_ids": "node-99",
+                "holder": "operator",
+                "ttl_s": "3600",
+                "reason": "unknown node",
+            },
+        )
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("not one of the available choices", refused.content.decode("utf-8"))
+
+    def test_fleet_fence_form_renders_one_checkbox_per_node(self) -> None:
+        body = self.client.get("/board/fleet/").content.decode("utf-8")
+        section = body.split("Permanent Production Fence", 1)[1].split(
+            "Active Reservations", 1
+        )[0]
+        self.assertEqual(section.count('<input type="checkbox" name="node_ids"'), 6)
+        self.assertIn("held by lease-t9: t9 seeded lease", section)
+
+        posted = self.client.post(
+            "/board/fences/create/",
+            {
+                "node_ids": ["node-35"],
+                "workload": "production-serve",
+                "reason": "checkbox fence",
+                "next": "/board/fleet/",
+            },
+        )
+        self.assertEqual(posted.status_code, 302)
+        fences = [
+            lease
+            for lease in self.store.list_leases(include_released=False)
+            if lease.permanent and lease.node_ids == ("node-35",)
+        ]
+        self.assertEqual(len(fences), 1)
+        self.client.post(f"/board/fences/{fences[0].id}/unfence/", {})
+
+        refused = self.client.post(
+            "/board/fences/create/",
+            {"node_ids": "node-99", "workload": "production-serve", "reason": "unknown"},
+        )
+        self.assertEqual(refused.status_code, 400)
+
+    def test_fleet_page_schedules_gap_and_shows_table_and_audit(self) -> None:
+        workload = {
+            "kind": "sparkrun",
+            "name": "prod-serve",
+            "stop": "stop-serve",
+            "gone_check": "pgrep -f serve || true",
+            "start": "start-serve",
+            "healthy_check": "curl -sf localhost:8000/health",
+        }
+        fence = self.store.create_lease(
+            holder="operator",
+            purpose="fence",
+            node_ids=["node-33"],
+            permanent=True,
+            workload="production-serve",
+            workload_spec=workload,
+            reason="prod fence for gaps",
+        )
+        start = time.time() + 3600
+        gap = self.store.create_gap(
+            fence_lease_id=fence.id,
+            start_at=start,
+            end_at=start + 3600,
+            reason="nightly maintenance",
+            creator="operator",
+        )
+        body = self.client.get("/board/fleet/").content.decode("utf-8")
+        self.assertIn("Gap schedule for fence", body)
+        self.assertIn(f'value="{fence.id}"', body)
+        self.assertIn("Booked Gaps", body)
+        self.assertIn("nightly maintenance", body)
+        self.assertIn("Gap Audit", body)
+        self.assertIn(f"board/gaps/{gap.id}/cancel/", body)
+
+        lease_section_end = body.rindex("Active Leases &amp; Fences")
+        self.assertLess(
+            lease_section_end, body.index("Scheduled Gaps"), "gap blocks follow the lease list"
+        )
+        try:
+            cancelled = self.client.post(
+                f"/board/gaps/{gap.id}/cancel/", {"reason": "storm", "next": "/board/fleet/"}
+            )
+            self.assertEqual(cancelled.status_code, 302)
+            self.assertEqual(self.store.get_gap(gap.id).cancel_reason, "storm")
+
+            posted = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "start": "2030-01-01T22:00",
+                    "end": "2030-01-02T06:00",
+                    "reason": "form gap",
+                    "next": "/board/fleet/",
+                },
+            )
+            self.assertEqual(posted.status_code, 302)
+            self.assertIn("form gap", [g.reason for g in self.store.list_gaps()])
+
+            refused = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "start": "2030-01-01T22:00",
+                    "end": "2030-01-02T06:00",
+                    "reason": "second live gap",
+                    "next": "/board/fleet/",
+                },
+            )
+            self.assertEqual(refused.status_code, 400, "one live gap per fence")
+        finally:
+            for row in self.store.list_gaps(fence_lease_id=fence.id, include_cancelled=False):
+                self.store.cancel_gap(row.id, actor="test", reason="cleanup")
+            self.client.post(f"/board/fences/{fence.id}/unfence/", {})
+
+    def test_gates_page_lists_recently_auto_approved(self) -> None:
+        from autofactory.health import stuck_gates
+
+        item = self.store.create_item(
+            kind="model",
+            title="auto-approved card",
+            stage="inclusion_assessment",
+            status="queued",
+        )
+        now = time.time()
+        before = stuck_gates(self.store, now=now)
+        self.store.append_event(
+            "item",
+            item.id,
+            "autonomy.auto_approved",
+            actor="policy",
+            payload={
+                "gate_type": "asset_acquisition",
+                "class": "model_download",
+                "decision": "approved",
+                "recommendation": "download",
+                "from_stage": "inclusion_assessment",
+                "to_stage": "asset_acquisition",
+                "to_status": "queued",
+            },
+        )
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        block = body.split('id="auto-approved-heading"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Model download", block)
+        self.assertIn("Build or download", block)
+        self.assertIn(f'href="/board/items/{item.id}/detail/"', block)
+        self.assertIn("approved (download)", block)
+        self.assertEqual(stuck_gates(self.store, now=now), before)
+
+    def test_gates_page_says_none_today_without_auto_approvals(self) -> None:
+        from autofactory.webdjango import views
+
+        with mock.patch.object(views, "_recent_auto_approved", return_value=[]):
+            body = self.client.get("/board/gates/").content.decode("utf-8")
+        block = body.split('id="auto-approved-heading"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("none today", block)
+
+    def _gap_fence(self, *, workload_spec: dict | None = None):
+        return self.store.create_lease(
+            holder="operator",
+            purpose="fence",
+            node_ids=["node-33"],
+            permanent=True,
+            workload="production-serve",
+            workload_spec=(
+                {
+                    "kind": "sparkrun",
+                    "name": "prod-serve",
+                    "stop": "stop-serve",
+                    "gone_check": "pgrep -f serve || true",
+                    "start": "start-serve",
+                    "healthy_check": "curl -sf localhost:8000/health",
+                }
+                if workload_spec is None
+                else workload_spec
+            ),
+            reason="gap form test fence",
+        )
+
+    def _drop_gap_fence(self, fence) -> None:
+        for row in self.store.list_gaps(fence_lease_id=fence.id, include_cancelled=False):
+            self.store.cancel_gap(row.id, actor="test", reason="cleanup")
+        self.client.post(f"/board/fences/{fence.id}/unfence/", {})
+
+    def test_fence_edit_form_renders_and_saves_recorded_workload(self) -> None:
+        fence = self._gap_fence()
+        new_name = "@littlecedar/deepseek-v4.1-flash-knapcio-tp4-1m-sglang"
+        try:
+            page = self.client.get("/board/fleet/").content.decode("utf-8")
+            self.assertIn(
+                f'<form method="post" action="/board/fences/{fence.id}/edit/">', page
+            )
+            self.assertIn('value="start-serve"', page)
+            self.assertIn('value="stop-serve"', page)
+            self.assertIn('value="prod-serve"', page)
+
+            refused = self.client.post(
+                f"/board/fences/{fence.id}/edit/",
+                {
+                    "name": new_name,
+                    "start_command": "",
+                    "stop_command": "stop-serve",
+                    "gone_check": "true",
+                    "healthy_check": "true",
+                    "reason": "empty start",
+                    "next": "/board/fleet/",
+                },
+            )
+            self.assertEqual(refused.status_code, 400)
+
+            posted = self.client.post(
+                f"/board/fences/{fence.id}/edit/",
+                {
+                    "name": new_name,
+                    "start_command": f"sparkrun run {new_name} --cluster WOPR",
+                    "stop_command": f"sparkrun stop {new_name} --cluster WOPR",
+                    "gone_check": f"! sparkrun status | grep -qF -- {new_name}",
+                    "healthy_check": f"sparkrun status | grep -qF -- {new_name}",
+                    "reason": "correct the recorded workload",
+                    "next": "/board/fleet/",
+                },
+            )
+            self.assertEqual(posted.status_code, 302, posted.content[:400])
+            saved = self.store.get_lease(fence.id)
+            self.assertEqual(saved.workload_spec["name"], new_name)
+            self.assertEqual(
+                saved.workload_spec["healthy_check"],
+                f"sparkrun status | grep -qF -- {new_name}",
+            )
+            self.assertEqual(saved.node_ids, fence.node_ids)
+            self.assertEqual(saved.workload, fence.workload)
+            page = self.client.get(posted["Location"]).content.decode("utf-8")
+            self.assertIn(f'value="{new_name}"', page)
+            self.assertIn("Fence workload saved", page)
+            audit = self.store.list_fence_audit_log()[-1]
+            self.assertEqual(audit.action.value, "edit")
+            self.assertEqual(audit.detail["after"]["name"], new_name)
+        finally:
+            self._drop_gap_fence(fence)
+
+    def _posted_gap(self, fence, reason: str):
+        rows = [
+            gap
+            for gap in self.store.list_gaps(fence_lease_id=fence.id)
+            if gap.reason == reason
+        ]
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+    def test_gap_form_one_window_converts_in_server_zone(self) -> None:
+        fence = self._gap_fence()
+        zone = ZoneInfo("America/Detroit")
+        try:
+            posted = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-01-01T18:00",
+                    "end": "2030-01-01T19:00",
+                    "reason": "picker window",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(posted.status_code, 302, posted.content[:400])
+            gap = self._posted_gap(fence, "picker window")
+            self.assertEqual(
+                gap.start_at, datetime(2030, 1, 1, 18, 0, tzinfo=zone).timestamp()
+            )
+            self.assertEqual(
+                gap.end_at, datetime(2030, 1, 1, 19, 0, tzinfo=zone).timestamp()
+            )
+            self.assertEqual(gap.weekdays, ())
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_dst_boundary_resolves_in_server_zone(self) -> None:
+        # 2030-03-10 02:30 does not exist in America/Detroit (spring forward);
+        # zoneinfo fold=0 resolves it to 03:30 EDT, not to the wall clock.
+        fence = self._gap_fence()
+        zone = ZoneInfo("America/Detroit")
+        try:
+            posted = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-03-10T01:30",
+                    "end": "2030-03-10T02:30",
+                    "reason": "spring forward",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(posted.status_code, 302, posted.content[:400])
+            gap = self._posted_gap(fence, "spring forward")
+            self.assertEqual(
+                gap.start_at, datetime(2030, 3, 10, 1, 30, tzinfo=zone).timestamp()
+            )
+            self.assertEqual(
+                gap.end_at, datetime(2030, 3, 10, 3, 30, tzinfo=zone).timestamp()
+            )
+            self.assertNotEqual(
+                gap.end_at, datetime(2030, 3, 10, 2, 30, tzinfo=timezone.utc).timestamp()
+            )
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_weekly_builds_recurrence_and_anchor(self) -> None:
+        fence = self._gap_fence()
+        zone = ZoneInfo("America/Detroit")
+        first = date(2030, 1, 15)
+        anchor_day = next(
+            first + timedelta(days=offset)
+            for offset in range(7)
+            if (first + timedelta(days=offset)).weekday() in (0, 4)
+        )
+        try:
+            posted = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "weekly",
+                    "days": ["0", "4"],
+                    "start_time": "02:00",
+                    "end_time": "03:00",
+                    "timezone": "America/Detroit",
+                    "first_date": first.isoformat(),
+                    "until": "2030-02-20",
+                    "reason": "weekly gap",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(posted.status_code, 302, posted.content[:400])
+            gap = self._posted_gap(fence, "weekly gap")
+            self.assertEqual(gap.weekdays, (0, 4))
+            self.assertEqual(gap.recur_start, "02:00")
+            self.assertEqual(gap.recur_end, "03:00")
+            self.assertEqual(gap.timezone, "America/Detroit")
+            self.assertEqual(
+                gap.start_at,
+                datetime(
+                    anchor_day.year, anchor_day.month, anchor_day.day, 2, tzinfo=zone
+                ).timestamp(),
+            )
+            self.assertEqual(
+                gap.end_at,
+                datetime(
+                    anchor_day.year, anchor_day.month, anchor_day.day, 3, tzinfo=zone
+                ).timestamp(),
+            )
+            self.assertEqual(
+                gap.recur_until,
+                datetime(2030, 2, 20, 23, 59, 59, tzinfo=zone).timestamp(),
+            )
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_next_day_window_preview_and_duration(self) -> None:
+        fence = self._gap_fence()
+        data = {
+            "fence_lease_id": fence.id,
+            "mode": "weekly",
+            "days": ["0"],
+            "start_time": "23:00",
+            "end_time": "01:00",
+            "timezone": "America/Detroit",
+            "first_date": "2030-01-14",
+            "reason": "overnight",
+        }
+        try:
+            preview = self.client.post(
+                "/board/gaps/create/", {**data, "action": "preview"}
+            )
+            self.assertEqual(preview.status_code, 200)
+            body = preview.content.decode("utf-8")
+            self.assertIn(
+                "Every Mon 23:00–01:00 (ends next day) America/Detroit, first on 14 Jan",
+                body,
+            )
+            self.assertIn(
+                f'id="gap-day-{fence.id}-0" name="days" value="0" checked', body
+            )
+            self.assertEqual(
+                self.store.list_gaps(fence_lease_id=fence.id), [], "preview must not save"
+            )
+            saved = self.client.post("/board/gaps/create/", {**data, "action": "save"})
+            self.assertEqual(saved.status_code, 302, saved.content[:400])
+            gap = self._posted_gap(fence, "overnight")
+            self.assertEqual(gap.end_at - gap.start_at, 7200)
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_preview_matches_submitted_values(self) -> None:
+        fence = self._gap_fence()
+        try:
+            page = self.client.get("/board/fleet/").content.decode("utf-8")
+            self.assertIn("Times are read in America/Detroit, the default zone.", page)
+            self.assertIn("One window,", page)
+            self.assertIn('class="gap-weekly"', page)
+            preview = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-01-01T18:00",
+                    "end": "2030-01-01T19:00",
+                    "reason": "preview only",
+                    "action": "preview",
+                },
+            )
+            self.assertEqual(preview.status_code, 200)
+            body = preview.content.decode("utf-8")
+            self.assertIn(
+                "One window, Tue 01 Jan 18:00–19:00 America/Detroit", body
+            )
+            self.assertIn('name="mode" value="once" checked', body)
+            self.assertIn('<option value="America/Detroit" selected>', body)
+            self.assertEqual(
+                self.store.list_gaps(fence_lease_id=fence.id), [], "preview must not save"
+            )
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_short_window_error_lands_on_end_field(self) -> None:
+        fence = self._gap_fence()
+        try:
+            refused = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-01-01T18:00",
+                    "end": "2030-01-01T18:04",
+                    "reason": "too short",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(refused.status_code, 400)
+            body = refused.content.decode("utf-8")
+            self.assertNotIn("status-err", body, "no global banner for a field error")
+            end_at = body.index('id="gap-end-')
+            error_at = body.index("Error: a window must be at least 5 minutes")
+            reason_at = body.index('id="gap-reason-')
+            self.assertLess(end_at, error_at)
+            self.assertLess(error_at, reason_at)
+            self.assertEqual(self.store.list_gaps(fence_lease_id=fence.id), [])
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_one_window_ignores_recurrence_fields(self) -> None:
+        fence = self._gap_fence()
+        try:
+            posted = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-01-01T18:00",
+                    "end": "2030-01-01T19:00",
+                    "days": ["0"],
+                    "start_time": "02:00",
+                    "end_time": "03:00",
+                    "timezone": "Europe/Berlin",
+                    "reason": "stray recurrence",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(posted.status_code, 302, posted.content[:400])
+            gap = self._posted_gap(fence, "stray recurrence")
+            self.assertEqual(gap.weekdays, ())
+            self.assertEqual(gap.timezone, "")
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_renders_no_workload_refusal(self) -> None:
+        fence = self._gap_fence(workload_spec={})
+        try:
+            refused = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-01-01T18:00",
+                    "end": "2030-01-01T19:00",
+                    "reason": "no workload",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(refused.status_code, 400)
+            self.assertIn("no-workload", refused.content.decode("utf-8"))
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_api_refuses_unknown_fence_node(self) -> None:
+        response = self.api.handle(
+            "POST",
+            "/api/fences",
+            {"node_ids": ["node-99"], "workload": "x", "reason": "unknown node"},
+        )
+        self.assertEqual(response.status, 404)
+        self.assertIn("unknown fleet node", response.body["detail"])
+
     def test_scheduled_page_shows_cards_and_controls(self) -> None:
         self.store.set_scheduled_task_enabled("deploy-check", enabled=True, actor="test")
         page = self.client.get("/board/scheduled/").content.decode("utf-8")
@@ -550,31 +1366,47 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(on.status_code, 302)
         self.assertTrue(self.store.get_scheduled_task("deploy-check").enabled)
 
-    def test_board_shows_the_deploy_pending_badge(self) -> None:
+    def test_board_shows_the_update_pending_badge(self) -> None:
         from django.template.loader import render_to_string
 
         pending = {
-            "deployed_head": "a" * 40,
-            "main_head": "b" * 40,
-            "detected_at": "2026-12-08T00:00:00Z",
-            "error": "",
+            "pending": True,
+            "deployed": "a" * 40,
+            "target": "b" * 40,
+            "source": "revision",
+            "checked_at": "2026-12-08T00:00:00Z",
+            "reason": "",
         }
         html = render_to_string(
             "base.html",
-            {"page": "board", "scheduler_paused": False, "deploy": pending},
+            {
+                "page": "board",
+                "scheduler_paused": False,
+                "update_pending": pending,
+                "status": {"deploy": None},
+            },
         )
-        self.assertIn("update pending: deployed aaaaaaaaaaaa, main bbbbbbbbbbbb", html)
+        self.assertIn("update pending: aaaaaaaaaaaa → bbbbbbbbbbbb", html)
         self.assertIn("badge warn", html)
 
         control = render_to_string(
-            "base.html", {"page": "board", "deploy": None}
+            "base.html",
+            {
+                "page": "board",
+                "update_pending": dict(pending, pending=False),
+                "status": {"deploy": None},
+            },
         )
         self.assertIn("hidden", control)
         self.assertNotIn("update pending", control)
 
-        broken = dict(pending, deployed_head="", main_head="", error="deploy-pending.json: broken")
         error_html = render_to_string(
-            "base.html", {"page": "board", "deploy": broken}
+            "base.html",
+            {
+                "page": "board",
+                "update_pending": None,
+                "status": {"deploy": {"error": "deploy-pending.json: broken"}},
+            },
         )
         self.assertIn("deploy fence error: deploy-pending.json: broken", error_html)
         self.assertIn("badge err", error_html)
@@ -625,14 +1457,14 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertNotIn('id="gates-list"', page)
         self.assertNotIn("Waiting on you", page)
 
-        # The count pill rides the Discovery tab; the inbox tab carries gates only.
+        # The count pill rides the Discovery link; the inbox link carries gates only.
         self.assertIn(
-            '<a class="tab active" aria-current="page" href="/board/discovery/">Discovery '
+            '<a class="menu-item active" aria-current="page" href="/board/discovery/">Discovery '
             '<span id="discovery-count"',
             page,
         )
         self.assertIn(
-            '<a class="tab" href="/board/gates/">Approval Inbox '
+            '<a class="menu-item" href="/board/gates/">Approval Inbox '
             '<span id="gate-count"',
             page,
         )
@@ -676,14 +1508,239 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(json_accept.json(), {"ok": True})
         self.assertEqual(self.store.get_item(json_target.id).stage.value, "fit_assessment")
 
-        # The run trigger returns to the Discovery page, with or without next.
-        for payload in ({"next": "/board/discovery/"}, {}):
-            with self.subTest(payload=payload):
-                run = self.client.post("/board/discovery/run/", payload)
-                self.assertEqual(run.status_code, 302)
-                self.assertEqual(run["Location"], "/board/discovery/")
+        # A blank request is refused; a prompt returns to the Discovery page.
+        blank = self.client.post("/board/discovery/run/", {"next": "/board/discovery/"})
+        self.assertEqual(blank.status_code, 400)
+        run = self.client.post(
+            "/board/discovery/run/",
+            {"context": "check https://huggingface.co/org/new-model", "next": "/board/discovery/"},
+        )
+        self.assertEqual(run.status_code, 302)
+        self.assertEqual(run["Location"], "/board/discovery/")
 
-    def test_discovery_cards_keep_one_size_whatever_the_count(self) -> None:
+    def test_discovery_controls_post_to_server_rendered_urls(self) -> None:
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
+        forms = re.findall(r"<form\b[^>]*>", page)
+
+        actions = []
+        for form in forms:
+            with self.subTest(form=form):
+                self.assertNotIn("[object", form)
+                match = re.search(r'\baction="([^"]*)"', form)
+                self.assertIsNotNone(match, form)
+                actions.append(match.group(1))
+                self.assertTrue(match.group(1).startswith("/"), form)
+        # Every button on the page rides one of these forms; none of them may be
+        # built from a DOM element (`form.action` with a control named "action").
+        self.assertIn("/board/items/item-disc/action/", actions)
+        self.assertIn("/board/discovery/run/", actions)
+        self.assertIn("/board/discovery/sources/add/", actions)
+        self.assertIn(
+            'data-action="/board/items/item-disc/action/"', page
+        )
+
+        # A lead's remove control is the other form the page can grow; audit it too.
+        self.client.post(
+            "/board/discovery/sources/add/",
+            {"kind": "url", "value": "https://huggingface.co/org/t9-audit"},
+        )
+        with_sources = self.client.get("/board/discovery/").content.decode("utf-8")
+        remove_forms = re.findall(r'<form\b[^>]*action="([^"]*remove/)"', with_sources)
+        self.assertEqual(len(remove_forms), 1)
+        self.assertTrue(remove_forms[0].startswith("/board/discovery/sources/"))
+        self.assertEqual(self.client.post(remove_forms[0], {}).status_code, 302)
+
+        # The reject control posts the card's own item endpoint and retires it.
+        reject_target = self.store.create_item(
+            kind="model",
+            title="t9 reject candidate",
+            item_id="item-disc-reject",
+            stage="discovery",
+            status="queued",
+            model_repo="org/t9-reject",
+        )
+        card_page = self.client.get("/board/discovery/").content.decode("utf-8")
+        title_at = card_page.index("t9 reject candidate")
+        start_at = card_page.rindex("<article", 0, title_at)
+        card = card_page[start_at : card_page.index("</article>", start_at)]
+        self.assertIn(
+            f'action="/board/items/{reject_target.id}/action/"', card
+        )
+        self.assertIn('name="action" value="cancel"', card.replace("\n", " "))
+        reject = self.client.post(
+            f"/board/items/{reject_target.id}/action/",
+            {"action": "cancel", "next": "/board/discovery/"},
+        )
+        self.assertEqual(reject.status_code, 302)
+        self.assertEqual(reject["Location"], "/board/discovery/")
+        self.assertEqual(self.store.get_item(reject_target.id).stage.value, "retired")
+
+    def test_board_refuses_a_url_stringified_from_a_dom_element(self) -> None:
+        refused = self.client.post(
+            "/board/discovery/[object RadioNodeList]", {"action": "cancel"}
+        )
+        self.assertEqual(refused.status_code, 400)
+        payload = refused.json()
+        self.assertEqual(payload["error"], "control_url_not_a_string")
+        self.assertIn("[object RadioNodeList]", payload["detail"])
+        self.assertIn('"cancel" button', payload["detail"])
+        self.assertEqual(
+            self.client.get("/board/discovery/[object RadioNodeList]").status_code,
+            400,
+        )
+
+    def _discovery_card(self, page: str, title: str) -> str:
+        title_at = page.index(title)
+        start_at = page.rindex("<article", 0, title_at)
+        return page[start_at : page.index("</article>", start_at)]
+
+    def test_discovery_card_offers_one_review_request_alongside_accept_and_reject(self) -> None:
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
+        card = self._discovery_card(page, "t9 discovery candidate")
+        # The decision form is untouched.
+        self.assertIn('action="/board/items/item-disc/action/"', card)
+        self.assertIn('name="action" value="promote"', card)
+        self.assertIn('name="action" value="cancel"', card)
+        # The review block rides the card's own server-rendered endpoint, with a
+        # labelled, capped context box and one review button.
+        self.assertIn('data-action="/board/items/item-disc/action/"', card)
+        self.assertIn('name="action" value="review"', card)
+        self.assertIn('for="review-context-item-disc"', card)
+        self.assertIn('name="context"', card)
+        self.assertIn('maxlength="2000"', card)
+        self.assertIn('aria-describedby="review-help-item-disc"', card)
+        self.assertIn("Agent review", card)
+
+    def test_discovery_review_posts_capped_context_once_and_redirects(self) -> None:
+        from autofactory.webdjango import views
+
+        real_call = views._call
+        posts: list[tuple[str, dict]] = []
+
+        def fake_call(method, path, body=None, **kwargs):
+            if method == "POST" and path == "/api/items/item-disc/review":
+                posts.append((path, body or {}))
+                return {"ok": True, "review_ready": True}
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=fake_call):
+            response = self.client.post(
+                "/board/items/item-disc/action/",
+                {"action": "review", "context": "x" * 2500, "next": "/board/discovery/"},
+            )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "/board/discovery/?review_msg=requested")
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0][1]["context"], "x" * 2000)
+        flash = self.client.get(response["Location"]).content.decode("utf-8")
+        self.assertIn("Review requested", flash)
+
+    def test_discovery_review_refusal_rerenders_the_page_with_the_error(self) -> None:
+        from autofactory.webdjango import views
+
+        real_call = views._call
+
+        def fake_call(method, path, body=None, **kwargs):
+            if method == "POST" and path == "/api/items/item-disc/review":
+                raise views.BoardAPIError(409, "a review is already running for this card")
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=fake_call):
+            response = self.client.post(
+                "/board/items/item-disc/action/",
+                {"action": "review", "context": "check the license", "next": "/board/discovery/"},
+            )
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode("utf-8")
+        self.assertIn("a review is already running for this card", body)
+        self.assertIn('role="alert"', body)
+        # Still the Discovery page, with its live nav count.
+        self.assertIn("<h2>Discovery</h2>", body)
+        self.assertIn('id="discovery-count"', body)
+        self.assertIn("Discovered Candidates", body)
+
+    def test_discovery_review_states_render_with_text_not_colour(self) -> None:
+        seeded = []
+        try:
+            reviews = {
+                "item-disc-review-running": {
+                    "state": "running",
+                    "requested_by": "operator",
+                    "requested_at": "2026-12-11T00:00:00Z",
+                },
+                "item-disc-review-done": {
+                    "state": "reviewed",
+                    "verdict": "accepted",
+                    "reason": "the license claim checked out",
+                },
+                "item-disc-review-failed": {
+                    "state": "failed",
+                    "error": "the turn timed out",
+                    "count": 3,
+                },
+            }
+            for item_id, review in reviews.items():
+                self.store.create_item(
+                    kind="model",
+                    title=item_id,
+                    item_id=item_id,
+                    stage="discovery",
+                    status="queued",
+                    model_repo=f"org/{item_id}",
+                    spec={"review_request": review},
+                )
+                seeded.append(item_id)
+            page = self.client.get("/board/discovery/").content.decode("utf-8")
+
+            running = self._discovery_card(page, "item-disc-review-running")
+            self.assertIn("Running", running)
+            self.assertIn("requested by operator", running)
+            self.assertIn("2026-12-11 00:00", running)
+            self.assertIn('value="review" disabled', running)
+
+            reviewed = self._discovery_card(page, "item-disc-review-done")
+            self.assertIn("Accepted", reviewed)
+            self.assertIn("the license claim checked out", reviewed)
+            self.assertNotIn('value="review" disabled', reviewed)
+
+            failed = self._discovery_card(page, "item-disc-review-failed")
+            self.assertIn("Failed", failed)
+            self.assertIn("the turn timed out", failed)
+            self.assertIn("failed 3 times", failed)
+            self.assertIn("decide this card manually", failed)
+        finally:
+            for item_id in seeded:
+                self.store.delete_item(item_id)
+
+    def test_discovery_review_button_is_disabled_when_the_daemon_has_no_runner(self) -> None:
+        from autofactory.webdjango import views
+
+        real_call = views._call
+
+        def fake_call(method, path, body=None, **kwargs):
+            payload = real_call(method, path, body, **kwargs)
+            if method == "GET" and path == "/api/status":
+                payload = {**payload, "review_ready": False}
+            return payload
+
+        with mock.patch.object(views, "_call", side_effect=fake_call):
+            page = self.client.get("/board/discovery/").content.decode("utf-8")
+        card = self._discovery_card(page, "t9 discovery candidate")
+        self.assertIn('value="review" disabled', card)
+        self.assertIn("the daemon reports no runner for reviews", card)
+        self.assertIn(
+            'aria-describedby="review-help-item-disc review-unavailable-item-disc"', card
+        )
+
+    def test_review_action_refuses_a_stringified_control_url(self) -> None:
+        refused = self.client.post(
+            "/board/items/[object RadioNodeList]/action/", {"action": "review"}
+        )
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(refused.json()["error"], "control_url_not_a_string")
+
+    def test_discovery_cards_use_a_three_column_grid_that_wraps(self) -> None:
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
         css = b"".join(
             self.client.get("/static/app.css", streaming=True).streaming_content
         ).decode("utf-8")
@@ -692,13 +1749,69 @@ class WebdjangoBoardTests(unittest.TestCase):
             start = css.index(selector + " {")
             return css[start : css.index("}", start)]
 
-        # auto-fill keeps the empty tracks, so one card and three cards draw the
-        # same width; heights stay independent of the tallest neighbour.
-        discovery = rule("#discovery-cards")
-        self.assertIn("repeat(auto-fill", discovery)
-        self.assertIn("align-items: start", discovery)
+        def media(condition: str) -> str:
+            start = css.index("@media (" + condition)
+            depth = 0
+            for index in range(start, len(css)):
+                if css[index] == "{":
+                    depth += 1
+                elif css[index] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return css[start : index + 1]
+            raise AssertionError(f"unterminated media block {condition!r}")
+
+        # The page loads the stylesheet that carries the grid.
+        self.assertIn("/static/app.css", page)
+        # Three fixed tracks at desktop widths, with no pixel floor to cap them.
+        self.assertIn(
+            "#discovery-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }",
+            css,
+        )
+        # Cards fill their track and long ids/paths wrap instead of widening it.
+        self.assertIn(
+            "#discovery-cards .card { min-width: 0; overflow-wrap: anywhere; }", css
+        )
+        # Two tracks below 1100px, one below 720px.
+        self.assertIn(
+            "#discovery-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
+            media("max-width: 1100px"),
+        )
+        self.assertIn(
+            "#discovery-cards { grid-template-columns: minmax(0, 1fr); }",
+            media("max-width: 720px"),
+        )
         # The shared grid is untouched: the fleet page still collapses its tracks.
         self.assertIn("repeat(auto-fit", rule(".node-grid"))
+
+        # Every card sits inside the grid container.
+        container = page.index('<div id="discovery-cards"')
+        first_card = page.index('class="card card-discovery', container)
+        self.assertLess(first_card, page.index("</section>", container))
+
+        # The layout change filters nothing: seven candidates render seven cards.
+        seeded = []
+        try:
+            for index in range(6):
+                item_id = f"item-disc-grid-{index}"
+                self.store.create_item(
+                    kind="model",
+                    title=f"t9 grid candidate {index}",
+                    item_id=item_id,
+                    stage="discovery",
+                    status="queued",
+                    model_repo=f"org/t9-grid-{index}",
+                )
+                seeded.append(item_id)
+            page = self.client.get("/board/discovery/").content.decode("utf-8")
+            waiting = self.store.list_items(stage="discovery")
+            self.assertGreaterEqual(len(waiting), 7)
+            self.assertEqual(page.count('class="card card-discovery'), len(waiting))
+            for item_id in seeded:
+                self.assertIn(item_id, page)
+        finally:
+            for item_id in seeded:
+                self.store.delete_item(item_id)
 
     def test_discovery_sources_panel_adds_and_removes_leads(self) -> None:
         page = self.client.get("/board/discovery/").content.decode("utf-8")
@@ -841,17 +1954,17 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertNotIn("rcpt-t9", prs)
         self.assertNotIn("<h2>Receipts</h2>", prs)
 
-        # Each page marks its own tab active and no other.
+        # Each page marks its own link active and no other.
         self.assertIn(
-            '<a class="tab active" aria-current="page" href="/board/receipts/">Receipts</a>',
+            '<a class="menu-item active" aria-current="page" href="/board/receipts/">Receipts</a>',
             receipts,
         )
-        self.assertIn('<a class="tab" href="/board/pull-requests/">Pull Requests</a>', receipts)
+        self.assertIn('<a class="menu-item" href="/board/pull-requests/">Pull Requests</a>', receipts)
         self.assertIn(
-            '<a class="tab active" aria-current="page" href="/board/pull-requests/">Pull Requests</a>',
+            '<a class="menu-item active" aria-current="page" href="/board/pull-requests/">Pull Requests</a>',
             prs,
         )
-        self.assertIn('<a class="tab" href="/board/receipts/">Receipts</a>', prs)
+        self.assertIn('<a class="menu-item" href="/board/receipts/">Receipts</a>', prs)
 
     def test_receipts_hide_drained_items_by_default(self) -> None:
         page = self.client.get("/board/receipts/").content.decode("utf-8")
@@ -976,10 +2089,11 @@ class WebdjangoBoardTests(unittest.TestCase):
             status="queued",
         )
         gate = gates_mod.open_technical_gate(
-            self.store, item, "failure_triage", "the retention audit failed"
+            self.store, item, "failure_triage", "truncated finish payload"
         )
-        # The support item's own failure has no delegated holder any more: the
-        # card is owner-pending on the item itself.
+        # The support item's own failure self-repairs: no owner card, no block.
+        self.assertEqual(gate.status.value, "approved")
+        self.assertEqual(gate.details.get("outcome"), "self_repair")
         self.assertIsNone(gates_mod.support_item_for_gate(self.store, gate))
         payload = {"action": "advance", "reason": "web-ui:advance"}
 
@@ -988,39 +2102,8 @@ class WebdjangoBoardTests(unittest.TestCase):
             payload,
             HTTP_ACCEPT="application/json",
         )
-        self.assertEqual(response.status_code, 400)
-        json_body = response.json()
-        self.assertFalse(json_body["ok"])
-        block = json_body["block"]
-        self.assertEqual(block["gate_id"], gate.id)
-        self.assertIsNone(block["holder"])
-        self.assertIn("An unresolved technical failure is blocking it", block["message"])
-        self.assertEqual(block["href"], f"/board/gates/#gate-{gate.id}")
-        self.assertEqual([h["id"] for h in block["handles"]], ["wait", "open"])
-        self.assertIsNone(block["cancel"])
-        self.assertEqual(
-            [handle["label"] for handle in block["handles"]],
-            ["Keep waiting", "Open the card"],
-        )
-
-        page = self.client.post(
-            "/board/items/item-gated-advance/action/", payload
-        )
-        self.assertEqual(page.status_code, 400)
-        body = page.content.decode("utf-8")
-        section = body[body.index('id="transition-block"') :]
-        visible = section[: section.index("<details")]
-        for needle in (
-            gate.id,
-            "An unresolved technical failure is blocking it",
-            "Keep waiting",
-            "Open the card",
-        ):
-            self.assertIn(needle, visible)
-        self.assertNotIn("delegated support", visible.lower())
-        self.assertNotIn("Cancel the gate", visible)
-        self.assertNotIn("failure_triage", visible)
-        self.assertIn("failure_triage", section)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["ok"])
 
     def test_unblocked_advance_still_moves_the_item(self) -> None:
         self.store.create_item(
@@ -1175,7 +2258,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertNotIn('href="https://huggingface.co/"', body)
 
     def test_spend_band_and_budget_page_render_plain_values(self) -> None:
-        (Path(self._td.name) / "spend-budget.json").write_text(
+        (Path(self._td.name) / "budget.json").write_text(
             json.dumps(
                 {
                     "version": 1,
@@ -1199,8 +2282,8 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("<svg", band)
         self.assertNotIn('{"version"', band)
         form = page[page.index('id="budget-form-heading"') :]
-        self.assertIn('name="total_usd"', form)
-        self.assertIn('name="pause_classes"', form)
+        self.assertIn('name="budget.total_usd"', form)
+        self.assertIn('name="budget.pause_classes"', form)
         self.assertIn("Decision classes", page)
         gates = self.client.get("/board/gates/").content.decode("utf-8")
         self.assertIn('id="spend-band"', gates)
@@ -1217,24 +2300,76 @@ class WebdjangoBoardTests(unittest.TestCase):
         pause = self.client.post(
             "/board/budget/update/",
             {
-                "window": "weekly",
-                "total_usd": "50",
-                "warn_pct": "80",
-                "pause_pct": "0",
-                "stop_pct": "120",
-                "node_hour_usd": "0",
-                "pause_classes": ["model_download"],
+                "budget.window": "weekly",
+                "budget.total_usd": "50",
+                "budget.thresholds.warn_pct": "80",
+                "budget.thresholds.pause_pct": "0",
+                "budget.thresholds.stop_pct": "120",
+                "budget.node_hour_usd": "0",
+                "budget.pause_classes": "model_download",
                 "limit_scope": [],
                 "limit_usd": [],
             },
         )
-        self.assertEqual(pause.status_code, 302)
-        saved = json.loads((Path(self._td.name) / "spend-budget.json").read_text())
+        self.assertEqual(pause.status_code, 303)
+        saved = json.loads((Path(self._td.name) / "budget.json").read_text())
         self.assertEqual(saved["total_usd"], 50.0)
         self.assertEqual(saved["thresholds"]["pause_pct"], 0.0)
         self.assertEqual(saved["pause_classes"], ["model_download"])
         over = self.client.get("/board/budget/").content.decode("utf-8")
         self.assertIn("over budget — spend approvals paused", over)
+
+    def test_budget_page_shows_the_budget_owned_watch_task_timeout(self) -> None:
+        self.store.ensure_scheduled_task(
+            "watch", "Headless board watch", interval_s=300, timeout_s=960
+        )
+        (Path(self._td.name) / "budget.json").write_text(
+            json.dumps({"version": 1, "node_hour_usd": 3.0}), encoding="utf-8"
+        )
+        page = self.client.get("/board/budget/").content.decode("utf-8")
+        self.assertIn("Per task", page)
+        form = page[page.index("Per task") :]
+        self.assertIn("Headless board watch — task timeout (s)", form)
+        self.assertIn('name="budget.watch.task_timeout_s"', form)
+        self.assertIn("Cost equivalent", form)
+        self.assertIn("node_hour_usd 3", form)
+        saved = self.client.post(
+            "/board/budget/update/",
+            {
+                "budget.window": "",
+                "budget.total_usd": "",
+                "budget.node_hour_usd": "3",
+                "budget.pause_classes": "",
+                "budget.watch.task_timeout_s": "1200",
+                "limit_scope": [],
+                "limit_usd": [],
+            },
+        )
+        self.assertEqual(saved.status_code, 303)
+        document = json.loads((Path(self._td.name) / "budget.json").read_text())
+        self.assertEqual(document["levels"]["watch"]["task_timeout_s"], 1200)
+
+    def test_budget_page_renders_the_spend_history_selector_and_series(self) -> None:
+        page = self.client.get("/board/budget/?range=month").content.decode("utf-8")
+        self.assertIn("Spend over time", page)
+        self.assertIn('class="spend-ranges"', page)
+        for range_name in ("hour", "day", "week", "month", "quarter", "year"):
+            self.assertIn(f'href="?range={range_name}"', page)
+        self.assertIn('aria-current="page"', page)
+        self.assertIn("month buckets", page)
+        # Either this database has spend (bars) or the range is empty, never a blank graph.
+        self.assertTrue(
+            "No spend in this range." in page or 'class="spend-bar"' in page
+        )
+        # The header projection band is unchanged: the page graph is the history.
+        self.assertIn('id="spend-band"', page)
+
+        body = self.api.handle("GET", "/api/spend/history?range=quarter").body
+        self.assertEqual(body["bucket"], "quarter")
+        self.assertEqual(len(body["points"]), 8)
+        default = self.api.handle("GET", "/api/spend/history").body
+        self.assertEqual(default["range"], "day")
+        self.assertEqual(len(default["points"]), 30)
 
     def test_spend_band_unconfigured_with_spend_draws_spend_only(self) -> None:
         from django.template.loader import render_to_string
@@ -1314,16 +2449,66 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn('d="M0,', html)
         self.assertIn("$50.00 budget", html)
 
-    def test_tab_bar_marks_active_tab_and_is_styled(self) -> None:
-        body = self.client.get("/board/gates/").content.decode("utf-8")
-        nav = re.search(r'<nav class="tabs">(.*?)</nav>', body, re.S)
-        self.assertIsNotNone(nav)
-        anchors = re.findall(r"<a\b[^>]*>", nav.group(1))
-        self.assertEqual(len(anchors), 12, anchors)
-        active = [tag for tag in anchors if 'aria-current="page"' in tag]
-        self.assertEqual(len(active), 1, anchors)
-        self.assertIn('class="tab active"', active[0])
-        self.assertIn('href="/board/gates/"', active[0])
+    def _nav_html(self, path: str) -> str:
+        body = self.client.get(path).content.decode("utf-8")
+        nav = re.search(r'<nav class="tabs"[^>]*>(.*?)</nav>', body, re.S)
+        self.assertIsNotNone(nav, f"no nav on {path}")
+        return nav.group(1)
+
+    def test_nav_places_every_registered_page_exactly_once(self) -> None:
+        from django.urls import get_resolver, reverse
+
+        # Derive the reader-facing roster from the URLconf, not the menu markup:
+        # every page view is named board or *_page.
+        page_routes = []
+        for pattern in get_resolver().url_patterns:
+            callback = getattr(pattern, "callback", None)
+            name = getattr(callback, "__name__", "")
+            if name == "board" or name.endswith("_page"):
+                page_routes.append(pattern.name)
+        self.assertGreaterEqual(len(page_routes), 12, page_routes)
+        self.assertIn("board", page_routes)
+
+        nav = self._nav_html("/board/gates/")
+        for name in page_routes:
+            href = reverse(name)
+            self.assertEqual(
+                nav.count(f'href="{href}"'),
+                1,
+                f"{name} ({href}) must appear in exactly one menu",
+            )
+
+    def test_nav_marks_the_current_page_in_summary_and_list(self) -> None:
+        for path, label in (
+            ("/board/gates/", "Approval Inbox"),
+            ("/board/budget/", "Budget"),
+            ("/board/spend/daily/", "Daily report"),
+        ):
+            nav = self._nav_html(path)
+            active_tags = re.findall(r"<a\b[^>]*aria-current=\"page\"[^>]*>", nav)
+            self.assertEqual(len(active_tags), 1, (path, active_tags))
+            self.assertIn("active", active_tags[0])
+            self.assertIn(
+                f'href="{path}"', active_tags[0], (path, active_tags[0])
+            )
+            summaries = re.findall(r"<summary[^>]*>(.*?)</summary>", nav, re.S)
+            self.assertTrue(
+                any(label in summary for summary in summaries), (path, summaries)
+            )
+            self.assertTrue(
+                any(
+                    "active" in tag
+                    for tag in re.findall(r"<summary[^>]*>", nav)
+                ),
+                (path, nav),
+            )
+
+    def test_nav_has_no_scripts(self) -> None:
+        self.assertNotIn("<script", self._nav_html("/board/").lower())
+
+    def test_dropdown_menu_is_styled(self) -> None:
+        nav = self._nav_html("/board/gates/")
+        self.assertEqual(len(re.findall(r"<a\b", nav)), 14, nav)
 
         css = b"".join(
             self.client.get("/static/app.css", streaming=True).streaming_content
@@ -1333,7 +2518,8 @@ class WebdjangoBoardTests(unittest.TestCase):
         for rule in tab_rules:
             self.assertNotIn("underline", rule)
         self.assertRegex(css, r"\.tab\.active\s*\{[^}]*box-shadow:")
-        self.assertRegex(css, r"\.tab \.pill\s*\{[^}]*color:")
+        self.assertRegex(css, r"\.menu-item\.active\s*\{[^}]*box-shadow:")
+        self.assertRegex(css, r"\.menu-list\s*\{[^}]*position:")
 
     def _drop_money_runs(self) -> None:
         # The page-wide spend band sums every run; this test's seeded spend must
@@ -1408,35 +2594,39 @@ class WebdjangoBoardTests(unittest.TestCase):
 
     def test_item_budget_default_round_trips_through_the_budget_page(self) -> None:
         payload = {
-            "window": "weekly",
-            "total_usd": "",
-            "node_hour_usd": "0",
-            "warn_pct": "80",
-            "pause_pct": "100",
-            "stop_pct": "120",
-            "pause_classes": [],
+            "budget.window": "weekly",
+            "budget.total_usd": "",
+            "budget.node_hour_usd": "0",
+            "budget.thresholds.warn_pct": "80",
+            "budget.thresholds.pause_pct": "100",
+            "budget.thresholds.stop_pct": "120",
+            "budget.pause_classes": "",
             "limit_scope": [],
             "limit_usd": [],
         }
         page = self.client.get("/board/budget/").content.decode("utf-8")
-        self.assertIn('name="item_allowed_h"', page)
-        self.assertIn('name="item_allowed_usd"', page)
-        self.assertIn('value="12.00"', page)
-        self.assertIn('value="3.00"', page)
+        self.assertIn('name="budget.factory.allowed_h"', page)
+        self.assertIn('name="budget.factory.allowed_usd"', page)
+        self.assertIn('value="12.0"', page)
+        self.assertIn('value="3.0"', page)
 
         set_response = self.client.post(
             "/board/budget/update/",
-            {**payload, "item_allowed_h": "8", "item_allowed_usd": "5"},
+            {
+                **payload,
+                "budget.factory.allowed_h": "8",
+                "budget.factory.allowed_usd": "5",
+            },
         )
-        self.assertEqual(set_response.status_code, 302)
-        saved = json.loads((Path(self._td.name) / "spend-budget.json").read_text())
+        self.assertEqual(set_response.status_code, 303)
+        saved = json.loads((Path(self._td.name) / "budget.json").read_text())
         self.assertEqual(
-            saved["item_default_budget"], {"allowed_h": 8.0, "allowed_usd": 5.0}
+            saved["levels"]["factory"]["allowed_h"], 8.0
         )
+        self.assertEqual(saved["levels"]["factory"]["allowed_usd"], 5.0)
         page = self.client.get("/board/budget/").content.decode("utf-8")
-        self.assertIn('id="item-allowed-h"', page)
-        self.assertIn('value="8.00"', page)
-        self.assertIn('value="5.00"', page)
+        self.assertIn('value="8.0"', page)
+        self.assertIn('value="5.0"', page)
         item = self.store.create_item(
             kind="model",
             title="budget round trip card",
@@ -1446,17 +2636,48 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         self.assertEqual(item.spec["budget"]["allowed_h"], 8.0)
         self.assertEqual(item.spec["budget"]["allowed_usd"], 5.0)
+        self.assertEqual(item.spec["budget"]["origin"], "factory")
 
-        unset_response = self.client.post(
+        # A stream row wins over the factory row for that stream only.
+        stream = self.client.post(
             "/board/budget/update/",
-            {**payload, "item_allowed_h": "", "item_allowed_usd": ""},
+            {
+                **payload,
+                "budget.stream.production.allowed_h": "6",
+                "budget.stream.production.allowed_usd": "2",
+            },
         )
-        self.assertEqual(unset_response.status_code, 302)
-        saved = json.loads((Path(self._td.name) / "spend-budget.json").read_text())
-        self.assertIsNone(saved["item_default_budget"])
-        page = self.client.get("/board/budget/").content.decode("utf-8")
-        self.assertIn('value="12.00"', page)
-        self.assertIn('value="3.00"', page)
+        self.assertEqual(stream.status_code, 303)
+        production = self.store.create_item(
+            kind="model",
+            title="budget stream card",
+            item_id="item-budget-stream",
+            stage="fit_assessment",
+            status="queued",
+        )
+        self.assertEqual(production.spec["budget"]["allowed_h"], 6.0)
+        self.assertEqual(production.spec["budget"]["origin"], "stream:production")
+        support = self.store.create_item(
+            kind="model",
+            title="budget support card",
+            item_id="item-budget-stream-support",
+            stage="backlog",
+            status="queued",
+            track="support",
+        )
+        self.assertEqual(support.spec["budget"]["allowed_h"], 8.0)
+        self.assertEqual(support.spec["budget"]["origin"], "factory")
+
+        # Emptying both stream fields drops the row, so the stream inherits again.
+        cleared = self.client.post(
+            "/board/budget/update/",
+            {
+                **payload,
+                "budget.stream.production.allowed_h": "",
+                "budget.stream.production.allowed_usd": "",
+            },
+        )
+        self.assertEqual(cleared.status_code, 303)
         fallback = self.store.create_item(
             kind="model",
             title="budget fallback card",
@@ -1464,17 +2685,16 @@ class WebdjangoBoardTests(unittest.TestCase):
             stage="fit_assessment",
             status="queued",
         )
-        self.assertEqual(fallback.spec["budget"]["allowed_h"], 12.0)
-        self.assertEqual(fallback.spec["budget"]["allowed_usd"], 3.0)
+        self.assertEqual(fallback.spec["budget"]["allowed_h"], 8.0)
+        self.assertEqual(fallback.spec["budget"]["allowed_usd"], 5.0)
+        self.assertEqual(fallback.spec["budget"]["origin"], "factory")
 
         bad = self.client.post(
             "/board/budget/update/",
-            {**payload, "item_allowed_h": "0", "item_allowed_usd": "5"},
+            {**payload, "budget.factory.allowed_h": "0"},
         )
         self.assertEqual(bad.status_code, 400)
-        self.assertIn(
-            "item_default_budget.allowed_h must be", bad.content.decode("utf-8")
-        )
+        self.assertIn("levels.factory.allowed_h must be", bad.content.decode("utf-8"))
 
     def test_gate_cards_lead_with_plain_language_and_collapse_json(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")
@@ -2290,14 +3510,107 @@ class WebdjangoBoardTests(unittest.TestCase):
             options=["retry", "retire", "approve"],
         )
         self.assertIsNotNone(gates_mod.support_item_for_gate(self.store, escalated))
-        body = self.client.get("/board/support/").content.decode("utf-8")
-        start = body.index(f'id="gate-{escalated.id}"')
+        from autofactory.webdjango import cards
+
+        card = cards.gate_card(escalated.to_dict(), "owner")
+        self.assertIn("Which image should ship?", json.dumps(card))
+        self.assertEqual(card["class"], "owner")
+
+    def test_budget_card_shows_the_resolver_argument_and_resolves_ids(self) -> None:
+        affected = self.store.create_item(
+            kind="model",
+            title="MiniCPM5-15B-A2.5B — 15B/2.5B-active MoE",
+            item_id="item-resolver-affected",
+            stage="performance_assessment",
+            status="blocked",
+        )
+        case = {
+            "key": "tier3:item-resolver-affected:gate-resolver-source",
+            "family": "performance_assessment:technical",
+            "kind": "tier3",
+            "state": "iterating",
+            "affected": [affected.id],
+            "gate_id": "",
+            "symptom": "performance_assessment for item-resolver-affected failed",
+            "root_cause": (
+                "item-resolver-affected was fitted before the detector landed, so its "
+                "stored tool_call_parser is empty."
+            ),
+            "changeset": {"files": ["autofactory/autofactory/pipeline/fit.py"]},
+            "iterations": [
+                {
+                    "n": 1,
+                    "resolver_outcome": "review_disagreed",
+                    "verdict": "disagree",
+                    "at": "2026-12-13T10:00:00Z",
+                }
+            ],
+            "review": {
+                "verdict": "disagree",
+                "model": "deepseek",
+                "reason": "The patch does not entail the next attempt is healed.",
+                "disagreements": ["the diff does not test the alternative"],
+            },
+            "review_model": "deepseek",
+        }
+        case_item = self.store.create_item(
+            kind="maintenance",
+            title="Resolver case: performance_assessment failed",
+            item_id="item-resolver-case",
+            track="support",
+            stage="backlog",
+            status="queued",
+            spec={"resolver_case": case},
+        )
+        budget_gate = self.store.open_gate(
+            case_item.id,
+            "failure_triage",
+            "Item budget exceeded for Resolver case",
+            gate_id="gate-resolver-budget",
+            actor="operator",
+            details={
+                "origin": "item_budget",
+                "boundary": "spend",
+                "question": "Extend the budget or retire the affected work?",
+                "allowed_h": 4.0,
+                "allowed_usd": 2.0,
+            },
+        )
+        # The page's global "last blocker" count is shared across this class.
+        self.addCleanup(
+            self.store.resolve_gate,
+            budget_gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            note="test cleanup",
+        )
+        self.store.create_stage_run(
+            item_id=case_item.id,
+            stage="backlog",
+            attempt=1,
+            runner_kind="omp",
+            run_id="item-resolver-case-review-i1",
+            log_path=str(
+                Path(self._td.name)
+                / "omp-resolver_review-item-resolver-case-review-1-a1.jsonl"
+            ),
+            actor="operator",
+        )
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        start = body.index(f'id="gate-{budget_gate.id}"')
         article = body[start : body.index("</article>", start)]
-        self.assertIn("Needs your decision: “Which image should ship?”", article)
-        self.assertIn(f'href="/board/gates/#gate-{escalated.id}"', article)
-        self.assertIn("retry with an instruction / park / retire", article)
-        self.assertNotIn("approve / reject / defer", article)
-        self.assertNotIn("Retry now", article)
+        self.assertIn(
+            "Resolver case for MiniCPM5-15B-A2.5B&#x27;s performance_assessment failure "
+            "(tier-3 escalation)",
+            article,
+        )
+        self.assertIn("stored tool_call_parser is empty", article)
+        self.assertIn("disagree", article)
+        self.assertIn("the diff does not test the alternative", article)
+        self.assertIn("pipeline/fit.py", article)
+        self.assertIn("omp-resolver_review-item-resolver-case-review-1-a1.jsonl", article)
+        self.assertNotIn(affected.id, article)
+        self.assertNotIn("gate-resolver-source", article)
 
     def test_support_tab_alerts_an_approval_wait_without_an_owner_gate(self) -> None:
         self.store.create_item(
@@ -2617,8 +3930,13 @@ class WebdjangoBoardTests(unittest.TestCase):
             stage="backlog",
             status="queued",
         )
-        gate = gates_mod.open_technical_gate(
-            self.store, source, "failure_triage", "support item failed its own turn"
+        gate = self.store.open_gate(
+            source.id,
+            "failure_triage",
+            "support item failed its own turn",
+            details={"support_class": "technical", "agent_handling": {"state": "waiting", "tier": 1}},
+            initial_status="deferred",
+            pause_item=False,
         )
         self.assertIsNone(gates_mod.support_item_for_gate(self.store, gate))
         before = {item.id for item in self.store.list_items()}
@@ -4430,23 +5748,44 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         gate = self.store.list_gates(item_id="item-triage")[0]
         self.assertEqual(gate.details["origin"], "operator")
-        page = self.client.get("/board/support/")
-        body = page.content.decode("utf-8")
-        self.assertIn(">Requested by<", body)
-        self.assertIn("operator", body)
-        self.assertIn("operator takes over", body)
+        from autofactory.webdjango import cards
+
+        card = cards.gate_card(gate.to_dict(), "owner")
+        by_label = {row["label"]: row["value"] for row in card["fields"]}
+        self.assertEqual(by_label.get("Requested by"), "you")
+        self.assertIn("operator takes over", json.dumps(card))
 
     def test_graph_json_matches_api(self) -> None:
         response = self.client.get("/board/graph/")
         self.assertEqual(response.status_code, 200)
         graph = response.json()
         api_graph = self.api.get_graph()
+        self.assertEqual(
+            [node["id"] for node in api_graph["nodes"]],
+            sorted(node["id"] for node in api_graph["nodes"]),
+        )
+        self.assertEqual(
+            [(e["blocker_id"], e["blocked_id"], e["kind"]) for e in api_graph["edges"]],
+            sorted((e["blocker_id"], e["blocked_id"], e["kind"]) for e in api_graph["edges"]),
+        )
         self.assertEqual(graph["edges"], api_graph["edges"])
         for node in graph["nodes"]:
             self.assertIn("card", node)
             self.assertEqual(node["card"]["title"] or node["id"], node["card"]["title"] or node["id"])
         stripped = [{key: value for key, value in node.items() if key != "card"} for node in graph["nodes"]]
         self.assertEqual(stripped, api_graph["nodes"])
+
+    def test_decorating_the_graph_copies_nodes_instead_of_mutating_the_snapshot(self) -> None:
+        from autofactory.webdjango.views import _decorate_graph
+
+        graph = self.api.get_graph()
+        decorated = _decorate_graph(graph)
+        self.assertIsNot(decorated, graph)
+        self.assertTrue(decorated["nodes"])
+        for node in decorated["nodes"]:
+            self.assertIn("card", node)
+        for node in self.api.get_graph()["nodes"]:
+            self.assertNotIn("card", node)
 
     def test_board_embeds_readiness_and_serves_state_css(self) -> None:
         body = self.client.get("/board/").content.decode("utf-8")
@@ -4599,6 +5938,12 @@ class WebdjangoBoardTests(unittest.TestCase):
             if not lease.permanent and "node-33" in lease.node_ids
         ]
         self.assertEqual(len(leases), 1)
+        self.assertEqual(leases[0].origin, "operator")
+        reservation = next(
+            row for row in self.store.list_reservations()
+            if "node-33" in row.node_ids
+        )
+        self.assertEqual(reservation.origin, "operator")
         release = self.client.post(
             f"/board/leases/{leases[0].id}/release/", {"reason": "t9 release"}
         )
@@ -4621,6 +5966,14 @@ class WebdjangoBoardTests(unittest.TestCase):
             if lease.permanent and "node-32" in lease.node_ids
         ]
         self.assertEqual(len(fenced), 1)
+        self.assertEqual(fenced[0].origin, "operator")
+        self.assertEqual(
+            self.store._conn().execute(
+                "SELECT COUNT(*) FROM operator_tokens WHERE used_at = ''"
+            ).fetchone()[0],
+            0,
+            "every web-minted operator token was consumed",
+        )
 
         denied = self.client.post(
             "/board/leases/create/",
@@ -5138,6 +6491,10 @@ class RouteParityTests(unittest.TestCase):
                         for key in ("open_fds", "fd_soft_limit"):
                             actual.pop(key, None)
                             expected.pop(key, None)
+                        for payload in (actual, expected):
+                            update = payload.get("update_pending")
+                            if isinstance(update, dict):
+                                update.pop("checked_at", None)
                         self.assertEqual(actual, expected)
                     else:
                         self.assertEqual(response.content, direct.encode())
@@ -5175,7 +6532,10 @@ class RouteParityTests(unittest.TestCase):
         try:
             with frozen_clock():
                 frozen_bytes = api_a.handle("GET", "/api/graph").body
+                # The graph is a published snapshot, so rebuild it under the
+                # skewed clock before reading it back.
                 with mock.patch("autofactory.estimates.datetime", Skewed):
+                    api_a.refresh_board_snapshot()
                     skewed_bytes = api_a.handle("GET", "/api/graph").body
             self.assertNotEqual(
                 frozen_bytes, skewed_bytes,
@@ -5345,10 +6705,17 @@ class HealthzTests(unittest.TestCase):
         status = self.api.get_status()
         self.assertEqual(set(health), set(status))
         volatile = {"generated_at", "open_fds", "fd_soft_limit"}
-        self.assertEqual(
-            {key: value for key, value in health.items() if key not in volatile},
-            {key: value for key, value in status.items() if key not in volatile},
-        )
+
+        def stable(payload: dict) -> dict:
+            out = {key: value for key, value in payload.items() if key not in volatile}
+            update = out.get("update_pending")
+            if isinstance(update, dict):
+                out["update_pending"] = {
+                    key: value for key, value in update.items() if key != "checked_at"
+                }
+            return out
+
+        self.assertEqual(stable(health), stable(status))
         self.assertTrue(health["pipeline_ready"])
         self.assertEqual(health["missing_stage_handlers"], [])
         self.assertTrue(health["support_dispatch"])
@@ -5784,6 +7151,9 @@ class ServeWiringTests(unittest.TestCase):
     """``cli.py serve`` hands uvicorn the ASGI app and starts one loop set via lifespan."""
 
     def test_serve_runs_asgi_app_and_starts_loops_once(self) -> None:
+        # asgi.py configures Django settings at import; give settings a temp DB first
+        # (the sibling classes' mechanism) so no real ~/.config/autofactory is read.
+        _ensure_django()
         from autofactory.webdjango.asgi import LifespanApp
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -5888,12 +7258,12 @@ class CliTransportTests(unittest.TestCase):
         cls.server = LiveDjangoServer(create_application(api=cls.api)).start()
 
     @classmethod
-    def _trigger(cls, hint: str) -> dict:
+    def _trigger(cls, context: str = "", mode: str = "sweep") -> dict:
         queued = cls.db.append_event(
-            "discovery", "disc-cli", "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+            "discovery", "disc-cli", "discovery.queued", actor="discovery", payload={"focus_hint": context}
         )
         cls.db.append_event(
-            "discovery", "disc-cli", "discovery.started", actor="discovery", payload={"focus_hint": hint}
+            "discovery", "disc-cli", "discovery.started", actor="discovery", payload={"focus_hint": context}
         )
         cls.db.append_event(
             "discovery",
@@ -5920,7 +7290,8 @@ class CliTransportTests(unittest.TestCase):
             "queued": True,
             "run_id": "disc-cli",
             "event_id": queued.id,
-            "focus_hint": hint,
+            "mode": mode,
+            "focus_hint": context,
         }
 
     @classmethod
@@ -6039,6 +7410,10 @@ class BoardFenceInProcessTests(unittest.TestCase):
         page = self.client.get("/board/fleet/").content.decode("utf-8")
         self.assertIn(fence.id, page)
         self.assertIn("qa-test", page)
+        # No repo_dir on this bare API, so the catalog cannot answer: the menu
+        # reports it and the create submit is disabled rather than guessed.
+        self.assertIn("Recipe catalog unavailable", page)
+        self.assertIn("disabled", page)
         self.assertEqual(self.db.list_fence_audit_log()[-1].action, FenceAction.FENCE)
 
         released = self.client.post(f"/board/fences/{fence.id}/unfence/", {})
@@ -6047,10 +7422,10 @@ class BoardFenceInProcessTests(unittest.TestCase):
         entry = self.db.list_fence_audit_log()[-1]
         self.assertEqual(entry.action, FenceAction.UNFENCE)
         self.assertEqual(entry.node_ids, ("node-33",))
-        self.assertTrue(entry.forced)
+        self.assertFalse(entry.forced, "a plain command fence needs no confirmation")
         self.assertNotIn(fence.id, self.client.get("/board/fleet/").content.decode("utf-8"))
 
-    def test_production_fence_unfenced_by_force_button(self) -> None:
+    def test_a_command_fence_unfences_without_force(self) -> None:
         created = self.client.post(
             "/board/fences/create/",
             {"node_ids": "node-32", "workload": "production-serve", "reason": "prod"},
@@ -6061,7 +7436,31 @@ class BoardFenceInProcessTests(unittest.TestCase):
         self.assertEqual(released.status_code, 302)
         entry = self.db.list_fence_audit_log()[-1]
         self.assertEqual(entry.action, FenceAction.UNFENCE)
-        self.assertTrue(entry.forced)
+        self.assertFalse(entry.forced, "the label alone is never evidence")
+
+    def test_an_offsite_next_is_refused_and_a_board_path_round_trips(self) -> None:
+        ids: dict[str, str] = {}
+        for node in ("node-31", "node-34"):
+            created = self.client.post(
+                "/board/fences/create/",
+                {"node_ids": node, "workload": "qa-next", "reason": "redirect probe"},
+            )
+            self.assertEqual(created.status_code, 302)
+            ids[node] = self._fence_on(node).id
+        offsite = self.client.post(
+            f"/board/fences/{ids['node-31']}/unfence/",
+            {"next": "https://evil.example/steal"},
+        )
+        self.assertEqual(offsite.status_code, 302)
+        self.assertEqual(offsite["Location"], "/board/fleet/")
+        self.assertNotEqual(self.db.get_lease(ids["node-31"]).released_at, "")
+        local = self.client.post(
+            f"/board/fences/{ids['node-34']}/unfence/",
+            {"next": "/board/gates/"},
+        )
+        self.assertEqual(local.status_code, 302)
+        self.assertEqual(local["Location"], "/board/gates/")
+        self.assertNotEqual(self.db.get_lease(ids["node-34"]).released_at, "")
 
     def test_unknown_node_and_fence_refusals(self) -> None:
         created = self.client.post(
@@ -6069,7 +7468,9 @@ class BoardFenceInProcessTests(unittest.TestCase):
             {"node_ids": "node-99", "workload": "qa", "reason": "t"},
         )
         self.assertEqual(created.status_code, 400)
-        self.assertIn("unknown fleet node", created.content.decode("utf-8"))
+        self.assertIn(
+            "not one of the available choices", created.content.decode("utf-8")
+        )
         self.assertFalse([le for le in self.db.list_leases() if "node-99" in le.node_ids])
 
         missing = self.client.post("/board/fences/does-not-exist/unfence/", {})
@@ -6442,6 +7843,197 @@ class SchedulerWebAuditWiredTests(unittest.TestCase):
         self.assertIn("audit-test-agent/1.0", page)
         self.assertIn("user audit-web", page)
         self.assertRegex(page, r"at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class RolesPageTests(unittest.TestCase):
+    """``/board/roles/``: three sections, one select per row, save and refresh."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        _ensure_django()
+        from django.test import Client, override_settings
+
+        from autofactory import roles as roles_mod
+        from autofactory.webdjango import services
+
+        cls._td = tempfile.TemporaryDirectory()
+        cls.db_path = Path(cls._td.name) / "factory.db"
+        cls.db = FactoryDB(cls.db_path)
+        cls.db.initialize()
+        cls.roles_path = Path(cls._td.name) / "omp-roles.json"
+        cls.catalog = {
+            "slots": [
+                {"slot": "@plan", "model": "m/plan"},
+                {"slot": "@task", "model": "m/task"},
+            ],
+            "stale": False,
+            "error": None,
+            "fetched_at": "2026-01-01T00:00:00Z",
+        }
+        omp = SimpleNamespace(
+            binary="omp",
+            default_model="@task",
+            stages={"resolver_review": SimpleNamespace(model="@plan")},
+            configured_models=frozenset(),
+            configured_budgets=frozenset(),
+        )
+        cls.roles_store = roles_mod.RolesStore(cls.roles_path, omp=omp)
+        cls.roles_store._catalog = {
+            "slots": cls.catalog["slots"],
+            "fetched_at": cls.catalog["fetched_at"],
+            "fetched_epoch": 1.0,
+            "error": None,
+        }
+        cls.api = FactoryAPI(cls.db, roles_store=cls.roles_store)
+        services.configure(cls.api)
+        cls._override = override_settings(
+            ALLOWED_HOSTS=["testserver"], FACTORY_DB_PATH=str(cls.db_path)
+        )
+        cls._override.enable()
+        cls._old_board_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
+        os.environ["AUTOFACTORY_BOARD_API_URL"] = ""
+        cls.client = Client()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import services
+
+        services.reset()
+        cls._override.disable()
+        if cls._old_board_url is None:
+            os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+        else:
+            os.environ["AUTOFACTORY_BOARD_API_URL"] = cls._old_board_url
+        cls.db.close()
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def setUp(self) -> None:
+        self.roles_path.unlink(missing_ok=True)
+
+    def _select(self, page: str, field: str) -> str:
+        match = re.search(
+            rf'<select name="role\.{re.escape(field)}" required>(.*?)</select>',
+            page,
+            re.S,
+        )
+        self.assertIsNotNone(match, field)
+        return match.group(1)
+
+    def test_page_renders_three_sections_and_every_row_select(self) -> None:
+        page = self.client.get("/board/roles/").content.decode("utf-8")
+        self.assertEqual(page.count("<select"), 17, page)
+        self.assertIn("production stream", page)
+        self.assertIn("technical support stream", page)
+        self.assertIn("Shared, no stream", page)
+        self.assertIn("@task — m/task", page)
+        self.assertIn("@plan — m/plan", page)
+        self.assertIn(">inherit<", page)
+        self.assertIn("This page overrides", page)
+        self.assertIn("/board/roles/refresh/", page)
+        names = re.findall(r'<select name="([^"]+)" required>', page)
+        self.assertEqual(len(names), 17, page)
+        self.assertTrue(all(name.startswith("role.") for name in names), names)
+        # A required select rejects the empty placeholder a browser also needs.
+        self.assertNotIn('<option value=""', page)
+        self.assertIn('<option value="inherit"', page)
+        self.assertIn("Slot catalog checked 2026-01-01T00:00:00Z.", page)
+
+    def test_inherit_option_posts_and_clears_the_row(self) -> None:
+        self.client.post("/board/roles/save/", {"role.default": "@task"})
+        response = self.client.post(
+            "/board/roles/save/", {"role.default": "inherit"}, follow=True
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("default", self.roles_store.report()["choices"])
+        self.assertIn(
+            '<option value="inherit" selected>',
+            self._select(response.content.decode("utf-8"), "default"),
+        )
+
+    def test_save_redirects_and_the_next_get_shows_the_saved_choice(self) -> None:
+        response = self.client.post("/board/roles/save/", {"role.default": "@task"})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response["Location"], "/board/roles/")
+        page = self.client.get("/board/roles/").content.decode("utf-8")
+        self.assertIn('<option value="@task" selected>', self._select(page, "default"))
+
+    def test_track_and_step_choices_round_trip(self) -> None:
+        response = self.client.post(
+            "/board/roles/save/",
+            {
+                "role.track.production": "@plan",
+                "role.stage.authoring": "@task",
+            },
+        )
+        self.assertEqual(response.status_code, 303)
+        report = self.roles_store.report()
+        self.assertEqual(report["choices"]["track"]["production"], "@plan")
+        self.assertEqual(report["choices"]["stage"]["authoring"], "@task")
+        page = self.client.get("/board/roles/").content.decode("utf-8")
+        self.assertIn(
+            '<option value="@plan" selected>', self._select(page, "track.production")
+        )
+        self.assertIn(
+            '<option value="@task" selected>', self._select(page, "stage.authoring")
+        )
+
+    def test_invalid_value_rerenders_with_the_input_and_a_row_error(self) -> None:
+        response = self.client.post(
+            "/board/roles/save/",
+            {"role.default": "inherit", "role.stage.authoring": "@bogus"},
+        )
+        self.assertEqual(response.status_code, 400)
+        page = response.content.decode("utf-8")
+        self.assertIn(
+            '<option value="@bogus" selected>',
+            self._select(page, "stage.authoring"),
+        )
+        self.assertIn("not a listed slot; pick one or inherit", page)
+        self.assertIn("unknown slot", page)
+        self.assertEqual(self.roles_store.report()["choices"], {})
+
+    def test_refresh_posts_once(self) -> None:
+        calls = []
+        self.roles_store.refresh_catalog = lambda: calls.append(1) or self.catalog
+        response = self.client.post("/board/roles/refresh/")
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(len(calls), 1)
+
+    def test_refresh_redirects_and_shows_the_new_catalog_stamp(self) -> None:
+        with (
+            mock.patch.dict(
+                self.roles_store._catalog,
+                {"fetched_at": "2026-02-02T00:00:00Z", "fetched_epoch": 2.0},
+            ),
+            mock.patch.object(
+                self.roles_store, "refresh_catalog", self.roles_store.catalog
+            ),
+        ):
+            response = self.client.post("/board/roles/refresh/", follow=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.redirect_chain[-1][1], 303)
+        self.assertIn(
+            "Slot catalog checked 2026-02-02T00:00:00Z.",
+            response.content.decode("utf-8"),
+        )
+
+    def test_budget_banner_shows_when_unconfigured(self) -> None:
+        page = self.client.get("/board/roles/").content.decode("utf-8")
+        self.assertIn("shipped ceilings", page)
+        self.assertIn("not unlimited", page)
+
+    def test_budget_banner_hides_when_configured(self) -> None:
+        from autofactory.webdjango import services
+
+        api = FactoryAPI(self.db, roles_store=self.roles_store, budgets_configured=True)
+        services.configure(api)
+        try:
+            page = self.client.get("/board/roles/").content.decode("utf-8")
+        finally:
+            services.configure(self.api)
+        self.assertNotIn("shipped ceilings", page)
 
 
 if __name__ == "__main__":

@@ -22,9 +22,15 @@ from autofactory.gates import (
     delegated_owner_gate,
     is_tier3_technical,
     pending_gate_duplicates,
-    support_items_awaiting_without_owner_gate,
 )
-from autofactory.models import GateStatus, ItemStatus, Stage, Track, utc_now_iso
+from autofactory.models import (
+    GateStatus,
+    HOLDING_STAGES,
+    ItemStatus,
+    Stage,
+    Track,
+    utc_now_iso,
+)
 
 
 def _epoch(ts: str) -> float:
@@ -222,6 +228,7 @@ class QueueWait:
     reason: str
     blocking_run_id: str
     blocking_item_id: str
+    admitted: bool
     starved: bool
 
     def to_dict(self) -> dict[str, Any]:
@@ -235,6 +242,7 @@ class QueueWait:
             "reason": self.reason,
             "blocking_run_id": self.blocking_run_id,
             "blocking_item_id": self.blocking_item_id,
+            "admitted": self.admitted,
             "starved": self.starved,
         }
 
@@ -258,10 +266,10 @@ def explain_dispatch_hold(
 ) -> str:
     """The scheduler's own skip decision as a number-carrying wait sentence.
 
-    ``reason`` is the skip the last tick recorded for ``item``. Only capacity
-    and cap holds are explained here: they are deliberate waits, never
-    starvation (the item is rankable, it simply cannot start yet). Anything
-    else returns ``""`` so the caller keeps its usual explanation.
+    ``reason`` is the skip the last tick recorded for ``item``. Only capacity,
+    cap and repeated-deferral holds are explained here: they are deliberate
+    waits, never starvation (the item is rankable, it simply cannot start yet).
+    Anything else returns ``""`` so the caller keeps its usual explanation.
     """
     head, _, body = reason.partition(":")
     if head == "insufficient_nodes":
@@ -278,6 +286,9 @@ def explain_dispatch_hold(
         tail = f" (leases: {', '.join(held)})" if held else ""
         noun = "node" if str(need) == "1" else "nodes"
         return f"Waiting for {need} free {noun}; {free} free{tail}."
+    if head == "deferred":
+        detail = body.strip() or "previous wait still holds"
+        return f"Waiting: deferred — {detail}."
     counts = (limits_report or {}).get("counts") or {}
     if head == "at_track_limit" and limits_report:
         cap = (limits_report.get("tracks") or {}).get(body)
@@ -361,6 +372,10 @@ def queue_waits(
                 skip_reasons.get(item.id, ""),
                 limits_report=scheduler_limits,
             )
+        if not reason and item.stage in HOLDING_STAGES:
+            # The holding stage is never dispatched, so this is not a capacity
+            # wait: report it as not yet admitted to the queue.
+            reason = f"not_yet_admitted:{item.stage.value}"
         if not reason:
             busy = oldest_running.get(item.track)
             if busy is not None:
@@ -373,9 +388,11 @@ def queue_waits(
                     blocker_run = open_runs[-1].id
             else:
                 reason = "waiting_for_free_slot"
-        # Only the generic waiting reasons starve; a capacity or cap hold is a
-        # deliberate wait, so it never counts as starvation.
-        starved = reason.startswith("waiting_") and wait_s >= starve_s
+        # Only the generic waiting reasons starve, and only for admitted items;
+        # a capacity or cap hold is a deliberate wait, and holding-stage work
+        # was never dispatched, so neither counts as starvation.
+        admitted = item.stage not in HOLDING_STAGES
+        starved = admitted and reason.startswith("waiting_") and wait_s >= starve_s
         waits.append(
             QueueWait(
                 item_id=item.id,
@@ -387,6 +404,7 @@ def queue_waits(
                 reason=reason,
                 blocking_run_id=blocker_run,
                 blocking_item_id=blocker_item,
+                admitted=admitted,
                 starved=starved,
             )
         )
@@ -447,9 +465,21 @@ def awaiting_without_owner_gate(db: Any) -> list[dict[str, Any]]:
     Production work carried by a delegated support item is a normal wait, not a
     violation; ``production_waiting_on_delegation`` reports those instead.
     """
+    # One scan feeds every item: a per-item gate read turned the health snapshot
+    # into one query per parked support item.
+    gates_by_item: dict[str, list[Any]] = {}
+    for gate in db.list_gates():
+        gates_by_item.setdefault(gate.item_id, []).append(gate)
     violations: list[dict[str, Any]] = []
-    for item in support_items_awaiting_without_owner_gate(db):
-        item_gates = db.list_gates(item_id=item.id)
+    for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL):
+        if item.track is not Track.SUPPORT:
+            continue
+        item_gates = gates_by_item.get(item.id, [])
+        if any(
+            gate.status is GateStatus.PENDING and classify_gate(gate) == "owner"
+            for gate in item_gates
+        ):
+            continue
         violations.append(
             {
                 "item_id": item.id,
@@ -870,6 +900,7 @@ def snapshot(
     support_verification_boot: bool = True,
     scheduler_limits: dict[str, Any] | None = None,
     deploy_fence: Any = None,
+    update_pending: dict[str, Any] | None = None,
     budget_stopped: bool = False,
     skip_reasons: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -881,6 +912,8 @@ def snapshot(
         else None
     )
     deploy_error = str((deploy_info or {}).get("error") or "")
+    update = update_pending or {}
+    update_flag = bool(update.get("pending"))
     runs = inspect_runs(db, now=ts, silence_s=stall_silence_s)
     waits = queue_waits(
         db,
@@ -895,6 +928,7 @@ def snapshot(
     )
     support_waits = [w for w in waits if w.track == Track.SUPPORT.value]
     starved = [w for w in waits if w.starved]
+    not_yet_admitted = [w for w in waits if not w.admitted]
     gates = stuck_gates(db, now=ts, stuck_s=gate_stuck_s)
     parked = parked_items(db)
     tasks = db.list_scheduled_tasks() if hasattr(db, "list_scheduled_tasks") else []
@@ -929,6 +963,7 @@ def snapshot(
         or dag_unreachable
         or dead_ends
         or deploy_info is not None
+        or update_flag
         or failing_tasks
         or budget_stopped
     )
@@ -976,15 +1011,14 @@ def snapshot(
         cap_note = f"{held} item(s) held by scheduler cap ({first})"
         banner = f"{banner}; {cap_note}" if banner else cap_note
     notes: list[str] = []
-    if deploy_info:
-        if deploy_error:
-            notes.append(f"deploy fence error: {deploy_error}")
-        else:
-            notes.append(
-                "update pending: deployed "
-                f"{str(deploy_info.get('deployed_head') or '')[:12]} is not "
-                f"origin/main {str(deploy_info.get('main_head') or '')[:12]}"
-            )
+    if deploy_error:
+        notes.append(f"deploy fence error: {deploy_error}")
+    if update_flag:
+        notes.append(
+            "update pending: "
+            f"{str(update.get('deployed') or '')[:12]} → "
+            f"{str(update.get('target') or '')[:12]}"
+        )
     if failing_tasks:
         names = ", ".join(task.name for task in failing_tasks[:2])
         more = " and more" if len(failing_tasks) > 2 else ""
@@ -996,11 +1030,13 @@ def snapshot(
         "generated_at": utc_now_iso(),
         "scheduler_paused": paused,
         "deploy": deploy_info,
+        "update_pending": update_pending,
         "unhealthy": unhealthy,
         "banner": banner,
         "stalled_runs": [r.to_dict() for r in stalled],
         "silent_runs": [r.to_dict() for r in silent],
         "starved_items": [w.to_dict() for w in starved],
+        "not_yet_admitted_items": [w.to_dict() for w in not_yet_admitted],
         "parked_items": parked,
         "awaiting_without_owner_gate": awaiting_violations,
         "duplicate_pending_gates": gate_duplicates,
@@ -1014,6 +1050,7 @@ def snapshot(
             "depth_alert": depth_alert,
             "support_oldest_wait_s": int(support_waits[0].wait_s) if support_waits else 0,
             "production_depth": len(waits) - len(support_waits),
+            "not_yet_admitted_depth": len(not_yet_admitted),
         },
         "waiting_items": [w.to_dict() for w in waits],
         "dag_unreachable": dag_unreachable,

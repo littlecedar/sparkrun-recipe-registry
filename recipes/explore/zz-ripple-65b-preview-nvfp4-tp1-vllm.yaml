@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: ricursiveAI/Ripple-65B-Preview-NVFP4
-model_revision: 99eea4477a001a41b86914e41feb4b2ed86105e5
+model_revision: b4b4e36de43b5401f95c8e467cb3d1a355fd1e9f
 # `nightly` is a moving tag, so the digest is the pin (resolved 2026-11-08 from
 # Docker Hub; manifest list, linux/arm64 child `sha256:0d69205f…`, 11.29 GB —
 # no node holds it, so the first boot of this lane pays that pull). This arm
@@ -8,7 +8,7 @@ model_revision: 99eea4477a001a41b86914e41feb4b2ed86105e5
 # vllm-project/vllm#65745) plus the `ripple` reasoning/tool parsers, which only
 # the cu130 nightly wheel carries; the fleet's release pin (`vllm-openai:v0.32.0`)
 # cannot serve this architecture at all.
-container: vllm/vllm-openai:nightly@sha256:390a656b54e12144ad15ff32244c6e848408b0ee94f2c4c5a84451e7430f1aa7
+container: vllm/vllm-openai:nightly@sha256:ce30ed09dd797dc3f846891fc6d87fafa2fe4251be4e2ed0d3d0f6fce1885026
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
@@ -21,8 +21,10 @@ description: >-
   claimed. The checkpoint is ModelOpt NVFP4 on the MLP layers only, attention,
   embeddings and head stay BF16. Card claim: 80.52 TerminalBench 2.1, Apache-2.0.
   Weights 57.2 GB (hub file sum; the card's "39.6B params" is the packed-fp4
-  counter, real total 64.78B), so ~53.3 GiB resident and the KV arithmetic in
-  the lane README gives ~55 GiB for 524288 tokens at util 0.90.
+  counter, real total 64.78B), so ~53.3 GiB resident. Revision b4b4e36 changes
+  only README.md, generation_config.json and inference/local/model.py since the
+  99eea447 pin, so the weights and KV arithmetic are unchanged: ~32 GiB of BF16
+  KV at 524288 tokens, ~85 GiB total against the shipped util 0.78 cap.
 metadata:
   model_url: https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>

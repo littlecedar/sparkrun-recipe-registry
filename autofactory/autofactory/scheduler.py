@@ -20,8 +20,9 @@ Implements the owner's scheduling policy:
 6. Merge jobs and their repair cards are mechanical lanes of their own: the
    merge job is a serialized slot exempt from every cap; a merge-repair card
    (the merge code's maintenance item carrying ``spec.merge_fix``) runs under
-   ``merge_repair`` (default 1), exempt from the support track and stage caps
-   but subject to the overall cap, ordered after merges and before production.
+   ``merge_repair`` (absent or null = unlimited, the shipped default; 0 stops
+   starts), exempt from the support track and stage caps but subject to the
+   overall cap, ordered after merges and before production.
 7. Strict gate enforcement: items with any ``pending`` or ``deferred`` gate are
    never scheduled.
 8. Unhandled exception catch-all: any unexpected exception pauses the item cleanly
@@ -44,7 +45,10 @@ from typing import Any, Callable, Mapping, Sequence
 
 from autofactory import gates
 from autofactory import repin_ingest
+from autofactory.config import RepairBatchConfig
+from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
 from autofactory.db import FactoryDB
+from autofactory.budgets import BudgetStore
 from autofactory.autonomy import (
     PR_MERGE_SWITCH,
     AutonomyStore,
@@ -53,11 +57,21 @@ from autofactory.autonomy import (
 )
 from autofactory.deploy import DeployFence, read_deploy_pending
 from autofactory.leases import LeaseManager
-from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
+from autofactory.limits import MAX_LIMIT, CapsView, SchedulerLimits
 from autofactory.intake import IntakePolicy, IntakeReport, run_intake
-from autofactory.pipeline.merge import check_rollup_verdict, ensure_merge_fix_item
-from autofactory.spend import SpendBudgetStore, budget_state as read_budget_state
+from autofactory.pipeline.merge import (
+    arm_mode,
+    check_rollup_verdict,
+    ensure_merge_fix_item,
+    is_batch_repair,
+    repair_class,
+    repair_member,
+    repair_member_numbers,
+    set_repair_member_outcome,
+)
+from autofactory.spend import budget_state as read_budget_state
 from autofactory.models import (
+    ORIGIN_AGENT,
     SUPPORT_DISPATCH_STAGES,
     ConflictError,
     GateStatus,
@@ -76,10 +90,25 @@ LOGGER = logging.getLogger(__name__)
 
 # The merge lane is its own slot: it never consumes the support track or a
 # support stage cap, because a mechanical merge is not agent work. The cap is
-# ``scheduler.merge_lane_cap`` (default 1, today's serial queue); the merge's CI
-# wait holds no lock, so a cap of 2 overlaps the waits, while prepare and admit
-# stay serialized by the DB merge lock.
-MERGE_LANE_CAP_DEFAULT = 1
+# ``merge_lane_cap`` (absent/null = unlimited, the shipped default; a positive
+# integer caps, live in the budget document's caps section); prepare and admit
+# stay serialized by the DB merge lock either way.
+MERGE_LANE_CAP_DEFAULT: int | None = None
+# GitHub's merge queue serializes the landings itself: it builds and merges one
+# merge group at a time, so a deep queue buys a continuously fed queue (no idle
+# gap, fewer rebase retries), not parallel merges — with the owner's 20-deep
+# queue and a ~2 min merge-group duration, 20 entries drain in ~40 min of queue
+# time. The pass counts the entries it can see and only fills the free slots,
+# so it never over-fills the queue. The depth tracks the queue's configured
+# depth on GitHub (20 today; raise both together). If GitHub's real depth is
+# lower than configured, the queue ejects and the ejection path records it.
+MERGE_QUEUE_DEPTH_DEFAULT = 20
+_MERGE_QUEUE_EVENT_PREFIX = "pr.merge_queue_"
+# mergeStateStatus values an arm may be placed from: CLEAN for a green head and
+# BEHIND for a green head GitHub itself will bring up to date (the queue merges
+# into the moved base). Anything else is a required review/check/tree conflict,
+# and arming it only parks the PR in the queue.
+_QUEUE_ARM_STATES = frozenset({"CLEAN", "BEHIND"})
 # Operator rule (2026-12-08), "largest_fit_first": at dispatch, among the
 # candidates that fit the current free nodes, the largest ``node_cost`` goes
 # first so a multi-node reservation is placed while its nodes are still
@@ -89,15 +118,16 @@ MERGE_LANE_CAP_DEFAULT = 1
 # ahead of larger non-starved work so a stream of large reservations cannot
 # pin it forever.
 LARGEST_FIT_FIRST_RULE = "largest_fit_first"
-# An auto-queued merge job only exists while the operator has pr_merge on. The
-# same fail-closed rules the merge worker applies to a repair card decide
-# whether a repair still owns the PR's branch (pipeline/merge.py
-# ``_active_repair_item``): a card parked in a working stage, or queued/running
-# anywhere, may still push to that branch.
-_REPAIR_ACTIVE_STAGES = frozenset(
-    {Stage.BACKLOG, Stage.RESEARCHING, Stage.AUTHORING, Stage.VERIFYING}
-)
-_REPAIR_ACTIVE_STATUSES = frozenset({ItemStatus.QUEUED, ItemStatus.RUNNING})
+# A dispatch that defers for the same reason (and blocker set) is a wait, not
+# new item history. The scheduler re-enters at most once per cooldown instead
+# of burning a queued->running->queued version pair every tick; the repeat only
+# bumps the deferral counter. ``scheduler.deferral_cooldown_s`` overrides it.
+DEFERRAL_COOLDOWN_S = 60.0
+# An auto-queued merge job only exists while the operator has pr_merge on. A
+# repair card owns the PR's branch only while its turn is running
+# (``_repair_owns_branch``); the merge worker stays more conservative and also
+# waits for a queued/parked card before rebasing under it (pipeline/merge.py
+# ``_active_repair_item``).
 # Merge jobs that will dispatch: the lane slots an auto-queue may fill. A
 # blocked/parked job holds no slot, but its PR is never queued again either.
 _LANE_STATUSES = frozenset(
@@ -114,9 +144,15 @@ _MERGE_JOB_WAITING_STATUSES = frozenset(
 # emits all of them, so a missing one means the tool changed shape (skip).
 _PR_LIST_FIELDS = (
     "number,state,isDraft,headRefName,url,headRefOid,baseRefName,mergeable,"
-    "statusCheckRollup,body"
+    "mergeStateStatus,autoMergeRequest,statusCheckRollup,body"
 )
 _PR_BODY_ITEM_RE = re.compile(r"Support-track work for `([^`]+)`")
+# The merge worker's arm window (``pipeline.merge.ARMING_WAIT_TIMEOUT_S``)
+# blocks a job with this text; it says nothing about the PR, so a clean one
+# re-queues instead of waiting forever on a block no repair can clear.
+_ARM_TIMEOUT_BLOCK_RE = re.compile(
+    r"was not merged within \d+ minutes of (?:auto|queue)-arming; the arm was stopped"
+)
 
 
 class PullRequestListError(RuntimeError):
@@ -172,12 +208,14 @@ def _pull_number(url: str) -> int | None:
 
 
 def _repair_owns_branch(item: Item) -> bool:
-    """A repair card that may still push to the PR's branch."""
+    """A repair card that may push to the PR's branch: only while its turn runs.
+
+    A queued or authoring card has not touched the branch yet; letting it hold
+    a clean PR starves the merge queue for as long as the card sits in the lane.
+    """
     if not is_merge_repair(item):
         return False
-    if item.stage in _REPAIR_ACTIVE_STAGES or item.status in _REPAIR_ACTIVE_STATUSES:
-        return True
-    return False
+    return item.status is ItemStatus.RUNNING
 
 
 def _support_state(item: Item) -> dict[str, Any]:
@@ -200,6 +238,16 @@ def _item_pr_number(item: Item) -> int | None:
     if isinstance(artifacts, dict):
         return _pull_number(str(artifacts.get("pr_url") or ""))
     return None
+
+
+def _item_pr_numbers(item: Item) -> list[int]:
+    """Every PR an item claims; a repair batch card claims each of its members."""
+    if is_merge_repair(item):
+        numbers = repair_member_numbers(item)
+        if numbers:
+            return numbers
+    number = _item_pr_number(item)
+    return [number] if number is not None else []
 
 
 def _content_final(item: Item, head_sha: str) -> tuple[bool, str]:
@@ -276,8 +324,7 @@ def _pr_item_index(
     for item in items:
         if item.kind is ItemKind.MERGE_PR:
             continue
-        number = _item_pr_number(item)
-        if number is not None:
+        for number in _item_pr_numbers(item):
             by_pr.setdefault(number, []).append(item)
         if item.pr_branch:
             by_branch.setdefault(item.pr_branch, []).append(item)
@@ -327,7 +374,7 @@ def _owner_decision(
 ) -> tuple[str, str, dict[str, Any]]:
     """The merge owner for one PR: ``(owner_id, basis, detail)`` or a skip reason.
 
-    Fail-closed: an active repair card, an ambiguous owner set, a newer attempt
+    Fail-closed: a repair card whose turn is running, an ambiguous owner set, a newer attempt
     of the same work, an active/retired-for-other-reasons owning item, or no
     recorded owner all return ``""`` plus the skip reason. Content readiness is
     a separate path from ``done``: an item that is not actively authoring and
@@ -435,7 +482,7 @@ def auto_queue_merge_jobs(
     db: FactoryDB,
     *,
     views: Sequence[Mapping[str, Any]],
-    lane_cap: int,
+    lane_cap: int | None,
     actor: str = "policy",
 ) -> dict[str, Any]:
     """Queue merge jobs for eligible factory PRs through ``request_pr_merge``.
@@ -458,7 +505,7 @@ def auto_queue_merge_jobs(
         and (number := _pull_number(item.pr_url)) is not None
     }
     used = sum(1 for job in merge_jobs.values() if job.status in _LANE_STATUSES)
-    free = max(0, int(lane_cap) - used)
+    free = None if lane_cap is None else max(0, int(lane_cap) - used)
 
     def skip(number: int, reason: str, **detail: Any) -> None:
         _skip_event(db, number, reason, actor=actor, detail=detail)
@@ -532,7 +579,7 @@ def auto_queue_merge_jobs(
         if not owner_id:
             skip(number, basis, **{**owner_detail, **detail})
             continue
-        if free <= 0:
+        if free is not None and free <= 0:
             skip(number, "at_merge_lane_limit", item_id=owner_id, **detail)
             continue
         try:
@@ -549,7 +596,8 @@ def auto_queue_merge_jobs(
             LOGGER.exception("auto-merge could not queue PR #%s", number)
             skip(number, "merge_request_failed", error=str(exc)[:200], **detail)
             continue
-        free -= 1
+        if free is not None:
+            free -= 1
         merge_item_id = str(job_state.get("item_id") or f"item-merge-pr-{number}")
         db.append_event(
             "pr",
@@ -582,6 +630,7 @@ def auto_retry_blocked_merges(
     views: Sequence[Mapping[str, Any]],
     actor: str = "policy",
     max_auto_retries: int = 2,
+    batch: RepairBatchConfig | None = None,
 ) -> dict[str, Any]:
     """Re-arm a blocked merge job only when its repair demonstrably landed.
 
@@ -653,8 +702,25 @@ def auto_retry_blocked_merges(
                     else f"Fix failing CI on PR #{number}"
                 )
                 created = ensure_merge_fix_item(
-                    db, job, merge, title=title, output=reason, actor=actor
+                    db,
+                    job,
+                    merge,
+                    title=title,
+                    output=reason,
+                    actor=actor,
+                    reason=reason,
+                    batch=batch,
                 )
+                try:
+                    # Pin the card to this job: a batch member that is not the
+                    # card's first PR has no per-PR id to fall back to.
+                    db.update_item(
+                        job.id,
+                        actor=actor,
+                        spec={**spec, "merge": {**merge, "fix_item_id": created}},
+                    )
+                except ConflictError:
+                    pass
                 skip(
                     number,
                     "retry_repair_created",
@@ -724,7 +790,7 @@ def auto_retry_blocked_merges(
             continue
         fix_spec = repair.spec if isinstance(repair.spec, dict) else {}
         fix = fix_spec.get("merge_fix") if isinstance(fix_spec.get("merge_fix"), dict) else {}
-        recorded_head = str(fix.get("head_sha") or "").strip()
+        recorded_head = str(repair_member(repair, number).get("head_sha") or fix.get("head_sha") or "").strip()
         live_head = str(view.get("headRefOid") or "")
         check_verdict, check_detail = check_rollup_verdict(view.get("statusCheckRollup"))
         if not recorded_head:
@@ -816,6 +882,22 @@ def _repair_pr_number(item: Item) -> int | None:
     return number or _pull_number(item.pr_url)
 
 
+def _repair_closed_state(item: Item, closed: Mapping[int, str]) -> str:
+    """The closed state only when every PR a repair card targets is gone.
+
+    A batch card keeps working its open members after one lands; only a card
+    whose whole batch closed or merged is refused dispatch.
+    """
+    numbers = repair_member_numbers(item)
+    if not numbers:
+        number = _repair_pr_number(item)
+        numbers = [number] if number else []
+    states = [str(closed.get(number) or "").upper() for number in numbers]
+    if not numbers or not all(state in {"CLOSED", "MERGED"} for state in states):
+        return ""
+    return "CLOSED" if "CLOSED" in states else "MERGED"
+
+
 def _merge_job_repair(db: FactoryDB, merge: Mapping[str, Any], number: int) -> Item | None:
     for fix_id in (str(merge.get("fix_item_id") or ""), f"item-merge-fix-pr-{number}"):
         if not fix_id:
@@ -824,6 +906,15 @@ def _merge_job_repair(db: FactoryDB, merge: Mapping[str, Any], number: int) -> I
         if item is not None and is_merge_repair(item):
             return item
     return None
+
+
+def _queue_ready(view: Mapping[str, Any]) -> bool:
+    """The live PR admits a merge-queue arm: mergeable, armable state, all green."""
+    return (
+        str(view.get("mergeable") or "").upper() == "MERGEABLE"
+        and str(view.get("mergeStateStatus") or "").upper() in _QUEUE_ARM_STATES
+        and check_rollup_verdict(view.get("statusCheckRollup"))[0] == "green"
+    )
 
 
 def _retry_block_reason(
@@ -841,12 +932,16 @@ def _retry_block_reason(
     if repair is None:
         if _repair_worthy(reason):
             return "repair", "repair_pending"
+        if owner_id and _ARM_TIMEOUT_BLOCK_RE.search(reason) and _queue_ready(view):
+            return "queue", "stale_merge_block"
         return "wait", "merge_blocked"
     terminal = repair.stage in {Stage.DONE, Stage.RETIRED} or repair.status in {
         ItemStatus.DONE,
         ItemStatus.RETIRED,
     }
     if not terminal:
+        if owner_id and _queue_ready(view):
+            return "queue", "repair_not_running"
         return "wait", "repair_inactive"
     if str(view.get("mergeable") or "").upper() != "MERGEABLE":
         return "wait", "retry_pr_not_mergeable"
@@ -860,7 +955,8 @@ def _retry_block_reason(
         return "wait", "retry_repair_before_block"
     fix_spec = repair.spec if isinstance(repair.spec, dict) else {}
     fix = fix_spec.get("merge_fix") if isinstance(fix_spec.get("merge_fix"), dict) else {}
-    recorded_head = str(fix.get("head_sha") or "").strip()
+    number = int(view.get("number") or merge.get("pr_number") or 0)
+    recorded_head = str(repair_member(repair, number).get("head_sha") or fix.get("head_sha") or "").strip()
     live_head = str(view.get("headRefOid") or "")
     if not recorded_head:
         return "wait", "retry_repair_head_unknown"
@@ -979,18 +1075,462 @@ def _merge_state_source(job: Item) -> str:
     return str(merge.get("source_item_id") or "")
 
 
+def _gh_run_process(
+    argv: Sequence[str], *, cwd: Path | None, timeout: float = 120.0
+) -> tuple[int, str, str]:
+    """One bounded ``gh`` call for the merge-queue pass; the tests inject this."""
+    proc = subprocess.run(
+        list(argv),
+        cwd=str(cwd) if cwd is not None else None,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _slug_repo(url: str) -> str:
+    slug = _repo_slug(url)
+    return slug if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", slug or "") else ""
+
+
+def _merge_queue_membership(
+    gh_bin: str, slug: str, gh_run: Callable[[Sequence[str]], tuple[int, str, str]]
+) -> set[int]:
+    """PR numbers GitHub reports inside its merge queue; raises when unreadable.
+
+    ``gh pr view``/``gh pr list`` cannot see queue membership (the installed
+    gh 2.106.1 rejects ``isInMergeQueue``), so this is the one GraphQL read:
+    the open-PR page with each entry's queue flag.
+    """
+    if not slug:
+        raise PullRequestListError("no repository slug on any open PR; the queue depth is unknown")
+    owner, name = slug.split("/", 1)
+    query = (
+        "query{repository(owner:\"%s\",name:\"%s\")"
+        "{pullRequests(first:100,states:OPEN){nodes{number isInMergeQueue}}}}"
+        % (owner, name)
+    )
+    rc, out, err = gh_run([_gh_cmd(gh_bin), "api", "graphql", "-f", f"query={query}"])
+    if rc != 0:
+        raise PullRequestListError(
+            f"merge queue probe failed (rc={rc}): {(err or out).strip()[:300]}"
+        )
+    try:
+        data = json.loads(out or "{}")
+    except ValueError as exc:
+        raise PullRequestListError(f"merge queue probe returned non-JSON: {exc}") from exc
+    repo = data.get("data", {}).get("repository") if isinstance(data, dict) else None
+    page = repo.get("pullRequests") if isinstance(repo, dict) else None
+    nodes = page.get("nodes") if isinstance(page, dict) else None
+    queued: set[int] = set()
+    for node in nodes if isinstance(nodes, list) else []:
+        if not isinstance(node, dict) or node.get("isInMergeQueue") is not True:
+            continue
+        try:
+            queued.add(int(node.get("number")))
+        except (TypeError, ValueError):
+            continue
+    return queued
+
+
+def _queue_arm_mode(
+    gh_bin: str, slug: str, base: str, gh_run: Callable[[Sequence[str]], tuple[int, str, str]]
+) -> str:
+    """'queue', 'auto', or '' when the base rules do not require the ``gate`` check.
+
+    Fail-closed: an unreadable rules probe or a base without a required ``gate``
+    check means no enqueue at all — without required checks GitHub would merge
+    the moment the request is placed, which is the one thing the merge code
+    never does unverified.
+    """
+    rc, out, _err = gh_run([_gh_cmd(gh_bin), "api", f"repos/{slug}/rules/branches/{base}"])
+    if rc != 0:
+        return ""
+    try:
+        rules = json.loads(out or "[]")
+    except ValueError:
+        return ""
+    return arm_mode(rules if isinstance(rules, list) else None)
+
+
+def _last_merge_group_seconds(
+    gh_bin: str, slug: str, gh_run: Callable[[Sequence[str]], tuple[int, str, str]]
+) -> int | None:
+    """Duration of the most recent completed merge-group run, or None if unreadable.
+
+    Observable, not assumed: GitHub still builds and merges one merge group at
+    a time, so ``depth * this`` is the honest drain estimate the surface can
+    show instead of claiming parallel merges.
+    """
+    rc, out, _err = gh_run(
+        [
+            _gh_cmd(gh_bin),
+            "api",
+            f"repos/{slug}/actions/runs?event=merge_group&status=completed&per_page=1",
+        ]
+    )
+    if rc != 0:
+        return None
+    try:
+        data = json.loads(out or "{}")
+    except ValueError:
+        return None
+    runs = data.get("workflow_runs") if isinstance(data, dict) else None
+    if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
+        return None
+    start = str(runs[0].get("run_started_at") or runs[0].get("created_at") or "")
+    end = str(runs[0].get("updated_at") or "")
+    try:
+        seconds = (
+            datetime.fromisoformat(end.replace("Z", "+00:00")).timestamp()
+            - datetime.fromisoformat(start.replace("Z", "+00:00")).timestamp()
+        )
+    except ValueError:
+        return None
+    return int(seconds) if seconds >= 0 else None
+
+
+def merge_queue_states(
+    db: FactoryDB, numbers: Sequence[int] | None = None, *, now: float | None = None
+) -> dict[int, dict[str, Any]]:
+    """Per-PR merge-queue state folded from the append-only ``pr.merge_queue_*`` events.
+
+    One query per caller, newest fact last: ``armed`` (request placed), ``queued``
+    (GitHub shows it in the queue), ``ejected`` (the queue removed it, reason
+    recorded). ``waited_s`` is the time since the latest enqueue/re-arm.
+    """
+    wanted = {int(number) for number in numbers} if numbers is not None else None
+    moment = time.time() if now is None else float(now)
+    states: dict[int, dict[str, Any]] = {}
+    for event in db.list_recent_events(
+        entity_type="pr", search=_MERGE_QUEUE_EVENT_PREFIX, limit=1000
+    ):
+        if not str(event.event_type).startswith(_MERGE_QUEUE_EVENT_PREFIX):
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        try:
+            number = int(payload.get("pr_number") or event.entity_id)
+        except (TypeError, ValueError):
+            continue
+        if wanted is not None and number not in wanted:
+            continue
+        record = states.setdefault(
+            number,
+            {
+                "state": "",
+                "head_sha": "",
+                "entered_head": "",
+                "ejection_head": "",
+                "ejections": 0,
+                "ejection_reason": "",
+                "enqueued_at": 0.0,
+                "waited_s": 0,
+            },
+        )
+        at = float(payload.get("at") or 0.0)
+        head = str(payload.get("head_sha") or "")
+        if event.event_type == "pr.merge_queue_enqueued":
+            record.update(state="armed", head_sha=head, enqueued_at=at, entered_head="")
+        elif event.event_type == "pr.merge_queue_entered":
+            record.update(state="queued", entered_head=head or record["head_sha"])
+        elif event.event_type == "pr.merge_queue_ejected":
+            record.update(
+                state="ejected",
+                ejections=record["ejections"] + 1,
+                ejection_head=head,
+                ejection_reason=str(payload.get("reason") or ""),
+            )
+        elif event.event_type == "pr.merge_queue_rearmed":
+            record.update(state="armed", head_sha=head, enqueued_at=at, entered_head="")
+    for record in states.values():
+        record["waited_s"] = int(max(0.0, moment - float(record["enqueued_at"] or 0.0)))
+    return states
+
+
+def fill_merge_queue(
+    db: FactoryDB,
+    *,
+    rows: Sequence[Mapping[str, Any]],
+    views: Sequence[Mapping[str, Any]],
+    depth: int,
+    repo_dir: Path | None,
+    gh_bin: str = "",
+    dry_run: bool = False,
+    gh_run: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
+    actor: str = "policy",
+) -> dict[str, Any]:
+    """Arm every eligible factory PR on GitHub's merge queue, in one pass.
+
+    The queue serializes the landings itself, so the factory does not: every
+    green, mergeable, open, non-draft PR whose owner is done and that nobody has
+    armed yet is enqueued with ``gh pr merge --merge --auto``, bounded by the
+    free slots the queue shows (``depth`` minus the entries in it and the arms
+    already pending). GitHub still builds and merges one merge group at a time,
+    so a deep queue is a continuously fed queue, not parallel merges. State per
+    PR lives in events and is re-read each pass: an ejection (routine for a
+    stale entry once main moves) records its reason and is re-armed once, only
+    after the branch moved; a second ejection is left to the merge-job path,
+    which repairs and re-gates. Fail-closed at every read: no slug, rules or
+    queue view means nothing is enqueued and the error is reported.
+    """
+    report: dict[str, Any] = {
+        "enabled": True,
+        "depth": max(1, int(depth)),
+        "queued_before": 0,
+        "armed_pending": 0,
+        "free_slots": 0,
+        "enqueued": [],
+        "enqueued_count": 0,
+        "skipped": [],
+        "ejected": [],
+        "errors": [],
+        "merge_group_seconds": None,
+        "drain_minutes": None,
+    }
+    view_by_number: dict[int, Mapping[str, Any]] = {}
+    for view in views:
+        try:
+            number = int(view.get("number"))
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            view_by_number[number] = view
+    if not view_by_number:
+        return report
+
+    slug = ""
+    for view in views:
+        slug = _slug_repo(str(view.get("url") or ""))
+        if slug:
+            break
+    base = str(next(iter(view_by_number.values())).get("baseRefName") or "main")
+    run = gh_run or (lambda argv: _gh_run_process(argv, cwd=repo_dir))
+    mode = _queue_arm_mode(gh_bin, slug, base, run)
+    if not mode:
+        report["errors"].append(
+            f"the base branch {base!r} does not require the gate check (or its rules "
+            "were unreadable); nothing is enqueued"
+        )
+        return report
+    try:
+        queued = _merge_queue_membership(gh_bin, slug, run)
+    except PullRequestListError as exc:
+        report["errors"].append(str(exc)[:300])
+        return report
+    report["queued_before"] = len(queued)
+    report["merge_group_seconds"] = _last_merge_group_seconds(gh_bin, slug, run)
+    report["drain_minutes"] = (
+        round(int(depth) * report["merge_group_seconds"] / 60.0, 1)
+        if report["merge_group_seconds"]
+        else None
+    )
+    armed_pending = {
+        number
+        for number, view in view_by_number.items()
+        if number not in queued and view.get("autoMergeRequest") is not None
+    }
+    report["armed_pending"] = len(armed_pending)
+    free = max(0, int(depth) - len(queued) - len(armed_pending))
+    report["free_slots"] = free
+    states = merge_queue_states(db, list(view_by_number))
+
+    # Observe queue entries we armed: the only reliable ejection signal is
+    # "was inside the queue at this head, is not any more, and the PR is open".
+    for number, view in sorted(view_by_number.items()):
+        record = states.get(number)
+        if record is None or number not in queued:
+            continue
+        head = str(view.get("headRefOid") or record["head_sha"])
+        if record["entered_head"] == head:
+            continue
+        if not dry_run:
+            db.append_event(
+                "pr",
+                str(number),
+                "pr.merge_queue_entered",
+                actor=actor,
+                payload={"pr_number": number, "head_sha": head, "at": time.time()},
+            )
+        record.update(state="queued", entered_head=head)
+
+    def skip(number: int, reason: str, branch: str, **detail: Any) -> None:
+        report["skipped"].append({"pr_number": number, "reason": reason, **detail})
+        if not dry_run:
+            _skip_event(db, number, reason, actor=actor, detail={"branch": branch, **detail})
+
+    for row in sorted(rows, key=lambda entry: int(entry.get("pr_number") or 0)):
+        if row.get("action") != "queue":
+            continue
+        try:
+            number = int(row.get("pr_number") or 0)
+        except (TypeError, ValueError):
+            continue
+        view = view_by_number.get(number)
+        if view is None:
+            continue
+        branch = str(view.get("headRefName") or "")
+        head = str(view.get("headRefOid") or "")
+        record = states.get(number)
+        # An ejection this pass observed is recorded once; a re-arm needs the
+        # branch to have moved since, and only once ever.
+        if record is not None and record["entered_head"] and number not in queued:
+            if record["ejection_head"] != record["entered_head"]:
+                verdict, detail = check_rollup_verdict(view.get("statusCheckRollup"))
+                reason = (
+                    detail
+                    if verdict == "red"
+                    else f"merge state {view.get('mergeStateStatus') or 'unknown'}"
+                )
+                if not dry_run:
+                    db.append_event(
+                        "pr",
+                        str(number),
+                        "pr.merge_queue_ejected",
+                        actor=actor,
+                        payload={
+                            "pr_number": number,
+                            "head_sha": record["entered_head"],
+                            "reason": reason,
+                            "at": time.time(),
+                        },
+                    )
+                record.update(
+                    state="ejected",
+                    ejections=record["ejections"] + 1,
+                    ejection_head=record["entered_head"],
+                    ejection_reason=reason,
+                )
+                report["ejected"].append(
+                    {"pr_number": number, "head_sha": record["entered_head"], "reason": reason}
+                )
+        if number in queued:
+            skip(number, "in_merge_queue", branch)
+            continue
+        if number in armed_pending:
+            skip(number, "already_armed", branch)
+            continue
+        verdict, verdict_detail = check_rollup_verdict(view.get("statusCheckRollup"))
+        if verdict != "green":
+            skip(number, "checks_not_green", branch, checks=verdict_detail)
+            continue
+        if str(view.get("mergeable") or "").upper() != "MERGEABLE":
+            skip(number, "not_mergeable", branch, mergeable=str(view.get("mergeable") or ""))
+            continue
+        merge_state = str(view.get("mergeStateStatus") or "").upper()
+        if merge_state not in _QUEUE_ARM_STATES:
+            skip(number, "merge_state_not_armable", branch, merge_state=merge_state)
+            continue
+        rearm = False
+        if record is not None and record["state"] == "ejected":
+            ejections = int(record["ejections"] or 0)
+            if ejections > 1 or not head or head == record["ejection_head"]:
+                # A second ejection, or the same head again: never a loop. The
+                # merge-job path repairs and re-gates this PR instead.
+                reason = (
+                    "merge_queue_ejected_twice"
+                    if ejections > 1
+                    else "merge_queue_ejected_awaiting_branch_update"
+                )
+                skip(
+                    number,
+                    reason,
+                    branch,
+                    ejections=ejections,
+                    ejection_reason=str(record["ejection_reason"] or ""),
+                    ejection_head=str(record["ejection_head"] or ""),
+                )
+                continue
+            rearm = True
+        if free <= 0:
+            skip(number, "merge_queue_full", branch)
+            continue
+        at = time.time()
+        if dry_run:
+            report["enqueued"].append(
+                {"pr_number": number, "head_sha": head, "rearmed": rearm, "dry_run": True}
+            )
+        else:
+            try:
+                rc, out, err = run([_gh_cmd(gh_bin), "pr", "merge", str(number), "--merge", "--auto"])
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                report["errors"].append(
+                    f"PR #{number} enqueue: {type(exc).__name__}: {exc}"
+                )
+                continue
+            if rc != 0:
+                detail = (err or out).strip()[:200]
+                report["errors"].append(f"PR #{number} enqueue refused (rc={rc}): {detail}")
+                _skip_event(
+                    db, number, "enqueue_refused", actor=actor,
+                    detail={"branch": branch, "error": detail},
+                )
+                continue
+            payload: dict[str, Any] = {
+                "pr_number": number,
+                "head_sha": head,
+                "mode": mode,
+                "depth": int(depth),
+                "queued_before": len(queued),
+                "at": at,
+            }
+            if rearm:
+                payload["after"] = {
+                    "head_sha": str(record["ejection_head"] or ""),
+                    "reason": str(record["ejection_reason"] or ""),
+                }
+            db.append_event(
+                "pr",
+                str(number),
+                "pr.merge_queue_rearmed" if rearm else "pr.merge_queue_enqueued",
+                actor=actor,
+                payload=payload,
+            )
+            report["enqueued"].append(
+                {"pr_number": number, "head_sha": head, "rearmed": rearm, "mode": mode}
+            )
+        free -= 1
+    report["enqueued_count"] = len(report["enqueued"])
+    return report
+
+
+def _apply_merge_lane_cap(
+    rows: list[dict[str, Any]],
+    view_by_number: Mapping[int, Mapping[str, Any]],
+    free: int | None,
+) -> list[int]:
+    """Downgrade queue rows past ``free`` merge-lane slots; return the queue numbers."""
+    queueable = [row for row in rows if row["action"] == "queue"]
+    queueable.sort(
+        key=lambda row: _queue_priority(row["pr_number"], view_by_number[row["pr_number"]])
+    )
+    numbers: list[int] = []
+    for index, row in enumerate(queueable):
+        if free is None or index < free:
+            numbers.append(int(row["pr_number"]))
+        else:
+            row["action"] = "wait"
+            row["reason"] = "at_merge_lane_limit"
+    return numbers
+
+
 def classify_open_pull_requests(
     db: FactoryDB,
     *,
     views: Sequence[Mapping[str, Any]],
-    lane_cap: int,
+    lane_cap: int | None,
     closable: Mapping[int, Mapping[str, Any]] | None = None,
+    apply_lane_cap: bool = True,
 ) -> dict[str, Any]:
     """Read-only classification of every open PR: queue, repair, close, wait.
 
     Slots are assigned in priority order (clean before dirty), so a PR listed
     ``queue`` is one this tick would actually request; the rest report
-    ``at_merge_lane_limit``. Nothing here writes the DB or calls GitHub.
+    ``at_merge_lane_limit``. ``apply_lane_cap=False`` leaves every owner-eligible
+    row ``queue`` so the merge-queue fill can consider them all (the cap is a
+    merge-job slot, not a queue entry). Nothing here writes the DB or calls
+    GitHub.
     """
     all_items = db.list_items()
     items_by_pr, items_by_branch = _pr_item_index(all_items)
@@ -1002,7 +1542,7 @@ def classify_open_pull_requests(
         and (number := _pull_number(item.pr_url)) is not None
     }
     used = sum(1 for job in merge_jobs.values() if job.status in _LANE_STATUSES)
-    free = max(0, int(lane_cap) - used)
+    free = None if lane_cap is None else max(0, int(lane_cap) - used)
     ordered: list[tuple[int, Mapping[str, Any]]] = []
     for view in views:
         try:
@@ -1027,17 +1567,12 @@ def classify_open_pull_requests(
         for number, view in ordered
     ]
     view_by_number = {number: view for number, view in ordered}
-    queueable = [row for row in rows if row["action"] == "queue"]
-    queueable.sort(
-        key=lambda row: _queue_priority(row["pr_number"], view_by_number[row["pr_number"]])
-    )
-    queue_numbers: list[int] = []
-    for index, row in enumerate(queueable):
-        if index < free:
-            queue_numbers.append(int(row["pr_number"]))
-        else:
-            row["action"] = "wait"
-            row["reason"] = "at_merge_lane_limit"
+    if apply_lane_cap:
+        queue_numbers = _apply_merge_lane_cap(rows, view_by_number, free)
+    else:
+        queue_numbers = [
+            int(row["pr_number"]) for row in rows if row["action"] == "queue"
+        ]
     counts = {"queue": 0, "repair": 0, "close": 0, "wait": 0}
     by_reason: dict[str, int] = {}
     by_mergeable: dict[str, int] = {}
@@ -1057,7 +1592,7 @@ def classify_open_pull_requests(
         "by_mergeable": by_mergeable,
         "by_merge_state": by_merge_state,
         "queue": queue_numbers,
-        "lane": {"cap": int(lane_cap), "used": used, "free": free},
+        "lane": {"cap": lane_cap, "used": used, "free": free},
     }
 
 
@@ -1429,6 +1964,100 @@ def _retire_held_item(
     )
 
 
+def _reconcile_batch_repairs(
+    db: FactoryDB,
+    open_numbers: set[int],
+    *,
+    repo_dir: Path | None,
+    gh_bin: str,
+    dry_run: bool,
+    actor: str,
+) -> dict[str, Any]:
+    """Record landed members of a batch repair; retire it only when all are gone."""
+    report: dict[str, Any] = {
+        "retired": [],
+        "updated": [],
+        "errors": [],
+        "states": {},
+    }
+    for item in db.list_items():
+        if not is_batch_repair(item) or item.status not in {
+            ItemStatus.QUEUED,
+            ItemStatus.BLOCKED,
+            ItemStatus.PARKED,
+            ItemStatus.AWAITING_APPROVAL,
+        }:
+            continue
+        missing = [n for n in repair_member_numbers(item) if n not in open_numbers]
+        if not missing:
+            continue
+        spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+        landed: dict[int, str] = {}
+        for number in missing:
+            try:
+                state, _commit = _fetch_pr_state(number, repo_dir=repo_dir, gh_bin=gh_bin)
+            except PullRequestListError as exc:
+                report["errors"].append(
+                    f"PR #{number} ({item.id}): {type(exc).__name__}: {exc}"
+                )
+                continue
+            report["states"][str(number)] = state
+            if state == "OPEN":
+                report["errors"].append(
+                    f"PR #{number} ({item.id}): live state OPEN but absent from the listing"
+                )
+                continue
+            landed[number] = state
+        if not landed:
+            continue
+        for number, state in landed.items():
+            spec = set_repair_member_outcome(
+                spec,
+                number,
+                "skipped",
+                reason=f"PR #{number} is {state.lower()} before the batch ran",
+            )
+        members = spec.get("merge_fix_batch", {}).get("members") or []
+        all_skipped = bool(members) and all(
+            str(member.get("outcome") or "") == "skipped" for member in members
+        )
+        entry = {"item_id": item.id, "pr_numbers": sorted(landed)}
+        if dry_run:
+            report["retired" if all_skipped else "updated"].append(
+                {**entry, "dry_run": True}
+            )
+            continue
+        for number, state in landed.items():
+            db.append_event(
+                "item",
+                item.id,
+                "item.repair_batch_member_skipped",
+                actor=actor,
+                payload={"pr_number": number, "pr_state": state.lower()},
+            )
+        try:
+            if all_skipped:
+                db.transition_item(
+                    item.id,
+                    to_stage=Stage.RETIRED,
+                    to_status=ItemStatus.RETIRED,
+                    expected_status=item.status,
+                    updates={"spec": spec},
+                    actor=actor,
+                    reason="every PR in the repair batch closed or merged"[:300],
+                    allow_pending_gates=True,
+                )
+                report["retired"].append(entry)
+            else:
+                db.update_item(
+                    item.id, expected_version=item.version, spec=spec, actor=actor
+                )
+                report["updated"].append(entry)
+        except Exception as exc:  # noqa: BLE001 - one card must not stop the pass
+            report["errors"].append(f"{item.id}: {type(exc).__name__}: {exc}")
+    return report
+
+
 def _reconcile_missing_prs(
     db: FactoryDB,
     open_numbers: set[int],
@@ -1443,9 +2072,22 @@ def _reconcile_missing_prs(
         "resolved_jobs": [],
         "retired_repairs": [],
         "retired_items": [],
+        "batch_repairs": [],
         "errors": [],
         "states": {},
     }
+    batch_report = _reconcile_batch_repairs(
+        db,
+        open_numbers,
+        repo_dir=repo_dir,
+        gh_bin=gh_bin,
+        dry_run=dry_run,
+        actor=actor,
+    )
+    report["retired_repairs"].extend(batch_report["retired"])
+    report["batch_repairs"] = batch_report["updated"]
+    report["errors"].extend(batch_report["errors"])
+    report["states"].update(batch_report["states"])
     jobs_by_number: dict[int, list[Item]] = {}
     repairs_by_number: dict[int, list[Item]] = {}
     held_by_number: dict[int, list[Item]] = {}
@@ -1470,6 +2112,10 @@ def _reconcile_missing_prs(
                 and item.status in {ItemStatus.BLOCKED, ItemStatus.PARKED}
             ):
                 held_by_number.setdefault(number, []).append(item)
+            continue
+        if is_batch_repair(item):
+            # The batch pass above records one landed member and keeps the card
+            # working the rest; retiring it here would strand them.
             continue
         number = _repair_pr_number(item)
         if (
@@ -1593,6 +2239,10 @@ def reconcile_open_pull_requests(
     gh_bin: str = "",
     dry_run: bool = False,
     actor: str = "policy",
+    merge_queue_fill: bool = True,
+    merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
+    gh_run: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
+    repair_batch: RepairBatchConfig | None = None,
 ) -> dict[str, Any]:
     """One pass that owns every open factory PR's lifecycle.
 
@@ -1600,8 +2250,9 @@ def reconcile_open_pull_requests(
     ``repair``, ``close`` or ``wait`` with the reason, but never writes the DB,
     closes a PR or requests a merge. When applying it first reconciles jobs and
     repair cards and held cards whose PR already closed/merged, closes provably
-    superseded open PRs, then queues the priority-ordered ready PRs and re-arms blocked jobs
-    whose repair landed — each through the same DB seams the board uses.
+    superseded open PRs, then fills GitHub's merge queue with every ready PR,
+    and queues the remaining ready PRs and re-arms blocked jobs whose repair
+    landed — each through the same DB seams the board uses.
     """
     report: dict[str, Any] = {
         "dry_run": bool(dry_run),
@@ -1617,6 +2268,7 @@ def reconcile_open_pull_requests(
         "resolved_jobs": [],
         "retired_repairs": [],
         "retired_items": [],
+        "batch_repairs": [],
         "errors": [],
         "closed_pr_states": {},
     }
@@ -1642,6 +2294,7 @@ def reconcile_open_pull_requests(
     report["resolved_jobs"] = missing["resolved_jobs"]
     report["retired_repairs"] = missing["retired_repairs"]
     report["retired_items"] = missing["retired_items"]
+    report["batch_repairs"] = missing.get("batch_repairs") or []
     report["errors"].extend(missing["errors"])
     report["closed_pr_states"] = missing["states"]
 
@@ -1690,6 +2343,10 @@ def reconcile_open_pull_requests(
         views=[view for _, view in ordered],
         lane_cap=lane_cap,
         closable=closable,
+        # The merge-lane slot is a merge-job cap, not a queue-entry cap: the
+        # fill must see every owner-eligible PR, and the cap is applied below
+        # to whatever the queue did not take.
+        apply_lane_cap=False,
     )
     report["rows"] = plan["rows"]
     report["counts"] = plan["counts"]
@@ -1698,8 +2355,72 @@ def reconcile_open_pull_requests(
     report["by_merge_state"] = plan["by_merge_state"]
     report["lane"] = plan["lane"]
 
+    if not merge_queue_fill:
+        queue_report: dict[str, Any] = {
+            "enabled": False,
+            "reason": "disabled by scheduler.merge_queue_fill",
+            "enqueued": [],
+            "enqueued_count": 0,
+            "skipped": [],
+            "ejected": [],
+            "errors": [],
+        }
+    elif repo_dir is None:
+        queue_report = {
+            "enabled": False,
+            "reason": "no repository checkout is configured for the GitHub calls",
+            "enqueued": [],
+            "enqueued_count": 0,
+            "skipped": [],
+            "ejected": [],
+            "errors": [],
+        }
+    else:
+        queue_report = fill_merge_queue(
+            db,
+            rows=plan["rows"],
+            views=[view for _, view in ordered],
+            depth=merge_queue_depth,
+            repo_dir=repo_dir,
+            gh_bin=gh_bin,
+            dry_run=dry_run,
+            gh_run=gh_run,
+            actor=actor,
+        )
+    report["merge_queue"] = queue_report
+    report["errors"].extend(
+        f"merge queue: {error}" for error in queue_report.get("errors") or []
+    )
+    armed = {int(row["pr_number"]) for row in queue_report["enqueued"]}
+    in_queue = {
+        int(row["pr_number"])
+        for row in queue_report["skipped"]
+        if row["reason"] == "in_merge_queue"
+    }
+    # A PR already enqueued must not also get a merge job: that job would
+    # refuse the foreign arm and block for nothing. The queue owns it now.
+    for row in plan["rows"]:
+        if row["action"] != "queue":
+            continue
+        number = int(row["pr_number"])
+        if number in armed:
+            row["action"], row["reason"] = "wait", "merge_queue_armed"
+        elif number in in_queue:
+            row["action"], row["reason"] = "wait", "in_merge_queue"
+    view_by_number = {number: view for number, view in ordered}
+    plan["queue"] = _apply_merge_lane_cap(
+        plan["rows"], view_by_number, plan["lane"]["free"]
+    )
+    plan["counts"] = {"queue": 0, "repair": 0, "close": 0, "wait": 0}
+    plan["by_reason"] = {}
+    for row in plan["rows"]:
+        plan["counts"][row["action"]] = plan["counts"].get(row["action"], 0) + 1
+        key = f"{row['action']}:{row['reason']}"
+        plan["by_reason"][key] = plan["by_reason"].get(key, 0) + 1
+    report["counts"] = plan["counts"]
+    report["by_reason"] = plan["by_reason"]
+
     if not dry_run:
-        view_by_number = {number: view for number, view in ordered}
         queue_views = [
             view_by_number[number] for number in plan["queue"] if number in view_by_number
         ]
@@ -1709,7 +2430,10 @@ def reconcile_open_pull_requests(
             )
             report["queued"] = queue_report["queued"]
         retry_report = auto_retry_blocked_merges(
-            db, views=[view for _, view in ordered], actor=actor
+            db,
+            views=[view for _, view in ordered],
+            actor=actor,
+            batch=repair_batch,
         )
         report["retried"] = retry_report["retried"]
     return report
@@ -1745,6 +2469,11 @@ class DispatchPaused(RuntimeError):
 # human's pause still needs a human. It is the single non-interactive caller
 # allowed to lift an attributed pause.
 DEPLOY_ACTOR = "autofactory-deploy"
+# Actors that only exist on a human-facing surface: a pause they set may be
+# lifted only by a minted intent, never by a self-release claim.
+INTERACTIVE_ACTORS = frozenset(
+    {"operator", "tui", "web-ui", "cli", "web", "viboard", "board", "human"}
+)
 
 
 def actor_base(actor: Any) -> str:
@@ -1814,6 +2543,21 @@ def refuse_paused_dispatch(
     """Record and requeue a stage dispatch refused by a paused scheduler."""
     record_refused_dispatch(db, item, source=source, actor=actor)
     requeue_refused_dispatch(db, item, source=source, actor=actor)
+
+
+def read_paused(state_dir: Path | str) -> bool:
+    """Whether the persisted scheduler state says paused.
+
+    The scheduler owns ``scheduler-state.json``; a missing or unreadable file is
+    not a pause, because the pause that matters is the one it can prove.
+    """
+    try:
+        record = json.loads(
+            (Path(state_dir) / "scheduler-state.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and bool(record.get("paused"))
 
 
 @dataclass(frozen=True)
@@ -2092,13 +2836,15 @@ class FactoryScheduler:
         support_max_runs: int = 1,
         support_overflow_runs: int = 1,
         support_max_attempts: int = 3,
-        merge_lane_cap: int = MERGE_LANE_CAP_DEFAULT,
+        merge_lane_cap: int | None = MERGE_LANE_CAP_DEFAULT,
+        merge_queue_fill: bool = True,
+        merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
         state_path: Path | None = None,
         deploy_pending_path: Path | None = None,
         lease_manager: LeaseManager | None = None,
-        limits_store: LimitsStore | None = None,
+        caps_view: CapsView | None = None,
         autonomy_store: AutonomyStore | None = None,
-        spend_store: SpendBudgetStore | None = None,
+        spend_store: Any | None = None,
         pr_list_fn: Callable[[], list[dict[str, Any]]] | None = None,
         pr_list_ttl_s: float = 60.0,
         pr_repo_dir: Path | None = None,
@@ -2106,9 +2852,13 @@ class FactoryScheduler:
         repo_dir: Path | None = None,
         recipe_validator: Callable[[str], Sequence[Any]] | None = None,
         queue_starve_s: float = 900.0,
+        deferral_cooldown_s: float = DEFERRAL_COOLDOWN_S,
         intake: IntakePolicy | None = None,
         intake_repo_dir: Path | None = None,
         intake_usable_nodes: int | None = None,
+        repin_limits: RepinLimits | None = None,
+        retest_allowance_fn: Callable[[], int] | None = None,
+        repair_batch: RepairBatchConfig | None = None,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
@@ -2122,10 +2872,15 @@ class FactoryScheduler:
         self._paused = initially_paused
         self._pause_actor = ""
         self._pause_source = ""
+        self._pause_reason = ""
         self._paused_at = ""
         self._support_dispatch = bool(support_dispatch)
         self._support_max_attempts = max(1, int(support_max_attempts))
-        self._merge_lane_cap = max(1, int(merge_lane_cap))
+        self._merge_lane_cap_default = (
+            None if merge_lane_cap is None else max(1, int(merge_lane_cap))
+        )
+        self._merge_queue_fill = bool(merge_queue_fill)
+        self._merge_queue_depth = max(1, int(merge_queue_depth))
         self._state_path = state_path
         self._deploy_pending_path = (
             Path(deploy_pending_path) if deploy_pending_path is not None else None
@@ -2135,6 +2890,13 @@ class FactoryScheduler:
         self._intake = intake or IntakePolicy()
         self._intake_repo_dir = Path(intake_repo_dir) if intake_repo_dir is not None else None
         self._intake_usable_nodes = intake_usable_nodes
+        # Re-pin ceilings from [scheduler.repin] / env; the loader already
+        # refused an invalid one, so nothing here clamps.
+        self._repin_limits = repin_limits or DEFAULT_REPIN_LIMITS
+        # The one budget row bounds how many times a card may be retested; the
+        # scheduler reads it through this callable so a live edit applies.
+        self._retest_allowance_fn = retest_allowance_fn
+        self._repair_batch = repair_batch or RepairBatchConfig()
         self._last_intake: dict[str, Any] = {}
         if state_path is not None:
             persisted = self.persisted_state()
@@ -2152,13 +2914,16 @@ class FactoryScheduler:
                 if initially_paused and bool(persisted.get("paused")):
                     self._pause_actor = str(persisted.get("actor") or "")
                     self._pause_source = str(persisted.get("source") or "")
+                    self._pause_reason = str(persisted.get("reason") or "")
                     self._paused_at = str(persisted.get("at") or "")
-        # Legacy pair: seeds the default support track cap once; never enforced again.
-        self._limits = limits_store or LimitsStore(
-            None,
+        # Legacy pair: the default support cap until ``scheduler limits reseed``
+        # writes it into the budget document; never a second live lever.
+        self._limits = caps_view or CapsView(
+            BudgetStore(None),
             default_global_total=MAX_LIMIT,
             default_support_cap=max(1, int(support_max_runs))
             + max(0, int(support_overflow_runs)),
+            default_merge_lane_cap=self._merge_lane_cap_default,
         )
         self._autonomy = autonomy_store
         self._spend = spend_store
@@ -2167,6 +2932,7 @@ class FactoryScheduler:
         # The same threshold health uses to report a starved queued item; at
         # dispatch it lifts the item above larger reservations.
         self._queue_starve_s = max(0.0, float(queue_starve_s))
+        self._deferral_cooldown_s = max(0.0, float(deferral_cooldown_s))
         # (monotonic stamp, views or None after a failed listing)
         self._pr_list_cache: tuple[float, list[dict[str, Any]] | None] | None = None
         self._pr_repo_dir = Path(pr_repo_dir) if pr_repo_dir is not None else None
@@ -2177,6 +2943,11 @@ class FactoryScheduler:
         # card for one of these is never dispatched.
         self._closed_pr_states: dict[int, str] = {}
         self._last_skipped: dict[str, str] = {}
+
+    @property
+    def repin_limits(self) -> RepinLimits:
+        """The re-pin ceilings and each value's source, for the status surface."""
+        return self._repin_limits
 
     @property
     def state_path(self) -> Path | None:
@@ -2260,6 +3031,9 @@ class FactoryScheduler:
             "file_limits": self._limits.file_overrides(),
             "max_parallel_runs": limits.global_total,
             "merge_repair": limits.merge_repair,
+            "repair_cap": "unlimited" if limits.merge_repair is None else "capped",
+            "merge_lane_cap": limits.merge_lane_cap,
+            "merge_lane": "unlimited" if limits.merge_lane_cap is None else "capped",
             "pool_ceiling": self._limits.max_cap,
             "tracks": dict(limits.tracks),
             "stages": dict(limits.stages),
@@ -2279,8 +3053,8 @@ class FactoryScheduler:
         }
 
     def update_limits(self, payload: Any, *, actor: str = "operator") -> dict[str, Any]:
-        """Validate and persist a limits document, then report the new effective set."""
-        overrides = self._limits.write(payload)
+        """Validate and persist the caps section, then report the new effective set."""
+        overrides = self._limits.write(payload, actor=actor)
         self._db.append_event(
             "scheduler",
             "scheduler",
@@ -2383,7 +3157,7 @@ class FactoryScheduler:
         return report
 
     @property
-    def spend(self) -> SpendBudgetStore | None:
+    def spend(self) -> Any | None:
         return self._spend
 
     def budget_state(self) -> dict[str, Any]:
@@ -2450,12 +3224,13 @@ class FactoryScheduler:
             budget=live_budget,
         )
 
-    def _repin_ingest_pass(self) -> None:
+    def _repin_ingest_pass(self, budget: Mapping[str, Any] | None = None) -> None:
         """With the `repin` class on, promote executable re-pin cards from Discovery.
 
         Promotion is a stage transition, not a launch, so it runs even while
         dispatch is paused: the same card would be promoted by the resuming tick,
-        and every refusal is recorded on the card.
+        and every refusal is recorded on the card. The tick's one budget read is
+        passed through; promotion stops when it cannot cover the next item.
         """
         if self._autonomy is None or self._repo_dir is None:
             return
@@ -2467,21 +3242,43 @@ class FactoryScheduler:
         if not class_on:
             return
         try:
+            reconciled = repin_ingest.reconcile_untriaged(
+                self._db, actor="repin-reconcile", apply=True, now=self._clock()
+            )
+            if reconciled["dispositions"]:
+                LOGGER.info(
+                    "repin reconcile: %d disposition(s), %d gate(s)",
+                    len(reconciled["dispositions"]),
+                    len(reconciled["gates"]),
+                )
+        except Exception:  # noqa: BLE001 - one bad card must not stop the tick
+            LOGGER.exception("repin reconcile pass failed")
+        try:
+            allowance = (
+                int(self._retest_allowance_fn())
+                if self._retest_allowance_fn is not None
+                else None
+            )
             report = repin_ingest.promote_repin_discovery(
                 self._db,
                 class_on=True,
                 repo_dir=self._repo_dir,
                 available_nodes=self._available_nodes_fn,
                 recipe_validator=self._recipe_validator,
+                limits=self._repin_limits,
+                budget=budget,
+                retest_allowance=allowance,
                 now=self._clock(),
                 actor="repin-ingest",
             )
         except Exception:  # noqa: BLE001 - one bad card must not stop the tick
             LOGGER.exception("repin ingest pass failed")
             return
-        if report["promoted"]:
+        if report["promoted"] or report["requeued"]:
             LOGGER.info(
-                "repin ingest: promoted %d card(s)", len(report["promoted"])
+                "repin ingest: promoted %d card(s), requeued %d unmeasured card(s)",
+                len(report["promoted"]),
+                len(report["requeued"]),
             )
 
     def _resolve_gates_pass(self, budget: Mapping[str, Any] | None = None) -> None:
@@ -2533,9 +3330,12 @@ class FactoryScheduler:
             report = reconcile_open_pull_requests(
                 self._db,
                 views=views,
-                lane_cap=self._merge_lane_cap,
+                lane_cap=self._limits.resolve().merge_lane_cap,
                 repo_dir=self._pr_repo_dir,
                 gh_bin=self._pr_gh_bin,
+                merge_queue_fill=self._merge_queue_fill,
+                merge_queue_depth=self._merge_queue_depth,
+                repair_batch=self._repair_batch,
             )
             self._closed_pr_states = {
                 int(number): str(state)
@@ -2555,11 +3355,12 @@ class FactoryScheduler:
             or report["closed"]
             or report["resolved_jobs"]
             or report["retired_repairs"]
+            or report["batch_repairs"]
             or report["errors"]
         ):
             LOGGER.info(
                 "PR reconcile: rows=%d queue=%d repair=%d close=%d wait=%d "
-                "queued=%d retried=%d closed=%d jobs=%d repairs=%d errors=%d",
+                "queued=%d retried=%d closed=%d jobs=%d repairs=%d batches=%d errors=%d",
                 len(report["rows"]),
                 int(counts.get("queue") or 0),
                 int(counts.get("repair") or 0),
@@ -2570,7 +3371,24 @@ class FactoryScheduler:
                 len(report["closed"]),
                 len(report["resolved_jobs"]),
                 len(report["retired_repairs"]),
+                len(report["batch_repairs"]),
                 len(report["errors"]),
+            )
+        queue = report.get("merge_queue") or {}
+        if queue.get("enabled") and (
+            queue.get("enqueued_count") or queue.get("ejected") or queue.get("errors")
+        ):
+            LOGGER.info(
+                "merge queue: enqueued=%d queued_before=%s depth=%s free_slots=%s "
+                "armed_pending=%s ejected=%d merge_group_seconds=%s drain_minutes=%s",
+                int(queue.get("enqueued_count") or 0),
+                queue.get("queued_before"),
+                queue.get("depth"),
+                queue.get("free_slots"),
+                queue.get("armed_pending"),
+                len(queue.get("ejected") or []),
+                queue.get("merge_group_seconds"),
+                queue.get("drain_minutes"),
             )
 
     def _live_pr_list(self) -> list[dict[str, Any]] | None:
@@ -2632,6 +3450,16 @@ class FactoryScheduler:
         return self._paused
 
     @property
+    def pause_identity(self) -> dict[str, Any]:
+        """The persisted pause, as recorded when the pause was set."""
+        return {
+            "actor": self._pause_actor,
+            "reason": self._pause_reason,
+            "at": self._paused_at,
+            "source": self._pause_source,
+        }
+
+    @property
     def paused_at(self) -> str:
         return self._paused_at
 
@@ -2678,19 +3506,26 @@ class FactoryScheduler:
         actor, source = request_identity(actor, source, default_source="unspecified")
         client_record = normalize_client(client)
         changed = not self._paused
-        self._paused = True
-        self._pause_actor = actor
-        self._pause_source = source
+        # The runtime always starts paused, so its first operator pause never
+        # flips the bit. Record an unattributed pause even then: the persisted
+        # state is what a restart rehydrates, and an ownerless pause cannot be
+        # self-released by anyone. An already-attributed pause stays untouched.
+        record = changed or not self._pause_actor
         at = utc_now_iso()
-        self._paused_at = at
-        self._last_change = {
-            "action": "pause",
-            "actor": actor,
-            "source": source,
-            "reason": reason,
-            "at": at,
-            "client": client_record,
-        }
+        if record:
+            self._paused = True
+            self._pause_actor = actor
+            self._pause_source = source
+            self._pause_reason = reason
+            self._paused_at = at
+            self._last_change = {
+                "action": "pause",
+                "actor": actor,
+                "source": source,
+                "reason": reason,
+                "at": at,
+                "client": client_record,
+            }
         self._db.append_event(
             "scheduler",
             "scheduler",
@@ -2703,16 +3538,52 @@ class FactoryScheduler:
                 "client": client_record,
             },
         )
-        self._persist_state(actor=actor, reason=reason, source=source, client=client_record)
+        if record:
+            self._persist_state(
+                actor=actor, reason=reason, source=source, client=client_record
+            )
         return changed
 
-    def mint_resume_intent(self, *, actor: str, source: str = "") -> dict[str, Any]:
+    def _may_self_release(self, *, actor: str, reason: str) -> bool:
+        """True when ``actor`` may lift the current pause without a minted intent.
+
+        A non-interactive actor may lift only the pause it wrote itself, with the
+        same reason. Human-surface actors and unattributed pauses always need an
+        intent, and the deploy command keeps its own actor-only path.
+        """
+        if not self._pause_actor:
+            return False
+        pause_base = actor_base(self._pause_actor)
+        if pause_base in INTERACTIVE_ACTORS or pause_base == "unknown":
+            return False
+        if pause_base == DEPLOY_ACTOR:
+            return actor_base(actor) == DEPLOY_ACTOR
+        return (
+            actor.strip() == self._pause_actor.strip()
+            and reason.strip() == self._pause_reason.strip()
+        )
+
+    def mint_resume_intent(
+        self,
+        *,
+        actor: str,
+        source: str = "",
+        ttl_s: float | None = None,
+        instruction: str = "",
+    ) -> dict[str, Any]:
         """Mint the one-time token an interactive surface hands to :meth:`resume`.
 
         Only the terminal CLI, the TUI pause screen and the board's resume button
         call this; no HTTP route mints one, so a worker request cannot obtain it.
         """
-        return self._db.mint_resume_intent(actor=actor, source=source)
+        kwargs: dict[str, Any] = {
+            "actor": actor,
+            "source": source,
+            "instruction": instruction,
+        }
+        if ttl_s is not None:
+            kwargs["ttl_s"] = ttl_s
+        return self._db.mint_resume_intent(**kwargs)
 
     def _refuse_resume(
         self,
@@ -2723,9 +3594,9 @@ class FactoryScheduler:
         client: dict[str, str],
         intent_state: str,
         detail: str,
+        code: str = "scheduler.resume_refused_missing_intent",
     ) -> None:
         """Audit a resume that carried no usable human intent, then refuse it."""
-        code = "scheduler.resume_refused_missing_intent"
         self._db.append_event(
             "scheduler",
             "scheduler",
@@ -2739,6 +3610,7 @@ class FactoryScheduler:
                 "error": code,
                 "pause_actor": self._pause_actor,
                 "pause_source": self._pause_source,
+                "pause_reason": self._pause_reason,
                 "pause_at": self._paused_at,
                 "client": client,
                 "override": (
@@ -2760,27 +3632,34 @@ class FactoryScheduler:
     ) -> bool:
         """Resume scheduling; ``True`` when this call changed the state.
 
-        Lifting an attributed pause consumes a one-time intent a human minted in
-        an interactive surface, and the intent's record names the actor: the
-        request body can never assert a human identity.
+        A non-interactive actor may self-release only the pause it wrote itself
+        with the same actor and reason; a human-attributed or unattributed pause
+        consumes a one-time intent a human minted in an interactive surface, and
+        the intent's record names the actor: the request body can never assert a
+        human identity.
         """
         actor, source = request_identity(actor, source, default_source="unspecified")
+        consuming_actor = actor
         client_record = normalize_client(client)
         missing = self.missing_stage_handlers
         if missing:
             raise SchedulerNotReadyError(
                 "cannot resume scheduling; missing stage handlers: " + ", ".join(missing)
             )
-        # The deploy command is the one non-interactive caller: it may lift only
-        # the pause it wrote itself (`autofactory-deploy`), never a human's pause.
-        self_resume = (
-            actor_base(actor) == DEPLOY_ACTOR
-            and actor_base(self._pause_actor) == DEPLOY_ACTOR
+        # The deploy command and a worker may lift only the pause they wrote
+        # themselves; a human's or an unattributed pause needs a minted intent.
+        self_release = self._paused and self._may_self_release(
+            actor=actor, reason=reason
         )
+        grant_record: dict[str, Any] | None = None
         token = str(intent or "").strip()
-        if token or (self._paused and self._pause_actor and not self_resume):
+        if token or (self._paused and self._pause_actor and not self_release):
             record, intent_state = self._db.consume_resume_intent(token)
             if record is None:
+                refused_code = {
+                    "expired": "scheduler.resume_refused_intent_expired",
+                    "used": "scheduler.resume_refused_intent_used",
+                }.get(intent_state, "scheduler.resume_refused_missing_intent")
                 self._refuse_resume(
                     actor=actor,
                     source=source,
@@ -2794,16 +3673,25 @@ class FactoryScheduler:
                         f"scheduler resume` in a terminal); the intent is {intent_state}. "
                         f"The pause was set by {self._pause_actor or 'unknown'} from "
                         f"{self._pause_source or 'unknown source'} at "
-                        f"{self._paused_at or 'unknown'}. A worker may pause the "
-                        "factory but only a human may resume it."
+                        f"{self._paused_at or 'unknown'} with reason "
+                        f"{self._pause_reason or 'unknown'}. A non-interactive actor "
+                        "may lift only a pause it set itself with the same actor and "
+                        "reason; a human-attributed or unattributed pause needs a "
+                        "minted intent. A worker may pause the factory but only a "
+                        "human may resume a human's pause."
                     ),
+                    code=refused_code,
                 )
+            grant_record = record
             actor = str(record["actor"] or "unknown")
             source = str(record["source"] or source)
+        pause_actor = self._pause_actor
+        pause_reason = self._pause_reason
         changed = self._paused
         self._paused = False
         self._pause_actor = ""
         self._pause_source = ""
+        self._pause_reason = ""
         self._paused_at = ""
         at = utc_now_iso()
         self._last_change = {
@@ -2823,6 +3711,13 @@ class FactoryScheduler:
                 "changed": changed,
                 "source": source,
                 "reason": reason,
+                "self_release": bool(self_release),
+                "pause_actor": pause_actor,
+                "pause_reason": pause_reason,
+                "consuming_actor": consuming_actor,
+                "grant_id": (grant_record or {}).get("grant_id", ""),
+                "grant_actor": (grant_record or {}).get("actor", ""),
+                "instruction": (grant_record or {}).get("instruction", ""),
                 "client": client_record,
             },
         )
@@ -2959,6 +3854,7 @@ class FactoryScheduler:
                 item_id=item.id,
                 holder_item_id=item.id,
                 actor="scheduler",
+                origin=ORIGIN_AGENT,
             )
         except Exception as exc:  # noqa: BLE001 - the item waits with its own reason
             self._record_exclusive_wait(item, None, str(exc)[:300])
@@ -2973,10 +3869,8 @@ class FactoryScheduler:
         ):
             if item.stage is not Stage.VERIFYING or self._support_block_reason(item):
                 continue
-            if is_merge_repair(item):
-                target = _repair_pr_number(item)
-                if target and self._closed_pr_states.get(target) in {"CLOSED", "MERGED"}:
-                    continue
+            if is_merge_repair(item) and _repair_closed_state(item, self._closed_pr_states):
+                continue
             self._exclusive_window(item)
 
     def _record_exclusive_wait(
@@ -3033,6 +3927,30 @@ class FactoryScheduler:
             skipped[item.id] = f"{prefix}:{item.stage.value}"
             return False
 
+        # A repeated deferral is a wait, not item history: hold the run for the
+        # cooldown instead of re-dispatching it every tick. The same fingerprint
+        # bumps the deferral counter only; the item keeps its version.
+        deferral = self._db.get_deferral(item.id)
+        if deferral is not None:
+            if deferral.stage != item.stage.value:
+                self._db.clear_deferral(item.id)
+            elif self._deferral_cooldown_s > 0:
+                now = self._clock()
+                if (
+                    deferral.blockers == self._db.active_blocker_nodes(now=now)
+                    and now - deferral.last_attempt_at < self._deferral_cooldown_s
+                ):
+                    self._db.note_deferral(
+                        item.id,
+                        item.stage.value,
+                        deferral.reason,
+                        deferral.blockers,
+                        now=now,
+                        attempt=False,
+                    )
+                    skipped[item.id] = f"deferred:{deferral.reason}"
+                    return False
+
         if kind is Track.SUPPORT:
             blocked = self._support_block_reason(item)
             if blocked:
@@ -3046,9 +3964,8 @@ class FactoryScheduler:
             # the fresh row so the queued -> running transition is not refused.
             item = self._db.get_item(item.id) or item
             if is_merge_repair(item):
-                target = _repair_pr_number(item)
-                state = self._closed_pr_states.get(target) if target else None
-                if state in {"CLOSED", "MERGED"}:
+                state = _repair_closed_state(item, self._closed_pr_states)
+                if state:
                     skipped[item.id] = f"repair_target_{state.lower()}"
                     return False
 
@@ -3126,13 +4043,17 @@ class FactoryScheduler:
         if item.kind is ItemKind.MERGE_PR:
             # The merge lane: its own slot, exempt from the support track,
             # stage caps and the global total (a merge is not a stage turn).
-            if merge_active >= self._merge_lane_cap:
+            # None is unlimited; a positive integer caps.
+            cap = limits.merge_lane_cap
+            if cap is not None and merge_active >= cap:
                 return "at_merge_lane_limit"
             return ""
         if is_merge_repair(item):
             # Repairs have their own live lever; they consume no support track or
-            # stage cap, and the overall cap is checked by the caller.
-            if repair_active >= limits.merge_repair:
+            # stage cap, and the overall cap is checked by the caller. A null cap
+            # is unlimited; 0 still stops starts.
+            cap = limits.merge_repair
+            if cap is not None and repair_active >= cap:
                 return "at_repair_limit"
             return ""
         if budget:
@@ -3169,7 +4090,7 @@ class FactoryScheduler:
         self._resolve_gates_pass(budget)
         # A re-pin card becomes executable work the same way a gate decision
         # does: no launch is spent, so it runs ahead of the pause fence below.
-        self._repin_ingest_pass()
+        self._repin_ingest_pass(budget)
         if self._paused:
             self._last_skipped = {}
             return SchedulerTickReport(paused=True)

@@ -18,9 +18,11 @@ from autofactory.autonomy import (
     RISK_LEVELS,
     AutonomyError,
     AutonomyStore,
+    GatePolicySnapshot,
     decision_class,
     default_decision_classes,
     gate_decision,
+    overview,
     parse_autonomy,
     resolve_owner_gates,
 )
@@ -677,7 +679,7 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(report["skipped"], [])
         self.assertIs(self.db.get_gate(deferred.id).status, GateStatus.DEFERRED)
         self.assertIs(self.db.get_gate(stamped_gate.id).status, GateStatus.PENDING)
-        self.assertIs(self.db.get_gate(support_gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_gate(support_gate.id).status, GateStatus.REJECTED)
         self.assertIs(self.db.get_gate(crash_gate.id).status, GateStatus.PENDING)
 
     def test_discovery_candidates_and_deferred_owner_gates_are_untouched(self) -> None:
@@ -1406,23 +1408,16 @@ class StructuralChangeDecisionTests(unittest.TestCase):
         self.assertFalse(DECISION_CLASSES["structural_change"]["default"])
         self.assertEqual(decision_class(self._gate()), "structural_change")
 
-    def test_a_class_post_flips_it_with_a_separate_reviewer(self) -> None:
-        store = AutonomyStore(self.path, reviewer_model_distinct=True)
+    def test_a_class_post_flips_it(self) -> None:
+        store = AutonomyStore(self.path)
         classes = store.update_class("structural_change", True)
         self.assertTrue(classes["structural_change"])
 
-    def test_enabling_without_a_separate_reviewer_is_refused_at_write_time(self) -> None:
-        store = AutonomyStore(self.path, reviewer_model_distinct=False)
-        with self.assertRaises(AutonomyError):
-            store.update_class("structural_change", True)
-        self.assertFalse(self.path.exists())
-
-    def test_same_model_review_cannot_be_auto_approved(self) -> None:
-        decision, _extra, reason = gate_decision(
+    def test_same_model_review_from_a_separate_session_is_executable(self) -> None:
+        decision, _extra, _reason = gate_decision(
             self._gate(review_model="@task", resolver_model="@task")
         )
-        self.assertIsNone(decision)
-        self.assertIn("separate reviewer", reason)
+        self.assertIs(decision, GateStatus.APPROVED)
 
     def test_agreeing_review_by_a_separate_model_is_executable(self) -> None:
         decision, _extra, _reason = gate_decision(self._gate())
@@ -1433,6 +1428,233 @@ class StructuralChangeDecisionTests(unittest.TestCase):
         gate.details["force_owner"] = True
         decision, _extra, _reason = gate_decision(gate)
         self.assertIsNone(decision)
+
+
+class CreationTimeBypassTests(unittest.TestCase):
+    """An enabled class decides the gate before it is written; a disabled one does not."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.path = Path(self._td.name) / "gate-autonomy.json"
+        self.store = AutonomyStore(self.path)
+        self.db.gate_creation_policy = lambda: GatePolicySnapshot(
+            self.store.resolve(), self.store.resolve_classes(), None
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _item(self, stage: Stage, status: ItemStatus = ItemStatus.RUNNING):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Bypass card",
+            stage=stage,
+            status=status,
+            track=Track.PRODUCTION,
+        )
+
+    def _events(self, item_id: str) -> list:
+        return self.db.list_recent_events(entity_type="item", entity_id=item_id)
+
+    def test_enabled_class_writes_no_gate_and_advances_in_the_same_call(self) -> None:
+        item = self._item(Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(
+            item.id, GateType.POST_FIT, "fit ok", details={"fit": "yes"}, pause_item=True
+        )
+        self.assertIsNone(gate)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        row = self.db.get_item(item.id)
+        self.assertIs(row.stage, Stage.PRE_PRODUCTION)
+        self.assertIs(row.status, ItemStatus.QUEUED)
+        auto = [e for e in self._events(item.id) if e.event_type == "autonomy.auto_approved"]
+        self.assertEqual(len(auto), 1)
+        payload = auto[0].payload
+        self.assertEqual(payload["class"], "post_fit")
+        self.assertEqual(payload["gate_type"], "post_fit")
+        self.assertEqual(payload["decision"], "approved")
+        self.assertEqual(payload["evidence"]["fit"], "yes")
+        self.assertTrue(payload["at"])
+
+    def test_disabled_class_is_the_pending_gate_path_unchanged(self) -> None:
+        self.store.update_class("post_fit", False)
+        item = self._item(Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(
+            item.id, GateType.POST_FIT, "fit ok", details={}, pause_item=True
+        )
+        self.assertIsNotNone(gate)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        gate_events = [
+            e.event_type
+            for e in self.db.list_recent_events(
+                entity_type="gate", entity_id=gate.id
+            )
+        ]
+        self.assertEqual(gate_events, ["gate.opened"])
+        self.assertFalse(
+            [e for e in self._events(item.id) if e.event_type == "autonomy.auto_approved"]
+        )
+        # The class stays off: the resolver leaves the gate for the owner.
+        self.assertEqual(
+            resolve_owner_gates(
+                self.db, self.store.resolve(), self.store.resolve_classes()
+            )["resolved"],
+            [],
+        )
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        # Toggled on, the same resolver pass drains the pre-existing gate.
+        self.store.update_class("post_fit", True)
+        report = resolve_owner_gates(
+            self.db, self.store.resolve(), self.store.resolve_classes()
+        )
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        self.assertIs(self.db.get_item(item.id).stage, Stage.PRE_PRODUCTION)
+
+    def test_ship_or_retire_bypass_carries_its_recommendation(self) -> None:
+        item = self._item(Stage.INCLUSION_ASSESSMENT)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship it",
+            details={"recommendation": "ship"},
+            pause_item=True,
+        )
+        self.assertIsNone(gate)
+        row = self.db.get_item(item.id)
+        self.assertIs(row.stage, Stage.INCLUSION_ASSESSMENT)
+        self.assertIs(row.status, ItemStatus.QUEUED)
+        auto = [
+            e
+            for e in self._events(item.id)
+            if e.event_type == "autonomy.auto_approved"
+        ][-1]
+        self.assertEqual(auto.payload["class"], "ship_or_retire")
+        self.assertEqual(auto.payload["recommendation"], "ship")
+
+    def test_insufficient_repin_evidence_refuses_with_its_code(self) -> None:
+        self.store.update_class("repin", True)
+        item = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="pin drift",
+            recipe_path="recipes/3d/arm.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship the pin",
+            details={"recommendation": "ship"},
+            pause_item=True,
+        )
+        self.assertIsNotNone(gate)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        skipped = [
+            e.payload["reason"]
+            for e in self.db.list_recent_events(
+                entity_type="gate", entity_id=gate.id
+            )
+            if e.event_type == "gate.auto_resolve_skipped"
+        ]
+        self.assertEqual(len(skipped), 1)
+        self.assertTrue(skipped[0].startswith("no_trigger"), skipped[0])
+
+    def test_second_racing_call_neither_readvances_nor_duplicates(self) -> None:
+        item = self._item(Stage.FIT_ASSESSMENT)
+        self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", details={}, pause_item=True)
+        self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", details={}, pause_item=True)
+        row = self.db.get_item(item.id)
+        self.assertIs(row.stage, Stage.PRE_PRODUCTION)
+        self.assertIs(row.status, ItemStatus.QUEUED)
+        auto = [
+            e for e in self._events(item.id) if e.event_type == "autonomy.auto_approved"
+        ]
+        self.assertEqual(len(auto), 1)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
+    def test_deferred_approval_applies_when_the_last_gate_clears(self) -> None:
+        item = self._item(Stage.FIT_ASSESSMENT)
+        licence = self.db.open_gate(
+            item.id,
+            GateType.LICENSE_UNLOCK,
+            "accept terms",
+            details={"license_status": "gated"},
+            pause_item=True,
+        )
+        self.assertIsNotNone(licence)
+        self.assertIsNone(
+            self.db.open_gate(
+                item.id, GateType.POST_FIT, "fit ok", details={}, pause_item=True
+            )
+        )
+        held = self.db.get_item(item.id)
+        self.assertIs(held.status, ItemStatus.AWAITING_APPROVAL)
+        self.assertIs(held.stage, Stage.FIT_ASSESSMENT)
+        self.db.resolve_gate(
+            licence.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            note="ok",
+            next_item_stage=None,
+            next_item_status=ItemStatus.QUEUED,
+        )
+        moved = self.db.get_item(item.id)
+        self.assertIs(moved.stage, Stage.PRE_PRODUCTION)
+        self.assertIs(moved.status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_gates(item_id=item.id, status=GateStatus.PENDING), [])
+
+    def test_autonomy_overview_counts_todays_bypasses(self) -> None:
+        item = self._item(Stage.FIT_ASSESSMENT)
+        self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", details={}, pause_item=True)
+        view = overview(self.store, self.db)
+        self.assertEqual(view["bypasses_today"], 1)
+        rows = {row["name"]: row for row in view["rows"] if row["kind"] == "class"}
+        self.assertEqual(rows["post_fit"]["bypassed_today"], 1)
+
+
+class SupersedeClassTests(unittest.TestCase):
+    """The supersede class is off by default and owns a gate that removes a recipe."""
+
+    def test_default_is_off_and_turnable_on(self) -> None:
+        self.assertFalse(default_decision_classes()["supersede"])
+        self.assertFalse(DECISION_CLASSES["supersede"]["default"])
+        self.assertTrue(DECISION_CLASSES["supersede"]["executable"])
+        with tempfile.TemporaryDirectory() as td:
+            store = AutonomyStore(Path(td) / "gate-autonomy.json")
+            self.assertTrue(store.update_class("supersede", True)["supersede"])
+
+    def test_a_supersede_gate_resolves_to_its_own_class(self) -> None:
+        details = {
+            "existing_recipe": "recipes/ds4/deepseek-v4.1-flash-1017.yaml",
+            "served_model_name": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "change": "vllm/nvfp4 -> sglang/fp8",
+        }
+        self.assertEqual(
+            decision_class({"gate_type": "ship_or_retire", "details": details}), "supersede"
+        )
+        self.assertEqual(
+            decision_class(
+                {"gate_type": "ship_or_retire", "details": {"boundary": "supersede"}}
+            ),
+            "supersede",
+        )
+        # A plain ship card that merely names an existing recipe is not a supersede.
+        self.assertEqual(
+            decision_class(
+                {
+                    "gate_type": "ship_or_retire",
+                    "details": {
+                        "existing_recipe": "recipes/ds4/old.yaml",
+                        "recommendation": "ship",
+                    },
+                }
+            ),
+            "ship_or_retire",
+        )
 
 
 if __name__ == "__main__":

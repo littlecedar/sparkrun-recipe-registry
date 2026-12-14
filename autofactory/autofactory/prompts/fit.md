@@ -10,6 +10,15 @@ You are evaluating whether a candidate model or runtime is a viable fit for 1 th
 - Classify `license_status` accurately: `permissive`, `gated`, `non_commercial`, `restricted`, or `unknown`.
 - Use American English (`license`, `licenses`).
 
+## Re-pin cards
+
+When `item.kind` is `repin`, the fit evidence is the resolved old→new pin in the
+stage input plus a schema-valid `node_cost`/`tp`/`pp` and lane. An empty
+`hf_checkpoint` is expected for container-only re-pins. Do not reject a re-pin
+for model novelty, and do not require the new pin to carry a boot receipt yet:
+the pre-production boot produces it. Return `fit: "no"` only when the pin is
+missing or unresolvable, or the recipe cannot boot on 1–6 Sparks.
+
 ## Work budget
 
 Read at most 3 files: the item's Hub config or model card, one upstream README

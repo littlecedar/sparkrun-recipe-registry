@@ -48,6 +48,7 @@ from .fleet import (
     check_port_conflicts,
     extract_task_id,
     pinned_sparkrun_env_prefix,
+    probe_dir_holders,
     reap_and_verify,
     reconcile_dead_claims,
     stop_detached_launcher,
@@ -55,7 +56,9 @@ from .fleet import (
 )
 from .guardrails import GuardrailError, GuardrailProof, prove_waiver
 from .leases import LeaseManager, StaleLeaseReapReport, is_memory_risky_shape
-from .models import AutofactoryError
+from .models import AutofactoryError, utc_now_iso
+from .benchmarks.receipts import write_receipt_json
+from .registrysync import ensure_current, head_target
 from .ssh import (
     SSHTransport,
     remote_shell_path,
@@ -109,6 +112,9 @@ class RecipeMeta:
     min_nodes: int = 1
     max_num_seqs: int | None = None
     mods: tuple[str, ...] = ()
+    served_model_name: str = ""
+    command: str = ""
+    env: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -170,9 +176,19 @@ def _post_json(url: str, body: dict[str, Any], *, timeout: float = 3.0) -> dict[
 class LogSubscription:
     """Subscribes to a logging-daemon channel; never stops a task itself."""
 
-    def __init__(self, logs_url: str, body: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        logs_url: str,
+        body: dict[str, Any],
+        *,
+        max_create_attempts: int = 3,
+        wait_fn: Callable[[float], bool] | None = None,
+    ) -> None:
         self.logs_url = logs_url.rstrip("/")
         self.body = dict(body)
+        self.failure = ""
+        self._max_create_attempts = max(1, max_create_attempts)
+        self._wait = wait_fn
         self.fatal = threading.Event()
         self.fatal_line = ""
         self.fatal_source = ""
@@ -251,8 +267,12 @@ class LogSubscription:
             self._revoke()
 
     def _follow(self) -> None:
+        wait = self._wait or self._stop.wait
         backoff = 1.0
+        create_failures = 0
         while not self._stop.is_set():
+            created = False
+            error: Exception | None = None
             try:
                 try:
                     info = _post_json(self.logs_url + "/channels", self.body)
@@ -261,7 +281,12 @@ class LogSubscription:
                     logger.warning(
                         "log channel create failed: HTTP %s %s", exc.code, body.strip()
                     )
-                    raise
+                    raise RuntimeError(f"HTTP {exc.code} {body.strip()}") from exc
+                created = True
+                # A transient daemon hiccup that later recovers is not a missing
+                # log; only a run that never got a channel records one.
+                create_failures = 0
+                self.failure = ""
                 self._channel = str(info.get("channel") or "")
                 url = str(info.get("ws_url") or "")
                 key = str(info.get("key") or "")
@@ -284,11 +309,26 @@ class LogSubscription:
                     except TimeoutError:
                         pass
                 backoff = 1.0
-            except Exception:  # noqa: BLE001 - daemon down/restarted: retry with backoff
+            except Exception as exc:  # noqa: BLE001 - daemon down/restarted: retry with backoff
+                error = exc
                 if self._stop.is_set():
                     return
                 logger.debug("log subscription reconnect", exc_info=True)
-            if self._stop.wait(backoff):
+            if not created:
+                # A channel that cannot be created never will be for this run:
+                # give up after a few attempts instead of warning every backoff
+                # tick for the whole boot. The run itself proceeds unlogged.
+                create_failures += 1
+                if not self.failure:
+                    self.failure = str(error) or type(error).__name__
+                if create_failures >= self._max_create_attempts:
+                    logger.warning(
+                        "log channel create abandoned after %d attempts; run continues without live logs: %s",
+                        create_failures,
+                        self.failure,
+                    )
+                    return
+            if wait(backoff):
                 return
             backoff = min(10.0, backoff * 2.0)
 
@@ -339,6 +379,7 @@ class ExecutionResult:
     endpoint: str = ""
     watchdog: WatchdogResult | None = None
     oom_verdict: str = "unknown"  # "clean" | "earlyoom-terminated" | "cgroup-oom" | "unknown"
+    oom_note: str = ""  # why ``unknown`` was reached (executor attribution note)
     reap_result: ReapResult | None = None
     teardown_clean: bool = False
     stage_cleaned: bool = False
@@ -350,6 +391,13 @@ class ExecutionResult:
     teardown_errors: tuple[str, ...] = ()
     fatal_line: str = ""
     fatal_source: str = ""
+    log_channel_error: str = ""
+
+    def teardown_record(self) -> dict[str, Any]:
+        """The before/after teardown evidence a stage run writes into ``output``."""
+        if self.reap_result is not None:
+            return self.reap_result.to_dict()
+        return {"clean": self.teardown_clean, "task_id": self.task_id}
 
 
 @dataclass(frozen=True)
@@ -404,6 +452,12 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
     min_nodes = 1
     max_num_seqs: int | None = None
     mods: list[str] = []
+    served_model_name = ""
+    command = ""
+    env: dict[str, str] = {}
+    env_pending = ""
+    env_indent = 0
+    _BLOCK = {"", ">", ">-", "|", "|-", ">+", "|+"}
 
     section: str | None = None
     for raw_line in yaml_text.splitlines():
@@ -414,6 +468,7 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
 
         if indent == 0:
             section = None
+            env_pending = ""
             key, sep, rest = stripped.partition(":")
             if not sep:
                 continue
@@ -436,6 +491,34 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
                         item = _unquote_yaml_scalar(part)
                         if item:
                             mods.append(item)
+            elif k == "env":
+                section = "env"
+                env_indent = 0
+            elif k == "command":
+                section = "command"
+                if val not in _BLOCK:
+                    command = val
+            continue
+
+        # `command: >` and `KEY: >-` are folded into one space-joined line: the
+        # argv check compares what sparkrun would pass, not the YAML layout.
+        if section == "command":
+            command = f"{command} {stripped}".strip()
+            continue
+        if section == "env":
+            key, sep, rest = stripped.partition(":")
+            if sep and (env_indent == 0 or indent <= env_indent):
+                env_indent = indent
+                k = key.strip()
+                val = _unquote_yaml_scalar(rest)
+                if val in _BLOCK:
+                    env_pending = k
+                    env.setdefault(k, "")
+                else:
+                    env_pending = ""
+                    env[k] = val
+            elif env_pending:
+                env[env_pending] = f"{env[env_pending]} {stripped}".strip()
             continue
 
         if section == "defaults":
@@ -446,6 +529,8 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
             val = _unquote_yaml_scalar(rest)
             if k == "port" and val.isdigit():
                 port = int(val)
+            elif k == "served_model_name":
+                served_model_name = val
             elif k == "parallel" and val.isdigit():
                 # llama.cpp grants slots with `parallel`; vLLM's `max_num_seqs`
                 # is a serving cap recorded separately, not a launch grant.
@@ -473,7 +558,75 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
         min_nodes=min_nodes,
         max_num_seqs=max_num_seqs,
         mods=tuple(mods),
+        served_model_name=served_model_name,
+        command=command,
+        env=tuple(env.items()),
     )
+
+
+def rendered_argv(meta: RecipeMeta) -> dict[str, Any]:
+    """The container command and env the recipe declares, its placeholders resolved."""
+    values = {
+        "model": meta.model,
+        "model_revision": meta.model_revision,
+        "served_model_name": meta.served_model_name,
+        "port": str(meta.port),
+    }
+    command = meta.command
+    for key, value in values.items():
+        command = command.replace("{" + key + "}", value)
+    return {"command": command, "env": dict(meta.env)}
+
+
+def apply_launch_overrides(
+    argv: dict[str, Any], sparkrun_opts: tuple[str, ...]
+) -> dict[str, Any]:
+    """The argv a run actually launches: the recipe render plus ``-o`` overrides."""
+    launched = {
+        "command": str(argv.get("command") or ""),
+        "env": dict(argv.get("env") or {}),
+    }
+    for index, token in enumerate(sparkrun_opts):
+        candidate = ""
+        if token in {"-o", "--option"} and index + 1 < len(sparkrun_opts):
+            candidate = sparkrun_opts[index + 1]
+        elif token.startswith("env.") or token.startswith("port="):
+            candidate = token
+        key, sep, value = candidate.partition("=")
+        if not sep:
+            continue
+        if key.startswith("env."):
+            launched["env"][key[len("env.") :]] = value
+        elif key == "port":
+            launched["command"] = re.sub(r"--port \S+", f"--port {value}", launched["command"])
+    return launched
+
+
+def argv_differences(launched: dict[str, Any], declared: dict[str, Any]) -> list[str]:
+    """Keys whose launched value differs from the recipe's declaration."""
+    launched_env = launched.get("env") or {}
+    declared_env = declared.get("env") or {}
+    out = [
+        f"env.{key}"
+        for key in sorted(set(launched_env) | set(declared_env))
+        if launched_env.get(key) != declared_env.get(key)
+    ]
+    if str(launched.get("command") or "") != str(declared.get("command") or ""):
+        out.append("command")
+    return out
+
+
+def argv_disagreement(launched: dict[str, Any], declared: dict[str, Any]) -> str:
+    """Why a rendered argv names a flag the recipe does not declare; ``""`` when it agrees."""
+    declared_env = declared.get("env") or {}
+    unknown = [
+        key[len("env.") :]
+        for key in argv_differences(launched, declared)
+        if key.startswith("env.") and key[len("env.") :] not in declared_env
+    ]
+    if not unknown:
+        return ""
+    return f"rendered argv names env keys the recipe does not declare: {', '.join(unknown)}"
 
 
 def rewrite_staged_recipe_shared_mods(
@@ -641,12 +794,17 @@ def attribute_oom_verdict(
     launch_log_text: str,
     produced_artifact: bool,
     earlyoom_detected: bool = False,
-) -> str:
-    """Attribute ``oom_verdict`` from earlyoom evidence, Docker ``oom``/``die`` captures, and launch log."""
+) -> tuple[str, str]:
+    """Attribute ``oom_verdict`` and a note recording why ``unknown`` was reached."""
     if earlyoom_detected or (
         watchdog_result is not None and watchdog_result.oom_verdict == "earlyoom-terminated"
     ):
-        return "earlyoom-terminated"
+        note = "earlyoom termination evidence recorded on the boot"
+        for line in launch_log_text.splitlines():
+            if "earlyoom" in line.lower():
+                note = f"earlyoom line: {line.strip()[:200]}"
+                break
+        return "earlyoom-terminated", note
 
     oom_hits: list[str] = []
     die_codes: set[int] = set()
@@ -663,12 +821,12 @@ def attribute_oom_verdict(
         die_codes.add(int(match.group(1)))
 
     if oom_hits and not produced_artifact:
-        return "cgroup-oom"
+        return "cgroup-oom", f"docker oom capture: {', '.join(sorted(oom_hits))}"
     if not produced_artifact:
-        return "unknown"
+        return "unknown", "boot produced no artifact, so OOM attribution is unavailable"
     if 137 in die_codes or 143 in die_codes:
-        return "unknown"
-    return "clean"
+        return "unknown", "rank exited 137/143 with an artifact; OOM vs external SIGKILL is ambiguous"
+    return "clean", ""
 
 
 def _failure_detail_with_launch_tail(detail: str, launch_log_text: str) -> str:
@@ -832,23 +990,26 @@ class ArmExecutor:
                 f"{upload_res.transport_error or upload_res.stderr.strip()}"
             )
 
-        # Refresh head's registry cache when already-merged shared mods are referenced.
+        # Keep the head's registry clone current when already-merged shared mods
+        # are referenced. One policy owns the clone: behind is fast-forwarded,
+        # current is in_sync, and dirty or diverged refuses the staging so no
+        # boot launches stale shared content.
         if uses_merged:
-            env_prefix = pinned_sparkrun_env_prefix(self._fleet_config)
-            upd_cmd = (
-                f"{env_prefix}; {shlex.quote(self._sparkrun_bin)} registry update "
-                f"{shlex.quote(request.registry_name)}"
+            target = head_target(
+                self._fleet_config,
+                request.registry_name,
+                self._transport,
+                sparkrun_bin=self._sparkrun_bin,
             )
-            assert_no_head_repo_reference(upd_cmd)
-            upd_res = self._transport.run_head(upd_cmd, timeout=90.0)
-            if not upd_res.ok:
+            fact = ensure_current(target)
+            if fact["outcome"] not in {"ok", "in_sync"}:
                 try:
                     self._cleanup_remote_stage_dir(remote_stage_dir)
                 except Exception:
                     pass
                 raise StagingError(
-                    f"sparkrun registry update {request.registry_name} failed on head: "
-                    f"{upd_res.transport_error or upd_res.stderr.strip() or upd_res.stdout.strip()}"
+                    f"registry clone {fact['path'] or request.registry_name} on head "
+                    f"is not current: {fact['outcome']} {fact['detail']}".strip()
                 )
 
         remote_recipe_path = f"{remote_stage_dir}/{recipe_posix.as_posix()}"
@@ -1195,7 +1356,6 @@ class ArmExecutor:
                 dead,
                 seen_alive=seen_alive,
                 fatal=fatal,
-                container_up=alive,
             )
             if verdict != "dead" and not should_stop(verdict, 0.0, 0.0):
                 return False
@@ -1251,6 +1411,7 @@ class ArmExecutor:
         preflight: PreflightResult | None = None
         task_id = ""
         endpoint = ""
+        effective_port: int | None = None
         watchdog_res: WatchdogResult | None = None
         callback_result: Any = None
         reap_res: ReapResult | None = None
@@ -1278,6 +1439,24 @@ class ArmExecutor:
             """Internal control-flow signal so every exit path builds result after finally."""
 
         try:
+            # The rendered argv is on disk before any container starts, so a
+            # wrong flag is visible without a boot; an undeclared env key refuses
+            # the run here, inside the try, so its staged bundle is still cleaned.
+            declared = rendered_argv(bundle.recipe_meta)
+            launched = apply_launch_overrides(declared, request.sparkrun_opts)
+            disagreement = argv_disagreement(launched, declared)
+            write_receipt_json(
+                request.local_receipt_dir,
+                {
+                    "run_id": request.run_id,
+                    "rendered_argv": launched,
+                    "argv_differences": argv_differences(launched, declared),
+                    "failure_class": "staging" if disagreement else "",
+                    "written_at": utc_now_iso(),
+                },
+            )
+            if disagreement:
+                raise StagingError(disagreement)
             if request.logs_url:
                 try:
                     streamer = LogSubscription(
@@ -1709,7 +1888,7 @@ class ArmExecutor:
                     harvest_errors.append(msg)
                     teardown_errors.append(msg)
 
-            # 4. Guaranteed scoped all-rank teardown + verifying re-probe whenever launch was attempted.
+            # 4. Guaranteed scoped all-rank teardown + verified re-probe whenever launch was attempted.
             if launcher_started or task_id:
                 try:
                     reap_res = reap_and_verify(
@@ -1719,6 +1898,8 @@ class ArmExecutor:
                         task_id=task_id or None,
                         sparkrun_bin=self._sparkrun_bin,
                         reconcile_claims=True,
+                        port=effective_port,
+                        sleep_fn=self._sleep,
                     )
                     if (
                         reap_res.claim_reconciliation is not None
@@ -1739,6 +1920,17 @@ class ArmExecutor:
                             teardown_errors.append(
                                 f"sparkrun-stop({sr.task_id}): rc={sr.returncode} {sr.detail}"
                             )
+                    for node_id, name in reap_res.survivors:
+                        teardown_errors.append(f"survivor({node_id}): {name}")
+                    for conflict in reap_res.port_conflicts:
+                        teardown_errors.append(
+                            f"port({conflict.node_id}:{conflict.port}): "
+                            f"{conflict.holder_kind} {conflict.detail}"
+                        )
+                    for node_id in reap_res.unprobeable_nodes:
+                        teardown_errors.append(
+                            f"unprobeable({node_id}): teardown could not be verified"
+                        )
                     teardown_clean = bool(reap_res.clean and launcher_stopped)
                 except Exception as exc:
                     teardown_clean = False
@@ -1746,15 +1938,29 @@ class ArmExecutor:
             else:
                 teardown_clean = True
 
-            # 5. Always remove remote per-run staging directory on head `.30`.
+            # 5. Always remove remote per-run staging directory on head `.30`, then
+            # prove no same-user process still sits in it.
             try:
                 stage_cleaned = self._cleanup_remote_stage_dir(bundle.remote_stage_dir)
                 if not stage_cleaned:
                     teardown_errors.append(
                         f"stage-cleanup: failed to remove {bundle.remote_stage_dir}"
                     )
+                    teardown_clean = False
+                holders = probe_dir_holders(bundle.remote_stage_dir, self._transport)
+                if holders is None:
+                    teardown_errors.append(
+                        f"stage-holder-probe: unverified for {bundle.remote_stage_dir}"
+                    )
+                    teardown_clean = False
+                elif holders:
+                    teardown_errors.append(
+                        "stage-holders: " + "; ".join(holders)
+                    )
+                    teardown_clean = False
             except Exception as exc:
                 stage_cleaned = False
+                teardown_clean = False
                 teardown_errors.append(f"stage-cleanup: {type(exc).__name__}: {exc}")
 
         launch_log_path = request.local_receipt_dir / "remote-stage" / "launch.log"
@@ -1763,7 +1969,7 @@ class ArmExecutor:
             if launch_log_path.is_file()
             else ""
         )
-        oom_verdict = attribute_oom_verdict(
+        oom_verdict, oom_note = attribute_oom_verdict(
             watchdog_result=watchdog_res,
             capture_root=request.local_receipt_dir / "exit-capture",
             launch_log_text=launch_log_text,
@@ -1784,6 +1990,7 @@ class ArmExecutor:
             endpoint=endpoint,
             watchdog=watchdog_res,
             oom_verdict=oom_verdict,
+            oom_note=oom_note,
             reap_result=reap_res,
             teardown_clean=teardown_clean,
             stage_cleaned=stage_cleaned,
@@ -1795,6 +2002,7 @@ class ArmExecutor:
             teardown_errors=tuple(teardown_errors),
             fatal_line=fatal_line,
             fatal_source=fatal_source,
+            log_channel_error=streamer.failure if streamer is not None else "",
         )
 
     def sweep_orphaned_stage_dirs(

@@ -19,8 +19,12 @@ Usage:
 
 Keys: q quit · f follow on/off · g top · G bottom · space page down · b page up · r reload index.
 
+An omp stage transcript (JSONL) is rendered event by event with its kind --
+`assistant:`, `thinking:`, `tool:`, `result:`, `error:`, `stderr:`, `usage:`,
+`runner:`, `event:<type>:` -- and filtered with `--kind`, `--no-thinking`,
+`--results`. A plain `run.log` keeps its `stamp [src] text` view.
+
 Exit: 0 ok, 2 bad arguments or no such run, 3 no TTY for the interactive view (use --dump).
-Stdlib only; sparkrun is not imported.
 """
 
 from __future__ import annotations
@@ -36,6 +40,9 @@ import termios
 import time
 import tty
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "autofactory"))
+from autofactory.omp_runner import render_omp_event  # noqa: E402  (repo-local sibling project)
 
 DEFAULT_ROOTS = ("~/.local/share/autofactory/receipts", "~/benchmarks")
 PALETTE = ("36", "33", "32", "35", "34", "96", "93", "92", "95", "94")
@@ -149,16 +156,64 @@ def pick(entries: list[dict], needle: str) -> dict | None:
 
 
 class Reader:
-    """One `run.log`, read from a byte offset, keeping the last *limit* lines."""
+    """One log, read from a byte offset, keeping the last *limit* lines.
 
-    def __init__(self, path: Path, limit: int = 4000) -> None:
+    An omp JSONL stream renders one line per event kind (see ``render_omp_event``);
+    a plain ``run.log`` keeps each line as written. ``kinds`` whitelists kinds and
+    ``skip`` always drops them; both apply to omp events only.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        limit: int = 4000,
+        kinds: set[str] | None = None,
+        skip: set[str] | None = None,
+    ) -> None:
         self.path = path
         self.limit = limit
+        self.kinds = kinds
+        self.skip = skip or set()
         self.lines: list[str] = []
         self.offset = 0
         self.scroll = 0
         self.follow = True
+        self.omp: bool | None = None
+        self.elided_bytes = 0
+        self.dropped_lines = 0
         self._prime()
+
+    def _convert(self, raw_lines: list[str]) -> list[str]:
+        out: list[str] = []
+        for raw in raw_lines:
+            if self.omp is None:
+                self.omp = raw.lstrip().startswith("{")
+            if not self.omp:
+                out.append(raw)
+                continue
+            rendered = render_omp_event(raw)
+            if not rendered:
+                continue
+            out.extend(line for kind, line in rendered if self._wanted(kind))
+        return out
+
+    def _wanted(self, kind: str) -> bool:
+        if kind in self.skip:
+            return False
+        if self.kinds is None:
+            return True
+        return any(kind == k or kind.startswith(k + ":") for k in self.kinds)
+
+    def note(self) -> str:
+        """What the view left out, in numbers, with the full artifact."""
+        parts: list[str] = []
+        if self.elided_bytes:
+            parts.append(f"first {self.elided_bytes} bytes elided")
+        if self.dropped_lines:
+            parts.append(f"{self.dropped_lines} earlier lines elided")
+        if not parts:
+            return ""
+        return f"[viewer] {', '.join(parts)}; full artifact: {self.path}"
 
     def _prime(self) -> None:
         try:
@@ -168,13 +223,16 @@ class Reader:
         start = 0
         if size > 4 * 1024 * 1024:
             start = size - 4 * 1024 * 1024
+            self.elided_bytes = start
         with self.path.open("rb") as handle:
             handle.seek(start)
             blob = handle.read()
         if start:
             blob = blob.split(b"\n", 1)[-1]
         self.offset = size
-        self.lines = [line for line in blob.decode("utf-8", "replace").splitlines() if line]
+        self.lines = self._convert(
+            [line for line in blob.decode("utf-8", "replace").splitlines() if line]
+        )
         self._trim()
 
     def poll(self) -> bool:
@@ -191,7 +249,9 @@ class Reader:
             handle.seek(self.offset)
             blob = handle.read()
         self.offset += len(blob)
-        new = [line for line in blob.decode("utf-8", "replace").splitlines() if line]
+        new = self._convert(
+            [line for line in blob.decode("utf-8", "replace").splitlines() if line]
+        )
         if not new:
             return False
         self.lines.extend(new)
@@ -200,6 +260,7 @@ class Reader:
 
     def _trim(self) -> None:
         if len(self.lines) > self.limit:
+            self.dropped_lines += len(self.lines) - self.limit
             self.lines = self.lines[-self.limit :]
 
     # -- navigation --------------------------------------------------------
@@ -234,6 +295,9 @@ def render(state: dict, width: int, height: int) -> list[str]:
     width = max(20, width)
     rows = max(3, height - 4)
     visible = reader.lines
+    note = getattr(reader, "note", lambda: "")()
+    if note:
+        visible = [note] + visible
     if reader.follow:
         start = max(0, len(visible) - rows)
     else:
@@ -243,13 +307,22 @@ def render(state: dict, width: int, height: int) -> list[str]:
     verdict = state.get("verdict", "?")
     title = f" run-log  {state['receipt'].name}  verdict={verdict}  follow={'on' if reader.follow else 'off'} "
     out.append(f"\x1b[{BOLD};36m{title[:width]:<{width}}\x1b[0m")
+    cap = (
+        f" cap={reader.elided_bytes}B/dropped={reader.dropped_lines}L"
+        if note
+        else ""
+    )
     meta = (
         f" tail={state.get('tail', '?')} node={state.get('node', '?')} "
-        f"serve={state.get('serve', '?')} lines={len(visible)} off={reader.offset}"
+        f"serve={state.get('serve', '?')} lines={len(visible)} off={reader.offset}{cap}"
     )
     out.append(f"\x1b[{DIM}m{meta[:width]:<{width}}\x1b[0m")
     for line in body:
         stamp, src, text = split_line(line)
+        if getattr(reader, "omp", None) and not stamp:
+            head, sep, rest = line.partition(": ")
+            if sep:
+                src, text = head, rest
         code = colour.setdefault(src or "-", PALETTE[len(colour) % len(PALETTE)])
         shown = f"\x1b[{DIM}m{stamp} \x1b[0m\x1b[{code}m[{src or '-'}]\x1b[0m {text}"
         out.append(_clip(shown, width))
@@ -295,35 +368,67 @@ def _clip(shown: str, width: int) -> str:
     return shown[:index] + ("\x1b[0m" if "\x1b[" in shown else "")
 
 
-def dump(receipt: Path, size: str) -> int:
-    width, height = (int(part) for part in size.lower().split("x", 1))
-    reader = Reader(receipt / "run.log")
+def selection(
+    kinds_arg: list[str], no_thinking: bool, results: bool
+) -> tuple[set[str] | None, set[str]]:
+    """(kind whitelist or None for every kind, kinds always skipped) from the flags."""
+    wanted: set[str] | None = None
+    if results:
+        wanted = {"tool", "result", "error"}
+    if kinds_arg:
+        wanted = {k.strip() for part in kinds_arg for k in part.split(",") if k.strip()}
+    return wanted, ({"thinking"} if no_thinking else set())
+
+
+def _reader(
+    receipt: Path,
+    log_path: Path | None,
+    kinds: set[str] | None,
+    skip: set[str],
+) -> Reader:
+    return Reader(log_path or receipt / "run.log", kinds=kinds, skip=skip)
+
+
+def _state(receipt: Path, reader: Reader, colours: dict[str, str]) -> dict:
     entry = index_entry(receipt)
-    lines = render(
-        {
-            "receipt": receipt,
-            "reader": reader,
-            "colours": {},
-            "verdict": entry["verdict"],
-            "tail": entry["tail"],
-            "node": entry["node"],
-            "serve": entry["serve"],
-            "header_age": f"heartbeat {entry['heartbeat'] or 'none'}",
-        },
-        width,
-        height,
-    )
-    print("\n".join(lines))
+    return {
+        "receipt": receipt,
+        "reader": reader,
+        "colours": colours,
+        "verdict": entry["verdict"],
+        "tail": entry["tail"],
+        "node": entry["node"],
+        "serve": entry["serve"],
+        "header_age": f"heartbeat {entry['heartbeat'] or 'none'}",
+    }
+
+
+def dump(
+    receipt: Path,
+    size: str,
+    *,
+    log_path: Path | None = None,
+    kinds: set[str] | None = None,
+    skip: set[str] | None = None,
+) -> int:
+    width, height = (int(part) for part in size.lower().split("x", 1))
+    reader = _reader(receipt, log_path, kinds, skip or set())
+    print("\n".join(render(_state(receipt, reader, {}), width, height)))
     return 0
 
 
-def interactive(receipt: Path) -> int:
+def interactive(
+    receipt: Path,
+    *,
+    log_path: Path | None = None,
+    kinds: set[str] | None = None,
+    skip: set[str] | None = None,
+) -> int:
     if not sys.stdout.isatty():
         sys.stderr.write("no TTY: use --dump WxH for a headless frame\n")
         return 3
-    reader = Reader(receipt / "run.log")
+    reader = _reader(receipt, log_path, kinds, skip or set())
     colours: dict[str, str] = {}
-    entry = index_entry(receipt)
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     tty.setcbreak(fd)
@@ -331,18 +436,8 @@ def interactive(receipt: Path) -> int:
     try:
         while True:
             size = shutil.get_terminal_size((120, 30))
-            entry = index_entry(receipt)
             frame = render(
-                {
-                    "receipt": receipt,
-                    "reader": reader,
-                    "colours": colours,
-                    "verdict": entry["verdict"],
-                    "tail": entry["tail"],
-                    "node": entry["node"],
-                    "serve": entry["serve"],
-                    "header_age": f"heartbeat {entry['heartbeat'] or 'none'}",
-                },
+                _state(receipt, reader, colours),
                 size.columns,
                 size.lines,
             )
@@ -387,14 +482,41 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="index as JSON")
     parser.add_argument("--run", help="open the one run matching this substring")
     parser.add_argument("--receipt", type=Path, help="open this receipt directory")
+    parser.add_argument(
+        "--log", type=Path, help="open this log or omp transcript instead of run.log"
+    )
+    parser.add_argument(
+        "--kind",
+        action="append",
+        default=[],
+        metavar="KINDS",
+        help="show only these event kinds (comma separated, repeatable)",
+    )
+    parser.add_argument("--no-thinking", action="store_true", help="hide thinking events")
+    parser.add_argument(
+        "--results", action="store_true", help="show only tool calls, results and errors"
+    )
     parser.add_argument("--dump", help="render one WxH frame and exit (headless)")
     args = parser.parse_args(argv)
+
+    kinds, skip = selection(args.kind, args.no_thinking, args.results)
+    log_path = args.log.expanduser().resolve() if args.log is not None else None
+    if log_path is not None and not log_path.is_file():
+        parser.error(f"{log_path} is not a file")
+
+    def show(receipt: Path) -> int:
+        if args.dump:
+            return dump(receipt, args.dump, log_path=log_path, kinds=kinds, skip=skip)
+        return interactive(receipt, log_path=log_path, kinds=kinds, skip=skip)
 
     if args.receipt is not None:
         receipt = args.receipt.expanduser().resolve()
         if not receipt.is_dir():
             parser.error(f"{receipt} is not a directory")
-        return dump(receipt, args.dump) if args.dump else interactive(receipt)
+        return show(receipt)
+
+    if log_path is not None:
+        return show(log_path.parent)
 
     entries = build_index(roots(args.root) if args.root else roots([]))
     if args.list or not args.run:
@@ -403,8 +525,7 @@ def main(argv: list[str] | None = None) -> int:
     entry = pick(entries, args.run)
     if entry is None:
         return 2
-    receipt = Path(entry["receipt"])
-    return dump(receipt, args.dump) if args.dump else interactive(receipt)
+    return show(Path(entry["receipt"]))
 
 
 if __name__ == "__main__":

@@ -23,11 +23,21 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from .config import FleetConfig
 from . import repin
+from .gaps import (
+    fence_removal_needs_confirmation,
+    gap_has_future_window,
+    gap_lifts,
+    recipe_ref,
+    validate_gap,
+    validate_workload,
+    window_at,
+)
 from .models import (
+    ORIGINS,
     RESOLVED_GATE_STATUSES,
     TERMINAL_STAGES,
     TRACK_STAGES,
@@ -40,12 +50,17 @@ from .models import (
     Event,
     FenceAction,
     FenceAuditEntry,
+    Gap,
+    GapAuditAction,
+    GapAuditEntry,
+    GapState,
     Gate,
     GateStatus,
     GateType,
     GateViolationError,
     InvalidTransitionError,
     Item,
+    ItemDeferral,
     ItemKind,
     ItemSource,
     ItemStatus,
@@ -75,10 +90,14 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 32
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
+# An operator-intent token proves a human asked for operator lease priority.
+OPERATOR_TOKEN_TTL_S = RESUME_INTENT_TTL_S
+# A delegation grant an operator mints for a later agent consume (12 h default).
+RESUME_GRANT_TTL_S = 43200.0
 MAX_GATE_TIER = 3
 # A live merge renews the queue lock once a minute, so a ten-minute lease is
 # ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
@@ -206,7 +225,8 @@ CREATE TABLE IF NOT EXISTS {table} (
 """
 
 # Single DDL source for the stage_runs table: the v8 migration rebuilds it under
-# a temporary name to widen the stage CHECK to support stages.
+# a temporary name to widen the stage CHECK to support stages, and the same
+# rebuild carries the ``watch`` decision stage and run kind on an older table.
 _STAGE_RUNS_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS {table} (
   id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
@@ -214,10 +234,10 @@ CREATE TABLE IF NOT EXISTS {table} (
   stage TEXT NOT NULL CHECK(stage IN (
     'discovery','fit_assessment','pre_production',
     'performance_assessment','inclusion_assessment',
-    'backlog','researching','authoring','verifying','done','retired')),
+    'backlog','researching','authoring','verifying','done','retired','watch')),
   attempt INTEGER NOT NULL CHECK(attempt >= 1),
   runner_kind TEXT NOT NULL CHECK(runner_kind IN ('omp','ssh_exec','git_pr')),
-  run_kind TEXT NOT NULL DEFAULT 'stage' CHECK(run_kind IN ('stage','triage')),
+  run_kind TEXT NOT NULL DEFAULT 'stage' CHECK(run_kind IN ('stage','triage','watch')),
   status TEXT NOT NULL CHECK(length(trim(status)) > 0),
   started_at TEXT NOT NULL,
   finished_at TEXT NOT NULL DEFAULT '',
@@ -253,6 +273,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     + """;
 CREATE INDEX IF NOT EXISTS idx_items_stage_status ON items(stage, status);
 CREATE INDEX IF NOT EXISTS idx_items_model_repo ON items(model_repo);
+CREATE INDEX IF NOT EXISTS idx_items_delegated_gate
+  ON items(json_extract(spec_json, '$.delegation.source_gate_id'));
 
 CREATE TABLE IF NOT EXISTS dependencies (
   blocker_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -340,6 +362,8 @@ CREATE TABLE IF NOT EXISTS leases (
   node_ids_json TEXT NOT NULL,
   permanent INTEGER NOT NULL DEFAULT 0 CHECK(permanent IN (0,1)),
   workload TEXT NOT NULL DEFAULT '',
+  workload_json TEXT NOT NULL DEFAULT '',
+  pending_cutover_json TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL DEFAULT '',
   window_name TEXT NOT NULL DEFAULT '',
   guardrail_proof_json TEXT NOT NULL DEFAULT '[]',
@@ -348,6 +372,7 @@ CREATE TABLE IF NOT EXISTS leases (
   expires_at REAL,
   released_at TEXT NOT NULL DEFAULT '',
   release_reason TEXT NOT NULL DEFAULT '',
+  origin TEXT NOT NULL DEFAULT 'agent' CHECK(origin IN ('operator','agent')),
   CHECK(
     (purpose = 'fence' AND permanent = 1 AND expires_at IS NULL)
     OR (purpose != 'fence' AND permanent = 0 AND expires_at IS NOT NULL)
@@ -374,7 +399,12 @@ CREATE TABLE IF NOT EXISTS reservations (
   expires_at REAL NOT NULL,
   released_at TEXT NOT NULL DEFAULT '',
   release_reason TEXT NOT NULL DEFAULT '',
-  actor TEXT NOT NULL DEFAULT ''
+  actor TEXT NOT NULL DEFAULT '',
+  origin TEXT NOT NULL DEFAULT 'agent' CHECK(origin IN ('operator','agent')),
+  fence INTEGER NOT NULL DEFAULT 0 CHECK(fence IN (0,1)),
+  workload TEXT NOT NULL DEFAULT '',
+  workload_json TEXT NOT NULL DEFAULT '',
+  blocked_reason TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_reservations_pending
@@ -383,12 +413,14 @@ CREATE INDEX IF NOT EXISTS idx_reservations_pending
 CREATE TABLE IF NOT EXISTS fence_audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts TEXT NOT NULL,
-  action TEXT NOT NULL CHECK(action IN ('fence','unfence')),
+  action TEXT NOT NULL CHECK(action IN ('fence','unfence','edit')),
   actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
   node_ids_json TEXT NOT NULL,
   workload TEXT NOT NULL,
   reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
-  forced INTEGER NOT NULL DEFAULT 0 CHECK(forced IN (0,1))
+  forced INTEGER NOT NULL DEFAULT 0 CHECK(forced IN (0,1)),
+  lease_id TEXT NOT NULL DEFAULT '',
+  detail_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TRIGGER IF NOT EXISTS trg_fence_audit_log_no_update
@@ -403,12 +435,100 @@ BEGIN
   SELECT RAISE(ABORT, 'fence_audit_log is append-only');
 END;
 
+CREATE TABLE IF NOT EXISTS fence_gaps (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  fence_lease_id TEXT NOT NULL REFERENCES leases(id),
+  start_at REAL NOT NULL,
+  end_at REAL NOT NULL,
+  weekdays_json TEXT NOT NULL DEFAULT '[]',
+  recur_start TEXT NOT NULL DEFAULT '',
+  recur_end TEXT NOT NULL DEFAULT '',
+  timezone TEXT NOT NULL DEFAULT '',
+  recur_until REAL,
+  reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+  creator TEXT NOT NULL CHECK(length(trim(creator)) > 0),
+  created_at TEXT NOT NULL,
+  cancelled_at TEXT NOT NULL DEFAULT '',
+  cancel_reason TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'idle'
+    CHECK(state IN ('idle','opening','open','closing','failed')),
+  window_start_at REAL,
+  window_end_at REAL,
+  window_opened_at TEXT NOT NULL DEFAULT '',
+  window_closed_at TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  start_attempts INTEGER NOT NULL DEFAULT 0,
+  last_retryable INTEGER NOT NULL DEFAULT 0 CHECK(last_retryable IN (0,1)),
+  last_attempt_at REAL NOT NULL DEFAULT 0
+);
+
+-- At most one in-flight window per fence. A finished or cancelled gap is
+-- history and must not block the next booking; create_gap also refuses a
+-- second uncancelled future window (which a static index cannot express).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gaps_active_fence
+  ON fence_gaps(fence_lease_id)
+  WHERE state IN ('opening','open','closing');
+CREATE INDEX IF NOT EXISTS idx_fence_gaps_state ON fence_gaps(state, cancelled_at);
+
+CREATE TABLE IF NOT EXISTS fence_gap_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  gap_id TEXT NOT NULL,
+  fence_lease_id TEXT NOT NULL,
+  action TEXT NOT NULL CHECK(
+    action IN ('created','cancelled','opening','opened','failed',
+               'closing','closed','close_failed','loan','missed')
+  ),
+  scheduled_start REAL,
+  scheduled_end REAL,
+  observed_at TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  actor TEXT NOT NULL DEFAULT '',
+  lease_id TEXT NOT NULL DEFAULT '',
+  node_ids_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_fence_gap_audit_no_update
+BEFORE UPDATE ON fence_gap_audit
+BEGIN
+  SELECT RAISE(ABORT, 'fence_gap_audit is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fence_gap_audit_no_delete
+BEFORE DELETE ON fence_gap_audit
+BEGIN
+  SELECT RAISE(ABORT, 'fence_gap_audit is append-only');
+END;
+
+-- One record per lifecycle step per window makes a retried sweep idempotent.
+-- Loan rows are exempt because one window may lend the node to several jobs;
+-- failed rows too, because a transport retry is a new attested attempt.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gap_audit_once
+  ON fence_gap_audit(gap_id, action, scheduled_start)
+  WHERE scheduled_start IS NOT NULL AND action NOT IN ('loan', 'failed');
+
 """
     + _STAGE_RUNS_TABLE_DDL.replace("{table}", "stage_runs")
     + """;
 
 CREATE INDEX IF NOT EXISTS idx_stage_runs_item ON stage_runs(item_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_stage_runs_started ON stage_runs(started_at);
+
+-- Derived spend history: one row per day/week/month bucket. stage_runs stays
+-- the raw source of truth; these rows are recomputed from it (absolute values,
+-- never increments) so a retried or racing rollup converges on the same number.
+CREATE TABLE IF NOT EXISTS spend_rollups (
+  bucket TEXT NOT NULL CHECK(bucket IN ('day','week','month')),
+  bucket_start TEXT NOT NULL,
+  spend_usd REAL NOT NULL DEFAULT 0.0 CHECK(spend_usd >= 0.0),
+  reserved_usd REAL NOT NULL DEFAULT 0.0 CHECK(reserved_usd >= 0.0),
+  turn_count INTEGER NOT NULL DEFAULT 0 CHECK(turn_count >= 0),
+  item_count INTEGER NOT NULL DEFAULT 0 CHECK(item_count >= 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (bucket, bucket_start)
+);
+
+CREATE INDEX IF NOT EXISTS idx_spend_rollups_start ON spend_rollups(bucket, bucket_start);
 
 CREATE TABLE IF NOT EXISTS receipts (
   id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
@@ -488,6 +608,21 @@ CREATE TABLE IF NOT EXISTS gate_pass_cache (
   PRIMARY KEY (tree_sha, base_sha, gate_version)
 );
 
+-- The last repeated dispatch deferral per item. A deferral that repeats with
+-- the same reason and blocker set is a wait, not item history: it bumps count
+-- and last_seen_at here and the item keeps its version. last_attempt_at gates
+-- the dispatch cooldown; a changed fingerprint replaces the row.
+CREATE TABLE IF NOT EXISTS item_deferrals (
+  item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  stage TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  blockers TEXT NOT NULL DEFAULT '',
+  count INTEGER NOT NULL DEFAULT 1 CHECK(count >= 1),
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  last_attempt_at REAL NOT NULL DEFAULT 0
+);
+
 -- In-daemon periodic work. `name` is the handler key; the row carries the
 -- schedule and the last outcome, and `events` carries the history. A run holds
 -- claim_holder/claim_proc from claim until finish: a live process signature is
@@ -497,6 +632,8 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
   title TEXT NOT NULL CHECK(length(trim(title)) > 0),
   owner TEXT NOT NULL DEFAULT 'operator' CHECK(length(trim(owner)) > 0),
   interval_s INTEGER NOT NULL CHECK(interval_s >= 60),
+  -- A fixed-hour task runs once a day at this local ``HH:MM``; '' is an interval task.
+  at_hour TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
   timeout_s INTEGER NOT NULL CHECK(timeout_s > 0),
   next_run_at REAL NOT NULL DEFAULT 0,
@@ -525,10 +662,28 @@ CREATE TABLE IF NOT EXISTS resume_intents (
   source TEXT NOT NULL DEFAULT '',
   minted_at TEXT NOT NULL,
   expires_at REAL NOT NULL,
-  used_at TEXT NOT NULL DEFAULT ''
+  used_at TEXT NOT NULL DEFAULT '',
+  grant_id TEXT NOT NULL DEFAULT '',
+  instruction TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_resume_intents_expiry ON resume_intents(expires_at);
+
+-- One-time operator-intent tokens: the only way a request earns operator
+-- priority on a lease. A human at a terminal or board mints one from this
+-- store; the API's own loopback origin never grants it, so any same-user
+-- process that merely posts to /api/leases gets an agent hold and an audited
+-- refusal. Valid for two minutes, consumed once.
+CREATE TABLE IF NOT EXISTS operator_tokens (
+  token TEXT PRIMARY KEY CHECK(length(trim(token)) > 0),
+  actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
+  source TEXT NOT NULL DEFAULT '',
+  minted_at TEXT NOT NULL,
+  expires_at REAL NOT NULL,
+  used_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_operator_tokens_expiry ON operator_tokens(expires_at);
 
 -- Findings raised by the headless watch pass. ``key`` is a content signature, so
 -- a repeat sighting updates one row and a changed signature opens a new key; the
@@ -612,6 +767,28 @@ def validate_lane_name(name: str) -> str:
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+# A run id's legs: perf boots append -a1/-b2, support retries -r2, and a
+# resolver turn -r2-i1 (the -r suffix belongs to the item it re-ran).
+_LEG_SUFFIX = re.compile(r"-(?:[abri])\d+$")
+# Every minted id is "<prefix>-<12 hex>". A hex suffix can read as a leg on its
+# own ("run-a61979965754"), so a strip is only real if an id survives it.
+_MINTED_ID = re.compile(r"(?:run|item)-[0-9a-f]{12}")
+
+
+def parent_run_id(value: str) -> str:
+    """The stage run that owns an item, with any boot/turn leg suffix stripped.
+
+    ``run-abc-a1``, ``run-abc-r2`` and ``item-abc-r2-i1`` all name children of
+    the run (or item) that owns the item, so every run-id comparison uses this.
+    """
+    clean = str(value or "")
+    while True:
+        stripped = _LEG_SUFFIX.sub("", clean)
+        if stripped == clean or _MINTED_ID.match(stripped) is None:
+            return clean
+        clean = stripped
 
 
 def _dump_json(value: Any) -> str:
@@ -715,6 +892,12 @@ def _row_to_lease(row: sqlite3.Row) -> Lease:
         node_ids=tuple(str(n) for n in _load_json_list(row["node_ids_json"])),
         permanent=bool(row["permanent"]),
         workload=row["workload"],
+        workload_spec=_load_json_dict(row["workload_json"]),
+        pending_cutover=(
+            _load_json_dict(row["pending_cutover_json"])
+            if "pending_cutover_json" in row.keys()
+            else {}
+        ),
         reason=row["reason"],
         window_name=row["window_name"],
         guardrail_proof=tuple(_load_json_list(row["guardrail_proof_json"])),
@@ -723,6 +906,20 @@ def _row_to_lease(row: sqlite3.Row) -> Lease:
         expires_at=None if row["expires_at"] is None else float(row["expires_at"]),
         released_at=row["released_at"],
         release_reason=row["release_reason"],
+        origin=row["origin"],
+    )
+
+
+def _row_to_deferral(row: sqlite3.Row) -> ItemDeferral:
+    return ItemDeferral(
+        item_id=row["item_id"],
+        stage=row["stage"],
+        reason=row["reason"],
+        blockers=row["blockers"],
+        count=int(row["count"]),
+        first_seen_at=row["first_seen_at"],
+        last_seen_at=row["last_seen_at"],
+        last_attempt_at=float(row["last_attempt_at"] or 0.0),
     )
 
 
@@ -746,6 +943,11 @@ def _row_to_reservation(row: sqlite3.Row) -> Reservation:
         released_at=row["released_at"],
         release_reason=row["release_reason"],
         actor=row["actor"],
+        origin=row["origin"],
+        fence=bool(row["fence"]),
+        workload=row["workload"],
+        workload_spec=_load_json_dict(row["workload_json"]),
+        blocked_reason=row["blocked_reason"],
     )
 
 
@@ -759,6 +961,57 @@ def _row_to_fence_audit(row: sqlite3.Row) -> FenceAuditEntry:
         workload=row["workload"],
         reason=row["reason"],
         forced=bool(row["forced"]),
+        lease_id=row["lease_id"],
+        detail=_load_json_dict(row["detail_json"]),
+    )
+
+
+def _row_to_gap(row: sqlite3.Row) -> Gap:
+    return Gap(
+        id=row["id"],
+        fence_lease_id=row["fence_lease_id"],
+        start_at=float(row["start_at"]),
+        end_at=float(row["end_at"]),
+        reason=row["reason"],
+        creator=row["creator"],
+        created_at=row["created_at"],
+        weekdays=tuple(int(day) for day in _load_json_list(row["weekdays_json"])),
+        recur_start=row["recur_start"],
+        recur_end=row["recur_end"],
+        timezone=row["timezone"],
+        recur_until=None if row["recur_until"] is None else float(row["recur_until"]),
+        cancelled_at=row["cancelled_at"],
+        cancel_reason=row["cancel_reason"],
+        state=GapState(row["state"]),
+        window_start_at=None
+        if row["window_start_at"] is None
+        else float(row["window_start_at"]),
+        window_end_at=None if row["window_end_at"] is None else float(row["window_end_at"]),
+        window_opened_at=row["window_opened_at"],
+        window_closed_at=row["window_closed_at"],
+        last_error=row["last_error"],
+        start_attempts=int(row["start_attempts"]),
+        last_retryable=bool(row["last_retryable"]),
+        last_attempt_at=float(row["last_attempt_at"]),
+    )
+
+
+def _row_to_gap_audit(row: sqlite3.Row) -> GapAuditEntry:
+    return GapAuditEntry(
+        id=int(row["id"]),
+        gap_id=row["gap_id"],
+        fence_lease_id=row["fence_lease_id"],
+        ts=row["ts"],
+        action=GapAuditAction(row["action"]),
+        scheduled_start=None
+        if row["scheduled_start"] is None
+        else float(row["scheduled_start"]),
+        scheduled_end=None if row["scheduled_end"] is None else float(row["scheduled_end"]),
+        observed_at=row["observed_at"],
+        detail=row["detail"],
+        actor=row["actor"],
+        lease_id=row["lease_id"],
+        node_ids=tuple(str(n) for n in _load_json_list(row["node_ids_json"])),
     )
 
 
@@ -850,6 +1103,7 @@ def _row_to_scheduled_task(row: sqlite3.Row) -> ScheduledTask:
         title=row["title"],
         owner=row["owner"],
         interval_s=int(row["interval_s"]),
+        at_hour=str(row["at_hour"] or ""),
         enabled=bool(row["enabled"]),
         timeout_s=int(row["timeout_s"]),
         next_run_at=float(row["next_run_at"]),
@@ -990,6 +1244,18 @@ def _item_claims_pr(item: Item, number: int) -> bool:
     return recorded == number or recorded is None
 
 
+def _repin_retire_outcome(item: Item) -> dict[str, Any] | None:
+    """The retire verdict a delegated re-pin card carries, when it has one."""
+    spec = item.spec if isinstance(item.spec, Mapping) else {}
+    block = spec.get("repin")
+    outcome = block.get("outcome") if isinstance(block, Mapping) else None
+    if not isinstance(outcome, Mapping):
+        return None
+    if str(outcome.get("verdict") or "") != "retire":
+        return None
+    return dict(outcome)
+
+
 class FactoryDB:
     """Thread-safe SQLite WAL state store for autofactory."""
 
@@ -1006,24 +1272,50 @@ class FactoryDB:
         self.item_budget_defaults = normalize_item_budget(fallback=item_budget_defaults)
         # Read live so a Budget-tab edit applies to the next item creation.
         self.item_budget_provider = item_budget_provider
+        # The live gate autonomy policy, read when a gate is about to be written
+        # (see autonomy.creation_decision). None keeps today's pending-gate path.
+        self.gate_creation_policy: Any = None
+        # Technical self-repair policy; FactoryRuntime.from_config overrides these
+        # from [gates], and a bare FactoryDB keeps the documented defaults.
+        self.technical_self_resolve = True
+        self.self_repair_limit = 3
+        self.technical_park_on_exhaustion = True
         self._local = threading.local()
         self._conn_lock = threading.Lock()
         self._connections: set[sqlite3.Connection] = set()
 
-    def _resolved_item_budget_defaults(self) -> dict[str, float]:
-        """The allowance creation writes: the live document field, else the config default."""
+    def _provider_budget(self, track: str) -> Mapping[str, Any]:
+        """The live budget document's answer for one new card, if any.
+
+        The provider may return the pair alone or with an ``origin`` level name.
+        """
         provider = self.item_budget_provider
-        if provider is not None:
+        if provider is None:
+            return {}
+        try:
+            provided = provider(track)
+        except TypeError:
+            # shortcut: 0-arg providers (api.py/cli.py) until the surfaces PR moves them
             try:
                 provided = provider()
-            except Exception:  # noqa: BLE001 - a broken file falls back to config
+            except Exception:  # noqa: BLE001 - a broken provider falls back to config
                 provided = None
-            if isinstance(provided, Mapping):
-                try:
-                    return normalize_item_budget(fallback=provided)
-                except ValueError:
-                    pass
-        return dict(self.item_budget_defaults)
+        except Exception:  # noqa: BLE001 - a broken provider falls back to config
+            provided = None
+        return provided if isinstance(provided, Mapping) else {}
+
+    def _resolved_item_budget_defaults(self, track: str = "") -> tuple[dict[str, float], str]:
+        """Creation's pair and origin: the live document, else the config default."""
+        provided = self._provider_budget(track)
+        if provided:
+            try:
+                return (
+                    normalize_item_budget(fallback=provided),
+                    str(provided.get("origin") or "factory"),
+                )
+            except ValueError:
+                pass
+        return dict(self.item_budget_defaults), "factory"
 
     def _open_connection(self) -> sqlite3.Connection:
         if not self._is_memory:
@@ -1206,11 +1498,14 @@ class FactoryDB:
             conn.execute("PRAGMA foreign_keys = ON")
 
     def _migrate_stage_runs_support_stages(self, conn: sqlite3.Connection) -> None:
-        """Rebuild a pre-v8 stage_runs table whose stage CHECK omits support stages."""
+        """Rebuild a stage_runs table whose CHECK omits support stages or ``watch``."""
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'stage_runs'"
         ).fetchone()
-        if row is None or "'backlog'" in str(row["sql"]):
+        sql = str(row["sql"]) if row is not None else ""
+        # Both widened values must be present: a v8 table already carries the
+        # support stages but not the watch decision stage or run kind.
+        if row is None or ("'backlog'" in sql and "'watch'" in sql):
             return
         old_columns = [
             str(r["name"]) for r in conn.execute("PRAGMA table_info(stage_runs)").fetchall()
@@ -1246,6 +1541,58 @@ class FactoryDB:
         finally:
             conn.execute("PRAGMA foreign_keys = ON")
 
+    def _migrate_fence_audit_edits(self, conn: sqlite3.Connection) -> None:
+        """Rebuild fence_audit_log to admit an ``edit`` action with lease id and detail."""
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'fence_audit_log'"
+        ).fetchone()
+        sql = str(row["sql"]) if row is not None else ""
+        if row is None or ("'edit'" in sql and "'detail_json'" in sql):
+            return
+        old_columns = [
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(fence_audit_log)").fetchall()
+        ]
+        if not old_columns:
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.transaction() as c:
+                # _SCHEMA_SQL recreates both append-only triggers after this runs.
+                c.execute("DROP TRIGGER IF EXISTS trg_fence_audit_log_no_update")
+                c.execute("DROP TRIGGER IF EXISTS trg_fence_audit_log_no_delete")
+                c.execute(
+                    """
+                    CREATE TABLE fence_audit_log_new (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      ts TEXT NOT NULL,
+                      action TEXT NOT NULL CHECK(action IN ('fence','unfence','edit')),
+                      actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
+                      node_ids_json TEXT NOT NULL,
+                      workload TEXT NOT NULL,
+                      reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+                      forced INTEGER NOT NULL DEFAULT 0 CHECK(forced IN (0,1)),
+                      lease_id TEXT NOT NULL DEFAULT '',
+                      detail_json TEXT NOT NULL DEFAULT '{}'
+                    )
+                    """
+                )
+                column_list = ", ".join(old_columns)
+                c.execute(
+                    f"INSERT INTO fence_audit_log_new ({column_list}) "
+                    f"SELECT {column_list} FROM fence_audit_log"
+                )
+                c.execute("DROP TABLE fence_audit_log")
+                c.execute("ALTER TABLE fence_audit_log_new RENAME TO fence_audit_log")
+                violations = c.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise DatabaseError(
+                        "fence_audit_log edit migration left "
+                        f"{len(violations)} foreign-key violation(s)"
+                    )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
     def initialize(self) -> None:
         """Create schema, triggers, and migration record idempotently."""
         conn = self._conn()
@@ -1258,6 +1605,7 @@ class FactoryDB:
         self._migrate_items_status_domain(conn)
         self._migrate_items_kind_merge_pr(conn)
         self._migrate_stage_runs_support_stages(conn)
+        self._migrate_fence_audit_edits(conn)
         conn.executescript(_SCHEMA_SQL)
         conn.execute("PRAGMA foreign_keys = ON")
         with self.transaction() as c:
@@ -1268,13 +1616,29 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE leases ADD COLUMN launch_meta_json TEXT NOT NULL DEFAULT '{}'"
                 )
+            if "origin" not in lease_cols:
+                c.execute(
+                    "ALTER TABLE leases ADD COLUMN origin TEXT NOT NULL DEFAULT 'agent'"
+                )
+                c.execute(
+                    "UPDATE leases SET origin = 'operator' "
+                    "WHERE purpose = 'fence' AND holder = 'operator'"
+                )
+            if "workload_json" not in lease_cols:
+                c.execute(
+                    "ALTER TABLE leases ADD COLUMN workload_json TEXT NOT NULL DEFAULT ''"
+                )
+            if "pending_cutover_json" not in lease_cols:
+                c.execute(
+                    "ALTER TABLE leases ADD COLUMN pending_cutover_json TEXT NOT NULL DEFAULT ''"
+                )
             stage_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(stage_runs)").fetchall()
             }
             if "run_kind" not in stage_cols:
                 c.execute(
                     "ALTER TABLE stage_runs ADD COLUMN run_kind TEXT NOT NULL DEFAULT 'stage' "
-                    "CHECK(run_kind IN ('stage','triage'))"
+                    "CHECK(run_kind IN ('stage','triage','watch'))"
                 )
             if "model" not in stage_cols:
                 c.execute(
@@ -1291,6 +1655,14 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE merge_lock ADD COLUMN holder_proc TEXT NOT NULL DEFAULT ''"
                 )
+            scheduled_cols = {
+                str(r["name"])
+                for r in c.execute("PRAGMA table_info(scheduled_tasks)").fetchall()
+            }
+            if "at_hour" not in scheduled_cols:
+                c.execute(
+                    "ALTER TABLE scheduled_tasks ADD COLUMN at_hour TEXT NOT NULL DEFAULT ''"
+                )
             reservation_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(reservations)").fetchall()
             }
@@ -1299,6 +1671,59 @@ class FactoryDB:
                     "ALTER TABLE reservations ADD COLUMN holder_item_id TEXT "
                     "REFERENCES items(id) ON DELETE SET NULL"
                 )
+            if "origin" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN origin TEXT NOT NULL DEFAULT 'agent'"
+                )
+                c.execute(
+                    "UPDATE reservations SET origin = 'operator' WHERE actor = 'operator'"
+                )
+            if "fence" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN fence INTEGER NOT NULL DEFAULT 0"
+                )
+            if "workload" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN workload TEXT NOT NULL DEFAULT ''"
+                )
+            if "blocked_reason" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN blocked_reason TEXT NOT NULL DEFAULT ''"
+                )
+            if "workload_json" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN workload_json TEXT NOT NULL DEFAULT ''"
+                )
+            gap_cols = {
+                str(r["name"]) for r in c.execute("PRAGMA table_info(fence_gaps)").fetchall()
+            }
+            if "start_attempts" not in gap_cols:
+                c.execute(
+                    "ALTER TABLE fence_gaps ADD COLUMN start_attempts INTEGER NOT NULL DEFAULT 0"
+                )
+            if "last_retryable" not in gap_cols:
+                c.execute(
+                    "ALTER TABLE fence_gaps ADD COLUMN last_retryable INTEGER NOT NULL DEFAULT 0"
+                )
+            if "last_attempt_at" not in gap_cols:
+                c.execute(
+                    "ALTER TABLE fence_gaps ADD COLUMN last_attempt_at REAL NOT NULL DEFAULT 0"
+                )
+            # A database created by the first schema-23 definition still carries
+            # the "one non-cancelled gap" index; replace it with the in-flight one.
+            c.execute("DROP INDEX IF EXISTS idx_fence_gap_audit_once")
+            c.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gap_audit_once "
+                "ON fence_gap_audit(gap_id, action, scheduled_start) "
+                "WHERE scheduled_start IS NOT NULL "
+                "AND action NOT IN ('loan', 'failed')"
+            )
+            c.execute("DROP INDEX IF EXISTS idx_fence_gaps_live_fence")
+            c.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_fence_gaps_active_fence "
+                "ON fence_gaps(fence_lease_id) "
+                "WHERE state IN ('opening','open','closing')"
+            )
             item_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(items)").fetchall()
             }
@@ -1308,8 +1733,16 @@ class FactoryDB:
                 )
             # An existing items table gains the column just above, so this index
             # is created here: _SCHEMA_SQL runs before these migrations.
+            # The composite subsumes the old (dismissed_at) index and serves the
+            # board's ORDER BY without a temp B-tree; gates order by
+            # (requested_at, id) for the same reason.
+            c.execute("DROP INDEX IF EXISTS idx_items_dismissed")
             c.execute(
-                "CREATE INDEX IF NOT EXISTS idx_items_dismissed ON items(dismissed_at)"
+                "CREATE INDEX IF NOT EXISTS idx_items_board_order "
+                "ON items(dismissed_at, priority_tier, created_at, id)"
+            )
+            c.execute(
+                "CREATE INDEX IF NOT EXISTS idx_gates_requested ON gates(requested_at, id)"
             )
             receipt_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(receipts)").fetchall()
@@ -1317,6 +1750,18 @@ class FactoryDB:
             if "overrides_json" not in receipt_cols:
                 c.execute(
                     "ALTER TABLE receipts ADD COLUMN overrides_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            resume_cols = {
+                str(r["name"])
+                for r in c.execute("PRAGMA table_info(resume_intents)").fetchall()
+            }
+            if "grant_id" not in resume_cols:
+                c.execute(
+                    "ALTER TABLE resume_intents ADD COLUMN grant_id TEXT NOT NULL DEFAULT ''"
+                )
+            if "instruction" not in resume_cols:
+                c.execute(
+                    "ALTER TABLE resume_intents ADD COLUMN instruction TEXT NOT NULL DEFAULT ''"
                 )
             now_iso = utc_now_iso()
             c.execute(
@@ -1458,6 +1903,118 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (20, now_iso, "add resume_intents for one-time human resume tokens"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (21, now_iso, "add item_deferrals for repeated-dispatch dedupe"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (22, now_iso, "add origin to fleet holds and queued fence requests"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (23, now_iso, "add fence gaps and the fence workload record"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (24, now_iso, "add grant id and instruction to resume intents"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (25, now_iso, "add operator_tokens for one-time operator lease priority"),
+            )
+            if c.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 26"
+            ).fetchone() is None:
+                # First sight of v26: rebuild the derived history from the raw
+                # stage_runs and approved owner gates already on disk.
+                from autofactory import spend as spend_module
+
+                spend_module.backfill_rollups(self)
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (26, now_iso, "add spend_rollups for bounded spend history"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (27, now_iso, "record fence command edits in the fence audit log"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (28, now_iso, "retry a transport-interrupted gap open within its window"),
+            )
+            if c.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 29"
+            ).fetchone() is None:
+                # v28 added the flag but left every pre-existing failure at 0, which
+                # silently stranded the rows whose stored last_error is exactly the
+                # transport interruption the retry rule exists for. The three
+                # prefixes are the only retryable _fail sites in gaprunner; every
+                # workload refusal matches none of them and keeps 0.
+                backfilled = c.execute(
+                    "UPDATE fence_gaps SET last_retryable = 1 "
+                    "WHERE state = 'failed' AND last_retryable = 0 AND ("
+                    "last_error LIKE 'sparkrun stop unreadable:%' OR "
+                    "last_error LIKE '%: stop unreadable (%' OR "
+                    "last_error LIKE '%: start unreadable (%')"
+                ).rowcount
+                c.execute(
+                    """
+                    INSERT INTO schema_migrations (version, applied_at, description)
+                    VALUES (?, ?, ?)
+                    """,
+                    (
+                        29,
+                        now_iso,
+                        "backfill last_retryable for "
+                        f"{backfilled} transport-interrupted failed gap(s)",
+                    ),
+                )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (30, now_iso, "add leases.pending_cutover_json for fence recipe cutovers"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (31, now_iso, "index the board's item and gate orderings"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (32, now_iso, "add scheduled_tasks.at_hour for fixed-hour schedules"),
             )
 
     def close_thread_connection(self) -> None:
@@ -1691,6 +2248,7 @@ class FactoryDB:
         actor: str,
         source: str = "",
         ttl_s: float = RESUME_INTENT_TTL_S,
+        instruction: str = "",
     ) -> dict[str, Any]:
         """Store a single-use resume token; the caller is an interactive surface.
 
@@ -1702,7 +2260,9 @@ class FactoryDB:
         if not name:
             raise DatabaseError("a resume intent needs the minting surface's actor")
         token = secrets.token_urlsafe(32)
+        grant_id = secrets.token_hex(8)
         origin = str(source or "").strip()
+        note = str(instruction or "").strip()
         now = utc_now_iso()
         moment = time.time()
         expires = moment + float(ttl_s)
@@ -1712,9 +2272,9 @@ class FactoryDB:
             )
             conn.execute(
                 "INSERT INTO resume_intents "
-                "(token, actor, source, minted_at, expires_at, used_at) "
-                "VALUES (?, ?, ?, ?, ?, '')",
-                (token, name, origin, now, expires),
+                "(token, actor, source, minted_at, expires_at, used_at, grant_id, instruction) "
+                "VALUES (?, ?, ?, ?, ?, '', ?, ?)",
+                (token, name, origin, now, expires, grant_id, note),
             )
         return {
             "token": token,
@@ -1722,6 +2282,8 @@ class FactoryDB:
             "source": origin,
             "minted_at": now,
             "expires_at": expires,
+            "grant_id": grant_id,
+            "instruction": note,
         }
 
     def consume_resume_intent(
@@ -1739,8 +2301,8 @@ class FactoryDB:
         moment = time.time() if now is None else float(now)
         with self.transaction() as conn:
             row = conn.execute(
-                "SELECT token, actor, source, minted_at, expires_at, used_at "
-                "FROM resume_intents WHERE token = ?",
+                "SELECT token, actor, source, minted_at, expires_at, used_at, "
+                "grant_id, instruction FROM resume_intents WHERE token = ?",
                 (clean,),
             ).fetchone()
             if row is None:
@@ -1753,6 +2315,76 @@ class FactoryDB:
             record["used_at"] = utc_now_iso()
             conn.execute(
                 "UPDATE resume_intents SET used_at = ? WHERE token = ? AND used_at = ''",
+                (record["used_at"], clean),
+            )
+        return record, "ok"
+
+    def mint_operator_token(
+        self,
+        *,
+        actor: str,
+        source: str = "",
+        ttl_s: float = OPERATOR_TOKEN_TTL_S,
+    ) -> dict[str, Any]:
+        """Store a single-use operator-intent token; the caller is a human surface.
+
+        Deliberately separate from ``resume_intents``: spending one on a lease
+        must not consume a resume, and vice versa. No API route mints one.
+        """
+        name = str(actor or "").strip()
+        if not name:
+            raise DatabaseError("an operator token needs the minting surface's actor")
+        token = secrets.token_urlsafe(32)
+        now = utc_now_iso()
+        moment = time.time()
+        expires = moment + float(ttl_s)
+        with self.transaction() as conn:
+            conn.execute(
+                "DELETE FROM operator_tokens WHERE expires_at < ?", (moment - 3600.0,)
+            )
+            conn.execute(
+                "INSERT INTO operator_tokens "
+                "(token, actor, source, minted_at, expires_at, used_at) "
+                "VALUES (?, ?, ?, ?, ?, '')",
+                (token, name, str(source or "").strip(), now, expires),
+            )
+        return {
+            "token": token,
+            "actor": name,
+            "source": str(source or "").strip(),
+            "minted_at": now,
+            "expires_at": expires,
+        }
+
+    def consume_operator_token(
+        self, token: str, *, now: float | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Consume an operator token once: ``(record, "ok")`` or ``(None, refusal)``.
+
+        The refusal is one of ``missing`` (no token sent), ``unknown``,
+        ``expired`` or ``used``; the read-check-write runs inside one immediate
+        transaction so two requests cannot both spend the same token.
+        """
+        clean = str(token or "").strip()
+        if not clean:
+            return None, "missing"
+        moment = time.time() if now is None else float(now)
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT token, actor, source, minted_at, expires_at, used_at "
+                "FROM operator_tokens WHERE token = ?",
+                (clean,),
+            ).fetchone()
+            if row is None:
+                return None, "unknown"
+            record = {key: row[key] for key in row.keys()}
+            if record["used_at"]:
+                return None, "used"
+            if float(record["expires_at"]) <= moment:
+                return None, "expired"
+            record["used_at"] = utc_now_iso()
+            conn.execute(
+                "UPDATE operator_tokens SET used_at = ? WHERE token = ? AND used_at = ''",
                 (record["used_at"], clean),
             )
         return record, "ok"
@@ -1933,18 +2565,27 @@ class FactoryDB:
             raise ValueError("item_id must be non-empty")
 
         # Every card carries its own allowance: an explicit spec budget wins,
-        # then the live Budget-tab default, then the configured fallback.
+        # then the live Budget-tab default, then the configured fallback. The
+        # origin says which level supplied it, so a later level change can
+        # re-materialise inherited cards and leave operator edits alone.
         spec_doc = dict(spec) if isinstance(spec, dict) else {}
         raw_budget = spec_doc.get("budget")
         budget_doc = dict(raw_budget) if isinstance(raw_budget, dict) else {}
+        explicit = any(
+            budget_doc.get(key) is not None for key in ("allowed_h", "allowed_usd")
+        )
+        fallback, fallback_origin = self._resolved_item_budget_defaults(track_enum.value)
         budget_doc = {
             **budget_doc,
             **normalize_item_budget(
                 budget_doc.get("allowed_h"),
                 budget_doc.get("allowed_usd"),
-                fallback=self._resolved_item_budget_defaults(),
+                fallback=fallback,
             ),
         }
+        budget_doc["origin"] = str(
+            budget_doc.get("origin") or ("card" if explicit else fallback_origin)
+        )
         spec_doc["budget"] = budget_doc
 
         now = utc_now_iso()
@@ -2023,6 +2664,7 @@ class FactoryDB:
         allowed_usd: Any = None,
         h_extension: Any = None,
         usd_extension: Any = None,
+        origin: str = "card",
         actor: str = "operator",
         note: str = "",
     ) -> Item:
@@ -2030,7 +2672,9 @@ class FactoryDB:
 
         The pair is validated here; an extension overrides the stored value only
         when the caller supplies one (the one-off backfill repairs a directive
-        that replaced it). ``item.budget_set`` carries before/after and the note.
+        that replaced it). ``origin`` names the level that supplied the pair
+        (``card``, ``factory``, ``stream:<track>``). ``item.budget_set`` carries
+        before/after and the note.
         """
         item = self.require_item(item_id)
         pair = normalize_item_budget(allowed_h, allowed_usd)
@@ -2057,6 +2701,7 @@ class FactoryDB:
             {
                 "actor": actor,
                 "at": utc_now_iso(),
+                "origin": str(origin or "card"),
                 "allowed_h": pair["allowed_h"],
                 "allowed_usd": pair["allowed_usd"],
                 "new_allowed_h": pair["allowed_h"],
@@ -2071,6 +2716,7 @@ class FactoryDB:
             }
         )
         budget.update(pair)
+        budget["origin"] = str(origin or "card")
         budget["history"] = history
         spec["budget"] = budget
         updated = self.update_item(
@@ -2081,6 +2727,7 @@ class FactoryDB:
             "allowed_usd": pair["allowed_usd"],
             "h_extension": float(budget.get("h_extension") or 0.0),
             "usd_extension": float(budget.get("usd_extension") or 0.0),
+            "origin": budget["origin"],
         }
         self.append_event(
             "item",
@@ -2091,8 +2738,148 @@ class FactoryDB:
         )
         return updated
 
+    # Notes the one-off default writes carry; a card whose history is only these
+    # has never been edited by a person and can become an inherited card.
+    INHERITED_BUDGET_NOTES = frozenset(
+        {"one-off item default budget", "budget backfill"}
+    )
+
+    def migrate_item_budgets(
+        self,
+        resolve: "Callable[[str], Mapping[str, Any]]",
+        *,
+        actor: str = "runtime",
+    ) -> dict[str, int]:
+        """One pass: copied-in defaults become inherited cards, edits stay pinned.
+
+        ``resolve(track)`` returns ``{"origin", "allowed_h", "allowed_usd"}`` for
+        the level that should supply a card of that stream. A non-terminal card
+        with no recorded origin and no operator history entry is re-materialised
+        from that level (``origin: factory`` or ``origin: stream:<track>``); any
+        other card keeps its pair pinned as ``origin: card``. Idempotent: a card
+        that already carries an origin is skipped.
+        """
+        changed = pinned = skipped = 0
+        for item in self.list_items(include_dismissed=True):
+            if item.status in {ItemStatus.DONE, ItemStatus.RETIRED}:
+                skipped += 1
+                continue
+            spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+            budget = dict(spec.get("budget")) if isinstance(spec.get("budget"), dict) else {}
+            if budget.get("origin"):
+                skipped += 1
+                continue
+            history = [
+                entry for entry in budget.get("history") or [] if isinstance(entry, dict)
+            ]
+            inherited = all(
+                str(entry.get("note") or "") in self.INHERITED_BUDGET_NOTES
+                for entry in history
+            )
+            level = (resolve(item.track.value) if inherited else {}) or {}
+            origin = str(level.get("origin") or "card")
+            before = {
+                "allowed_h": budget.get("allowed_h"),
+                "allowed_usd": budget.get("allowed_usd"),
+                "origin": "",
+            }
+            if inherited and origin != "card":
+                pair = {
+                    "allowed_h": float(level["allowed_h"]),
+                    "allowed_usd": float(level["allowed_usd"]),
+                }
+                try:
+                    self.set_item_budget(
+                        item.id,
+                        **pair,
+                        origin=origin,
+                        actor=actor,
+                        note=f"inherited from {origin}",
+                    )
+                except (ConflictError, NotFoundError):
+                    skipped += 1
+                    continue
+                changed += 1
+            else:
+                # An operator edit (or an unclassifiable history) keeps its pair.
+                budget["origin"] = "card"
+                spec["budget"] = budget
+                try:
+                    self.update_item(
+                        item.id, expected_version=item.version, actor=actor, spec=spec
+                    )
+                except (ConflictError, NotFoundError):
+                    skipped += 1
+                    continue
+                pinned += 1
+            self.append_event(
+                "item",
+                item.id,
+                "item.budget_inherited",
+                actor=actor,
+                payload={
+                    "before": before,
+                    "after": {
+                        "origin": "card" if not inherited else origin,
+                        "allowed_h": (
+                            budget.get("allowed_h") if not inherited else level["allowed_h"]
+                        ),
+                        "allowed_usd": (
+                            budget.get("allowed_usd") if not inherited else level["allowed_usd"]
+                        ),
+                    },
+                },
+            )
+        return {"changed": changed, "pinned": pinned, "skipped": skipped}
+
     def get_item(self, item_id: str) -> Item | None:
         row = self._conn().execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+        return None if row is None else _row_to_item(row)
+
+    def get_items_by_id(self, item_ids: Iterable[str]) -> dict[str, Item]:
+        """One read for a batch of ids; board pages resolve every gate's item.
+
+        A per-id read behind a gate list is the same query N times, so callers
+        that already hold the ids fetch them together and index the result.
+        """
+        clean = list(dict.fromkeys(str(i) for i in item_ids if i))
+        if not clean:
+            return {}
+        placeholders = ",".join("?" for _ in clean)
+        rows = self._conn().execute(
+            f"SELECT * FROM items WHERE id IN ({placeholders})", clean
+        ).fetchall()
+        return {str(row["id"]): _row_to_item(row) for row in rows}
+
+    def item_titles(
+        self, item_ids: Iterable[str], *, include_dismissed: bool = False
+    ) -> dict[str, str]:
+        """Titles for a batch of ids without the per-item weight recursion."""
+        clean = list(dict.fromkeys(str(i) for i in item_ids if i))
+        if not clean:
+            return {}
+        where = "" if include_dismissed else "dismissed_at = '' AND "
+        placeholders = ",".join("?" for _ in clean)
+        rows = self._conn().execute(
+            f"SELECT id, title FROM items WHERE {where}id IN ({placeholders})", clean
+        ).fetchall()
+        return {str(row["id"]): str(row["title"]) for row in rows}
+
+    def find_delegated_support_item(self, gate_id: str) -> Item | None:
+        """The support item delegated from a gate, read in one query.
+
+        Board pages resolve this for every active gate, so a full support-track
+        scan per gate turned a page render into thousands of row conversions.
+        """
+        # The unary plus keeps the planner on idx_items_delegated_gate: the
+        # board-order index would otherwise satisfy ORDER BY by scanning every
+        # item and evaluating the JSON path once per row.
+        row = self._conn().execute(
+            "SELECT * FROM items WHERE dismissed_at = '' AND track = 'support' "
+            "AND json_extract(spec_json, '$.delegation.source_gate_id') = ? "
+            "ORDER BY +priority_tier ASC, created_at ASC, id ASC LIMIT 1",
+            (gate_id,),
+        ).fetchone()
         return None if row is None else _row_to_item(row)
 
     def require_item(self, item_id: str) -> Item:
@@ -2134,6 +2921,14 @@ class FactoryDB:
         sql = f"SELECT * FROM items {where} ORDER BY priority_tier ASC, created_at ASC, id ASC"
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_item(r) for r in rows]
+
+    def item_rollup(self, *, include_dismissed: bool = False) -> list[sqlite3.Row]:
+        """Per stage/status/track item counts for the status rollup."""
+        where = "" if include_dismissed else "WHERE dismissed_at = ''"
+        return self._conn().execute(
+            "SELECT stage, status, track, COUNT(*) AS n FROM items "
+            f"{where} GROUP BY stage, status, track"
+        ).fetchall()
 
     def acquire_merge_lock(
         self,
@@ -2322,6 +3117,7 @@ class FactoryDB:
         *,
         interval_s: int,
         timeout_s: int,
+        at_hour: str = "",
         owner: str = "operator",
         enabled: bool = True,
     ) -> bool:
@@ -2338,15 +3134,16 @@ class FactoryDB:
             cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO scheduled_tasks
-                  (name, title, owner, interval_s, enabled, timeout_s, next_run_at,
-                   created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+                  (name, title, owner, interval_s, at_hour, enabled, timeout_s,
+                   next_run_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
                 (
                     clean,
                     str(title).strip() or clean,
                     str(owner).strip() or "operator",
                     int(interval_s),
+                    str(at_hour or "").strip(),
                     1 if enabled else 0,
                     int(timeout_s),
                     now,
@@ -2533,6 +3330,60 @@ class FactoryDB:
             )
         return self.require_scheduled_task(clean)
 
+    def apply_scheduled_schedule(
+        self,
+        name: str,
+        *,
+        enabled: bool,
+        interval_s: int,
+        at_hour: str,
+        next_run_at: float,
+        timeout_s: int | None = None,
+        actor: str = "config",
+    ) -> ScheduledTask:
+        """Apply the merged config/``schedules.toml`` values to the row (the DB is a cache).
+
+        ``timeout_s`` is applied only when the caller owns it (the budget-owned
+        watch row); ``None`` leaves the row's own value alone.
+        """
+        clean = str(name).strip()
+        now = utc_now_iso()
+        assignments = ["enabled = ?", "interval_s = ?", "at_hour = ?", "next_run_at = ?"]
+        params: list[Any] = [
+            1 if enabled else 0,
+            int(interval_s),
+            str(at_hour or "").strip(),
+            float(next_run_at),
+        ]
+        payload: dict[str, Any] = {
+            "enabled": bool(enabled),
+            "interval_s": int(interval_s),
+            "at_hour": str(at_hour or "").strip(),
+        }
+        if timeout_s is not None:
+            assignments.append("timeout_s = ?")
+            params.append(int(timeout_s))
+            payload["timeout_s"] = int(timeout_s)
+        assignments.append("updated_at = ?")
+        params.append(now)
+        params.append(clean)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE scheduled_tasks SET {', '.join(assignments)} WHERE name = ?",
+                params,
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(f"scheduled task not found: {clean!r}")
+            self._insert_event(
+                conn,
+                "scheduled_task",
+                clean,
+                "scheduled_task.updated",
+                actor,
+                payload,
+            )
+        return self.require_scheduled_task(clean)
+
     def set_scheduled_task_enabled(
         self, name: str, *, enabled: bool, actor: str = "operator"
     ) -> ScheduledTask:
@@ -2552,6 +3403,31 @@ class FactoryDB:
                 "scheduled_task.enabled" if enabled else "scheduled_task.disabled",
                 actor,
                 {"enabled": bool(enabled)},
+            )
+        return self.require_scheduled_task(clean)
+
+    def set_scheduled_task_interval(
+        self, name: str, *, interval_s: int, actor: str = "operator"
+    ) -> ScheduledTask:
+        """Change one task's cadence, leaving its next run where it is."""
+        clean = str(name).strip()
+        interval = int(interval_s)
+        if interval < 60:
+            raise ValueError("scheduled task interval_s must be at least 60")
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE scheduled_tasks SET interval_s = ?, updated_at = ? WHERE name = ?",
+                (interval, utc_now_iso(), clean),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(f"scheduled task not found: {clean!r}")
+            self._insert_event(
+                conn,
+                "scheduled_task",
+                clean,
+                "scheduled_task.interval",
+                actor,
+                {"interval_s": interval},
             )
         return self.require_scheduled_task(clean)
 
@@ -2942,6 +3818,21 @@ class FactoryDB:
             (cutoff,),
         ).fetchall()
         return [_row_to_item(r) for r in rows]
+
+    def count_shipped(
+        self, *, within_days: float = 7.0, include_dismissed: bool = False
+    ) -> int:
+        """Count items shipped within the retention window; counting only."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=within_days)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ"
+        )
+        dismissed = "" if include_dismissed else "AND dismissed_at = '' "
+        row = self._conn().execute(
+            "SELECT COUNT(*) AS n FROM items WHERE stage = 'done' AND shipped_at != '' "
+            f"{dismissed}AND shipped_at >= ?",
+            (cutoff,),
+        ).fetchone()
+        return int(row["n"])
 
     # ------------------------------------------------------------------
     # Board dismissal (gc-sweep)
@@ -3349,6 +4240,12 @@ class FactoryDB:
                     "version": current.version + 1,
                 },
             )
+            if target_status is not ItemStatus.QUEUED or not reason.strip().startswith(
+                "deferred:"
+            ):
+                # Progress past a wait (or an explicit requeue) ends the deferral
+                # streak: a later deferral must not inherit this cooldown.
+                conn.execute("DELETE FROM item_deferrals WHERE item_id = ?", (item_id,))
             if target_status is ItemStatus.RETIRED:
                 self._void_gates_for_retired_item(
                     item_id,
@@ -3363,6 +4260,96 @@ class FactoryDB:
                     )
             updated_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             return _row_to_item(updated_row)
+
+    def get_deferral(self, item_id: str) -> ItemDeferral | None:
+        """The item's last repeated deferral, if it is still waiting on one."""
+        row = self._conn().execute(
+            "SELECT * FROM item_deferrals WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        return None if row is None else _row_to_deferral(row)
+
+    def list_deferrals(self) -> list[ItemDeferral]:
+        """Every recorded deferral streak (board and status enrichment)."""
+        return [
+            _row_to_deferral(row)
+            for row in self._conn().execute(
+                "SELECT * FROM item_deferrals ORDER BY last_seen_at DESC"
+            ).fetchall()
+        ]
+
+    def active_blocker_nodes(self, *, now: float | None = None) -> str:
+        """The held fleet nodes a deferral waits on, sorted for a stable compare."""
+        ts = time.time() if now is None else float(now)
+        return ",".join(
+            sorted(
+                {
+                    node_id
+                    for lease in self.list_active_leases(now=ts)
+                    for node_id in lease.node_ids
+                }
+            )
+        )
+
+    def note_deferral(
+        self,
+        item_id: str,
+        stage: str,
+        reason: str,
+        blockers: str = "",
+        *,
+        now: float | None = None,
+        attempt: bool = True,
+    ) -> tuple[ItemDeferral, bool]:
+        """Record one deferral observation without touching the item's version.
+
+        The same (stage, reason, blockers) fingerprint bumps ``count`` and
+        ``last_seen_at`` and reports ``repeated=True``; a changed fingerprint
+        starts a new row. ``attempt=True`` also stamps ``last_attempt_at``, the
+        anchor the scheduler's dispatch cooldown reads; a suppressed observation
+        passes ``attempt=False`` so the cooldown cannot slide forever.
+        """
+        ts = time.time() if now is None else float(now)
+        stamp = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        clean_reason = str(reason or "").strip()[:300]
+        clean_blockers = str(blockers or "").strip()[:1000]
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM item_deferrals WHERE item_id = ?", (item_id,)
+            ).fetchone()
+            repeated = (
+                row is not None
+                and str(row["stage"]) == str(stage)
+                and str(row["reason"]) == clean_reason
+                and str(row["blockers"]) == clean_blockers
+            )
+            if repeated:
+                if attempt:
+                    conn.execute(
+                        "UPDATE item_deferrals SET count = count + 1,"
+                        " last_seen_at = ?, last_attempt_at = ? WHERE item_id = ?",
+                        (stamp, ts, item_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE item_deferrals SET count = count + 1,"
+                        " last_seen_at = ? WHERE item_id = ?",
+                        (stamp, item_id),
+                    )
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO item_deferrals (item_id, stage, reason,"
+                    " blockers, count, first_seen_at, last_seen_at, last_attempt_at)"
+                    " VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
+                    (item_id, str(stage), clean_reason, clean_blockers, stamp, stamp, ts),
+                )
+            saved = conn.execute(
+                "SELECT * FROM item_deferrals WHERE item_id = ?", (item_id,)
+            ).fetchone()
+            return _row_to_deferral(saved), repeated
+
+    def clear_deferral(self, item_id: str) -> None:
+        """Forget the item's deferral streak (a changed stage or a real dispatch)."""
+        self._conn().execute("DELETE FROM item_deferrals WHERE item_id = ?", (item_id,))
 
     def void_gate(
         self,
@@ -3482,6 +4469,58 @@ class FactoryDB:
             payload=payload,
         )
         return restored
+
+    def _close_with_repin_verdict(
+        self,
+        parent_id: str,
+        support: Item,
+        outcome: Mapping[str, Any],
+        *,
+        actor: str = "system",
+    ) -> Item | None:
+        """Close a parent whose delegated re-pin card retired with a verdict.
+
+        The card's retire verdict is the authoritative disposition for the work
+        it was delegated: the parent ships nothing, so it retires with the same
+        outcome instead of returning to the queue to fail again.
+        """
+        parent = self.get_item(parent_id)
+        if (
+            parent is None
+            or parent.stage is Stage.RETIRED
+            or parent.status is ItemStatus.RETIRED
+        ):
+            return None
+        spec = dict(parent.spec)
+        block = dict(spec.get("repin") or {}) if isinstance(spec.get("repin"), Mapping) else {}
+        block["outcome"] = dict(outcome)
+        spec["repin"] = block
+        reason = (
+            f"re-pin not required: {outcome.get('code')} ({outcome.get('note')})"
+        )[:300]
+        retired = self.transition_item(
+            parent_id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_version=parent.version,
+            actor=actor,
+            reason=reason,
+            updates={"spec": spec},
+            allow_pending_gates=True,
+        )
+        self.append_event(
+            "item",
+            parent_id,
+            "item.repin_not_required",
+            actor=actor,
+            payload={
+                "code": str(outcome.get("code") or ""),
+                "note": str(outcome.get("note") or ""),
+                "outcome": dict(outcome),
+                "source_support_item_id": support.id,
+            },
+        )
+        return retired
 
     def restore_stranded_awaiting_items(self, *, actor: str = "startup") -> list[dict[str, Any]]:
         """Heal an item left at awaiting_approval with no gate to wait on.
@@ -3694,6 +4733,31 @@ class FactoryDB:
                     }
                 )
             else:
+                outcome = (
+                    _repin_retire_outcome(support) if support is not None else None
+                )
+                if outcome is not None:
+                    # The card answered with a terminal verdict: the parent
+                    # ships nothing, so it retires with the card's outcome
+                    # instead of re-queuing to fail the same way again.
+                    reason = (
+                        f"delegated support item {holder_id} retired: re-pin not "
+                        f"required ({outcome.get('code')})"
+                    )
+                    self._close_with_repin_verdict(
+                        gate.item_id, support, outcome, actor=actor
+                    )
+                    reconciled.append(
+                        {
+                            "gate_id": gate.id,
+                            "item_id": gate.item_id,
+                            "support_item_id": holder_id,
+                            "support_state": state,
+                            "action": "closed_with_verdict",
+                            "reason": reason,
+                        }
+                    )
+                    continue
                 reason = (
                     f"delegated support item {holder_id} {state} "
                     "without answering this gate"
@@ -4033,7 +5097,7 @@ class FactoryDB:
         actor: str = "system",
         pause_item: bool = True,
         initial_status: GateStatus | str = GateStatus.PENDING,
-    ) -> Gate:
+    ) -> Gate | None:
         gtype = GateType(gate_type)
         open_status = GateStatus(initial_status)
         if open_status not in (GateStatus.PENDING, GateStatus.DEFERRED):
@@ -4052,6 +5116,13 @@ class FactoryDB:
             gate_item = self.get_item(item_id)
             if gate_item is not None and gate_item.kind is ItemKind.REPIN:
                 payload["repin"] = repin.evidence(self, gate_item)
+        # Read the live policy before the write lock: a deferred or technical
+        # gate never consults it.
+        policy_snapshot = (
+            self._gate_policy_snapshot()
+            if open_status is GateStatus.PENDING
+            else None
+        )
 
         with self.transaction() as conn:
             if conn.execute("SELECT 1 FROM gates WHERE id = ?", (item_id,)).fetchone():
@@ -4090,6 +5161,35 @@ class FactoryDB:
                 "model_card_url": model_card_url(item_row["model_repo"]),
             }
             merged_details = {**identity, **payload}
+
+            creation = None
+            if policy_snapshot is not None:
+                from . import autonomy
+
+                try:
+                    creation = autonomy.creation_decision(
+                        self, gtype, clean_summary, merged_details, policy=policy_snapshot
+                    )
+                except Exception:  # noqa: BLE001 - a bad policy read keeps today's path
+                    logging.getLogger(__name__).exception(
+                        "gate creation autonomy failed; writing the gate"
+                    )
+                    creation = None
+            if creation is not None and creation.bypass and creation.decision is not None:
+                # The enabled class resolved the question before it became a
+                # gate: one item event records the decision and its evidence,
+                # and the item moves in this same transaction.
+                if not self._auto_approval_recorded(
+                    conn,
+                    item_id,
+                    gtype,
+                    str(item_row["stage"]),
+                    str(item_row["status"]),
+                ):
+                    self._record_creation_approval(
+                        conn, item_row, gtype, creation, merged_details, actor=actor
+                    )
+                return None
 
             now = utc_now_iso()
             try:
@@ -4153,8 +5253,145 @@ class FactoryDB:
                 actor,
                 {"item_id": item_id, "gate_type": gtype.value, "summary": clean_summary},
             )
+            if creation is not None and creation.enabled:
+                # The class is on but the evidence refused: the gate carries the
+                # same named refusal the next resolver pass would record.
+                self._insert_event(
+                    conn,
+                    "gate",
+                    resolved_id,
+                    "gate.auto_resolve_skipped",
+                    actor,
+                    {
+                        "gate_id": resolved_id,
+                        "item_id": item_id,
+                        "gate_type": gtype.value,
+                        "reason": creation.reason,
+                    },
+                )
             row = conn.execute("SELECT * FROM gates WHERE id = ?", (resolved_id,)).fetchone()
             return _row_to_gate(row)
+
+    def _gate_policy_snapshot(self) -> Any:
+        """The live policy provider's snapshot, or None to keep today's path."""
+        provider = self.gate_creation_policy
+        if provider is None:
+            return None
+        try:
+            return provider()
+        except Exception:  # noqa: BLE001 - an unreadable policy keeps today's path
+            logging.getLogger(__name__).exception(
+                "gate creation policy read failed; writing the gate"
+            )
+            return None
+
+    def _auto_approval_recorded(
+        self,
+        conn: sqlite3.Connection,
+        item_id: str,
+        gtype: GateType,
+        stage: str,
+        status: str,
+    ) -> bool:
+        """True when this decision is already recorded or its effect is in place.
+
+        The key is the gate type plus the stage the question was asked at, so
+        two racing handlers submit the same decision once; an item already
+        sitting at the recorded target is never advanced twice.
+        """
+        from . import autonomy
+
+        rows = conn.execute(
+            """
+            SELECT payload_json FROM events
+            WHERE entity_type = 'item' AND entity_id = ? AND event_type = ?
+            ORDER BY id DESC LIMIT 50
+            """,
+            (item_id, autonomy.GATE_BYPASS_EVENT),
+        ).fetchall()
+        for row in rows:
+            try:
+                recorded = json.loads(row["payload_json"] or "{}")
+            except ValueError:
+                continue
+            if not isinstance(recorded, dict):
+                continue
+            if str(recorded.get("gate_type") or "") != gtype.value:
+                continue
+            if str(recorded.get("from_stage") or "") == stage:
+                return True
+            if (
+                str(recorded.get("to_stage") or "") == stage
+                and str(recorded.get("to_status") or "") == status
+            ):
+                return True
+        return False
+
+    def _record_creation_approval(
+        self,
+        conn: sqlite3.Connection,
+        item_row: sqlite3.Row,
+        gtype: GateType,
+        creation: Any,
+        details: dict[str, Any],
+        *,
+        actor: str,
+    ) -> None:
+        """Record the creation-time approval and move the item in this transaction."""
+        from . import autonomy
+
+        item_id = str(item_row["id"])
+        extra = dict(creation.details or {})
+        recommendation = str(
+            extra.get("recommendation") or details.get("recommendation") or ""
+        )
+        self._insert_event(
+            conn,
+            "item",
+            item_id,
+            autonomy.GATE_BYPASS_EVENT,
+            actor,
+            {
+                "gate_type": gtype.value,
+                "class": creation.subject,
+                "decision": creation.decision.value,
+                "recommendation": recommendation,
+                "evidence": details,
+                "details": extra,
+                "policy": {"auto_approve": True, "class": creation.subject},
+                "from_stage": str(item_row["stage"]),
+                "to_stage": creation.next_stage,
+                "to_status": creation.next_status,
+                "at": utc_now_iso(),
+            },
+        )
+        held = conn.execute(
+            """
+            SELECT 1 FROM gates
+            WHERE item_id = ? AND status IN ('pending', 'deferred')
+            LIMIT 1
+            """,
+            (item_id,),
+        ).fetchone()
+        if held is not None or not creation.next_status:
+            # Another gate holds the item; the policy pass applies the recorded
+            # target the moment that gate clears.
+            return
+        try:
+            with self.transaction():
+                self.transition_item(
+                    item_id,
+                    to_stage=creation.next_stage or None,
+                    to_status=creation.next_status,
+                    actor=actor,
+                    reason=f"auto-approved {creation.subject} at gate creation"[:300],
+                )
+        except (ConflictError, InvalidTransitionError):
+            logging.getLogger(__name__).warning(
+                "auto-approved %s gate for %s could not move the item yet",
+                creation.subject,
+                item_id,
+            )
 
     def get_gate(self, gate_id: str) -> Gate | None:
         row = self._conn().execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
@@ -4182,6 +5419,17 @@ class FactoryDB:
         sql = f"SELECT * FROM gates {where} ORDER BY requested_at ASC, id ASC"
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_gate(r) for r in rows]
+
+    def count_gates(self, *, status: GateStatus | str | None = None) -> int:
+        """Count gates, optionally restricted to one status; counting only."""
+        if status is None:
+            row = self._conn().execute("SELECT COUNT(*) AS n FROM gates").fetchone()
+        else:
+            row = self._conn().execute(
+                "SELECT COUNT(*) AS n FROM gates WHERE status = ?",
+                (GateStatus(status).value,),
+            ).fetchone()
+        return int(row["n"])
 
     def annotate_gate(
         self,
@@ -4278,7 +5526,8 @@ class FactoryDB:
                     f"gate {gate_id!r} is {current.status.value}; only a pending gate can be deferred"
                 )
             cur = conn.execute(
-                "UPDATE gates SET status = 'deferred', details_json = ? "
+                "UPDATE gates SET status = 'deferred', details_json = ?, "
+                "resolved_at = '', resolved_by = '', decision_note = '' "
                 "WHERE id = ? AND status = 'pending'",
                 (_dump_json({**current.details, **(details or {})}), gate_id),
             )
@@ -4401,7 +5650,8 @@ class FactoryDB:
                 details.pop("boundary", None)
                 details.pop("requires_owner_authority", None)
             cur = conn.execute(
-                "UPDATE gates SET status = 'pending', gate_type = ?, details_json = ? "
+                "UPDATE gates SET status = 'pending', gate_type = ?, details_json = ?, "
+                "resolved_at = '', resolved_by = '', decision_note = '' "
                 "WHERE id = ? AND status = 'deferred'",
                 (target_type.value, _dump_json(details), gate_id),
             )
@@ -4498,6 +5748,13 @@ class FactoryDB:
             ) == "item_budget":
                 self._apply_budget_answer(conn, current, target_decision, actor=clean_actor)
 
+            if (
+                target_decision is GateStatus.APPROVED
+                and str((current.details or {}).get("boundary") or "").strip().lower()
+                == "security"
+            ):
+                self._apply_security_authorization(conn, current, actor=clean_actor)
+
             if next_item_status is not None:
                 # A second unresolved gate would make transition_item refuse the
                 # resume and deadlock the item; resolve this gate and stay parked.
@@ -4515,13 +5772,28 @@ class FactoryDB:
                     ItemStatus.DONE,
                 )
                 if remaining_gate is None or not resuming:
-                    self.transition_item(
-                        current.item_id,
-                        to_stage=next_item_stage,
-                        to_status=next_item_status,
-                        actor=clean_actor,
-                        reason=f"gate {gate_id} {target_decision.value}: {note}".strip(),
-                    )
+                    applied = False
+                    if (
+                        remaining_gate is None
+                        and target_decision is GateStatus.APPROVED
+                    ):
+                        # A creation-time approval deferred because this gate
+                        # held the item now takes its own recorded target.
+                        from . import autonomy
+
+                        applied = bool(
+                            autonomy.apply_deferred_auto_approvals(
+                                self, item_ids={current.item_id}, actor=clean_actor
+                            )
+                        )
+                    if not applied:
+                        self.transition_item(
+                            current.item_id,
+                            to_stage=next_item_stage,
+                            to_status=next_item_status,
+                            actor=clean_actor,
+                            reason=f"gate {gate_id} {target_decision.value}: {note}".strip(),
+                        )
             # A resolved owner decision must never leave a support row parked in
             # awaiting_approval: another unresolved gate skips the transition above.
             self.repair_awaiting_without_owner_gate(
@@ -4607,6 +5879,53 @@ class FactoryDB:
             "item.budget_extended" if decision is GateStatus.APPROVED else "item.budget_declined",
             actor,
             payload,
+        )
+
+    def _apply_security_authorization(
+        self, conn: sqlite3.Connection, gate: Gate, *, actor: str
+    ) -> None:
+        """Record the operator's CVSS>7 boot authorization on the card's spec."""
+        details = gate.details if isinstance(gate.details, dict) else {}
+        block = (
+            details.get("repin_authorization")
+            if isinstance(details.get("repin_authorization"), dict)
+            else {}
+        )
+        cves = [str(cve) for cve in block.get("cves") or [] if str(cve).strip()]
+        max_cvss = block.get("max_cvss")
+        if not cves:
+            return
+        row = conn.execute(
+            "SELECT spec_json FROM items WHERE id = ?", (gate.item_id,)
+        ).fetchone()
+        if row is None:
+            return
+        spec = _load_json_dict(row["spec_json"])
+        repin = dict(spec.get("repin")) if isinstance(spec.get("repin"), dict) else {}
+        now = utc_now_iso()
+        repin["security_authorization"] = {
+            "actor": actor,
+            "at": now,
+            "gate": gate.id,
+            "max_cvss": float(max_cvss) if isinstance(max_cvss, (int, float)) else None,
+            "cves": cves,
+        }
+        spec["repin"] = repin
+        conn.execute(
+            "UPDATE items SET spec_json = ?, version = version + 1, updated_at = ? WHERE id = ?",
+            (_dump_json(spec), now, gate.item_id),
+        )
+        self._insert_event(
+            conn,
+            "item",
+            gate.item_id,
+            "item.repin_security_authorized",
+            actor,
+            {
+                "gate_id": gate.id,
+                "cves": cves,
+                "max_cvss": repin["security_authorization"]["max_cvss"],
+            },
         )
 
     def resolve_from_agent(
@@ -4763,6 +6082,7 @@ class FactoryDB:
         lease_id: str | None = None,
         permanent: bool = False,
         workload: str = "",
+        workload_spec: Mapping[str, Any] | None = None,
         reason: str = "",
         window_name: str = "",
         guardrail_proof: list[dict[str, Any]] | None = None,
@@ -4770,11 +6090,15 @@ class FactoryDB:
         expires_at: float | None = None,
         now: float | None = None,
         actor: str | None = None,
+        origin: str = "agent",
     ) -> Lease:
         purpose_enum = LeasePurpose(purpose)
         clean_holder = holder.strip()
         if not clean_holder:
             raise ValueError("lease holder must be non-empty")
+        clean_origin = origin.strip()
+        if clean_origin not in ORIGINS:
+            raise ValueError(f"lease origin must be one of {sorted(ORIGINS)}")
         if not node_ids:
             raise ValueError("lease must specify at least one node_id")
         ordered_nodes = tuple(dict.fromkeys(node_ids))
@@ -4804,38 +6128,36 @@ class FactoryDB:
                 if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
                     raise NotFoundError(f"cannot attach lease to unknown item: {item_id!r}")
 
-            # Fail closed: any unreleased lease (live, fenced, or expired-unreaped)
-            # holds its nodes until explicitly released or reaped and expired.
-            unreleased_rows = conn.execute(
-                "SELECT * FROM leases WHERE released_at = ''"
-            ).fetchall()
+            # Fail closed: one helper decides which nodes placement may not
+            # take, so every path agrees and an open gap is the only exception.
             requested_set = set(ordered_nodes)
-            for existing_row in unreleased_rows:
-                existing = _row_to_lease(existing_row)
-                overlap = sorted(requested_set.intersection(existing.node_ids))
-                if overlap:
-                    state_note = (
-                        "expired-unreaped"
-                        if (
-                            not existing.permanent
-                            and existing.expires_at is not None
-                            and existing.expires_at <= check_now
-                        )
-                        else existing.purpose.value
+            holds = self._blocked_holds(check_now, conn=conn)
+            overlap = sorted(requested_set.intersection(holds))
+            if overlap:
+                existing = holds[overlap[0]]
+                state_note = (
+                    "expired-unreaped"
+                    if (
+                        not existing.permanent
+                        and existing.expires_at is not None
+                        and existing.expires_at <= check_now
                     )
-                    raise ConflictError(
-                        f"node(s) {', '.join(overlap)} already held by {state_note} "
-                        f"lease {existing.id!r} (holder={existing.holder!r})"
-                    )
+                    else existing.purpose.value
+                )
+                raise ConflictError(
+                    f"node(s) {', '.join(overlap)} already held by {state_note} "
+                    f"lease {existing.id!r} (holder={existing.holder!r})"
+                )
 
             try:
                 conn.execute(
                     """
                     INSERT INTO leases (
                       id, item_id, holder, purpose, node_ids_json, permanent,
-                      workload, reason, window_name, guardrail_proof_json,
-                      launch_meta_json, acquired_at, expires_at, released_at, release_reason
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '')
+                      workload, workload_json, reason, window_name,
+                      guardrail_proof_json, launch_meta_json, acquired_at,
+                      expires_at, released_at, release_reason, origin
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?)
                     """,
                     (
                         resolved_id,
@@ -4845,12 +6167,16 @@ class FactoryDB:
                         _dump_json(list(ordered_nodes)),
                         1 if permanent else 0,
                         workload,
+                        _dump_json(
+                            validate_workload(workload_spec) if workload_spec else {}
+                        ),
                         reason,
                         window_name,
                         _dump_json(guardrail_proof or []),
                         _dump_json(launch_meta or {}),
                         acquired_at,
                         expires_at,
+                        clean_origin,
                     ),
                 )
             except sqlite3.IntegrityError as exc:
@@ -4860,8 +6186,8 @@ class FactoryDB:
                 conn.execute(
                     """
                     INSERT INTO fence_audit_log (
-                      ts, action, actor, node_ids_json, workload, reason, forced
-                    ) VALUES (?, 'fence', ?, ?, ?, ?, 0)
+                      ts, action, actor, node_ids_json, workload, reason, forced, lease_id
+                    ) VALUES (?, 'fence', ?, ?, ?, ?, 0, ?)
                     """,
                     (
                         acquired_at,
@@ -4869,6 +6195,7 @@ class FactoryDB:
                         _dump_json(list(ordered_nodes)),
                         workload,
                         reason.strip(),
+                        resolved_id,
                     ),
                 )
                 self._insert_event(
@@ -4893,6 +6220,14 @@ class FactoryDB:
                         "expires_at": expires_at,
                     },
                 )
+                self._record_gap_loans(
+                    conn,
+                    lease_id=resolved_id,
+                    node_ids=ordered_nodes,
+                    at=check_now,
+                    observed_at=acquired_at,
+                    actor=event_actor,
+                )
 
             row = conn.execute("SELECT * FROM leases WHERE id = ?", (resolved_id,)).fetchone()
             return _row_to_lease(row)
@@ -4916,6 +6251,16 @@ class FactoryDB:
         sql = f"SELECT * FROM leases WHERE {' AND '.join(clauses)} ORDER BY acquired_at ASC, id ASC"
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_lease(r) for r in rows]
+
+    def lease_counts(self, *, now: float | None = None) -> tuple[int, int]:
+        """Return (active lease count, active permanent fences); counting only."""
+        check_now = time.time() if now is None else float(now)
+        row = self._conn().execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(permanent), 0) AS fences FROM leases "
+            "WHERE released_at = '' AND (permanent = 1 OR expires_at > ?)",
+            (check_now,),
+        ).fetchone()
+        return int(row["n"]), int(row["fences"])
 
     def list_leases(self, *, include_released: bool = True) -> list[Lease]:
         where = "" if include_released else "WHERE released_at = ''"
@@ -5054,6 +6399,333 @@ class FactoryDB:
             updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
             return _row_to_lease(updated)
 
+    def update_fence_commands(
+        self,
+        lease_id: str,
+        *,
+        name: str | None = None,
+        start_command: str | None = None,
+        stop_command: str | None = None,
+        gone_check: str | None = None,
+        healthy_check: str | None = None,
+        port: int | None = None,
+        reason: str,
+        actor: str = "operator",
+    ) -> Lease:
+        """Amend a fence's recorded workload name, commands and served port, auditing both sides.
+
+        The hold, node set, workload kind and fence reason never change here: a
+        fence's commands and its workload name are its operator intent, not its
+        placement. ``port`` is the one field a *recipe* record may take beside
+        its recipe: recorded, the derived checks ask the endpoint instead of
+        ``sparkrun status``, so a dead serve behind a live task row is caught.
+        """
+        clean_actor = actor.strip()
+        clean_reason = reason.strip()
+        if not clean_actor:
+            raise ValueError("a fence edit requires a non-empty actor")
+        if not clean_reason:
+            raise ValueError("a fence edit requires a non-empty reason")
+        edits: dict[str, Any] = {}
+        provided = (
+            ("name", name),
+            ("start", start_command),
+            ("stop", stop_command),
+            ("gone_check", gone_check),
+            ("healthy_check", healthy_check),
+        )
+        for key, value in provided:
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise ValueError(f"fence {key} must be a string")
+            if not value.strip():
+                raise ValueError(f"fence {key} must not be empty")
+            edits[key] = value.strip()
+        if port is not None:
+            if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+                raise ValueError("fence port must be an integer in 1..65535")
+            edits["port"] = port
+        if not edits:
+            raise ValueError(
+                "a fence edit requires at least one of name, start_command, "
+                "stop_command, gone_check, healthy_check or port"
+            )
+
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"fence not found: {lease_id!r}")
+            lease = _row_to_lease(row)
+            if lease.purpose is not LeasePurpose.FENCE:
+                raise ConflictError(f"lease {lease_id!r} is not a fence")
+            if lease.released_at:
+                raise ConflictError(f"fence {lease_id!r} is already released")
+            if not lease.workload_spec:
+                raise ConflictError(
+                    f"fence {lease_id!r} carries no typed workload record to edit"
+                )
+
+            spec = dict(lease.workload_spec)
+            before = {key: spec.get(key, "") for key in edits}
+            spec.update(edits)
+            spec = validate_workload(spec)
+            after = {key: spec[key] for key in edits}
+
+            cur = conn.execute(
+                "UPDATE leases SET workload_json = ? WHERE id = ? AND released_at = ''",
+                (_dump_json(spec), lease_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent edit on fence {lease_id!r}")
+            conn.execute(
+                """
+                INSERT INTO fence_audit_log (
+                  ts, action, actor, node_ids_json, workload, reason, forced,
+                  lease_id, detail_json
+                ) VALUES (?, 'edit', ?, ?, ?, ?, 0, ?, ?)
+                """,
+                (
+                    utc_now_iso(),
+                    clean_actor,
+                    _dump_json(list(lease.node_ids)),
+                    lease.workload,
+                    clean_reason,
+                    lease_id,
+                    _dump_json(
+                        {"fields": sorted(edits), "before": before, "after": after}
+                    ),
+                ),
+            )
+            self._insert_event(
+                conn,
+                "fence",
+                lease_id,
+                "fence.edited",
+                clean_actor,
+                {"fields": sorted(edits), "before": before, "after": after},
+            )
+            updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            return _row_to_lease(updated)
+
+    def record_fence_keepalive(
+        self,
+        lease_id: str,
+        *,
+        actor: str,
+        reason: str,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        """Append one keeper restart attempt to the fence audit log and its events.
+
+        The log's ``action`` is the schema's ``edit`` (a keeper attempt is neither
+        a fence nor an unfence); the paired ``fence.keepalive_start`` event names
+        the semantic type, so a reader never has to infer it from the action.
+        """
+        clean_actor = actor.strip()
+        clean_reason = reason.strip()
+        if not clean_actor:
+            raise ValueError("a keepalive record requires a non-empty actor")
+        if not clean_reason:
+            raise ValueError("a keepalive record requires a non-empty reason")
+        payload = dict(detail or {})
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT node_ids_json, workload, released_at FROM leases WHERE id = ?",
+                (lease_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"lease not found: {lease_id!r}")
+            if row["released_at"]:
+                raise ConflictError(f"fence {lease_id!r} is already released")
+            conn.execute(
+                """
+                INSERT INTO fence_audit_log (
+                  ts, action, actor, node_ids_json, workload, reason, forced,
+                  lease_id, detail_json
+                ) VALUES (?, 'edit', ?, ?, ?, ?, 0, ?, ?)
+                """,
+                (
+                    utc_now_iso(),
+                    clean_actor,
+                    row["node_ids_json"],
+                    row["workload"],
+                    clean_reason,
+                    lease_id,
+                    _dump_json(payload),
+                ),
+            )
+            self._insert_event(
+                conn, "fence", lease_id, "fence.keepalive_start", clean_actor, payload
+            )
+
+    def get_pending_cutover(self, lease_id: str) -> dict[str, Any]:
+        """The recorded recipe replacement on one fence, or ``{}``."""
+        lease = self.get_lease(lease_id)
+        if lease is None:
+            raise NotFoundError(f"lease not found: {lease_id!r}")
+        return dict(lease.pending_cutover)
+
+    def set_pending_cutover(
+        self,
+        lease_id: str,
+        cutover: Mapping[str, Any] | None,
+        *,
+        actor: str = "operator",
+        reason: str = "",
+    ) -> Lease:
+        """Record (or clear, with ``None``) the replacement a fence will cut over to.
+
+        A recipe change never restarts a serve inline: this row is the whole
+        write, and ``apply_fence_cutover`` (or the next gap's stop) consumes it.
+        """
+        clean_actor = actor.strip()
+        if not clean_actor:
+            raise ValueError("a cutover requires a non-empty actor")
+        payload: dict[str, Any] = {}
+        if cutover is not None:
+            recipe = str(cutover.get("recipe") or "").strip()
+            revision = str(cutover.get("recipe_revision") or "").strip()
+            cluster = str(cutover.get("cluster") or "").strip()
+            apply = str(cutover.get("apply") or "next_gap").strip()
+            if apply not in ("now", "next_gap"):
+                raise ValueError(f"cutover apply must be now or next_gap: {apply!r}")
+            spec = validate_workload(
+                {
+                    "kind": "sparkrun",
+                    "name": recipe_ref(recipe),
+                    "recipe": recipe,
+                    "recipe_revision": revision,
+                    "cluster": cluster,
+                }
+            )
+            payload = {
+                "recipe": spec["recipe"],
+                "recipe_revision": spec["recipe_revision"],
+                "cluster": spec["cluster"],
+                "apply": apply,
+            }
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"lease not found: {lease_id!r}")
+            lease = _row_to_lease(row)
+            if lease.purpose is not LeasePurpose.FENCE:
+                raise ConflictError(f"lease {lease_id!r} is not a fence")
+            if lease.released_at:
+                raise ConflictError(f"fence {lease_id!r} is already released")
+            cur = conn.execute(
+                "UPDATE leases SET pending_cutover_json = ? "
+                "WHERE id = ? AND released_at = ''",
+                (_dump_json(payload), lease_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent cutover on fence {lease_id!r}")
+            self._insert_event(
+                conn,
+                "fence",
+                lease_id,
+                "fence.cutover_pending" if payload else "fence.cutover_cleared",
+                clean_actor,
+                {"pending_cutover": payload, "reason": reason.strip()},
+            )
+            updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            return _row_to_lease(updated)
+
+    def apply_fence_cutover(
+        self,
+        lease_id: str,
+        *,
+        actor: str,
+        reason: str,
+    ) -> Lease:
+        """Rewrite a fence onto its recorded replacement in one transaction.
+
+        The stored recipe, its approval revision, the derived name and the
+        display workload all move together; the pending row is cleared and the
+        before/after pair lands in the append-only fence audit log.
+        """
+        clean_actor = actor.strip()
+        clean_reason = reason.strip()
+        if not clean_actor:
+            raise ValueError("a cutover requires a non-empty actor")
+        if not clean_reason:
+            raise ValueError("a cutover requires a non-empty reason")
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"lease not found: {lease_id!r}")
+            lease = _row_to_lease(row)
+            if lease.purpose is not LeasePurpose.FENCE:
+                raise ConflictError(f"lease {lease_id!r} is not a fence")
+            if lease.released_at:
+                raise ConflictError(f"fence {lease_id!r} is already released")
+            pending = dict(lease.pending_cutover)
+            if not pending:
+                raise ConflictError(
+                    f"fence {lease_id!r} has no recorded replacement to apply"
+                )
+            recipe = str(pending.get("recipe") or "").strip()
+            revision = str(pending.get("recipe_revision") or "").strip()
+            cluster = str(pending.get("cluster") or lease.workload_spec.get("cluster") or "").strip()
+            new_spec = validate_workload(
+                {
+                    "kind": "sparkrun",
+                    "name": recipe_ref(recipe),
+                    "recipe": recipe,
+                    "recipe_revision": revision,
+                    "cluster": cluster,
+                }
+            )
+            if lease.workload_spec.get("port") is not None:
+                new_spec["port"] = lease.workload_spec["port"]
+            before = {
+                "recipe": lease.workload_spec.get("recipe", ""),
+                "recipe_revision": lease.workload_spec.get("recipe_revision", ""),
+                "name": lease.workload_spec.get("name", ""),
+                "workload": lease.workload,
+            }
+            after = {
+                "recipe": new_spec["recipe"],
+                "recipe_revision": new_spec["recipe_revision"],
+                "name": new_spec["name"],
+                "workload": new_spec["name"],
+            }
+            cur = conn.execute(
+                "UPDATE leases SET workload_json = ?, workload = ?, pending_cutover_json = '' "
+                "WHERE id = ? AND released_at = ''",
+                (_dump_json(new_spec), new_spec["name"], lease_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent cutover on fence {lease_id!r}")
+            conn.execute(
+                """
+                INSERT INTO fence_audit_log (
+                  ts, action, actor, node_ids_json, workload, reason, forced,
+                  lease_id, detail_json
+                ) VALUES (?, 'edit', ?, ?, ?, ?, 0, ?, ?)
+                """,
+                (
+                    utc_now_iso(),
+                    clean_actor,
+                    _dump_json(list(lease.node_ids)),
+                    new_spec["name"],
+                    clean_reason,
+                    lease_id,
+                    _dump_json({"fields": ["recipe"], "before": before, "after": after}),
+                ),
+            )
+            self._insert_event(
+                conn,
+                "fence",
+                lease_id,
+                "fence.cutover_applied",
+                clean_actor,
+                {"before": before, "after": after, "reason": clean_reason},
+            )
+            updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            return _row_to_lease(updated)
+
     def release_lease(
         self,
         lease_id: str,
@@ -5077,17 +6749,53 @@ class FactoryDB:
             if lease.released_at:
                 raise ConflictError(f"lease {lease_id!r} is already released")
 
-            if (
-                lease.purpose is LeasePurpose.FENCE
-                and lease.workload.lower().startswith("production")
-                and not forced
-            ):
-                raise ConflictError(
-                    f"removing production fence {lease_id!r} (workload={lease.workload!r}) "
-                    "requires forced=True (--force)"
-                )
-
             now = utc_now_iso()
+            if lease.purpose is LeasePurpose.FENCE:
+                # A gap owns the workload until it has drained and restarted it;
+                # unfencing mid-lifecycle would strand the serve stopped. Idle and
+                # failed schedules are cancelled in this same transaction.
+                gaps = [
+                    _row_to_gap(row)
+                    for row in conn.execute(
+                        "SELECT * FROM fence_gaps WHERE fence_lease_id = ?",
+                        (lease_id,),
+                    ).fetchall()
+                ]
+                live = [
+                    gap
+                    for gap in gaps
+                    if gap.state
+                    in (GapState.OPENING, GapState.OPEN, GapState.CLOSING)
+                ]
+                if live:
+                    raise ConflictError(
+                        f"fence {lease_id!r} has gap {live[0].id!r} in state "
+                        f"{live[0].state.value}; the gap must finish its drain and "
+                        "restart the protected workload before the fence can be removed"
+                    )
+                if not forced and fence_removal_needs_confirmation(lease, gaps):
+                    raise ConflictError(
+                        f"removing fence {lease_id!r} requires forced=True (--force): it "
+                        "holds a shipped-recipe serve or a booked gap window"
+                    )
+                for gap in gaps:
+                    if gap.is_cancelled:
+                        continue
+                    conn.execute(
+                        "UPDATE fence_gaps SET cancelled_at = ?, cancel_reason = ? "
+                        "WHERE id = ?",
+                        (now, "unfenced", gap.id),
+                    )
+                    self._insert_gap_audit(
+                        conn,
+                        gap.id,
+                        lease_id,
+                        GapAuditAction.CANCELLED,
+                        observed_at=now,
+                        detail="unfenced",
+                        actor=clean_actor,
+                    )
+
             cur = conn.execute(
                 """
                 UPDATE leases
@@ -5103,8 +6811,8 @@ class FactoryDB:
                 conn.execute(
                     """
                     INSERT INTO fence_audit_log (
-                      ts, action, actor, node_ids_json, workload, reason, forced
-                    ) VALUES (?, 'unfence', ?, ?, ?, ?, ?)
+                      ts, action, actor, node_ids_json, workload, reason, forced, lease_id
+                    ) VALUES (?, 'unfence', ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         now,
@@ -5113,6 +6821,7 @@ class FactoryDB:
                         lease.workload,
                         clean_reason,
                         1 if forced else 0,
+                        lease_id,
                     ),
                 )
                 self._insert_event(
@@ -5196,20 +6905,32 @@ class FactoryDB:
         reservation_id: str | None = None,
         now: float | None = None,
         actor: str | None = None,
+        origin: str = "agent",
+        fence: bool = False,
+        workload: str = "",
+        workload_spec: Mapping[str, Any] | None = None,
     ) -> Reservation:
         """Insert a pending reservation; it holds nothing until a lease is attached."""
         clean_holder = holder.strip()
         if not clean_holder:
             raise ValueError("reservation holder must be non-empty")
+        clean_origin = origin.strip()
+        if clean_origin not in ORIGINS:
+            raise ValueError(f"reservation origin must be one of {sorted(ORIGINS)}")
         purpose_enum = LeasePurpose(purpose)
         if purpose_enum is LeasePurpose.FENCE:
             raise ValueError("a fence cannot be a reservation; use fence()")
         check_now = time.time() if now is None else float(now)
-        if float(expires_at) <= check_now:
+        # A fence request is permanent, so it has no TTL to compare against.
+        if not fence and float(expires_at) <= check_now:
             raise ValueError("reservation expires_at must be in the future")
+        if fence and (purpose_enum is not LeasePurpose.MANUAL or not workload.strip()):
+            raise ValueError("a fence request needs a workload and purpose=manual")
         ordered_nodes = tuple(dict.fromkeys(node_ids))
         if len(ordered_nodes) != len(node_ids):
             raise ValueError("reservation node_ids must not contain duplicates")
+        if fence and not ordered_nodes:
+            raise ValueError("a fence request must name its nodes")
         if ordered_nodes:
             if count != 1:
                 raise ValueError("an explicit node set is one reservation unit (count=1)")
@@ -5241,8 +6962,9 @@ class FactoryDB:
                       id, holder, reason, node_ids_json, tp, node_cost, count,
                       memory_risky, window_name, purpose, item_id, holder_item_id,
                       lease_ids_json, requested_at, expires_at, released_at,
-                      release_reason, actor
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, '', '', ?)
+                      release_reason, actor, origin, fence, workload, workload_json,
+                      blocked_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, '', '', ?, ?, ?, ?, ?, '')
                     """,
                     (
                         resolved_id,
@@ -5260,6 +6982,12 @@ class FactoryDB:
                         requested_at,
                         float(expires_at),
                         event_actor,
+                        clean_origin,
+                        1 if fence else 0,
+                        workload,
+                        _dump_json(
+                            validate_workload(workload_spec) if workload_spec else {}
+                        ),
                     ),
                 )
             except sqlite3.IntegrityError as exc:
@@ -5275,6 +7003,8 @@ class FactoryDB:
                     "node_ids": list(ordered_nodes),
                     "node_count": len(ordered_nodes) if ordered_nodes else int(node_cost) * int(count),
                     "expires_at": float(expires_at),
+                    "origin": clean_origin,
+                    "fence": bool(fence),
                 },
             )
             row = conn.execute("SELECT * FROM reservations WHERE id = ?", (resolved_id,)).fetchone()
@@ -5334,6 +7064,15 @@ class FactoryDB:
             ).fetchone()
             return _row_to_reservation(updated)
 
+    def set_reservation_blocked_reason(self, reservation_id: str, reason: str) -> None:
+        """Record why a pending reservation cannot take its full node set yet."""
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE reservations SET blocked_reason = ? "
+                "WHERE id = ? AND released_at = '' AND blocked_reason != ?",
+                (reason, reservation_id, reason),
+            )
+
     def release_reservation(
         self, reservation_id: str, *, actor: str, reason: str
     ) -> Reservation:
@@ -5382,6 +7121,383 @@ class FactoryDB:
         return [_row_to_fence_audit(r) for r in rows]
 
     # ------------------------------------------------------------------
+    # Fence gaps: booked windows that lift one fence
+    # ------------------------------------------------------------------
+
+    def _lifted_fence_ids(
+        self, at: float, *, conn: sqlite3.Connection | None = None
+    ) -> set[str]:
+        """Fences whose open gap covers ``at`` (cancelled and non-open never lift)."""
+        c = self._conn() if conn is None else conn
+        rows = c.execute(
+            "SELECT * FROM fence_gaps WHERE cancelled_at = '' AND state = 'open'"
+        ).fetchall()
+        return {
+            gap.fence_lease_id
+            for gap in (_row_to_gap(row) for row in rows)
+            if gap_lifts(gap, at)
+        }
+
+    def _blocked_holds(
+        self, at: float, *, conn: sqlite3.Connection | None = None
+    ) -> dict[str, Lease]:
+        """Every node a placement may not take at ``at``, mapped to its holding lease.
+
+        Fail closed: any unreleased lease holds its nodes (live, fenced, or
+        expired-unreaped) until explicitly released or reaped -- except a fence
+        whose gap is open at ``at``, which steps aside for the window.
+        """
+        c = self._conn() if conn is None else conn
+        lifted = self._lifted_fence_ids(at, conn=c)
+        holds: dict[str, Lease] = {}
+        rows = c.execute("SELECT * FROM leases WHERE released_at = ''").fetchall()
+        for row in rows:
+            lease = _row_to_lease(row)
+            if lease.purpose is LeasePurpose.FENCE and lease.id in lifted:
+                continue
+            for node_id in lease.node_ids:
+                holds[node_id] = lease
+        return holds
+
+    def held_node_ids(self, at: float) -> set[str]:
+        """Nodes no lease releases at ``at``; the one placement-blocking check."""
+        return set(self._blocked_holds(at))
+
+    def _record_gap_loans(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        lease_id: str,
+        node_ids: tuple[str, ...],
+        at: float,
+        observed_at: str,
+        actor: str,
+    ) -> None:
+        """Write one loan row per open gap whose fence lent this lease its nodes."""
+        requested = set(node_ids)
+        rows = conn.execute(
+            "SELECT * FROM fence_gaps WHERE cancelled_at = '' AND state = 'open'"
+        ).fetchall()
+        for row in rows:
+            gap = _row_to_gap(row)
+            if not gap_lifts(gap, at):
+                continue
+            fence_row = conn.execute(
+                "SELECT * FROM leases WHERE id = ?", (gap.fence_lease_id,)
+            ).fetchone()
+            if fence_row is None:
+                continue
+            loaned = requested.intersection(_row_to_lease(fence_row).node_ids)
+            if not loaned:
+                continue
+            window = window_at(gap, at)
+            self._insert_gap_audit(
+                conn,
+                gap.id,
+                gap.fence_lease_id,
+                GapAuditAction.LOAN,
+                scheduled_start=None if window is None else window[0],
+                scheduled_end=None if window is None else window[1],
+                observed_at=observed_at,
+                detail=f"lease {lease_id}",
+                actor=actor,
+                lease_id=lease_id,
+                node_ids=tuple(sorted(loaned)),
+            )
+
+    def fence_blockers(self, at: float) -> list[Lease]:
+        """Fences still protecting their nodes at ``at`` (their gaps are not open)."""
+        lifted = self._lifted_fence_ids(at)
+        return [
+            lease
+            for lease in self.list_leases(include_released=False)
+            if lease.purpose is LeasePurpose.FENCE and lease.id not in lifted
+        ]
+
+    def create_gap(
+        self,
+        *,
+        fence_lease_id: str,
+        start_at: float,
+        end_at: float,
+        reason: str,
+        creator: str,
+        weekdays: tuple[int, ...] | list[int] = (),
+        recur_start: str = "",
+        recur_end: str = "",
+        timezone: str = "",
+        recur_until: float | None = None,
+        gap_id: str | None = None,
+    ) -> Gap:
+        """Book a window on a fence; refuses without a valid, recorded workload."""
+        fence_row = self._conn().execute(
+            "SELECT * FROM leases WHERE id = ?", (fence_lease_id,)
+        ).fetchone()
+        fence = None if fence_row is None else _row_to_lease(fence_row)
+        fields = validate_gap(
+            {
+                "start_at": start_at,
+                "end_at": end_at,
+                "weekdays": list(weekdays),
+                "recur_start": recur_start,
+                "recur_end": recur_end,
+                "timezone": timezone,
+                "recur_until": recur_until,
+                "reason": reason,
+                "creator": creator,
+            },
+            fence=fence,
+            workload_spec=None if fence is None else fence.workload_spec,
+        )
+        # Two windows must never run at once. One in flight blocks; so does an
+        # uncancelled schedule with a future window. A finished (idle) or
+        # cancelled gap is history and does not block the next booking.
+        booked_at = time.time()
+        blocking = [
+            gap
+            for gap in self.list_gaps(fence_lease_id=fence_lease_id)
+            if gap.state in (GapState.OPENING, GapState.OPEN, GapState.CLOSING)
+            or (not gap.is_cancelled and gap_has_future_window(gap, booked_at))
+        ]
+        if blocking:
+            first = blocking[0]
+            raise ConflictError(
+                f"fence {fence_lease_id!r} still has gap {first.id!r} in state "
+                f"{first.state.value} or with a future window; wait for it to "
+                "finish or cancel it before booking another"
+            )
+        resolved_id = gap_id.strip() if gap_id is not None else _new_id("gap")
+        created_at = utc_now_iso()
+        with self.transaction() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO fence_gaps (
+                      id, fence_lease_id, start_at, end_at, weekdays_json,
+                      recur_start, recur_end, timezone, recur_until, reason,
+                      creator, created_at, cancelled_at, cancel_reason, state,
+                      window_start_at, window_end_at, window_opened_at,
+                      window_closed_at, last_error
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 'idle',
+                              NULL, NULL, '', '', '')
+                    """,
+                    (
+                        resolved_id,
+                        fence_lease_id,
+                        fields["start_at"],
+                        fields["end_at"],
+                        _dump_json(list(fields["weekdays"])),
+                        fields["recur_start"],
+                        fields["recur_end"],
+                        fields["timezone"],
+                        fields["recur_until"],
+                        fields["reason"],
+                        fields["creator"],
+                        created_at,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(
+                    f"cannot create gap {resolved_id!r} on fence {fence_lease_id!r}: {exc}"
+                ) from exc
+            self._insert_gap_audit(
+                conn,
+                resolved_id,
+                fence_lease_id,
+                GapAuditAction.CREATED,
+                actor=fields["creator"],
+                detail=fields["reason"],
+            )
+            row = conn.execute("SELECT * FROM fence_gaps WHERE id = ?", (resolved_id,)).fetchone()
+            return _row_to_gap(row)
+
+    def get_gap(self, gap_id: str) -> Gap | None:
+        row = self._conn().execute("SELECT * FROM fence_gaps WHERE id = ?", (gap_id,)).fetchone()
+        return None if row is None else _row_to_gap(row)
+
+    def list_gaps(
+        self, *, fence_lease_id: str | None = None, include_cancelled: bool = True
+    ) -> list[Gap]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if fence_lease_id is not None:
+            clauses.append("fence_lease_id = ?")
+            params.append(fence_lease_id)
+        if not include_cancelled:
+            clauses.append("cancelled_at = ''")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn().execute(
+            f"SELECT * FROM fence_gaps {where} ORDER BY created_at ASC, id ASC",
+            params,
+        ).fetchall()
+        return [_row_to_gap(r) for r in rows]
+
+    def cancel_gap(self, gap_id: str, *, actor: str = "", reason: str = "") -> Gap:
+        """Mark a gap cancelled; the sweep closes an open window on its next tick."""
+        ts = utc_now_iso()
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM fence_gaps WHERE id = ?", (gap_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"gap not found: {gap_id!r}")
+            gap = _row_to_gap(row)
+            if gap.is_cancelled:
+                return gap
+            conn.execute(
+                "UPDATE fence_gaps SET cancelled_at = ?, cancel_reason = ? WHERE id = ?",
+                (ts, reason.strip(), gap_id),
+            )
+            self._insert_gap_audit(
+                conn,
+                gap_id,
+                gap.fence_lease_id,
+                GapAuditAction.CANCELLED,
+                observed_at=ts,
+                detail=reason.strip(),
+                actor=actor.strip() or gap.creator,
+            )
+            updated = conn.execute(
+                "SELECT * FROM fence_gaps WHERE id = ?", (gap_id,)
+            ).fetchone()
+            return _row_to_gap(updated)
+
+    def set_gap_state(
+        self,
+        gap_id: str,
+        state: GapState | str,
+        *,
+        window_start_at: float | None = None,
+        window_end_at: float | None = None,
+        window_opened_at: str | None = None,
+        window_closed_at: str | None = None,
+        last_error: str | None = None,
+        start_attempts: int | None = None,
+        last_retryable: bool | None = None,
+        last_attempt_at: float | None = None,
+    ) -> Gap:
+        """Move a gap along its lifecycle and record the window it is acting on."""
+        state_enum = GapState(state)
+        assignments = ["state = ?"]
+        params: list[Any] = [state_enum.value]
+        for column, value in (
+            ("window_start_at", window_start_at),
+            ("window_end_at", window_end_at),
+            ("window_opened_at", window_opened_at),
+            ("window_closed_at", window_closed_at),
+            ("last_error", last_error),
+            ("start_attempts", start_attempts),
+            ("last_retryable", None if last_retryable is None else int(last_retryable)),
+            ("last_attempt_at", last_attempt_at),
+        ):
+            if value is not None:
+                assignments.append(f"{column} = ?")
+                params.append(value)
+        params.append(gap_id)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE fence_gaps SET {', '.join(assignments)} WHERE id = ?", params
+            )
+            if cur.rowcount != 1:
+                raise NotFoundError(f"gap not found: {gap_id!r}")
+            row = conn.execute("SELECT * FROM fence_gaps WHERE id = ?", (gap_id,)).fetchone()
+            return _row_to_gap(row)
+
+    def _insert_gap_audit(
+        self,
+        conn: sqlite3.Connection,
+        gap_id: str,
+        fence_lease_id: str,
+        action: GapAuditAction,
+        *,
+        scheduled_start: float | None = None,
+        scheduled_end: float | None = None,
+        observed_at: str = "",
+        detail: str = "",
+        actor: str = "",
+        lease_id: str = "",
+        node_ids: tuple[str, ...] | list[str] = (),
+    ) -> None:
+        # The partial unique index makes a retried sweep step a no-op.
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO fence_gap_audit (
+              ts, gap_id, fence_lease_id, action, scheduled_start, scheduled_end,
+              observed_at, detail, actor, lease_id, node_ids_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                utc_now_iso(),
+                gap_id,
+                fence_lease_id,
+                action.value,
+                scheduled_start,
+                scheduled_end,
+                observed_at,
+                detail,
+                actor,
+                lease_id,
+                _dump_json(list(node_ids)),
+            ),
+        )
+
+    def append_gap_audit(
+        self,
+        gap_id: str,
+        action: GapAuditAction | str,
+        *,
+        scheduled_start: float | None = None,
+        scheduled_end: float | None = None,
+        observed_at: str = "",
+        detail: str = "",
+        actor: str = "",
+        lease_id: str = "",
+        node_ids: tuple[str, ...] | list[str] = (),
+    ) -> GapAuditEntry:
+        """Append one gap lifecycle or loan record, idempotent per window step."""
+        action_enum = GapAuditAction(action)
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM fence_gaps WHERE id = ?", (gap_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"gap not found: {gap_id!r}")
+            gap = _row_to_gap(row)
+            self._insert_gap_audit(
+                conn,
+                gap_id,
+                gap.fence_lease_id,
+                action_enum,
+                scheduled_start=scheduled_start,
+                scheduled_end=scheduled_end,
+                observed_at=observed_at,
+                detail=detail,
+                actor=actor,
+                lease_id=lease_id,
+                node_ids=node_ids,
+            )
+            audit_row = conn.execute(
+                """
+                SELECT * FROM fence_gap_audit
+                WHERE gap_id = ? AND action = ? AND scheduled_start IS ?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (gap_id, action_enum.value, scheduled_start),
+            ).fetchone()
+            return _row_to_gap_audit(audit_row)
+
+    def list_gap_audit_log(self, *, gap_id: str | None = None) -> list[GapAuditEntry]:
+        if gap_id is None:
+            rows = self._conn().execute(
+                "SELECT * FROM fence_gap_audit ORDER BY id ASC"
+            ).fetchall()
+        else:
+            rows = self._conn().execute(
+                "SELECT * FROM fence_gap_audit WHERE gap_id = ? ORDER BY id ASC",
+                (gap_id,),
+            ).fetchall()
+        return [_row_to_gap_audit(r) for r in rows]
+
+
+    # ------------------------------------------------------------------
     # Stage Runs
     # ------------------------------------------------------------------
 
@@ -5408,8 +7524,8 @@ class FactoryDB:
             raise ValueError("attempt must be >= 1")
         resolved_id = run_id.strip() if run_id is not None else _new_id("run")
         clean_run_kind = str(run_kind).strip()
-        if clean_run_kind not in {"stage", "triage"}:
-            raise ValueError("run_kind must be 'stage' or 'triage'")
+        if clean_run_kind not in {"stage", "triage", "watch"}:
+            raise ValueError("run_kind must be 'stage', 'triage', or 'watch'")
         now = utc_now_iso()
 
         with self.transaction() as conn:
@@ -5557,6 +7673,7 @@ class FactoryDB:
         *,
         item_id: str | None = None,
         stage: Stage | str | None = None,
+        status: str | Iterable[str] | None = None,
         since: str | None = None,
         until: str | None = None,
     ) -> list[StageRun]:
@@ -5568,6 +7685,10 @@ class FactoryDB:
         if stage is not None:
             clauses.append("stage = ?")
             params.append(Stage(stage).value)
+        if status is not None:
+            statuses = (status,) if isinstance(status, str) else tuple(status)
+            clauses.append(f"status IN ({', '.join('?' for _ in statuses)})")
+            params.extend(statuses)
         # ISO-8601 UTC strings compare lexicographically; half-open [since, until).
         if since is not None:
             clauses.append("started_at >= ?")
@@ -5595,8 +7716,87 @@ class FactoryDB:
         return (
             item is not None
             and item.status is ItemStatus.RUNNING
-            and self.latest_stage_run_id(item_id) == run_id
+            and self.latest_stage_run_id(item_id) == parent_run_id(run_id)
         )
+
+    # ------------------------------------------------------------------
+    # Spend rollups (derived from stage_runs and approved owner gates)
+    # ------------------------------------------------------------------
+
+    def earliest_stage_run_start(self) -> str:
+        """The oldest recorded run start, or ``''`` when the ledger is empty."""
+        row = self._conn().execute("SELECT MIN(started_at) FROM stage_runs").fetchone()
+        return str(row[0]) if row is not None and row[0] else ""
+
+    def list_spend_rollups(
+        self,
+        bucket: str,
+        *,
+        since: str | None = None,
+        until: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Rollup rows for one bucket size, half-open ``[since, until)`` by start."""
+        clauses = ["bucket = ?"]
+        params: list[Any] = [bucket]
+        if since is not None:
+            clauses.append("bucket_start >= ?")
+            params.append(since)
+        if until is not None:
+            clauses.append("bucket_start < ?")
+            params.append(until)
+        rows = self._conn().execute(
+            "SELECT * FROM spend_rollups WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY bucket_start ASC",
+            params,
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def latest_spend_rollup_start(self, bucket: str) -> str:
+        """The newest rolled-up start for one bucket size, or ``''``."""
+        row = self._conn().execute(
+            "SELECT MAX(bucket_start) FROM spend_rollups WHERE bucket = ?", (bucket,)
+        ).fetchone()
+        return str(row[0]) if row is not None and row[0] else ""
+
+    def approved_gates_resolved(self, since: str, until: str) -> list[Gate]:
+        """Approved gates resolved inside half-open ``[since, until)``."""
+        rows = self._conn().execute(
+            "SELECT * FROM gates WHERE status = 'approved' "
+            "AND resolved_at >= ? AND resolved_at < ? ORDER BY resolved_at ASC",
+            (since, until),
+        ).fetchall()
+        return [_row_to_gate(row) for row in rows]
+
+    def save_spend_rollups(self, rows: list[Mapping[str, Any]]) -> int:
+        """Upsert absolute bucket values; a retried or racing pass converges."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            for row in rows:
+                conn.execute(
+                    """
+                    INSERT INTO spend_rollups (
+                        bucket, bucket_start, spend_usd, reserved_usd,
+                        turn_count, item_count, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(bucket, bucket_start) DO UPDATE SET
+                        spend_usd = excluded.spend_usd,
+                        reserved_usd = excluded.reserved_usd,
+                        turn_count = excluded.turn_count,
+                        item_count = excluded.item_count,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        str(row["bucket"]),
+                        str(row["bucket_start"]),
+                        float(row["spend_usd"]),
+                        float(row["reserved_usd"]),
+                        int(row["turn_count"]),
+                        int(row["item_count"]),
+                        now,
+                    ),
+                )
+        return len(rows)
 
     # ------------------------------------------------------------------
     # Reclaims (pins a shipped re-pin superseded)

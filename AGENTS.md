@@ -156,7 +156,7 @@ Load-bearing contracts:
 | `mods/` | Shared mods only (used by ≥2 lanes): 5 + `mod-template/`, the authoritative harness. A mod relevant to a single lane lives at `recipes/<lane>/mods/<mod>/` |
 | `tests/` | The test modules (`tests/test_*.py`; the count is derived by `tools/doc-census.py`), plus one tracked `*.sync-conflict-*.py` fixture that the conflict-copy guard expects |
 | `tools/` | stdlib scripts (CLIs, fixture generators and guards; `tools/README.md` is the index): bfcl-eval, pooling-bench, needle-haystack, quality-battery, jev-decision-bench, decision-tandem, decision-ensemble, decision-ladder, cache-audit, build-dsv41-*, gate-37111, qwen4-quality-eval, safe_text, synthetic_png, eval-suite, agentic-horizon-probe, horizon-analyze, refresh-sweep, boot-watchdog, diarize-fixture, diarize-score, enable-io-uring, forecast-bench, forecast-fixtures, humanizer-analyze, humanizer-measure, doc-census, check-pr-body, longctx-cell, h2h-client |
-| `plugins/` | Two modules installed as one small distribution (`pyproject.toml`, two `sparkrun.plugins` entry points, editable into the sparkrun tool): `pooling_bench_framework.py`, the out-of-tree `BenchmarkingPlugin` driving `tools/pooling-bench.py` for a `framework: pooling-bench` profile, and `aneda_runtime.py`, the Aneda lane's `RuntimePlugin` that renders the launcher argv in `recipes/ds4/mods/aneda-launcher/`. Not registry assets, not stdlib-only: both import `sparkrun` and load only *inside* a sparkrun process (`tools/README.md` §plugins/ explains the install and the ranges stock 0.4.3 reads). |
+| `plugins/` | Two modules installed as one small distribution (`pyproject.toml`, two `sparkrun.plugins` entry points, editable into the sparkrun tool): `pooling_bench_framework.py`, the out-of-tree `BenchmarkingPlugin` driving `tools/pooling-bench.py` for a `framework: pooling-bench` profile, and `aneda_runtime.py`, the Aneda lane's `RuntimePlugin` that renders the launcher argv in `recipes/ds4/mods/aneda-launcher/`. Not registry assets, not stdlib-only: both import `sparkrun` and load only *inside* a sparkrun process (`tools/README.md` §plugins/ explains the install and the ranges stock 0.4.3 reads). The repo root's `plugin.toml` makes the same pair a managed source copy (`sparkrun plugins add <repo>`, module `sparkrun_recipe_registry_plugins`), and `[tool.uv] exclude-dependencies` keeps `uv sync` at jinja2. |
 | `autofactory/` | The factory that replaced the campaign director: `autofactory/` (`api.py`, `db.py`, `scheduler.py`, `leases.py`, `executor.py`, `pipeline/`, `webdjango/`), `bin/autofactory` (CLI over the HTTP API), its acceptance tests, `docs/` and `systemd/`. A **second uv project** with its own `pyproject.toml`/`uv.lock` (stdlib only; the `web` extra adds Django); `tools/run-arm.sh` stays the per-arm executor. Live-zone obligations apply — `autofactory/AGENTS.md` and `autofactory/docs/` carry the detail, and the gate runs its suite with `uv run --project autofactory --frozen --extra web python -B -m unittest discover -s autofactory/tests -t autofactory` |
 | `benchmarking/` | The benchmark-profile library (derived by `tools/doc-census.py`): `llama-benchy` ladders + `standard-suite.yaml` + the `tool-eval-bench` profile + the `pooling-bench` ladder, + README index (flat, recipe-agnostic); the families stranded by the lane cuts live in `attic/qwen4/profiles/` and `attic/qwen3/profiles/` |
 | `.sparkrun/registry.yaml` | Registry manifest: `recipes: recipes`, `tuning: tuning`, `benchmarks: benchmarking`, `mods: mods` |
@@ -209,6 +209,20 @@ When `pull` refuses with `unable to update local ref` or `Cannot fast-forward to
 launcher silently ignored `--serve-debug acceptance` and the campaign still reported **rc=0 measured**;
 refreshing the clone on all three hosts (the head and both serving nodes) is what engaged the instrument. This
 applies to any shared-mod edit a boot must pick up, not only to a pin bump.
+
+**The scheduled `registry_sync` task keeps those clones current, and a fence start proves the
+recipe.** Seeded every ten minutes (`[registry_sync] registries = ["littlecedar"]`, `branch`,
+`interval_s`), it fast-forwards each configured clone on the head and — when one already exists — on
+the daemon host through a private ref, deepening a shallow clone in bounded rounds before it calls a
+refusal; a dirty, detached or locally-diverged clone is refused with its sha and nothing is written.
+One `registry_sync.synced` fact per pass is the history, and `watch` reports a clone that cannot
+serve as `registry_freshness`. A `kind = "sparkrun"` fence start is gated on content, never a
+timestamp: the head, as the start's own ssh user and environment, must list exactly one entry for
+the fence's `@littlecedar/…` ref inside `~/.cache/sparkrun/registries/<name>`, and that file's
+sha256 must equal the fence's recorded `recipe_revision` (`registry-clone-unreadable` /
+`recipe-absent` / `recipe-ambiguous` / `recipe-revision-missing` / `recipe-revision-mismatch`).
+A commit to a pinned recipe therefore blocks that fence's next start until the fence is re-pinned
+with the new sha; the watch `warn` names it, and the re-pin is one fence edit.
 
 **And extend that to the pin itself: commit before you boot, re-tag after a pull.** Two ways a bump
 campaign silently measures the previous engine, both hit on 2026-10-22. (1) `docker pull
@@ -556,7 +570,19 @@ remove what the session created** — a leftover is anything undocumented, unkno
   serve is fenced, not merely leased**: a permanent fence in autofactoryd names its ranks, workload
   and reason, holds them until the fence is removed, and is refused by name by every placement path
   and even by `--takeover` — `autofactory fleet unfence` (or `tools/fleet-fence.py release --force`)
-  is the only thing that opens the hosts.
+  is the only thing that opens the hosts. **A fence may name a shipped recipe** (`fleet fence
+  --recipe @littlecedar/<name> --cluster WOPR`): the stored record is the recipe path, the sha256 of
+  its bytes and the cluster name, and no commands; the factory derives stop/start/health at every
+  use as `-H <hosts> --cluster <name>` (a recipe without a cluster is refused `cluster-missing`,
+  because a bare `-H` launch is an anonymous cluster where `skip_fan_out` is unset). The menu is sparkrun's
+  own catalog (`sparkrun recipe list --registry littlecedar --json`), never a filesystem scan; a
+  catalog failure is `catalog-unavailable` and the board form disables rather than guesses. Any
+  drift in that file (missing, `attic/`, or a changed sha256 — every container/model pin lives in
+  it) raises `RECIPE IN FENCE WILL BE REPLACED`; the next start refuses `cutover-pending` while a
+  running serve keeps running. A recipe change is a **cutover**, never an inline restart: it
+  records a replacement and applies `Now` (stop → rewrite → start) or `Next Gap` (after the gap's
+  proven stop); `apply_fence_cutover` rewrites the record, audits before/after, and clears the
+  pending row. Removing a fence that holds a recipe serve or any non-cancelled gap needs `--force`.
 - **`.30` may not be rebooted without owner approval; every other node may be rebooted at your
   discretion** (`TP4-BGFS Q9`). Ranks may be split across any free nodes — the fleet shares one switch
   and one interconnect shape — and a node's controller or mgmtd duty is never a reason to exclude it
@@ -995,7 +1021,10 @@ explanation, and the next session re-derives work that is already done. Mitigati
 
 - `.sparkrun/registry.yaml` — registry manifest (`littlecedar`; the `eugr` fallback registry comes
   from sparkrun itself, not from here).
-- `pyproject.toml` — dependencies only (`jinja2`); no `[build-system]`, no `[tool.*]`.
+- `pyproject.toml` — static `[project]` metadata for the managed-plugin manifest in
+  `plugin.toml`: a `sparkrun` range that `[tool.uv] exclude-dependencies` keeps out of this
+  venv, and jinja2 in the dev group; no `[build-system]`, and `[tool.uv] package = false`
+  keeps the checkout non-installable.
 - `mods/mod-template/run.sh` — authoritative mod harness.
 - `README.md` — recipe index and flag taxonomy; `attic/<family>/AGENTS.md` carry lane
   state, constraints, and runbooks (e.g. `attic/qwen4/AGENTS.md`, `attic/ds4/AGENTS.md`).
@@ -1014,7 +1043,9 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Runtime/Tooling Preferences
 
 - **Python ≥ 3.12 via `uv`** (local venv is 3.14.7, uv 0.12.23). Run Python as
-  `uv run python -B ...`. The only runtime dependency is `jinja2` (a wheel, so `uv sync` needs no C toolchain).
+  `uv run python -B ...`. The venv's only install is `jinja2` (a dev-group wheel for the one
+  template-rendering test, so `uv sync` needs no C toolchain); the root `sparkrun` requirement
+  is managed-plugin metadata that `[tool.uv] exclude-dependencies` keeps out of the venv.
 - **`sparkrun` 0.4.4** is the installed build (read 2026-12-07; `sparkrun --version` printed
   0.4.4-alpha+gd4f8e82; re-read 2026-12-09 on the develop-next alpha pinned at
   `9ea262869bfce5fbfc069b3dc363b26e46d74fc9`: `sparkrun --version` prints 0.4.4-alpha+g9ea2628 and
@@ -1102,7 +1133,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
   that was fixed cannot linger.
   **Where the daily drift signal lands, in order** — a green run is not a subscription, so read
   these and not the run's colour: (1) the run summary's **first line is a stable marker**,
-  `pin-drift: <n> rows (<m> accepted) | exit <code> | <recipe/pin/build-input counts> | generated
+  `pin-drift: <n> gating rows (<m> accepted, <k> report-only) | exit <code> | <recipe/pin/build-input counts> | generated
   <ts>`, written by `.github/scripts/sweep-marker.py`; find the run with
   `gh run list --workflow refresh-sweep.yml --limit 1` and grep `^pin-drift:` in its log or page.
   (2) the artifact **`refresh-sweep`** is the retained copy — `sweep.md` + `sweep.json`, retention
@@ -1141,31 +1172,34 @@ explanation, and the next session re-derives work that is already done. Mitigati
   (repo, autofactory, validate, syntax); a bundle whose paths did not change runs nothing.
   The three repo-wide guards — `test_doc_hygiene`, `test_tracked_address_hygiene`,
   `test_no_sync_conflict_copies` — always run, because their facts are counts over the whole
-  tracked tree and no path list can scope them. The repo suite (8 shards), the autofactory
-  suite (4) and the recipe validates (6) are split by `tools/ci-shards.py` over measured
+  tracked tree and no path list can scope them. The repo suite (16 shards), the autofactory
+  suite (8) and the recipe validates (6) are split by `tools/ci-shards.py` over measured
   per-unit durations in `tools/ci-shard-times.tsv`; the roster is the tracked tree, so a new
   test module still runs (median weight, printed warning) and `tests/test_ci_shards.py` fails
   when the table is missing it. Re-measure with `python3 tools/ci-shards.py measure --suite
   repo` (or `autofactory`), or `measure --suite repo --only tests.test_x` for the one module a
-  rebase just brought in. The only required check
+  rebase just brought in. The repo job installs the sparkrun tool only in the shards whose
+  units read it (`test_mechanics_cites`, the recipe-validation class in
+  `test_qwen3_vl_embeddings`); `SPARKRUN_REQUIRED` is set there so a missing install fails
+  instead of skipping green, and `tests/test_ci_shards.py` fails when a module that reads the
+  binary is not named in that predicate. The only required check
   is the `gate` job, an `if: always()` aggregator that fails when a selected bundle did not
   pass and prints why every other bundle did not run — a skipped job never reads as green.
   A merge queue entry and a push to `main` select every bundle, so the combined tree is
   always gated in full; the PR run is a fast pre-filter, the queue is the backstop.
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` runs it; the
   suite total is derived by discovery (`unittest.defaultTestLoader.discover("tests").countTestCases()`)
-  and stated nowhere, so a new test never edits a document. 7 skipped in CI and 5 in this clone on
-  2026-12-06 (a skip count needs the run, so it carries its date).
-  CI's seven, by id and cause:
-  `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
-  K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`
-  cases (`test_every_cite_resolves_inside_the_installed_package`,
-  `test_the_doc_names_the_build_it_was_derived_against`, and the two negative controls;
-  `sparkrun` is not installed, so its package tree cannot be read);
-  `test_pooling_bench_framework.PluginSurfaceTest.test_module_imports_against_a_real_sparkrun_when_present`
-  (`sparkrun` is not importable in the repo venv); and
-  `test_qwen3_vl_embeddings.TestSparkrunValidation.test_recipes_validate` (`sparkrun` is
-  not on PATH there). This clone reports five, the same `test_ifm_recipes` doc case and
+  and stated nowhere, so a new test never edits a document. 6 skipped in CI and 5 in this clone on
+  2026-12-10 (a skip count needs the run, so it carries its date).
+  CI's six, by id and cause: `test_ifm_recipes.FilesExist` (the git-ignored K2-09B docs are
+  absent on a fresh checkout), `test_pooling_bench_framework.PluginSurfaceTest` (`sparkrun` is
+  not importable in the repo venv), `test_ci_shards.Packing` (the autofactory venv is absent
+  in a repo shard, so its class list cannot be read), and the node-gated autofactory classes
+  in `test_live_view`, `test_dagr_board` and `test_graph_visualization`. The
+  `sparkrun`-dependent cases now run in CI instead of skipping:
+  `test_mechanics_cites.MechanicsCites` and
+  `test_qwen3_vl_embeddings.TestSparkrunValidation` sit in shards that install the tool.
+  This clone reports five, the same `test_ifm_recipes` doc case and
   `test_pooling_bench_framework` case plus three host causes: the four `test_mechanics_cites`
   cases and `test_qwen3_vl_embeddings.TestSparkrunValidation` run here because `sparkrun` is
   on PATH; `test_bash_ism_lint.NegativeControls.test_an_execution_check_runs_only_where_dash_exists`

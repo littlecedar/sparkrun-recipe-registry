@@ -7,10 +7,11 @@ from __future__ import annotations
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from autofactory import repin
-from autofactory.autonomy import resolve_owner_gates
-from autofactory.benchmarks.receipts import MeasuredVerdict
+from autofactory.autonomy import GATE_BYPASS_EVENT, resolve_owner_gates
+from autofactory.benchmarks.receipts import MeasuredVerdict, evaluate_measured
 from autofactory.db import FactoryDB
 from autofactory.executor import (
     ExecutionRequest,
@@ -21,11 +22,13 @@ from autofactory.executor import (
     WatchdogResult,
 )
 from autofactory.leases import LeaseManager
-from autofactory.models import GateType, ItemKind, ItemStatus, Stage
+from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage
 from autofactory.omp_runner import OmpRunner
+from autofactory.pipeline.inclusion import apply_inclusion_decision
 from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
 from autofactory.pipeline.updates import land_findings
+from autofactory.workspace import WorkspaceError
 from tests.support import FakeSSHTransport, make_test_fleet_config
 from tests.test_pipeline import _make_scripted_omp
 from tests.test_workspace import _init_bare_and_source, _write_fake_sparkrun
@@ -106,6 +109,29 @@ class PinHelperTests(unittest.TestCase):
         self.assertEqual(payload["cells"][0]["tg_ts_mean"], 102.0)
         self.assertEqual(payload["cells"][0]["samples"], 6)
 
+    def test_aggregate_cells_carries_leg_failures_when_no_rung_was_measured(self) -> None:
+        detail = "POST http://node.lan:8000/v1/systemone -> HTTP 503: model still loading"
+        payload = repin.aggregate_cells(
+            [
+                {"ok": False, "cells": [], "detail": detail, "errors": [detail]},
+                {"ok": False, "cells": [], "detail": detail, "errors": [detail]},
+            ]
+        )
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["cells"], [])
+        self.assertEqual(payload["rungs"], 0)
+        self.assertIn(detail, payload["detail"])
+        self.assertEqual(payload["errors"], [detail])
+        verdict = evaluate_measured(
+            lane_kind="decision",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=payload,
+            quality={"not_applicable": "lane decision has no eval quality axes"},
+        )
+        self.assertFalse(verdict.measured)
+        self.assertIn(detail, " ".join(verdict.reasons))
+
     def test_banded_quality_takes_the_band_from_the_baseline(self) -> None:
         baseline = {"axes": {"house": {"score": 0.90, "total": 4, "error_count": 0}}}
         banded = repin.banded_quality(QUALITY, baseline, 5.0)
@@ -130,12 +156,12 @@ class CardCreationTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.db.close()
 
-    def _finding(self, proposed: dict) -> dict:
+    def _finding(self, proposed: dict, *, check_class: str = "A:container-newer-release") -> dict:
         return {
             "key": "k1",
             "finding_id": "k1",
-            "check": "A",
-            "check_class": "A:container-newer-release",
+            "check": check_class.split(":")[0],
+            "check_class": check_class,
             "recipe_path": "recipes/qwen4/arm.yaml",
             "update_kind": "pin",
             "severity": "high",
@@ -144,25 +170,42 @@ class CardCreationTests(unittest.TestCase):
             "reason": "newer digest",
         }
 
-    def test_a_resolved_diff_is_the_card_pin_at_creation(self) -> None:
+    def test_container_drift_lands_no_card(self) -> None:
         res = land_findings(
             self.db,
             [self._finding({"field": "container", "from": OLD_REF, "to": NEW_REF})],
             report_run_id="r1",
             repo_dir=self.repo,
         )
-        item = self.db.get_item(res.landed[0])
-        self.assertEqual(item.spec["repin"], {"pin": PIN})
+        self.assertEqual(res.landed, ())
+        self.assertEqual(res.skipped[0]["reason"], "no trigger")
+        self.assertEqual(self.db.list_items(), [])
 
-    def test_an_unresolved_diff_says_it_needs_an_agent(self) -> None:
+    def test_an_unresolvable_pin_lands_a_repair_trigger(self) -> None:
         res = land_findings(
             self.db,
-            [self._finding({})],
+            [self._finding(
+                {"field": "container", "from": OLD_REF, "to": NEW_REF},
+                check_class="A:container-unresolvable",
+            )],
+            report_run_id="r1",
+            repo_dir=self.repo,
+        )
+        item = self.db.get_item(res.landed[0])
+        self.assertEqual(item.spec["repin"]["pin"], PIN)
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "repair")
+        self.assertEqual(item.spec["repin"]["trigger"]["ref"], "k1")
+
+    def test_an_unresolved_diff_still_needs_an_agent(self) -> None:
+        res = land_findings(
+            self.db,
+            [self._finding({}, check_class="B:model-unresolvable")],
             report_run_id="r1",
             repo_dir=self.repo,
         )
         item = self.db.get_item(res.landed[0])
         self.assertEqual(item.spec["repin"]["preparation"], "agent_resolves_pin")
+        self.assertEqual(item.spec["repin"]["trigger"]["kind"], "repair")
 
 
 class PreprodPinTests(unittest.TestCase):
@@ -201,7 +244,7 @@ class PreprodPinTests(unittest.TestCase):
             spec={"repin": {"pin": PIN}},
         )
 
-    def test_preprod_applies_the_card_pin_before_authoring(self) -> None:
+    def test_preprod_stages_the_pin_as_a_workspace_probe(self) -> None:
         omp = _make_scripted_omp(
             self.root / "omp-pre",
             {
@@ -223,33 +266,214 @@ class PreprodPinTests(unittest.TestCase):
             asset_checker=lambda _i: AssetCheckResult(False, False),
         )
         self.assertTrue(res.ok, res.error)
-        workspace = Path(str(res.item.spec["workspace_path"]))
-        self.assertIn(NEW_REF, (workspace / "recipes/qwen4/repin-arm.yaml").read_text())
+        item = self.db.get_item("item-repin")
+        # The probe is the booted recipe; the shipped file is untouched.
+        self.assertEqual(item.recipe_path, "recipes/qwen4/zz-repin-arm-retest.yaml")
+        self.assertEqual(item.spec["retest"]["original"], "recipes/qwen4/repin-arm.yaml")
+        self.assertEqual(item.spec["retest"]["pin"], PIN)
+        workspace = Path(str(item.spec["workspace_path"]))
+        self.assertIn(NEW_REF, (workspace / item.recipe_path).read_text())
+        self.assertIn(OLD_REF, (workspace / "recipes/qwen4/repin-arm.yaml").read_text())
 
-    def test_preprod_refuses_a_recipe_that_lost_the_pin(self) -> None:
+    def test_an_ambiguous_pin_line_fails_the_stage_instead_of_writing(self) -> None:
+        import subprocess
+
+        target = self.src / "recipes" / "qwen4" / "repin-arm.yaml"
+        target.write_text(_recipe(OLD_REF) + f"container: {OLD_REF}\n")
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "dup"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
         omp = _make_scripted_omp(
-            self.root / "omp-pre-bad",
+            self.root / "omp-pre-dup",
             {
                 "recipe_path": "recipes/qwen4/repin-arm.yaml",
                 "mod_paths": [],
                 "model_repo": "org/e2e-nvfp4",
                 "model_revision": "a" * 40,
-                "notes": "rewrote the recipe without the pin",
+                "notes": "never reached",
             },
-            write_recipe=("recipes/qwen4/repin-arm.yaml", _recipe(OLD_REF)),
         )
         res = run_preprod_stage(
             self.db,
             OmpRunner(omp_bin=str(omp)),
             self._item(),
             source_repo=self.src,
-            workspaces_root=self.root / "ws-bad",
+            workspaces_root=self.root / "ws-dup",
             transcript_dir=self.root / "t",
             sparkrun_bin=str(self.fake_sr),
             asset_checker=lambda _i: AssetCheckResult(False, False),
         )
         self.assertFalse(res.ok)
-        self.assertIn("repin-pin-not-applied", res.error)
+        self.assertIn("repin-pin-line-missing", res.error)
+        item = self.db.get_item("item-repin")
+        self.assertEqual(item.retry_count, 1)
+        self.assertEqual(item.status, ItemStatus.RUNNING)
+        self.assertNotIn("retest", item.spec)
+
+    def test_pin_not_applied_rewrites_the_existing_model_revision_line(self) -> None:
+        # The turn rewrites the staged probe from scratch and drops the pin; the
+        # deterministic rewrite block puts it back on the existing line.
+        omp = _make_scripted_omp(
+            self.root / "omp-pre-revision",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "rewrote the probe without the pin",
+            },
+            write_recipe=("recipes/qwen4/zz-repin-arm-retest.yaml", _recipe(OLD_REF)),
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self._item(),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-revision",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(self.fake_sr),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertTrue(res.ok, res.error)
+        fresh = self.db.get_item("item-repin")
+        workspace = Path(str(fresh.spec["workspace_path"]))
+        text = (workspace / fresh.recipe_path).read_text()
+        self.assertIn(NEW_REF, text)
+        self.assertNotIn(OLD_REF, text)
+
+    def test_pin_already_present_skips_the_probe(self) -> None:
+        import subprocess
+
+        target = self.src / "recipes" / "qwen4" / "repin-arm.yaml"
+        target.write_text(_recipe(NEW_REF))
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "pin"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
+        omp = _make_scripted_omp(
+            self.root / "omp-pre-present",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "already carries the pin",
+            },
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self._item(),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-present",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(self.fake_sr),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertTrue(res.ok, res.error)
+        item = self.db.get_item("item-repin")
+        self.assertNotIn("retest", item.spec)
+        self.assertEqual(item.recipe_path, "recipes/qwen4/repin-arm.yaml")
+        events = [
+            event
+            for event in self.db.list_recent_events(
+                entity_type="item", entity_id=item.id
+            )
+            if event.event_type == "preprod.pin_already_present"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["to"], NEW_REF)
+        workspace = Path(str(item.spec["workspace_path"]))
+        self.assertIn(NEW_REF, (workspace / item.recipe_path).read_text())
+
+    def test_pin_line_missing_names_the_old_value(self) -> None:
+        import subprocess
+
+        unknown = (
+            "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:"
+            + "77" * 32
+        )
+        target = self.src / "recipes" / "qwen4" / "repin-arm.yaml"
+        target.write_text(_recipe(unknown))
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "drift"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
+        omp = _make_scripted_omp(
+            self.root / "omp-pre-missing",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "never reached",
+            },
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self._item(),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-missing",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(self.fake_sr),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertFalse(res.ok)
+        self.assertIn("repin-pin-line-missing", res.error)
+        self.assertIn(OLD_REF, res.error)
+        item = self.db.get_item("item-repin")
+        self.assertEqual(item.retry_count, 1)
+        self.assertNotIn("retest", item.spec)
+
+    def test_pin_not_applied_caps_retry_count_at_the_budget(self) -> None:
+        import subprocess
+
+        target = self.src / "recipes" / "qwen4" / "repin-arm.yaml"
+        target.write_text(_recipe(OLD_REF) + f"container: {OLD_REF}\n")
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "dup"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
+        item = self._item()
+        self.db.update_item(
+            item.id, expected_version=item.version, retry_count=3, actor="test"
+        )
+        omp = _make_scripted_omp(
+            self.root / "omp-pre-cap",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "never reached",
+            },
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self.db.get_item(item.id),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-cap",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(self.fake_sr),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(self.db.get_item(item.id).retry_count, 3)
 
 
     def test_a_pinned_recipe_failing_validation_goes_to_troubleshooting_with_the_error(self) -> None:
@@ -261,7 +485,7 @@ class PreprodPinTests(unittest.TestCase):
                         "severity": "error",
                         "code": "british-spelling",
                         "line": 24,
-                        "message": "non-American spelling 'licence' in recipes/qwen4/repin-arm.yaml",
+                        "message": "non-American spelling 'license' in recipes/qwen4/zz-repin-arm-retest.yaml",
                     }
                 ]
             },
@@ -295,7 +519,7 @@ class PreprodPinTests(unittest.TestCase):
         self.assertEqual(item.retry_count, 1)
         failure = item.spec["repin"]["validation_failure"]
         self.assertEqual(failure["error_code"], "british-spelling")
-        self.assertEqual(failure["path"], "recipes/qwen4/repin-arm.yaml")
+        self.assertEqual(failure["path"], "recipes/qwen4/zz-repin-arm-retest.yaml")
         self.assertEqual(failure["line"], 24)
         self.assertEqual(failure["pin"], PIN)
         retries = [
@@ -312,9 +536,11 @@ class _LegExecutor:
     def __init__(self, fail_labels: tuple[str, ...] = ()) -> None:
         self.recipes: list[str] = []
         self.run_ids: list[str] = []
+        self.calls = 0
         self.fail_labels = fail_labels
 
     def execute(self, req: ExecutionRequest) -> ExecutionResult:
+        self.calls += 1
         label = req.run_id.rsplit("-", 1)[-1]
         self.recipes.append(req.recipe_rel_path)
         self.run_ids.append(req.run_id)
@@ -398,7 +624,17 @@ class PerfPairTests(unittest.TestCase):
             recipe_path="recipes/qwen4/repin-arm.yaml",
             stage=Stage.PERFORMANCE_ASSESSMENT,
             status=ItemStatus.RUNNING,
-            spec={"repin": {"pin": PIN}, "workspace_path": str(self.workspace)},
+            spec={
+                "repin": {
+                    "pin": PIN,
+                    "trigger": {
+                        "kind": "improvement",
+                        "ref": "receipt-baseline",
+                        "reason": "operator asks whether the new pin serves faster",
+                    },
+                },
+                "workspace_path": str(self.workspace),
+            },
         )
 
     def _bench(self, tg_by_leg: dict[str, float], score_by_leg: dict[str, float]):
@@ -441,7 +677,7 @@ class PerfPairTests(unittest.TestCase):
         res = self._perf(
             executor,
             self._bench(
-                {"a1": 100.0, "b1": 104.0, "b2": 104.0, "a2": 100.0},
+                {"a1": 106.0, "b1": 100.0, "b2": 100.0, "a2": 106.0},
                 {"a1": 0.80, "b1": 0.82, "b2": 0.82, "a2": 0.80},
             ),
         )
@@ -474,7 +710,7 @@ class PerfPairTests(unittest.TestCase):
         self.assertEqual([row["class"] for row in report["resolved"]], ["repin"])
         self.assertEqual(self.db.get_gate(gate.id).status.value, "approved")
 
-    def test_a_quality_regression_refuses_at_the_gate(self) -> None:
+    def test_a_quality_regression_is_rejected_and_retires_the_card(self) -> None:
         executor = _LegExecutor()
         res = self._perf(
             executor,
@@ -492,14 +728,15 @@ class PerfPairTests(unittest.TestCase):
         )
         classes = {"repin": True}
         policy = {"post_fit": True, "ship_or_retire": True}
-        self.assertEqual(resolve_owner_gates(self.db, policy, classes)["resolved"], [])
-        reasons = [
-            event.payload.get("reason")
-            for event in self.db.list_recent_events(
-                entity_type="gate", entity_id=gate.id, event_type="gate.auto_resolve_skipped"
-            )
-        ]
-        self.assertTrue(any(str(r).startswith(repin.QUALITY_REGRESSION) for r in reasons))
+        report = resolve_owner_gates(self.db, policy, classes)
+        self.assertEqual([row["class"] for row in report["resolved"]], ["repin"])
+        resolved = self.db.get_gate(gate.id)
+        self.assertEqual(resolved.status, GateStatus.REJECTED)
+        self.assertEqual(
+            resolved.details["repin"]["refusal"]["code"], repin.QUALITY_REGRESSION
+        )
+        self.assertIn(repin.QUALITY_REGRESSION, resolved.decision_note)
+        self.assertEqual(self.db.get_item(res.item.id).stage, Stage.RETIRED)
 
     def test_a_media_lane_text_arm_measures_as_chat_with_the_media_note(self) -> None:
         recipe = (
@@ -619,3 +856,337 @@ class PerfPairTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RetestProbeTests(unittest.TestCase):
+    """A re-pin boots its own zz- probe; the shipped file only takes the pin line."""
+
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.lm = LeaseManager(self.db, self.fleet)
+        self.ssh = FakeSSHTransport(self.fleet)
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.workspace = self.root / "ws"
+        (self.workspace / "recipes" / "qwen4").mkdir(parents=True)
+        (self.workspace / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(OLD_REF))
+        (self.workspace / "recipes" / "qwen4" / "zz-repin-arm-retest.yaml").write_text(
+            _recipe(NEW_REF)
+        )
+        self.bare, self.src = _init_bare_and_source(self.root)
+        (self.src / "recipes" / "qwen4").mkdir(parents=True, exist_ok=True)
+        (self.src / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(OLD_REF))
+        import subprocess
+
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "pin"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _item(self, item_id: str = "item-probe", recipe: str = "repin-arm.yaml"):
+        return self.db.create_item(
+            item_id=item_id,
+            kind=ItemKind.REPIN,
+            title=f"re-pin {item_id}",
+            model_repo="org/e2e-nvfp4",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            recipe_path=f"recipes/qwen4/zz-{Path(recipe).stem}-retest.yaml",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            spec={
+                "repin": {"pin": dict(PIN)},
+                "retest": {
+                    "original": f"recipes/qwen4/{recipe}",
+                    "probe": f"recipes/qwen4/zz-{Path(recipe).stem}-retest.yaml",
+                    "pin": dict(PIN),
+                },
+                "workspace_path": str(self.workspace),
+            },
+        )
+
+    def _bench(self, tg: float = 100.0):
+        order = ["a1", "b1", "b2", "a2"]
+        calls = {"n": 0}
+
+        def run(_it, _ctx, _tr, _lk):
+            label = order[min(calls["n"], 3)]
+            calls["n"] += 1
+            return {"ok": True, "cells": [_cell(tg)]}, {
+                "axes": {
+                    "contract": QUALITY["axes"]["contract"],
+                    "house": {
+                        "score": 0.80 if label in {"a1", "a2"} else 0.82,
+                        "passed": 3,
+                        "total": 4,
+                        "error_count": 0,
+                    },
+                }
+            }
+
+        return run
+
+    def test_the_probe_receipt_names_the_shipped_recipe_and_the_new_pin(self) -> None:
+        res = run_perf_stage(
+            self.db,
+            self.fleet,
+            self.lm,
+            _LegExecutor(),  # type: ignore[arg-type]
+            self.ssh,
+            self._item(),
+            repo_dir=self.workspace,
+            receipts_root=self.root / "receipts",
+            benchmark_runner=self._bench(),
+        )
+        self.assertTrue(res.measured, res.detail)
+        self.assertEqual(res.receipt.recipe_path, "recipes/qwen4/repin-arm.yaml")
+        self.assertEqual(res.receipt.image_digest, NEW_DIGEST)
+        self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
+
+    def test_two_cards_on_one_pin_each_boot_their_own_pair(self) -> None:
+        first = _LegExecutor()
+        second = _LegExecutor()
+        one = run_perf_stage(
+            self.db, self.fleet, self.lm, first, self.ssh, self._item("item-one"),
+            repo_dir=self.workspace, receipts_root=self.root / "receipts",
+            benchmark_runner=self._bench(),
+        )
+        two = run_perf_stage(
+            self.db, self.fleet, self.lm, second, self.ssh, self._item("item-two"),
+            repo_dir=self.workspace, receipts_root=self.root / "receipts",
+            benchmark_runner=self._bench(),
+        )
+        self.assertTrue(one.measured and two.measured)
+        self.assertEqual((len(first.recipes), len(second.recipes)), (4, 4))
+        self.assertNotEqual(one.receipt.id, two.receipt.id)
+        self.assertEqual(len(self.db.list_receipts(item_id="item-one")), 2)
+        self.assertEqual(len(self.db.list_receipts(item_id="item-two")), 2)
+
+    def test_a_probe_ship_rewrites_only_the_pin_line(self) -> None:
+        item = self.db.create_item(
+            item_id="item-probe-ship",
+            kind=ItemKind.REPIN,
+            title="re-pin probe ship",
+            model_repo="org/e2e-nvfp4",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/zz-repin-arm-retest.yaml",
+            pr_url="https://github.com/littlecedar/registry/pull/400",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            spec={
+                "repin": {"pin": dict(PIN)},
+                "retest": {
+                    "original": "recipes/qwen4/repin-arm.yaml",
+                    "probe": "recipes/qwen4/zz-repin-arm-retest.yaml",
+                    "pin": dict(PIN),
+                },
+                "workspace_path": str(self.workspace),
+            },
+        )
+        self.db.append_event(
+            "item",
+            item.id,
+            GATE_BYPASS_EVENT,
+            actor="autonomy",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "class": "repin",
+                "decision": "approve",
+                "recommendation": "ship",
+                "evidence": {"repin": {"pin": dict(PIN)}},
+                "details": {},
+                "policy": {"auto_approve": True, "class": "repin"},
+                "from_stage": Stage.PERFORMANCE_ASSESSMENT.value,
+                "to_stage": Stage.INCLUSION_ASSESSMENT.value,
+                "to_status": ItemStatus.RUNNING.value,
+            },
+        )
+        res = apply_inclusion_decision(
+            self.db,
+            item,
+            decision="ship",
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-ship",
+            push_branch=False,
+            open_pr=False,
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(res.item.stage, Stage.DONE)
+        texts = [
+            path.read_text()
+            for path in (self.root / "ws-ship").glob("*/recipes/qwen4/repin-arm.yaml")
+        ]
+        self.assertTrue(texts and all(NEW_REF in text for text in texts))
+        probes = list((self.root / "ws-ship").glob("*/recipes/qwen4/zz-*.yaml"))
+        self.assertEqual(probes, [])
+
+    def test_a_repin_retire_closes_the_card_without_atticking(self) -> None:
+        item = self._item("item-retire")
+        self.db.transition_item(
+            item.id,
+            to_stage=Stage.INCLUSION_ASSESSMENT,
+            to_status=ItemStatus.QUEUED,
+            expected_version=item.version,
+            actor="test",
+        )
+        item = self.db.get_item("item-retire")
+        res = apply_inclusion_decision(
+            self.db,
+            item,
+            decision="retire",
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-retire",
+            push_branch=False,
+            open_pr=False,
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(res.item.stage, Stage.RETIRED)
+        self.assertEqual(res.item.status, ItemStatus.RETIRED)
+        self.assertFalse((self.src / "attic" / "qwen4").exists())
+        self.assertIsNone(res.pr)
+
+
+
+
+
+class AutoApprovedShipTests(unittest.TestCase):
+    """A creation-bypassed ship carries an event, not a gate row; it still ships."""
+
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.bare, self.src = _init_bare_and_source(self.root)
+        (self.src / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(OLD_REF))
+        import subprocess
+
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "pin"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _bypassed_ship(self, evidence=None):
+        pre = self.root / "pre"
+        (pre / "recipes" / "qwen4").mkdir(parents=True)
+        (pre / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(NEW_REF))
+        item = self.db.create_item(
+            item_id="item-auto-ship",
+            kind=ItemKind.REPIN,
+            title="re-pin auto ship",
+            model_repo="org/e2e-nvfp4",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/repin-arm.yaml",
+            pr_url="https://github.com/littlecedar/registry/pull/336",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            spec={"repin": {"pin": dict(PIN)}, "workspace_path": str(pre)},
+        )
+        self.event = self.db.append_event(
+            "item",
+            item.id,
+            GATE_BYPASS_EVENT,
+            actor="autonomy",
+            payload={
+                "gate_type": GateType.SHIP_OR_RETIRE.value,
+                "class": "repin",
+                "decision": "approve",
+                "recommendation": "ship",
+                "evidence": (
+                    {"repin": {"pin": dict(PIN)}} if evidence is None else evidence
+                ),
+                "details": {},
+                "policy": {"auto_approve": True, "class": "repin"},
+                "from_stage": Stage.PERFORMANCE_ASSESSMENT.value,
+                "to_stage": Stage.INCLUSION_ASSESSMENT.value,
+                "to_status": ItemStatus.RUNNING.value,
+            },
+        )
+        return item
+
+    def test_a_bypassed_ship_uses_the_event_pin_and_reaches_done(self) -> None:
+        item = self._bypassed_ship()
+        self.assertEqual(
+            self.db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE), []
+        )
+        res = apply_inclusion_decision(
+            self.db,
+            item,
+            decision="ship",
+            source_repo=self.src,
+            workspaces_root=self.root / "ws",
+            push_branch=False,
+            open_pr=False,
+        )
+        self.assertTrue(res.ok)
+        self.assertEqual(res.item.stage, Stage.DONE)
+        reclaims = self.db.list_reclaims()
+        self.assertEqual(len(reclaims), 1)
+        record = reclaims[0]
+        self.assertEqual(record.gate_id, "auto:" + str(self.event.id))
+        self.assertEqual(record.kind, "container")
+        self.assertEqual(record.old_value, OLD_REF)
+        self.assertEqual(record.old_ref, OLD_REF)
+        self.assertEqual(record.new_value, NEW_REF)
+        self.assertEqual(record.reclaim_state, "pending")
+
+    def test_a_bypassed_ship_without_pin_evidence_still_reaches_done(self) -> None:
+        item = self._bypassed_ship(evidence={})
+        res = apply_inclusion_decision(
+            self.db,
+            item,
+            decision="ship",
+            source_repo=self.src,
+            workspaces_root=self.root / "ws",
+            push_branch=False,
+            open_pr=False,
+        )
+        self.assertTrue(res.ok)
+        self.assertEqual(res.item.stage, Stage.DONE)
+        self.assertEqual(self.db.list_reclaims(), [])
+
+    def test_a_bypassed_ship_survives_supersession_failure(self) -> None:
+        item = self._bypassed_ship()
+        with mock.patch(
+            "autofactory.pipeline.inclusion.reclaim_mod.record_ship_supersession",
+            side_effect=RuntimeError("boom"),
+        ):
+            res = apply_inclusion_decision(
+                self.db,
+                item,
+                decision="ship",
+                source_repo=self.src,
+                workspaces_root=self.root / "ws",
+                push_branch=False,
+                open_pr=False,
+            )
+        self.assertTrue(res.ok)
+        self.assertEqual(res.item.stage, Stage.DONE)
+        self.assertEqual(self.db.list_reclaims(), [])
+        failed = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "reclaim.record_failed"
+        ]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0].payload["gate_id"], str(self.event.id))
+        self.assertIn("boom", failed[0].payload["error"])

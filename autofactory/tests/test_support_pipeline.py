@@ -79,8 +79,8 @@ def _make_scripted_omp(
     )
     write_snippet = ""
     if capture_prompt is not None:
-        # argv[2] is the prompt passed by OmpRunner.build_command (-p <prompt>).
-        write_snippet += f'printf \'%s\' "$2" > {shlex.quote(str(capture_prompt))}\n'
+        # OmpRunner feeds the stage prompt on stdin; argv carries flags only.
+        write_snippet += f'cat > {shlex.quote(str(capture_prompt))}\n'
     if write_recipe is not None:
         rel, body = write_recipe
         write_snippet = (
@@ -407,8 +407,9 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(gate_helpers.classify_gate(gates_list[0]), "technical")
         self.assertEqual(gates_list[0].details["error_class"], "schema_error")
         self.assertIn("escalation 'kind' must be one of", gates_list[0].details["error"])
-        # A technical escalation is not an owner decision: the item waits blocked.
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        # A technical escalation is not an owner decision: an unknown class parks
+        # the item with a reason instead of opening an owner card.
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.PARKED)
 
     def test_deferred_support_retry_does_not_reset_the_loop_guard(self) -> None:
         cfg = _cfg(self.tmp)
@@ -442,8 +443,9 @@ class SupportPipelineTests(unittest.TestCase):
         )
         omp.run_stage.assert_not_called()
         self.assertTrue(res.ok)
-        gate = self.db.list_gates(item_id=item.id)[0]
-        self.assertEqual(gate.details["decision_kind"], "loop")
+        parked = self.db.get_item(item.id)
+        self.assertEqual(parked.status, ItemStatus.PARKED)
+        self.assertIn("episode bound", parked.spec["support"]["park_reason"])
 
     def test_research_licence_escalation_opens_license_gate(self) -> None:
         cfg = _cfg(self.tmp)
@@ -3019,9 +3021,9 @@ class SupportPipelineTests(unittest.TestCase):
         )
         omp.run_stage.assert_not_called()
         self.assertTrue(res.ok)
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
-        gate = self.db.list_gates(item_id=item.id)[0]
-        self.assertEqual(gate.details["decision_kind"], "loop")
+        parked = self.db.get_item(item.id)
+        self.assertEqual(parked.status, ItemStatus.PARKED)
+        self.assertIn("episode bound", parked.spec["support"]["park_reason"])
 
     def test_episode_reset_allows_a_fresh_support_turn(self) -> None:
         cfg = _cfg(self.tmp)
@@ -3188,9 +3190,8 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(omp.run_stage.call_count, 3)
         runs = self.db.list_stage_runs(item_id=item.id)
         self.assertEqual([run.status for run in runs], ["failed"])
-        # The tier-3 technical card holds the item, but in the blocked waiting
-        # state: awaiting_approval is reserved for the owner's own decisions.
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        # Exhaustion parks the item with a reason instead of an owner card.
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.PARKED)
         self.assertEqual(len(self.db.list_gates(item_id=item.id)), 1)
         self.assertTrue(res.ok)
 
@@ -3337,23 +3338,24 @@ class FactoryStateContextTests(unittest.TestCase):
         )
         captured: dict[str, str] = {}
 
-        def fake_build(*args, **kwargs):
-            captured["prompt_text"] = kwargs["prompt_text"]
-            raise RuntimeError("stop")
+        def fake_pump(
+            self_, cmd, cwd, transcript_handle, on_output, max_time_s, run_id, prompt_text, pid_path=None
+        ):
+            captured["prompt_text"] = prompt_text
+            return None, [], False
 
         omp = OmpRunner(omp_bin=str(self.tmp / "omp"))
         with (
             mock.patch("autofactory.omp_runner.PROMPTS_DIR", prompts),
-            mock.patch.object(OmpRunner, "build_command", fake_build),
+            mock.patch.object(OmpRunner, "_pump", fake_pump),
         ):
-            with self.assertRaises(RuntimeError):
-                omp.run_stage(
-                    "troubleshooting",
-                    context_block="{}",
-                    cwd=self.tmp,
-                    transcript_dir=self.tmp / "sessions",
-                    run_id="triage-test",
-                    prompt_vars={"factory.api_url": "http://127.0.0.1:9100"},
-                )
+            omp.run_stage(
+                "troubleshooting",
+                context_block="{}",
+                cwd=self.tmp,
+                transcript_dir=self.tmp / "sessions",
+                run_id="triage-test",
+                prompt_vars={"factory.api_url": "http://127.0.0.1:9100"},
+            )
         self.assertIn("http://127.0.0.1:9100", captured["prompt_text"])
         self.assertNotIn("{factory.api_url}", captured["prompt_text"])

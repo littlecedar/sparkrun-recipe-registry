@@ -128,6 +128,14 @@ class TestHaystackAndPrompt(unittest.TestCase):
         keys = {k for _f, _q, k in needles}
         self.assertEqual(len(keys), 3, "seeded needles must be distinct")
 
+    def test_a_524k_prompt_is_built_without_a_cap(self):
+        """The operator's question: can the tool put 524k tokens through an arm?
+        Generation has no cap; the served max_model_len is the only ceiling."""
+        prompt, questions, needles = NH.build_prompt(524288, 100, 1, 1234, 4.0)
+        self.assertGreater(len(prompt), 524288 * 3.5)
+        self.assertEqual(len(questions), 1)
+        self.assertEqual(len(needles), 1)
+
     def test_haystack_is_prose_not_one_repeated_token(self):
         """A repeated filler token is easier for a speculative decoder and hits
         one Engram row; it would flatter the measurement (history.md).
@@ -578,17 +586,18 @@ class TestTooLongRetry(unittest.TestCase):
         self.assertEqual(rec["status"], "PASS", rec)
         self.assertGreaterEqual(rec["attempts"], 2, "retry did not fire")
 
-    def test_max_model_len_caps_the_target_instead_of_looping(self):
-        """A window smaller than the request must be capped, not retried into a
-        400 loop: the tool fills only what the server advertises."""
+    def test_a_request_at_the_window_is_capped_and_not_looped(self):
+        """A request inside the window must still be paced below it, not retried
+        into a 400 loop: the tool fills only what the server advertises."""
         endpoint = self._serve({"mode": "correct"})  # no server-side window
-        rec = NH.run_depth(endpoint, "mock", 65536, 50, 1, 1, 32, 30, None,
+        rec = NH.run_depth(endpoint, "mock", 1000, 50, 1, 1, 32, 30, None,
                            NH.DEFAULT_CHARS_PER_TOKEN, max_model_len=1000)
         self.assertEqual(rec["attempts"], 1, "a capped request must not loop")
         self.assertLessEqual(rec["paced_target"], 1000)
         self.assertGreater(rec["paced_target"], 0)
-        # 1000 tokens is far below a 65536 request, so the honest verdict is that
-        # the requested window was not reached -- not a PASS and not an ERROR.
+        # The 2% headroom caps a 1000-token request well below 1000, so the
+        # honest verdict is that the requested window was not reached -- not a
+        # PASS and not an ERROR.
         self.assertEqual(rec["status"], "TRUNCATED", rec)
 
     def test_accepted_but_short_prompt_is_truncated_not_retried(self):
@@ -599,6 +608,65 @@ class TestTooLongRetry(unittest.TestCase):
                            NH.DEFAULT_CHARS_PER_TOKEN)
         self.assertEqual(rec["status"], "TRUNCATED", rec)
         self.assertEqual(rec["attempts"], 1, "a 200-OK short prompt must not retry")
+
+
+class TestWindowRefusal(unittest.TestCase):
+    """A depth above the served window is REFUSED, never clamped.
+
+    The old path clamped the target to the window and then reported TRUNCATED,
+    which blames the server for a request the caller should never have sent; a
+    clamped prompt that still answers the needle would read as a pass at a
+    depth the model never served.
+    """
+
+    def _serve(self, mode):
+        from http.server import ThreadingHTTPServer
+        server = ThreadingHTTPServer(("127.0.0.1", 0), NH._make_handler(mode))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def test_depth_above_the_window_is_refused_and_sends_nothing(self):
+        endpoint = self._serve({"mode": "correct", "window": 32768})
+        rec = NH.run_depth(endpoint, "mock", 131072, 50, 1, 1, 32, 30, None,
+                           NH.DEFAULT_CHARS_PER_TOKEN, max_model_len=32768)
+        self.assertEqual(rec["status"], "REFUSED", rec)
+        self.assertEqual(rec["attempts"], 0, "a refused depth must not spend a prefill")
+        self.assertIsNone(rec["prompt_tokens"])
+        self.assertIn("131072", rec["note"])
+        self.assertIn("max_model_len 32768", rec["note"])
+
+    def test_refused_is_exit_3_not_a_pass(self):
+        self.assertEqual(NH.classify(self._res("PASS", "REFUSED")), ("REFUSED", 3))
+
+    def test_ladder_refuses_an_over_window_request_and_reports_it(self):
+        from http.server import ThreadingHTTPServer
+        mode = {"mode": "correct", "window": 32768}
+        server = ThreadingHTTPServer(("127.0.0.1", 0), NH._make_handler(mode))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        cfg = {"endpoint": f"http://127.0.0.1:{server.server_address[1]}",
+               "model": "mock-model", "context_length": 131072, "depths": [100],
+               "seed": 1234, "max_tokens": 32, "timeout": 30, "needle_count": 1,
+               "chars_per_token": NH.DEFAULT_CHARS_PER_TOKEN}
+        res = NH.run_ladder(cfg)
+        self.assertEqual(res["max_model_len"], 32768)
+        self.assertEqual(res["depths"][0]["status"], "REFUSED")
+        verdict, code = NH.classify(res)
+        self.assertEqual((verdict, code), ("REFUSED", 3))
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            NH.print_report(res, verdict)
+        self.assertIn("REFUSED", buf.getvalue())
+        self.assertIn("131072", buf.getvalue())
+
+    @staticmethod
+    def _res(*statuses):
+        return {"depths": [{"status": s, "hits": 1, "of": 1} for s in statuses]}
 
 
 class TestCompletionBudgetCut(unittest.TestCase):

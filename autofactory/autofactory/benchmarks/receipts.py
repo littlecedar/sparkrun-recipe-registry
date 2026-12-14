@@ -2,8 +2,10 @@
 
 Never promotes an arm to ``measured=True`` based on file presence or process
 return code alone.  Every lane checks parsed numeric/structured fields:
-- ``chat``: ``boot_verdict == "healthy"``, ``oom_verdict == "clean"``,
-  non-empty decoded throughput cells (``tg_ts_mean > 0``, ``samples > 0``) and
+- ``chat``: ``boot_verdict == "healthy"``, ``oom_verdict == "clean"`` (or
+  ``unknown`` only for a runtime with no OOM attribution source and a recorded
+  ``oom_no_source_reason``), non-empty decoded throughput cells
+  (``tg_ts_mean > 0``, ``samples > 0``) and
   valid quality payload (``contract`` passed and scored axes non-empty).
   Prefill (``pp_ts_mean``) is recorded opportunistically: a derived pp carries a
   value plus a note and does not invalidate a decode-measurable cell, but a
@@ -31,6 +33,79 @@ from typing import Any
 
 from autofactory.db import FactoryDB
 from autofactory.models import Receipt, utc_now_iso
+
+# The seven ways a boot fails, named from its own evidence (plan step 4). A
+# receipt written before the field existed carries the empty default.
+FAILURE_CLASSES = (
+    "launcher",
+    "staging",
+    "engine_start",
+    "watchdog_abort",
+    "readiness",
+    "steady_state",
+    "oom",
+)
+
+
+def receipt_failure_class(payload: dict[str, Any]) -> str:
+    """The receipt's failure class; ``""`` for a receipt written before the field."""
+    value = str(payload.get("failure_class") or "").strip()
+    if not value:
+        return ""
+    if value not in FAILURE_CLASSES:
+        raise ValueError(f"unknown receipt failure_class {value!r}")
+    return value
+
+
+def boot_failure_class(
+    *,
+    status: str = "",
+    verdict: str = "",
+    fatal_line: str = "",
+    oom_verdict: str = "",
+) -> str:
+    """The seven-way class for one boot's evidence, ``""`` when it did not fail."""
+    text = str(fatal_line or "")
+    lowered = text.lower()
+    if str(oom_verdict or "") not in {"", "unknown", "clean"} or "out of memory" in lowered:
+        return "oom"
+    if "watchdog.abort" in text:
+        return "watchdog_abort"
+    if (
+        verdict == "launcher_exited"
+        or "aneda-launcher:" in text
+        or "serve process exited" in text
+    ):
+        return "launcher"
+    if verdict in {"timeout", "stalled"} or status == "appear_timeout":
+        return "readiness"
+    if status in {"boot_failed", "watchdog_failed"}:
+        return "steady_state" if text else "engine_start"
+    if status in {
+        "preflight_failed",
+        "staging_failed",
+        "claim_busy",
+        "placement_refused",
+        "slots_insufficient",
+        "cache_unhealthy",
+        "guardrail_failed",
+        "port_conflict",
+        "daemon_down",
+        "daemon_unreadable",
+        "claim_error",
+    }:
+        return "staging"
+    if status in {"job_died", "callback_error"} or verdict == "dead":
+        return "steady_state"
+    return ""
+
+
+def _existing_receipt(receipt_dir: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads((receipt_dir / "receipt.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 @dataclass(frozen=True)
@@ -115,6 +190,10 @@ def _valid_chat_quality(quality: dict[str, Any], *, require_quality: bool) -> tu
             scored_total += total
         if ax.get("error_count", 0):
             reasons.append(f"quality.axes.{name} had {ax['error_count']} transport/HTTP error(s)")
+        if ax.get("refused_count", 0):
+            reasons.append(
+                f"quality.axes.{name} refused {ax['refused_count']} depth(s) above the served window"
+            )
     if scored_total == 0:
         reasons.append("quality.axes scored 0 total cases")
     return len(reasons) == 0, reasons
@@ -147,7 +226,11 @@ def _valid_decision(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
         return False, ["decision payload missing or empty"]
     cells = throughput.get("cells")
     if not isinstance(cells, list) or not cells:
-        return False, ["decision.cells is empty"]
+        detail = throughput.get("detail")
+        reason = "decision.cells is empty"
+        if isinstance(detail, str) and detail.strip():
+            reason = f"{reason}: {detail.strip()}"
+        return False, [reason]
     for idx, c in enumerate(cells):
         if not isinstance(c, dict):
             reasons.append(f"decision.cells[{idx}] is not a dict")
@@ -179,11 +262,40 @@ def _valid_media(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     return len(reasons) == 0, reasons
 
 
+# Runtime OOM capability is a declaration keyed by the recipe's ``runtime:``,
+# mirroring ``MEDIA_RUNTIME_SURFACES``/``has_media_runner`` in
+# ``benchmarks/media.py``. It is never inferred from whether the earlyoom probe
+# ran: the probe runs on every rank whether or not the runtime can attribute an
+# OOM, and ``EARLYOOM_VICTIMS`` already lists ``llama-server``.
+OOM_SOURCE_RUNTIMES = frozenset({"vllm", "sglang"})
+NO_OOM_SOURCE_RUNTIMES = frozenset({"llamacpp"})
+
+
+def _normalize_runtime(runtime_name: str) -> str:
+    return runtime_name.strip().lower().replace(".", "").replace("-", "").replace("_", "")
+
+
+def has_oom_source(runtime_name: str) -> bool:
+    """True when this runtime can attribute an OOM, so ``unknown`` is a failed attribution.
+
+    Empty or undeclared runtimes fail closed: they are treated as capable so an
+    unevidenced ``unknown`` is never measured.
+    """
+    normalized = _normalize_runtime(runtime_name)
+    if normalized in NO_OOM_SOURCE_RUNTIMES:
+        return False
+    if normalized in OOM_SOURCE_RUNTIMES:
+        return True
+    return True
+
+
 def evaluate_measured(
     *,
     lane_kind: str,
     boot_verdict: str,
     oom_verdict: str,
+    runtime_name: str = "",
+    oom_no_source_reason: str = "",
     throughput: dict[str, Any] | None = None,
     quality: dict[str, Any] | None = None,
     metrics_status: dict[str, Any] | None = None,
@@ -198,12 +310,26 @@ def evaluate_measured(
     reasons: list[str] = []
     if boot_verdict != "healthy":
         reasons.append(f"boot_verdict is {boot_verdict!r}, expected 'healthy'")
-    # ``unknown`` is not-clean-not-dirty: llama.cpp boots arm no earlyoom
-    # observer, so absence of evidence is not evidence of an OOM. A boot that
-    # *was* killed still reports earlyoom-terminated / cgroup-oom and fails.
-    if oom_verdict not in ("clean", "unknown"):
+    # ``unknown`` is allowed only for a runtime that has no OOM attribution
+    # source (llama.cpp), and only when the executor recorded why attribution
+    # was unavailable. A runtime that can attribute an OOM (vLLM/SGLang) must
+    # reach ``clean``; an ambiguously killed boot is a failed attribution, not
+    # absence of evidence. A boot that *was* killed still reports
+    # earlyoom-terminated / cgroup-oom and fails for every runtime.
+    if oom_verdict == "unknown":
+        if has_oom_source(runtime_name):
+            reasons.append(
+                f"oom_verdict is 'unknown' but runtime {runtime_name!r} can attribute OOM "
+                "(expected 'clean')"
+            )
+        elif not oom_no_source_reason.strip():
+            reasons.append(
+                f"oom_verdict is 'unknown' for runtime {runtime_name!r} with no recorded "
+                "no-OOM-source reason"
+            )
+    elif oom_verdict != "clean":
         reasons.append(
-            f"oom_verdict is {oom_verdict!r}, expected 'clean' (or 'unknown' with no OOM evidence)"
+            f"oom_verdict is {oom_verdict!r}, expected 'clean' (or 'unknown' with no OOM source)"
         )
 
     if require_metrics_scrape:
@@ -242,6 +368,7 @@ def evaluate_measured(
 
 def write_receipt_json(receipt_dir: Path, payload: dict[str, Any]) -> Path:
     """Atomically write ``receipt.json`` into ``receipt_dir`` via tmp + ``os.replace``."""
+    receipt_failure_class(payload)
     receipt_dir.mkdir(parents=True, exist_ok=True)
     target = receipt_dir / "receipt.json"
     tmp = receipt_dir / f".receipt.json.tmp.{os.getpid()}"
@@ -260,12 +387,16 @@ def record_verified_receipt(
     hosts: list[str] | tuple[str, ...],
     boot_verdict: str,
     oom_verdict: str,
+    runtime_name: str = "",
+    oom_note: str = "",
     receipt_dir: Path,
     stage_run_id: str | None = None,
     sparkrun_task_id: str = "",
     image_digest: str = "",
     model_revision: str = "",
     ttr_s: float | None = None,
+    failure_class: str = "",
+    rendered_argv: dict[str, Any] | None = None,
     throughput: dict[str, Any] | None = None,
     quality: dict[str, Any] | None = None,
     metrics_status: dict[str, Any] | None = None,
@@ -275,13 +406,25 @@ def record_verified_receipt(
     actor: str = "perf",
 ) -> tuple[Receipt, MeasuredVerdict, Path]:
     """Evaluate field predicates, write atomic ``receipt.json``, and persist into SQLite."""
+    failure_class = receipt_failure_class({"failure_class": failure_class})
+    prior = _existing_receipt(receipt_dir)
+    metrics = dict(metrics_status or {})
+    oom_no_source_reason = ""
+    if oom_verdict == "unknown" and not has_oom_source(runtime_name):
+        if oom_note.strip():
+            oom_no_source_reason = (
+                f"runtime {runtime_name!r} exposes no OOM attribution source; {oom_note.strip()}"
+            )
+            metrics["oom_no_source_reason"] = oom_no_source_reason
     verdict = evaluate_measured(
         lane_kind=lane_kind,
         boot_verdict=boot_verdict,
         oom_verdict=oom_verdict,
+        runtime_name=runtime_name,
+        oom_no_source_reason=oom_no_source_reason,
         throughput=throughput,
         quality=quality,
-        metrics_status=metrics_status,
+        metrics_status=metrics,
         require_quality=require_quality,
         require_metrics_scrape=require_metrics_scrape,
     )
@@ -299,7 +442,7 @@ def record_verified_receipt(
         measured=verdict.measured,
         throughput=throughput or {},
         quality=quality or {},
-        metrics_status=metrics_status or {},
+        metrics_status=metrics,
         serve_logs=serve_logs,
         receipt_dir=str(receipt_dir),
         actor=actor,
@@ -315,13 +458,18 @@ def record_verified_receipt(
         "image_digest": image_digest,
         "model_revision": model_revision,
         "ttr_s": ttr_s,
+        "failure_class": failure_class,
+        # The pre-launch write records the argv; the final receipt keeps it.
+        "rendered_argv": rendered_argv or prior.get("rendered_argv") or {},
+        "argv_differences": list(prior.get("argv_differences") or []),
         "boot_verdict": boot_verdict,
         "oom_verdict": oom_verdict,
+        "oom_no_source_reason": oom_no_source_reason,
         "measured": verdict.measured,
         "verdict_reasons": list(verdict.reasons),
         "throughput": throughput or {},
         "quality": quality or {},
-        "metrics_status": metrics_status or {},
+        "metrics_status": metrics,
         "serve_logs": list(serve_logs),
         "written_at": utc_now_iso(),
     }

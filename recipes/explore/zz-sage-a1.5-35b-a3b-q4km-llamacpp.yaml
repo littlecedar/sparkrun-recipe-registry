@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: InternScience/Sage-A1.5-Q4_K_M-GGUF:Q4_K_M
-model_revision: 203833acd28996f5442cead68e637f6f046bab3d
+model_revision: 10b179b52f2c841030db327627e707d076b4c8cf
 runtime: llama-cpp
 # The resident scitrera pin carries llama.cpp b2e5e9b, which already has
 # src/models/qwen35moe.cpp and the qwen3vl_merger projector this GGUF pair needs.

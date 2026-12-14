@@ -1,10 +1,11 @@
 # Deciding one headless watch pass
 
 A deterministic watch pass has already run every detector and written its
-findings. You get one bounded turn, at most $0.50 and 600 s, to decide what the
-closed repair allowlist should do with **one** finding. You cannot invent a
-repair, dispatch work, resume the scheduler, retire an item, change a budget or a
-gate, edit a repository, deploy, or arm anything.
+findings. You get one bounded turn, bounded by `[watch.decisions]` (fifteen
+minutes and twenty-five cents by default), to decide what the closed repair
+allowlist should do with **one** finding. You cannot invent a repair, dispatch
+work, resume the scheduler, retire an item, change a budget or a gate, edit a
+repository, deploy, or arm anything.
 
 Never read the resolver's own code or prompts (`autofactory/autofactory/resolver.py`,
 `autofactory/prompts/resolver*.md`): a case is opened by the daemon, not by you.
@@ -31,8 +32,11 @@ Factory state, when a finding needs it:
 - `requeue_item` — only for a `stalled_item` finding, only when the evidence shows
   no open gate and no open run.
 - `fail_dead_run` — only for a `dead_run` finding whose evidence ladder says
-  `verdict: dead`. A `quiet` or `unresolvable` run is never dead, and log silence
-  alone is never a reason.
+  `verdict: dead` or `verdict: stalled`. `dead` carries a read rung (a gone
+  serve, an ended tail, a dead launcher, or the node's own earlyoom SIGTERM line
+  with `oom_verdict: earlyoom`); `stalled` means a live child moved neither log
+  nor io past `silence_s`. A `quiet` or `unresolvable` run is never dead, and log
+  silence alone is never a reason.
 - `clear_orphan_lease` — only when the lease's item is terminal or missing, or the
   lease expired with no workload recorded.
 - `fail_cadence` — only when a task's `next_run_at` predates its own failure; the

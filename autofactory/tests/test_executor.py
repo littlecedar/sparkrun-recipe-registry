@@ -15,8 +15,13 @@ from autofactory.executor import (
     ExecutionRequest,
     StagingError,
     _failure_detail_with_launch_tail,
+    apply_launch_overrides,
+    argv_differences,
+    argv_disagreement,
     assert_no_head_repo_reference,
+    attribute_oom_verdict,
     parse_recipe_meta,
+    rendered_argv,
     rewrite_staged_recipe_shared_mods,
 )
 from autofactory.leases import LeaseManager
@@ -68,6 +73,51 @@ class RecipeMetaParseTests(unittest.TestCase):
         self.assertEqual(meta.max_num_seqs, 2)
 
 
+class RecipeArgvTests(unittest.TestCase):
+    RECIPE = (
+        "model: org/test-model\n"
+        "model_revision: deadbeef1234567890deadbeef1234567890abcd\n"
+        "runtime: aneda\n"
+        "env:\n"
+        '  ANEDA_OEA: "4,12,9"\n'
+        "  ANEDA_ENGINE_ARGS: >-\n"
+        "    --slots 16\n"
+        "    --big-slots 4\n"
+        "defaults:\n"
+        "  port: 8000\n"
+        "  served_model_name: org/test-model\n"
+        "command: >\n"
+        "  bash /workspace/run.sh\n"
+        "  --model {model}\n"
+        "  --port {port}\n"
+    )
+
+    def test_the_render_resolves_placeholders_and_folds_blocks(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        self.assertEqual(
+            argv["command"], "bash /workspace/run.sh --model org/test-model --port 8000"
+        )
+        self.assertEqual(argv["env"]["ANEDA_OEA"], "4,12,9")
+        self.assertEqual(argv["env"]["ANEDA_ENGINE_ARGS"], "--slots 16 --big-slots 4")
+
+    def test_a_declared_value_override_is_recorded_but_not_refused(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        launched = apply_launch_overrides(argv, ("-o", "env.ANEDA_OEA="))
+        self.assertEqual(argv_differences(launched, argv), ["env.ANEDA_OEA"])
+        self.assertEqual(argv_disagreement(launched, argv), "")
+
+    def test_an_undeclared_env_key_names_the_flag_and_refuses(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        launched = apply_launch_overrides(argv, ("-o", "env.ANEDA_OEAA=x"))
+        self.assertIn("env.ANEDA_OEAA", argv_differences(launched, argv))
+        self.assertIn("ANEDA_OEAA", argv_disagreement(launched, argv))
+
+    def test_a_match_has_no_differences(self) -> None:
+        argv = rendered_argv(parse_recipe_meta(self.RECIPE))
+        self.assertEqual(argv_differences(argv, argv), [])
+        self.assertEqual(argv_disagreement(argv, argv), "")
+
+
 class ExecutorStagingAndSafetyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.fleet = make_test_fleet_config()
@@ -104,6 +154,46 @@ class ExecutorStagingAndSafetyTests(unittest.TestCase):
             with self.assertRaises(StagingError):
                 ex._cleanup_remote_stage_dir("/tmp/other")
 
+    def test_a_dirty_head_registry_clone_refuses_the_staging(self) -> None:
+        """A clone the sync policy will not touch stops the boot, with the reason."""
+        ssh = FakeSSHTransport(self.fleet)
+        removed: list[str] = []
+        clone = "/home/op/.cache/sparkrun/registries/littlecedar"
+
+        def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if "__REGISTRY_SYNC__" in cmd:
+                return SSHResult(
+                    node.host, cmd, 0,
+                    "__REGISTRY_SYNC__\nstate=present\n"
+                    f"path={clone}\nsparkrun=yes\nbranch=main\nhead={'a' * 40}\n"
+                    "dirty=2\nfirst= M a.py; M b.py;\n",
+                    "",
+                )
+            if cmd.startswith("rm -rf -- "):
+                removed.append(shlex.split(cmd)[-1])
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh.add_handler(_handle)
+        ex = ArmExecutor(self.fleet, ssh)
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "repo"
+            _make_sample_workspace(ws, mods_yaml="mods:\n  - @littlecedar/mods/drop-caches\n")
+            req = ExecutionRequest(
+                run_id="run-dirty-clone",
+                repo_dir=ws,
+                recipe_rel_path="recipes/qwen4/test-arm.yaml",
+                target_nodes=(self.fleet.node_by_id("node-31"),),
+                local_receipt_dir=Path(td) / "receipts",
+            )
+
+            with self.assertRaises(StagingError) as caught:
+                ex.stage_run_bundle(req)
+
+        self.assertIn("dirty:2 paths", str(caught.exception))
+        self.assertIn("/home/op/.local/share/autofactory-stage/run-dirty-clone", removed)
+
     def test_vllm_max_num_seqs_is_a_serving_cap_not_a_slot_grant(self) -> None:
         """vLLM bounds concurrency with max_num_seqs; the launch guard sees only parallel."""
         recipe = (
@@ -122,15 +212,30 @@ class ExecutorStagingAndSafetyTests(unittest.TestCase):
         self.assertEqual(meta.max_num_seqs, 10)
 
     def test_unmerged_shared_mod_override_rewrites_staged_only_and_cleans_up_on_failure(self) -> None:
-        """Negative control: unmerged shared mod is staged locally without mutating workstation YAML; merged triggers registry update; failure still cleans remote stage dir."""
+        """Negative control: unmerged shared mod is staged locally without mutating workstation YAML; merged refreshes the head clone; failure still cleans remote stage dir."""
         ssh = FakeSSHTransport(self.fleet)
-        registry_updates: list[str] = []
+        sync_commands: list[str] = []
         removed_stage_dirs: list[str] = []
+        tip = "a" * 40
+        clone = "/home/op/.cache/sparkrun/registries/littlecedar"
 
         def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
-            if "registry update" in cmd:
-                registry_updates.append(cmd)
-                return SSHResult(node.host, cmd, 0, "updated\n", "")
+            if "__REGISTRY_SYNC__" in cmd:
+                sync_commands.append(cmd)
+                return SSHResult(
+                    node.host, cmd, 0,
+                    "__REGISTRY_SYNC__\nstate=present\n"
+                    f"path={clone}\nsparkrun=yes\nbranch=main\nhead={tip}\ndirty=0\nfirst=\n",
+                    "",
+                )
+            if "refs/autofactory/registry-sync/main" in cmd and " fetch " in cmd:
+                sync_commands.append(cmd)
+                return SSHResult(node.host, cmd, 0, "", "")
+            if "rev-parse --verify refs/autofactory/registry-sync/main" in cmd:
+                sync_commands.append(cmd)
+                return SSHResult(node.host, cmd, 0, tip + "\n", "")
+            if "__DIR_PROBE_DONE__" in cmd:
+                return SSHResult(node.host, cmd, 0, "__DIR_PROBE_DONE__\n", "")
             if cmd.startswith("rm -rf -- "):
                 removed_stage_dirs.append(shlex.split(cmd)[-1])
                 return SSHResult(node.host, cmd, 0, "", "")
@@ -188,9 +293,12 @@ class ExecutorStagingAndSafetyTests(unittest.TestCase):
 
             # Workstation clone YAML MUST remain completely untouched!
             self.assertEqual(recipe_path.read_text(encoding="utf-8"), before_disk_yaml)
-            # Merged shared mod triggered `sparkrun registry update littlecedar`.
-            self.assertEqual(len(registry_updates), 1)
-            self.assertIn("registry update littlecedar", registry_updates[0])
+            # Merged shared mod refreshed the head clone through the sync ladder.
+            self.assertTrue(any("__REGISTRY_SYNC__" in c for c in sync_commands))
+            fetches = [c for c in sync_commands if " fetch " in c]
+            self.assertEqual(len(fetches), 1)
+            self.assertIn("refs/autofactory/registry-sync/main", fetches[0])
+            self.assertFalse(any("registry update" in c for c in ssh.all_commands()))
 
             # Zero SSH commands referenced any synced head repo checkout.
             for raw_cmd in ssh.all_commands():
@@ -378,6 +486,8 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
                     tup for tup in state["containers"].get(node.node_id, []) if tup[1] != target
                 ]
                 return SSHResult(node.host, cmd, 0, target + "\n", "")
+            if "__DIR_PROBE_DONE__" in cmd:
+                return SSHResult(node.host, cmd, 0, "__DIR_PROBE_DONE__\n", "")
             if cmd.startswith("rm -rf -- "):
                 target = shlex.split(cmd)[-1]
                 state["stage_removed"].append(target)
@@ -979,6 +1089,76 @@ class LogSubscriptionHttpTests(unittest.TestCase):
             server.server_close()
 
 
+class LogChannelCreateBoundTests(unittest.TestCase):
+    def test_create_failures_are_bounded_and_recorded_once(self) -> None:
+        import io
+        import urllib.error
+
+        import autofactory.executor as executor_mod
+
+        posts: list[str] = []
+        waits: list[float] = []
+
+        def reject(url: str, _body: dict) -> dict:
+            posts.append(url)
+            raise urllib.error.HTTPError(
+                url,
+                400,
+                "Bad Request",
+                {},
+                io.BytesIO(b'{"error":"bad_request","detail":"invalid run_id"}'),
+            )
+
+        original = executor_mod._post_json
+        executor_mod._post_json = reject
+        try:
+            subscription = executor_mod.LogSubscription(
+                "http://127.0.0.1:1/",
+                {"run_id": "run-b254c4b57c33-a1"},
+                wait_fn=lambda seconds: waits.append(seconds) or False,
+            )
+            subscription._follow()
+        finally:
+            executor_mod._post_json = original
+
+        self.assertEqual(len(posts), 3)
+        self.assertEqual(waits, [1.0, 2.0])
+        self.assertIn("invalid run_id", subscription.failure)
+
+    def test_a_create_that_recovers_records_no_missing_log(self) -> None:
+        import autofactory.executor as executor_mod
+
+        posts: list[str] = []
+        waits: list[float] = []
+
+        def scripted(url: str, _body: dict) -> dict:
+            posts.append(url)
+            if len(posts) <= 2:
+                raise RuntimeError("daemon down")
+            return {"channel": "c1", "ws_url": "ws://127.0.0.1:1/x", "key": "k"}
+
+        subscription = executor_mod.LogSubscription(
+            "http://127.0.0.1:1/",
+            {"run_id": "run-late-a1"},
+        )
+
+        def stop_after_the_recovery(seconds: float) -> bool:
+            waits.append(seconds)
+            return len(waits) >= 3
+
+        subscription._wait = stop_after_the_recovery
+        original = executor_mod._post_json
+        executor_mod._post_json = scripted
+        try:
+            subscription._follow()
+        finally:
+            executor_mod._post_json = original
+
+        self.assertEqual(len(posts), 3)
+        self.assertEqual(waits, [1.0, 2.0, 4.0])
+        self.assertEqual(subscription.failure, "")
+
+
 class FailureDetailRetentionTests(unittest.TestCase):
     """A recorded failure keeps the final exception even when the log outruns the caps."""
 
@@ -1016,6 +1196,67 @@ class FailureDetailRetentionTests(unittest.TestCase):
     def test_failure_detail_unchanged_when_already_present(self) -> None:
         detail = "preflight_failed: port 8000 bound"
         self.assertEqual(_failure_detail_with_launch_tail(detail, ""), detail)
+
+
+class OomAttributionNoteTests(unittest.TestCase):
+    """``unknown`` carries a reason that separates no-artifact from ambiguous 137/143."""
+
+    def test_no_artifact_unknown_records_unavailable_note(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            verdict, note = attribute_oom_verdict(
+                watchdog_result=None,
+                capture_root=Path(td) / "exit-capture",
+                launch_log_text="",
+                produced_artifact=False,
+            )
+        self.assertEqual(verdict, "unknown")
+        self.assertIn("no artifact", note)
+
+    def test_ambiguous_137_with_artifact_records_distinct_note(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            capture = Path(td) / "exit-capture"
+            capture.mkdir()
+            (capture / "rank0.die").write_text("# capture: die exit=137\n", encoding="utf-8")
+            verdict, note = attribute_oom_verdict(
+                watchdog_result=None,
+                capture_root=capture,
+                launch_log_text="",
+                produced_artifact=True,
+            )
+        self.assertEqual(verdict, "unknown")
+        self.assertIn("137", note)
+        self.assertNotIn("no artifact", note)
+
+    def test_clean_and_killed_verdicts_carry_their_notes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            capture = Path(td) / "exit-capture"
+            capture.mkdir()
+            clean, clean_note = attribute_oom_verdict(
+                watchdog_result=None,
+                capture_root=capture,
+                launch_log_text="",
+                produced_artifact=True,
+            )
+            (capture / "rank0.oom").write_text("# capture: oom cid rank0\n", encoding="utf-8")
+            cgroup, cgroup_note = attribute_oom_verdict(
+                watchdog_result=None,
+                capture_root=capture,
+                launch_log_text="",
+                produced_artifact=False,
+            )
+            early, early_note = attribute_oom_verdict(
+                watchdog_result=None,
+                capture_root=capture,
+                launch_log_text="earlyoom killed llama-server pid 42",
+                produced_artifact=True,
+                earlyoom_detected=True,
+            )
+        self.assertEqual(clean, "clean")
+        self.assertEqual(clean_note, "")
+        self.assertEqual(cgroup, "cgroup-oom")
+        self.assertIn("rank0.oom", cgroup_note)
+        self.assertEqual(early, "earlyoom-terminated")
+        self.assertIn("earlyoom", early_note.lower())
 
 
 if __name__ == "__main__":

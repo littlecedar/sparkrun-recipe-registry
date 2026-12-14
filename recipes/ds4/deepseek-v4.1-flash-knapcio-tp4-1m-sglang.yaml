@@ -16,6 +16,11 @@ model: deepseek-ai/DeepSeek-V4.1-Flash-1017
 # template-less snapshot, and a template-less checkpoint with no mod template is
 # refused (exit 2), not served.
 model_revision: 08c8657f02291e11b6f6b63e0e16014f8e748518
+# The HF cache's realpath: a bare `-H` launch (anonymous cluster, model
+# distribution on) mounts this string but realpaths the prepared binding, so
+# the symlinked cache would otherwise be refused as not visible in the mounts.
+cluster_config:
+  remote_cache_dir: /mnt/beegfs/huggingface
 runtime: sglang
 container: ghcr.io/littlecedar/dgx-spark-dsv41@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c
 min_nodes: 4

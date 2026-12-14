@@ -21,6 +21,9 @@ Never commit cluster IPs, hostnames, or tokens to git. Create `~/.config/autofac
 [server]
 host = "127.0.0.1"
 port = 8420
+# Accepted but ignored: the background supervisor publishes a health snapshot
+# each tick; /api/status and /api/health always serve it (?fresh=1 forces a sweep).
+health_cache_s = 5
 
 [paths]
 repo_dir = "/absolute/path/to/sparkrun-recipe-registry"
@@ -165,13 +168,13 @@ systemctl --user restart autofactory.service
 The daemon starts with scheduling paused, with every production stage handler and the Discovery trigger registered (`status --json` reports `pipeline_ready: true`, `discovery_ready: true`, and `missing_support_handlers: []` when support dispatch is on). On startup it restores the scheduler's last intentional state: if that state was running and recovery opened no `unknown_exception`/`failure_triage` gate, it auto-resumes (`scheduler startup: auto-resumed; last intentional state was running`); it stays paused on a first run, when the last state was paused, when recovery opened such a gate, or when the pipeline is not ready. On startup it reclaims items a previous instance left `running` or `troubleshooting`: stale stage runs become `interrupted`, production items requeue with a restart budget (a repeated restart opens `unknown_exception`), and support items requeue with a `support.reclaimed` event and no gate. It reconciles provably dead sparkrun claims, reaps only verified-clean expired leases, sweeps orphaned head stage directories, and probes the fleet. If the startup log says `staying paused`, run `./autofactory/bin/autofactory scheduler resume`; stage turns then run on a worker pool capped by `scheduler.max_parallel_runs` (support is additionally capped by `support_max_runs`, default 1), and a stage that returns without advancing its item begins bounded troubleshooting and escalates to `failure_triage` only on an agent/bounds/triage-error verdict, instead of leaving it `running`.
 
 `./autofactory/bin/autofactory discover` streams a sweep as it runs. Novel candidates land in the
-`discovery` holding stage and appear on the Discovery tab; accept one there (or run
+`discovery` holding stage and appear on the Discovery page; accept one there (or run
 `queue promote <id>`) to move it to `fit_assessment`, or reject it to retire it. Discovery candidates
 are never approval gates and do not appear in the Approval Inbox; on the Work DAG they appear as cards
 under the Discovery source node.
 
-Approved work that reaches `done` moves to the **Shipped** tab, a descending board fed by
-`GET /api/shipped` that lists items shipped in the last 7 days. Older cards drop off the tab while their
+Approved work that reaches `done` moves to the **Shipped** page, a descending board fed by
+`GET /api/shipped` that lists items shipped in the last 7 days. Older cards drop off the page while their
 rows stay in SQLite as history; a `retired` item leaves the board without appearing on Shipped.
 
 ### Owner-gate autonomy
@@ -190,8 +193,19 @@ decision uses, and records `gate.resolved` plus `gate.auto_resolved` events with
 
 `unknown_exception`, technical/delegated gates, discovery candidates, and a `ship_or_retire` whose
 recommendation is `retest` (or absent) are never auto-resolved; the latter two warn once with a
-`gate.auto_resolve_skipped` event and stay pending. Accept/reject on the Discovery tab remains the
+`gate.auto_resolve_skipped` event and stay pending. Accept/reject on the Discovery page remains the
 operator's routine decision.
+
+A re-pin card is proposed only from a recorded `spec.repin.trigger`: `security` (a CVE/GHSA
+advisory the new pin patches), `improvement` (a +5 % paired serve win, or a paired quality win above
+its stated noise floor), `repair` (the old pin no longer resolves; parity only), or `operator` (the
+same improvement/security thresholds). Drift alone is report-only and retires with `no_trigger`; a
+neutral measurement retires with its number. A verified CVSS>7 security boot waits on the
+`security` class (off by default and never auto-approved): the card names the CVE, score and recipe,
+and approving it records `spec.repin.security_authorization` before any node is used.
+`autofactory repin reconcile` applies the policy to every queued/awaiting re-pin card; it is a
+dry-run unless `--apply` is passed, records every disposition (`item.repin_not_required`,
+`spec.repin.outcome`), and is idempotent.
 
 The live switch is one boolean per gate type in `<state_dir>/gate-autonomy.json` (atomic writes,
 re-read every tick, no restart needed; a missing entry means the `[gates.auto_approve]` config
@@ -231,7 +245,7 @@ everywhere.
 ### Item budget and its overage
 
 Every card carries its own allowance in `spec.budget`: `allowed_h` and `allowed_usd`. Creation
-resolves it as the explicit spec pair, else the Budget tab's `item_default_budget` in
+resolves it as the explicit spec pair, else the Budget page's `item_default_budget` in
 `spend-budget.json`, else `[budget] item_allowed_h`/`item_allowed_usd` in `config.toml` (default
 12 h / $3). The Budget page shows both fields (`item_allowed_h`, `item_allowed_usd`); empty fields
 remove the document field and restore the config fallback. Edit one card with
@@ -325,6 +339,11 @@ Tiers are inclusive (`>=`): `warn` shows the band and records one `spend.budget_
 `pause` keeps the classes listed in `pause_classes` from auto-approving (their gates stay pending
 with one stable `gate.auto_resolve_skipped` reason; other classes still resolve); `stop` refuses new
 dispatch as `at_spend_budget`, while merge jobs, merge-repair cards and running work continue.
+The report also carries `remaining_usd` (`total_usd` minus measured spend, floored at zero; `null`
+when no total is set). Re-pin promotion is driven by it: a Discovery card is promoted while
+`remaining_usd` covers its expected cost, and refused with `budget_exhausted` when it does not, or
+when `remaining_usd` is unknown (`total_usd` null) — so leaving `total_usd` unset stops promotion
+entirely, while dispatch itself stays unlimited until the `stop` tier.
 Scheduled discovery refuses once per window (`discovery.scheduled_skipped`); an operator-triggered
 discovery still runs. Health names the stop in its banner and reports queued work as
 `spend_budget_reached`, never starved. Empty a threshold to disable that tier.
@@ -368,7 +387,7 @@ Tail it from either surface:
 ./autofactory/bin/autofactory logs --follow         # live SSE stream
 ```
 
-The Web UI Activity tab streams factory events; per-run logs live in the item drawer. The daemon log
+The Web UI Activity page streams factory events; per-run logs live in the item drawer. The daemon log
 itself is available over `GET /api/logs/stream` (SSE) and `GET /api/logs?lines=200` (JSON), and from the
 CLI via `autofactory logs --follow`. The gate cards' `details` disclosure still carries the stored traceback
 for an `unknown_exception` gate.
@@ -417,7 +436,9 @@ journalctl --user -u autofactory-logs -n 100  # daemon log
   failing. Boot channels tail `launch.log`/`sparkrun_serve.log` until the job id is known.
 - `autofactory logs tail <job-id>` and `autofactory logs tail --run-id <run-id>` open a channel and print
   the WebSocket stream; `autofactory runs log <run-id> --follow` follows a stage transcript or the
-  persisted arm log.
+  persisted arm log. If a run's channel cannot be created (daemon down, bad request), the executor
+  warns once, retries at most three times with backoff, records a `stage_run.log_channel_missing`
+  event on the run, and lets the boot proceed without live logs.
 - Retention: `autofactory events prune --progress-days 7 --dry-run`, then `--yes`. Only `%.progress`
   volume rows are pruned by default; gate/item/receipt/stage-run-finished evidence is protected. The
   command appends an `event.pruned` audit row; `VACUUM` remains manual.
@@ -436,6 +457,10 @@ uv sync --project autofactory --extra web --extra tui
 uv run --project autofactory --extra web --extra tui autofactory/bin/autofactory tui
 ```
 
+`bin/autofactory-tui` is the short form: it picks an interpreter that already imports
+`textual` (else falls back to the `uv run` line above) and execs `autofactory tui` in the
+foreground.
+
 Both extras are synced because the viewer and the daemon share this project venv; a `--extra
 tui`-only sync would prune Django and uvicorn and break the board on the next daemon restart.
 It needs an interactive terminal (stdin and stdout must be a tty) and talks to
@@ -449,20 +474,25 @@ not exact dispatch order. Details and logs are read-only; a bare `q` quits, `esc
 | `q` | quit |
 | arrows, `j`/`k`, pgup/pgdn | move or scroll |
 | `enter` | open the item detail |
-| `l` | tail the item's latest stage run (1 s follow while open; `f` toggles follow) |
+| `l` | tail the item's latest stage run (1 s follow while open; `f` toggles follow; a booted run opens on its live boot log) |
+| `t` | cycle the run's log sources: stage transcript, boot log per leg, serve log per rank, launch, watchdog (absent ones are labelled) |
 | `r` | refresh every panel now |
 | `p` | pause or resume (asks first, after a fresh status read) |
 | `c` | show and edit the live caps |
+| `m` | show and set the per-worker model slots (one save writes the whole file) |
 | `+`/`-`, `enter`, `x`, `s` | adjust a cap, type an exact value, clear it, save (asks first, showing the diff) |
 
 Live scheduler caps: `[scheduler] pool_capacity` in `config.toml` (default 64) sizes the worker
 pool and is the ceiling for every cap; a config with `pool_capacity` below `max_parallel_runs` is
 refused. Caps may be raised live up to the ceiling and take effect at the next scheduler tick;
 raising the ceiling itself is a config edit plus a daemon restart. A cap of `0` stops new starts in
-that lane and never means unlimited; merge jobs are exempt, merge repairs use the top-level
-`merge_repair` lever (default 1, exempt from the track and stage caps but still bounded by
-`max_parallel_runs`), and a support track cap of `0` stops that queue. An older daemon rejects the
-whole limits file once it contains `merge_repair`, so delete that key before rolling back. A
+that lane and never means unlimited; merge jobs are exempt, and both merge lanes are unlimited by
+default: merge repairs use the optional top-level `merge_repair` lever (absent or null =
+unlimited; a positive integer caps, 0 stops; exempt from the track and stage caps but still
+bounded by `max_parallel_runs`) and merge jobs the optional `merge_lane_cap` lever (`[scheduler]`
+or the same file; absent or null = unlimited, a positive integer caps, 0 is refused), and a
+support track cap of `0` stops that queue. An older daemon rejects the whole limits file once it
+contains `merge_repair` or `merge_lane_cap: null`, so delete those keys before rolling back. A
 rejected save shows the API's own sentence (for example
 `stages.authoring must be <= 64`) and leaves the editor open.
 
@@ -481,18 +511,28 @@ There are no systemd timers for them and no shell command strings. The first one
 `origin/main` and the serving worktree; when the checkout is dirty, or the running head is not the
 branch tip, it writes `<state_dir>/deploy-pending.json` and the scheduler refuses stage, support and
 merge dispatch with the stable reason `deploy_pending` (the scheduler is not paused; in-flight runs
-finish). Health and `/api/status` carry `deploy`; the Scheduled tab shows both short heads, the
-outcome word and Run now / Disable-Enable.
+finish). Health and `/api/status` carry `deploy` (the marker) and `update_pending` (the revision
+comparison); the Scheduled page shows both short heads, the outcome word and Run now / Disable-Enable.
 
 Restarting from a clean checkout at `origin/main` is the deploy that clears the fence. The deploy
 command clears the marker after a verified restart; a daemon process that started after the raise is
 the evidence that lets the next check clear it on its own. Disabling `deploy-check` stops new raises,
 but an existing marker keeps refusing. The first deploy that lands this feature must be on
-`origin/main`; otherwise the new daemon starts fenced (visible on the Scheduled tab) until the
+`origin/main`; otherwise the new daemon starts fenced (visible on the Scheduled page) until the
 checkout is brought up to date.
 
 `autofactory deploy check` remains a manual operator command over the recorded
 `deploy-state.json` head (exit 0 up to date, 1 pending, 2 cannot prove).
+
+A window that aborts (a fence breach, a drain that never reaches zero, a failed verify) leaves
+its own pause in force, and `autofactory-deploy --apply` pauses as `autofactory-deploy` with a
+reason starting `autofactory-deploy: drain before restart`. A later successful window recognizes
+that pause as its own leftover, prints
+`pause: leftover from an aborted deploy (actor=…, at=…, reason=…); will clear it on success`,
+and resumes the scheduler after the verified restart — or, when the retry finds the new head
+already deployed, on that up-to-date `--apply` (`resume: cleared the deploy's leftover pause`) —
+so an aborted deploy never strands the factory paused. A pause set by any other actor — a person,
+the TUI, the queue viewer — is never lifted: the deploy leaves it in force and says so.
 
 The same machinery runs Discovery hourly (`discovery`, 1800 s timeout, due at startup). It is the
 **single Discovery driver**: its handler calls the runtime's forced `maybe_scheduled_discovery` and
@@ -501,7 +541,7 @@ failure reason. A failure (including a budget-stop skip) is recorded and retried
 backoff, never silently skipped. `[scheduler] discovery_interval_s` is accepted but no longer
 consulted; the background maintenance hook no longer calls discovery, so the config cannot start a
 second driver. Disabling the task stops Discovery; re-enable it here or run one sweep from the
-Discovery tab.
+Discovery page.
 
 ## 6c. Garbage collection (`gc-sweep`)
 
@@ -534,6 +574,238 @@ gated on the dispatch pause: it deletes nothing live.
 - **Blast radius.** Irreversible: the purged receipt row and its artifact tree. Surviving: the digest
   line, `receipt.recorded` and `gc.receipt_purged` events, the stage runs, the item row and the PR.
   Dismissal is fully reversible.
+
+## 6d. Watch decisions
+
+The `watch` scheduled task still runs report-only: it records and closes findings, repairs nothing,
+and spends nothing. On an explicit acting pass, each repairable finding (a stalled item, a dead run,
+an orphan lease, a broken cadence) gets one bounded `omp` turn that may pick the finding's one
+allowed repair or decline. The call cannot invent a repair, dispatch work, resume the scheduler, or
+change a budget or a gate. A decline, a refused answer, or a bound kill leaves the row open, and the
+existing two-agent escalation applies.
+
+- **Bounds live under `[watch.decisions]`** in `config.toml`: `timeout_s` (900), `budget_usd`
+  (0.25 per decision), and `pass_budget_usd` (1.00 per pass). There is no count. A misspelled key,
+  a non-positive bound, or a pass budget below one decision refuses service start, so a typo cannot
+  remove a bound.
+- **A pass stops on money, not on a row count.** Before each decision it reserves one worst-case
+  decision; when the remainder cannot pay one more it stops, and the report carries
+  `decisions_stopped: "pass_budget"`, the amount spent, and the rows left. A turn that exceeds its
+  time or money ceiling repairs nothing, keeps the row open, and records `timeout` or
+  `budget_exceeded` on the run and on the finding row.
+- **Every call is in the money record.** It is a `stage_runs` row with `stage='watch'` and
+  `run_kind='watch'` on the finding's work card, finished with the reported cost, model, provider,
+  and the decision in `output`. A finding with no work card (a scheduled task's cadence, a lease
+  whose item is missing) keeps the deterministic allowlist instead, so it costs nothing.
+- **The command line decides too.** `autofactory watch run --apply` builds the same runner and live
+  role store the daemon builds; `watch run` without `--apply` is the report-only pass.
+- **Configuration notices are inert.** `role_default_fallback` (eight standing warnings on a fresh
+  install, naming the generic default), `role_default_missing` (informational), and
+  `stage_budgets_unconfigured` (informational) never repair, escalate, or call a model.
+- **Before deploying:** back up `factory.db` (`.backup`). The run table is rebuilt once on the next
+  start to accept the `watch` stage and run kind; rows are preserved, and no step budget value
+  changes, so no config retune is needed.
+
+## 6e. Returning and fast-forwarding the shared working clone (`repo_sync`)
+
+`repo_sync` is a seeded scheduled task (600 s interval, 120 s timeout) that keeps one long-lived
+working clone on its remote branch. It exists because agent sessions sometimes leave that clone
+checked out on their own branch; returning it to the configured branch is the task's first job, and
+fast-forwarding it is the second. It ships **disabled**; a host opts in in its untracked
+`config.toml`:
+
+```toml
+[repo_sync]
+enabled = true
+path = "/home/op/src/sparkrun-recipe-registry"  # required once enabled
+remote = "origin"
+branch = "main"
+```
+
+`[repo_sync] enabled` is authoritative: it is re-applied to the task row at every daemon start, so
+flipping the key takes effect (or stops the task) without editing the row by hand. There is no
+hardcoded clone path in tracked code; `enabled = true` without a `path` is a config error.
+
+Each pass first reads `git rev-parse --abbrev-ref HEAD` and returns the clone to the branch:
+
+- **Clean on another branch** (including a detached HEAD): `git switch <branch>` and the detail
+  starts `restored-from:<name>`. Untracked peer scratch never blocks a switch, because it does not
+  block a plain `git switch` either.
+- **Dirty on another branch**: nothing is touched — a session may be mid-work there — and the detail
+  is `off-branch:<name> dirty:<n> paths (…)`.
+- **A switch git itself refuses** (an untracked file in the way of the branch): nothing changes and
+  the detail is `switch-refused:<first stderr line>`. No forced checkout, no stash.
+
+Then it fetches `branch` from `remote` into `refs/autofactory/repo-sync/<branch>` — a private ref, so
+a concurrent agent's fetch in the same clone cannot swap the tip between our fetch and our merge —
+and fast-forwards with `git merge --ff-only` only when **all** of these hold:
+
+- HEAD is on the configured `branch` (restored above, or already there),
+- `git status --porcelain --untracked-files=no` is empty (untracked peer scratch is allowed),
+- HEAD is an ancestor of the fetched tip.
+
+The schedule itself is three layers: the `TASK_SPECS` seed, `config.toml`
+`[scheduler.tasks.<name>]`, and `<config_dir>/schedules.toml` overriding both per key. Every named
+task is re-applied on start, so a hand-edited row is replaced. A fixed-hour task runs once a day at
+its local `at_hour` in `[scheduler] time_zone`; it never catches up at startup, and `Run now` is the
+catch-up. Edit it from the Scheduled page or `autofactory scheduled set <name> --at-hour HH:MM`.
+
+Anything else is refused with the reason in the task's `last_detail` (shown on the Scheduled page
+and in `GET /api/scheduled-tasks`) and nothing is written:
+
+| detail | meaning |
+| --- | --- |
+| `dirty:<n> paths (a, b, c …)` | `<n>` tracked paths modified; the first five are named |
+| `off-branch:<name> dirty:<n> paths (…)` | on another branch with tracked dirt; left alone |
+| `switch-refused:<stderr line>` | git refused the return to the branch; HEAD and worktree untouched |
+| `diverged (… not behind …)` | HEAD is not strictly behind: a local commit or a rewritten remote |
+| `fetch-failed:<rc> (<stderr line>)` | the fetch itself failed; the ref and worktree are untouched |
+| `merge-failed:<rc> (<stderr line>)` | HEAD or the index moved between the checks and the merge |
+| `status-failed:<rc>` / `head-failed: …` | git could not answer the precondition questions |
+| `no-path: …` | no `[repo_sync] path` configured |
+
+Any refusal that comes after a successful restore carries a `restored-from:<name>; ` prefix, so the
+row still records the heal. A whole pass that finished something is outcome `ok` (including a
+restore with nothing to fetch); an already-current clone is `in_sync`. There is no reset, stash,
+clean or delete in this task, and a dirty clone is never fast-forwarded even when the incoming diff
+looks harmless. Refusals record outcome `refused` and run again at the normal interval (no
+backoff): they are the safe outcome, not a failure. Nothing is added to the watch detectors — the
+existing `shared_checkout_off_main` finding already reports a clone left on another branch or
+carrying tracked modifications, and being merely behind is the state this task corrects rather
+than an alarm.
+
+## 6e-bis. Keeping the registry clones current (`registry_sync`)
+
+A `@<registry>/…` ref resolves from that registry's per-host clone
+(`~/.cache/sparkrun/registries/<name>`), and the manifest pins no commit, so a clone is whatever
+that host last fetched. `registry_sync` is a seeded scheduled task (600 s interval, 120 s timeout)
+that fast-forwards each configured clone on **both** launch hosts — the head, which runs a fence's
+`sparkrun run`, and the daemon host, whose in-process listings read it. It ships **on**; a host
+changes the list in its untracked `config.toml`:
+
+```toml
+[registry_sync]
+enabled = true
+registries = ["littlecedar"]  # names only; the head's registries.yaml is remote
+branch = "main"
+interval_s = 600
+```
+
+`registries` is a non-empty list of registry names (`^[A-Za-z0-9][A-Za-z0-9_.-]*$`), deduped in
+order. An empty list or an impossible name is a config error; an unknown name is not — existence is
+proven per target at sync time, where sparkrun's own `registry update <name>` refuses it and the
+target records `unknown-registry:<name>@<host>`. `enabled` is re-applied to the task row at every
+daemon start. The daemon host's clone is synced only when it already exists, so no cache is
+populated on a machine that never read one.
+
+Each pass probes the clone (path, branch, HEAD, tracked dirt), creates an absent one through
+`sparkrun registry update <name>`, and otherwise fetches `branch` into
+`refs/autofactory/registry-sync/<branch>` and fast-forwards with `git merge --ff-only`. A shallow
+clone cannot prove ancestry, so a refused merge is retried after `fetch --deepen=500` (up to eight
+rounds) and then `fetch --unshallow`; only then is a refusal reported. There is no reset, checkout,
+stash, clean or force anywhere in this task:
+
+| detail | meaning |
+| --- | --- |
+| `dirty:<n> paths (…)` | tracked paths modified; HEAD and worktree untouched |
+| `detached:<sha>` | HEAD is detached; nothing written |
+| `diverged: head=<sha> tip=<sha> ahead=<n> behind=<n>` | a local commit or a rewritten remote |
+| `fetch-failed` / `create-failed` / `merge-failed` / `switch-failed` | the call failed; nothing applied |
+| `unknown-registry:<name>@<host>` | the target's own `registries.yaml` has no such name |
+
+A whole pass is `ok`, `in_sync`, `refused` (a deliberate safe no-op) or `failed`; the worst target
+wins and the detail lists every target. One `registry_sync.synced` event per pass carries the fact
+per registry per host (`head`, `origin`, `behind_by`, `advanced`, `dirty`, `outcome`); `watch`
+reports a clone that cannot serve as `registry_freshness` (critical: missing, unreadable, detached,
+dirty, diverged or never synced; warn: a fence's recipe is absent or at a different revision). The
+finding is inert — its repair is the task row, a re-pin, or Run now, not a resolver turn.
+
+**The fence start is gated on content.** Before a `kind = "sparkrun"` fence start, the head — as
+the start's own ssh user and environment, no `HOME` override — must show `$p/.git`, list exactly
+one entry whose name is the fence's `@<registry>/<name>` ref with its path under `$p/`, and that
+file's `sha256sum` must equal the fence's recorded `recipe_revision`. Refusals are distinct and
+fail closed: `registry-clone-unreadable` (head unreachable, `sparkrun` not on the start's PATH, no
+`.git`, unreadable path), `recipe-absent`, `recipe-ambiguous`, `recipe-revision-missing`,
+`recipe-revision-mismatch` (both shas named). The proof never reads the daemon host's clone, and it
+runs for the ref's registry whether or not that registry is listed in `[registry_sync]`. A commit
+to a pinned recipe therefore blocks that fence's next start until the fence records the new sha.
+
+## 6f. Self-deploy a paused or idle queue (`self-deploy`)
+
+A paused queue, or an idle one with no live stage run, deploys itself when an update is pending: the
+seeded `self-deploy` scheduled task (300 s interval, 3600 s timeout) runs the deployed checkout's
+`autofactory-deploy --apply` — the same audited command an operator runs — so no person or agent is
+needed to restart the factory after an aborted window leaves it paused, or when the pending fence
+has stopped dispatch and nothing is running. It ships **on**; a host can switch it off in its
+untracked `config.toml`:
+
+```toml
+[scheduler.self_deploy]
+enabled = true                      # the owner asked for this behaviour; left on by default
+interval_s = 300                    # the row's cadence on first seed (>= 60)
+retry_after_s = 900                 # at most one attempt per head per this window
+max_attempts_per_head = 3           # then it stops and records self_deploy_failed
+deploy_script = "bin/autofactory-deploy"  # relative to the running checkout's autofactory/
+```
+
+An unknown key refuses start naming itself. All of the trigger conditions are required:
+`deploy-pending.json` is present (the daemon's hourly `deploy-check` raised it), the scheduler is
+paused **or** no live stage run exists (the deploy script's own drain predicate: `stage_runs` with
+status `running` or `triage`, or an `interrupted` run that never finished), no live
+`deploy-in-progress.json` window holds the queue, and this head has attempts left and is past
+`retry_after_s` since the last one. An unpaused factory with live work is refused with the run ids
+named and retried on the next tick; a pending marker with no pending update is `in_sync`. A window
+killed hard leaves its marker with a dead pid; that marker (or, with no readable pid, one past its
+drain bound) does not block recovery.
+
+The child runs in a transient `systemd-run --user --scope` when the user manager is available:
+`autofactory-deploy` restarts `autofactory.service`, and a child inside that unit's cgroup would be
+killed by the restart it is performing. Its stdout/stderr goes to
+`<state_dir>/logs/self-deploy/<utc>-<head>.log` rather than a pipe, because the daemon reading a
+pipe dies at that restart while the script is still finishing. The drain, fast-forward, restart,
+verification and pause rule stay in the script: a pause the deploy did not create (a person, the
+TUI, the queue viewer) stays in force, and the task itself never resumes or pauses anything.
+
+The restart also kills the task that started the deploy, so the attempt is recorded before the spawn
+and the outcome after it. A landed deploy is observed by the next daemon start: the running head
+matches the recorded target, the row reads `updated <old>-><new>`, and the log line is
+`self-deploy: updated <old>-><new>; deployed head <head>`. The Scheduled row always carries
+`checked <utc>; last attempt <utc>; updated|refused: …|failed: …; deployed head <sha>`. After
+`max_attempts_per_head` the task records one `self_deploy_failed` event naming the head and the
+deploy's last lines and refuses further attempts for that head until a new head is pending.
+
+## 6g. Fence recipes and the cutover gate
+
+A fence may select a shipped arm instead of free-text commands: `autofactory fleet fence <node>...
+--recipe @littlecedar/<name> --reason "<why>"` (or `tools/fleet-fence.py fence ... --recipe`).
+The stored workload record is `{"kind":"sparkrun","name":"@littlecedar/<name>",
+"recipe":"recipes/<lane>/<file>.yaml","recipe_revision":"<sha256 of the file bytes>",
+"cluster":"<sparkrun cluster>"}`; it carries **no commands** — stop, start and the health/gone
+checks are derived from the recipe at every use, on the fence's own hosts, as
+`-H <hosts> --cluster <name>`. A recipe fence without a cluster is refused `cluster-missing`:
+a bare `-H` launch is an anonymous cluster with the default distribution prefs, where
+`skip_fan_out` is unset. `recipe-mixed` refuses a record that also carries commands.
+
+The menu is sparkrun's own catalog: the daemon runs `sparkrun recipe list --registry littlecedar
+--json` (its own `$HOME`), keeps `@littlecedar/` names whose `file` does not start `zz-`, and maps
+each clone path onto `recipes/...` in `paths.repo_dir`. A non-zero exit, unparsable JSON, or an
+empty menu is `400 catalog-unavailable` with sparkrun's stderr tail; there is no filesystem
+fallback, and the board disables the form while the catalog cannot answer.
+
+The stored revision is the approval watermark. Any drift — the file missing, archived, or its
+sha256 changed (a container digest or model pin moved) — raises the gate whose exact text is
+`RECIPE IN FENCE WILL BE REPLACED`. Drift never stops a running serve; the next start refuses with
+`cutover-pending` and the gap fails with the gate open. The operator records a replacement from
+the menu; **an edit is a cutover, never an inline restart**: it writes
+`leases.pending_cutover_json` (`apply: next_gap`, or `now`). `Next Gap` applies after the gap's
+stop has been proven, and `Now` stops, rewrites, restarts and health-checks immediately. One
+transaction (`apply_fence_cutover`) rewrites recipe/revision/name/display, audits before/after in
+`fence_audit_log`, and clears the pending row; the successful start's `closed` gap audit detail
+names the booted `recipe=<path>@<sha>`.
+
+Removing a fence needs `--force` when it holds a recipe serve or any non-cancelled gap. The rule
+is derived from the daemon's own rows (not a display label): `release --force` /
+`autofactory fleet unfence --force`, and the board's confirmation checkbox.
 
 ## 7. Versioning & Releases
 

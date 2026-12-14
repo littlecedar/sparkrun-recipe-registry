@@ -9,6 +9,7 @@ import errno
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 from pathlib import Path
 import shutil
@@ -22,21 +23,38 @@ from typing import Any, Callable, Mapping
 
 from autofactory import escalation as escalation_evidence
 from autofactory import estimates
+from autofactory import failure_classes
 from autofactory import gates, health
+from autofactory import repin
 from autofactory.autonomy import (
     GATE_AUTONOMY_FILE_NAME,
     AutonomyStore,
+    GatePolicySnapshot,
+    auto_approved_decision,
     default_auto_approve,
 )
-from autofactory.config import FactoryConfig, GcConfig, TroubleshootingConfig
+from autofactory.config import (
+    FactoryConfig,
+    GcConfig,
+    RegistrySyncConfig,
+    RepoSyncConfig,
+    SelfDeployConfig,
+    TroubleshootingConfig,
+)
 from autofactory.containerbuild import (
     DEFAULT_ORG,
     BuildSpec,
     ContainerBuildError,
     ContainerImageBuilder,
 )
-from autofactory.db import FactoryDB
-from autofactory.deploy import DEPLOY_PENDING_FILE_NAME
+from autofactory.db import FactoryDB, parent_run_id
+from autofactory.deploy import (
+    DEPLOY_PENDING_FILE_NAME,
+    DEPLOY_STATE_FILE_NAME,
+    DeployCheckError,
+    read_deploy_state,
+    update_pending,
+)
 from autofactory.executor import ArmExecutor
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.fleet import (
@@ -49,10 +67,12 @@ from autofactory.fleet import (
 )
 from autofactory.leases import LeaseManager, StaleLeaseReapReport
 from autofactory.identity import code_identity, remote_branch_tip
-from autofactory.limits import LIMIT_FILE_NAME, MAX_LIMIT, LimitsStore
+from autofactory.limits import MAX_LIMIT, CapsView
+from autofactory.roles import ROLE_FILE_NAME, RolesStore
 from autofactory.scheduled import ScheduledContext, ScheduledTaskRunner
 from autofactory.scheduler import FactoryScheduler, list_open_pull_requests
-from autofactory.spend import SPEND_BUDGET_FILE_NAME, SpendBudgetStore
+from autofactory import budgets as budgets_mod
+from autofactory.budgets import BUDGET_FILE_NAME, BudgetStore
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
     TRACK_STAGES,
@@ -60,15 +80,18 @@ from autofactory.models import (
     ConflictError,
     GateType,
     GateStatus,
+    InvalidTransitionError,
     Item,
     ItemKind,
     ItemStatus,
     LeasePurpose,
+    NotFoundError,
     RunnerKind,
     Stage,
     Track,
     classify_download_failure,
     redact_secrets,
+    utc_now_iso,
 )
 from autofactory.omp_runner import (
     DEFAULT_STAGE_SPECS,
@@ -79,10 +102,17 @@ from autofactory.omp_runner import (
 )
 from autofactory.workspace import IsolatedWorkspace, run_recipe_validate
 from autofactory.discovery_sources import DISCOVERY_SOURCES_FILE_NAME
-from autofactory.pipeline.discovery import run_discovery_sweep
+from autofactory.pipeline.discovery import (
+    REVIEW_CONTEXT_LIMIT,
+    extract_operator_urls,
+    REVIEW_STAGE,
+    record_review_failure,
+    review_request_of,
+    run_discovery_review,
+    run_discovery_sweep,
+)
 from autofactory.pipeline.fit import run_fit_stage
 from autofactory.pipeline.inclusion import (
-    RETEST_CAP,
     apply_inclusion_decision,
     retests_consumed,
     run_inclusion_assessment,
@@ -108,17 +138,12 @@ from autofactory.ssh import SSHClient, SSHTransport
 
 
 def build_omp_runner(cfg: FactoryConfig) -> OmpRunner:
-    """Apply the operator's per-stage cost/time budgets to the stage specs."""
+    """Apply the operator's per-stage model pins; ceilings resolve live per turn."""
     specs = {}
     for name, spec in DEFAULT_STAGE_SPECS.items():
         budget = cfg.app.omp.stages.get(name)
         if budget is not None:
-            spec = replace(
-                spec,
-                max_cost_usd=budget.max_cost_usd,
-                max_time_s=budget.max_time_s,
-                model=budget.model,
-            )
+            spec = replace(spec, model=budget.model)
         specs[name] = spec
     model = cfg.app.omp.default_model.strip()
     # The checked-in `omp` resolves `@role` aliases (verified against 18.20+);
@@ -138,6 +163,12 @@ class _StageFailure:
     receipt: Any = None
     verdict: Any = None
     stale: bool = False
+    origin_run_id: str = ""
+
+
+def _hf_repo_id(value: str) -> str:
+    """The bare HF repo id, dropping a llama.cpp ``repo:tier`` selector."""
+    return value.strip().split(":", 1)[0].strip()
 
 
 def make_head_asset_checker(
@@ -155,18 +186,30 @@ def make_head_asset_checker(
             if isinstance(fitted_build, dict)
             else {}
         )
-        if not item.model_repo.strip():
-            return AssetCheckResult(
-                needs_download=False,
-                needs_container_build=needs_build,
-                summary="no model_repo; no checkpoint to probe",
-                details=build_details or None,
-            )
+        model_repo = _hf_repo_id(item.model_repo)
+        model_revision = item.model_revision.strip()
+        if not model_repo:
+            # A re-pin card is authored before its weight pin is recorded on the
+            # item: resolve the card's pin against the recipe's top-level model
+            # so the probe and the later download name the same new revision.
+            resolved = _resolved_repin_model(cfg, item)
+            if resolved is None:
+                return AssetCheckResult(
+                    needs_download=False,
+                    needs_container_build=needs_build,
+                    summary="no model_repo; no checkpoint to probe",
+                    details=build_details or None,
+                )
+            model_repo, model_revision = resolved
+        resolved_details = {
+            "model_repo": model_repo,
+            "model_revision": model_revision,
+        }
         snap_path = snapshot_dir_for_model(
-            cfg.fleet.cluster.beegfs_hf_hub, item.model_repo, item.model_revision
+            cfg.fleet.cluster.beegfs_hf_hub, model_repo, model_revision
         )
         snap = check_beegfs_snapshot(
-            cfg.fleet.head_node, item.model_repo, item.model_revision, transport
+            cfg.fleet.head_node, model_repo, model_revision, transport
         )
         # Only an absent or corrupt snapshot is fixed by downloading it. A sick
         # pool or an unprobeable host must not turn into a download approval.
@@ -185,11 +228,47 @@ def make_head_asset_checker(
                 "snapshot_path": snap_path,
                 "snapshot_status": snap.status,
                 "snapshot_detail": snap.detail,
+                **resolved_details,
                 **build_details,
             },
         )
 
     return _check
+
+
+_REVISION_TOKEN = re.compile(r"^[0-9a-f]{40}$")
+_RECIPE_MODEL_LINE = re.compile(r"^model:\s*[\"']?([^\"'\s#]+)", re.MULTILINE)
+
+
+def _resolved_repin_model(
+    cfg: FactoryConfig, item: Item
+) -> tuple[str, str] | None:
+    """The model pair a re-pin card's weight pin moves to, if it resolves."""
+    pin = repin.pin_of(item)
+    if pin is None:
+        return None
+    if str(pin.get("field") or "").strip() not in {"", "model", "model_revision"}:
+        return None
+    revision = str(pin.get("to") or "").strip()
+    if _REVISION_TOKEN.match(revision) is None:
+        return None
+    repo = _hf_repo_id(item.model_repo)
+    if not repo:
+        if not item.recipe_path:
+            return None
+        try:
+            text = (Path(cfg.app.paths.repo_dir) / item.recipe_path).read_text(
+                encoding="utf-8"
+            )
+        except OSError:
+            return None
+        match = _RECIPE_MODEL_LINE.search(text)
+        if match is None:
+            return None
+        repo = _hf_repo_id(match.group(1))
+    if not repo:
+        return None
+    return repo, revision
 
 
 # Consecutive daemon-restart requeues allowed before an item is gated instead.
@@ -333,7 +412,7 @@ def make_head_asset_acquirer(
         if not item.model_repo.strip():
             raise AssetAcquisitionError("asset download approved but item has no model_repo")
         hub = cfg.fleet.cluster.beegfs_hf_hub
-        cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(item.model_repo)}"
+        cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(_hf_repo_id(item.model_repo))}"
         if item.model_revision.strip():
             cmd += f" --revision {shlex.quote(item.model_revision)}"
         res = transport.run_head(cmd, timeout=6 * 3600.0)
@@ -372,10 +451,8 @@ SUPPORT_TRANSIENT_ERRORS = frozenset(
 
 
 def count_free_nodes(db: FactoryDB) -> int:
-    """Nodes that are reachable and hold no active lease or fence."""
-    held: set[str] = set()
-    for lease in db.list_active_leases():
-        held.update(lease.node_ids)
+    """Nodes that are reachable and hold no unreleased lease (gaps excepted)."""
+    held = db.held_node_ids(time.time())
     return sum(
         1
         for node in db.list_nodes()
@@ -397,12 +474,14 @@ class BackgroundLoops:
         probe_interval_s: float = 0.0,
         health_fn: Callable[[], Any] | None = None,
         scheduled_fn: Callable[[], Any] | None = None,
+        snapshot_fn: Callable[[], Any] | None = None,
     ) -> None:
         self.scheduler_tick = scheduler_tick
         self.maintenance_fn = maintenance_fn
         self.prober = prober
         self.health_fn = health_fn
         self.scheduled_fn = scheduled_fn
+        self.snapshot_fn = snapshot_fn
         self.db = db
         self.scheduler_interval_s = float(scheduler_interval_s)
         self.probe_interval_s = float(probe_interval_s)
@@ -449,6 +528,11 @@ class BackgroundLoops:
                         self.health_fn()
                     except Exception:
                         logger.exception("stall supervision failed")
+                if self.snapshot_fn is not None:
+                    try:
+                        self.snapshot_fn()
+                    except Exception:
+                        logger.exception("board snapshot refresh failed")
                 now = time.monotonic()
                 open_fds = open_fd_count()
                 soft = fd_soft_limit()
@@ -496,6 +580,48 @@ def _logs_url(cfg: Any) -> str:
     return f"http://{host}:{cfg.app.logs.port}"
 
 
+def empty_health_snapshot() -> dict[str, Any]:
+    """A full-shape health placeholder for a cache that was never published.
+
+    Every key ``/api/health`` and ``/api/status`` index is present so a cold
+    read cannot raise before the first background supervision tick.
+    """
+    return {
+        "generated_at": None,
+        "scheduler_paused": False,
+        "deploy": None,
+        "update_pending": {},
+        "unhealthy": False,
+        "banner": "health snapshot not yet computed",
+        "stalled_runs": [],
+        "silent_runs": [],
+        "starved_items": [],
+        "not_yet_admitted_items": [],
+        "parked_items": [],
+        "awaiting_without_owner_gate": [],
+        "duplicate_pending_gates": [],
+        "waiting_on_deploy": [],
+        "production_waiting_on_delegation": [],
+        "reservations": [],
+        "blocking": [],
+        "queue": {
+            "support_depth": 0,
+            "support_alert_depth": 0,
+            "depth_alert": False,
+            "support_oldest_wait_s": 0,
+            "production_depth": 0,
+            "not_yet_admitted_depth": 0,
+        },
+        "waiting_items": [],
+        "dag_unreachable": [],
+        "dag_dead_ends": [],
+        "stuck_gates": [],
+        "recent_actions": [],
+        "scheduler_limits": None,
+        "worktree": {"state": "unknown", "count": 0},
+    }
+
+
 @dataclass
 class FactoryRuntime:
     """Owns the worker pool and every stage handler registered on the scheduler."""
@@ -516,10 +642,65 @@ class FactoryRuntime:
     _stopping: threading.Event = field(init=False, default_factory=threading.Event)
     _last_discovery: float = field(init=False, default=0.0)
     _last_lease_sweep: float = field(init=False, default=0.0)
+    # Request-path health cache: the last snapshot the background supervisor
+    # published; plain reads serve it as-is and ``?fresh=1`` forces a sweep.
+    _health_lock: threading.Lock = field(init=False, default_factory=threading.Lock)
+    _health_sweep: threading.Event | None = field(init=False, default=None)
+    _health_error: BaseException | None = field(init=False, default=None)
+    _health_snap: dict[str, Any] | None = field(init=False, default=None)
+    _health_computed_wall: float = field(init=False, default=0.0)
+    _health_computed_mono: float = field(init=False, default=0.0)
+    # Tick-driven board snapshot builder, set by the ASGI entrypoint.
+    _board_builder: Callable[[], Any] | None = field(init=False, default=None)
+    roles_store: RolesStore = field(init=False)
+    budget_store: BudgetStore = field(init=False)
+    _last_budget_revision: int = field(init=False, default=-1)
 
     def __post_init__(self) -> None:
         self._started_at = time.time()
+        # One live store shared by the runner (per-command resolution) and the
+        # API (the roles page); the file needs no restart to take effect.
+        self.roles_store = RolesStore(
+            Path(self.cfg.app.paths.state_dir) / ROLE_FILE_NAME,
+            omp=getattr(self.cfg.app, "omp", None),
+        )
+        if isinstance(self.omp, OmpRunner):
+            self.omp.roles_store = self.roles_store
         max_runs = self.cfg.app.scheduler.max_parallel_runs
+        # One live budget document: the brake, every level row and the caps.
+        # The runner resolves per-turn ceilings from it, the scheduler reads the
+        # brake, and every write re-materialises inherited cards.
+        state_dir = Path(self.cfg.app.paths.state_dir)
+        budget_cfg = getattr(self.cfg.app, "budget", None)
+        budget_file = str(getattr(budget_cfg, "file", "") or "")
+        budget_path = (
+            Path(budget_file).expanduser()
+            if budget_file
+            else state_dir / BUDGET_FILE_NAME
+        )
+        if budget_file and not budget_path.is_absolute():
+            budget_path = state_dir / budget_path
+        self.budget_store = BudgetStore(
+            budget_path,
+            cfg=self.cfg.app,
+            state_dir=state_dir,
+            max_cap=self._budget_cap(),
+            audit=self._audit_budget,
+            on_write=self._budget_written,
+        )
+        self.db.item_budget_provider = self._item_budget_defaults
+        if isinstance(self.omp, OmpRunner):
+            self.omp.budget_store = self.budget_store
+        try:
+            budgets_mod.migrate_cards(self.db, self.budget_store, actor="startup")
+            budgets_mod.apply_levels(self.db, self.budget_store, actor="startup")
+            # Only a successful push-down marks the revision applied; a failure
+            # leaves it at -1 so the first maintenance tick retries it.
+            self._last_budget_revision = self.budget_store.revision()
+        except Exception:  # noqa: BLE001 - a budget pass must never stop the daemon
+            logging.getLogger(__name__).exception(
+                "budget migration failed; the next tick retries the push-down"
+            )
         # Threads are created lazily; the ceiling lets a live global raise apply
         # without a restart while the scheduler still enforces the effective cap.
         # Test shims may omit pool_capacity; they keep the legacy ceiling.
@@ -554,10 +735,6 @@ class FactoryRuntime:
         self._autonomy_store = AutonomyStore(
             Path(self.cfg.app.paths.state_dir) / GATE_AUTONOMY_FILE_NAME,
             defaults=getattr(gates_cfg, "auto_approve", None) or default_auto_approve(),
-            reviewer_model_distinct=resolver_mod.models_are_distinct(self.cfg),
-        )
-        self._spend_store = SpendBudgetStore(
-            Path(self.cfg.app.paths.state_dir) / SPEND_BUDGET_FILE_NAME
         )
         self.scheduler = FactoryScheduler(
             self.db,
@@ -568,8 +745,11 @@ class FactoryRuntime:
             support_handlers=support_handlers,
             support_dispatch=support_dispatch,
             support_max_attempts=getattr(scheduler_cfg, "support_max_attempts", 3),
-            merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", 1),
+            merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", None),
+            merge_queue_fill=bool(getattr(scheduler_cfg, "merge_queue_fill", True)),
+            merge_queue_depth=int(getattr(scheduler_cfg, "merge_queue_depth", 20)),
             queue_starve_s=getattr(scheduler_cfg, "queue_starve_s", 900.0),
+            deferral_cooldown_s=getattr(scheduler_cfg, "deferral_cooldown_s", 60.0),
             pr_list_fn=lambda: list_open_pull_requests(
                 gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
                 repo_dir=Path(self.cfg.app.paths.repo_dir),
@@ -586,24 +766,33 @@ class FactoryRuntime:
             deploy_pending_path=Path(self.cfg.app.paths.state_dir)
             / DEPLOY_PENDING_FILE_NAME,
             lease_manager=self.lease_manager,
-            limits_store=LimitsStore(
-                Path(self.cfg.app.paths.state_dir) / LIMIT_FILE_NAME,
+            caps_view=CapsView(
+                self.budget_store,
                 default_global_total=max_runs,
                 # Legacy pair seeds the default support track cap once.
                 default_support_cap=max(
                     1, int(getattr(scheduler_cfg, "support_max_runs", 1))
                 )
                 + max(0, int(getattr(scheduler_cfg, "support_overflow_runs", 1))),
+                default_merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", None),
                 max_cap=self._pool_capacity,
             ),
             autonomy_store=self._autonomy_store,
-            spend_store=self._spend_store,
+            spend_store=self.budget_store,
             intake=getattr(scheduler_cfg, "intake", None),
+            repin_limits=getattr(scheduler_cfg, "repin", None),
+            retest_allowance_fn=lambda: int(
+                self.budget_store.retest_allowance()["value"]
+            ),
+            repair_batch=getattr(scheduler_cfg, "repair_batch", None),
             intake_repo_dir=Path(self.cfg.app.paths.repo_dir),
             intake_usable_nodes=sum(
                 1 for node in self.cfg.fleet.nodes if not node.memory_risky_exclude
             ),
         )
+        # The stage handlers hold only the DB: read the live switch document and
+        # spend budget here so an enabled class resolves a gate at creation.
+        self.db.gate_creation_policy = self._creation_policy
         repo_dir = Path(self.cfg.app.paths.repo_dir)
         state_dir = Path(self.cfg.app.paths.state_dir)
         remote = str(getattr(github_cfg, "remote", "origin") or "origin")
@@ -619,9 +808,18 @@ class FactoryRuntime:
             worktree=lambda: health.worktree_status(repo_dir),
             discovery=lambda: self.maybe_scheduled_discovery(force=True),
             omp=self.omp,
+            budget_store=self.budget_store,
             clock=time.time,
             started_at=self._started_at,
             gc=getattr(self.cfg.app, "gc", GcConfig()),
+            schedules=dict(getattr(scheduler_cfg, "tasks", {}) or {}),
+            time_zone=str(getattr(scheduler_cfg, "time_zone", "America/Detroit")),
+            repo_sync=getattr(self.cfg.app, "repo_sync", RepoSyncConfig()),
+            registry_sync=getattr(
+                self.cfg.app, "registry_sync", RegistrySyncConfig()
+            ),
+            paused=lambda: self.scheduler.paused,
+            self_deploy=getattr(scheduler_cfg, "self_deploy", SelfDeployConfig()),
             gh_bin=str(getattr(github_cfg, "gh_binary", "gh") or "gh"),
             cfg=self.cfg,
             transport=self.transport,
@@ -636,13 +834,59 @@ class FactoryRuntime:
         self._background = BackgroundLoops(
             scheduler_tick=self.scheduler.tick,
             # The scheduled `discovery` task is the sole Discovery driver; the
-            # legacy interval hook must not run a second sweep.
-            maintenance_fn=None,
+            # interval hook runs only the budget push-down.
+            maintenance_fn=self._budget_maintenance,
             prober=self.probe,
             db=self.db,
             health_fn=self.supervise_stalls,
             scheduled_fn=self._scheduled.pass_due,
+            snapshot_fn=self.refresh_board_snapshot,
         )
+
+    def _budget_cap(self) -> int:
+        scheduler = getattr(self.cfg.app, "scheduler", None)
+        return max(
+            int(getattr(scheduler, "max_parallel_runs", MAX_LIMIT) or MAX_LIMIT),
+            int(getattr(scheduler, "pool_capacity", MAX_LIMIT) or MAX_LIMIT),
+        )
+
+    def _audit_budget(self, event: str, payload: dict[str, Any]) -> None:
+        self.db.append_event("budget", "document", event, actor="runtime", payload=payload)
+
+    def _item_budget_defaults(self, track: str) -> dict[str, Any]:
+        """A new card's pair and the level that supplied it, read live."""
+        return self.budget_store.card_default(track)
+
+    def _budget_written(self, document: dict[str, Any]) -> None:
+        """Push a saved document down to every inherited card."""
+        budgets_mod.apply_levels(self.db, self.budget_store)
+        self._last_budget_revision = int(document.get("revision") or 0)
+
+    def _budget_maintenance(self) -> None:
+        """Once per tick: re-materialise inherited cards when the revision moved.
+
+        The revision is marked applied only after the push-down succeeds, so a
+        failed pass is recorded and retried on the next tick instead of lost.
+        """
+        revision = self.budget_store.revision()
+        if revision == self._last_budget_revision:
+            return
+        try:
+            budgets_mod.apply_levels(self.db, self.budget_store)
+        except Exception as exc:  # noqa: BLE001 - recorded, then retried next tick
+            detail = f"{type(exc).__name__}: {exc}"[:500]
+            logging.getLogger(__name__).exception(
+                "budget push-down failed at revision %s; retrying next tick", revision
+            )
+            try:
+                self._audit_budget(
+                    "budget.pushdown_failed",
+                    {"revision": revision, "error": detail},
+                )
+            except Exception:  # noqa: BLE001 - the retry matters more than the audit
+                pass
+            return
+        self._last_budget_revision = revision
 
     def run_reclaim_pass(self, dry_run: bool = False) -> dict[str, Any]:
         """Reclaim artifacts a shipped re-pin superseded; ``dry_run`` deletes nothing."""
@@ -663,6 +907,9 @@ class FactoryRuntime:
     # ---- construction ----
     @classmethod
     def from_config(cls, cfg: FactoryConfig, db: FactoryDB) -> "FactoryRuntime":
+        db.self_repair_limit = cfg.app.gates.technical_max_self_repairs
+        db.technical_self_resolve = cfg.app.gates.technical_self_resolve
+        db.technical_park_on_exhaustion = cfg.app.gates.technical_park_on_exhaustion
         transport = SSHClient(cfg.fleet)
         lm = LeaseManager(db, cfg.fleet, transport=transport)
         executor = ArmExecutor(
@@ -708,6 +955,7 @@ class FactoryRuntime:
     ) -> None:
         result: Any = None
         refused = False
+        turn_run_before = self.db.latest_stage_run_id(item.id)
         try:
             if dispatched and self.scheduler.paused:
                 # The scheduler admitted this turn before the pause; the run
@@ -744,6 +992,7 @@ class FactoryRuntime:
                     detail=traceback.format_exc()[-2000:],
                     exec_status="stale",
                     stale=True,
+                    origin_run_id=self._turn_origin_run(item.id, turn_run_before, current),
                 )
             else:
                 logging.getLogger(__name__).exception(
@@ -809,7 +1058,9 @@ class FactoryRuntime:
         ):
             return
         try:
-            overage = estimates.budget_overage(self.db, item)
+            overage = estimates.budget_overage(
+                self.db, item, store=self.budget_store
+            )
             if overage is None:
                 return
             gates.open_budget_overage_gate(self.db, item, overage, actor="runtime")
@@ -818,17 +1069,122 @@ class FactoryRuntime:
                 "could not evaluate the item budget for %s", item.id
             )
 
+    def _turn_origin_run(self, item_id: str, previous: str, current: Item) -> str:
+        """The stage run this turn created, if the handler made one itself.
+
+        A run started at or after the item's latest version advance cannot be
+        this turn's: that advance was either a spec write or a newer dispatch,
+        and a newer dispatch's run starts after its transition.
+        """
+        runs = self.db.list_stage_runs(item_id=item_id)
+        if previous:
+            ids = [run.id for run in runs]
+            index = ids.index(previous) if previous in ids else -1
+            candidates = runs[index + 1 :] if index >= 0 else []
+        else:
+            candidates = runs
+        if not candidates:
+            return ""
+        candidate = candidates[0]
+        if candidate.started_at >= current.updated_at:
+            return ""
+        return candidate.id
+
+    def _newer_run_owns(self, item: Item, origin_run_id: str) -> bool:
+        """True when a stage run newer than this turn's owns the item."""
+        runs = self.db.list_stage_runs(item_id=item.id)
+        if origin_run_id:
+            for index, run in enumerate(runs):
+                if run.id == origin_run_id:
+                    return index + 1 < len(runs)
+            # The result names an execution id rather than a stage-run id: fall
+            # through to the open-run test instead of dropping a result this
+            # turn may own.
+        # Any run still open and started at or after this turn's dispatch
+        # belongs to a newer dispatch.
+        return any(
+            not run.finished_at and run.started_at >= item.updated_at for run in runs
+        )
+
+    def _settle_stale_turn(self, item: Item, result: Any) -> None:
+        """Drop a stale result only when a live newer owner exists; else requeue."""
+        current = self.db.get_item(item.id)
+        execution = getattr(result, "execution", None)
+        origin_run_id = parent_run_id(
+            str(
+                getattr(result, "origin_run_id", "")
+                or getattr(execution, "run_id", "")
+                or ""
+            )
+        )
+        if current is None:
+            return
+        if current.status is not ItemStatus.RUNNING or current.stage is not item.stage:
+            self._drop_stale_result(item, "the item moved past the dispatched stage")
+            return
+        if self._newer_run_owns(item, origin_run_id):
+            self._drop_stale_result(item, "a newer stage run owns the item")
+            return
+        gates = [
+            gate
+            for gate in self.db.list_gates(item_id=item.id)
+            if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
+        ]
+        if gates:
+            self._drop_stale_result(item, f"pending gate {gates[0].id} holds the item")
+            return
+        leases = [
+            lease for lease in self.db.list_active_leases() if lease.item_id == item.id
+        ]
+        if leases:
+            self._drop_stale_result(item, f"active lease {leases[0].id} holds the item")
+            return
+        try:
+            self.db.transition_item(
+                item.id,
+                to_status=ItemStatus.QUEUED,
+                expected_stage=item.stage,
+                expected_status=ItemStatus.RUNNING,
+                expected_version=current.version,
+                updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
+                actor="runtime",
+                reason=(
+                    f"stale {item.stage.value} turn requeued: item advanced "
+                    f"v{item.version} -> v{current.version} without a newer dispatch"
+                )[:300],
+            )
+        except (ConflictError, InvalidTransitionError):
+            self._drop_stale_result(item, "the item changed while settling the stale turn")
+            return
+        self.db.append_event(
+            "item",
+            item.id,
+            "item.stale_turn_requeued",
+            actor="runtime",
+            payload={
+                "stage": item.stage.value,
+                "dispatched_version": item.version,
+                "current_version": current.version,
+                "origin_run_id": origin_run_id,
+            },
+        )
+
+    def _drop_stale_result(self, item: Item, why: str) -> None:
+        logging.getLogger(__name__).warning(
+            "dropping stale result for item %s in %s (dispatched at v%s): %s",
+            item.id,
+            item.stage.value,
+            item.version,
+            why,
+        )
+
     def _settle(self, item: Item, result: Any) -> None:
         """No item may stay ``running`` after its handler returns."""
         if bool(getattr(result, "stale", False)):
-            # The turn was dispatched at an older item version; the item (and any
-            # live run) belongs to a newer dispatch and must not be settled here.
-            logging.getLogger(__name__).warning(
-                "dropping stale result for item %s in %s (dispatched at v%s)",
-                item.id,
-                item.stage.value,
-                item.version,
-            )
+            # A version advance alone is not a newer dispatch: an operator spec
+            # write bumps it mid-turn. Only a live newer owner may absorb the
+            # result; otherwise the item is requeued rather than stranded running.
+            self._settle_stale_turn(item, result)
             return
         if str(getattr(result, "exec_status", "") or "") == "superseded" or str(
             getattr(result, "error_class", "") or ""
@@ -849,8 +1205,8 @@ class FactoryRuntime:
             return
         current = self.db.get_item(item.id)
         execution = getattr(result, "execution", None)
-        origin_run_id = str(
-            getattr(result, "origin_run_id", "") or getattr(execution, "run_id", "") or ""
+        origin_run_id = parent_run_id(
+            str(getattr(result, "origin_run_id", "") or getattr(execution, "run_id", "") or "")
         )
         if current is None or current.status is not ItemStatus.RUNNING:
             if (
@@ -878,12 +1234,19 @@ class FactoryRuntime:
             self._note_stale_origin(item.id, origin_run_id, where="settle")
             return
         if bool(getattr(result, "deferred", False)):
+            # The same wait must not write a fresh version every tick: note the
+            # fingerprint (reason + held blockers) and let the scheduler's
+            # cooldown hold the item instead of re-dispatching it.
+            detail = str(getattr(result, "error", "") or "")[:280]
+            self.db.note_deferral(
+                item.id, item.stage.value, detail, self.db.active_blocker_nodes()
+            )
             self.db.transition_item(
                 item.id,
                 to_status=ItemStatus.QUEUED,
                 expected_status=ItemStatus.RUNNING,
                 actor="runtime",
-                reason=f"deferred: {getattr(result, 'error', '')}"[:300],
+                reason=f"deferred: {detail}"[:300],
             )
             return
         if str(getattr(result, "exec_status", "") or "") == "paused":
@@ -962,7 +1325,7 @@ class FactoryRuntime:
             ItemStatus.TROUBLESHOOTING,
         ):
             return False
-        return self.db.latest_stage_run_id(item_id) == origin_run_id
+        return self.db.latest_stage_run_id(item_id) == parent_run_id(origin_run_id)
 
     def _note_stale_origin(self, item_id: str, origin_run_id: str, *, where: str) -> None:
         self.db.append_event(
@@ -1248,6 +1611,7 @@ class FactoryRuntime:
         self, item: Item, result: Any, *, origin_run_id: str = ""
     ) -> None:
         """One bounded triage turn in the worker slot; always leaves ``troubleshooting``."""
+        origin_run_id = parent_run_id(origin_run_id)
         if self._stopping.is_set():
             self._reclaim_interrupted_turn(item)
             return
@@ -1635,17 +1999,20 @@ class FactoryRuntime:
         def _emit(raw_line: str) -> None:
             from autofactory.omp_runner import format_omp_progress
 
-            line = format_omp_progress(raw_line)
-            if not line:
+            rendered = format_omp_progress(raw_line)
+            if not rendered:
                 return
             try:
-                self.db.append_event(
-                    "item",
-                    item.id,
-                    "troubleshooting.progress",
-                    actor=self.cfg.app.troubleshooting.actor,
-                    payload={"line": line[:1000], "triage_run_id": run_id},
-                )
+                for line in rendered.splitlines():
+                    if not line:
+                        continue
+                    self.db.append_event(
+                        "item",
+                        item.id,
+                        "troubleshooting.progress",
+                        actor=self.cfg.app.troubleshooting.actor,
+                        payload={"line": line, "triage_run_id": run_id},
+                    )
             except Exception:  # noqa: BLE001 - progress must never break the turn
                 pass
 
@@ -1775,6 +2142,12 @@ class FactoryRuntime:
             "transcript_path": transcript_path,
             "recommended_next_step": agent_reason[:500],
         }
+        failure_cls = failure_classes.classify(
+            summary,
+            details.get("exec_detail"),
+            details.get("agent_reason"),
+        )
+        details["failure_class"] = failure_cls.name if failure_cls is not None else ""
         try:
             gate = gates.open_technical_gate(
                 self.db,
@@ -1890,6 +2263,7 @@ class FactoryRuntime:
             repo_dir=self.cfg.app.paths.repo_dir,
             receipts_root=self.cfg.app.paths.receipts_dir,
             lease_ttl_s=max(self.cfg.app.scheduler.lease_ttl_s, 7200.0),
+            max_retries=self.cfg.app.scheduler.max_retries,
             logs_url=_logs_url(self.cfg),
         )
 
@@ -1909,6 +2283,7 @@ class FactoryRuntime:
             logs_url=_logs_url(self.cfg),
             actor="support",
             is_paused=lambda: self.scheduler.paused,
+            pause_identity=lambda: self.scheduler.pause_identity,
             asset_build=self.support_asset_build,
         )
 
@@ -1949,18 +2324,28 @@ class FactoryRuntime:
             key=lambda g: g.requested_at,
         )
         latest = gates[-1] if gates else None
-        if latest is None or latest.status is not GateStatus.APPROVED:
-            return run_inclusion_assessment(
-                self.db,
-                self.omp,
-                item,
-                repo_dir=self.cfg.app.paths.repo_dir,
-                transcript_dir=self._sessions("inclusion"),
+        if latest is not None and latest.status is GateStatus.APPROVED:
+            decision = str(latest.details.get("recommendation", ""))
+        else:
+            # A creation-time approval leaves no gate row; the item event is
+            # the decision record the next dispatch applies.
+            auto = auto_approved_decision(
+                self.db, item.id, GateType.SHIP_OR_RETIRE
             )
-        decision = str(latest.details.get("recommendation", ""))
+            if auto is None:
+                return run_inclusion_assessment(
+                    self.db,
+                    self.omp,
+                    item,
+                    repo_dir=self.cfg.app.paths.repo_dir,
+                    transcript_dir=self._sessions("inclusion"),
+                    retest_allowance=int(self.budget_store.retest_allowance()["value"]),
+                )
+            decision = str(auto["payload"].get("recommendation") or "")
         if decision == "retest":
-            if retests_consumed(self.db, item.id) >= RETEST_CAP:
-                # The one-retest budget is spent: reassess on the fresh receipt and
+            allowance = int(self.budget_store.retest_allowance()["value"])
+            if retests_consumed(self.db, item.id) >= allowance:
+                # The budget row is spent: reassess on the fresh receipt and
                 # let only an explicit ship/retire decision close the gate.
                 return run_inclusion_assessment(
                     self.db,
@@ -1968,7 +2353,7 @@ class FactoryRuntime:
                     item,
                     repo_dir=self.cfg.app.paths.repo_dir,
                     transcript_dir=self._sessions("inclusion"),
-                    retest_allowed=False,
+                    retest_allowance=allowance,
                 )
             return self.db.transition_item(
                 item.id,
@@ -1993,26 +2378,34 @@ class FactoryRuntime:
     # ---- discovery & probing ----
     def trigger_discovery(
         self,
-        focus_hint: str = "",
+        context: str = "",
         *,
+        mode: str = "sweep",
+        focus_hint: str = "",
         run_id: str | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        """Run one sweep synchronously; a targeted run carries the operator's request."""
         self._last_discovery = time.time()
+        text = str(context or focus_hint or "")
+        mode = str(mode or "sweep").strip().lower()
         result = run_discovery_sweep(
             self.db,
             self.omp,
             repo_dir=self.cfg.app.paths.repo_dir,
             transcript_dir=self._sessions("discovery"),
             run_id=run_id or f"disc-{uuid.uuid4().hex[:12]}",
-            focus_hint=focus_hint,
+            focus_hint=focus_hint or text,
             actor="discovery",
             on_progress=on_progress,
             sources_path=Path(self.cfg.app.paths.state_dir)
             / DISCOVERY_SOURCES_FILE_NAME,
+            mode=mode,
+            context=text,
         )
         return {
             "ok": result.ok,
+            "mode": mode,
             "discovered": [it.id for it in result.discovered],
             "skipped_duplicates": list(result.skipped_duplicates),
             "screen_report": [row.to_dict() for row in result.screen_report],
@@ -2022,28 +2415,71 @@ class FactoryRuntime:
             "error_class": result.error_class,
         }
 
-    def request_discovery(self, focus_hint: str = "") -> dict[str, Any]:
-        """Queue a Discovery sweep on the worker pool so API callers never block on an omp turn."""
-        self._last_discovery = time.time()
-        run_id = f"disc-{uuid.uuid4().hex[:12]}"
-        event = self.db.append_event(
-            "discovery",
-            run_id,
-            "discovery.queued",
-            actor="discovery",
-            payload={"focus_hint": focus_hint},
-        )
-        self._pool.submit(self._discovery_guarded, run_id, focus_hint)
-        return {"queued": True, "run_id": run_id, "event_id": event.id, "focus_hint": focus_hint}
-
-    def _discovery_guarded(self, run_id: str, focus_hint: str) -> None:
+    def request_discovery(self, context: str = "", *, mode: str = "sweep") -> dict[str, Any]:
+        """Queue a Discovery turn; a second turn while one runs is refused ``discovery_running``."""
+        mode = str(mode or "sweep").strip().lower()
+        text = str(context or "")
+        if mode == "targeted":
+            if not text.strip():
+                raise ValueError("a targeted Discovery run needs a request")
+            if len(text) > 4000:
+                raise ValueError("the Discovery request exceeds 4000 characters")
+        if not hasattr(self, "_discovery_lock"):
+            self._discovery_lock = threading.Lock()
+        if not self._discovery_lock.acquire(blocking=False):
+            raise ConflictError(
+                "a Discovery turn is already running; wait for it to finish"
+            )
         try:
-            self.db.append_event(
+            self._last_discovery = time.time()
+            run_id = f"disc-{uuid.uuid4().hex[:12]}"
+            urls = extract_operator_urls(text) if mode == "targeted" else []
+            payload = {
+                "mode": mode,
+                "context": text,
+                "context_chars": len(text),
+                "operator_urls": urls,
+                "focus_hint": text,
+            }
+            event = self.db.append_event(
                 "discovery",
                 run_id,
-                "discovery.started",
+                "discovery.queued",
                 actor="discovery",
-                payload={"focus_hint": focus_hint},
+                payload=payload,
+            )
+            self._pool.submit(self._discovery_guarded, run_id, text, mode, urls)
+        except BaseException:
+            self._discovery_lock.release()
+            raise
+        return {
+            "queued": True,
+            "run_id": run_id,
+            "event_id": event.id,
+            "mode": mode,
+            "context_chars": len(text),
+            "operator_urls": urls,
+            "focus_hint": text,
+        }
+
+    def _discovery_guarded(
+        self,
+        run_id: str,
+        context: str,
+        mode: str = "sweep",
+        operator_urls: list[str] | None = None,
+    ) -> None:
+        operator_urls = list(operator_urls or [])
+        try:
+            payload = {
+                "mode": mode,
+                "context": context,
+                "context_chars": len(context),
+                "operator_urls": operator_urls,
+                "focus_hint": context,
+            }
+            self.db.append_event(
+                "discovery", run_id, "discovery.started", actor="discovery", payload=payload
             )
 
             def _progress(line: str) -> None:
@@ -2052,19 +2488,148 @@ class FactoryRuntime:
                     run_id,
                     "discovery.progress",
                     actor="discovery",
-                    payload={"line": str(line)[:2000]},
+                    payload={"line": str(line)[:2000], "mode": mode},
                 )
 
-            out = self.trigger_discovery(focus_hint, run_id=run_id, on_progress=_progress)
-            self.db.append_event("discovery", run_id, "discovery.finished", actor="discovery", payload=out)
+            out = self.trigger_discovery(
+                context, mode=mode, run_id=run_id, on_progress=_progress
+            )
+            self.db.append_event(
+                "discovery", run_id, "discovery.finished", actor="discovery", payload=out
+            )
         except Exception as exc:
             self.db.append_event(
                 "discovery",
                 run_id,
                 "discovery.failed",
                 actor="discovery",
-                payload={"error": f"{type(exc).__name__}: {exc}"},
+                payload={"error": f"{type(exc).__name__}: {exc}", "mode": mode},
             )
+        finally:
+            lock = getattr(self, "_discovery_lock", None)
+            if lock is not None and lock.locked():
+                lock.release()
+
+    # A card review turns in the worker pool while the card stays queued, so its
+    # claim is the only dedupe: a claim younger than the stage's own time cap
+    # plus this grace refuses a second click, and a killed daemon cannot wedge
+    # the card forever.
+    REVIEW_CLAIM_GRACE_S = 300.0
+
+    def request_discovery_review(
+        self, item_id: str, context: str = "", actor: str = "operator"
+    ) -> dict[str, Any]:
+        """Claim one Discovery card, then review it on the worker pool (one turn)."""
+        item = self.db.get_item(item_id)
+        if item is None:
+            raise NotFoundError(f"item not found: {item_id!r}")
+        if item.stage is not Stage.DISCOVERY:
+            raise ValueError(
+                f"item {item_id!r} is in {item.stage.value}; only Discovery cards can be reviewed"
+            )
+        if item.status is not ItemStatus.QUEUED:
+            raise ValueError(
+                f"item {item_id!r} is {item.status.value}; only a queued Discovery card can be reviewed"
+            )
+        text = str(context or "")
+        if len(text) > REVIEW_CONTEXT_LIMIT:
+            raise ValueError(
+                f"review context exceeds {REVIEW_CONTEXT_LIMIT} characters"
+            )
+        budget = self.scheduler.budget_state() if self.scheduler is not None else {}
+        if budget.get("status") == "stop":
+            raise ValueError("the spend budget is stopped; no review turn can start")
+        prior = review_request_of(item.spec)
+        if prior.get("state") == "running":
+            cap_s = (
+                self.cfg.app.omp.budget_for(REVIEW_STAGE).max_time_s
+                + self.REVIEW_CLAIM_GRACE_S
+            )
+            age_s = time.time() - self._event_epoch(str(prior.get("requested_at") or ""))
+            if age_s < cap_s:
+                raise ValueError(
+                    "a review requested by "
+                    f"{prior.get('requested_by') or 'someone'} at "
+                    f"{prior.get('requested_at') or 'an unknown time'} is still running"
+                )
+        requested_at = utc_now_iso()
+        claim = review_request_of(item.spec)
+        claim.update(
+            {
+                "state": "running",
+                "requested_by": actor,
+                "requested_at": requested_at,
+                "verdict": None,
+                "reason": "",
+                "error": "",
+                "count": int(claim.get("count") or 0),
+            }
+        )
+        new_spec = dict(item.spec or {})
+        new_spec["review_request"] = claim
+        updated = self.db.update_item(
+            item.id, spec=new_spec, expected_version=item.version, actor=actor
+        )
+        self.db.append_event(
+            "item",
+            item.id,
+            "discovery.review_requested",
+            actor=actor,
+            payload={
+                "requested_by": actor,
+                "requested_at": requested_at,
+                "context": text[:REVIEW_CONTEXT_LIMIT],
+                "count": claim["count"],
+            },
+        )
+        self._pool.submit(self._discovery_review_guarded, updated, text, actor)
+        return {
+            "ok": True,
+            "review_ready": True,
+            "item_id": updated.id,
+            "requested_at": requested_at,
+        }
+
+    def _discovery_review_guarded(self, item: Item, context: str, actor: str) -> None:
+        try:
+            run_discovery_review(
+                self.db,
+                self.omp,
+                item,
+                repo_dir=Path(self.cfg.app.paths.repo_dir),
+                transcript_dir=self._sessions(REVIEW_STAGE),
+                context=context,
+                actor=actor,
+            )
+        except Exception as exc:  # noqa: BLE001 - a refused review is recorded, never raised
+            logging.getLogger(__name__).exception(
+                "discovery review failed for item %s", item.id
+            )
+            try:
+                # This run's item legitimately stays queued, so the orphan sweep
+                # skips discovery runs; a crashed turn must close its own run.
+                for run in self.db.list_stage_runs(item_id=item.id):
+                    if not run.finished_at and run.stage is Stage.DISCOVERY:
+                        self.db.finish_stage_run(
+                            run.id,
+                            status="failed",
+                            error_class=type(exc).__name__,
+                            error_detail=str(exc)[:2000],
+                            actor=actor,
+                        )
+                record_review_failure(
+                    self.db,
+                    item,
+                    error=f"{type(exc).__name__}: {exc}",
+                    error_class=type(exc).__name__,
+                    actor=actor,
+                )
+            except Exception:  # noqa: BLE001 - recovery must keep going
+                logging.getLogger(__name__).exception(
+                    "could not record discovery review failure for item %s", item.id
+                )
+        finally:
+            self.db.close_thread_connection()
 
     def maybe_scheduled_discovery(self, *, force: bool = False) -> dict[str, Any] | None:
         """The Discovery pass. The hourly scheduled task is its sole driver.
@@ -2152,6 +2717,10 @@ class FactoryRuntime:
         closed: list[str] = []
         for run in self.db.list_stage_runs():
             if run.finished_at or run.item_id in active:
+                continue
+            if run.stage is Stage.DISCOVERY:
+                # A Discovery review runs while its card stays queued: the item's
+                # status is not evidence the run died. Its claim TTL frees it.
                 continue
             if self._event_epoch(run.started_at) > cutoff:
                 continue
@@ -2347,6 +2916,41 @@ class FactoryRuntime:
                 "; ".join(row["reason"] for row in policy["skipped"]) or "none",
             )
         self._apply_startup_pause_policy(gates_before)
+        # A window that restarted this daemon onto the new head and died before
+        # the script recorded it leaves deploy-state.json on the old head and
+        # the script's own drain pause in force. Name the evidence and force one
+        # deploy: the script's already-at-main branch is the record's only writer
+        # and the pause's only owner.
+        from autofactory.selfdeploy import run_self_deploy, stale_record_reason
+
+        state_dir = Path(self.cfg.app.paths.state_dir)
+        running_head = code_identity()
+        stale = stale_record_reason(
+            state_dir,
+            deployed=running_head,
+            paused=self.scheduler.persisted_state() or {},
+            now=time.time(),
+        )
+        if stale:
+            try:
+                recorded_head = read_deploy_state(state_dir / DEPLOY_STATE_FILE_NAME)
+            except DeployCheckError:
+                recorded_head = ""
+            self.db.append_event(
+                "deploy",
+                "startup-reconcile",
+                "deploy.record_stale",
+                actor="startup-reconcile",
+                payload={
+                    "reason": stale,
+                    "running_head": running_head,
+                    "recorded_head": recorded_head,
+                },
+            )
+            result = run_self_deploy(self.scheduled_context, force_reconcile=stale)
+            logging.getLogger(__name__).info(
+                "scheduler startup: reconcile %s: %s", result.outcome, result.detail
+            )
         if cleared:
             try:
                 self.scheduler.tick(max_dispatches=len(cleared))
@@ -2423,6 +3027,14 @@ class FactoryRuntime:
     def resolve_policy_gates(self) -> dict[str, Any]:
         """Auto-resolve switched-on owner gates with the live type, class and budget policy."""
         return self.scheduler.resolve_policy_gates()
+
+    def _creation_policy(self) -> GatePolicySnapshot:
+        """The live snapshot a gate is decided from before it is written."""
+        return GatePolicySnapshot(
+            auto_approve=self._autonomy_store.resolve(),
+            decision_classes=self._autonomy_store.resolve_classes(),
+            budget=self.scheduler.budget_state(),
+        )
 
     def _apply_startup_pause_policy(self, gates_before: set[str]) -> None:
         logger = logging.getLogger(__name__)
@@ -2668,8 +3280,99 @@ class FactoryRuntime:
             ),
             scheduler_limits=self.scheduler.limits_report(),
             deploy_fence=self.scheduler.deploy_fence(),
+            update_pending=update_pending(
+                Path(self.cfg.app.paths.state_dir),
+                Path(self.cfg.app.paths.repo_dir),
+                refresh=False,
+            ).to_dict(),
             skip_reasons=self.scheduler.skip_reasons,
         )
+
+    def health_snapshot_cached(self, *, fresh: bool = False) -> dict[str, Any]:
+        """The request path's health read: the last published snapshot.
+
+        A plain read never sweeps.  It serves the snapshot the background
+        supervisor published on its last ``supervise_stalls`` tick (or the one
+        stored at startup), however old, stamped with ``computed_at``,
+        ``computed_at_iso`` and its own ``cache_age_s``.  ``fresh=True``
+        (``?fresh=1``) is the only path that sweeps here; concurrent callers
+        join that single sweep, and its result becomes the served snapshot.
+        The live scheduler tick publishes its supervision sweep here, so the
+        board's status build reuses it instead of sweeping twice.
+        """
+        while True:
+            with self._health_lock:
+                if not fresh:
+                    return self._health_copy(now=time.monotonic())
+                event = self._health_sweep
+                if event is None:
+                    event = self._health_sweep = threading.Event()
+                    self._health_error = None
+                    break
+            event.wait()
+            with self._health_lock:
+                error = self._health_error
+                computed = self._health_snap is not None
+            if error is not None:
+                raise error
+            if computed:
+                return self._health_copy(now=time.monotonic())
+            # That sweep failed before any snapshot existed; join the next one.
+        try:
+            snap = self.health_snapshot()
+            self._cache_health_snapshot(snap)
+        except BaseException as exc:
+            with self._health_lock:
+                self._health_error = exc
+            raise
+        finally:
+            with self._health_lock:
+                self._health_sweep = None
+            event.set()
+        return self._health_copy(now=time.monotonic())
+
+    def _cache_health_snapshot(self, snap: dict[str, Any]) -> None:
+        with self._health_lock:
+            self._health_snap = snap
+            self._health_computed_wall = time.time()
+            self._health_computed_mono = time.monotonic()
+            self._health_error = None
+
+    def refresh_health_cache(self) -> dict[str, Any]:
+        """Sweep once and publish the result as the snapshot requests serve."""
+        snap = self.health_snapshot()
+        self._cache_health_snapshot(snap)
+        return snap
+
+    def _health_copy(self, *, now: float) -> dict[str, Any]:
+        # Callers may already hold ``_health_lock`` (``health_snapshot_cached``
+        # reads under it), so this reads the published fields without locking.
+        stored = self._health_snap
+        if stored is None:
+            snap = empty_health_snapshot()
+            snap["computed_at"] = None
+            snap["computed_at_iso"] = None
+            snap["cache_age_s"] = None
+            return snap
+        snap = dict(stored)
+        snap["computed_at"] = self._health_computed_wall
+        snap["computed_at_iso"] = (
+            datetime.fromtimestamp(self._health_computed_wall, timezone.utc)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        snap["cache_age_s"] = round(max(0.0, now - self._health_computed_mono), 3)
+        return snap
+
+    def set_board_builder(self, builder: Callable[[], Any] | None) -> None:
+        self._board_builder = builder
+
+    def refresh_board_snapshot(self) -> Any:
+        """Rebuild the request-path board snapshot off the request thread."""
+        builder = self._board_builder
+        if builder is None:
+            return None
+        return builder()
 
     def sweep_stale_leases(self) -> StaleLeaseReapReport | None:
         """Run the verified stale-lease reap, at most once per ``STALE_LEASE_SWEEP_S``.
@@ -2704,6 +3407,13 @@ class FactoryRuntime:
     def supervise_stalls(self, *, now: float | None = None) -> dict[str, Any]:
         """Fail stale runs with recorded evidence and record why a queued item waits."""
         snap = self.health_snapshot(now=now)
+        # Publish this sweep so the board snapshot's status build, which runs
+        # later in the same tick, reuses it instead of sweeping health again.
+        with self._health_lock:
+            if self._health_sweep is None:
+                self._health_snap = snap
+                self._health_computed_wall = time.time()
+                self._health_computed_mono = time.monotonic()
         try:
             self.sweep_stale_leases()
         except Exception:  # noqa: BLE001 - supervision must not fail on a lease retry
@@ -2873,6 +3583,7 @@ class FactoryRuntime:
             )
         except Exception:  # noqa: BLE001 - the supervisor sweep must keep going
             logging.getLogger(__name__).exception("resolver sweep failed")
+        self._cache_health_snapshot(snap)
         return snap
 
     def reconcile_cluster(self) -> Any:
@@ -2888,6 +3599,11 @@ class FactoryRuntime:
             self._scheduled.pass_due()
         except Exception:  # noqa: BLE001 - the loop retries on its own cadence
             logging.getLogger(__name__).exception("scheduled startup pass failed")
+        # Warm the cache so the first request already has a snapshot to serve.
+        try:
+            self.refresh_health_cache()
+        except Exception:  # noqa: BLE001 - the loop retries on its own cadence
+            logging.getLogger(__name__).exception("health startup refresh failed")
         self._background.start()
 
     def stop_background_loops(self) -> None:

@@ -57,11 +57,13 @@ button:hover, .btn-link:hover { border-color: var(--accent); }
 .tabs {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 0.25rem;
   padding: 0.5rem 1.25rem 0;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
+.menu { position: relative; }
 .tab {
   display: inline-flex;
   align-items: center;
@@ -71,7 +73,10 @@ button:hover, .btn-link:hover { border-color: var(--accent); }
   color: var(--muted);
   font-weight: 500;
   text-decoration: none;
+  list-style: none;
+  cursor: pointer;
 }
+.tab::-webkit-details-marker { display: none; }
 .tab:hover { color: var(--text); background: var(--card); }
 .tab.active {
   background: var(--bg);
@@ -79,12 +84,56 @@ button:hover, .btn-link:hover { border-color: var(--accent); }
   color: var(--text);
   font-weight: 700;
 }
-.tab .pill {
+.menu-current { font-size: 0.75rem; font-weight: 400; color: var(--text); }
+.menu-current::before { content: "·"; margin: 0 0.35rem; color: var(--muted); }
+.caret { font-size: 0.75rem; transition: transform 0.1s ease; }
+details[open] > .tab .caret { transform: rotate(180deg); }
+.menu-list {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 13rem;
+  max-width: calc(100vw - 2.5rem);
+  padding: 0.25rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0 6px 6px 6px;
+  box-shadow: 0 8px 20px rgb(0 0 0 / 45%);
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 4px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.menu-item:hover { color: var(--text); background: var(--card); }
+.menu-item.active {
+  color: var(--text);
+  background: var(--bg);
+  box-shadow: inset 3px 0 0 var(--accent);
+  font-weight: 700;
+}
+.menu-item .pill {
   padding: 0.1rem 0.45rem;
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
-.tab.active .pill { color: var(--accent); border-color: var(--accent); }
+.menu-item.active .pill { color: var(--accent); border-color: var(--accent); }
+/* Narrow: let the open menu grow in flow so it can never run off the edge. */
+@media (max-width: 60rem) {
+  .menu-list {
+    position: static;
+    max-width: none;
+    margin: 0.25rem 0 0.25rem 0.85rem;
+    box-shadow: none;
+  }
+}
 main { padding: 1.25rem; }
 .panel { display: none; }
 .panel.active { display: block; }
@@ -131,11 +180,43 @@ input, select {
   gap: 0.75rem;
   margin-bottom: 1rem;
 }
-/* auto-fill keeps the empty tracks, so a candidate card keeps its width when a
-   neighbour is added or removed; auto-fit (above, shared with the fleet page)
-   would resize every card with the count. */
-#discovery-cards { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); align-items: start; }
+/* Three cards per row at desktop widths; two below 1100px, one below 720px so
+   the same cards stay readable in a narrow terminal-adjacent viewport. */
+#discovery-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+#discovery-cards .card { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 1100px) {
+  #discovery-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  #discovery-cards { grid-template-columns: minmax(0, 1fr); }
+}
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.node-picks { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.node-picks legend { padding: 0; font-size: 0.8rem; color: var(--muted); }
+.node-picks label { display: flex; gap: 0.4rem; align-items: baseline; font-size: 0.8rem; }
+.gap-form { display: flex; flex-direction: column; gap: 0.4rem; }
+.gap-form textarea {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.55rem;
+  border-radius: 5px;
+  font: inherit;
+  resize: vertical;
+}
+.gap-mode { border: 0; margin: 0; padding: 0; }
+.gap-mode legend, .gap-days legend { padding: 0; font-size: 0.8rem; color: var(--muted); }
+.gap-mode > label { margin-right: 0.9rem; }
+.gap-days { border: 0; margin: 0; padding: 0; }
+.gap-days label { margin-right: 0.7rem; }
+.gap-once, .gap-weekly { display: none; flex-direction: column; gap: 0.4rem; margin-top: 0.4rem; }
+/* Progressive disclosure without a script: the checked radio reveals its block. */
+.gap-mode input[value="once"]:checked ~ .gap-once { display: flex; }
+.gap-mode input[value="weekly"]:checked ~ .gap-weekly { display: flex; }
+.gap-preview { margin: 0.2rem 0; font-weight: 600; }
+.field-error { color: var(--err); font-size: 0.8rem; }
+.gap-actions { display: flex; gap: 0.4rem; }
+
 .stack { display: flex; flex-direction: column; gap: 0.5rem; }
 .graph-box {
   background: var(--panel);
@@ -361,6 +442,14 @@ details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; 
 .progress-fill { height: 100%; background: var(--accent); border-radius: 999px; }
 .card.tone-running { border-left: 4px solid var(--ok); }
 
+/* Discovery card review: one plain form, states named in text as well as colour. */
+.card-review { margin-top: 0.6rem; padding-top: 0.5rem; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.3rem; }
+.card-review-heading { margin: 0; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.card-review-state { margin: 0; font-size: 0.875rem; }
+.card-review-label { font-size: 0.8125rem; color: var(--muted); }
+.card-review-context { width: 100%; box-sizing: border-box; font: inherit; font-size: 0.875rem; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 0.25rem 0.35rem; }
+.card-review button[disabled] { cursor: not-allowed; opacity: 0.6; }
+
 /* Spend band and budget page. Status words always accompany colour; line
    style (solid/dashed/dotted) distinguishes spend, budget and projection. */
 .spend-band {
@@ -386,6 +475,8 @@ details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; 
 .spend-projection-line { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 2 4; }
 .spend-label { fill: var(--muted); font-size: 12px; }
 .spend-label[data-kind="budget"] { fill: var(--warn); }
+.spend-bar { fill: var(--accent); }
+.spend-ranges { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.4rem 0; }
 .budget-form form { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.65rem 0.75rem; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
 .budget-form input, .budget-form select { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 0.3rem 0.5rem; font: inherit; }
 .limits-table { border-collapse: collapse; width: 100%; font-size: 0.875rem; }

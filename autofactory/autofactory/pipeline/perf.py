@@ -9,6 +9,7 @@ receipt predicates, and advances measured arms to ``inclusion_assessment``.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 import time
 import traceback
@@ -17,6 +18,7 @@ from typing import Any, Callable, Mapping
 from autofactory.benchmarks.decision import run_decision_ladder
 from autofactory.benchmarks.eval_runner import (
     DEFAULT_MAX_TOKENS,
+    parse_needle_depths,
     quality_request_timeout,
     run_eval_suite,
 )
@@ -27,10 +29,14 @@ from autofactory.benchmarks.media import (
     run_media_smoke,
 )
 from autofactory.benchmarks.pooling import run_pooling_ladder
-from autofactory.benchmarks.receipts import MeasuredVerdict, record_verified_receipt
+from autofactory.benchmarks.receipts import (
+    MeasuredVerdict,
+    boot_failure_class,
+    record_verified_receipt,
+)
 from autofactory.benchmarks.throughput import measured_decode_tps, run_throughput_benchmark
 from autofactory.config import FleetConfig, NodeConfig
-from autofactory import gates, repin
+from autofactory import gates, repin, security
 from autofactory.db import FactoryDB
 from autofactory.executor import (
     ArmExecutor,
@@ -47,6 +53,7 @@ from autofactory.models import (
     Gate,
     GateType,
     Item,
+    ItemKind,
     ItemStatus,
     Lease,
     LeasePurpose,
@@ -56,6 +63,8 @@ from autofactory.models import (
 )
 from autofactory.ssh import SSHTransport
 
+
+LOGGER = logging.getLogger(__name__)
 
 LANE_KIND_MAP: dict[str, str] = {
     "embed": "pooling",
@@ -142,6 +151,7 @@ class PerfStageResult:
     measured: bool = False
     deferred: bool = False
     stale: bool = False
+    origin_run_id: str = ""
     receipt: Receipt | None = None
     verdict: MeasuredVerdict | None = None
     execution: ExecutionResult | None = None
@@ -214,9 +224,18 @@ def _default_benchmark_runner(
         return tp_payload, {}
     decode_tps = measured_decode_tps(tp_payload) or prior_decode_tps
     ev = run_eval_suite(
-        ctx.endpoint, timeout=quality_request_timeout(DEFAULT_MAX_TOKENS, decode_tps)
+        ctx.endpoint,
+        timeout=quality_request_timeout(DEFAULT_MAX_TOKENS, decode_tps),
+        # A deep-context cell is a per-run request (`spec.needle_depths`), never
+        # a code change; absent, the frozen (2048, 8192) ladder is sent.
+        needle_depths=parse_needle_depths(
+            item.spec.get("needle_depths") if isinstance(item.spec, dict) else None
+        ),
     )
     return tp_payload, ev.to_dict()
+
+
+
 
 
 def run_perf_stage(
@@ -242,6 +261,22 @@ def run_perf_stage(
     port_prober: Callable[[tuple[NodeConfig, ...], int], list[PortConflict]] | None = None,
 ) -> PerfStageResult:
     """Execute Performance Assessment deterministically for ``item``."""
+    if item.kind is ItemKind.REPIN:
+        # Last gate before a boot: a CVSS>7 security pin with no recorded
+        # authorization never reaches a node.
+        needed = repin.authorization_needed(db, item)
+        if needed is not None:
+            gate = repin.open_security_authorization_gate(
+                db, item, needed[0], needed[1], actor=actor
+            )
+            return PerfStageResult(
+                ok=True,
+                item=db.get_item(item.id) or item,
+                deferred=True,
+                gate=gate,
+                error="security authorization required before boot",
+                detail="CVSS>7 security re-pin has no recorded operator authorization",
+            )
     if not item.recipe_path.strip():
         return PerfStageResult(
             ok=False,
@@ -314,6 +349,21 @@ def run_perf_stage(
     lane_kind = infer_lane_kind(item.target_lane)
     measure_kind = measured_lane_kind(lane_kind, runtime_name)
     pin = repin.pin_of(item)
+    # The arm's declared CVEs are verified here, once, before any boot: the
+    # verified block lands on the item so the widened band is what every cell
+    # and the paired baseline record. An unverified claim records the base band.
+    spec = dict(item.spec) if isinstance(item.spec, Mapping) else {}
+    declared = security.declared(spec.get("security"))
+    if declared:
+        verified = security.verify(
+            None if str(db.db_path) == ":memory:" else db.db_path.parent, declared
+        )
+        if verified:
+            spec["security"] = verified
+            db.update_item(
+                item.id, expected_version=item.version, spec=spec, actor=actor
+            )
+            item = db.get_item(item.id) or item
     tolerance = repin.tolerance_pct(item)
 
     prior_decode_tps: float | None = None
@@ -401,6 +451,19 @@ def run_perf_stage(
         if legs:
             exec_res = legs[0][1]
             candidate_tp, candidate_ql = legs[0][2], legs[0][3]
+            for label, leg_res, _tp, _ql in legs:
+                if leg_res.log_channel_error:
+                    db.append_event(
+                        "stage_run",
+                        run.id,
+                        "stage_run.log_channel_missing",
+                        actor=actor,
+                        payload={
+                            "leg": label,
+                            "run_id": leg_res.run_id,
+                            "error": leg_res.log_channel_error,
+                        },
+                    )
     except Exception as exc:
         tb = traceback.format_exc()
         db.finish_stage_run(
@@ -439,6 +502,7 @@ def run_perf_stage(
         db.finish_stage_run(
             run.id,
             status="failed",
+            output={"teardown": exec_res.teardown_record()},
             error_class="teardown_dirty",
             error_detail="; ".join(exec_res.teardown_errors) or "survivor container remained after reap",
             actor=actor,
@@ -537,6 +601,7 @@ def run_perf_stage(
     boot_verdict = exec_res.watchdog.verdict if exec_res.watchdog is not None else exec_res.status
     ttr_s = exec_res.watchdog.elapsed_s if exec_res.watchdog is not None else None
     resolved = _resolved_pin_text(effective_repo, item.recipe_path)
+    retest = repin.retest_of(item) or {}
     receipt, verdict, _json_path = record_verified_receipt(
         db,
         item_id=item.id,
@@ -545,19 +610,30 @@ def run_perf_stage(
         # A media-lane arm measured as text has no axes by the lane's own rule;
         # every other chat receipt still has to carry a scored contract axis.
         require_quality=(measure_kind == lane_kind),
-        recipe_path=item.recipe_path,
+        # A zz- probe is workspace-only: the receipt names the shipped file it
+        # proves, never the probe path, so the merge job's join finds it.
+        recipe_path=str(retest.get("original") or item.recipe_path),
         hosts=lease.node_ids,
         sparkrun_task_id=exec_res.task_id,
         image_digest=resolved.get("digest", ""),
         model_revision=resolved.get("model_revision", "") or item.model_revision,
         ttr_s=ttr_s,
+        failure_class=boot_failure_class(
+            status=exec_res.status,
+            verdict=exec_res.watchdog.verdict if exec_res.watchdog is not None else "",
+            fatal_line=exec_res.fatal_line,
+            oom_verdict=exec_res.oom_verdict,
+        ),
         boot_verdict=boot_verdict,
         oom_verdict=exec_res.oom_verdict,
+        runtime_name=runtime_name,
+        oom_note=exec_res.oom_note,
         receipt_dir=receipt_dir,
         throughput=candidate_tp,
         quality=candidate_ql,
         metrics_status={
             "resolved_pin": resolved,
+            "security": spec.get("security") if isinstance(spec.get("security"), Mapping) else None,
             "pair": (
                 {
                     "design": "abba",
@@ -661,7 +737,11 @@ def run_perf_stage(
         db.finish_stage_run(
             run.id,
             status="succeeded",
-            output={"receipt_id": receipt.id, "measured": True},
+            output={
+                "receipt_id": receipt.id,
+                "measured": True,
+                "teardown": exec_res.teardown_record(),
+            },
             log_path=str(receipt_dir / "receipt.json"),
             actor=actor,
         )
@@ -691,7 +771,12 @@ def run_perf_stage(
     db.finish_stage_run(
         run.id,
         status="failed",
-        output={"receipt_id": receipt.id, "measured": False, "reasons": list(verdict.reasons)},
+        output={
+            "receipt_id": receipt.id,
+            "measured": False,
+            "reasons": list(verdict.reasons),
+            "teardown": exec_res.teardown_record(),
+        },
         log_path=str(receipt_dir / "receipt.json"),
         error_class=exec_res.status,
         error_detail=tail_capped(detail),
@@ -739,6 +824,7 @@ def run_perf_stage(
             item=db.get_item(item.id) or item,
             measured=False,
             stale=True,
+            origin_run_id=run.id,
             receipt=receipt,
             verdict=verdict,
             execution=exec_res,

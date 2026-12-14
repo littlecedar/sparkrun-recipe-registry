@@ -16,6 +16,7 @@ from autofactory.config import (
     load_fleet_config,
 )
 from autofactory.models import ConfigError, NodeRole
+from autofactory.repin import REPIN_LIMIT_ENV
 # RFC 5737 TEST-NET-2 addresses only -- never RFC1918 cluster addresses.
 _VALID_FLEET_TOML = """\
 [cluster]
@@ -94,12 +95,19 @@ class ConfigLoaderTests(unittest.TestCase):
         self.assertEqual(factory.app.omp.budget_for("updates").max_time_s, 600)
         self.assertEqual(factory.app.omp.budget_for("watch").max_time_s, 600)
         self.assertEqual(factory.app.omp.budget_for("watch").max_cost_usd, 0.50)
+        self.assertEqual(factory.app.omp.budget_for("discovery_review").max_cost_usd, 0.50)
+        self.assertEqual(factory.app.omp.budget_for("discovery_review").max_time_s, 600)
+        self.assertEqual(factory.app.omp.budget_for("discovery_review").model, "@task")
         self.assertEqual(
             factory.app.watch.shared_checkout_path,
             Path.home() / "src" / "sparkrun-recipe-registry",
         )
         for stage_name, budget in factory.app.omp.stages.items():
-            if stage_name.startswith("resolver") or stage_name in {"updates", "watch"}:
+            if stage_name.startswith("resolver") or stage_name in {
+                "updates",
+                "watch",
+                "discovery_review",
+            }:
                 continue
             self.assertEqual(budget.max_time_s, 1800, stage_name)
         self.assertEqual(factory.app.omp.budget_for("resolver").max_time_s, 2400)
@@ -110,9 +118,6 @@ class ConfigLoaderTests(unittest.TestCase):
         )
         self.assertEqual(factory.app.resolver.turn_cost_usd, 5.0)
         self.assertEqual(factory.app.resolver.turn_time_s, 4 * 3600)
-        self.assertEqual(factory.app.resolver.turn_start, 20)
-        self.assertEqual(factory.app.resolver.turn_growth, 1.5)
-        self.assertEqual(factory.app.resolver.turn_cap, 200)
         self.assertEqual(factory.app.scheduler.retry_backoff_s, (60.0, 300.0, 900.0))
         self.assertTrue(factory.app.scheduler.support_dispatch)
         self.assertEqual(factory.app.scheduler.support_max_runs, 1)
@@ -130,6 +135,27 @@ class ConfigLoaderTests(unittest.TestCase):
         self.assertTrue(factory.head_node.memory_risky_exclude)
         self.assertEqual(len(factory.fleet.worker_nodes), 2)
         self.assertFalse(factory.fleet.node_by_id("node-31").memory_risky_exclude)
+
+    def test_health_cache_seconds_defaults_and_refuses_a_negative(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            cfg_dir = root / "config"
+            cfg_dir.mkdir()
+            cfg = _write_minimal_config(cfg_dir, repo, root / "state")
+            base = cfg.read_text(encoding="utf-8")
+            self.assertEqual(load_app_config(cfg).server.health_cache_s, 5.0)
+            for value, expected in (("2.5", 2.5), ("0", 0.0)):
+                cfg.write_text(
+                    base + f"\n[server]\nhealth_cache_s = {value}\n", encoding="utf-8"
+                )
+                self.assertEqual(load_app_config(cfg).server.health_cache_s, expected)
+            cfg.write_text(
+                base + "\n[server]\nhealth_cache_s = -1\n", encoding="utf-8"
+            )
+            with self.assertRaises(ConfigError):
+                load_app_config(cfg)
 
     def test_load_explicit_overrides_and_env_config_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -619,20 +645,71 @@ class PoolCapacityConfigTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 self._load(body)
 
-    def test_merge_lane_cap_defaults_to_one_and_loads(self) -> None:
-        self.assertEqual(self._load("").scheduler.merge_lane_cap, 1)
+    def test_merge_lane_cap_defaults_to_unlimited_and_loads(self) -> None:
+        self.assertIsNone(self._load("").scheduler.merge_lane_cap)
         self.assertEqual(
             self._load("[scheduler]\nmerge_lane_cap = 2\n").scheduler.merge_lane_cap, 2
         )
 
-    def test_merge_lane_cap_refuses_zero_and_booleans(self) -> None:
+    def test_merge_lane_cap_refuses_zero_negatives_and_booleans_by_key(self) -> None:
         for body in (
             "[scheduler]\nmerge_lane_cap = 0\n",
+            "[scheduler]\nmerge_lane_cap = -1\n",
             "[scheduler]\nmerge_lane_cap = true\n",
             "[scheduler]\nmerge_lane_cap = 1.5\n",
         ):
+            with self.assertRaises(ConfigError) as caught:
+                self._load(body)
+            self.assertIn("scheduler.merge_lane_cap", str(caught.exception))
+
+    def test_merge_queue_fill_defaults_to_twenty_and_loads(self) -> None:
+        app = self._load("")
+        self.assertTrue(app.scheduler.merge_queue_fill)
+        self.assertEqual(app.scheduler.merge_queue_depth, 20)
+        loaded = self._load(
+            "[scheduler]\nmerge_queue_fill = false\nmerge_queue_depth = 5\n"
+        ).scheduler
+        self.assertFalse(loaded.merge_queue_fill)
+        self.assertEqual(loaded.merge_queue_depth, 5)
+
+    def test_merge_queue_depth_refuses_zero_and_booleans_by_key(self) -> None:
+        for body in (
+            "[scheduler]\nmerge_queue_depth = 0\n",
+            "[scheduler]\nmerge_queue_depth = true\n",
+            "[scheduler]\nmerge_queue_depth = 1.5\n",
+        ):
+            with self.assertRaisesRegex(ConfigError, "scheduler.merge_queue_depth"):
+                self._load(body)
+
+    def test_technical_self_resolve_keys_parse_and_default_true(self) -> None:
+        app = self._load("")
+        self.assertTrue(app.gates.technical_self_resolve)
+        self.assertEqual(app.gates.technical_max_self_repairs, 3)
+        self.assertTrue(app.gates.technical_park_on_exhaustion)
+        self.assertTrue(app.watch.auto_repair)
+        loaded = self._load(
+            "[gates]\ntechnical_self_resolve = false\n"
+            "technical_max_self_repairs = 5\n"
+            "technical_park_on_exhaustion = false\n"
+            "[watch]\nauto_repair = false\n"
+        )
+        self.assertFalse(loaded.gates.technical_self_resolve)
+        self.assertEqual(loaded.gates.technical_max_self_repairs, 5)
+        self.assertFalse(loaded.gates.technical_park_on_exhaustion)
+        self.assertFalse(loaded.watch.auto_repair)
+
+    def test_technical_self_resolve_keys_refuse_unknown_and_bad_values(self) -> None:
+        for body in (
+            "[gates]\ntechnical_bogus = true\n",
+            "[watch]\nauto_repair_bogus = true\n",
+            "[gates]\ntechnical_max_self_repairs = 0\n",
+        ):
             with self.assertRaises(ConfigError):
                 self._load(body)
+
+    def test_merge_queue_fill_refuses_non_boolean_by_key(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "scheduler.merge_queue_fill"):
+            self._load('[scheduler]\nmerge_queue_fill = "yes"\n')
 
 
 class GatesAutonomyConfigTests(unittest.TestCase):
@@ -734,9 +811,7 @@ class IntakeConfigTests(unittest.TestCase):
         self.assertEqual(policy.per_day, 8)
         self.assertEqual(policy.max_in_flight, 8)
         self.assertEqual(policy.min_age_s, 3600.0)
-        self.assertEqual(
-            policy.kinds, ("model", "runtime", "combo", "repin", "maintenance")
-        )
+        self.assertEqual(policy.kinds, ("model", "runtime", "combo"))
 
     def test_parses_the_intake_table(self) -> None:
         policy = self._load(
@@ -765,5 +840,265 @@ class IntakeConfigTests(unittest.TestCase):
                     self._load(body)
 
 
+class RepinConfigTests(unittest.TestCase):
+    """The re-pin ceilings are config, not constants; every value names its source."""
+
+    def _load(self, body: str = "", env: dict[str, str] | None = None):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        root = Path(self._td.name)
+        repo = root / "repo"
+        repo.mkdir()
+        state = root / "state"
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        cfg = _write_minimal_config(cfg_dir, repo, state)
+        if body:
+            cfg.write_text(cfg.read_text() + body, encoding="utf-8")
+        # A host shell must never decide what these tests see.
+        cleared = {name: "" for name in REPIN_LIMIT_ENV.values()}
+        cleared.update(env or {})
+        with mock.patch.dict(os.environ, cleared):
+            return load_app_config(cfg, require_repo_exists=False)
+
+    def test_defaults_are_unbounded_when_unset(self) -> None:
+        limits = self._load().scheduler.repin
+        self.assertEqual(
+            (limits.per_tick, limits.per_day, limits.max_in_flight), (0, 0, 0)
+        )
+        for key in ("per_tick", "per_day", "max_in_flight"):
+            self.assertEqual(limits.source(key), "default")
+            self.assertIsNone(limits.effective()[key]["value"])
+        self.assertTrue(limits.effective()["budget_driven"])
+
+    def test_the_file_table_is_read(self) -> None:
+        limits = self._load(
+            "[scheduler.repin]\nper_tick = 2\nper_day = 6\nmax_in_flight = 3\n"
+        ).scheduler.repin
+        self.assertEqual(
+            (limits.per_tick, limits.per_day, limits.max_in_flight), (2, 6, 3)
+        )
+        self.assertEqual(limits.source("per_day"), "file")
+        self.assertEqual(
+            limits.effective()["max_in_flight"], {"value": 3, "source": "file"}
+        )
+
+    def test_an_env_override_wins_over_the_file(self) -> None:
+        limits = self._load(
+            "[scheduler.repin]\nper_day = 6\nmax_in_flight = 3\n",
+            env={
+                "AUTOFACTORY_REPIN_PER_DAY": "9",
+                "AUTOFACTORY_REPIN_PER_TICK": "2",
+            },
+        ).scheduler.repin
+        self.assertEqual((limits.per_tick, limits.per_day), (2, 9))
+        self.assertEqual(limits.source("per_tick"), "env")
+        self.assertEqual(limits.source("per_day"), "env")
+        self.assertEqual(limits.source("max_in_flight"), "file")
+
+    def test_invalid_values_are_refused_loudly(self) -> None:
+        for body in (
+            "[scheduler.repin]\nper_tick = -1\n",
+            "[scheduler.repin]\nper_day = -1\n",
+            "[scheduler.repin]\nbogus = 1\n",
+            "[scheduler.repin]\nper_tick = 5\nper_day = 2\n",
+        ):
+            with self.subTest(body=body):
+                with self.assertRaises(ConfigError):
+                    self._load(body)
+
+    def test_zero_is_the_explicit_no_ceiling_sentinel(self) -> None:
+        limits = self._load(
+            "[scheduler.repin]\nper_tick = 0\nper_day = 6\nmax_in_flight = 0\n"
+        ).scheduler.repin
+        self.assertEqual((limits.per_tick, limits.per_day, limits.max_in_flight), (0, 6, 0))
+        self.assertIsNone(limits.effective()["per_tick"]["value"])
+        self.assertEqual(limits.effective()["per_day"], {"value": 6, "source": "file"})
+        self.assertFalse(limits.effective()["budget_driven"])
+        unbounded = self._load(env={"AUTOFACTORY_REPIN_PER_DAY": "0"}).scheduler.repin
+        self.assertEqual((unbounded.per_day, unbounded.source("per_day")), (0, "env"))
+
+    def test_invalid_env_values_are_refused_loudly(self) -> None:
+        for env in (
+            {"AUTOFACTORY_REPIN_PER_DAY": "zero"},
+            {"AUTOFACTORY_REPIN_MAX_IN_FLIGHT": "-1"},
+            {"AUTOFACTORY_REPIN_PER_TICK": "5", "AUTOFACTORY_REPIN_PER_DAY": "2"},
+        ):
+            with self.subTest(env=env):
+                with self.assertRaises(ConfigError):
+                    self._load(env=env)
+
+    def test_an_override_does_not_leak_between_loads(self) -> None:
+        overridden = self._load(
+            env={"AUTOFACTORY_REPIN_PER_DAY": "9"}
+        ).scheduler.repin
+        self.assertEqual((overridden.per_day, overridden.source("per_day")), (9, "env"))
+        plain = self._load().scheduler.repin
+        self.assertEqual((plain.per_day, plain.source("per_day")), (0, "default"))
+
+
+class RolesAndWatchConfigTests(unittest.TestCase):
+    """Configured step records and the fail-closed watch decision bounds."""
+
+    def _load(self, body: str = ""):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        root = Path(self._td.name)
+        repo = root / "repo"
+        repo.mkdir()
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        cfg = _write_minimal_config(cfg_dir, repo, root / "state")
+        if body:
+            cfg.write_text(cfg.read_text() + body, encoding="utf-8")
+        return load_app_config(cfg, require_repo_exists=False)
+
+    def test_a_fresh_install_writes_no_step_model_or_budget(self) -> None:
+        omp = self._load().omp
+        self.assertEqual(omp.configured_models, frozenset())
+        self.assertEqual(omp.configured_budgets, frozenset())
+        decisions = self._load().watch.decisions
+        self.assertEqual(
+            (decisions.timeout_s, decisions.budget_usd, decisions.pass_budget_usd),
+            (900, 0.25, 1.00),
+        )
+
+    def test_a_written_step_model_or_budget_is_recorded(self) -> None:
+        omp = self._load(
+            '[omp.stages.fit]\nmax_cost_usd = 1.0\n'
+            '[omp.stages.backlog]\nmodel = "@plan"\n'
+        ).omp
+        self.assertEqual(omp.configured_budgets, frozenset({"fit"}))
+        self.assertEqual(omp.configured_models, frozenset({"backlog"}))
+
+    def test_the_absence_grace_defaults_and_refuses_a_non_positive_value(self) -> None:
+        self.assertEqual(self._load().watch.absence_grace_s, 900.0)
+        self.assertEqual(
+            self._load("[watch]\nabsence_grace_s = 60\n").watch.absence_grace_s, 60.0
+        )
+        with self.assertRaisesRegex(ConfigError, "watch.absence_grace_s"):
+            self._load("[watch]\nabsence_grace_s = 0\n")
+
+    def test_a_misspelled_decision_key_refuses_start(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "watch.decisions"):
+            self._load("[watch.decisions]\nturns = 5\n")
+
+    def test_non_positive_bounds_name_the_offending_key(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "watch.decisions.budget_usd"):
+            self._load("[watch.decisions]\nbudget_usd = 0.0\n")
+        with self.assertRaisesRegex(ConfigError, "watch.decisions.pass_budget_usd"):
+            self._load("[watch.decisions]\npass_budget_usd = 0.0\n")
+
+    def test_the_pass_budget_cannot_be_below_one_decision(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "pass_budget_usd"):
+            self._load(
+                "[watch.decisions]\nbudget_usd = 0.50\npass_budget_usd = 0.25\n"
+            )
+
+
+class SelfDeployConfigTests(unittest.TestCase):
+    """``[scheduler.self_deploy]`` ships on, bounded, and refuses unknown keys."""
+
+    def _load(self, body: str = ""):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        root = Path(self._td.name)
+        repo = root / "repo"
+        repo.mkdir()
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        cfg = _write_minimal_config(cfg_dir, repo, root / "state")
+        if body:
+            cfg.write_text(cfg.read_text() + body, encoding="utf-8")
+        return load_app_config(cfg, require_repo_exists=False)
+
+    def test_ships_enabled_with_the_bounded_defaults(self) -> None:
+        cfg = self._load().scheduler.self_deploy
+        self.assertTrue(cfg.enabled)
+        self.assertEqual(cfg.interval_s, 300.0)
+        self.assertEqual(cfg.retry_after_s, 900.0)
+        self.assertEqual(cfg.max_attempts_per_head, 3)
+        self.assertEqual(cfg.deploy_script, "bin/autofactory-deploy")
+
+    def test_parses_the_table(self) -> None:
+        cfg = self._load(
+            "[scheduler.self_deploy]\n"
+            "enabled = false\n"
+            "interval_s = 120\n"
+            "retry_after_s = 60\n"
+            "max_attempts_per_head = 5\n"
+            'deploy_script = "/opt/bin/autofactory-deploy"\n'
+        ).scheduler.self_deploy
+        self.assertFalse(cfg.enabled)
+        self.assertEqual(cfg.interval_s, 120.0)
+        self.assertEqual(cfg.retry_after_s, 60.0)
+        self.assertEqual(cfg.max_attempts_per_head, 5)
+        self.assertEqual(cfg.deploy_script, "/opt/bin/autofactory-deploy")
+
+    def test_an_unknown_key_refuses_with_its_name(self) -> None:
+        with self.assertRaisesRegex(
+            ConfigError, r"unknown key.*scheduler\.self_deploy: bogus"
+        ):
+            self._load("[scheduler.self_deploy]\nbogus = 1\n")
+
+    def test_bounds_name_the_offending_key(self) -> None:
+        for body in (
+            "[scheduler.self_deploy]\ninterval_s = 59\n",
+            "[scheduler.self_deploy]\nretry_after_s = -1\n",
+            "[scheduler.self_deploy]\nmax_attempts_per_head = 0\n",
+            '[scheduler.self_deploy]\ndeploy_script = ""\n',
+        ):
+            with self.subTest(body=body):
+                with self.assertRaisesRegex(ConfigError, "scheduler.self_deploy"):
+                    self._load(body)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+class SchedulerScheduleLayerTests(unittest.TestCase):
+    """Seed -> config.toml [scheduler.tasks] -> schedules.toml, per key."""
+
+    def _load(self, scheduler_toml: str = "", schedules_toml: str | None = None):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        repo = root / "repo"
+        repo.mkdir()
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        path = _write_minimal_config(cfg_dir, repo, root / "state")
+        path.write_text(path.read_text() + scheduler_toml, encoding="utf-8")
+        if schedules_toml is not None:
+            (cfg_dir / "schedules.toml").write_text(schedules_toml, encoding="utf-8")
+        return load_app_config(path)
+
+    def test_defaults_zone_and_no_task_overrides(self) -> None:
+        app = self._load()
+        self.assertEqual(app.scheduler.time_zone, "America/Detroit")
+        self.assertEqual(app.scheduler.tasks, {})
+
+    def test_schedules_toml_overrides_config_per_key(self) -> None:
+        app = self._load(
+            "[scheduler.tasks.discovery]\nenabled = false\ninterval_s = 7200\n",
+            '[discovery]\nat_hour = "02:30"\n',
+        )
+        schedule = app.scheduler.tasks["discovery"]
+        self.assertFalse(schedule.enabled)
+        self.assertEqual(schedule.at_hour, "02:30")
+        self.assertIsNone(schedule.interval_s)
+
+    def test_unknown_zone_and_task_and_malformed_hour_are_refused(self) -> None:
+        with self.assertRaises(ConfigError):
+            self._load('[scheduler]\ntime_zone = "Mars/Olympus"\n')
+        with self.assertRaises(ConfigError):
+            self._load("[scheduler.tasks.not-a-task]\nenabled = true\n")
+        with self.assertRaises(ConfigError):
+            self._load('[scheduler.tasks.discovery]\nat_hour = "2:30"\n')
+        with self.assertRaises(ConfigError):
+            self._load(
+                "[scheduler.tasks.discovery]\ninterval_s = 3600\nat_hour = \"02:30\"\n"
+            )
+        with self.assertRaises(ConfigError):
+            self._load("", '[discovery]\ninterval_s = 60\nat_hour = "02:30"\n')
+

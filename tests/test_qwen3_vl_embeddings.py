@@ -706,7 +706,6 @@ class TestRecipeInvariants(unittest.TestCase):
                               "%s (%r)" % (key, p, exc, tokens[0]))
 
 
-@unittest.skipUnless(shutil.which("sparkrun"), "sparkrun not on PATH")
 class TestSparkrunValidation(unittest.TestCase):
     """`sparkrun recipe validate` under an isolated HOME.
 
@@ -714,6 +713,15 @@ class TestSparkrunValidation(unittest.TestCase):
     carry unrelated state, and a recipe test that fails because of that is noise. Registry
     resolution is not exercised here (mods resolve at launch, not at validate).
     """
+
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which("sparkrun") is None:
+            # The gate installs the tool in this shard and marks it required; skipping
+            # there would report a pass while no recipe was validated.
+            if os.environ.get("SPARKRUN_REQUIRED") == "true":
+                raise RuntimeError("SPARKRUN_REQUIRED is set but sparkrun is not on PATH")
+            raise unittest.SkipTest("sparkrun not on PATH")
 
     def test_recipes_validate(self):
         env = dict(os.environ)

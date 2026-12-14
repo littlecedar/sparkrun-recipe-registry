@@ -22,8 +22,13 @@ pending because only the owner may grant them. A ``failure_triage``
 gate whose owner boundary authorizes spend or outside access also stays
 pending: that answer is the operator's, and auto-approving it fabricates the
 answer, executes nothing and re-asks the same question each cycle. ``ship_or_retire``
-approves only the ship/retire recommendation the gate itself carries. A gate
-whose decision cannot be determined stays pending and records one
+approves only the ship/retire recommendation the gate itself carries. A re-pin
+ship card is its own ``repin`` class: the class is on by default and the rule is
+the owner's own — ``repin.decide`` approves a resolved pin whose receipts prove
+a healthy boot on the new pin, a quality cell inside its band and a paired
+baseline inside the (security-widened) tolerance, and every other outcome is a
+terminal ``REJECTED`` carrying the refusal code on the gate. A gate whose
+decision cannot be determined stays pending and records one
 ``gate.auto_resolve_skipped`` event. Technical/delegated gates, discovery
 candidates and every type outside :data:`POLICY_GATE_TYPES` are never touched.
 """
@@ -34,6 +39,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 import threading
 from typing import Any, Mapping
@@ -46,11 +52,19 @@ from .gates import (
     rejection_transition,
 )
 from . import repin
-from .models import ConflictError, Gate, GateStatus, GateType
+from .models import (
+    ConflictError,
+    Gate,
+    GateStatus,
+    GateType,
+    utc_now_iso,
+)
 
 LOGGER = logging.getLogger(__name__)
 
 GATE_AUTONOMY_FILE_NAME = "gate-autonomy.json"
+# The one item event a gate resolved before it was written leaves behind.
+GATE_BYPASS_EVENT = "autonomy.auto_approved"
 PR_MERGE_SWITCH = "pr_merge"
 PR_MERGE_DEFAULT = True
 AUTONOMY_ACTOR = "policy"
@@ -118,17 +132,45 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
     "repin": {
         "label": "Re-pin",
         "risk": "medium",
-        "default": False,
+        "default": True,
         "executable": True,
         "enables": (
             "promotes executable re-pin cards from Discovery and ships one whose "
-            "receipts prove boot, quality and no paired-baseline regression"
+            "triggered evidence proves a security fix or a measured improvement"
         ),
         "note": (
-            "Fail-closed: a card without a resolved pin is refused on the card as "
-            "needs_agent, and a ship card without a healthy boot receipt on the new "
-            "pin, a passing quality cell or a same-window paired benchmark stays "
-            "for you."
+            "Drift alone is report-only. A re-pin needs a trigger: a verified "
+            "security fix, a measured +5% serve improvement, a repair of an "
+            "unresolvable pin, or an operator request; parity retires with its "
+            "number. A CVSS>7 security boot always waits for the operator. A "
+            "retest recommendation stays on the card for the operator, who "
+            "approves the measurement run."
+        ),
+    },
+    "security": {
+        "label": "Security authorization",
+        "risk": "high",
+        "default": False,
+        "executable": False,
+        "enables": "authorizes booting a CVSS>7 security re-pin to verify its patch",
+        "note": (
+            "Never auto-approved: booting candidate code that patches a critical "
+            "CVE is the operator's plain-language decision, and the card names "
+            "the CVE, score and recipe."
+        ),
+    },
+    "supersede": {
+        "label": "Supersede a recipe",
+        "risk": "high",
+        "default": False,
+        "executable": True,
+        "enables": (
+            "removes the recipe an accepted Discovery card supersedes and lands "
+            "its replacement"
+        ),
+        "note": (
+            "Off by default: turning it on makes an approved supersede remove the "
+            "old recipe automatically when the replacement ships."
         ),
     },
     "ship_or_retire": {
@@ -194,6 +236,35 @@ RISK_LEVELS: tuple[tuple[str, str], ...] = (
     ("high", "High risk"),
 )
 
+
+@dataclass(frozen=True)
+class GatePolicySnapshot:
+    """The live autonomy policy, read once when a gate is about to be written."""
+
+    auto_approve: Mapping[str, bool]
+    decision_classes: Mapping[str, bool]
+    budget: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class CreationDecision:
+    """Creation-time autonomy: bypass the gate, or record why the evidence refused.
+
+    ``enabled`` means the type and class switches are both on. ``bypass`` means
+    the decision was reached, so the gate is never written. When ``enabled`` is
+    true and ``bypass`` false, ``reason`` is the stable refusal the pending gate
+    carries (the same text the next resolver pass would record).
+    """
+
+    enabled: bool = False
+    bypass: bool = False
+    decision: GateStatus | None = None
+    details: dict[str, Any] | None = None
+    subject: str = ""
+    reason: str = ""
+    next_stage: str = ""
+    next_status: str = ""
+
 # The one label/enablement registry every autonomy surface renders: gate-type
 # master switches, the non-gate switches, then the decision classes. Keys in
 # the view model are composite (``<kind>:<name>``) because ``post_fit`` is both
@@ -254,6 +325,24 @@ def _gate_type_of(gate: Gate | Mapping[str, Any]) -> str:
         return ""
 
 
+RETEST_PENDING_REASON = (
+    "the factory recommends a retest; only the operator may approve it"
+)
+
+
+def _retest_pending(gate: Gate | Mapping[str, Any]) -> bool:
+    """A ship_or_retire gate whose own recommendation is a retest.
+
+    A retest re-runs a measurement; it publishes nothing, so the decision stays
+    on the operator's card instead of resolving under the autonomy policy.
+    """
+    return (
+        _gate_type_of(gate) == GateType.SHIP_OR_RETIRE.value
+        and str(_details_of(gate).get("recommendation") or "").strip().lower()
+        == "retest"
+    )
+
+
 def _decision_kinds(details: Mapping[str, Any]) -> set[str]:
     kinds: set[str] = set()
     for key in ("items", "requirements"):
@@ -272,6 +361,18 @@ def _decision_kinds(details: Mapping[str, Any]) -> set[str]:
     return kinds
 
 
+_SUPERSEDE_DETAIL_KEYS = ("existing_recipe", "served_model_name", "change")
+
+
+def _supersede_gate(details: Mapping[str, Any]) -> bool:
+    """True for a gate that removes the recipe a replacement card supersedes."""
+    if str(details.get("boundary") or "").strip().lower() == "supersede":
+        return True
+    if details.get("supersede"):
+        return True
+    return all(str(details.get(key) or "").strip() for key in _SUPERSEDE_DETAIL_KEYS)
+
+
 def decision_class(gate: Gate | Mapping[str, Any]) -> str:
     """The class a gate's decision belongs to, from its boundary, kind and type.
 
@@ -284,6 +385,12 @@ def decision_class(gate: Gate | Mapping[str, Any]) -> str:
     kinds = _decision_kinds(details)
     if boundary == "structural_change":
         return "structural_change"
+    if _supersede_gate(details):
+        # A supersede card's decision is the removal itself; it has its own
+        # switch, off by default, rather than riding ship_or_retire.
+        return "supersede"
+    if boundary == "security":
+        return "security"
     if gate_type == GateType.LICENSE_UNLOCK.value or boundary in {"licence", "license"}:
         return "licence"
     if kinds & {"licence", "license"}:
@@ -298,7 +405,11 @@ def decision_class(gate: Gate | Mapping[str, Any]) -> str:
         return repin.REPIN_CLASS
     if gate_type == GateType.SHIP_OR_RETIRE.value:
         recommendation = str(details.get("recommendation") or "").strip().lower()
-        return "ship_or_retire" if recommendation in {"ship", "retire"} else "ambiguity"
+        return (
+            "ship_or_retire"
+            if recommendation in {"ship", "retire", "retest"}
+            else "ambiguity"
+        )
     if gate_type == GateType.POST_FIT.value:
         return "post_fit"
     if gate_type in (GateType.ASSET_ACQUISITION.value, GateType.FAILURE_TRIAGE.value):
@@ -400,7 +511,6 @@ class AutonomyStore:
         *,
         defaults: Mapping[str, bool] | None = None,
         class_defaults: Mapping[str, bool] | None = None,
-        reviewer_model_distinct: bool = False,
     ) -> None:
         self._path = Path(path) if path is not None else None
         base = default_auto_approve()
@@ -421,7 +531,6 @@ class AutonomyStore:
         self._pr_merge_override: bool | None = None
         self._resolver_override: bool | None = None
         self._resolver_switch = True
-        self._reviewer_model_distinct = bool(reviewer_model_distinct)
         self._file_error: str | None = None
 
     @property
@@ -532,14 +641,6 @@ class AutonomyStore:
         if auto_approve and not meta["executable"]:
             raise AutonomyError(
                 f"decision class {resolved!r} cannot be auto-approved: {meta['enables']}"
-            )
-        if (
-            auto_approve
-            and resolved == "structural_change"
-            and not self._reviewer_model_distinct
-        ):
-            raise AutonomyError(
-                "structural_change cannot auto-apply without a separate reviewer model"
             )
         with self._lock:
             self._reload_locked()
@@ -703,6 +804,32 @@ def _holdings(titles: list[str] | None) -> dict[str, Any]:
     }
 
 
+def _bypass_counts_today(db: Any) -> tuple[dict[str, int], dict[str, int], int]:
+    """Gates an enabled class approved before writing them, counted per surface row."""
+    by_type: dict[str, int] = {}
+    by_class: dict[str, int] = {}
+    today = utc_now_iso()[:10]
+    total = 0
+    if db is None:
+        return by_type, by_class, total
+    try:
+        events = db.list_recent_events(event_type=GATE_BYPASS_EVENT, limit=1000)
+    except Exception:  # noqa: BLE001 - the view must render even without a DB read
+        return by_type, by_class, total
+    for event in events:
+        if not str(event.ts or "").startswith(today):
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        gate_type = str(payload.get("gate_type") or "")
+        subject = str(payload.get("class") or "")
+        if gate_type:
+            by_type[gate_type] = by_type.get(gate_type, 0) + 1
+        if subject:
+            by_class[subject] = by_class.get(subject, 0) + 1
+        total += 1
+    return by_type, by_class, total
+
+
 def overview(
     store: AutonomyStore | None,
     db: Any,
@@ -724,10 +851,12 @@ def overview(
             "file": None,
             "file_error": "",
             "ignored_keys": [],
+            "bypasses_today": 0,
             "rows": [],
         }
     report = store.report()
     by_type, by_class = _unresolved_titles(db)
+    bypass_type, bypass_class, bypass_total = _bypass_counts_today(db)
     budget = budget or {}
     paused: set[str] = set()
     if budget.get("pause_approvals"):
@@ -753,6 +882,7 @@ def overview(
                 "off_text": _OFF_TEXT,
                 "budget_paused": False,
                 "budget_status": budget_status,
+                "bypassed_today": bypass_type.get(gate_type, 0),
                 **_holdings(by_type.get(gate_type)),
             }
         )
@@ -774,6 +904,7 @@ def overview(
                 "off_text": meta["off_text"],
                 "budget_paused": False,
                 "budget_status": budget_status,
+                "bypassed_today": 0,
                 **_holdings(None),
             }
         )
@@ -796,6 +927,7 @@ def overview(
                 "off_text": "",
                 "budget_paused": name in paused,
                 "budget_status": budget_status,
+                "bypassed_today": bypass_class.get(name, 0),
                 **_holdings(by_class.get(name)),
             }
         )
@@ -804,6 +936,7 @@ def overview(
         "file": report.get("file"),
         "file_error": str(report.get("file_error") or ""),
         "ignored_keys": list(report.get("ignored_keys") or []),
+        "bypasses_today": bypass_total,
         "rows": rows,
     }
 
@@ -878,14 +1011,6 @@ def _structural_decision(
         return None, None, "structural change changeset_sha is not a 64-hex digest"
     if not str(details.get("on_approval") or "").strip():
         return None, None, "structural change carries no on_approval action"
-    resolver_model = str(details.get("resolver_model") or "").strip()
-    review_model = str(details.get("review_model") or "").strip()
-    if not resolver_model or not review_model or resolver_model == review_model:
-        return (
-            None,
-            None,
-            "structural change review did not come from a separate reviewer model",
-        )
     return GateStatus.APPROVED, None, ""
 
 
@@ -902,6 +1027,13 @@ def parse_resolver_switch(payload: Any) -> bool:
 def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
     """The automatic decision for one owner gate, or ``(None, None, reason)``."""
     details = gate.details if isinstance(gate.details, dict) else {}
+    if str(details.get("boundary") or "").strip().lower() == "security":
+        return (
+            None,
+            None,
+            "security authorization for a CVSS>7 re-pin boot is the operator's; "
+            "never auto-approved",
+        )
     if str(details.get("boundary") or "").strip().lower() == "structural_change":
         return _structural_decision(details)
     if str(details.get("origin") or "") == "item_budget":
@@ -933,6 +1065,8 @@ def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None,
         return GateStatus.APPROVED, None, ""
     if gate.gate_type is GateType.SHIP_OR_RETIRE:
         recommendation = str(details.get("recommendation") or "").strip().lower()
+        if recommendation == "retest":
+            return None, None, RETEST_PENDING_REASON
         if recommendation in {"ship", "retire"}:
             # Mirrors the operator's explicit ship/retire verb: an approved gate
             # whose recommendation the inclusion handler publishes.
@@ -982,6 +1116,187 @@ def _budget_skip_reason(
     return ""
 
 
+def _provisional_gate(
+    gate_type: GateType, summary: str, details: Mapping[str, Any]
+) -> Gate:
+    """The gate shape the decision functions read, before any row exists."""
+    return Gate(
+        id="",
+        item_id="",
+        gate_type=gate_type,
+        status=GateStatus.PENDING,
+        summary=summary,
+        details=dict(details),
+    )
+
+
+def creation_decision(
+    db: Any,
+    gate_type: GateType | str,
+    summary: str,
+    details: Mapping[str, Any],
+    *,
+    policy: GatePolicySnapshot,
+) -> CreationDecision | None:
+    """Decide an owner gate before it is written, from the live policy.
+
+    Returns ``None`` when the gate is not an owner decision, or its type or
+    class switch is off: the caller writes it exactly as before. A decision
+    with ``bypass`` is the approval the item takes in the same transaction; one
+    without it is the named refusal the written gate must carry instead.
+    """
+    try:
+        gtype = GateType(gate_type)
+    except (TypeError, ValueError):
+        return None
+    gate_type_value = gtype.value
+    if gate_type_value not in POLICY_GATE_TYPES:
+        return None
+    shape = {"gate_type": gate_type_value, "details": dict(details)}
+    if classify_gate(shape) != "owner":
+        return None
+    if not policy.auto_approve.get(gate_type_value, False):
+        return None
+    subject = decision_class(shape)
+    if not policy.decision_classes.get(subject, False):
+        return None
+    gate = _provisional_gate(gtype, summary, details)
+    if _retest_pending(gate):
+        # The card is written and waits: the retest re-runs a measurement the
+        # operator asked for, so the policy never approves it on its own.
+        return CreationDecision(
+            enabled=True, subject=subject, reason=RETEST_PENDING_REASON
+        )
+    if policy.budget:
+        suppressed = _budget_skip_reason(subject, _declared_cost(gate), policy.budget)
+        if suppressed:
+            return CreationDecision(enabled=True, subject=subject, reason=suppressed)
+    decision, extra, reason = (
+        repin.decide(db, gate) if subject == repin.REPIN_CLASS else gate_decision(gate)
+    )
+    if decision is None:
+        if subject == repin.REPIN_CLASS:
+            # The evidence rule is the decision: a refused re-pin is terminal.
+            # The gate row is still written (bypass stays false) and the next
+            # resolver pass records this same refusal on it.
+            block = details.get("repin") if isinstance(details.get("repin"), Mapping) else {}
+            return CreationDecision(
+                enabled=True,
+                subject=subject,
+                decision=GateStatus.REJECTED,
+                details={"repin": {**dict(block), "refusal": repin.refusal_block(reason)}},
+                reason=reason,
+            )
+        return CreationDecision(enabled=True, subject=subject, reason=reason)
+    if decision is GateStatus.REJECTED:
+        next_stage, next_status = rejection_transition(db, gate)
+    else:
+        next_stage, next_status = default_transition(gtype, decision)
+    return CreationDecision(
+        enabled=True,
+        bypass=True,
+        decision=decision,
+        details=extra,
+        subject=subject,
+        next_stage=next_stage.value if next_stage is not None else "",
+        next_status=next_status.value if next_status is not None else "",
+    )
+
+
+def auto_approved_decision(
+    db: Any, item_id: str, gate_type: GateType | str | None = None
+) -> dict[str, Any] | None:
+    """The newest creation-time approval recorded on the item, if any.
+
+    The replacement for an approved gate row on a bypassed decision: the
+    inclusion and resolver readers ask this when no gate carries the decision.
+    """
+    wanted = None
+    if gate_type is not None:
+        try:
+            wanted = GateType(gate_type).value
+        except (TypeError, ValueError):
+            return None
+    events = db.list_recent_events(
+        entity_type="item",
+        entity_id=item_id,
+        event_type=GATE_BYPASS_EVENT,
+        limit=50,
+    )
+    for event in reversed(events):
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if wanted is not None and str(payload.get("gate_type") or "") != wanted:
+            continue
+        return {"event_id": event.id, "ts": event.ts, "payload": payload}
+    return None
+
+
+def apply_deferred_auto_approvals(
+    db: Any,
+    *,
+    item_ids: set[str] | None = None,
+    actor: str = AUTONOMY_ACTOR,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Finish a creation-time approval another gate still held at that moment.
+
+    A bypassed gate records its decision and target at creation. When another
+    pending owner gate holds the item, the move waits; this pass takes it the
+    moment the last gate clears. It only touches an item still parked
+    ``awaiting_approval`` at the event's own stage with no gate left, so a
+    reworked card that returned to the stage is never moved by a stale record.
+    """
+    newest: dict[tuple[str, str], dict[str, Any]] = {}
+    for event in reversed(
+        db.list_recent_events(event_type=GATE_BYPASS_EVENT, limit=limit)
+    ):
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        item_id = str(event.entity_id or "")
+        key = (item_id, str(payload.get("gate_type") or ""))
+        if not item_id or key in newest:
+            continue
+        newest[key] = payload
+    applied: list[dict[str, Any]] = []
+    for (item_id, _gate_type), payload in newest.items():
+        if item_ids is not None and item_id not in item_ids:
+            continue
+        item = db.get_item(item_id)
+        if item is None or item.status.value != "awaiting_approval":
+            continue
+        if db.list_gates(item_id=item_id, status=GateStatus.PENDING) or db.list_gates(
+            item_id=item_id, status=GateStatus.DEFERRED
+        ):
+            continue
+        if str(payload.get("from_stage") or "") != item.stage.value:
+            continue
+        stage = str(payload.get("to_stage") or "")
+        status = str(payload.get("to_status") or "")
+        if not status or (stage == item.stage.value and status == item.status.value):
+            continue
+        try:
+            db.transition_item(
+                item_id,
+                to_stage=stage or None,
+                to_status=status,
+                actor=actor,
+                reason=(
+                    f"auto-approved {payload.get('class')} gate applied after "
+                    "the holding gate cleared"
+                )[:300],
+            )
+        except Exception:  # noqa: BLE001 - one stuck row must not stop the pass
+            LOGGER.exception("deferred auto-approval could not move item %s", item_id)
+            continue
+        applied.append(
+            {
+                "item_id": item_id,
+                "class": str(payload.get("class") or ""),
+                "gate_type": str(payload.get("gate_type") or ""),
+            }
+        )
+    return applied
+
+
 def _record_skip(db: Any, gate: Gate, reason: str, *, actor: str) -> None:
     """Warn once per gate and reason; a stuck gate must not flood the event log."""
     existing = db.list_recent_events(
@@ -1026,6 +1341,7 @@ def resolve_owner_gates(
     resolve CAS makes a second pass and a concurrent operator decision safe: a
     raced gate is reported, never resolved twice.
     """
+    apply_deferred_auto_approvals(db, actor=actor)
     report: dict[str, Any] = {"resolved": [], "skipped": [], "raced": []}
     for gate in db.list_gates(status=GateStatus.PENDING):
         gate_type = gate.gate_type.value
@@ -1037,6 +1353,19 @@ def resolve_owner_gates(
             continue
         subject = decision_class(gate)
         if class_policy is not None and not class_policy.get(subject, False):
+            continue
+        if _retest_pending(gate):
+            # Never auto-resolved: a retest is the operator's answer, and the
+            # card offers the retest verb that re-runs the measurement.
+            _record_skip(db, gate, RETEST_PENDING_REASON, actor=actor)
+            report["skipped"].append(
+                {
+                    "gate_id": gate.id,
+                    "gate_type": gate_type,
+                    "class": subject,
+                    "reason": RETEST_PENDING_REASON,
+                }
+            )
             continue
         if budget:
             budget_reason = _budget_skip_reason(subject, _declared_cost(gate), budget)
@@ -1054,6 +1383,15 @@ def resolve_owner_gates(
         decision, extra_details, reason = (
             repin.decide(db, gate) if subject == repin.REPIN_CLASS else gate_decision(gate)
         )
+        note = "auto-approved by gate autonomy policy"
+        if decision is None and subject == repin.REPIN_CLASS:
+            # A re-pin refusal is terminal: the code lands on the gate and the
+            # item retires when this is its last blocker.
+            block = gate.details.get("repin") if isinstance(gate.details.get("repin"), Mapping) else {}
+            refusal = repin.refusal_block(reason)
+            extra_details = {"repin": {**dict(block), "refusal": refusal}}
+            decision = GateStatus.REJECTED
+            note = f"auto-rejected by the re-pin evidence rule: {refusal['code']}"
         if decision is None:
             _record_skip(db, gate, reason, actor=actor)
             report["skipped"].append(
@@ -1074,7 +1412,7 @@ def resolve_owner_gates(
                 gate.id,
                 decision,
                 actor=actor,
-                note="auto-approved by gate autonomy policy",
+                note=note,
                 next_item_stage=next_stage,
                 next_item_status=next_status,
                 details=extra_details,

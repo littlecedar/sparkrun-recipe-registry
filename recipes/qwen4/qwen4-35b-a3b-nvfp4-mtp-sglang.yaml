@@ -1,5 +1,7 @@
 recipe_version: "2"
 model: RadixArk/Qwen4-35B-A3B-NVFP4
+# Boot-proven Hub commit. b5e5f103 is a real commit, but its local snapshot is
+# an incomplete fetch (config only), so the fleet pin stays on this revision.
 model_revision: 7d83fac3c8f038eebf69d6373e332853fb5001a7
 runtime: sglang
 container: lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd

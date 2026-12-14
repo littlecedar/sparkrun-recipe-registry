@@ -55,9 +55,10 @@ SUITES = {
         "prefix": "tests.",
         "cwd": REPO / "autofactory",
         "python": REPO / "autofactory" / ".venv" / "bin" / "python",
-        # Not class-split: the module floor (test_webdjango, 47.9 s) is one class of 99
-        # tests, so a class split buys ~2 s while adding a roster that can drift.
-        "split_above": None,
+        # Class-split above 8 s: the suite is 369 s, so a 52-64 s module is the whole
+        # tail of an 8-shard pack. Its 13 classes are what the packer needs to reach
+        # the 46 s mean.
+        "split_above": 8000,
     },
 }
 

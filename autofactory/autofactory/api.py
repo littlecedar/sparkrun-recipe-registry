@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -10,21 +11,26 @@ import logging
 import os
 import re
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, dag, discovery_sources, escalation, estimates, gates, gc, spend
+from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, failure_classes, gates, gc, repin, repin_ingest, resolver, roles, spend
+from autofactory import fenceworkload
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
-from autofactory.leases import LeaseManager, LeasePolicyError
+from autofactory.gaps import fence_removal_needs_confirmation, recipe_ref
+from autofactory.leases import LeaseManager, LeasePolicyError, reservation_priority
 from autofactory.omp_runner import TRUNCATION_MARKER, format_omp_progress
 from autofactory.logs import MAX_LINES, read_tail, read_tail_bytes
 from autofactory import health
 from autofactory.config import SchedulerConfig
 from autofactory.models import (
+    ORIGIN_AGENT,
+    ORIGIN_OPERATOR,
     TERMINAL_STAGES,
     TRACK_STAGES,
     ConflictError,
@@ -38,6 +44,7 @@ from autofactory.models import (
     ItemStatus,
     LeasePurpose,
     NotFoundError,
+    Reservation,
     Stage,
     Track,
     fold_support_title,
@@ -52,6 +59,7 @@ from autofactory.scheduler import (
     SchedulerNotReadyError,
     compute_item_weight,
     list_open_pull_requests,
+    merge_queue_states,
     reconcile_open_pull_requests,
     request_identity,
 )
@@ -60,6 +68,21 @@ from autofactory.scheduler import (
 def _pr_number(url: str) -> int | None:
     match = re.search(r"/pull/(\d+)", str(url or ""))
     return int(match.group(1)) if match else None
+
+
+# Operator lease priority is never inferred from the transport: the loopback
+# API is open to any same-user process, so it takes a one-time token minted by
+# a human surface (``POST /api/leases`` with this header).
+OPERATOR_HEADER = "X-Autofactory-Operator"
+LEASE_ORIGIN_REFUSAL = "lease.operator_refused"
+
+
+def _header(headers: dict[str, str] | None, name: str) -> str:
+    """One header value, case-insensitively; ``""`` when absent."""
+    for key, value in (headers or {}).items():
+        if str(key).lower() == name.lower():
+            return str(value).strip()
+    return ""
 
 
 _PR_VIEW_CACHE: dict[str, tuple[float, str, dict[str, Any]]] = {}
@@ -206,6 +229,86 @@ def _run_view(run: Any) -> dict[str, Any]:
     return view
 
 
+def _run_log_sources(run: Any) -> list[dict[str, Any]]:
+    """Candidate log artifacts under a run's receipt dir, present or not.
+
+    A booted stage (perf, verification) persists the live launch+serve stream into
+    ``legs/<label>/run.log`` -- the file its watchdog reads -- while the stage
+    run's own ``run.log`` stays empty. Listing both lets the viewer open the boot
+    log instead of an empty transcript; absent files are listed too, so the screen
+    can say which source is missing rather than show a blank pane.
+    """
+    raw = str(run.log_path or "").strip()
+    if not raw:
+        return []
+    log_path = Path(raw)
+    root = log_path.parent
+    sources: list[dict[str, Any]] = []
+
+    def add(key: str, label: str, kind: str, path: Path | None) -> None:
+        text = str(path) if path is not None else ""
+        if text and any(entry["path"] == text for entry in sources):
+            return
+        if any(entry["key"] == key for entry in sources):
+            return
+        try:
+            size = path.stat().st_size if path is not None and path.is_file() else 0
+        except OSError:
+            size = 0
+        sources.append(
+            {
+                "key": key,
+                "label": label,
+                "kind": kind,
+                "path": text,
+                "present": size > 0,
+                "size": size,
+            }
+        )
+
+    transcript = root / "run.log" if log_path.name == "receipt.json" else log_path
+    add("transcript", "stage transcript", "transcript", transcript)
+    leg_root = root / "legs"
+    legs = (
+        sorted(entry for entry in leg_root.glob("*") if entry.is_dir())
+        if leg_root.is_dir()
+        else []
+    )
+    for leg in legs:
+        add(f"boot:{leg.name}", f"boot log {leg.name}", "boot", leg / "run.log")
+        for extra in sorted(leg.glob("serve-live-*.log")):
+            rank = extra.stem.removeprefix("serve-live-")
+            add(f"serve:{leg.name}:{rank}", f"serve log {leg.name} {rank}", "serve", extra)
+        add(
+            f"launch:{leg.name}",
+            f"launch {leg.name}",
+            "launch",
+            leg / "remote-stage" / "launch.log",
+        )
+        # The verdict log is written at boot end under the task id, so before that
+        # only the kind is known; list it absent rather than hide the source.
+        watchdog = next(iter(sorted(leg.glob("watchdog-*.log"))), None)
+        add(f"watchdog:{leg.name}", f"watchdog {leg.name}", "watchdog", watchdog)
+    if not legs:
+        add("boot", "boot log", "boot", root / "run.log")
+        for extra in sorted(root.glob("serve-live-*.log")):
+            rank = extra.stem.removeprefix("serve-live-")
+            add(f"serve:{rank}", f"serve log {rank}", "serve", extra)
+        add("launch", "launch log", "launch", root / "remote-stage" / "launch.log")
+        watchdog = next(iter(sorted(root.glob("watchdog-*.log"))), None)
+        add("watchdog", "watchdog log", "watchdog", watchdog)
+    return sources
+
+
+def _run_nodes(db: Any, run: Any) -> str:
+    """Active lease nodes for the run's item, for the viewer's waiting line."""
+    ids: list[str] = []
+    for lease in db.list_active_leases():
+        if lease.item_id == run.item_id:
+            ids.extend(lease.node_ids)
+    return ", ".join(dict.fromkeys(ids))
+
+
 def _receipt_files(root: Path) -> dict[str, Path]:
     """Resolved regular files under ``root``, keyed by their on-disk relative path.
 
@@ -314,12 +417,19 @@ class FactoryAPI:
         scheduler: FactoryScheduler | None = None,
         fleet_prober: Callable[[], Any] | None = None,
         discovery_trigger: Callable[[str], Any] | None = None,
+        review_trigger: Callable[[str, str, str], Any] | None = None,
         repo_dir: Path | None = None,
         log_path: Path | None = None,
-        health_provider: Callable[[], dict[str, Any]] | None = None,
+        health_provider: Callable[..., dict[str, Any]] | None = None,
         state_dir: Path | None = None,
-        spend_store: spend.SpendBudgetStore | None = None,
+        schedules_dir: Path | None = None,
+        time_zone: str = "America/Detroit",
+        budget_store: budgets.BudgetStore | None = None,
+        roles_store: roles.RolesStore | None = None,
+        budgets_configured: bool = False,
+        factory_config: Any = None,
         gc_runner: Callable[[bool], dict[str, Any]] | None = None,
+        gap_cutover: Callable[[str], dict[str, Any]] | None = None,
         watch_runner: Callable[..., Any] | None = None,
         watch_escalator: Callable[[Any], dict[str, Any]] | None = None,
     ) -> None:
@@ -328,26 +438,51 @@ class FactoryAPI:
         self.scheduler = scheduler
         self._fleet_prober = fleet_prober
         self._discovery_trigger = discovery_trigger
+        self._review_trigger = review_trigger
         self._health_provider = health_provider
+        # Tick-refreshed board snapshot: GET /api/graph and the unscoped
+        # GET /api/gates serve one published dict; only the scheduler tick (or
+        # a cold cache) rebuilds it, never a request on TTL expiry.
+        self._board_lock = threading.Lock()
+        self._board_snap: dict[str, Any] | None = None
         self._gc_runner = gc_runner
+        self._gap_cutover = gap_cutover
         self._watch_runner = watch_runner
         self._watch_escalator = watch_escalator
+        self._factory_config = factory_config
         self.repo_dir = repo_dir
         self.log_path = log_path
         self.state_dir = Path(state_dir) if state_dir is not None else None
-        if spend_store is None:
+        self.schedules_dir = Path(schedules_dir) if schedules_dir is not None else None
+        self.time_zone = str(time_zone or "America/Detroit")
+        if budget_store is None:
             base = self.state_dir
             if base is None and str(db.db_path) != ":memory:":
                 base = db.db_path.parent
-            spend_store = spend.SpendBudgetStore(
-                None if base is None else base / spend.SPEND_BUDGET_FILE_NAME
+            budget_store = budgets.BudgetStore(
+                None if base is None else base / budgets.BUDGET_FILE_NAME,
+                state_dir=base,
             )
-        self.spend_store = spend_store
+        self.budget_store = budget_store
+        if roles_store is None and self.state_dir is not None:
+            roles_store = roles.RolesStore(
+                self.state_dir / roles.ROLE_FILE_NAME
+            )
+        self.roles_store = roles_store
+        self.budgets_configured = bool(budgets_configured)
         if getattr(db, "item_budget_provider", None) is None:
-            db.item_budget_provider = lambda: spend.item_default_budget(
-                self.spend_store.document()
-            )
+            db.item_budget_provider = lambda track: self.budget_store.card_default(track)
         self.worktree = health.worktree_status(repo_dir)
+
+    def _resolver_enabled(self) -> bool:
+        """The live resolver kill switch; on when this process has no policy store."""
+        store = getattr(self.scheduler, "autonomy", None) if self.scheduler is not None else None
+        if store is None:
+            return True
+        try:
+            return bool(store.resolver())
+        except Exception:  # noqa: BLE001 - a broken switch must refuse, as the sweep does
+            return False
 
     def _discovery_sources_path(self) -> Path:
         state_dir = self.state_dir or self.db.db_path.parent
@@ -361,6 +496,14 @@ class FactoryAPI:
 
         state_dir = self.state_dir or self.db.db_path.parent
         return read_deploy_pending(Path(state_dir) / DEPLOY_PENDING_FILE_NAME)
+
+    def _update_pending(self) -> Any:
+        """Is the deployed revision behind origin/main? The cached read; no network."""
+        from autofactory.deploy import update_pending
+
+        state_dir = self.state_dir or self.db.db_path.parent
+        repo_dir = Path(self.repo_dir) if self.repo_dir is not None else None
+        return update_pending(Path(state_dir), repo_dir, refresh=False)
 
     def _lane_names(self) -> set[str]:
         names = set(self.db.list_lanes())
@@ -391,11 +534,82 @@ class FactoryAPI:
         except OSError as exc:
             raise ValueError(f"cannot scaffold lane at {lane_dir}: {exc}") from exc
 
+    def _lease_origin(
+        self,
+        data: dict[str, Any],
+        headers: dict[str, str] | None,
+        *,
+        holder: str,
+        node_ids: list[str],
+    ) -> str:
+        """Operator priority needs a minted token; the transport never grants it.
+
+        Any same-user process can post to the loopback API, so a claimed
+        ``origin: operator`` without a valid one-time token becomes an agent
+        hold, with an audited refusal saying why.
+        """
+        claimed = str(data.get("origin") or "").strip()
+        token = _header(headers, OPERATOR_HEADER)
+        _, refusal = self.db.consume_operator_token(token)
+        if refusal == "ok":
+            return ORIGIN_OPERATOR
+        if claimed == ORIGIN_OPERATOR or token:
+            self.db.append_event(
+                "lease",
+                ",".join(node_ids) or holder or "unassigned",
+                LEASE_ORIGIN_REFUSAL,
+                actor=str(data.get("actor") or "unknown"),
+                payload={
+                    "claimed_origin": claimed,
+                    "token_state": refusal,
+                    "holder": holder,
+                    "node_ids": node_ids,
+                },
+            )
+        return ORIGIN_AGENT
+
+    def _recipe_spec(self, name: str, cluster: str = "") -> dict[str, Any]:
+        """The stored workload record for one listed recipe, resolved now.
+
+        The listing is re-run at submit, so a recipe that vanished from
+        sparkrun's catalog between the page load and the write is refused, and
+        the file's sha256 is computed from the tree this daemon serves.
+        """
+        clean = name.strip()
+        try:
+            entries = fenceworkload.sparkrun_catalog(self.repo_dir, refresh=True)
+        except fenceworkload.CatalogError as exc:
+            raise ValueError(f"catalog-unavailable: {exc}") from exc
+        entry = next((item for item in entries if item.name == clean), None)
+        if entry is None:
+            raise ValueError(f"recipe-not-listed: sparkrun no longer lists {clean}")
+        try:
+            revision = fenceworkload.recipe_sha256(self.repo_dir, entry.path)
+        except fenceworkload.RecipeGate as exc:
+            raise ValueError(f"recipe-not-in-tree: {exc.detail}") from exc
+        return {
+            "kind": "sparkrun",
+            "name": entry.name,
+            "recipe": entry.path,
+            "recipe_revision": revision,
+            "cluster": cluster.strip(),
+        }
+
+    def _fence_row(self, lease: Any, gaps: list[Any]) -> dict[str, Any]:
+        """One fence with the derived facts the board and the menu render."""
+        row = lease.to_dict()
+        row["recipe_status"] = fenceworkload.recipe_status_view(
+            self.repo_dir, lease.workload_spec
+        )
+        row["removal_needs_confirmation"] = fence_removal_needs_confirmation(lease, gaps)
+        return row
+
     def handle(
         self,
         method: str,
         raw_path: str,
         body: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> APIResponse:
         parsed = urlparse(raw_path)
         path = parsed.path.rstrip("/") or "/"
@@ -403,7 +617,7 @@ class FactoryAPI:
         data = body or {}
 
         try:
-            return self._dispatch(method.upper(), path, qs, data)
+            response = self._dispatch(method.upper(), path, qs, data, headers)
         except NotFoundError as exc:
             return APIResponse(404, {"error": "not_found", "detail": str(exc)})
         except (ConflictError, CycleError, LeasePolicyError) as exc:
@@ -421,8 +635,32 @@ class FactoryAPI:
             logging.getLogger(__name__).exception("unhandled API error: %s %s", method, path)
             return APIResponse(500, {"error": "internal_error", "detail": f"{type(exc).__name__}: {exc}"})
 
-    def _gate_payload(self, gate: Any, *, totals: dict[str, Any] | None = None) -> dict[str, Any]:
-        """One gate with its class, tier/state, agent history and item estimates."""
+        if method.upper() not in {"GET", "HEAD", "OPTIONS"} and response.status < 400:
+            # Writes are rare; rebuild the published snapshot before replying so
+            # the redirect's board read sees the decision without a request-thread
+            # rebuild. GETs stay plain dict reads.
+            try:
+                self.refresh_board_snapshot()
+            except Exception:  # noqa: BLE001 - a derived cache must never fail a committed write
+                logging.getLogger(__name__).exception(
+                    "board snapshot refresh failed after %s %s", method, path
+                )
+                self.invalidate_board_snapshot()
+        return response
+
+    def _gate_payload(
+        self,
+        gate: Any,
+        *,
+        totals: dict[str, Any] | None = None,
+        queue_provider: Any = None,
+    ) -> dict[str, Any]:
+        """One gate with its class, tier/state, agent history and item estimates.
+
+        ``queue_provider`` lets a list caller share one ``queue_waits`` sweep:
+        every gate still needed its own pass over all items to find one card's
+        queue position.
+        """
         payload = gate.to_dict()
         classification = gates.classify_gate(gate)
         details = gate.details if isinstance(gate.details, dict) else {}
@@ -466,8 +704,9 @@ class FactoryAPI:
             # binding reason; a stale holder still shows where it sits.
             from autofactory.health import queue_waits
 
+            waits = queue_provider() if queue_provider is not None else queue_waits(self.db)
             position = 0
-            for index, wait in enumerate(queue_waits(self.db), start=1):
+            for index, wait in enumerate(waits, start=1):
                 if wait.track != "support":
                     continue
                 position += 1
@@ -585,36 +824,89 @@ class FactoryAPI:
         class_filter: str | None,
         active: bool,
         include_resolved: bool,
+        cache: dict[str, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         enriched: list[dict[str, Any]] = []
         totals_by_item: dict[str, dict[str, Any]] = {}
-        retired_items: dict[str, bool] = {}
-        dead_support: dict[str, bool] = {}
+        # The retired/dead-support probes only ask whether a row exists, so one
+        # batched read serves every gate instead of a lookup per gate.
+        wanted: set[str] = set()
         for gate in rows:
             if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED):
-                if gate.item_id not in retired_items:
-                    item = self.db.get_item(gate.item_id)
-                    retired_items[gate.item_id] = item is not None and (
-                        item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED
-                    )
-                # Fail-safe: a gate left pending on a retired item is dead weight,
-                # never a live decision the inbox should render.
-                if retired_items[gate.item_id]:
-                    continue
+                wanted.add(gate.item_id)
                 holder_id = gates.support_item_id(gate)
                 if holder_id:
-                    if holder_id not in dead_support:
-                        holder = self.db.get_item(holder_id)
-                        dead_support[holder_id] = holder is None or (
-                            holder.stage is Stage.RETIRED
-                            or holder.status is ItemStatus.RETIRED
-                        )
-                    # Fail-safe for a legacy race the retirement sweep missed.
-                    if dead_support[holder_id]:
-                        continue
-            payload = self._gate_payload(
-                gate, totals=totals_by_item.get(gate.item_id)
+                    wanted.add(holder_id)
+        items = self.db.get_items_by_id(wanted)
+
+        def dead(gate: Any) -> bool:
+            """A pending gate whose item or support holder is already retired."""
+            if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+                return False
+            item = items.get(gate.item_id)
+            # Fail-safe: a gate left pending on a retired item is dead weight,
+            # never a live decision the inbox should render.
+            if item is not None and (
+                item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED
+            ):
+                return True
+            holder_id = gates.support_item_id(gate)
+            if not holder_id:
+                return False
+            holder = items.get(holder_id)
+            # Fail-safe for a legacy race the retirement sweep missed.
+            return holder is None or (
+                holder.stage is Stage.RETIRED or holder.status is ItemStatus.RETIRED
             )
+
+        dead_ids = {gate.id for gate in rows if dead(gate)}
+        # The totals cache is seeded by the first payload of an item and carries
+        # no budget_usd, so every later gate for that item reports 0.0. Filters
+        # run before payloads now, so remember which row seeded the cache.
+        first_row: dict[str, str] = {}
+        for gate in rows:
+            if gate.id not in dead_ids:
+                first_row.setdefault(gate.item_id, gate.id)
+        queue: list[Any] | None = None
+
+        def shared_queue() -> list[Any]:
+            nonlocal queue
+            if queue is None:
+                from autofactory.health import queue_waits
+
+                queue = queue_waits(self.db)
+            return queue
+
+        for gate in rows:
+            # Status and class filters need nothing from the payload, so apply
+            # them first: the active view builds payloads for a handful of gates
+            # instead of every resolved row in the table.
+            if not include_resolved and gate.status in (
+                GateStatus.APPROVED,
+                GateStatus.REJECTED,
+            ):
+                continue
+            if active and gate.status in (GateStatus.APPROVED, GateStatus.REJECTED):
+                continue
+            if class_filter is not None and gates.classify_gate(gate) != class_filter:
+                continue
+            if gate.id in dead_ids:
+                continue
+            cached_payload = None if cache is None else cache.get(gate.id)
+            if cached_payload is not None:
+                payload = copy.deepcopy(cached_payload)
+            else:
+                totals = totals_by_item.get(gate.item_id)
+                if totals is None and first_row.get(gate.item_id) != gate.id:
+                    item = items.get(gate.item_id) or self.db.get_item(gate.item_id)
+                    if item is not None:
+                        totals = estimates.item_totals(self.db, item)
+                        totals.pop("budget_usd", None)  # a reused cache never had one
+                payload = self._gate_payload(
+                    gate,
+                    totals=totals,
+                    queue_provider=shared_queue,
+                )
             totals_by_item.setdefault(
                 gate.item_id,
                 {
@@ -624,15 +916,6 @@ class FactoryAPI:
                     "remaining_budget_usd": payload["remaining_budget_usd"],
                 },
             )
-            if not include_resolved and gate.status in (
-                GateStatus.APPROVED,
-                GateStatus.REJECTED,
-            ):
-                continue
-            if class_filter is not None and payload["class"] != class_filter:
-                continue
-            if active and gate.status in (GateStatus.APPROVED, GateStatus.REJECTED):
-                continue
             enriched.append(payload)
         return enriched
 
@@ -796,13 +1079,14 @@ class FactoryAPI:
         path: str,
         qs: dict[str, list[str]],
         data: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> APIResponse:
         # ---- Status ----
         if method == "GET" and path == "/api/status":
-            return APIResponse(200, self.get_status())
+            return APIResponse(200, self.get_status(fresh=_flag(qs.get("fresh", [""])[0])))
 
         if method == "GET" and path == "/api/health":
-            return APIResponse(200, self.get_health())
+            return APIResponse(200, self.get_health(fresh=_flag(qs.get("fresh", [""])[0])))
 
         if method == "GET" and path == "/api/events/recent":
             try:
@@ -849,6 +1133,14 @@ class FactoryAPI:
             )
 
         # ---- Items / Queue ----
+        if method == "GET" and path == "/api/item-titles":
+            include_dismissed = _flag(qs.get("dismissed", ["0"])[0])
+            ids = [i for i in (qs.get("ids", [None])[0] or "").split(",") if i]
+            return APIResponse(
+                200,
+                {"titles": self.db.item_titles(ids, include_dismissed=include_dismissed)},
+            )
+
         if method == "GET" and path == "/api/items":
             stage = qs.get("stage", [None])[0]
             status = qs.get("status", [None])[0]
@@ -867,12 +1159,22 @@ class FactoryAPI:
                 if str(run.status) == "running" or not run.finished_at
             }
             enriched = []
+            review_ready = self._review_trigger is not None
+            deferrals = {row.item_id: row for row in self.db.list_deferrals()}
             for it in items:
                 d = it.to_dict()
                 w = compute_item_weight(self.db, it, items_by_id=by_id)
                 d["weight"] = round(w.weight, 3)
                 d["transitively_blocked_ids"] = list(w.transitively_blocked_ids)
                 d["active_run"] = it.id in active_runs
+                d["review_ready"] = bool(
+                    review_ready
+                    and it.stage is Stage.DISCOVERY
+                    and it.status is ItemStatus.QUEUED
+                )
+                deferral = deferrals.get(it.id)
+                if deferral is not None:
+                    d["deferral"] = deferral.to_dict()
                 enriched.append(d)
             if any(it.status is ItemStatus.QUEUED for it in items):
                 waits = {w["item_id"]: w for w in self.get_health()["waiting_items"]}
@@ -916,6 +1218,12 @@ class FactoryAPI:
                         "an item admitted at `verifying` needs "
                         "spec.support.verification_boot with a recipe_path or legs"
                     )
+            if ItemKind(data.get("kind", "model")) is ItemKind.REPIN:
+                trigger_code = repin.trigger_error(spec_payload)
+                if trigger_code:
+                    raise ValueError(
+                        f"a re-pin item needs a trigger: {repin.trigger_detail(trigger_code)}"
+                    )
             item = self.db.create_item(
                 kind=ItemKind(data.get("kind", "model")),
                 title=str(data["title"]),
@@ -938,6 +1246,57 @@ class FactoryAPI:
                 actor=str(data.get("actor", "operator")),
             )
             return APIResponse(201, {"item": item.to_dict()})
+
+        if method == "POST" and path == "/api/repin/propose":
+            kind = str(data.get("kind") or "operator").strip().lower()
+            ref = data.get("ref")
+            refs = [str(r).strip() for r in ref] if isinstance(ref, list) else [str(ref or "").strip()]
+            pin = {
+                "field": str(data.get("field") or "container").strip(),
+                "from": str(data.get("from") or "").strip(),
+                "to": str(data.get("to") or "").strip(),
+            }
+            spec = {
+                "repin": {
+                    "pin": pin,
+                    "trigger": {
+                        "kind": kind,
+                        "ref": refs[0] if len(refs) == 1 else [r for r in refs if r],
+                        "reason": str(data.get("reason") or "").strip(),
+                    },
+                }
+            }
+            code = repin.trigger_error(spec)
+            if code:
+                raise ValueError(f"cannot propose this re-pin: {repin.trigger_detail(code)}")
+            if not pin["from"] or not pin["to"] or pin["from"] == pin["to"]:
+                raise ValueError("a proposal needs a resolved old -> new pin")
+            recipe = str(data.get("recipe_path") or "").strip()
+            if not recipe or not (Path(self.repo_dir) / recipe).is_file():
+                raise ValueError(f"recipe_path is not a tracked recipe: {recipe!r}")
+            lane = str(data.get("target_lane") or "").strip()
+            if not lane and "/" in recipe:
+                lane = recipe.split("/")[1]
+            item = self.db.create_item(
+                kind=ItemKind.REPIN,
+                title=str(data.get("title") or f"re-pin {recipe}")[:200],
+                recipe_path=recipe,
+                target_lane=lane,
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+                source=ItemSource.OPERATOR,
+                spec=spec,
+                actor=str(data.get("actor", "operator")),
+            )
+            return APIResponse(201, {"item": item.to_dict()})
+
+        if method == "POST" and path == "/api/repin/reconcile":
+            report = repin_ingest.reconcile_untriaged(
+                self.db,
+                actor=str(data.get("actor") or "operator"),
+                apply=bool(data.get("apply", False)),
+            )
+            return APIResponse(200, report)
 
         # ---- Lanes ----
         if method == "GET" and path == "/api/lanes":
@@ -974,6 +1333,11 @@ class FactoryAPI:
                         "receipts": receipts,
                         "unresolved_blockers": blockers,
                         "transitively_blocks": blocks,
+                        "review_ready": bool(
+                            self._review_trigger is not None
+                            and item.stage is Stage.DISCOVERY
+                            and item.status is ItemStatus.QUEUED
+                        ),
                     },
                 )
             if len(parts) == 3 and method == "PATCH":
@@ -999,6 +1363,20 @@ class FactoryAPI:
                 )
                 return APIResponse(200, {"item": updated.to_dict()})
 
+            if len(parts) == 4 and parts[3] == "evict" and method == "GET":
+                item = self.db.get_item(item_id)
+                if item is None:
+                    raise NotFoundError(f"item not found: {item_id!r}")
+                preview = resolver.evict_preview(
+                    self.db,
+                    item,
+                    budget_store=self.budget_store,
+                    enabled=self._resolver_enabled(),
+                )
+                return APIResponse(
+                    200, {"item": item.to_dict(), "preview": preview.to_dict()}
+                )
+
             if len(parts) == 4 and method == "POST":
                 action = parts[3]
                 actor = str(data.get("actor", "operator"))
@@ -1006,6 +1384,24 @@ class FactoryAPI:
                 item = self.db.get_item(item_id)
                 if item is None:
                     raise NotFoundError(f"item not found: {item_id!r}")
+                if action == "evict":
+                    subject, case, preview = resolver.evict(
+                        self.db,
+                        item,
+                        actor=actor,
+                        reason=reason,
+                        repo_dir=self.repo_dir,
+                        budget_store=self.budget_store,
+                        enabled=self._resolver_enabled(),
+                    )
+                    return APIResponse(
+                        200,
+                        {
+                            "item": subject.to_dict(),
+                            "case": case.to_dict(),
+                            "preview": preview.to_dict(),
+                        },
+                    )
                 if action == "budget":
                     updated = self.db.set_item_budget(
                         item_id,
@@ -1078,6 +1474,25 @@ class FactoryAPI:
                         allow_pending_gates=True,
                     )
                     return APIResponse(200, {"item": updated.to_dict()})
+                if action == "review":
+                    if self._review_trigger is None:
+                        return APIResponse(
+                            400,
+                            {
+                                "error": "no Discovery review runner is registered in this process",
+                            },
+                        )
+                    try:
+                        out = self._review_trigger(
+                            item_id, str(data.get("context") or ""), actor
+                        )
+                    except (ValueError, ConflictError) as exc:
+                        # The card's own refusal sentence, not a generic key: the
+                        # operator reads why the click was refused.
+                        return APIResponse(400, {"error": str(exc), "detail": str(exc)})
+                    return APIResponse(
+                        202, {"ok": True, "review_ready": True, **dict(out or {})}
+                    )
                 if action == "retest":
                     updated = self.db.transition_item(
                         item_id,
@@ -1153,6 +1568,10 @@ class FactoryAPI:
                         if e.event_type == "troubleshooting.action"
                     ]
                     summary = f"operator stopped troubleshooting for {item.title} at {item.stage.value}"
+                    question = (
+                        f"Automatic troubleshooting was stopped for {item.title} at "
+                        f"{item.stage.value}. Retry with an instruction, park, or retire it."
+                    )
                     try:
                         gate = self.db.open_gate(
                             item_id,
@@ -1161,9 +1580,21 @@ class FactoryAPI:
                             details={
                                 "stage": item.stage.value,
                                 "origin": "operator",
+                                "support_class": "owner",
+                                "decision_kind": "operator_request",
+                                "question": question,
                                 "agent_reason": reason[:2000],
                                 "attempts": attempts,
                                 "attempt_count": len(attempts),
+                                "story": failure_classes.owner_story(
+                                    what=summary,
+                                    tried=(
+                                        f"{len(attempts)} troubleshooting attempt(s) ran."
+                                        if attempts
+                                        else ""
+                                    ),
+                                    decide=question,
+                                ),
                             },
                             actor=actor,
                             pause_item=True,
@@ -1257,24 +1688,45 @@ class FactoryAPI:
             )
             return APIResponse(200, {"removed": removed, "blocker_id": blocker_id, "blocked_id": blocked_id})
 
+        # ---- Budget document ----
+        if method == "GET" and path == "/api/budget":
+            report = self.budget_store.report()
+            report["scheduled"] = [
+                task.to_dict() for task in self.db.list_scheduled_tasks()
+            ]
+            return APIResponse(200, report)
+
+        if method == "PUT" and path == "/api/budget":
+            actor = str(data.get("actor") or "operator")
+            payload = {key: value for key, value in data.items() if key != "actor"}
+            if not payload:
+                raise ValueError("body must carry at least one budget key")
+            before = self.budget_store.document()
+            applied = self.budget_store.update(payload, actor=actor)
+            self.db.append_event(
+                "budget",
+                "document",
+                "budget.updated",
+                actor=actor,
+                payload={
+                    "before": before,
+                    "after": applied,
+                    "revision": applied["revision"],
+                },
+            )
+            return APIResponse(200, self.budget_store.report())
+
         # ---- Spend budget ----
         if method == "GET" and path == "/api/spend":
             return APIResponse(200, self.get_spend())
 
-        if method == "POST" and path == "/api/spend/budget":
-            actor = str(data.get("actor") or "operator")
-            payload = {key: value for key, value in data.items() if key != "actor"}
-            before = json.loads(json.dumps(self.spend_store.document()))
-            self.spend_store.update(payload, actor=actor)
-            after = self.spend_store.document()
-            self.db.append_event(
-                "spend",
-                "budget",
-                "spend.budget_updated",
-                actor=actor,
-                payload={"before": before, "after": after},
-            )
-            return APIResponse(200, self.get_spend())
+        if method == "GET" and path == "/api/report/daily":
+            day = daily.parse_day((qs.get("date") or [None])[0])
+            return APIResponse(200, daily.report(self.db, self.budget_store, day))
+
+        if method == "GET" and path == "/api/spend/history":
+            range_name = str((qs.get("range") or ["day"])[0])
+            return APIResponse(200, spend.history(self.db, range_name))
 
         if method == "POST" and path == "/api/spend/backfill":
             actor = str(data.get("actor") or "operator")
@@ -1289,6 +1741,36 @@ class FactoryAPI:
                 payload={"runs": result["runs"], "since": result["since"]},
             )
             return APIResponse(200, result)
+
+        # ---- Per-worker model slots ----
+        if path == "/api/roles" and method == "GET":
+            if self.roles_store is None:
+                return APIResponse(409, {"error": "roles_not_configured"})
+            return APIResponse(200, self.roles_store.report())
+
+        if path == "/api/roles" and method == "PUT":
+            if self.roles_store is None:
+                return APIResponse(409, {"error": "roles_not_configured"})
+            document = data.get("roles")
+            if not isinstance(document, dict):
+                raise ValueError("body must carry a 'roles' object")
+            actor = str(data.get("actor") or "operator")
+            before = self.roles_store.report().get("choices")
+            report = self.roles_store.write(document)
+            self.db.append_event(
+                "roles",
+                "roles",
+                "roles.updated",
+                actor=actor,
+                payload={"before": before, "after": report.get("choices")},
+            )
+            return APIResponse(200, report)
+
+        if path == "/api/roles/refresh" and method == "POST":
+            if self.roles_store is None:
+                return APIResponse(409, {"error": "roles_not_configured"})
+            self.roles_store.refresh_catalog()
+            return APIResponse(200, self.roles_store.report())
 
         # ---- Approval Gates ----
         if path == "/api/gates/autonomy" and method in {"GET", "POST"}:
@@ -1351,17 +1833,19 @@ class FactoryAPI:
                         class_filter=class_filter,
                         active=active,
                         include_resolved=include_resolved,
+                        cache=self.board_gate_cache(),
                     )
                 },
             )
 
-        if method == "POST" and path == "/api/gates/reclassify":
+        if method == "POST" and path == "/api/gates/selfresolve":
             try:
                 max_gates = int(data.get("max_gates", 200))
             except (TypeError, ValueError):
                 max_gates = 200
-            report = gates.reclassify_pending_gates(
+            report = gates.selfresolve_technical_gates(
                 self.db,
+                cfg=self._factory_config,
                 dry_run=bool(data.get("dry_run", True)),
                 actor=str(data.get("actor", "operator")),
                 max_gates=max(0, min(max_gates, 2000)),
@@ -1448,6 +1932,7 @@ class FactoryAPI:
                 "defer",
                 "ship",
                 "retire",
+                "retest",
             }:
                 decision_map = {
                     "approve": GateStatus.APPROVED,
@@ -1459,11 +1944,22 @@ class FactoryAPI:
                 if gate is None:
                     raise NotFoundError(f"gate not found: {gate_id!r}")
                 extra_details: dict[str, Any] | None = None
-                if verb == "approve" and gate.details.get("retest_cap_exhausted"):
+                if verb in {"approve", "retest"} and gate.details.get("retest_cap_exhausted"):
                     raise ConflictError(
                         "retest budget is spent for this item; choose ship or retire explicitly"
                     )
-                if verb in {"ship", "retire"}:
+                if verb == "retest":
+                    # An explicit retest keeps the recommendation the inclusion
+                    # agent recorded; the item requeues for its own assessment.
+                    if gate.gate_type is not GateType.SHIP_OR_RETIRE:
+                        raise ValueError(
+                            "decision 'retest' only applies to ship_or_retire gates"
+                        )
+                    if str(gate.details.get("recommendation") or "").strip().lower() != "retest":
+                        raise ConflictError("gate carries no retest recommendation")
+                    decision = GateStatus.APPROVED
+                    extra_details = {"recommendation": "retest"}
+                elif verb in {"ship", "retire"}:
                     # The operator overrides the inclusion recommendation on the
                     # gate; the runtime then publishes the matching PR.
                     if gate.gate_type is not GateType.SHIP_OR_RETIRE:
@@ -1495,7 +1991,44 @@ class FactoryAPI:
 
         # ---- Fleet, Leases & Fences ----
         if method == "GET" and path == "/api/fleet":
-            return APIResponse(200, self.get_fleet())
+            fleet = self.get_fleet()
+            fleet["gaps"] = [gap.to_dict() for gap in self.db.list_gaps()]
+            fleet["gap_audit_log"] = [
+                entry.to_dict() for entry in self.db.list_gap_audit_log()
+            ]
+            return APIResponse(200, fleet)
+
+        if method == "GET" and path == "/api/recipes":
+            try:
+                entries = fenceworkload.sparkrun_catalog(self.repo_dir)
+            except fenceworkload.CatalogError as exc:
+                return APIResponse(
+                    400, {"error": "catalog-unavailable", "detail": str(exc)}
+                )
+            return APIResponse(200, {"recipes": [entry.to_dict() for entry in entries]})
+
+        if method == "GET" and path == "/api/fences":
+            gaps = self.db.list_gaps()
+            return APIResponse(
+                200,
+                {
+                    "fences": [
+                        self._fence_row(lease, gaps)
+                        for lease in self.db.list_leases(include_released=False)
+                        if lease.purpose is LeasePurpose.FENCE
+                    ]
+                },
+            )
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "fences" and method == "GET":
+            lease = self.db.get_lease(parts[2])
+            if lease is None:
+                raise NotFoundError(f"fence not found: {parts[2]!r}")
+            if lease.purpose is not LeasePurpose.FENCE:
+                raise LeasePolicyError(f"lease {parts[2]!r} is not a fence")
+            return APIResponse(
+                200, {"fence": self._fence_row(lease, self.db.list_gaps())}
+            )
 
         if method == "POST" and path == "/api/fleet/probe":
             if self._fleet_prober is not None:
@@ -1512,6 +2045,7 @@ class FactoryAPI:
             node_cost = data.get("node_cost")
             tp = int(data.get("tp", 1))
             count = int(data.get("count", 1))
+            origin = self._lease_origin(data, headers, holder=holder, node_ids=node_ids)
             if node_ids or node_cost is not None:
                 holder_item_id = data.get("holder_item_id")
                 if self.leases is not None:
@@ -1528,6 +2062,7 @@ class FactoryAPI:
                             str(holder_item_id) if holder_item_id else None
                         ),
                         actor=actor,
+                        origin=origin,
                     )
                 else:
                     reservation = self.db.create_reservation(
@@ -1543,6 +2078,7 @@ class FactoryAPI:
                             str(holder_item_id) if holder_item_id else None
                         ),
                         actor=actor,
+                        origin=origin,
                     )
                 leases = [
                     lease.to_dict()
@@ -1590,11 +2126,39 @@ class FactoryAPI:
 
         if method == "POST" and path == "/api/fences":
             node_ids = [str(n) for n in data.get("node_ids", [])]
-            workload = str(data["workload"])
             reason = str(data["reason"])
             actor = str(data.get("actor", "operator"))
+            recipe = str(data.get("recipe") or "").strip()
+            raw_spec = data.get("workload_spec")
+            workload_spec = dict(raw_spec) if isinstance(raw_spec, dict) else None
+            if recipe:
+                if workload_spec is not None:
+                    raise ValueError("recipe-mixed: send a recipe or a workload_spec, not both")
+                cluster = str(data.get("cluster") or "").strip()
+                if not cluster:
+                    raise ValueError(
+                        "cluster-missing: a recipe fence must name its sparkrun cluster"
+                    )
+                workload_spec = self._recipe_spec(recipe, cluster)
+                workload = workload_spec["name"]
+            else:
+                workload = str(data["workload"])
+            origin = self._lease_origin(data, headers, holder=actor, node_ids=node_ids)
             if self.leases is not None:
-                lease = self.leases.fence(node_ids, workload=workload, reason=reason, actor=actor)
+                result = self.leases.fence(
+                    node_ids,
+                    workload=workload,
+                    reason=reason,
+                    actor=actor,
+                    origin=origin,
+                    workload_spec=workload_spec,
+                )
+                if isinstance(result, Reservation):
+                    # The nodes are busy: the fence waits, it never evicts.
+                    return APIResponse(
+                        201, {"fence": None, "reservation": result.to_dict()}
+                    )
+                lease = result
             else:
                 if not workload.strip():
                     raise ValueError("fence requires a non-empty workload")
@@ -1604,8 +2168,10 @@ class FactoryAPI:
                     node_ids=node_ids,
                     permanent=True,
                     workload=workload,
+                    workload_spec=workload_spec,
                     reason=reason,
                     actor=actor,
+                    origin=origin,
                 )
             return APIResponse(201, {"fence": lease.to_dict()})
 
@@ -1637,6 +2203,109 @@ class FactoryAPI:
                     str(lease_id), actor=actor, reason=reason, forced=force
                 )
             return APIResponse(200, {"fence": lease.to_dict()})
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "fences" and method == "PATCH":
+            fence_id = parts[2]
+            if "node_ids" in data:
+                raise ValueError(
+                    "nodes-changed: a fence edit never moves nodes; release and re-fence"
+                )
+            # Nodes, kind, the workload label and the hold are not here and can
+            # never be changed by an edit.  A recipe moves through the cutover.
+            editable = (
+                "name",
+                "start_command",
+                "stop_command",
+                "gone_check",
+                "healthy_check",
+                # A recipe record's one legal extra: the served port makes the
+                # derived checks ask the endpoint, not `sparkrun status`.
+                "port",
+            )
+            allowed = set(editable) | {"reason", "actor", "recipe", "cluster", "apply"}
+            refused = sorted(set(data) - allowed)
+            if refused:
+                raise ValueError(
+                    "a fence edit changes only its workload name and recorded "
+                    "checks/commands, or records a recipe replacement; "
+                    f"refusing {', '.join(refused)} (nodes, workload kind/label and "
+                    "the hold never change)"
+                )
+            reason = str(data.get("reason") or "").strip()
+            if not reason:
+                raise ValueError("a fence edit requires a non-empty reason")
+            actor = str(data.get("actor") or "operator")
+            recipe = str(data.get("recipe") or "").strip()
+            apply_mode = str(data.get("apply") or "").strip()
+            if recipe or apply_mode:
+                if apply_mode and apply_mode not in ("now", "next_gap"):
+                    raise ValueError(f"apply must be now or next_gap: {apply_mode!r}")
+                if recipe:
+                    spec = self._recipe_spec(recipe, str(data.get("cluster") or ""))
+                    cutover = fenceworkload.pending_cutover(
+                        spec["recipe"],
+                        spec["recipe_revision"],
+                        spec["cluster"],
+                        apply=apply_mode or "next_gap",
+                    )
+                else:
+                    cutover = dict(self.db.get_pending_cutover(fence_id))
+                    if not cutover:
+                        raise ValueError(
+                            "replacement-required: record a recipe before applying it"
+                        )
+                    cutover["apply"] = apply_mode
+                if apply_mode == "now" and self._gap_cutover is None:
+                    raise ValueError(
+                        "cutover-unavailable: this daemon has no gap runner wired"
+                    )
+                # The pending row is durable before anything stops, so a crash
+                # resumes on the next sweep or a retried Now.
+                lease = self.db.set_pending_cutover(
+                    fence_id, cutover, actor=actor, reason=reason
+                )
+                result: dict[str, Any] = {"fence": self._fence_row(lease, self.db.list_gaps())}
+                if apply_mode == "now":
+                    result["cutover"] = self._gap_cutover(fence_id)  # type: ignore[misc]
+                return APIResponse(200, result)
+            edits = {field: data.get(field) for field in editable if field in data}
+            if not edits:
+                raise ValueError(
+                    "a fence edit requires at least one of name, start_command, "
+                    "stop_command, gone_check or healthy_check"
+                )
+            lease = self.db.update_fence_commands(
+                fence_id,
+                reason=reason,
+                actor=actor,
+                **edits,
+            )
+            return APIResponse(200, {"fence": self._fence_row(lease, self.db.list_gaps())})
+
+        if method == "POST" and path == "/api/gaps":
+            # create_gap refuses fail-closed; handle() maps GapValidationError to a
+            # 400 whose detail is the stable reason (e.g. "no-workload").
+            gap = self.db.create_gap(
+                fence_lease_id=str(data.get("fence_lease_id") or ""),
+                start_at=data.get("start_at"),
+                end_at=data.get("end_at"),
+                reason=str(data.get("reason") or ""),
+                creator=str(data.get("creator") or "operator"),
+                weekdays=data.get("weekdays") or (),
+                recur_start=str(data.get("recur_start") or ""),
+                recur_end=str(data.get("recur_end") or ""),
+                timezone=str(data.get("timezone") or ""),
+                recur_until=data.get("recur_until"),
+            )
+            return APIResponse(201, {"gap": gap.to_dict()})
+
+        if method == "DELETE" and len(parts) == 3 and parts[:2] == ["api", "gaps"]:
+            gap = self.db.cancel_gap(
+                parts[2],
+                actor=str(data.get("actor") or "operator"),
+                reason=str(data.get("reason") or "operator cancelled"),
+            )
+            return APIResponse(200, {"gap": gap.to_dict()})
 
         # ---- Receipts & Logs ----
         if method == "GET" and path == "/api/receipts":
@@ -1718,7 +2387,32 @@ class FactoryAPI:
             next_offset = 0
             size = 0
             reset = False
-            path_obj = Path(run.log_path) if run.log_path else None
+            sources = _run_log_sources(run)
+            requested = str(qs.get("source", [""])[0] or "")
+            chosen: dict[str, Any] | None = None
+            if requested:
+                chosen = next((s for s in sources if s["key"] == requested), None)
+                if chosen is None:
+                    raise NotFoundError(f"log source not found: {requested!r}")
+            elif sources:
+                # A live boot's transcript is usually empty; open its boot log.
+                chosen = (
+                    next(
+                        (s for s in sources if s["present"] and s["kind"] == "boot"),
+                        None,
+                    )
+                    or next(
+                        (s for s in sources if s["present"] and s["kind"] == "transcript"),
+                        None,
+                    )
+                    or next((s for s in sources if s["present"]), None)
+                    or sources[0]
+                )
+            if chosen is not None:
+                chosen_path = str(chosen.get("path") or "")
+                path_obj = Path(chosen_path) if chosen_path else None
+            else:
+                path_obj = Path(run.log_path) if run.log_path else None
             try:
                 size = path_obj.stat().st_size if path_obj is not None and path_obj.is_file() else 0
             except OSError:
@@ -1770,6 +2464,12 @@ class FactoryAPI:
                     if line
                 ]
                 log_text = "\n".join(rendered) + ("\n" if rendered else "")
+            if raw_offset is None and offset_value > 0:
+                # A fresh read shows only the file's tail; say the numbers and the artifact.
+                log_text = (
+                    f"[log: last {size - offset_value} of {size} bytes; "
+                    f"full artifact: {path_obj}]\n" + log_text
+                )
             events = _run_events(self.db, run)
             # Preserve insertion order: a reader opening this URL must see the
             # verdict before any event or log body (the generic encoder sorts).
@@ -1782,6 +2482,14 @@ class FactoryAPI:
                 "next_offset": next_offset,
                 "size": size,
                 "reset": reset,
+                "source": str(chosen["key"]) if chosen is not None else "",
+                "sources": [
+                    {field: entry[field] for field in ("key", "label", "kind", "present", "size")}
+                    for entry in sources
+                ],
+                "node": _run_nodes(self.db, run),
+                "truncated": bool(raw_offset is None and offset_value > 0),
+                "artifact": str(path_obj) if path_obj is not None else "",
             }
             return APIResponse(
                 200, json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
@@ -1808,14 +2516,39 @@ class FactoryAPI:
             return APIResponse(200, {"removed": True, "source": record})
 
         if method == "POST" and path == "/api/discovery/run":
-            hint = str(data.get("focus_hint", ""))
-            if self._discovery_trigger is not None:
-                out = self._discovery_trigger(hint)
-                return APIResponse(200, {"ok": True, "result": out})
-            return APIResponse(
-                503,
-                {"error": "discovery_not_configured", "detail": "no Discovery stage handler is registered"},
-            )
+            mode = str(data.get("mode") or "sweep").strip().lower()
+            if mode not in {"sweep", "targeted"}:
+                raise ValueError("mode must be 'sweep' or 'targeted'")
+            context = str(data.get("context") or data.get("focus_hint") or "")
+            if mode == "targeted":
+                if not context.strip():
+                    return APIResponse(
+                        400,
+                        {
+                            "error": "discovery_context_required",
+                            "detail": "a targeted run needs a prompt, URLs, or both",
+                        },
+                    )
+                if len(context) > 4000:
+                    return APIResponse(
+                        400,
+                        {
+                            "error": "discovery_context_too_long",
+                            "detail": f"the request is {len(context)} characters; the cap is 4000",
+                        },
+                    )
+            if self._discovery_trigger is None:
+                return APIResponse(
+                    503,
+                    {"error": "discovery_not_configured", "detail": "no Discovery stage handler is registered"},
+                )
+            try:
+                out = self._discovery_trigger(context=context, mode=mode)
+            except ConflictError as exc:
+                return APIResponse(
+                    409, {"error": "discovery_running", "detail": str(exc)}
+                )
+            return APIResponse(200, {"ok": True, "result": out})
 
         if method == "POST" and path in ("/api/scheduler/pause", "/api/scheduler/resume"):
             if self.scheduler is None:
@@ -1896,6 +2629,7 @@ class FactoryAPI:
                 200,
                 {
                     "tasks": [t.to_dict() for t in self.db.list_scheduled_tasks()],
+                    "time_zone": self.time_zone,
                     "deploy": fence.to_dict() if fence.pending else None,
                 },
             )
@@ -1915,12 +2649,74 @@ class FactoryAPI:
             return APIResponse(200, {"task": updated.to_dict()})
 
         if method == "POST" and path == "/api/scheduled-tasks/update":
+            from zoneinfo import ZoneInfo
+
+            from autofactory import schedules as schedule_store
+            from autofactory.scheduled import TASK_SPECS, next_due
+
             name = str(data.get("name") or "").strip()
+            task = self.db.get_scheduled_task(name)
+            if task is None:
+                raise NotFoundError(f"scheduled task not found: {name!r}")
+            if not any(key in data for key in ("enabled", "interval_s", "at_hour")):
+                raise ValueError("body must carry enabled, interval_s or at_hour")
             enabled = data.get("enabled")
-            if not isinstance(enabled, bool):
-                raise ValueError("body must carry 'enabled' as true or false")
-            updated = self.db.set_scheduled_task_enabled(
-                name, enabled=enabled, actor=str(data.get("actor") or "operator")
+            if "enabled" in data and not isinstance(enabled, bool):
+                raise ValueError("'enabled' must be true or false")
+            interval_s = data.get("interval_s")
+            if "interval_s" in data and (
+                isinstance(interval_s, bool)
+                or not isinstance(interval_s, int)
+                or int(interval_s) < 60
+            ):
+                raise ValueError("'interval_s' must be an integer of at least 60")
+            at_hour = data.get("at_hour")
+            if "at_hour" in data:
+                try:
+                    at_hour = schedule_store.parse_hour(at_hour)
+                except schedule_store.ScheduleError as exc:
+                    raise ValueError(str(exc)) from exc
+            if interval_s is not None and at_hour is not None:
+                raise ValueError("choose interval_s or at_hour, not both")
+            if self.schedules_dir is None:
+                raise ConflictError(
+                    "this API instance has no config directory to persist schedules.toml"
+                )
+            actor = str(data.get("actor") or "operator")
+            try:
+                document = schedule_store.write_schedule(
+                    schedule_store.schedules_path(self.schedules_dir),
+                    name,
+                    schedule_store.TaskSchedule(
+                        enabled=enabled, interval_s=interval_s, at_hour=at_hour
+                    ),
+                    db=self.db,
+                    actor=actor,
+                    known=TASK_SPECS,
+                )
+            except schedule_store.ScheduleError as exc:
+                raise ValueError(str(exc)) from exc
+            merged = document[name]
+            resolved_enabled = task.enabled if merged.enabled is None else merged.enabled
+            resolved_interval = (
+                task.interval_s if merged.interval_s is None else merged.interval_s
+            )
+            resolved_hour = merged.at_hour or ""
+            next_run = float(task.next_run_at)
+            if resolved_hour and (
+                str(task.at_hour or "") != resolved_hour
+                or (resolved_enabled and not task.enabled)
+            ):
+                next_run = next_due(
+                    resolved_hour, resolved_interval, time.time(), ZoneInfo(self.time_zone)
+                )
+            updated = self.db.apply_scheduled_schedule(
+                name,
+                enabled=resolved_enabled,
+                interval_s=resolved_interval,
+                at_hour=resolved_hour,
+                next_run_at=next_run,
+                actor=actor,
             )
             return APIResponse(200, {"task": updated.to_dict()})
 
@@ -2019,6 +2815,7 @@ class FactoryAPI:
         # ---- PRs & Export ----
         if method == "GET" and path == "/api/prs":
             items = self.db.list_items()
+            queue_states = merge_queue_states(self.db)
             merge_jobs: dict[int, dict[str, Any]] = {}
             for job in items:
                 if job.kind is not ItemKind.MERGE_PR:
@@ -2065,6 +2862,9 @@ class FactoryAPI:
                     else:
                         no_pr_reason = "no repository change; the receipt is the evidence"
                 number = int(_pr_number(it.pr_url) or 0)
+                queue = dict(queue_states.get(number) or {})
+                if queue and str(cached.get("pr_state") or "").upper() == "MERGED":
+                    queue["state"] = "merged"
                 prs.append(
                     {
                         "item_id": it.id,
@@ -2078,6 +2878,7 @@ class FactoryAPI:
                         "changed_files": changed_files,
                         "no_pr_reason": no_pr_reason,
                         "merge": merge_jobs.get(number, {}),
+                        "queue": queue,
                         # Cached by the inclusion stage's gh pr view; never fetched here.
                         "pr_title": str(cached.get("pr_title") or ""),
                         "pr_state": str(cached.get("pr_state") or ""),
@@ -2111,7 +2912,7 @@ class FactoryAPI:
                 return APIResponse(
                     503, {"error": "pull_request_list_error", "detail": str(exc)}
                 )
-            lane_cap = int(getattr(self.scheduler, "_merge_lane_cap", 1))
+            lane_cap = self.scheduler.limits_report()["merge_lane_cap"]
             report = reconcile_open_pull_requests(
                 self.db,
                 views=views,
@@ -2119,6 +2920,12 @@ class FactoryAPI:
                 repo_dir=self.repo_dir,
                 gh_bin=os.environ.get("AUTOFACTORY_GH_BIN", "gh"),
                 dry_run=dry_run,
+                merge_queue_fill=bool(
+                    getattr(self.scheduler, "_merge_queue_fill", True)
+                ),
+                merge_queue_depth=int(
+                    getattr(self.scheduler, "_merge_queue_depth", 20)
+                ),
             )
             return APIResponse(200, report)
 
@@ -2202,18 +3009,60 @@ class FactoryAPI:
 
         return APIResponse(404, {"error": "not_found", "detail": f"unknown endpoint {method} {path}"})
 
-    def get_status(self) -> dict[str, Any]:
-        items = self.db.list_items()
+    def get_status(self, *, fresh: bool = False) -> dict[str, Any]:
         stage_counts: dict[str, int] = {}
         status_counts: dict[str, int] = {}
         track_counts: dict[str, int] = {t.value: 0 for t in Track}
-        for it in items:
-            stage_counts[it.stage.value] = stage_counts.get(it.stage.value, 0) + 1
-            status_counts[it.status.value] = status_counts.get(it.status.value, 0) + 1
-            track_counts[it.track.value] += 1
+        total_items = 0
+        support_inflight = 0
+        for row in self.db.item_rollup():
+            n = int(row["n"])
+            stage_counts[row["stage"]] = stage_counts.get(row["stage"], 0) + n
+            status_counts[row["status"]] = status_counts.get(row["status"], 0) + n
+            track_counts[row["track"]] = track_counts.get(row["track"], 0) + n
+            total_items += n
+            if row["track"] == Track.SUPPORT.value and row["status"] == ItemStatus.RUNNING.value:
+                support_inflight += n
         pending_gates = self.db.list_gates(status=GateStatus.PENDING)
-        active_leases = self.db.list_active_leases()
-        health_snap = self.get_health()
+        deferred_gates = self.db.list_gates(status=GateStatus.DEFERRED)
+        open_gates = [*pending_gates, *deferred_gates]
+        # Resolve only the ids the dead-gate filter reads: each open gate's own
+        # item and its delegated support holder, never the full item list.
+        by_id = self.db.get_items_by_id(
+            [gate.item_id for gate in open_gates]
+            + [gates.support_item_id(gate) for gate in open_gates]
+        )
+
+        def dead(gate: Any) -> bool:
+            """A pending gate whose item or support holder is already retired."""
+            item = by_id.get(gate.item_id)
+            if item is not None and (
+                item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED
+            ):
+                return True
+            holder_id = gates.support_item_id(gate)
+            if not holder_id:
+                return False
+            holder = by_id.get(holder_id)
+            return holder is None or (
+                holder.stage is Stage.RETIRED or holder.status is ItemStatus.RETIRED
+            )
+
+        placeholder_buckets = gates.placement_buckets(
+            [
+                item.to_dict()
+                for item in self.db.list_items(status=ItemStatus.AWAITING_APPROVAL)
+            ],
+            [gate.to_dict() for gate in open_gates if not dead(gate)],
+        )
+        gate_count = (
+            len(placeholder_buckets["waiting"])
+            + len(placeholder_buckets["handled"])
+            + len(placeholder_buckets["repair"])
+        )
+        support_count = len(placeholder_buckets["technical"])
+        health_snap = self.get_health(fresh=fresh)
+        lease_count, fence_count = self.db.lease_counts()
         return {
             "generated_at": utc_now_iso(),
             "version": __version__,
@@ -2226,6 +3075,9 @@ class FactoryAPI:
                 ),
             },
             "deploy": health_snap.get("deploy"),
+            "update_pending": (
+                health_snap.get("update_pending") or self._update_pending().to_dict()
+            ),
             "pipeline_ready": self.scheduler.pipeline_ready if self.scheduler is not None else False,
             "missing_stage_handlers": (
                 list(self.scheduler.missing_stage_handlers) if self.scheduler is not None else [
@@ -2235,25 +3087,38 @@ class FactoryAPI:
             "support_dispatch": bool(
                 self.scheduler.support_dispatch if self.scheduler is not None else False
             ),
+            # The re-pin promotion policy in force: each ceiling (null when it is
+            # budget-driven), where it came from, and the operator budget's
+            # remaining money, which is what actually stops promotion.
+            "repin_limits": (
+                self.scheduler.repin_limits.effective(
+                    self.scheduler.budget_state().get("remaining_usd")
+                )
+                if self.scheduler is not None
+                else {}
+            ),
             "missing_support_handlers": (
                 list(self.scheduler.missing_support_handlers)
                 if self.scheduler is not None
                 else []
             ),
-            "support_inflight": sum(
-                1
-                for item in items
-                if item.track is Track.SUPPORT and item.status is ItemStatus.RUNNING
-            ),
+            "support_inflight": support_inflight,
             "discovery_ready": self._discovery_trigger is not None,
-            "total_items": len(items),
-            "shipped_recent": len(self.db.list_shipped()),
+            "review_ready": self._review_trigger is not None,
+            # False on a fresh install: every step runs on its shipped ceiling,
+            # which is finite, so the board can say so instead of implying "unlimited".
+            "budgets_configured": self.budgets_configured,
+            "total_items": total_items,
+            "gate_count": gate_count,
+            "discovery_count": stage_counts.get("discovery", 0),
+            "support_count": support_count,
+            "shipped_recent": self.db.count_shipped(),
             "by_stage": stage_counts,
             "by_status": status_counts,
             "by_track": track_counts,
-            "pending_gates": len(pending_gates),
-            "active_leases": len(active_leases),
-            "active_fences": sum(1 for le in active_leases if le.permanent),
+            "pending_gates": self.db.count_gates(status=GateStatus.PENDING),
+            "active_leases": lease_count,
+            "active_fences": fence_count,
             "open_fds": open_fd_count(),
             "fd_soft_limit": fd_soft_limit(),
             "health": {
@@ -2263,36 +3128,36 @@ class FactoryAPI:
                 "stalled_runs": len(health_snap["stalled_runs"]),
                 "silent_runs": len(health_snap["silent_runs"]),
                 "starved_items": len(health_snap["starved_items"]),
+                "not_yet_admitted_items": len(health_snap["not_yet_admitted_items"]),
                 "parked_items": len(health_snap["parked_items"]),
                 "reservations": health_snap["reservations"],
                 "blocking": health_snap["blocking"],
                 "stuck_gates": len(health_snap["stuck_gates"]),
                 "support_queue_depth": health_snap["queue"]["support_depth"],
                 "queue_depth_alert": health_snap["queue"]["depth_alert"],
+                # Stamped by the cached provider; absent on a bare router.
+                "computed_at": health_snap.get("computed_at"),
+                "cache_age_s": health_snap.get("cache_age_s"),
             },
         }
 
     def get_spend(self) -> dict[str, Any]:
-        """The live spend budget: measured window spend, limits, graph, and settings."""
-        report = spend.spend_report(self.db, self.spend_store)
-        document_default = spend.item_default_budget(self.spend_store.document())
-        report["item_default_budget"] = {
-            **(document_default or dict(self.db.item_budget_defaults)),
-            "configured": document_default is not None,
-        }
-        return report
+        """The live spend window: measured spend, limits and the one document's graph."""
+        return spend.spend_report(self.db, self.budget_store)
 
     def _budget_stopped(self) -> bool:
         try:
-            state = spend.budget_state(self.db, self.spend_store.document())
+            state = spend.budget_state(self.db, self.budget_store.document())
         except Exception:  # noqa: BLE001 - health must never fail on the budget
             return False
         return state["status"] == "stop"
 
-    def get_health(self) -> dict[str, Any]:
+    def get_health(self, *, fresh: bool = False) -> dict[str, Any]:
         """Stalled runs, starved items, stuck gates, the worktree state, and supervisor actions."""
         if self._health_provider is not None:
-            snap = dict(self._health_provider())
+            snap = dict(
+                self._health_provider(fresh=fresh) if fresh else self._health_provider()
+            )
         else:
             cfg = SchedulerConfig()
             snap = health.snapshot(
@@ -2310,6 +3175,7 @@ class FactoryAPI:
                 deploy_fence=(
                     self.scheduler.deploy_fence() if self.scheduler is not None else None
                 ),
+                update_pending=self._update_pending().to_dict(),
                 skip_reasons=(
                     self.scheduler.skip_reasons if self.scheduler is not None else None
                 ),
@@ -2327,8 +3193,39 @@ class FactoryAPI:
 
     def get_fleet(self) -> dict[str, Any]:
         nodes = [n.to_dict() for n in self.db.list_nodes()]
-        leases = [le.to_dict() for le in self.db.list_active_leases()]
-        reservations = [res.to_dict() for res in self.db.list_reservations()]
+        gaps = self.db.list_gaps()
+        leases = [
+            self._fence_row(le, gaps) if le.purpose is LeasePurpose.FENCE else le.to_dict()
+            for le in self.db.list_active_leases()
+        ]
+        now = time.time()
+        if self.leases is not None:
+            pending = self.leases.pending_reservations(now=now)
+            blocking = {
+                reservation.id: self.leases.blocking_nodes(reservation)
+                for reservation in pending
+            }
+        else:
+            # No manager wired (bare router): expire-only view, still ranked.
+            pending = sorted(
+                (
+                    reservation
+                    for reservation in self.db.list_reservations()
+                    if reservation.fence or reservation.expires_at > now
+                ),
+                key=reservation_priority,
+            )
+            blocking = {reservation.id: [] for reservation in pending}
+        positions = {reservation.id: index + 1 for index, reservation in enumerate(pending)}
+        reservations = []
+        for reservation in sorted(
+            self.db.list_reservations(),
+            key=lambda row: positions.get(row.id, len(positions) + 1),
+        ):
+            row = reservation.to_dict()
+            row["position"] = positions.get(reservation.id, 0)
+            row["blocking_nodes"] = blocking.get(reservation.id, [])
+            reservations.append(row)
         audit = [a.to_dict() for a in self.db.list_fence_audit_log()[-50:]]
         return {
             "nodes": nodes,
@@ -2377,7 +3274,7 @@ class FactoryAPI:
             return "Ready to ship."
         return "Queued for the next free slot."
 
-    def get_graph(self) -> dict[str, Any]:
+    def _build_graph(self) -> dict[str, Any]:
         items = self.db.list_items()
         by_id = {it.id: it for it in items}
         active_leases = self.db.list_active_leases()
@@ -2466,6 +3363,7 @@ class FactoryAPI:
                     if hold:
                         holds[it.id] = hold
 
+        ceilings = {it.id: estimates.item_budget(it) for it in live_items}
         nodes = []
         for it in live_items:
             w = compute_item_weight(self.db, it, items_by_id=by_id)
@@ -2521,6 +3419,8 @@ class FactoryAPI:
                     "target_lane": it.target_lane,
                     "priority_tier": it.priority_tier,
                     "estimate_h": it.estimate_h,
+                    "allowed_h": ceilings[it.id]["allowed_h"],
+                    "budget_usd": ceilings[it.id]["allowed_usd"],
                     "weight": round(w.weight, 3),
                     "node_cost": it.node_cost,
                     "retry_count": it.retry_count,
@@ -2608,6 +3508,14 @@ class FactoryAPI:
             if it.id in leaves
         )
         nodes, edges, unreachable = dag.place(nodes, edges)
+        nodes.sort(key=lambda node: str(node.get("id") or ""))
+        edges.sort(
+            key=lambda edge: (
+                str(edge.get("blocker_id") or ""),
+                str(edge.get("blocked_id") or ""),
+                str(edge.get("kind") or ""),
+            )
+        )
         return {
             "machines": machines,
             "nodes": nodes,
@@ -2616,6 +3524,85 @@ class FactoryAPI:
             "omitted_terminal": len(items) - len(live_items),
             "unreachable": unreachable,
         }
+
+    def board_gate_cache(self) -> dict[str, dict[str, Any]]:
+        """Published unscoped gate payloads keyed by id; empty on a cold cache."""
+        snap = self._board_snap
+        return snap["gates"] if snap is not None else {}
+
+    def board_snapshot_cached(self) -> dict[str, Any]:
+        """The published board snapshot; a cold cache builds the graph once."""
+        snap = self._board_snap
+        if snap is not None:
+            return snap
+        graph = self._build_graph()
+        with self._board_lock:
+            if self._board_snap is None:
+                self._board_snap = {"graph": graph, "gates": {}}
+            return self._board_snap
+
+    def board_page_cached(self) -> dict[str, Any] | None:
+        """Tick-published status/spend for the board chrome; None on a cold cache.
+
+        The returned payload is the published snapshot: callers read it and
+        never mutate it.
+        """
+        snap = self._board_snap
+        if snap is None or "status" not in snap:
+            return None
+        page = {"status": snap["status"]}
+        if "spend" in snap:
+            page["spend"] = snap["spend"]
+        return page
+
+    def refresh_board_snapshot(self) -> dict[str, Any]:
+        """Rebuild the graph, gates and board chrome, then publish them.
+
+        Called from the scheduler tick (off the request thread) and explicitly
+        by tests; a request never rebuilds an already-published snapshot.
+        """
+        graph = self._build_graph()
+        gates = {
+            payload["id"]: payload
+            for payload in self._filter_gates(
+                self.db.list_gates(),
+                class_filter=None,
+                active=False,
+                include_resolved=True,
+                cache={},
+            )
+        }
+        # The board chrome reads these on every render; build them with the rest
+        # of the snapshot so the request path stays a dict read. A failure keeps
+        # the graph published (the view falls back to the live route).
+        page: dict[str, Any] = {}
+        try:
+            page["status"] = self.get_status()
+        except Exception:  # noqa: BLE001 - a derived cache must not drop the graph
+            logging.getLogger(__name__).exception("board status snapshot failed")
+        try:
+            page["spend"] = self.get_spend()
+        except Exception:  # noqa: BLE001 - a daemon without spend keeps the graph
+            logging.getLogger(__name__).exception("board spend snapshot failed")
+        snap = {"graph": graph, "gates": gates, **page}
+        with self._board_lock:
+            self._board_snap = snap
+        return snap
+
+    def invalidate_board_snapshot(self) -> None:
+        """Drop the published snapshot; the next read or tick rebuilds it.
+
+        Production reads never take this path (writes refresh and the tick
+        republishes); tests that seed the DB behind the API use it to keep one
+        test from observing another test's rows.
+        """
+        with self._board_lock:
+            self._board_snap = None
+
+    def get_graph(self) -> dict[str, Any]:
+        # Serve the published graph as-is: the board view decorates copies of its
+        # nodes, and every other caller only reads or serializes it.
+        return self.board_snapshot_cached()["graph"]
 
     def export_json(self) -> dict[str, Any]:
         return {

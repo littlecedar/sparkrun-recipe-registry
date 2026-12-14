@@ -177,9 +177,14 @@ def uv_tolerance_findings(text):
         findings.append("no setup-uv step")
     elif "id: uv" not in uv[0] or "continue-on-error: true" not in uv[0]:
         findings.append("setup-uv is required, not tolerated")
-    sync = [b for b in step_blocks(text) if "uv sync --frozen" in b]
-    if not sync or "steps.uv.outcome == 'success'" not in sync[0]:
-        findings.append("uv sync is not gated on the uv step")
+    # `uv run` syncs the project itself, so a standalone `uv sync` is no longer
+    # required; what must hold is that every step calling uv degrades with it.
+    for block in step_blocks(text):
+        # Comments carry prose about uv (`uv run` cost, `uv sync` above); only code counts.
+        code = "\n".join(ln for ln in block.splitlines() if not ln.lstrip().startswith("#"))
+        if re.search(r"\buv (sync|run|tool|pip)\b", code) \
+                and "steps.uv.outcome" not in block:
+            findings.append("a uv step is not gated on the uv step")
     if text.count('PY="python3"') < 2:
         findings.append("a py_compile step assumes uv")
     return findings
@@ -525,7 +530,11 @@ class Gate(unittest.TestCase):
         self.assertNotIn("tools/check-pr-body.py", self.text)
 
     def test_sync_failure_falls_back_to_the_runner_python(self):
-        blocks = [b for b in step_blocks(self.text) if "uv sync --frozen" in b]
+        # The one surviving `uv sync` is the autofactory project; the repo and syntax
+        # jobs dropped theirs because `uv run` performs it.
+        blocks = [b for b in step_blocks(self.text)
+                  if any("uv sync" in ln for ln in b.splitlines()
+                         if not ln.lstrip().startswith("#"))]
         self.assertTrue(blocks, "no uv sync step")
         self.assertIn("continue-on-error: true", blocks[0])
         self.assertIn('PY="python3"', self.text)
@@ -554,7 +563,7 @@ class Gate(unittest.TestCase):
         self.assertNotIn("if: needs.select", guards, "the repo-wide guards must always run")
 
     def test_the_shard_counts_match_the_declared_matrices(self):
-        for bundle, count in (("repo", 8), ("autofactory", 4), ("validate", 6)):
+        for bundle, count in (("repo", 16), ("autofactory", 8), ("validate", 6)):
             block = job_block(self.text, bundle)
             shards = re.search(r"shard: \[([0-9, ]+)\]", block)
             self.assertIsNotNone(shards, f"{bundle}: no shard matrix")
@@ -628,6 +637,13 @@ class Filter(unittest.TestCase):
         flags = self.run_filter(["plugins/aneda_runtime.py"])
         self.assertEqual((flags["repo"], flags["validate"], flags["syntax"]),
                          ("true", "true", "true"))
+
+    def test_the_plugin_manifest_selects_repo(self):
+        # plugin.toml is the managed-install manifest; tests/test_plugin_manifest.py
+        # guards it, so a root-only edit must still run the repo bundle.
+        self.assertEqual(self.run_filter(["plugin.toml"]),
+                         {"repo": "true", "autofactory": "false",
+                          "validate": "false", "syntax": "false"})
 
     def test_the_filter_never_pipes_into_grep_q(self):
         # merge-group run 48464237905: 1194 paths through `printf | grep -q` under
@@ -811,13 +827,15 @@ class RefreshSweep(unittest.TestCase):
             report.write_text(json.dumps({
                 "generated_at": "2026-10-22T06:09:42Z", "exit_code": 1, "gated": [{}] * 12,
                 "totals": {"recipes": 52, "model_pins": 59, "container_pins": 52,
-                           "build_inputs": 13, "accepted": 8},
+                           "build_inputs": 13, "accepted": 8, "report_only": 0},
             }), encoding="utf-8")
             out = subprocess.run([sys.executable, "-B", str(MARKER_SCRIPT), str(report)],
                                  capture_output=True, text=True)
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertTrue(out.stdout.startswith("pin-drift: 12 rows (8 accepted) | exit 1 |"),
-                            out.stdout)
+            self.assertTrue(
+                out.stdout.startswith("pin-drift: 12 gating rows (8 accepted, 0 report-only) | exit 1 |"),
+                out.stdout,
+            )
             # An unreadable report must still be a marker, not a failed step.
             broken = subprocess.run([sys.executable, "-B", str(MARKER_SCRIPT),
                                      str(Path(tmp) / "absent.json")],

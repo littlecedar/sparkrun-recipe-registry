@@ -235,6 +235,19 @@ class LogDaemonTests(unittest.TestCase):
             self.assertTrue(source_seen)
         self.assertTrue((self.root / "logs" / "arm.log").is_file())
 
+    def test_leg_suffixed_run_id_is_accepted(self) -> None:
+        # The executor namespaces an ABBA leg channel as f"{stage_run_id}-{label}".
+        info = self._post(
+            "/channels",
+            {
+                "run_id": "run-b254c4b57c33-a1",
+                "remote_stage_dir": f"{self.fleet.cluster.remote_stage_dir.rstrip('/')}/run-b254c4b57c33",
+                "node_ids": ["node-31"],
+            },
+        )
+        self.assertTrue(info["key"])
+        self.assertEqual(self.daemon.channels[info["channel"]].run_id, "run-b254c4b57c33-a1")
+
     def test_wrong_key_and_query_key_are_refused(self) -> None:
         info = self._post("/channels", {"job_id": "abc123"})
         with self.assertRaises(PermissionError):
@@ -404,6 +417,7 @@ class HeartbeatTransport(StreamTransport):
         super().__init__(fleet, help_text)
         self.status = status
         self.serve = serve
+        self.io: int | None = None
         self.head_commands: list[str] = []
 
     def run_head(self, command, *, timeout=60.0, stdin_text=None):
@@ -416,7 +430,10 @@ class HeartbeatTransport(StreamTransport):
 
     def run(self, node, command, *, timeout=30.0, stdin_text=None):
         if "sparkrun_serve.pid" in command:
-            return SSHResult("host", command, 0, f"{self.serve}\n", "")
+            body = f"{self.serve}\n"
+            if self.io is not None:
+                body += f"rchar: {self.io}\nwchar: {self.io}\n"
+            return SSHResult("host", command, 0, body, "")
         return super().run(node, command, timeout=timeout, stdin_text=stdin_text)
 
     def stream_lines(self, node, command, *, timeout_s=None, idle_timeout_s=300.0):
@@ -561,6 +578,40 @@ class RunLogHeartbeatTests(unittest.TestCase):
         self.assertIn("held by pid", detail)
         path.write_text(json.dumps({"host": "x", "pid": 999999, "boot_id": "stale", "starttime": "0"}))
         self.assertTrue(claim_run_log(path)[0])
+
+    def test_heartbeat_carries_the_serve_io_counters_for_the_stall_rule(self) -> None:
+        # A container-up rank must record the cumulative io totals the watch
+        # ladder diffs across two frames; an unreadable pair stays null.
+        self.transport.status = status_report(
+            containers=[
+                {"host": "198.51.100.31", "workload_id": "abc123", "status": "up"}
+            ]
+        )
+        self.transport.io = 7
+        # Hold the attached job stream open so the channel keeps probing ranks.
+        self.transport.job_gate = threading.Event()
+        receipt = self.root / "receipt"
+        # The real shape: a boot channel with its rank nodes, then the served task
+        # id attached to the same channel once sparkrun reports it.
+        self._boot(receipt / "run.log")
+        self._post({"run_id": "run-abc", "job_id": "abc123"})
+        heartbeat = receipt / "run.heartbeat.jsonl"
+        frames = self._await(
+            lambda: [f for f in self._frames(heartbeat) if f["ctr"] == "up"] or None
+        )
+        rank = frames[-1]["nodes"]["node-31"]
+        self.assertEqual(rank["serve"], "alive")
+        self.assertEqual(rank["io"], [7, 7])
+        # A probe that cannot read io is null evidence, never a fabricated counter.
+        self.transport.io = None
+        nulled = self._await(
+            lambda: [
+                f for f in self._frames(heartbeat)
+                if f["ctr"] == "up" and f["nodes"]["node-31"]["io"] is None
+            ]
+            or None
+        )
+        self.assertIsNone(nulled[-1]["nodes"]["node-31"]["io"])
 
     def test_node_down_comes_from_the_fleet_probe_not_our_tailer(self) -> None:
         # The fleet can reach the node and sees it idle: our stream error alone must not read as down.

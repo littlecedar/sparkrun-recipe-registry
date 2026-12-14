@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: gradium/phonon-31m-en
-model_revision: 92741c5b07d085ff840e26fea8ce43110b87852f
+model_revision: 0a1604157a6c659480e779361a61f809451d0d49
 container: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 # sparkrun has no runtime family for a third-party Python server: `runtime: vllm` is the
 # launcher/distribution contract this command satisfies (the kokoro/kai/sol precedent).

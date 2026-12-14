@@ -48,6 +48,15 @@ defaults:
 # EP4, not TP4: the 768-wide expert intermediate shards to 192 under TP4, which
 # the blockwise FP8 loader refuses (block_n 128). No `--speculative-algorithm
 # NEXTN`: the pinned tree drafts it as a duplicate VL model (see `description`).
+# The override supplies the four image/video token ids that `bailing_mrope.py`
+# reads from `hf_config.text_config` before its no-image early return: this
+# checkpoint keeps them only at the top level of `config.json`, so a text-only
+# warmup dies with `AttributeError: ... image_patch_token`. Values are the
+# siblings' (Ling-3.0-flash-VL) and match this checkpoint's top-level
+# `image_token_id`/`vision_start_token_id`/`video_start_token_id`; the nested
+# dict merges into the existing `BailingHybridConfig` (sglang
+# `utils/hf_transformers/config.py:324`), which is why it must be a literal
+# command line and not a `defaults:` key.
 command: >
   sglang serve
   --model-path {model}
@@ -66,6 +75,7 @@ command: >
   --tool-call-parser ling3
   --enable-metrics
   --enable-cache-report
+  --json-model-override-args '{"text_config": {"image_patch_token": 157157, "video_patch_token": 156909, "image_start_token": 157158, "video_start_token": 157160}}'
 
 readiness:
   inference: true

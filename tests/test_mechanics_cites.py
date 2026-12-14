@@ -20,6 +20,7 @@ not installed (CI installs it opportunistically, so an absent package is not a f
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import shutil
 import unittest
@@ -92,6 +93,11 @@ class MechanicsCites(unittest.TestCase):
     def setUp(self) -> None:
         root = package_root()
         if root is None:
+            # The gate installs sparkrun in this shard and says so; a skip there would
+            # read as a pass while the cites went unchecked.
+            if os.environ.get("SPARKRUN_REQUIRED") == "true":
+                self.fail("SPARKRUN_REQUIRED is set for this shard but sparkrun is not "
+                          "installed; the tool install is broken or skipped")
             self.skipTest("sparkrun is not installed; its package tree cannot be read")
         self.root = root
         self.text = DOC.read_text(encoding="utf-8")

@@ -20,6 +20,9 @@ and any `instruction` the operator gave.
 - Tier 3: return `ask_owner` with a real boundary, or `escalation` with the
   concrete recommendation. The factory never re-runs a tier-3 gate as another
   planning turn.
+- `support.operator_instruction` (or the input's `instruction`) is the first
+  instruction your turn follows. A technical failure is self-repaired by the
+  factory; only a real authority boundary reaches the owner.
 
 ## Routine maintenance: do it yourself
 
@@ -59,6 +62,13 @@ An `ask_owner` must carry:
 
 The card opens immediately and the item waits for the owner; do not plan another
 turn instead.
+
+## Merge-repair batches
+
+When the item carries `merge_fix_batch`, the card repairs every named PR of one
+mechanical failure class. Plan all members together: name the class, each PR's
+check, and the acceptance that every member ends fixed-and-pushed or dropped
+with a reason. The authoring turn does one commit and push per member branch.
 
 ## Rules
 

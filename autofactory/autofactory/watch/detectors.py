@@ -11,7 +11,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
+import re
 from typing import Any
+
+from autofactory.roles import GLOBAL_ONLY, ROLE_TRACKS
 
 TERMINAL_STAGES = frozenset({"done", "retired"})
 ACTIVE_STATUSES = frozenset({"queued", "running", "troubleshooting", "blocked"})
@@ -20,9 +23,23 @@ STALLED_ITEM_S = 20 * 60.0
 LOOP_WINDOW_S = 6 * 3600.0
 LOOP_ENTRIES = 3
 REPEAT_FAILURES = 3
+# The retry budget an item may spend before a repeated defect becomes a finding.
+MAX_RETRIES = 3
+LOOP_DEFECT_STATUSES = frozenset(
+    {"queued", "running", "troubleshooting", "awaiting_approval"}
+)
 DEPLOY_DRIFT_S = 30 * 60.0
 DEPLOY_DRAIN_BOUND_S = 30 * 60.0
 AGED_GATE_S = 24 * 3600.0
+# A teardown that leaves survivors is expected to settle within the normal stop
+# window (sparkrun stop 120 s + bounded reap); past it the node is held blind.
+DIRTY_TEARDOWN_GRACE_S = 300.0
+# A deploy writes its in-progress marker within this window of the pause it
+# describes; a marker outside it belongs to a different (stale) window.
+DEPLOY_FENCE_MATCH_S = 120.0
+_CONTAINER_TASK_RE = re.compile(
+    r"^sparkrun_(?P<task>[A-Za-z0-9][A-Za-z0-9_.-]*)_(?:solo|node_\d+)$"
+)
 # Log evidence (watch/logs.py): the recurrence window the board's loop rule uses,
 # and the thresholds the three log rules climb.
 LOG_WINDOW_S = 6 * 3600.0
@@ -33,7 +50,17 @@ LOG_DAEMON_CRITICAL_COUNT = 20
 LOG_SOURCE_STALE_S = 2 * 3600.0
 # A class that means the run is already gone, not merely noisy.
 CRITICAL_LOG_CLASSES = frozenset(
-    {"OOMKill", "Segmentation fault", "CUDA error", "OutOfMemoryError"}
+    {
+        "OOMKill",
+        "Segmentation fault",
+        "CUDA error",
+        "OutOfMemoryError",
+        # The Aneda vocabulary: each names a process that has already exited.
+        "WatchdogAbort",
+        "LauncherRefusal",
+        "ServeExited",
+        "EngineStart",
+    }
 )
 
 
@@ -152,7 +179,7 @@ def stalled_item(snapshot: dict[str, Any]) -> list[Finding]:
 
 
 def dead_run(snapshot: dict[str, Any]) -> list[Finding]:
-    """A run the evidence ladder concluded is dead; quiet and unresolvable differ."""
+    """A run the evidence ladder concluded is dead or stalled; quiet differs."""
     out: list[Finding] = []
     evidence = snapshot.get("run_evidence") or {}
     for run in _open_runs(snapshot):
@@ -161,13 +188,13 @@ def dead_run(snapshot: dict[str, Any]) -> list[Finding]:
             continue
         verdict = str(proof.get("verdict") or "")
         subject = f"run:{run.get('id')}"
-        if verdict == "dead":
+        if verdict in {"dead", "stalled"}:
             out.append(
                 Finding(
                     "dead_run",
                     "critical",
                     subject,
-                    f"dead|{proof.get('task_id') or ''}",
+                    f"{verdict}|{proof.get('task_id') or ''}",
                     dict(proof),
                 )
             )
@@ -180,6 +207,18 @@ def dead_run(snapshot: dict[str, Any]) -> list[Finding]:
                     f"quiet|{proof.get('task_id') or ''}",
                     dict(proof),
                     state="quiet",
+                )
+            )
+        elif verdict == "never_appeared":
+            # Past the boot grace with no sighting: a warning an operator reads,
+            # never a critical (and so never a repair).
+            out.append(
+                Finding(
+                    "dead_run",
+                    "warn",
+                    subject,
+                    f"never_appeared|{proof.get('task_id') or ''}",
+                    dict(proof),
                 )
             )
         elif verdict == "unresolvable":
@@ -296,6 +335,104 @@ def loop(snapshot: dict[str, Any]) -> list[Finding]:
     return out
 
 
+def _delegated_support_id(gate: dict[str, Any]) -> str:
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    handling = details.get("agent_handling")
+    if not isinstance(handling, dict):
+        return ""
+    return str(handling.get("support_item_id") or "")
+
+
+def _repin_retire_outcome(item: dict[str, Any]) -> dict[str, Any]:
+    spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+    block = spec.get("repin") if isinstance(spec.get("repin"), dict) else {}
+    outcome = block.get("outcome") if isinstance(block.get("outcome"), dict) else {}
+    return dict(outcome) if str(outcome.get("verdict") or "") == "retire" else {}
+
+
+def loop_with_defect(snapshot: dict[str, Any]) -> list[Finding]:
+    """A production item at its retry cap that already lost a gate or repeated a failure.
+
+    The item will not be fixed by another identical dispatch: the finding names
+    the signature so a terminal verdict can close it or a fixer can take it.
+    """
+    now = float(snapshot["now"])
+    window = _threshold(snapshot, "loop_window_s", LOOP_WINDOW_S)
+    budget = _threshold(snapshot, "max_retries", MAX_RETRIES)
+    items = {
+        str(item.get("id") or ""): item for item in snapshot.get("items", [])
+    }
+    gates_by_item: dict[str, list[dict[str, Any]]] = {}
+    for gate in snapshot.get("gates", []):
+        gates_by_item.setdefault(str(gate.get("item_id") or ""), []).append(gate)
+    runs_by_item: dict[str, list[dict[str, Any]]] = {}
+    for run in snapshot.get("runs", []):
+        runs_by_item.setdefault(str(run.get("item_id") or ""), []).append(run)
+    out: list[Finding] = []
+    for item_id, item in items.items():
+        if not item_id or str(item.get("track") or "") != "production":
+            continue
+        stage = str(item.get("stage") or "")
+        status = str(item.get("status") or "")
+        if stage in TERMINAL_STAGES or status not in LOOP_DEFECT_STATUSES:
+            continue
+        retry_count = int(item.get("retry_count") or 0)
+        if retry_count < budget:
+            continue
+        item_gates = gates_by_item.get(item_id, [])
+        voided_gates = [
+            gate
+            for gate in item_gates
+            if bool((gate.get("details") or {}).get("voided"))
+        ]
+        failed_runs = [
+            run
+            for run in runs_by_item.get(item_id, [])
+            if str(run.get("status") or "") == "failed"
+            and now - _epoch(run.get("started_at")) <= window
+        ]
+        if not voided_gates and len(failed_runs) < REPEAT_FAILURES:
+            continue
+        latest = max(
+            failed_runs, key=lambda run: _epoch(run.get("started_at")), default={}
+        )
+        error_class = str(latest.get("error_class") or "")
+        last_error_sig = str(item.get("last_error_sig") or "")
+        signature = f"{stage}|{error_class}|{last_error_sig}"
+        support_id, terminal_verdict = "", {}
+        for gate in sorted(
+            item_gates,
+            key=lambda row: str(row.get("requested_at") or ""),
+            reverse=True,
+        ):
+            holder = _delegated_support_id(gate)
+            if holder and holder in items:
+                support_id = holder
+                terminal_verdict = _repin_retire_outcome(items[holder])
+                break
+        out.append(
+            Finding(
+                "loop_with_defect",
+                "critical",
+                f"item:{item_id}",
+                signature,
+                {
+                    "item_id": item_id,
+                    "stage": stage,
+                    "status": status,
+                    "retry_count": retry_count,
+                    "budget": int(budget),
+                    "signature": signature,
+                    "failed_run_ids": [run.get("id") for run in failed_runs],
+                    "voided_gate_ids": [gate.get("id") for gate in voided_gates],
+                    "support_item_id": support_id,
+                    "terminal_verdict": terminal_verdict,
+                },
+            )
+        )
+    return out
+
+
 def _terminal_items(snapshot: dict[str, Any]) -> dict[str, str]:
     return {
         str(item.get("id")): str(item.get("stage") or "")
@@ -353,8 +490,10 @@ def stray_pause(snapshot: dict[str, Any]) -> list[Finding]:
     """A pause nobody meant, or a deploy drain held past its bound.
 
     A human pause is intentional: `actor=operator` raises nothing (the handler
-    counts it as suppressed). A deploy-actor pause is critical unless a deploy
-    run is live for it; a fence whose actor was never recorded is a warning.
+    counts it as suppressed). A deploy-actor pause is informational while the
+    deploy's own in-progress marker names that pause and is inside the drain
+    bound it carries; with no marker, or past the bound, it is critical. A
+    fence whose actor was never recorded is a warning.
     """
     scheduler = _scheduler(snapshot)
     if not scheduler.get("paused"):
@@ -365,10 +504,15 @@ def stray_pause(snapshot: dict[str, Any]) -> list[Finding]:
     at = _epoch(scheduler.get("at") or scheduler.get("paused_at"))
     age = max(0.0, now - at) if at else None
     deploy = _deploy_state(snapshot)
-    fence_at = float(deploy.get("drain_fence_at") or 0.0)
-    recorded_at = float(deploy.get("drain_recorded_at") or 0.0)
-    live = bool(fence_at) and fence_at >= (at or 0.0) and not (
-        recorded_at and recorded_at >= fence_at
+    marker_at = float(deploy.get("in_progress_fence_at") or 0.0)
+    marker_bound = float(deploy.get("in_progress_bound_s") or 0.0)
+    marker_age = now - marker_at if marker_at else None
+    matches = bool(marker_at and at and abs(marker_at - at) <= DEPLOY_FENCE_MATCH_S)
+    in_flight = bool(
+        matches
+        and marker_bound > 0
+        and marker_age is not None
+        and 0 <= marker_age < marker_bound
     )
     evidence = {
         "paused": True,
@@ -378,12 +522,13 @@ def stray_pause(snapshot: dict[str, Any]) -> list[Finding]:
         "paused_at": str(scheduler.get("at") or ""),
         "age_s": None if age is None else int(age),
         "deploy_drain": "deploy" in reason.lower() or "drain" in reason.lower(),
-        "deploy_live": live,
-        "deploy_completed_at": int(recorded_at) if recorded_at else None,
+        "deploy_in_flight": in_flight,
+        "deploy_marker_age_s": None if marker_age is None else int(marker_age),
+        "deploy_drain_bound_s": int(marker_bound) if marker_bound > 0 else None,
+        "deploy_from_sha": str(deploy.get("in_progress_from_sha") or ""),
+        "deploy_to_sha": str(deploy.get("in_progress_to_sha") or ""),
     }
     if _suppress(snapshot) and actor == "operator":
-        return []
-    if _suppress(snapshot) and actor == "autofactory-deploy" and live:
         return []
     if not actor:
         if evidence["deploy_drain"]:
@@ -398,12 +543,24 @@ def stray_pause(snapshot: dict[str, Any]) -> list[Finding]:
             ]
         return [Finding("stray_pause", "warn", "scheduler", f"paused|{reason[:120]}", evidence)]
     if actor == "autofactory-deploy":
+        if in_flight:
+            return [
+                Finding(
+                    "stray_pause",
+                    "info",
+                    "scheduler",
+                    f"deploy_drain|{int(at or 0.0)}",
+                    evidence,
+                )
+            ]
+        if matches:
+            evidence["reason"] = "deploy exceeded its drain bound"
         return [
             Finding(
                 "stray_pause",
                 "critical",
                 "scheduler",
-                f"deploy_drain|{int(at)}",
+                f"deploy_drain|{int(at or 0.0)}",
                 evidence,
             )
         ]
@@ -583,6 +740,124 @@ def shared_checkout_off_main(snapshot: dict[str, Any]) -> list[Finding]:
     ]
 
 
+def registry_freshness(snapshot: dict[str, Any]) -> list[Finding]:
+    """A configured registry clone that cannot serve, and a fence the gate refuses.
+
+    Both arms are content-based — the live clone probe and the last sync fact,
+    never a timestamp.  One subject per registry and target and one per fence,
+    so one registry's failure never hides another's.
+    """
+    state = snapshot.get("registry_freshness")
+    if not isinstance(state, dict):
+        return []
+    out: list[Finding] = []
+    fact = state.get("fact") if isinstance(state.get("fact"), dict) else {}
+    recorded: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in (fact.get("targets") if isinstance(fact, dict) else None) or []:
+        if isinstance(entry, dict):
+            recorded[(str(entry.get("registry") or ""), str(entry.get("kind") or ""))] = entry
+    live: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in state.get("targets") or []:
+        if isinstance(entry, dict):
+            live[(str(entry.get("registry") or ""), str(entry.get("kind") or ""))] = entry
+    registries = [str(name) for name in state.get("registries") or []]
+    for registry in registries:
+        if not any(key[0] == registry for key in recorded):
+            out.append(
+                Finding(
+                    "registry_freshness",
+                    "critical",
+                    f"registry_freshness:{registry}:sync",
+                    "no-fact",
+                    {
+                        "registry": registry,
+                        "reason": (
+                            "no registry_sync fact names this registry yet; "
+                            "nothing has proven its clones current"
+                        ),
+                    },
+                )
+            )
+        for kind in ("head", "local"):
+            probe = live.get((registry, kind))
+            fact_row = recorded.get((registry, kind))
+            if probe is None and fact_row is None:
+                continue
+            severity = ""
+            reason = ""
+            if probe is not None:
+                probe_state = str(probe.get("state") or "")
+                if probe_state == "absent":
+                    severity, reason = "critical", f"no clone at {probe.get('path') or '?'}"
+                elif probe_state != "present":
+                    severity, reason = "critical", (
+                        f"clone unreadable at {probe.get('path') or '?'}"
+                    )
+                elif probe.get("detached"):
+                    severity, reason = "critical", "clone is on a detached HEAD"
+                elif int(probe.get("dirty") or 0) > 0:
+                    severity, reason = "critical", (
+                        f"{int(probe.get('dirty') or 0)} tracked path(s) modified"
+                    )
+            if not severity and fact_row is not None:
+                outcome = str(fact_row.get("outcome") or "")
+                if outcome not in {"ok", "in_sync"}:
+                    severity = "critical"
+                    reason = f"last sync {outcome}: {fact_row.get('detail') or ''}".strip()
+            if not severity:
+                continue
+            source = probe or fact_row or {}
+            evidence = {
+                "registry": registry,
+                "kind": kind,
+                "host": str(source.get("host") or ""),
+                "path": str(source.get("path") or ""),
+                "outcome": str((fact_row or {}).get("outcome") or source.get("state") or ""),
+                "head": str(source.get("head") or ""),
+                "origin": str((fact_row or {}).get("origin") or ""),
+                "behind_by": int((fact_row or {}).get("behind_by") or 0),
+                "dirty": int(source.get("dirty") or 0),
+                "reason": reason,
+            }
+            out.append(
+                Finding(
+                    "registry_freshness",
+                    severity,
+                    f"registry_freshness:{registry}:{kind}",
+                    f"{evidence['outcome']}|{evidence['head'][:12]}|{evidence['dirty']}",
+                    evidence,
+                )
+            )
+    for fence in state.get("fences") or []:
+        if not isinstance(fence, dict):
+            continue
+        outcome = str(fence.get("outcome") or "")
+        if outcome in {"", "carried"}:
+            continue
+        recorded_sha = str(fence.get("recipe_revision") or "")
+        found = str(fence.get("found") or "")
+        out.append(
+            Finding(
+                "registry_freshness",
+                "critical"
+                if outcome in {"recipe-revision-missing", "registry-clone-unreadable"}
+                else "warn",
+                f"registry_freshness:fence:{fence.get('fence_id')}",
+                f"{outcome}|{recorded_sha[:12]}|{found[:12]}",
+                {
+                    "fence_id": str(fence.get("fence_id") or ""),
+                    "ref": str(fence.get("ref") or ""),
+                    "outcome": outcome,
+                    "path": str(fence.get("path") or ""),
+                    "recipe_revision": recorded_sha,
+                    "found": found,
+                    "reason": str(fence.get("detail") or outcome),
+                },
+            )
+        )
+    return out
+
+
 def flaky_gate(snapshot: dict[str, Any]) -> list[Finding]:
     """A job that failed and then passed for the same head is a flake."""
     data = snapshot.get("flaky_gate")
@@ -641,6 +916,9 @@ def _log_evidence(logs: dict[str, Any], sig: dict[str, Any]) -> dict[str, Any]:
         "first_at": sig.get("first_at"),
         "last_at": sig.get("last_at"),
         "raw_lines": list(sig.get("raw_lines") or [])[:5],
+        "line": sig.get("line") or "",
+        "offset": sig.get("offset"),
+        "artifact": sig.get("artifact") or "",
         "window_s": logs.get("window_s"),
         "summary": f"{sig.get('exception')}: {sig.get('message')}"[:500],
     }
@@ -846,11 +1124,525 @@ def log_source_stale(snapshot: dict[str, Any]) -> list[Finding]:
     return out
 
 
+def _teardown_record(run: dict[str, Any]) -> dict[str, Any]:
+    """The teardown evidence a boot wrote into the stage run's ``output``."""
+    output = run.get("output")
+    if not isinstance(output, dict):
+        return {}
+    record = output.get("teardown")
+    return record if isinstance(record, dict) else {}
+
+
+def dirty_teardown(snapshot: dict[str, Any]) -> list[Finding]:
+    """A boot whose teardown left survivors, or node telemetry still holding its task.
+
+    The run's recorded before/after is the primary source: a dirty record names
+    the survivors, the port conflicts, and the unverified ranks.  A run that
+    recorded clean still links its task id to the node probe, so a container
+    that reappeared after the assertion is caught by name.
+    """
+    now = float(snapshot["now"])
+    grace = _threshold(snapshot, "dirty_teardown_grace_s", DIRTY_TEARDOWN_GRACE_S)
+    out: list[Finding] = []
+    ended: dict[str, tuple[str, float]] = {}
+    dirty_tasks: set[str] = set()
+    for run in snapshot.get("runs", []):
+        record = _teardown_record(run)
+        run_id = str(run.get("id") or "")
+        dirty_class = str(run.get("error_class") or "") == "teardown_dirty"
+        if not record and not dirty_class:
+            continue
+        finished = _epoch(run.get("finished_at"))
+        age = max(0.0, now - (finished or _epoch(run.get("started_at"))))
+        task_id = str(record.get("task_id") or "")
+        if task_id and finished:
+            ended[task_id] = (run_id, age)
+        survivors = [
+            f"{node}:{name}"
+            for node, name in (record.get("survivors") or [])
+            if isinstance(node, str) and isinstance(name, str)
+        ]
+        conflicts = [
+            f"{c.get('node_id')}:{c.get('port')} {c.get('holder_kind')}"
+            for c in (record.get("port_conflicts") or [])
+            if isinstance(c, dict)
+        ]
+        unprobeable = [str(n) for n in (record.get("unprobeable_nodes") or [])]
+        if record.get("clean") is True and not dirty_class:
+            continue
+        severity = "info" if age <= grace else "critical"
+        reason = "; ".join(
+            part
+            for part in (
+                f"survivors {', '.join(survivors)}" if survivors else "",
+                f"port {', '.join(conflicts)}" if conflicts else "",
+                f"unprobeable {', '.join(unprobeable)}" if unprobeable else "",
+                str(run.get("error_detail") or "")[:200],
+            )
+            if part
+        )
+        if survivors or conflicts or unprobeable:
+            dirty_tasks.add(task_id)
+        out.append(
+            Finding(
+                "dirty_teardown",
+                severity,
+                f"run:{run_id}",
+                f"{task_id}|{len(survivors)}|{len(conflicts)}|{len(unprobeable)}",
+                {
+                    "run_id": run_id,
+                    "item_id": str(run.get("item_id") or ""),
+                    "task_id": task_id,
+                    "survivors": survivors,
+                    "port_conflicts": conflicts,
+                    "unprobeable_nodes": unprobeable,
+                    "age_s": int(age),
+                    "reason": reason or "teardown recorded a dirty result",
+                },
+            )
+        )
+    for node in snapshot.get("nodes") or []:
+        node_id = str(node.get("node_id") or "")
+        if not node_id:
+            continue
+        for name in node.get("running_containers") or []:
+            match = _CONTAINER_TASK_RE.match(str(name).strip())
+            if match is None:
+                continue
+            task_id = match.group("task")
+            hit = ended.get(task_id)
+            if hit is None or task_id in dirty_tasks:
+                continue
+            run_id, age = hit
+            severity = "info" if age <= grace else "critical"
+            out.append(
+                Finding(
+                    "dirty_teardown",
+                    severity,
+                    f"node:{node_id}",
+                    task_id,
+                    {
+                        "node_id": node_id,
+                        "container": str(name),
+                        "task_id": task_id,
+                        "run_id": run_id,
+                        "age_s": int(age),
+                        "reason": f"node still runs {name} from ended run {run_id}",
+                    },
+                )
+            )
+    return out
+
+
+def _roles_settings(snapshot: dict[str, Any]) -> dict[str, Any]:
+    settings = snapshot.get("settings")
+    return settings if isinstance(settings, dict) else {}
+
+
+def _role_choices(snapshot: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    choices = _roles_settings(snapshot).get("choices")
+    choices = choices if isinstance(choices, dict) else {}
+    tracks = choices.get("track") if isinstance(choices.get("track"), dict) else {}
+    stages = choices.get("stage") if isinstance(choices.get("stage"), dict) else {}
+    return tracks, stages
+
+
+def role_default_fallback(snapshot: dict[str, Any]) -> list[Finding]:
+    """One warning per role setting still falling through to the generic default.
+
+    A stream row fires while any of its steps has no per-step choice; a step
+    that inherits a configured stream default raises nothing. The five streamless
+    steps get one row each. A worker with no explicit choice is a warning even
+    on a shipped ceiling, because it has no budget tuned for its own work.
+    """
+    settings = _roles_settings(snapshot)
+    generic = str(settings.get("default_model") or "")
+    if not generic:
+        # No generic default at all: ``role_default_missing`` reports that absence.
+        return []
+    track_choices, stage_choices = _role_choices(snapshot)
+    out: list[Finding] = []
+    for track, steps in ROLE_TRACKS.items():
+        if track in track_choices:
+            continue
+        missing = [step for step in steps if step not in stage_choices]
+        if not missing:
+            continue
+        out.append(
+            Finding(
+                "role_default_fallback",
+                "warn",
+                f"track:{track}",
+                f"track.{track}",
+                {
+                    "setting": f"track.{track}",
+                    "inherits": generic,
+                    "steps": missing,
+                    "reason": (
+                        f"{len(missing)} {track} step(s) fall through to the generic "
+                        f"default {generic}: {', '.join(missing)}"
+                    ),
+                },
+            )
+        )
+    for stage in GLOBAL_ONLY:
+        if stage in stage_choices:
+            continue
+        out.append(
+            Finding(
+                "role_default_fallback",
+                "warn",
+                f"stage:{stage}",
+                f"stage.{stage}",
+                {
+                    "setting": f"stage.{stage}",
+                    "inherits": generic,
+                    "reason": (
+                        f"{stage} is still on the generic default {generic}; "
+                        f"add stage.{stage} to choose its slot"
+                    ),
+                },
+            )
+        )
+    return out
+
+
+def role_default_missing(snapshot: dict[str, Any]) -> list[Finding]:
+    """Informational: a worker resolves to no model slot at all."""
+    resolved = _roles_settings(snapshot).get("resolved")
+    resolved = resolved if isinstance(resolved, dict) else {}
+    out: list[Finding] = []
+    for stage, row in sorted(resolved.items()):
+        row = row if isinstance(row, dict) else {}
+        if str(row.get("source") or "") != "none":
+            continue
+        out.append(
+            Finding(
+                "role_default_missing",
+                "info",
+                f"stage:{stage}",
+                f"stage.{stage}|none",
+                {
+                    "setting": "default",
+                    "slot": "",
+                    "reason": (
+                        f"{stage} resolves to no model slot; omp's own default "
+                        "applies. Set roles.default or a per-worker choice."
+                    ),
+                },
+            )
+        )
+    return out
+
+
+def stage_budgets_unconfigured(snapshot: dict[str, Any]) -> list[Finding]:
+    """Informational: a step has no budget-store row and runs on the shipped pair."""
+    budget = snapshot.get("budget") or {}
+    resolved = (budget.get("resolved") or {}).get("step") or {}
+    missing = sorted(
+        stage
+        for stage, row in resolved.items()
+        if str(((row or {}).get("max_cost_usd") or {}).get("source") or "") == "default"
+    )
+    if not missing:
+        return []
+    return [
+        Finding(
+            "stage_budgets_unconfigured",
+            "info",
+            "budget:levels.step",
+            "empty",
+            {
+                "steps": missing,
+                "reason": (
+                    f"{', '.join(missing)} has no budget row; it runs on its shipped "
+                    "cost and time ceiling. Set it on the budget page."
+                ),
+            },
+        )
+    ]
+
+
+GAP_OPENING_STUCK_S = 600.0
+GAP_DRAIN_ALERT_S = 21600.0
+GAP_MISSED_RETENTION_S = 86400.0
+
+
+def gap_state(snapshot: dict[str, Any]) -> list[Finding]:
+    """Gap lifecycle health: stop failures, stuck states, drains, and failed starts.
+
+    A gap closing while a loaned job drains is informational with its wait; only
+    past ``gap_drain_alert_s`` does it warn. A workload start that exhausted its
+    five attempts is the one critical: the protected serve did not come back.
+    """
+    from autofactory.gaprunner import MAX_START_ATTEMPTS
+
+    now = float(snapshot["now"])
+    drain_bound = _threshold(snapshot, "gap_drain_alert_s", GAP_DRAIN_ALERT_S)
+    active = {
+        str(lease.get("id")): lease
+        for lease in snapshot.get("leases") or []
+        if not lease.get("released_at")
+    }
+    loans: dict[str, list[str]] = {}
+    for entry in snapshot.get("gap_audit_log") or []:
+        if str(entry.get("action")) != "loan":
+            continue
+        lease_id = str(entry.get("lease_id") or "")
+        if lease_id and lease_id in active:
+            loans.setdefault(str(entry.get("gap_id") or ""), []).append(lease_id)
+    out: list[Finding] = []
+    for gap in snapshot.get("gaps") or []:
+        if gap.get("cancelled_at"):
+            continue
+        gap_id = str(gap.get("id") or "")
+        if not gap_id:
+            continue
+        state = str(gap.get("state") or "")
+        attempts = int(gap.get("start_attempts") or 0)
+        base = {
+            "gap_id": gap_id,
+            "fence_lease_id": str(gap.get("fence_lease_id") or ""),
+            "state": state,
+            "start_attempts": attempts,
+            "window_start_at": gap.get("window_start_at"),
+            "window_end_at": gap.get("window_end_at"),
+        }
+        signature_window = gap.get("window_start_at") or gap.get("start_at")
+        if state == "failed" and attempts:
+            out.append(
+                Finding(
+                    "gap_state",
+                    "critical",
+                    f"gap:{gap_id}",
+                    f"start-failed|{signature_window}",
+                    {
+                        **base,
+                        "reason": (
+                            f"workload start failed {attempts} time(s); the protected "
+                            f"serve did not come back: {str(gap.get('last_error') or '')[:200]}"
+                        ),
+                    },
+                )
+            )
+            continue
+        if state == "failed":
+            out.append(
+                Finding(
+                    "gap_state",
+                    "warn",
+                    f"gap:{gap_id}",
+                    f"failed|{signature_window}",
+                    {
+                        **base,
+                        "reason": (
+                            "workload stop did not prove it gone; the fence still "
+                            f"protects: {str(gap.get('last_error') or '')[:200]}"
+                        ),
+                    },
+                )
+            )
+            continue
+        if state == "opening":
+            started = gap.get("window_start_at")
+            age = now - float(started) if started is not None else 0.0
+            if age > GAP_OPENING_STUCK_S:
+                out.append(
+                    Finding(
+                        "gap_state",
+                        "warn",
+                        f"gap:{gap_id}",
+                        f"opening-stuck|{signature_window}",
+                        {
+                            **base,
+                            "age_s": int(age),
+                            "reason": f"gap has been opening for {int(age)}s",
+                        },
+                    )
+                )
+            continue
+        if state == "closing":
+            draining = sorted(set(loans.get(gap_id, [])))
+            if not draining:
+                continue
+            end = gap.get("window_end_at")
+            wait = max(0.0, now - float(end)) if end is not None else 0.0
+            out.append(
+                Finding(
+                    "gap_state",
+                    "warn" if wait > drain_bound else "info",
+                    f"gap:{gap_id}",
+                    f"draining|{signature_window}",
+                    {
+                        **base,
+                        "drain_wait_s": int(wait),
+                        "leases": draining,
+                        "reason": (
+                            f"gap closed its window {int(wait)}s ago; "
+                            f"{len(draining)} loaned lease(s) still drain"
+                        ),
+                    },
+                )
+            )
+            continue
+        if state == "open":
+            end = gap.get("window_end_at")
+            if end is None:
+                end = gap.get("end_at")
+            if end is not None and now >= float(end):
+                overdue = max(0.0, now - float(end))
+                out.append(
+                    Finding(
+                        "gap_state",
+                        "warn",
+                        f"gap:{gap_id}",
+                        f"stuck-open|{signature_window}",
+                        {
+                            **base,
+                            "overdue_s": int(overdue),
+                            "reason": (
+                                f"gap is still open {int(overdue)}s past its window; "
+                                "placement is already refused"
+                            ),
+                        },
+                    )
+                )
+    for entry in snapshot.get("gap_audit_log") or []:
+        if str(entry.get("action")) != "missed":
+            continue
+        ended = entry.get("scheduled_end")
+        stamped = _epoch(entry.get("ts"))
+        if ended is not None:
+            if now - float(ended) > GAP_MISSED_RETENTION_S:
+                continue
+        elif stamped and now - stamped > GAP_MISSED_RETENTION_S:
+            continue
+        out.append(
+            Finding(
+                "gap_state",
+                "info",
+                f"gap:{entry.get('gap_id')}",
+                f"missed|{entry.get('scheduled_start')}",
+                {
+                    "gap_id": str(entry.get("gap_id") or ""),
+                    "fence_lease_id": str(entry.get("fence_lease_id") or ""),
+                    "scheduled_start": entry.get("scheduled_start"),
+                    "scheduled_end": ended,
+                    "observed_at": entry.get("observed_at"),
+                    "reason": "a booked window elapsed without opening; the fence protected",
+                },
+            )
+        )
+    return out
+
+
+def technical_failure(snapshot: dict[str, Any]) -> list[Finding]:
+    """Technical failures grouped by class: one finding per class, never owner work.
+
+    Live gates and failed runs are classified with the shared table. Owner gates,
+    terminal items and items carrying a pending owner gate are skipped: those are
+    the owner's decisions, not a repair the watcher may apply.
+    """
+    from autofactory import failure_classes
+    from autofactory.gates import classify_gate
+
+    items = {
+        str(row.get("id") or ""): row
+        for row in snapshot.get("items", [])
+        if isinstance(row, dict)
+    }
+    owner_gated = {
+        str(row.get("item_id") or "")
+        for row in snapshot.get("gates", [])
+        if isinstance(row, dict)
+        and str(row.get("status") or "") in {"pending", "deferred"}
+        and classify_gate(row) == "owner"
+    }
+    terminal = {
+        item_id
+        for item_id, row in items.items()
+        if str(row.get("stage") or "") in TERMINAL_STAGES
+        or str(row.get("status") or "") in {"done", "retired"}
+    }
+    groups: dict[str, dict[str, Any]] = {}
+
+    def note(item_id: str, gate_id: str, text: str) -> None:
+        if not item_id or item_id in terminal or item_id in owner_gated:
+            return
+        cls = failure_classes.classify(text)
+        if cls is None:
+            return
+        entry = groups.setdefault(
+            cls.name, {"class": cls, "items": {}}
+        )["items"].setdefault(
+            item_id,
+            {"item_id": item_id, "gate_ids": [], "instruction": cls.instruction},
+        )
+        if gate_id and gate_id not in entry["gate_ids"]:
+            entry["gate_ids"].append(gate_id)
+
+    for gate in snapshot.get("gates", []):
+        if not isinstance(gate, dict):
+            continue
+        if str(gate.get("status") or "") not in {"pending", "deferred"}:
+            continue
+        if classify_gate(gate) != "technical":
+            continue
+        details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+        text = " ".join(
+            str(part)
+            for part in (
+                gate.get("summary"),
+                details.get("evidence"),
+                details.get("agent_reason"),
+                details.get("exec_detail"),
+                details.get("error"),
+                details.get("question"),
+            )
+            if part
+        )
+        note(str(gate.get("item_id") or ""), str(gate.get("id") or ""), text)
+
+    for run in snapshot.get("runs", []):
+        if not isinstance(run, dict) or str(run.get("status") or "") != "failed":
+            continue
+        text = " ".join(
+            str(part)
+            for part in (run.get("error_class"), run.get("error_detail"))
+            if part
+        )
+        note(str(run.get("item_id") or ""), "", text)
+
+    out: list[Finding] = []
+    for cls in failure_classes.CLASSES:
+        group = groups.get(cls.name)
+        if not group:
+            continue
+        entries = list(group["items"].values())
+        out.append(
+            Finding(
+                detector="technical_failure",
+                severity="warn",
+                subject=f"class:{cls.name}",
+                signature="open",
+                evidence={
+                    "class": cls.name,
+                    "instruction": cls.instruction,
+                    "item_id": entries[0]["item_id"],
+                    "items": entries,
+                    "reason": f"{len(entries)} item(s) failed with {cls.name}",
+                },
+            )
+        )
+    return out
+
+
 DETECTORS = (
     stalled_item,
     dead_run,
     repeat_failure,
     loop,
+    loop_with_defect,
     orphan_lease,
     stray_pause,
     deploy_drift,
@@ -858,11 +1650,18 @@ DETECTORS = (
     aged_gate,
     capacity,
     shared_checkout_off_main,
+    registry_freshness,
     flaky_gate,
     log_run_fatal,
     log_signature_recurring,
     log_daemon_signature,
     log_source_stale,
+    dirty_teardown,
+    role_default_fallback,
+    role_default_missing,
+    stage_budgets_unconfigured,
+    technical_failure,
+    gap_state,
 )
 
 
@@ -892,8 +1691,6 @@ def suppression_reason(finding: Finding, snapshot: dict[str, Any]) -> str:
         actor = str(scheduler.get("actor") or "")
         if actor == "operator":
             return "operator_pause"
-        if actor == "autofactory-deploy":
-            return "deploy_in_progress"
     return ""
 
 

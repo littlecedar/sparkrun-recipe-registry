@@ -23,20 +23,42 @@ import time
 from typing import Any, Callable
 
 from autofactory import resolver
-from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, DEPLOY_STATE_FILE_NAME
+from autofactory.deploy import (
+    DEPLOY_IN_PROGRESS_FILE_NAME,
+    DEPLOY_PENDING_FILE_NAME,
+    DEPLOY_STATE_FILE_NAME,
+)
 from autofactory.models import TERMINAL_STAGES
-from autofactory.watch import repairs, suppressions
+from autofactory.scheduler import read_paused
+from autofactory.watch import decisions, repairs, suppressions
 from autofactory.watch.detectors import Finding, detectors, suppression_reason
 from autofactory.watch.evidence import (
+    ABSENCE_GRACE_S,
+    BOOT_SILENCE_S,
+    CONTAINER_SCAN_EVENT,
     collect_run_evidence,
+    container_scan_text,
     epoch,
     github_flakes,
+    registry_freshness_state,
     shared_checkout_state,
 )
 
 LOGGER = logging.getLogger(__name__)
 REPORT_ACTOR = "watch"
 RUN_WINDOW_S = 6 * 3600.0
+# Configuration notices describe a setting, not a defect: no repair, no model
+# call, and no resolver pair. They stay informational or a standing warning.
+# ``registry_freshness`` is inert too: its repair is the registry_sync row, a
+# re-pin, or the generic Run-now endpoint — never a resolver turn.
+INERT_DETECTORS = frozenset(
+    {
+        "role_default_fallback",
+        "role_default_missing",
+        "stage_budgets_unconfigured",
+        "registry_freshness",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -47,6 +69,10 @@ class WatchResult:
     findings: tuple[dict[str, Any], ...] = ()
     repairs: tuple[dict[str, Any], ...] = ()
     escalations: tuple[dict[str, Any], ...] = ()
+    decisions: tuple[dict[str, Any], ...] = ()
+    decisions_stopped: str = ""
+    decisions_spend_usd: float = 0.0
+    decisions_rows_left: int = 0
     report_path: str = ""
     detail: str = ""
     suppressed: dict[str, int] = field(default_factory=dict)
@@ -62,6 +88,10 @@ class WatchResult:
             "findings": list(self.findings),
             "repairs": list(self.repairs),
             "escalations": list(self.escalations),
+            "decisions": list(self.decisions),
+            "decisions_stopped": self.decisions_stopped,
+            "decisions_spend_usd": round(self.decisions_spend_usd, 6),
+            "decisions_rows_left": self.decisions_rows_left,
             "report_path": self.report_path,
             "detail": self.detail,
         }
@@ -103,6 +133,11 @@ def _deploy_evidence(ctx: Any) -> dict[str, Any]:
     if not deployed:
         deployed = str(state.get("deployed_head") or "")
     drain = state.get("drain") if isinstance(state.get("drain"), dict) else {}
+    in_progress = _read_json(state_dir / DEPLOY_IN_PROGRESS_FILE_NAME)
+    try:
+        drain_bound = float(in_progress.get("drain_bound_s") or 0.0)
+    except (TypeError, ValueError):
+        drain_bound = 0.0
     pending = _read_json(state_dir / DEPLOY_PENDING_FILE_NAME)
     pending_error = str(pending.get("error") or "")
     since = epoch(pending.get("detected_at")) if pending else 0.0
@@ -114,9 +149,11 @@ def _deploy_evidence(ctx: Any) -> dict[str, Any]:
         "pending": bool(pending),
         "since": since,
         "error": error or pending_error,
-        "drain_fence_at": epoch(drain.get("fence_at")),
-        "drain_recorded_at": epoch(state.get("recorded_at")),
         "drain_prior_actor": str(drain.get("prior_actor") or ""),
+        "in_progress_fence_at": epoch(in_progress.get("fence_at")),
+        "in_progress_bound_s": drain_bound,
+        "in_progress_from_sha": str(in_progress.get("from_sha") or ""),
+        "in_progress_to_sha": str(in_progress.get("to_sha") or ""),
     }
 
 
@@ -142,6 +179,150 @@ def _head_node_id(ctx: Any) -> str:
         return ""
 
 
+def _settings_snapshot(ctx: Any) -> dict[str, Any]:
+    """The live role choices and resolution, plus which config rows exist.
+
+    A runner carries the live store the roles page writes; without one the
+    choices are empty and resolution uses the config baseline alone.
+    """
+    from autofactory import roles
+
+    omp_cfg = getattr(getattr(getattr(ctx, "cfg", None), "app", None), "omp", None)
+    store = getattr(getattr(ctx, "omp", None), "roles_store", None)
+    file_path: str | None = None
+    file_error: str | None = None
+    if store is not None:
+        choices = store.choices()
+        resolved = store.resolve()
+        file_path = str(store.path) if getattr(store, "path", None) else None
+        file_error = store.file_error()
+    else:
+        choices = {}
+        try:
+            resolved = roles.resolve_roles({}, omp_cfg)
+        except Exception:  # noqa: BLE001 - a bad baseline is no evidence
+            resolved = {}
+    return {
+        "file": file_path,
+        "file_error": file_error,
+        "choices": choices,
+        "default_model": str(getattr(omp_cfg, "default_model", "") or ""),
+        "configured_models": sorted(getattr(omp_cfg, "configured_models", ()) or ()),
+        "configured_budgets": sorted(getattr(omp_cfg, "configured_budgets", ()) or ()),
+        "resolved": {
+            str(stage): {"slot": role.model, "source": role.source}
+            for stage, role in resolved.items()
+        },
+    }
+
+
+def _budget_snapshot(ctx: Any) -> dict[str, Any]:
+    """The live budget report; the detectors read resolved sources from it."""
+    store = getattr(getattr(ctx, "omp", None), "budget_store", None)
+    if store is None:
+        store = getattr(ctx, "budget_store", None)
+    if store is None:
+        return {}
+    try:
+        return store.report()
+    except Exception:  # noqa: BLE001 - a bad document is no evidence, never a crash
+        return {}
+
+
+def _watch_pass_limit(ctx: Any) -> float | None:
+    """The budget-owned wall clock one watch pass may spend, when one is set."""
+    store = getattr(getattr(ctx, "omp", None), "budget_store", None)
+    if store is None:
+        store = getattr(ctx, "budget_store", None)
+    if store is not None:
+        try:
+            limit = float(store.resolve_watch()["timeout_s"]["value"])
+        except Exception:  # noqa: BLE001 - a bad document falls back to config
+            limit = 0.0
+        if limit > 0:
+            return limit
+    watch_cfg = getattr(getattr(getattr(ctx, "cfg", None), "app", None), "watch", None)
+    decisions_cfg = getattr(watch_cfg, "decisions", None)
+    try:
+        fallback = float(
+            getattr(decisions_cfg, "timeout_s", decisions.DEFAULT_TIMEOUT_S)
+        )
+    except (TypeError, ValueError):
+        return None
+    return fallback if fallback > 0 else None
+
+
+def prior_container_scan(db: Any, run_id: str) -> tuple[str, int, str]:
+    """The last recorded container scan for a run: ``(state, absent_scans, seen_at)``.
+
+    ``seen_at`` is the run's first sighting of its container, empty when it was
+    never seen.  History is best-effort: an unreadable event log returns
+    ``("", 0, "")``, which starts a fresh absence run rather than inventing one.
+    """
+    try:
+        rows = db.list_recent_events(
+            entity_type="stage_run",
+            entity_id=run_id,
+            event_type=CONTAINER_SCAN_EVENT,
+            limit=1,
+        )
+    except Exception:  # noqa: BLE001 - history is best-effort, never a crash
+        return "", 0, ""
+    if not rows:
+        return "", 0, ""
+    payload = rows[-1].payload if isinstance(rows[-1].payload, dict) else {}
+    try:
+        return (
+            str(payload.get("state") or ""),
+            max(0, int(payload.get("absent_scans") or 0)),
+            str(payload.get("seen_at") or ""),
+        )
+    except (TypeError, ValueError):
+        return str(payload.get("state") or ""), 0, str(payload.get("seen_at") or "")
+
+
+def record_container_scans(db: Any, snapshot: dict[str, Any]) -> None:
+    """Persist each open run's scan when its state or absence run changed.
+
+    One event per change, not per pass: a healthy run records ``found``/0 once.
+    The next pass reads the event back, so two consecutive ``absent`` scans are
+    visible even though each pass scans independently.
+    """
+    for run_id, proof in (snapshot.get("run_evidence") or {}).items():
+        if not isinstance(proof, dict):
+            continue
+        state = str(proof.get("scan_state") or "")
+        if not state:
+            continue
+        streak = max(0, int(proof.get("absent_scans") or 0))
+        seen_at = str(proof.get("seen_at") or "")
+        if (
+            state == str(proof.get("prior_scan_state") or "")
+            and streak == max(0, int(proof.get("prior_absent_scans") or 0))
+            and bool(seen_at) == bool(proof.get("prior_seen_at"))
+        ):
+            continue
+        nodes = tuple(str(node) for node in (proof.get("node_ids") or ()))
+        try:
+            db.append_event(
+                "stage_run",
+                str(run_id),
+                CONTAINER_SCAN_EVENT,
+                actor=REPORT_ACTOR,
+                payload={
+                    "state": state,
+                    "absent_scans": streak,
+                    "seen": bool(seen_at),
+                    "seen_at": seen_at,
+                    "task_id": str(proof.get("task_id") or ""),
+                    "nodes": list(nodes),
+                    "detail": container_scan_text(state, streak, nodes),
+                },
+            )
+        except Exception:  # noqa: BLE001 - a lost scan record is not a lost pass
+            LOGGER.exception("watch: could not record the container scan for %s", run_id)
+
+
 def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     """Read the DB, the state files and the run ladder into one plain dict."""
     db = ctx.db
@@ -152,11 +333,15 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     runs = [run for run in all_runs if str(run.get("started_at") or "") >= since]
     open_runs = [run for run in all_runs if not run.get("finished_at")]
     by_id = {str(item.get("id")): item for item in items}
+    watch_cfg = getattr(getattr(getattr(ctx, "cfg", None), "app", None), "watch", None)
+    silence_s = float(getattr(watch_cfg, "boot_silence_s", BOOT_SILENCE_S))
+    grace_s = float(getattr(watch_cfg, "absence_grace_s", ABSENCE_GRACE_S))
     evidence: dict[str, Any] = {}
     for run in open_runs:
         item = by_id.get(str(run.get("item_id")))
         if item is None:
             continue
+        prior_state, prior_absent, prior_seen_at = prior_container_scan(db, str(run.get("id")))
         try:
             proof = collect_run_evidence(
                 db,
@@ -165,6 +350,11 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
                 now=ts,
                 transport=getattr(ctx, "transport", None),
                 head_node_id=_head_node_id(ctx),
+                silence_s=silence_s,
+                prior_absent=prior_absent,
+                prior_scan_state=prior_state,
+                prior_seen_at=prior_seen_at,
+                absence_grace_s=grace_s,
             )
         except Exception as exc:  # noqa: BLE001 - coverage gap, never a crash
             proof = None
@@ -188,14 +378,21 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
     online = [
         node for node in nodes if str(getattr(node, "health", "")) in {"healthy", "degraded"}
     ]
+    leases = [lease.to_dict() for lease in db.list_leases()]
     return {
         "now": ts,
         "items": items,
         "runs": runs,
         "open_runs": open_runs,
         "gates": [gate.to_dict() for gate in db.list_gates()],
-        "leases": [lease.to_dict() for lease in db.list_leases()],
+        "leases": leases,
+        "gaps": [gap.to_dict() for gap in db.list_gaps()],
+        "gap_audit_log": [entry.to_dict() for entry in db.list_gap_audit_log()],
+        "thresholds": {
+            "gap_drain_alert_s": float(getattr(watch_cfg, "gap_drain_alert_s", 21600.0))
+        },
         "scheduled": [task.to_dict() for task in db.list_scheduled_tasks()],
+        "nodes": [node.to_dict() for node in nodes],
         "scheduler": _scheduler_state(Path(ctx.state_dir)),
         "deploy": _deploy_evidence(ctx),
         "queue": {
@@ -208,7 +405,10 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
             else 0,
         },
         "run_evidence": evidence,
+        "settings": _settings_snapshot(ctx),
+        "budget": _budget_snapshot(ctx),
         "shared_checkout": shared_checkout_state(_shared_checkout_path(ctx)) or {},
+        "registry_freshness": registry_freshness_state(ctx, leases, ts),
         "flaky_gate": github_flakes(
             _gh_bin(ctx), getattr(ctx, "repo_dir", "."), now=ts
         ),
@@ -248,6 +448,9 @@ class _ItemRow:
         self.id = str(row.get("id") or "")
         self.updated_at = str(row.get("updated_at") or "")
         self.spec = row.get("spec") if isinstance(row.get("spec"), dict) else {}
+        self.runtime_name = str(row.get("runtime_name") or "")
+        self.recipe_path = str(row.get("recipe_path") or "")
+        self.title = str(row.get("title") or "")
 
 
 def _counts(findings: list[Finding], extra: dict[str, int] | None = None) -> dict[str, int]:
@@ -309,8 +512,7 @@ def _close_pair(ctx: Any, finding: Any) -> None:
 
 
 def _scheduler_paused(ctx: Any) -> bool:
-    record = _read_json(Path(ctx.state_dir) / "scheduler-state.json")
-    return bool(record.get("paused"))
+    return read_paused(Path(ctx.state_dir))
 
 
 def escalate_finding(ctx: Any, finding: Any, *, actor: str = REPORT_ACTOR) -> dict[str, Any]:
@@ -357,7 +559,9 @@ def escalate_finding(ctx: Any, finding: Any, *, actor: str = REPORT_ACTOR) -> di
         "evidence": {**evidence, "summary": f"{finding.detector}: {summary}"[:500]},
     }
     paused = _scheduler_paused(ctx)
-    case = resolver.ensure_case(db, candidate, cfg=cfg, actor=actor)
+    case = resolver.ensure_case(
+        db, candidate, repo_dir=cfg.app.paths.repo_dir, actor=actor
+    )
     if case is None:
         return {"key": key, "escalated": False, "refusal": "resolver suppressed the case"}
     action = f"escalated to resolver pair {case.id}"
@@ -394,14 +598,29 @@ def run_watch(
 ) -> WatchResult:
     """One pass. ``dry_run`` reads and writes nothing but its report.
 
-    The timer runs this with ``apply_repairs`` and ``escalate`` both false: it
-    records and closes findings only, because the repair allowlist and the
-    resolver pair both wait for a human reading of a live pass. Escalation is
-    the explicit `watch escalate` verb or the board's Escalate button.
+    The timer runs this with ``apply_repairs`` set from ``watch.auto_repair``
+    (deployed default on) and ``escalate`` false: the deterministic allowlist
+    applies inside the pass, while a resolver pair waits for the explicit
+    ``watch escalate`` verb or the board's Escalate button. The pass itself is
+    bounded by the budget store's watch limit; every decision is clamped to the
+    time that remains.
     """
     started = float(ctx.clock())
+    # The pass ends at the earlier of its budget-owned limit and the scheduled
+    # row's own hard deadline; 0.0 means no bound (a CLI run with no store).
+    deadline = 0.0
+    pass_limit_s = _watch_pass_limit(ctx)
+    if pass_limit_s is not None:
+        deadline = started + pass_limit_s
+    row_deadline = float(getattr(ctx, "deadline_at", 0.0) or 0.0)
+    if row_deadline and (not deadline or row_deadline < deadline):
+        deadline = row_deadline
     run_id = "watch-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(started))
     snapshot = build_snapshot(ctx, now=started)
+    if not dry_run:
+        # The scan happened on this pass even if the scheduler is paused: record
+        # it so the next pass can count a second consecutive absence.
+        record_container_scans(ctx.db, snapshot)
     entries = suppressions.load(suppressions.suppressions_path(ctx.state_dir))
     suppressions.prune(suppressions.suppressions_path(ctx.state_dir), entries, started)
     snapshot["suppressed_keys"] = sorted(suppressions.active(entries, started))
@@ -426,9 +645,44 @@ def run_watch(
         )
     repairs_out: list[dict[str, Any]] = []
     escalations: list[dict[str, Any]] = []
+    decisions_out: list[dict[str, Any]] = []
+    decisions_stopped = ""
+    decisions_spent = 0.0
+    decisions_rows_left = 0
     closed = 0
     fired = {finding.key: finding for finding in findings}
     db = ctx.db
+    bounds = decisions.decision_bounds(ctx)
+    decide_with_runner = bool(apply_repairs and getattr(ctx, "omp", None) is not None)
+    counts = _counts(findings)
+    findings_payload = [
+        {
+            "key": finding.key,
+            "detector": finding.detector,
+            "severity": finding.severity,
+            "subject": finding.subject,
+            "state": finding.state,
+            "evidence": finding.evidence,
+        }
+        for finding in findings
+    ]
+    payload: dict[str, Any] = {
+        "run_id": run_id,
+        "generated_at": _iso(started),
+        "dry_run": dry_run,
+        "apply_repairs": apply_repairs,
+        "counts": counts,
+        "suppressed": suppressed,
+        "suppressed_findings": suppressed_findings,
+        "detail": "",
+        "findings": findings_payload,
+        "repairs": [],
+        "escalations": [],
+        "decisions": [],
+        "decisions_stopped": "",
+        "decisions_spend_usd": 0.0,
+        "decisions_rows_left": 0,
+    }
 
     if not dry_run:
         for finding in findings:
@@ -446,31 +700,130 @@ def run_watch(
                 db.close_watch_finding(row.key, actor=REPORT_ACTOR)
                 _close_pair(ctx, db.get_watch_finding(row.key) or row)
                 closed += 1
+        # The decision turn reads this report, so it must exist before the loop.
+        _write_report(ctx, run_id, payload, findings)
+        pending: list[tuple[Finding, Any]] = []
         for finding in findings:
             row = db.get_watch_finding(finding.key)
             if row is None or row.state == "quiet" or finding.severity == "info":
                 continue
-            result = None
-            if apply_repairs:
-                result = repairs.apply_allowlist(db, finding, snapshot)
-            if result is not None and result.applied:
-                repairs_out.append(result.to_dict())
-                updated = db.set_watch_finding_action(
-                    finding.key,
-                    state="repaired",
-                    action=result.detail,
-                    agent_run_id=row.agent_run_id,
-                    actor=REPORT_ACTOR,
-                )
-                _close_pair(ctx, updated)
+            if finding.detector in INERT_DETECTORS:
                 continue
-            if result is not None and result.refusal:
-                repairs_out.append(result.to_dict())
+            pending.append((finding, row))
+        opener = escalate_fn or (
+            lambda _ctx, _finding: escalate_finding(_ctx, _finding)
+        )
+        reserved = 0.0
+        for index, (finding, row) in enumerate(pending):
+            # A fresh file read, not the pass-start snapshot: a deploy pauses the
+            # queue mid-pass, and a turn spawned after that is exactly the residue
+            # the 05:36 window was audited for.  The row keeps its evidence and
+            # the next pass re-decides it; escalation is unaffected.
+            if not decisions_stopped:
+                if _scheduler_paused(ctx):
+                    decisions_stopped = "scheduler_paused"
+                elif deadline and ctx.clock() >= deadline:
+                    decisions_stopped = "pass_deadline"
+                if decisions_stopped:
+                    decisions_rows_left = len(pending) - index
+            if decisions_stopped == "pass_deadline":
+                # The pass spent its time limit: no repair may outlive it either.
+                break
+            decided = False
+            if (
+                not decisions_stopped
+                and decide_with_runner
+                and decisions.allowed_repairs(finding.detector, finding.state)
+                and decisions.card_id(snapshot, finding)
+            ):
+                remaining = bounds["pass_budget_usd"] - reserved
+                if remaining < bounds["budget_usd"]:
+                    decisions_stopped = "pass_budget"
+                    decisions_rows_left = len(pending) - index
+                    break
+                # Reserve one worst-case decision before spending on it: a free
+                # answer must not let a pass outrun its own budget.
+                reserved += bounds["budget_usd"]
+                remaining_s = deadline - ctx.clock() if deadline else None
+                decision = decisions.decide(
+                    ctx,
+                    finding,
+                    snapshot,
+                    report_run_id=run_id,
+                    snapshot_counts=dict(counts),
+                    # A decision never outlives the pass; with time to spare the
+                    # configured bound stands.
+                    max_time_s=(
+                        remaining_s
+                        if remaining_s is not None and remaining_s < bounds["timeout_s"]
+                        else None
+                    ),
+                )
+                decided = True
+                decisions_spent += decision.cost_usd
+                decisions_out.append(decision.to_dict())
+                if decision.applied:
+                    repairs_out.append(
+                        {
+                            "repair": decision.repair,
+                            "applied": True,
+                            "detail": decision.detail,
+                            "refusal": "",
+                        }
+                    )
+                    updated = db.set_watch_finding_action(
+                        finding.key,
+                        state="repaired",
+                        action=decision.detail,
+                        agent_run_id=row.agent_run_id,
+                        actor=REPORT_ACTOR,
+                    )
+                    _close_pair(ctx, updated)
+                    continue
+                if decision.repair and decision.refusal:
+                    repairs_out.append(
+                        {
+                            "repair": decision.repair,
+                            "applied": False,
+                            "detail": "",
+                            "refusal": decision.refusal,
+                        }
+                    )
+                if decision.outcome in {"timeout", "budget_exceeded", "refused", "failed"}:
+                    db.set_watch_finding_action(
+                        finding.key,
+                        state=row.state,
+                        action=f"decision {decision.outcome}: {decision.refusal}"[:500],
+                        agent_run_id=row.agent_run_id,
+                        actor=REPORT_ACTOR,
+                    )
+                elif decision.action == decisions.DECLINE:
+                    db.set_watch_finding_action(
+                        finding.key,
+                        state=row.state,
+                        action=f"declined: {decision.reason}"[:500],
+                        agent_run_id=row.agent_run_id,
+                        actor=REPORT_ACTOR,
+                    )
+            if not decided:
+                result = None
+                if apply_repairs:
+                    result = repairs.apply_allowlist(db, finding, snapshot)
+                if result is not None and result.applied:
+                    repairs_out.append(result.to_dict())
+                    updated = db.set_watch_finding_action(
+                        finding.key,
+                        state="repaired",
+                        action=result.detail,
+                        agent_run_id=row.agent_run_id,
+                        actor=REPORT_ACTOR,
+                    )
+                    _close_pair(ctx, updated)
+                    continue
+                if result is not None and result.refusal:
+                    repairs_out.append(result.to_dict())
             if not escalate:
                 continue
-            opener = escalate_fn or (
-                lambda _ctx, _finding: escalate_finding(_ctx, _finding)
-            )
             try:
                 outcome = opener(ctx, finding)
             except Exception as exc:  # noqa: BLE001 - escalation failure is a row, not a crash
@@ -506,41 +859,35 @@ def run_watch(
         f"closed {counts['closed']}, repaired {counts['repaired']}, "
         f"escalated {counts['escalated']}, unresolvable {unresolvable}, "
         f"suppressed {suppressed_total}" + (f" ({withheld})" if withheld else "")
+        + f", decisions {len(decisions_out)} (${decisions_spent:.2f})"
         + (", dry-run" if dry_run else "")
     )
-    payload = {
-        "run_id": run_id,
-        "generated_at": _iso(started),
-        "dry_run": dry_run,
-        "apply_repairs": apply_repairs,
-        "counts": counts,
-        "suppressed": suppressed,
-        "suppressed_findings": suppressed_findings,
-        "detail": detail,
-    }
-    # ``Finding`` is a dataclass; render it explicitly so keys and states match
-    # what the DB and API carry.
-    payload["findings"] = [
+    if decisions_stopped:
+        detail += f", stopped: {decisions_stopped}, {decisions_rows_left} row(s) left"
+    payload.update(
         {
-            "key": finding.key,
-            "detector": finding.detector,
-            "severity": finding.severity,
-            "subject": finding.subject,
-            "state": finding.state,
-            "evidence": finding.evidence,
+            "counts": counts,
+            "detail": detail,
+            "repairs": repairs_out,
+            "escalations": escalations,
+            "decisions": decisions_out,
+            "decisions_stopped": decisions_stopped,
+            "decisions_spend_usd": round(decisions_spent, 6),
+            "decisions_rows_left": decisions_rows_left,
         }
-        for finding in findings
-    ]
-    payload["repairs"] = repairs_out
-    payload["escalations"] = escalations
+    )
     report_path = _write_report(ctx, run_id, payload, findings)
     return WatchResult(
         run_id=run_id,
         dry_run=dry_run,
         counts=counts,
-        findings=tuple(payload["findings"]),
+        findings=tuple(findings_payload),
         repairs=tuple(repairs_out),
         escalations=tuple(escalations),
+        decisions=tuple(decisions_out),
+        decisions_stopped=decisions_stopped,
+        decisions_spend_usd=decisions_spent,
+        decisions_rows_left=decisions_rows_left,
         report_path=report_path,
         detail=detail,
         suppressed=suppressed,

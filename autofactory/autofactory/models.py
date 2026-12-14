@@ -12,6 +12,13 @@ from urllib.parse import urlparse
 
 SUPPORT_TITLE_PREFIXES = ("Delegated support: ", "Technical support: ")
 
+# Who asked for a fleet hold. Only a human surface (CLI, board UI) creates an
+# operator hold; an item's own claim is an agent hold. Stored, never inferred.
+ORIGIN_OPERATOR = "operator"
+ORIGIN_AGENT = "agent"
+ORIGINS: frozenset[str] = frozenset({ORIGIN_OPERATOR, ORIGIN_AGENT})
+
+
 # Every card carries its own money/time allowance; these are the factory defaults
 # (`[budget] item_allowed_*` and the spend-budget document override them).
 DEFAULT_ITEM_BUDGET_H: float = 12.0
@@ -300,6 +307,9 @@ class Stage(str, Enum):
     RESEARCHING = "researching"
     AUTHORING = "authoring"
     VERIFYING = "verifying"
+    # A watch decision run only: no card may hold this stage, and neither track
+    # admits it (``TRACK_STAGES`` omits it and the items CHECK refuses it).
+    WATCH = "watch"
     DONE = "done"
     RETIRED = "retired"
 
@@ -354,6 +364,30 @@ class LeasePurpose(str, Enum):
 class FenceAction(str, Enum):
     FENCE = "fence"
     UNFENCE = "unfence"
+    EDIT = "edit"
+
+
+class GapState(str, Enum):
+    """The gap lifecycle; only ``open`` lifts a fence, and only inside a window."""
+
+    IDLE = "idle"
+    OPENING = "opening"
+    OPEN = "open"
+    CLOSING = "closing"
+    FAILED = "failed"
+
+
+class GapAuditAction(str, Enum):
+    CREATED = "created"
+    CANCELLED = "cancelled"
+    OPENING = "opening"
+    OPENED = "opened"
+    FAILED = "failed"
+    CLOSING = "closing"
+    CLOSED = "closed"
+    CLOSE_FAILED = "close_failed"
+    LOAN = "loan"
+    MISSED = "missed"
 
 
 class RunnerKind(str, Enum):
@@ -365,6 +399,12 @@ class RunnerKind(str, Enum):
 VALID_NODE_COSTS: frozenset[int] = frozenset(range(1, 7))
 
 TERMINAL_STAGES: frozenset[Stage] = frozenset({Stage.DONE, Stage.RETIRED})
+
+# Stages the scheduler never dispatches: work parked here is not yet admitted
+# to the dispatch queue (same predicate as the watch detectors and the TUI's
+# "Discovery hold"). Admission is a property of the stage, never the track or
+# source: a discovery-sourced card promoted to an admitted stage can starve.
+HOLDING_STAGES: frozenset[Stage] = frozenset({Stage.DISCOVERY})
 
 SUPPORT_DISPATCH_STAGES: tuple[Stage, ...] = (
     Stage.BACKLOG,
@@ -402,7 +442,7 @@ TRACK_TRANSITIONS: dict[Track, dict[Stage, frozenset[Stage]]] = {
             {Stage.INCLUSION_ASSESSMENT, Stage.PRE_PRODUCTION, Stage.RETIRED}
         ),
         Stage.INCLUSION_ASSESSMENT: frozenset(
-            {Stage.DONE, Stage.RETIRED, Stage.PERFORMANCE_ASSESSMENT}
+            {Stage.DONE, Stage.RETIRED, Stage.PERFORMANCE_ASSESSMENT, Stage.FIT_ASSESSMENT}
         ),
         Stage.DONE: frozenset({Stage.PERFORMANCE_ASSESSMENT}),
         Stage.RETIRED: frozenset(),
@@ -582,6 +622,10 @@ class Lease:
     node_ids: tuple[str, ...]
     permanent: bool = False
     workload: str = ""
+    # The fence's typed workload record (kind, stop/start commands, evidence).
+    workload_spec: dict[str, Any] = field(default_factory=dict)
+    # A recorded recipe replacement awaiting its next gap (or an immediate apply).
+    pending_cutover: dict[str, Any] = field(default_factory=dict)
     reason: str = ""
     window_name: str = ""
     guardrail_proof: tuple[dict[str, Any], ...] = ()
@@ -590,6 +634,8 @@ class Lease:
     expires_at: float | None = None
     released_at: str = ""
     release_reason: str = ""
+    # Meaningful for permanent fences (who asked); internal leases keep the default.
+    origin: str = ORIGIN_AGENT
 
     @property
     def is_released(self) -> bool:
@@ -611,6 +657,8 @@ class Lease:
             "node_ids": list(self.node_ids),
             "permanent": self.permanent,
             "workload": self.workload,
+            "workload_spec": dict(self.workload_spec),
+            "pending_cutover": dict(self.pending_cutover),
             "reason": self.reason,
             "window_name": self.window_name,
             "guardrail_proof": list(self.guardrail_proof),
@@ -619,12 +667,13 @@ class Lease:
             "expires_at": self.expires_at,
             "released_at": self.released_at,
             "release_reason": self.release_reason,
+            "origin": self.origin,
         }
 
 
 @dataclass(frozen=True)
 class Reservation:
-    """A queued fleet claim; it becomes leases incrementally as nodes free."""
+    """A queued fleet claim; it takes its full node set at once, never partially."""
 
     id: str
     holder: str
@@ -644,6 +693,18 @@ class Reservation:
     released_at: str = ""
     release_reason: str = ""
     actor: str = ""
+    origin: str = ORIGIN_AGENT
+    # True for a queued "Permanent Production Fence"; expires_at is then unused.
+    fence: bool = False
+    workload: str = ""
+    # A queued fence request carries the workload its eventual lease must keep.
+    workload_spec: dict[str, Any] = field(default_factory=dict)
+    blocked_reason: str = ""
+
+    @property
+    def priority_class(self) -> str:
+        """The ordering class: operator holds outrank every agent hold."""
+        return ORIGIN_OPERATOR if self.origin == ORIGIN_OPERATOR else ORIGIN_AGENT
 
     @property
     def node_count(self) -> int:
@@ -675,6 +736,43 @@ class Reservation:
             "released_at": self.released_at,
             "release_reason": self.release_reason,
             "actor": self.actor,
+            "origin": self.origin,
+            "priority_class": self.priority_class,
+            "fence": self.fence,
+            "workload": self.workload,
+            "workload_spec": dict(self.workload_spec),
+            "blocked_reason": self.blocked_reason,
+        }
+
+
+@dataclass(frozen=True)
+class ItemDeferral:
+    """The last repeated dispatch deferral for an item, deduped by reason and blockers.
+
+    A deferral that repeats unchanged bumps ``count`` and ``last_seen_at`` only:
+    the item keeps its version and the scheduler holds the run for a cooldown.
+    A changed reason/blocker set replaces the row and writes the transition.
+    """
+
+    item_id: str
+    stage: str
+    reason: str
+    blockers: str = ""
+    count: int = 1
+    first_seen_at: str = ""
+    last_seen_at: str = ""
+    last_attempt_at: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "item_id": self.item_id,
+            "stage": self.stage,
+            "reason": self.reason,
+            "blockers": self.blockers,
+            "count": self.count,
+            "first_seen_at": self.first_seen_at,
+            "last_seen_at": self.last_seen_at,
+            "last_attempt_at": self.last_attempt_at,
         }
 
 
@@ -688,6 +786,10 @@ class FenceAuditEntry:
     workload: str
     reason: str
     forced: bool = False
+    # The fence this entry is about; blank on rows written before it was recorded.
+    lease_id: str = ""
+    # An edit's field names, before and after values; empty for fence/unfence.
+    detail: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -699,7 +801,116 @@ class FenceAuditEntry:
             "workload": self.workload,
             "reason": self.reason,
             "forced": self.forced,
+            "lease_id": self.lease_id,
+            "detail": dict(self.detail),
         }
+
+
+@dataclass(frozen=True)
+class Gap:
+    """A booked window in which one fence's nodes are handed to queued work.
+
+    ``start_at``/``end_at`` are the absolute anchor window.  With a recurrence
+    the anchor must be one occurrence; ``weekdays`` are local weekdays (Monday
+    is 0) and ``recur_start``/``recur_end`` are local ``HH:MM`` in ``timezone``.
+    """
+
+    id: str
+    fence_lease_id: str
+    start_at: float
+    end_at: float
+    reason: str
+    creator: str
+    created_at: str = ""
+    weekdays: tuple[int, ...] = ()
+    recur_start: str = ""
+    recur_end: str = ""
+    timezone: str = ""
+    recur_until: float | None = None
+    cancelled_at: str = ""
+    cancel_reason: str = ""
+    state: GapState = GapState.IDLE
+    window_start_at: float | None = None
+    window_end_at: float | None = None
+    window_opened_at: str = ""
+    window_closed_at: str = ""
+    last_error: str = ""
+    # Failed close-window start attempts for the current window (bounded in gaprunner).
+    start_attempts: int = 0
+    # The last failure was a transport interruption, not a workload refusal; a
+    # live window retries it (bounded, backed off) instead of staying dead.
+    last_retryable: bool = False
+    last_attempt_at: float = 0.0
+
+    @property
+    def is_cancelled(self) -> bool:
+        return bool(self.cancelled_at)
+
+    @property
+    def recurring(self) -> bool:
+        return bool(self.weekdays)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "fence_lease_id": self.fence_lease_id,
+            "start_at": self.start_at,
+            "end_at": self.end_at,
+            "reason": self.reason,
+            "creator": self.creator,
+            "created_at": self.created_at,
+            "weekdays": list(self.weekdays),
+            "recur_start": self.recur_start,
+            "recur_end": self.recur_end,
+            "timezone": self.timezone,
+            "recur_until": self.recur_until,
+            "cancelled_at": self.cancelled_at,
+            "cancel_reason": self.cancel_reason,
+            "state": self.state.value,
+            "window_start_at": self.window_start_at,
+            "window_end_at": self.window_end_at,
+            "window_opened_at": self.window_opened_at,
+            "window_closed_at": self.window_closed_at,
+            "last_error": self.last_error,
+            "start_attempts": self.start_attempts,
+            "last_retryable": self.last_retryable,
+            "last_attempt_at": self.last_attempt_at,
+        }
+
+
+@dataclass(frozen=True)
+class GapAuditEntry:
+    """One append-only gap record: a lifecycle step, a loan, or a missed window."""
+
+    id: int
+    gap_id: str
+    fence_lease_id: str
+    ts: str
+    action: GapAuditAction
+    scheduled_start: float | None = None
+    scheduled_end: float | None = None
+    observed_at: str = ""
+    detail: str = ""
+    actor: str = ""
+    lease_id: str = ""
+    node_ids: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "gap_id": self.gap_id,
+            "fence_lease_id": self.fence_lease_id,
+            "ts": self.ts,
+            "action": self.action.value,
+            "scheduled_start": self.scheduled_start,
+            "scheduled_end": self.scheduled_end,
+            "observed_at": self.observed_at,
+            "detail": self.detail,
+            "actor": self.actor,
+            "lease_id": self.lease_id,
+            "node_ids": list(self.node_ids),
+        }
+
 
 
 @dataclass(frozen=True)
@@ -870,6 +1081,7 @@ class ScheduledTask:
     title: str
     owner: str
     interval_s: int
+    at_hour: str
     enabled: bool
     timeout_s: int
     next_run_at: float
@@ -891,6 +1103,7 @@ class ScheduledTask:
             "title": self.title,
             "owner": self.owner,
             "interval_s": self.interval_s,
+            "at_hour": self.at_hour,
             "enabled": self.enabled,
             "timeout_s": self.timeout_s,
             "next_run_at": self.next_run_at,

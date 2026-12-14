@@ -7,7 +7,14 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from autofactory.benchmarks.receipts import evaluate_measured, record_verified_receipt
+from autofactory.benchmarks.receipts import (
+    FAILURE_CLASSES,
+    boot_failure_class,
+    evaluate_measured,
+    receipt_failure_class,
+    record_verified_receipt,
+    write_receipt_json,
+)
 from autofactory.benchmarks.throughput import parse_throughput_json_records
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind
@@ -257,16 +264,56 @@ class ReceiptVerificationTests(unittest.TestCase):
         )
         self.assertFalse(v_oom.measured)
 
-        # ``unknown`` is not-clean-not-dirty: llama.cpp arms arm no earlyoom
-        # observer, so an otherwise healthy boot still measures.
-        v_unknown = evaluate_measured(
+        # ``unknown`` measures only for a runtime with no OOM attribution
+        # source, and only when the executor recorded why attribution failed.
+        v_unknown_llama = evaluate_measured(
             lane_kind="chat",
             boot_verdict="healthy",
             oom_verdict="unknown",
+            runtime_name="llamacpp",
+            oom_no_source_reason=(
+                "runtime 'llamacpp' exposes no OOM attribution source; "
+                "boot produced no artifact, so OOM attribution is unavailable"
+            ),
             throughput=_valid_chat_tp(),
             quality=_valid_chat_quality(),
         )
-        self.assertTrue(v_unknown.measured, v_unknown.reasons)
+        self.assertTrue(v_unknown_llama.measured, v_unknown_llama.reasons)
+
+        # No recorded reason means the allowance is unevidenced.
+        v_unknown_llama_no_reason = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="unknown",
+            runtime_name="llamacpp",
+            throughput=_valid_chat_tp(),
+            quality=_valid_chat_quality(),
+        )
+        self.assertFalse(v_unknown_llama_no_reason.measured)
+
+        # A runtime that can attribute OOM must reach ``clean``; a reason does
+        # not buy the ``unknown`` allowance.
+        v_unknown_vllm = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="unknown",
+            runtime_name="vllm",
+            oom_no_source_reason="pretend no source",
+            throughput=_valid_chat_tp(),
+            quality=_valid_chat_quality(),
+        )
+        self.assertFalse(v_unknown_vllm.measured)
+        self.assertTrue(any("vllm" in r for r in v_unknown_vllm.reasons))
+
+        v_unknown_sglang = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="unknown",
+            runtime_name="sglang",
+            throughput=_valid_chat_tp(),
+            quality=_valid_chat_quality(),
+        )
+        self.assertFalse(v_unknown_sglang.measured)
 
         # Missing metrics scrape when required evaluates measured=False.
         v_metrics = evaluate_measured(
@@ -309,6 +356,145 @@ class ReceiptVerificationTests(unittest.TestCase):
             stored = db.get_receipt(receipt.id)
             assert stored is not None
             self.assertTrue(stored.measured)
+
+            # llama.cpp has no OOM attribution source: ``unknown`` measures only
+            # with the executor's reason persisted in both places.
+            llama_dir = Path(td) / "rcpt-llama"
+            llama, llama_verdict, llama_path = record_verified_receipt(
+                db,
+                item_id=item.id,
+                lane_kind="chat",
+                recipe_path="recipes/qwen4/test.yaml",
+                hosts=("node-31",),
+                boot_verdict="healthy",
+                oom_verdict="unknown",
+                runtime_name="llamacpp",
+                oom_note="boot produced no artifact, so OOM attribution is unavailable",
+                receipt_dir=llama_dir,
+                throughput=_valid_chat_tp(),
+                quality=_valid_chat_quality(),
+            )
+            self.assertTrue(llama_verdict.measured, llama_verdict.reasons)
+            self.assertTrue(llama.measured)
+            llama_disk = json.loads(llama_path.read_text(encoding="utf-8"))
+            self.assertTrue(llama_disk["measured"])
+            self.assertTrue(llama_disk["oom_no_source_reason"].strip())
+            self.assertTrue(llama_disk["metrics_status"]["oom_no_source_reason"].strip())
+            llama_stored = db.get_receipt(llama.id)
+            assert llama_stored is not None
+            self.assertTrue(llama_stored.measured)
+            self.assertTrue(llama_stored.metrics_status["oom_no_source_reason"].strip())
+
+            # vLLM can attribute OOM: ``unknown`` is refused and the reason
+            # names the runtime capability.
+            vllm_dir = Path(td) / "rcpt-vllm"
+            vllm, vllm_verdict, vllm_path = record_verified_receipt(
+                db,
+                item_id=item.id,
+                lane_kind="chat",
+                recipe_path="recipes/qwen4/test.yaml",
+                hosts=("node-31",),
+                boot_verdict="healthy",
+                oom_verdict="unknown",
+                runtime_name="vllm",
+                oom_note="pretend reason",
+                receipt_dir=vllm_dir,
+                throughput=_valid_chat_tp(),
+                quality=_valid_chat_quality(),
+            )
+            self.assertFalse(vllm_verdict.measured)
+            self.assertFalse(vllm.measured)
+            vllm_disk = json.loads(vllm_path.read_text(encoding="utf-8"))
+            self.assertFalse(vllm_disk["measured"])
+            self.assertTrue(any("vllm" in r for r in vllm_disk["verdict_reasons"]))
+        db.close()
+
+
+class FailureClassTests(unittest.TestCase):
+    def test_an_old_receipt_without_the_field_still_validates(self):
+        payload = {"receipt_id": "rcpt-1", "measured": False}
+        self.assertEqual(receipt_failure_class(payload), "")
+        with tempfile.TemporaryDirectory() as td:
+            path = write_receipt_json(Path(td) / "rcpt-old", payload)
+            self.assertTrue(path.is_file())
+
+    def test_an_unknown_class_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                write_receipt_json(Path(td) / "rcpt-bad", {"failure_class": "crash"})
+
+    def test_the_class_is_chosen_from_the_evidence(self):
+        self.assertEqual(
+            boot_failure_class(fatal_line="event=watchdog.abort timeout_s=120"),
+            "watchdog_abort",
+        )
+        self.assertEqual(boot_failure_class(verdict="launcher_exited"), "launcher")
+        self.assertEqual(boot_failure_class(status="appear_timeout"), "readiness")
+        self.assertEqual(boot_failure_class(oom_verdict="earlyoom-terminated"), "oom")
+        self.assertEqual(boot_failure_class(status="preflight_failed"), "staging")
+        self.assertEqual(boot_failure_class(status="boot_failed"), "engine_start")
+        self.assertEqual(
+            boot_failure_class(status="boot_failed", fatal_line="CUDA error: assert"),
+            "steady_state",
+        )
+        self.assertEqual(boot_failure_class(status="healthy"), "")
+
+    def test_a_new_receipt_carries_one_of_the_seven(self):
+        db = FactoryDB(":memory:")
+        db.initialize()
+        item = db.create_item(kind=ItemKind.MODEL, title="Test model")
+        with tempfile.TemporaryDirectory() as td:
+            _receipt, _verdict, json_path = record_verified_receipt(
+                db,
+                item_id=item.id,
+                lane_kind="chat",
+                recipe_path="recipes/ds4/test.yaml",
+                hosts=("node-31",),
+                boot_verdict="dead",
+                oom_verdict="clean",
+                receipt_dir=Path(td) / "rcpt-new",
+                failure_class="watchdog_abort",
+                throughput=_valid_chat_tp(),
+                quality=_valid_chat_quality(),
+            )
+            disk = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertIn(disk["failure_class"], FAILURE_CLASSES)
+            self.assertEqual(disk["failure_class"], "watchdog_abort")
+            self.assertEqual(receipt_failure_class(disk), "watchdog_abort")
+        db.close()
+
+    def test_the_prelaunch_argv_survives_the_final_receipt(self):
+        db = FactoryDB(":memory:")
+        db.initialize()
+        item = db.create_item(kind=ItemKind.MODEL, title="Test model")
+        with tempfile.TemporaryDirectory() as td:
+            receipt_dir = Path(td) / "rcpt-argv"
+            write_receipt_json(
+                receipt_dir,
+                {
+                    "run_id": "run-1",
+                    "rendered_argv": {
+                        "command": "bash run.sh --port 8000",
+                        "env": {"ANEDA_OEA": "4,12,9"},
+                    },
+                    "argv_differences": ["env.ANEDA_OEA"],
+                },
+            )
+            _receipt, _verdict, json_path = record_verified_receipt(
+                db,
+                item_id=item.id,
+                lane_kind="chat",
+                recipe_path="recipes/ds4/test.yaml",
+                hosts=("node-31",),
+                boot_verdict="healthy",
+                oom_verdict="clean",
+                receipt_dir=receipt_dir,
+                throughput=_valid_chat_tp(),
+                quality=_valid_chat_quality(),
+            )
+            disk = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(disk["rendered_argv"]["env"]["ANEDA_OEA"], "4,12,9")
+            self.assertEqual(disk["argv_differences"], ["env.ANEDA_OEA"])
         db.close()
 
 

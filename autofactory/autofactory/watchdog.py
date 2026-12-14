@@ -53,11 +53,104 @@ from .models import AutofactoryError
 from .ssh import SSHTransport
 
 SERVE_PATTERN = "dsgb10_rank|dsfront|tensorfold|llama-server|sglang|vllm|python3|python"
-# One shared fatal-evidence pattern: the in-container probe grep and the logging
-# daemon's streamed lines both use it.
-SERVE_FATAL_PATTERN = (
+
+
+@dataclass(frozen=True)
+class FatalLine:
+    """One fatal line an emitter writes, the class a receipt names it by, and its source.
+
+    ``scope`` is ``"any"`` when the pattern is a literal terminal on its own, and
+    ``"aneda"`` when only the Aneda launcher/engine prints that phrasing: the
+    receipt scan skips an ``aneda`` entry on a run whose recipe says another
+    runtime, and every pattern-only call site (probe grep, streamed daemon) sees
+    the ``any`` entries only.
+    """
+
+    cls: str
+    pattern: str
+    source: str
+    scope: str = "any"
+
+
+# The Aneda fatal vocabulary, one pattern per emitter line, each read out of the
+# emitter in ``source`` (plan step 1). Probe, log daemon and the receipt log scan
+# share it. Nothing here matches routine progress (`req.done`, stats, turn/batch,
+# prefill lines, a backend/version banner): NCCL and CUDA need an error shape on
+# the same line, never the bare name.
+ANEDA_FATAL_LINES: tuple[FatalLine, ...] = (
+    FatalLine(
+        "WatchdogAbort",
+        r"event=watchdog\.abort\b",
+        "aneda src/engine/server/cmd.cpp (Watchdog::Watchdog _exit(3))",
+    ),
+    FatalLine(
+        "LauncherRefusal",
+        r'msg="aneda-launcher: ',
+        "recipes/ds4/mods/aneda-launcher/launch.sh (refuse, exit 2)",
+    ),
+    FatalLine(
+        "ServeExited",
+        r"a serve process exited \(rc [1-9]\d*\)",
+        "recipes/ds4/mods/aneda-launcher/launch.sh (wait -n rc propagation)",
+    ),
+    FatalLine(
+        "Fatal",
+        r"\blevel=fatal\b",
+        "aneda src/engine/common/log.h + check.h die(), src/frontend/src/log.rs, "
+        "src/tools/vision/vision_encoder.py, launch.sh die()",
+    ),
+    FatalLine(
+        "Fatal",
+        r"traceback \(most recent call last\)",
+        "aneda engine/front Python traceback",
+    ),
+    # A healthy serve prints `backend=nccl` and `nccl==2.31.2`; only an error
+    # shape after the name is a terminal (plan section 4).
+    FatalLine(
+        "EngineStart",
+        r"\b(?:NCCL|CUDA)\b[^\n]*\b(?:error|failure|failed|unhandled|timeout|abort|"
+        r"not available|invalid)\b",
+        "aneda engine start (plan section 4)",
+    ),
+    FatalLine(
+        "EngineStart",
+        r"\brank [0-9]+ .*\b(?:missing|timed? out|timeout)\b",
+        "aneda rank rendezvous (plan section 4)",
+        scope="aneda",
+    ),
+)
+_ANEDA_FATAL_RES = tuple(
+    (entry, re.compile(entry.pattern, re.IGNORECASE)) for entry in ANEDA_FATAL_LINES
+)
+
+
+def fatal_line_match(text: str, *, runtime: str | None = None) -> FatalLine | None:
+    """The vocabulary entry this line is fatal under, else None.
+
+    ``runtime`` is the run's recipe runtime when the caller can read it. An
+    ``aneda``-scoped entry never matches any other runtime; a caller that cannot
+    see the runtime (the streamed daemon, the in-container probe) matches only
+    the ``any`` entries, each of which is a literal terminal on its own.
+    """
+    aneda = str(runtime or "").strip().lower() == "aneda"
+    for entry, compiled in _ANEDA_FATAL_RES:
+        if entry.scope == "aneda" and not aneda:
+            continue
+        if compiled.search(text):
+            return entry
+    return None
+
+
+# One shared fatal-evidence pattern: the in-container probe grep, the logging
+# daemon's streamed lines, and the receipt log scan all use it. Only the
+# runtime-independent entries go in here: a pattern-only call site cannot gate.
+_LEGACY_FATAL_PATTERN = (
     "traceback \\(most recent|notimplementederror|cuda error|received sigquit|"
     "killed|runtimeerror|assertionerror|segmentation fault|out of memory"
+)
+SERVE_FATAL_PATTERN = "|".join(
+    [entry.pattern for entry in ANEDA_FATAL_LINES if entry.scope == "any"]
+    + [_LEGACY_FATAL_PATTERN]
 )
 SERVE_FATAL_RE = re.compile(SERVE_FATAL_PATTERN, re.IGNORECASE)
 PID_SKIP: tuple[str, ...] = ("pgrep", "boot-watchdog", '"sh -c"', '"sh -s"', "logprefix")
@@ -308,16 +401,33 @@ def check_arm_refusal(task_id: str, container: str, running_names: list[str]) ->
 
 
 def probe_script(pattern: str = SERVE_PATTERN) -> str:
-    """In-container shell probe fed via stdin to avoid argv pattern self-matching."""
+    """In-container shell probe fed via stdin to avoid argv pattern self-matching.
+
+    The serve pid is found by scanning `/proc` directly: a bare container has no
+    `pgrep` (measured 2026-12-11 on the decision lane, where its absence read as a
+    dead serve and burned every leg's readiness ceiling).  `SCAN ok|err` separates
+    "scanned, matched nothing" (the serve is gone) from "the scan could not run"
+    (unknown) — only the former may feed a failure verdict.  `pattern` is a
+    `|`-alternation of literal cmdline fragments (no regex; the shipped patterns
+    are plain names).
+    """
     skip_cases = "|".join(f"*{skip}*" for skip in PID_SKIP)
+    match_cases = "|".join(f"*{shlex.quote(tok)}*" for tok in pattern.split("|") if tok)
     return (
-        f"PAT={shlex.quote(pattern)}\n"
-        'for p in $(pgrep -f "$PAT" 2>/dev/null); do\n'
-        '  case "$(tr \\0 \' \' < /proc/$p/cmdline 2>/dev/null)" in\n'
+        'PROC_ROOT="${PROC_ROOT:-/proc}"\n'
+        "seen=0\n"
+        'for p in "$PROC_ROOT"/[0-9]*; do\n'
+        '  [ -d "$p" ] || continue\n'
+        "  seen=1\n"
+        '  cmd=$(tr \'\\0\' \' \' < "$p/cmdline" 2>/dev/null)\n'
+        '  case "$cmd" in\n'
         f"    {skip_cases}) continue ;;\n"
         "  esac\n"
-        '  echo "PID $p"; cat /proc/$p/io 2>/dev/null\n'
+        '  case "$cmd" in\n'
+        f'    {match_cases}) echo "PID ${{p##*/}}"; cat "$p/io" 2>/dev/null ;;\n'
+        "  esac\n"
         "done\n"
+        '[ "$seen" = 1 ] && echo "SCAN ok" || echo "SCAN err"\n'
         'echo "LOGSIZE $(wc -c < /tmp/sparkrun_serve.log 2>/dev/null || echo 0)"\n'
         'echo "MEM $(cat /sys/fs/cgroup/memory.current 2>/dev/null || cat /sys/fs/cgroup/memory/memory.usage_in_bytes 2>/dev/null || echo 0)"\n'
         f"echo \"FATAL $(tail -n 5 /tmp/sparkrun_serve.log 2>/dev/null | grep -oiE {shlex.quote(SERVE_FATAL_PATTERN)} | head -1)\"\n"
@@ -404,13 +514,19 @@ def probe_rank_serve(
         return RankSample(False, None, None, None, None)
     if "LOGSIZE " not in res.stdout:
         return RankSample(None, None, None, None, None)
+    logsize = parse_logsize(res.stdout)
+    mem_bytes = parse_mem(res.stdout)
+    fatal = parse_fatal(res.stdout)
+    if "SCAN err" in res.stdout:
+        # The scan could not run: unknown, never an observed absence.
+        return RankSample(None, None, logsize, mem_bytes, fatal)
     alive, io = pick_busiest_io(res.stdout)
     return RankSample(
         pid_alive=alive,
         io=io,
-        logsize=parse_logsize(res.stdout),
-        mem_bytes=parse_mem(res.stdout),
-        fatal=parse_fatal(res.stdout),
+        logsize=logsize,
+        mem_bytes=mem_bytes,
+        fatal=fatal,
     )
 
 
@@ -421,12 +537,14 @@ def decide_verdict(
     *,
     seen_alive: bool = False,
     fatal: str | None = None,
-    container_up: bool | None = None,
 ) -> str:
-    """Pure classification for a single check cycle."""
+    """Pure classification for a single check cycle.
+
+    An answering endpoint is proof of a live server, so no pid observation may hold
+    it at `loading`: a serve-pattern miss (or a pid tool missing from the image) would
+    otherwise wait out the whole readiness ceiling on a healthy boot.
+    """
     if endpoint_ok:
-        if pid_alive is False and container_up and not seen_alive:
-            return "loading"
         return "healthy"
     if pid_alive is None:
         return "no_probe"
@@ -908,7 +1026,6 @@ class BootWatchdog:
                 consecutive_dead,
                 seen_alive=seen_alive,
                 fatal=fatal,
-                container_up=cup0,
             )
             if verdict == "dead_candidate" and alive0 is False and cup0 and health_ok and not seen_alive:
                 verdict = "loading"

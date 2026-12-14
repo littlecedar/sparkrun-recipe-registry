@@ -17,8 +17,9 @@ import sys
 import time
 from typing import Any, Callable
 
+from autofactory import repin
 from autofactory.db import FactoryDB
-from autofactory.models import ItemKind, ItemSource, ItemStatus, Stage
+from autofactory.models import GateStatus, GateType, ItemKind, ItemSource, ItemStatus, Stage
 from autofactory.omp_runner import OmpRunner
 
 TOP_FINDINGS = 15
@@ -117,10 +118,24 @@ def collect_attic_models(repo_dir: Path) -> dict[str, set[str]]:
 
 
 def open_update_keys(db: FactoryDB) -> set[str]:
-    """Keys carried by non-terminal items; a closed item may be superseded."""
+    """Every key an item carries, terminal or not, so a measured pin never re-lands.
+
+    One exception: a re-pin retired with ``missing_security_evidence`` is an
+    evidence outage, not a measurement, so the next census may retry that pin.
+    """
+    retryable = {
+        gate.item_id
+        for gate in db.list_gates(
+            gate_type=GateType.SHIP_OR_RETIRE, status=GateStatus.REJECTED
+        )
+        if str(
+            ((gate.details.get("repin") or {}).get("refusal") or {}).get("code") or ""
+        )
+        == repin.MISSING_SECURITY_EVIDENCE
+    }
     keys: set[str] = set()
     for item in db.list_items(include_dismissed=True):
-        if item.status.value in TERMINAL_STATUSES:
+        if item.status.value in TERMINAL_STATUSES and item.id not in retryable:
             continue
         spec = getattr(item, "spec", None) or {}
         updates = spec.get("updates") if isinstance(spec, dict) else None
@@ -174,6 +189,30 @@ def _expected_delta(receipts: dict[str, Any], recipe_path: str) -> dict[str, Any
         return {"kind": "unknown"}
     return {"kind": "measured_receipt", "measured_at": receipt.created_at,
             "throughput": dict(receipt.throughput or {})}
+
+
+def _repin_trigger(finding: dict[str, Any], pin: dict[str, str] | None) -> dict[str, Any] | None:
+    """The trigger a census finding earns, or ``None``: drift alone is report-only.
+
+    A recipe's own ``metadata.security.cves`` (carried by check H as
+    ``finding["security"]``) only widens a band; only a feed-supplied
+    ``security_trigger`` may create a security proposal.
+    """
+    security = finding.get("security_trigger")
+    if isinstance(security, dict) and security.get("cves"):
+        return {
+            "kind": "security",
+            "ref": [str(cve) for cve in security["cves"]],
+            "reason": str(security.get("reason") or "the advisory feed flags this pin"),
+        }
+    check_class = str(finding.get("check_class") or "")
+    if check_class.endswith("-unresolvable"):
+        return {
+            "kind": "repair",
+            "ref": str(finding.get("key") or finding.get("finding_id") or ""),
+            "reason": f"{check_class}: the pinned ref no longer resolves",
+        }
+    return None
 
 
 def land_findings(
@@ -230,6 +269,14 @@ def land_findings(
             spec_updates["evidence_urls"] = list(rec["evidence_urls"])
         if rec.get("rationale"):
             spec_updates["rationale"] = str(rec["rationale"])
+        # The census carried the arm's own declaration; no fetch happens here.
+        # It sits at spec.security, the block the decision reads.
+        security = finding.get("security")
+        spec_security = (
+            {"cves": list(security["cves"])}
+            if isinstance(security, dict) and security.get("cves")
+            else None
+        )
         # A re-pin card states, at creation, whether the factory can apply its
         # pin by itself. A card without a resolved old → new pin needs an agent
         # (or the operator) to resolve it; saying so here keeps that cost out of
@@ -254,6 +301,12 @@ def land_findings(
                 "why": "the census finding carries no resolved old -> new pin",
             }
         )
+        if CARD_KIND.get(update_kind) is ItemKind.REPIN:
+            trigger = _repin_trigger(finding, pin)
+            if trigger is None:
+                skipped.append({"key": key, "reason": "no trigger"})
+                continue
+            spec_repin["trigger"] = trigger
         card = db.create_item(
             kind=CARD_KIND.get(update_kind, ItemKind.MAINTENANCE),
             title=(f"{finding['check']}: {finding['recipe_path']} — "
@@ -265,7 +318,12 @@ def land_findings(
             stage=Stage.DISCOVERY,
             status=ItemStatus.QUEUED,
             source=ItemSource.MAINTENANCE,
-            spec={"source": "updates", "updates": spec_updates, "repin": spec_repin},
+            spec={
+                "source": "updates",
+                "updates": spec_updates,
+                "repin": spec_repin,
+                **({"security": spec_security} if spec_security else {}),
+            },
             actor=actor,
         )
         landed.append(card.id)

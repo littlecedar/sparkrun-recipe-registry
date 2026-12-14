@@ -26,12 +26,14 @@ distinction explicit and acts on it:
     `head:~/benchmarks/picom-bareh-20261120-head/watchdog.log` shows the keyless rule
     reporting `verdict=healthy` at t=1 s on a boot that could not answer.
   * serve pattern matched nothing while the container is up and the endpoint
-    answers                                                    -> loading (a fingerprint
-    miss is not death; one log line names the miss)
-  * the probe itself failed (ssh/exec error, no `LOGSIZE`)     -> no_probe: no evidence
+    answers                                                    -> healthy (an answering
+    endpoint is proof of a live server; a fingerprint miss can no longer hold it at
+    `loading` and burn the readiness ceiling; one log line names the miss)
+  * the probe itself failed (ssh/exec error, no `LOGSIZE`, or a `/proc` scan that
+    could not run)                                             -> no_probe: no evidence
     either way. Silence is never death: a loading boot's endpoint is *also* down, so
     reading a 30 s ssh timeout as a sighting would kill a healthy boot.
-  * serve child alive (`pgrep` in the container)               -> loading
+  * serve child alive (a `/proc` scan; a bare image has no `pgrep`)  -> loading
     (its `/proc/<pid>/io` deltas are logged so a 45-min GLM weight load is
     visibly progressing, never misread as dead. The crash edge arms only once a non-empty
     `/tmp/sparkrun_serve.log` says the SERVE is running: the pattern also matches plain
@@ -314,23 +316,23 @@ def decide(
     consecutive_dead: int,
     seen_alive: bool = False,
     fatal: str | None = None,
-    container_up: bool | None = None,
 ) -> str:
     """One check's classification (pure).
 
-    healthy        : endpoint answers and, if the child was never found, the container is not
-                     up. A reachable endpoint is proof of a live server (401 counts: keyed
-                     front-ends answer the keyless probe that way).
-    no_probe       : the probe itself failed (ssh / docker-exec error), so this check has
-                     no evidence either way. Silence is never death — a 30 s ssh timeout on
-                     a healthy but still-loading boot is exactly when the endpoint is also
-                     down, so reading it as a sighting would kill a good boot.
-    loading        : serve child alive (progress is reported separately via io); or the
-                     pattern matched nothing while the container is up and the endpoint
-                     answers — a fingerprint miss is not a death signal.
+    healthy        : endpoint answers. A reachable endpoint is proof of a live server
+                     (401 counts: keyed front-ends answer the keyless probe that way), so
+                     no pid observation may hold it lower -- a serve-pattern miss, or a
+                     pid tool absent from the image, would otherwise sit out the whole
+                     readiness ceiling on a healthy boot (2026-12-11 decision-leg defect).
+    no_probe       : the probe itself failed (ssh / docker-exec error, no `LOGSIZE`, or a
+                     `/proc` scan that could not run), so this check has no evidence
+                     either way. Silence is never death — a 30 s ssh timeout on a healthy
+                     but still-loading boot is exactly when the endpoint is also down, so
+                     reading it as a sighting would kill a good boot.
+    loading        : serve child alive (progress is reported separately via io).
     dead           : the child is gone **and** we watched it alive or its serve log ends on
                      a fatal line, on the second consecutive *observed* absence. Two checks
-                     survive one bad sighting (a pgrep miss across a re-exec); the count is
+                     survive one bad sighting (a scan miss across a re-exec); the count is
                      of observations, never of probe failures. Death is an edge, not a
                      duration: on 2026-11-03 an arm whose serve died at t=98 s was classified
                      correctly at t=123 s and then held another 1677 s by a grace window
@@ -341,8 +343,6 @@ def decide(
                      alive around a dead child when nothing answers.
     """
     if endpoint_ok:
-        if pid_alive is False and container_up and not seen_alive:
-            return "loading"
         return "healthy"
     if pid_alive is None:
         return "no_probe"
@@ -432,15 +432,33 @@ PID_SKIP = ("pgrep", "boot-watchdog", '"sh -c"', '"sh -s"', "logprefix")
 
 
 def probe_script(pattern: str) -> str:
-    """The in-container shell the probe runs, fed on stdin so nothing needs escaping."""
+    """The in-container shell the probe runs, fed on stdin so nothing needs escaping.
+
+    The serve pid is found by scanning `/proc`: a bare container has no `pgrep`, and
+    its absence must not read as a dead serve. `SCAN ok|err` separates "scanned,
+    matched nothing" (gone) from "the scan could not run" (unknown; never a failure
+    signal). `PROC_ROOT` is overridable so tests can point the script at a fake tree.
+    `pattern` is a `|`-alternation of literal cmdline fragments (no regex; the
+    shipped patterns are plain names).
+    """
+    match_cases = "|".join(
+        f"*{shlex.quote(tok)}*" for tok in pattern.split("|") if tok
+    )
     return (
-        "PAT=" + shlex.quote(pattern) + "\n"
-        "for p in $(pgrep -f \"$PAT\"); do\n"
-        "  case \"$(tr \\0 ' ' < /proc/$p/cmdline 2>/dev/null)\" in\n"
+        'PROC_ROOT="${PROC_ROOT:-/proc}"\n'
+        "seen=0\n"
+        'for p in "$PROC_ROOT"/[0-9]*; do\n'
+        '  [ -d "$p" ] || continue\n'
+        "  seen=1\n"
+        '  cmd=$(tr \'\\0\' \' \' < "$p/cmdline" 2>/dev/null)\n'
+        "  case \"$cmd\" in\n"
         "    " + "|".join(f"*{skip}*" for skip in PID_SKIP) + ") continue ;;\n"
         "  esac\n"
-        "  echo \"PID $p\"; cat /proc/$p/io 2>/dev/null\n"
+        "  case \"$cmd\" in\n"
+        f'    {match_cases}) echo "PID ${{p##*/}}"; cat "$p/io" 2>/dev/null ;;\n'
+        "  esac\n"
         "done\n"
+        '[ "$seen" = 1 ] && echo "SCAN ok" || echo "SCAN err"\n'
         "echo \"LOGSIZE $(wc -c < /tmp/sparkrun_serve.log 2>/dev/null || echo 0)\"\n"
         "echo \"MEM $(cat /sys/fs/cgroup/memory.current 2>/dev/null || cat /sys/fs/cgroup/memory/memory.usage_in_bytes 2>/dev/null || echo 0)\"\n"
         # The serve log ends on the reason a crash happened. Only the LAST lines count:
@@ -482,6 +500,9 @@ def serve_state(
     if "LOGSIZE" not in out:
         # Our script never ran (ssh failed, or docker refused): no evidence either way.
         return None, None, None, None, None
+    if "SCAN err" in out:
+        # The /proc scan could not run: unknown, never an observed absence.
+        return None, None, parse_logsize(out), parse_mem(out), parse_fatal(out)
     alive, io = pick_io(out)
     return alive, io, parse_logsize(out), parse_mem(out), parse_fatal(out)
 
@@ -1003,7 +1024,8 @@ def main(argv: list[str] | None = None) -> int:
         if alive is False and cup and health_ok and not seen_alive and not pattern_miss_logged:
             print(
                 f"WATCHDOG: serve pattern {args.serve_pattern!r} matched nothing in "
-                f"{container}; container is up and the endpoint answers -- holding at loading",
+                f"{container}; container is up and the endpoint answers -- the miss is "
+                "not a death signal",
                 file=log,
                 flush=True,
             )
@@ -1051,8 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
             consecutive_dead += 1
         else:
             consecutive_dead = 0
-        verdict = decide(ok, alive, consecutive_dead, seen_alive=seen_alive, fatal=fatal,
-                         container_up=cup)
+        verdict = decide(ok, alive, consecutive_dead, seen_alive=seen_alive, fatal=fatal)
         # A pattern miss with the container up and the endpoint answering is not death: the
         # server is there even though the pattern cannot name it. `/health` alone still never
         # proves health -- the verdict holds at loading until an inference surface answers.
