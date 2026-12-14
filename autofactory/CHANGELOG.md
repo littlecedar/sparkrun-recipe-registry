@@ -30,6 +30,9 @@ named in `AGENTS.md`; PATCH releases do not.
   before any `omp` call, and a single-flight `409 discovery_running`.
 - `tools/recipe-census.json` (generated/checked by `tools/recipe-census.py`) replaces the sweep's
   80-name sample; `autofactory/autofactory/recipe_census.py` adds the live queue and unlanded arms.
+  The injected census is capped at 120,000 characters: over budget it keeps the newest 40 rows per
+  list, keeps per-family/quant counts for the rest, and names the omitted count in a `summarised`
+  marker; the runner refuses a stage prompt over its char budget instead of sending it.
 - `discovery_quality.py` scores every candidate with a deterministic, explainable rubric; suppressed
   cards and same-family candidates without evidence are refused `low_confidence`/`existing_better`,
   and the daily report groups refused candidates by reason.

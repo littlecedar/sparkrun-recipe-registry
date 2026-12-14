@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from autofactory.db import FactoryDB
 from autofactory.discovery_screen import (
@@ -19,8 +20,12 @@ from autofactory.discovery_screen import (
     validate_supersede,
 )
 from autofactory.models import ItemKind, ItemStatus, Stage
-from autofactory.omp_runner import OmpRunResult
-from autofactory.pipeline.discovery import run_discovery_sweep
+from autofactory.omp_runner import OmpRunResult, OmpRunner
+from autofactory.pipeline.discovery import (
+    DISCOVERY_PROMPT_BUDGET_CHARS,
+    run_discovery_sweep,
+)
+from autofactory.recipe_census import CENSUS_BUDGET_CHARS, CENSUS_KEEP_ENTRIES
 from autofactory.recipe_index import scan_recipe_arms
 
 
@@ -437,6 +442,152 @@ class SupersedeSweepTests(unittest.TestCase):
         self.assertEqual(
             omp.context["live_arms"], {"recipes/ds4/old.yaml": "deepseek-v4.1-flash"}
         )
+
+
+class CensusBudgetTests(unittest.TestCase):
+    """The injected census is capped; its summary names every omitted row."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        _write_arm(self.root, "recipes/ds4/old.yaml", "org/old-weights", "deepseek-v4.1-flash")
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    @staticmethod
+    def _inflated_census(scale: int) -> dict:
+        def queued(index: int) -> dict:
+            return {
+                "id": f"q{index}",
+                "title": f"Queued card {index}",
+                "model_repo": f"org/queued-{index}",
+                "family": f"queued-family-{index % 20}",
+                "quant": "nvfp4",
+                "runtime": "sglang",
+                "created_at": f"2026-12-{(index % 28) + 1:02d}T00:00:00Z",
+            }
+
+        def unlanded(index: int) -> dict:
+            return {
+                "id": f"u{index}",
+                "stage": "pre_production",
+                "path": f"recipes/lane/authored-{index}.yaml",
+                "family": f"authored-family-{index % 40}",
+                "quant": "fp8",
+                "runtime": "vllm",
+                "created_at": f"2026-11-{(index % 28) + 1:02d}T00:00:00Z",
+            }
+
+        def recipe(index: int) -> dict:
+            return {
+                "path": f"recipes/lane/arm-{index}.yaml",
+                "status": "shipped",
+                "lane": "lane",
+                "family": f"shipped-family-{index % 300}",
+                "quant": "nvfp4",
+                "runtime": "sglang",
+                "model_params": "35b",
+                "model": f"org/model-{index}",
+            }
+
+        recipes = [recipe(index) for index in range(256 * scale)]
+        queued_rows = [queued(index) for index in range(63 * scale)]
+        unlanded_rows = [unlanded(index) for index in range(674 * scale)]
+        families = [
+            {
+                "family": f"shipped-family-{index}",
+                "shipped": 1,
+                "attic": 0,
+                "quants": ["nvfp4"],
+                "runtimes": ["sglang"],
+                "sizes": ["35b"],
+                "shipped_path": f"recipes/lane/arm-{index}.yaml",
+            }
+            for index in range(256)
+        ]
+        return {
+            "snapshot": {
+                "version": 1,
+                "source_commit": "",
+                "recipes": recipes,
+                "families": families,
+                "aggregates": {"by_lane": {}},
+                "counts": {"recipes": len(recipes), "families": len(families)},
+            },
+            "queued": queued_rows,
+            "unlanded": unlanded_rows,
+            "counts": {
+                "recipes": len(recipes),
+                "queued": len(queued_rows),
+                "unlanded": len(unlanded_rows),
+            },
+            "stale": False,
+        }
+
+    def test_an_inflated_census_is_summarised_with_an_omitted_count(self) -> None:
+        class _CapturingOmp:
+            block = ""
+
+            def run_stage(self, stage: str, **kwargs: object) -> OmpRunResult:
+                self.block = str(kwargs["context_block"])
+                return OmpRunResult(
+                    ok=True, stage=stage, returncode=0, payload={"candidates": []}
+                )
+
+        omp = _CapturingOmp()
+        census_in = self._inflated_census(10)
+        with mock.patch(
+            "autofactory.pipeline.discovery.live_census", return_value=census_in
+        ):
+            res = run_discovery_sweep(
+                self.db,
+                omp,  # type: ignore[arg-type]
+                repo_dir=self.root,
+                transcript_dir=self.root / "t",
+                run_id="disc-census-budget",
+            )
+
+        self.assertTrue(res.ok, res.error)
+        census = json.loads(omp.block)["census"]
+        self.assertLessEqual(
+            len(json.dumps({"census": census}, indent=2, sort_keys=True)),
+            CENSUS_BUDGET_CHARS,
+        )
+        self.assertLessEqual(len(census["queued"]), CENSUS_KEEP_ENTRIES)
+        self.assertLessEqual(len(census["unlanded"]), CENSUS_KEEP_ENTRIES)
+        marker = census["summarised"]["marker"]
+        self.assertIn(
+            f"{len(census_in['queued']) - len(census['queued'])} of "
+            f"{len(census_in['queued'])} queued",
+            marker,
+        )
+        self.assertIn(
+            f"{len(census_in['unlanded']) - len(census['unlanded'])} of "
+            f"{len(census_in['unlanded'])} unlanded",
+            marker,
+        )
+        # Totals stay honest even though the detail was dropped.
+        self.assertEqual(census["counts"], census_in["counts"])
+        self.assertIn("by_family", census["summarised"]["unlanded"])
+        self.assertIn("fp8", census["summarised"]["unlanded"]["by_quant"])
+
+    def test_an_oversized_prompt_fails_with_the_measured_size_and_budget(self) -> None:
+        res = run_discovery_sweep(
+            self.db,
+            OmpRunner(omp_bin="/nonexistent/omp"),
+            repo_dir=self.root,
+            transcript_dir=self.root / "t",
+            run_id="disc-over-budget",
+            focus_hint="x" * (DISCOVERY_PROMPT_BUDGET_CHARS + 1),
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_class, "prompt_over_budget")
+        self.assertIn("assembled prompt is", res.error)
+        self.assertIn(f"{DISCOVERY_PROMPT_BUDGET_CHARS}-char budget", res.error)
 
 
 if __name__ == "__main__":

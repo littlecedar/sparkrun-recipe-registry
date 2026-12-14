@@ -157,7 +157,11 @@ retires it); the Work DAG shows them as cards under the Discovery source node. D
 `events` table and streamed live over SSE, so the Web UI and `autofactory discover` follow a sweep as it
 runs. A targeted run carries the operator's prompt/URLs as the whole scope and skips the sources
 file. The stage input carries `census`: the checked-in `tools/recipe-census.json` snapshot (recipes,
-attic, one row per family), the live queued Discovery cards and the authored-but-unlanded arms. Each
+attic, one row per family), the live queued Discovery cards and the authored-but-unlanded arms. The
+census is bounded at 120,000 characters (the prompt goes on stdin, so the model context is the
+limit): over budget it keeps the newest 40 rows per list, keeps per-family/quant counts for the
+dropped rows, and names the omitted count in `census.summarised.marker`; a prompt still over the
+150,000-character stage budget is refused as `prompt_over_budget` rather than sent. Each
 candidate gets a deterministic `discovery_quality.score_candidate` score stored as
 `spec.quality`; >= 50 is refused `low_confidence`, and a same-family shipped match carrying an
 evidence/math/availability signal is refused `existing_better`. Exact `(family, size, quant,
