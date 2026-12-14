@@ -112,6 +112,25 @@ class SelfDeployTests(unittest.TestCase):
             event_type="self_deploy_failed",
         )
 
+    def _record(self, head: str) -> None:
+        (self.root / "deploy-state.json").write_text(
+            json.dumps({"deployed_head": head, "recorded_at": "2026-12-14T05:00:00Z"}),
+            encoding="utf-8",
+        )
+
+    def _cached_remote(self, head: str) -> None:
+        (self.root / "deploy-remote-main.json").write_text(
+            json.dumps({"main_head": head, "checked_at": "2026-12-14T05:30:00Z"}),
+            encoding="utf-8",
+        )
+
+    def _stale_events(self) -> list:
+        return self.db.list_recent_events(
+            entity_type="scheduled_task",
+            entity_id="self-deploy",
+            event_type="self_deploy_record_stale",
+        )
+
     def _live_run(self, status: str = "running") -> str:
         item = self.db.create_item(
             kind=ItemKind.MODEL, title="live turn", stage=Stage.PERFORMANCE_ASSESSMENT
@@ -356,6 +375,8 @@ class SelfDeployTests(unittest.TestCase):
 
     def test_a_landed_deploy_is_recorded_after_the_restart(self) -> None:
         self._pending()
+        self._record(MAIN)
+        self._cached_remote(MAIN)
         (self.root / "self-deploy.json").write_text(
             json.dumps(
                 {
@@ -384,6 +405,64 @@ class SelfDeployTests(unittest.TestCase):
             ),
             logs.output,
         )
+
+    def test_the_early_return_with_a_stale_record_launches_instead_of_returning(
+        self,
+    ) -> None:
+        # The window restarted onto MAIN and died before the script recorded it:
+        # the state says updated, the record still names the old head, and the
+        # script's already-at-main branch is the only repair.
+        self._record(DEPLOYED)
+        self._cached_remote(MAIN)
+        (self.root / "self-deploy.json").write_text(
+            json.dumps({"head": MAIN, "old_head": DEPLOYED, "outcome": "updated"}),
+            encoding="utf-8",
+        )
+        child = _Launcher()
+        first = run_self_deploy(self._ctx(child=child, deployed=MAIN))
+
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(child.calls[0][0], [str(self.script), "--apply"])
+        self.assertEqual(first.outcome, "ok")
+        self.assertIn("attempt 1/3", first.detail)
+        self.assertNotIn("updated ", first.detail)
+        events = self._stale_events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(
+            events[0].payload,
+            {
+                "running_head": MAIN,
+                "recorded_head": DEPLOYED,
+                "target_head": MAIN,
+                "reason": "the running head has no matching deploy-state record",
+            },
+        )
+
+        # The next tick backs off the started unit; the guard fired once.
+        second = run_self_deploy(self._ctx(child=child, deployed=MAIN))
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(second.outcome, "refused")
+        self.assertIn("backing off until", second.detail)
+        self.assertNotIn("updated ", second.detail)
+        self.assertEqual(len(self._stale_events()), 1)
+
+    def test_a_clean_record_returns_without_launching(self) -> None:
+        # The fence still says pending; the record and the cache prove the
+        # running head is deployed, so the landed update is reported, not run.
+        self._pending()
+        self._record(MAIN)
+        self._cached_remote(MAIN)
+        (self.root / "self-deploy.json").write_text(
+            json.dumps({"head": MAIN, "old_head": DEPLOYED, "outcome": "updated"}),
+            encoding="utf-8",
+        )
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(child=child, deployed=MAIN))
+
+        self.assertEqual(child.calls, [])
+        self.assertEqual(result.outcome, "ok")
+        self.assertIn("updated aaaaaaaaaaaa->bbbbbbbbbbbb", result.detail)
+        self.assertEqual(self._stale_events(), [])
 
     def test_a_missing_script_is_refused(self) -> None:
         self._pending()
