@@ -33,7 +33,7 @@ defaults:
   # file, so the served id would be the cache path (-n hides this).
   served_model_name: JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF
   ctx_size: 131072
-  parallel: 8
+  parallel: 10
   n_gpu_layers: 999
   flash_attn: auto
   reasoning_format: deepseek
