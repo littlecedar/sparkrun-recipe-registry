@@ -625,10 +625,13 @@ the candidate's evidence in `report.json`. A pause fences watch-created work too
 serve, io, tail, exit; a stalled heartbeat is the tailer's own death), exact-name container state per
 rank, the serve-child probe, the launcher pid (only with no container and no serve child),
 non-log forward progress (item transition, run row, receipt), and the node's own earlyoom syslog for
-the boot window. A silent log with a live probe is `quiet`; a live child that moved neither log nor
-any rank's io across the 150 s boot-silence band (`[watch] boot_silence_s`; `io` is read from two
-heartbeat frames, so an unmeasured counter fails closed and never stalls a run) is `stalled`; a
-readable earlyoom `sending SIGTERM to process …` naming the engine turns the keep-alive's
+the boot window. A stage row names its receipt's `run.log` even when the live artifacts sit one level
+deeper — `legs/<leg>/` for a perf boot (the newest leg is the one read), beside a `receipt.json` for
+a verification boot — and the row's own path may never exist. A silent log with a live probe is
+`quiet`; a live child that moved neither log nor any rank's io across the 150 s boot-silence band
+(`[watch] boot_silence_s`; `io` is read from two heartbeat frames, so an unmeasured counter fails
+closed and never stalls a run) is `stalled`; a readable earlyoom `sending SIGTERM to process …`
+naming the engine turns the keep-alive's
 `Up (healthy)` into `dead` with `oom_verdict: earlyoom` and the matched line, while an unreadable
 syslog is a rung (`earlyoom=unreadable`), never a kill. Two consecutive scans that find the run's
 container on none of its reserved nodes are `dead`, but only once the container has been seen (a

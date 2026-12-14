@@ -34,7 +34,10 @@ finding an operator reads, never a kill.
 The live tailer writes ``run.heartbeat.jsonl`` beside ``run.log`` (one frame a
 minute with node, container, serve, io, tail and exit facts).  When a heartbeat
 exists its frames are *the* evidence; when one does not, the ladder falls back
-to the container and launcher probes.
+to the container and launcher probes.  A stage row names its receipt's
+``run.log`` even when the live artifacts sit one level deeper (``legs/<leg>/``
+for a perf boot, beside a ``receipt.json`` for a verification boot), so the run
+directory is resolved from the disk before any rung reads it.
 """
 
 from __future__ import annotations
@@ -210,6 +213,68 @@ def _mtime_age(path: Path | None, now: float) -> float | None:
 
 def _rung(name: str, verdict: str, detail: str) -> dict[str, Any]:
     return {"rung": name, "verdict": verdict, "detail": detail[:300]}
+
+
+def run_log_path(log_path: str) -> str:
+    """The log whose heartbeat and mtime are this run's live evidence.
+
+    A runner that writes beside its own ``log_path`` (an omp transcript, a
+    ``run.log``) keeps it unchanged.  Two ``ssh_exec`` shapes move the evidence:
+    a verification stage records ``<receipt>/receipt.json`` while the live
+    tailer writes ``<receipt>/run.log`` and its heartbeat beside it, and a perf
+    stage records ``<receipt>/run.log`` on its row while every boot's artifacts
+    land under ``<receipt>/legs/<leg>/``.  The legs run in plan order
+    (a1, b1, b2, a2), so the newest artifact stamp is the live one.
+    """
+    raw = str(log_path or "")
+    if not raw.strip():
+        return ""
+    path = Path(raw)
+    if path.name == "receipt.json":
+        if (path.parent / "run.log").exists() or (path.parent / "run.heartbeat.jsonl").exists():
+            return str(path.parent / "run.log")
+        return raw
+    if path.name != "run.log" or path.exists():
+        return raw
+    leg = newest_leg(path.parent)
+    return str(leg / "run.log") if leg is not None else raw
+
+
+def newest_leg(root: Path) -> Path | None:
+    """The newest ``legs/<leg>/`` under a receipt root, or None when there is none."""
+    legs = root / "legs"
+    try:
+        candidates = [entry for entry in legs.iterdir() if entry.is_dir()]
+    except OSError:
+        return None
+    return max(candidates, key=_leg_stamp, default=None)
+
+
+def _leg_stamp(leg: Path) -> float:
+    """A leg's newest artifact stamp; the directory mtime lags file writes."""
+    stamps: list[float] = []
+    for path in (leg, leg / "run.log", leg / "run.heartbeat.jsonl", leg / "receipt.json"):
+        try:
+            stamps.append(path.stat().st_mtime)
+        except OSError:
+            continue
+    return max(stamps, default=0.0)
+
+
+def _leg_rung(leg: Path) -> dict[str, Any]:
+    """Which leg is live and what its launch receipt recorded."""
+    try:
+        receipt = json.loads((leg / "receipt.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        receipt = {}
+    written = str(receipt.get("written_at") or "") if isinstance(receipt, dict) else ""
+    failure = str(receipt.get("failure_class") or "") if isinstance(receipt, dict) else ""
+    detail = f"newest leg {leg.name}"
+    if written:
+        detail += f", launch receipt written {written}"
+    if failure:
+        detail += f", failure class {failure}"
+    return _rung("leg", "resolved", detail)
 
 
 def _local_pid_rung(log_path: str) -> tuple[dict[str, Any], bool | None]:
@@ -595,13 +660,16 @@ def collect_run_evidence(
     """
     ladder: list[dict[str, Any]] = []
     receipt = _receipt_for_run(db, run)
-    receipt_dir = Path(run.log_path).parent if run.log_path else None
+    log_path = run_log_path(run.log_path)
+    receipt_dir = Path(log_path).parent if log_path else None
     if receipt is not None and getattr(receipt, "receipt_dir", ""):
         receipt_dir = Path(receipt.receipt_dir)
+    if log_path and Path(log_path).parent.parent.name == "legs":
+        ladder.append(_leg_rung(Path(log_path).parent))
 
-    frames = read_heartbeat(run.log_path)
+    frames = read_heartbeat(log_path)
     heart = _heartbeat_view(frames, now)
-    log_age = _mtime_age(Path(run.log_path) if run.log_path else None, now)
+    log_age = _mtime_age(Path(log_path) if log_path else None, now)
     if heart is not None and heart.get("log_age_s") is not None:
         log_age = heart["log_age_s"]
     io_flat = _io_flat(frames, float(silence_s))
@@ -670,7 +738,7 @@ def collect_run_evidence(
             None,
         )
     else:
-        local_rung, local_alive = _local_pid_rung(run.log_path)
+        local_rung, local_alive = _local_pid_rung(log_path)
         launcher = (local_rung, local_alive) if local_alive is not None else launcher_candidates
     ladder.append(launcher[0])
     if progress_age is not None:

@@ -441,6 +441,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- The watch ladder resolves a perf boot from the artifacts it really writes. A perf stage's row
+  names `<receipt>/run.log`, but every leg writes `legs/<leg>/run.log`, its heartbeat, the launcher
+  pid and the leg receipt one level deeper, so both live runs read `unresolvable` (heartbeat absent,
+  container and launcher unknown) instead of quiet or dead. The newest leg is now the run's evidence
+  (fresh frame → quiet, stale frame with no progress → dead), a verification stage's `receipt.json`
+  row resolves the `run.log` beside it, an omp transcript keeps its own path, and a run with no
+  artifacts at all still reads the honest coverage gap.
 - A re-pin card whose measurement group carries a pin but no `owner` — the shape promotion
   writes — measures its own pin again instead of failing `link_pin_mismatch`. Performance
   assessment and the ship gate's evidence block now treat a group as linked only when it names a

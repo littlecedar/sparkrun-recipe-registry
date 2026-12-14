@@ -62,6 +62,7 @@ from autofactory.watch.evidence import (
     epoch,
     github_flakes,
     next_absent_scans,
+    run_log_path,
 )
 from autofactory.watch.handler import (
     INERT_DETECTORS,
@@ -796,6 +797,139 @@ class DeadRunEvidenceFixtures(unittest.TestCase):
             any(rung["rung"] == "earlyoom" and rung["verdict"] == "unreadable"
                 for rung in unreadable.ladder)
         )
+
+
+class SshExecEvidenceFixtures(unittest.TestCase):
+    """A perf/verification ``ssh_exec`` run resolves from its receipt's real artifacts.
+
+    The stage row records ``<receipt>/run.log``, but a perf boot writes
+    ``<receipt>/legs/<leg>/run.log`` + heartbeat + ``remote-stage/launch.pid``,
+    and a verification boot records ``<receipt>/receipt.json`` with the live
+    ``run.log`` beside it.  The row's own path never exists in the first shape.
+    """
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        self.db = _StubDB()
+        self.receipt = self.root / "receipts" / "item-1" / "run-1"
+
+    def _frame(self, *, age, ctr="up", serve="alive", tail="attached", state="running"):
+        return {
+            "t": iso(NOW - age),
+            "task": "abc123",
+            "nodes": {"node-30": {"node": "up"}},
+            "ctr": ctr,
+            "serve": serve,
+            "tail": tail,
+            "state": state,
+            "sources": [{"src": "serve.log", "age_s": 1500}],
+        }
+
+    def _leg(self, label, *, frames, stamp):
+        leg = self.receipt / "legs" / label
+        leg.mkdir(parents=True, exist_ok=True)
+        (leg / "run.log").write_text("boot message\n", encoding="utf-8")
+        (leg / "run.heartbeat.jsonl").write_text(
+            "\n".join(json.dumps(frame) for frame in frames) + "\n", encoding="utf-8"
+        )
+        (leg / "receipt.json").write_text(
+            json.dumps({"run_id": f"run-1-{label}", "written_at": iso(stamp)}),
+            encoding="utf-8",
+        )
+        os.utime(leg, (stamp, stamp))
+        return leg
+
+    def _run(self, *, name="run.log"):
+        return _RunStub(str(self.receipt / name))
+
+    def test_a_fresh_leg_heartbeat_reads_quiet_not_unresolvable(self):
+        self._leg("a1", frames=[self._frame(age=30)], stamp=NOW - 60)
+        proof = collect_run_evidence(self.db, self._run(), self.db.item, now=NOW)
+        self.assertEqual(proof.verdict, "quiet")
+        self.assertEqual(proof.task_id, "abc123")
+        self.assertEqual(proof.node_ids, ("node-30",))
+        self.assertTrue(
+            any(rung["rung"] == "heartbeat" and rung["verdict"] == "present"
+                for rung in proof.ladder)
+        )
+        leg = next(rung for rung in proof.ladder if rung["rung"] == "leg")
+        self.assertIn("newest leg a1", leg["detail"])
+        self.assertIn(iso(NOW - 60), leg["detail"])
+
+    def test_the_newest_leg_is_the_one_read(self):
+        self._leg("a1", frames=[self._frame(age=700)], stamp=NOW - 3000)
+        self._leg("b1", frames=[self._frame(age=30)], stamp=NOW - 60)
+        proof = collect_run_evidence(self.db, self._run(), self.db.item, now=NOW)
+        self.assertEqual(proof.verdict, "quiet")
+        leg = next(rung for rung in proof.ladder if rung["rung"] == "leg")
+        self.assertIn("newest leg b1", leg["detail"])
+
+    def test_a_stale_leg_heartbeat_with_no_progress_is_dead(self):
+        self._leg("a1", frames=[self._frame(age=700)], stamp=NOW - 800)
+        proof = collect_run_evidence(self.db, self._run(), self.db.item, now=NOW)
+        self.assertEqual(proof.verdict, "dead")
+        self.assertIn("heartbeat stopped", proof.reason)
+        # Mutation: recent forward progress downgrades the same stale frame to quiet.
+        self.db.item.updated_at = iso(NOW - 60)
+        quiet = collect_run_evidence(self.db, self._run(), self.db.item, now=NOW)
+        self.assertEqual(quiet.verdict, "quiet")
+
+    def test_a_receipt_with_no_leg_directory_stays_a_coverage_gap(self):
+        self.receipt.mkdir(parents=True, exist_ok=True)
+        proof = collect_run_evidence(self.db, self._run(), self.db.item, now=NOW)
+        self.assertEqual(proof.verdict, "unresolvable")
+        self.assertIn("coverage gap", proof.reason)
+
+    def test_a_verification_receipt_resolves_the_run_log_beside_it(self):
+        self.receipt.mkdir(parents=True, exist_ok=True)
+        (self.receipt / "run.log").write_text("boot message\n", encoding="utf-8")
+        (self.receipt / "run.heartbeat.jsonl").write_text(
+            json.dumps(self._frame(age=30)) + "\n", encoding="utf-8"
+        )
+        proof = collect_run_evidence(
+            self.db, self._run(name="receipt.json"), self.db.item, now=NOW
+        )
+        self.assertEqual(proof.verdict, "quiet")
+        self.assertEqual(proof.task_id, "abc123")
+        self.assertFalse(any(rung["rung"] == "leg" for rung in proof.ladder))
+
+    def test_a_leg_with_only_a_launcher_pid_reads_quiet(self):
+        leg = self.receipt / "legs" / "a1"
+        stage = leg / "remote-stage"
+        stage.mkdir(parents=True, exist_ok=True)
+        (stage / "launch.pid").write_text("4242\n", encoding="utf-8")
+        (stage / "launch.boot").write_text("boot-a\n", encoding="utf-8")
+        (stage / "launch.start").write_text("12345\n", encoding="utf-8")
+        (leg / "receipt.json").write_text(
+            json.dumps({"run_id": "run-1-a1"}), encoding="utf-8"
+        )
+
+        class _Launcher:
+            def run(self, node, command, *, timeout=15.0, stdin_text=None):
+                return types.SimpleNamespace(
+                    returncode=0, stdout="ALIVE=1\n", stderr="", no_probe=False, ok=True
+                )
+
+        proof = collect_run_evidence(
+            self.db, self._run(), self.db.item, now=NOW,
+            transport=_Launcher(), head_node_id="node-30",
+        )
+        self.assertEqual(proof.verdict, "quiet")
+        self.assertTrue(
+            any(rung["rung"] == "launcher" and rung["verdict"] == "alive"
+                and "4242" in rung["detail"]
+                for rung in proof.ladder)
+        )
+
+    def test_an_omp_transcript_keeps_its_own_path(self):
+        # The runner writes the .pid beside the transcript, never a run.log.
+        transcript = self.receipt / "omp-fit-run-1.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.write_text("{}\n", encoding="utf-8")
+        (self.receipt / "run.log").write_text("other\n", encoding="utf-8")
+        self.assertEqual(run_log_path(str(transcript)), str(transcript))
 
 
 class _ContainerTransport:
