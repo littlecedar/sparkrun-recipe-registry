@@ -3,9 +3,9 @@
 A daemon-computed anomaly key opens one support-track case item.  The daemon
 runs a resolver turn that pre-commits an exact changeset, then a fresh reviewer
 turn on a separately configured model.  A disagreement is never an escalation:
-the pair iterates.  Money and wall clock are the resolver step's own per-turn
-ceilings (the budget store, else ``[resolver]``); only a turn that exhausts one
-of them opens an owner card, and it is never re-queued first.
+the pair iterates.  Each turn's money and wall clock are its own step's
+per-turn ceilings (the budget store, else ``[resolver]``); only a turn that
+exhausts one of them opens an owner card, and it is never re-queued first.
 
 Nothing here merges.  An agreed changeset is applied through the normal branch
 -> PR -> merge-job lane, and the case closes only on deploy evidence.
@@ -96,10 +96,10 @@ def is_case(item: Item) -> bool:
     return bool(case_spec(item))
 
 
-def _turn_ceiling(budget_store: Any = None) -> tuple[float, int]:
-    """The resolver step's live per-turn money and wall clock, else the shipped defaults."""
+def _turn_ceiling(budget_store: Any = None, stage: str = "resolver") -> tuple[float, int]:
+    """A step's live per-turn money and wall clock, else the shipped defaults."""
     if budget_store is not None:
-        row = budget_store.resolve_step("resolver")
+        row = budget_store.resolve_step(stage)
         return (
             float(row["max_cost_usd"]["value"]),
             int(row["max_time_s"]["value"]),
@@ -107,11 +107,17 @@ def _turn_ceiling(budget_store: Any = None) -> tuple[float, int]:
     return TURN_COST_USD, TURN_TIME_S
 
 
-def _turn_settings(cfg: FactoryConfig, omp: Any = None) -> tuple[float, int]:
-    """The resolver turn's money and wall clock; the live budget store wins."""
+def _turn_settings(
+    cfg: FactoryConfig, omp: Any = None, stage: str = "resolver"
+) -> tuple[float, int]:
+    """A step's money and wall clock; the live budget store wins.
+
+    Without a budget store the resolver config row feeds both resolver stages;
+    in production the store is always attached.
+    """
     store = getattr(omp, "budget_store", None)
     if store is not None:
-        return _turn_ceiling(store)
+        return _turn_ceiling(store, stage)
     resolver_cfg = getattr(cfg.app, "resolver", None)
     return (
         float(getattr(resolver_cfg, "turn_cost_usd", TURN_COST_USD)),
@@ -1076,7 +1082,6 @@ def _run_reviewer(
             runner_kind=RunnerKind.OMP,
             status="paused",
             run_id=f"{case_item.id}-review-i{iteration}",
-            log_path=str(omp.transcript_path("resolver_review", f"{case_item.id}-review-i{iteration}", transcript_dir)),
             actor=actor,
         )
         db.finish_stage_run(
@@ -1098,13 +1103,18 @@ def _run_reviewer(
         turn.error = str(exc)[:2000]
         return {}, turn
     started = time.time()
+    # The runner writes omp-resolver_review-<id>-review-<iter>-a<attempt>.jsonl:
+    # attempt 1 first, so the live row names a real file, then the result's.
+    transcript = omp.transcript_path(
+        "resolver_review", f"{case_item.id}-review-{iteration}-a1", transcript_dir
+    )
     run = db.create_stage_run(
         item_id=case_item.id,
         stage=Stage.BACKLOG,
         attempt=iteration,
         runner_kind=RunnerKind.OMP,
         run_id=f"{case_item.id}-review-i{iteration}",
-        log_path=str(omp.transcript_path("resolver_review", f"{case_item.id}-review-i{iteration}", transcript_dir)),
+        log_path=str(transcript),
         actor=actor,
     )
     verdict_ok = False
@@ -1152,6 +1162,7 @@ def _run_reviewer(
                 max_cost_usd=cost_usd,
                 max_time_s=max_time_s,
             )
+            transcript = result.transcript_path or transcript
             turn.cost_usd += float(result.cost_usd or 0.0)
             turn.duration_s = time.time() - started
             turn.model = str(getattr(result, "model", "") or "")
@@ -1190,6 +1201,7 @@ def _run_reviewer(
             status="succeeded" if verdict_ok else "failed",
             cost_usd=turn.cost_usd,
             output={"iteration": iteration, "verdict": verdict_ok},
+            log_path=str(transcript),
             error_class="" if verdict_ok else (turn.error_class or "schema_error"),
             error_detail="" if verdict_ok else turn.error,
             actor=actor,
@@ -1482,6 +1494,9 @@ def _run_iteration(
 
     reviewed_sha = str((case.get("changeset") or {}).get("sha256") or "")
     patch_path = Path((case.get("changeset") or {}).get("path") or "")
+    review_cost_usd, review_time_s = _turn_settings(cfg, omp, "resolver_review")
+    # The reviewer's prompt, request file, and any ceiling card all read this.
+    case["turn_budget"] = {"cost_usd": review_cost_usd, "time_s": review_time_s}
     review, review_turn = _run_reviewer(
         db,
         cfg,
@@ -1491,8 +1506,8 @@ def _run_iteration(
         iteration=iteration,
         patch_path=patch_path,
         sha=reviewed_sha,
-        cost_usd=cost_usd,
-        max_time_s=max_time_s,
+        cost_usd=review_cost_usd,
+        max_time_s=review_time_s,
         transcript_dir=transcript_dir,
         actor=actor,
         is_paused=is_paused,

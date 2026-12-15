@@ -589,8 +589,8 @@ with exactly three answers: retry with an operator instruction, park, or retire.
 stuck item, one repeated failure signature or one defect class failing several items opens a case, a
 resolver turn pre-commits a changeset and a fresh reviewer in its own agent session votes on it from
 the separate `resolver_review` role (a shared model is fine; a reused session is refused); any non-agree vote, insufficient evidence, apply failure or tampered patch starts
-another iteration; there is no turn-count allowance. Each turn's money and wall clock are the
-resolver step's per-turn ceilings (the live budget document, else `[resolver]`), and only a turn
+another iteration; there is no turn-count allowance. Each turn's money and wall clock are its own
+step's per-turn ceilings (the live budget document, else `[resolver]`), and only a turn
 that exhausts one of them opens the tier-3 card — it is never re-queued first. The class `structural_change` (default off) can auto-apply only an agreeing review;
 the reviewer's independence is enforced at spawn, where its session id must differ from the resolver's. A force-majeure
 termination (daemon restart/SIGTERM 143, host OOM, pool outage) is an interruption, not an attempt: it
