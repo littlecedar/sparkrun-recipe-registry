@@ -82,6 +82,19 @@ _APP_TOP_KEYS = frozenset(
         "repo_sync",
         "registry_sync",
         "discovery",
+        "storage",
+    }
+)
+_STORAGE_KEYS = frozenset(
+    {
+        "cap_bytes",
+        "buffer_bytes",
+        "mount",
+        "probe_host",
+        "node_target_path",
+        "node_floor_free_bytes",
+        "sentinel",
+        "preauthorized",
     }
 )
 _BUDGET_KEYS = frozenset({"file", "item_allowed_h", "item_allowed_usd"})
@@ -605,6 +618,40 @@ class DiscoveryConfig:
 
 
 @dataclass(frozen=True)
+class StorageConfig:
+    """Optional ``[storage]`` overrides for the pool policy.
+
+    The policy lives in repo-root ``storage-budget.json`` so every reader (the
+    factory, ``run-arm.sh``, ``cache-audit.py``) sees one file. A key set here
+    wins over the file; when the two disagree the loader opens one
+    ``storage:policy-disagreement`` finding naming both values.
+    """
+
+    cap_bytes: int | None = None
+    buffer_bytes: int | None = None
+    mount: str | None = None
+    probe_host: str | None = None
+    node_target_path: str | None = None
+    node_floor_free_bytes: int | None = None
+    sentinel: str | None = None
+    preauthorized: tuple[str, ...] | None = None
+
+    def overrides(self) -> dict[str, Any]:
+        """The keys this table sets, in policy order; unset keys are absent."""
+        values: dict[str, Any] = {
+            "cap_bytes": self.cap_bytes,
+            "buffer_bytes": self.buffer_bytes,
+            "mount": self.mount,
+            "probe_host": self.probe_host,
+            "node_target_path": self.node_target_path,
+            "node_floor_free_bytes": self.node_floor_free_bytes,
+            "sentinel": self.sentinel,
+            "preauthorized": self.preauthorized,
+        }
+        return {key: value for key, value in values.items() if value is not None}
+
+
+@dataclass(frozen=True)
 class AppConfig:
     server: ServerConfig
     paths: PathsConfig
@@ -623,6 +670,7 @@ class AppConfig:
     repo_sync: RepoSyncConfig = field(default_factory=RepoSyncConfig)
     registry_sync: RegistrySyncConfig = field(default_factory=RegistrySyncConfig)
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
+    storage: StorageConfig = field(default_factory=StorageConfig)
 
 
 @dataclass(frozen=True)
@@ -972,6 +1020,45 @@ def _parse_self_deploy(table: dict[str, Any]) -> SelfDeployConfig:
             "bin/autofactory-deploy",
             "scheduler.self_deploy",
         ),
+    )
+
+
+def _parse_storage(table: dict[str, Any]) -> StorageConfig:
+    """Validate ``[storage]``; every key is optional and unset defers to the file."""
+    _check_keys(table, _STORAGE_KEYS, "storage")
+
+    def positive_int(key: str) -> int | None:
+        if key not in table:
+            return None
+        value = table[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ConfigError(f"storage.{key} must be a positive integer")
+        return value
+
+    def text(key: str) -> str | None:
+        if key not in table:
+            return None
+        value = table[key]
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigError(f"storage.{key} must be a non-empty string")
+        return value.strip()
+
+    preauthorized = table.get("preauthorized")
+    if preauthorized is not None:
+        if not isinstance(preauthorized, list) or any(
+            not isinstance(entry, str) or not entry.strip() for entry in preauthorized
+        ):
+            raise ConfigError("storage.preauthorized must be a list of repo ids")
+        preauthorized = tuple(entry.strip() for entry in preauthorized)
+    return StorageConfig(
+        cap_bytes=positive_int("cap_bytes"),
+        buffer_bytes=positive_int("buffer_bytes"),
+        mount=text("mount"),
+        probe_host=text("probe_host"),
+        node_target_path=text("node_target_path"),
+        node_floor_free_bytes=positive_int("node_floor_free_bytes"),
+        sentinel=text("sentinel"),
+        preauthorized=preauthorized,
     )
 
 
@@ -1496,6 +1583,8 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
     )
 
+    storage_config = _parse_storage(_optional_table(data, "storage", "storage"))
+
     return AppConfig(
         server=server,
         paths=paths,
@@ -1514,6 +1603,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         repo_sync=repo_sync_config,
         registry_sync=registry_sync_config,
         discovery=discovery_config,
+        storage=storage_config,
     )
 
 

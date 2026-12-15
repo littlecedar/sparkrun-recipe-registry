@@ -641,6 +641,50 @@ def build_parser() -> argparse.ArgumentParser:
     p_spb.add_argument("--since", default=None, help="Only runs started at/after this ISO time")
     p_spb.add_argument("--actor", default="operator")
 
+    # storage
+    p_storage = sub.add_parser(
+        "storage", help="Inspect and write the BeeGFS pool cap ledger"
+    )
+    st_sub = p_storage.add_subparsers(dest="st_cmd", required=True)
+    p_sts = st_sub.add_parser(
+        "status", help="Pool usage, per-node floors, sentinel and the last ledger rows"
+    )
+    p_sts.add_argument("--limit", type=int, default=20)
+    p_stl = st_sub.add_parser("ledger", help="The append-only admission/free rows")
+    p_stl.add_argument("--kind", choices=("admit", "free"), default=None)
+    p_stl.add_argument("--limit", type=int, default=20)
+    p_sta = st_sub.add_parser(
+        "admit", help="Reserve bytes for a download; refused unless the ledger can pair it"
+    )
+    p_sta.add_argument("--subject", required=True, help="HF repo id or image ref")
+    p_sta.add_argument("--bytes", type=int, required=True)
+    p_sta.add_argument("--receipt", required=True, help="The item id or the retire receipt")
+    p_sta.add_argument(
+        "--models", type=int, default=None,
+        help="1 when the repo enters the cache; default: 1 only when new to the ledger",
+    )
+    p_sta.add_argument("--item-id", default="")
+    p_sta.add_argument("--note", default="")
+    p_sta.add_argument("--actor", default="operator")
+    p_stf = st_sub.add_parser("free", help="Record one measured free")
+    p_stf.add_argument("--subject", required=True, help="The deleted repo id or image ref")
+    p_stf.add_argument("--bytes", type=int, required=True, help="Measured df -B1 delta")
+    p_stf.add_argument("--receipt", required=True, help="retire:<arm>@<sha> or a reclaim id")
+    p_stf.add_argument("--models", type=int, default=0)
+    p_stf.add_argument("--item-id", default="")
+    p_stf.add_argument("--note", default="")
+    p_stf.add_argument("--actor", default="operator")
+    p_stc = st_sub.add_parser(
+        "clear", help="Clear the head sentinel, close the critical, record the measurement"
+    )
+    p_stc.add_argument("--actor", default="operator")
+    for p_st in (p_sts, p_stl, p_sta, p_stf, p_stc):
+        p_st.add_argument("--config-dir", default=None, help="Override config directory")
+        p_st.add_argument(
+            "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS,
+            help="Emit raw JSON output",
+        )
+
     # roles
     p_roles = sub.add_parser("roles", help="Show or change the per-worker model slots")
     p_roles.add_argument(
@@ -1557,6 +1601,159 @@ def _run_limits_reseed(
     return 0
 
 
+def _gb_text(value: Any) -> str:
+    try:
+        return f"{float(value) / 1e9:.1f} GB"
+    except (TypeError, ValueError):
+        return "unknown"
+
+
+def _storage_row(entry: Any) -> str:
+    data = entry.to_dict() if hasattr(entry, "to_dict") else dict(entry)
+    return (
+        f"{data.get('created_at')} {data.get('kind', ''):<5} "
+        f"{int(data.get('bytes') or 0):>15} B {int(data.get('models') or 0)} model(s) "
+        f"{data.get('subject')} paired={data.get('paired_id') or '-'} "
+        f"receipt={data.get('receipt')}"
+    )
+
+
+def _print_storage_status(report: dict[str, Any]) -> None:
+    if report.get("policy_error"):
+        print(f"storage policy problem: {report['policy_error']}")
+    used = report.get("measured_used")
+    last = report.get("last_measured")
+    measured = (
+        _gb_text(used) if used is not None else f"unmeasured (last {_gb_text(last)})"
+    )
+    print(
+        f"pool: {measured} used of {_gb_text(report.get('target_bytes'))} target "
+        f"({_gb_text(report.get('cap_bytes'))} cap) -- {report.get('pool_status')}"
+    )
+    unpaired = report.get("unpaired") or {}
+    print(
+        f"unpaired: {_gb_text(unpaired.get('bytes'))} / {unpaired.get('models', 0)} "
+        f"model(s) over {unpaired.get('rows', 0)} free row(s)"
+    )
+    sentinel = report.get("sentinel")
+    if sentinel:
+        print(
+            f"sentinel: present since {sentinel.get('since') or '?'} -- "
+            f"{sentinel.get('freeing') or ''}"
+        )
+    else:
+        print("sentinel: absent")
+    for node in report.get("nodes") or []:
+        state = "below floor" if node.get("below_floor", True) else "ok"
+        print(
+            f"node {node.get('node_id')}: free {_gb_text(node.get('free_bytes'))} "
+            f"(floor {_gb_text(node.get('floor_bytes'))}) {state}"
+        )
+        if node.get("freeing"):
+            print(f"  freeing: {node['freeing']}")
+    for entry in report.get("preauthorized") or []:
+        print(
+            f"preauthorized {entry.get('subject')}: "
+            f"{'used' if entry.get('used') else 'unused'}"
+        )
+    task = report.get("last_warden") or {}
+    if task:
+        print(
+            f"warden: {task.get('last_outcome') or 'not run'} "
+            f"{task.get('last_finished_at') or ''} {task.get('last_detail') or ''}".rstrip()
+        )
+    ledger = report.get("ledger") or []
+    print(f"ledger (last {len(ledger)}):")
+    for entry in ledger:
+        print("  " + _storage_row(entry))
+
+
+def _run_storage(args: Any) -> int:
+    """The pool ledger's local verbs; the daemon host holds the transport."""
+    from autofactory import storage
+    from autofactory.config import load_factory_config
+    from autofactory.db import FactoryDB
+    from autofactory.ssh import SSHClient
+
+    cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+    db = FactoryDB(cfg.db_path)
+    db.initialize()
+    transport = SSHClient(cfg.fleet)
+    repo_dir = Path(cfg.app.paths.repo_dir)
+    try:
+        if args.st_cmd == "status":
+            report = storage.status(
+                db,
+                repo_dir=repo_dir,
+                cfg=cfg,
+                transport=transport,
+                limit=max(0, int(args.limit)),
+            )
+            if getattr(args, "as_json", False):
+                _emit(report, as_json=True)
+            else:
+                _print_storage_status(report)
+            return 0
+        if args.st_cmd == "ledger":
+            entries = db.list_storage_entries(kind=args.kind, limit=max(0, int(args.limit)))
+            if getattr(args, "as_json", False):
+                _emit([entry.to_dict() for entry in entries], as_json=True)
+            elif not entries:
+                print("storage ledger: no rows")
+            else:
+                for entry in entries:
+                    print(_storage_row(entry))
+            return 0
+        if args.st_cmd == "admit":
+            entry = storage.admit(
+                db,
+                subject=args.subject,
+                size_bytes=args.bytes,
+                receipt=args.receipt,
+                transport=transport,
+                repo_dir=repo_dir,
+                factory=storage.factory_overrides(cfg),
+                item_id=args.item_id,
+                note=args.note,
+                models=args.models,
+                actor=args.actor,
+            )
+            _emit(entry.to_dict(), as_json=getattr(args, "as_json", False))
+            return 0
+        if args.st_cmd == "free":
+            entry = storage.free(
+                db,
+                subject=args.subject,
+                bytes=args.bytes,
+                receipt=args.receipt,
+                models=args.models,
+                item_id=args.item_id,
+                note=args.note,
+                actor=args.actor,
+            )
+            _emit(entry.to_dict(), as_json=getattr(args, "as_json", False))
+            return 0
+        if args.st_cmd == "clear":
+            report = storage.clear_gate(
+                db,
+                transport=transport,
+                repo_dir=repo_dir,
+                cfg=cfg,
+                actor=args.actor,
+            )
+            _emit(report, as_json=getattr(args, "as_json", False))
+            return 0
+        raise CLIError(f"unknown storage subcommand: {args.st_cmd}")
+    except storage.StorageRefused as exc:
+        print(f"storage admit refused: {exc.reason}: {exc.detail}", file=sys.stderr)
+        return 1
+    except (storage.PolicyError, ValueError) as exc:
+        print(f"storage: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        db.close()
+
+
 def _run_budget_backfill(args: Any) -> int:
     """The sanctioned one-off: put every live card on its stream's allowance.
 
@@ -1739,6 +1936,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "budget" and args.b_cmd == "backfill":
         return _run_budget_backfill(args)
 
+    if args.cmd == "storage":
+        return _run_storage(args)
+
     if args.cmd == "tui":
         return _run_tui(args.url)
 
@@ -1864,6 +2064,7 @@ def main(argv: list[str] | None = None) -> int:
                     getattr(cfg.app.omp, "configured_budgets", frozenset())
                 ),
                 factory_config=cfg,
+                transport=runtime.transport,
                 gc_runner=lambda dry: gc.sweep(
                     db,
                     state_dir=Path(cfg.app.paths.state_dir),

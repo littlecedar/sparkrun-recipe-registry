@@ -569,6 +569,7 @@ NAV_MENUS: tuple[tuple[str, tuple[dict[str, Any], ...]], ...] = (
         "Operate",
         (
             {"page": "fleet", "label": "WOPR Fleet", "url": "board_fleet"},
+            {"page": "storage", "label": "Storage", "url": "board_storage"},
             {"page": "scheduled", "label": "Scheduled", "url": "board_scheduled"},
             {"page": "watch", "label": "Watch", "url": "board_watch"},
             {"page": "receipts", "label": "Receipts", "url": "board_receipts"},
@@ -1811,6 +1812,37 @@ def budget_page(request):
     return _render(
         request, "budget.html", "budget", **_budget_context(range_name=range_name)
     )
+
+
+def storage_page(request):
+    """The pool cap, its ledger and the warden's per-node findings."""
+    try:
+        report = _call("GET", "/api/storage")
+    except BoardAPIError as exc:
+        return _render(
+            request, "storage.html", "storage", status=exc.status, api_error=exc.detail
+        )
+
+    def gb(value: Any) -> str:
+        try:
+            return f"{float(value) / 1e9:.1f}"
+        except (TypeError, ValueError):
+            return ""
+
+    for node in report.get("nodes") or []:
+        node["free_gb"] = gb(node.get("free_bytes"))
+        node["floor_gb"] = gb(node.get("floor_bytes"))
+    for entry in report.get("ledger") or []:
+        entry["gb"] = gb(entry.get("bytes"))
+    for finding in report.get("findings") or []:
+        finding["evidence_json"] = json.dumps(
+            finding.get("evidence") or {}, sort_keys=True
+        )[:400]
+    report["used_gb"] = gb(report.get("measured_used") or report.get("last_measured"))
+    report["target_gb"] = gb(report.get("target_bytes"))
+    report["cap_gb"] = gb(report.get("cap_bytes"))
+    report["unpaired_gb"] = gb((report.get("unpaired") or {}).get("bytes"))
+    return _render(request, "storage.html", "storage", report=report)
 
 
 def daily_page(request):

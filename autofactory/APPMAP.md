@@ -96,6 +96,11 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `spend backfill` | `--since SINCE` `--actor ACTOR` | write |
 | `spend show` | — | read |
 | `status` | `--watch` | read |
+| `storage admit` | `--subject SUBJECT!` `--bytes BYTES!` `--receipt RECEIPT!` `--models MODELS` `--item-id ITEM_ID` `--note NOTE` `--actor ACTOR` `--config-dir CONFIG_DIR` `--json` | write |
+| `storage clear` | `--actor ACTOR` `--config-dir CONFIG_DIR` `--json` | write |
+| `storage free` | `--subject SUBJECT!` `--bytes BYTES!` `--receipt RECEIPT!` `--models MODELS` `--item-id ITEM_ID` `--note NOTE` `--actor ACTOR` `--config-dir CONFIG_DIR` `--json` | write |
+| `storage ledger` | `--kind KIND` `--limit LIMIT` `--config-dir CONFIG_DIR` `--json` | read |
+| `storage status` | `--limit LIMIT` `--config-dir CONFIG_DIR` `--json` | read |
 | `track set` | `stage` `--enabled` `--no-enabled` `--min-interval-s MIN_INTERVAL_S` `--per-tick PER_TICK` `--per-day PER_DAY` `--max-in-flight MAX_IN_FLIGHT` `--min-age-s MIN_AGE_S` `--kinds KINDS` `--actor ACTOR` `--json` | write |
 | `track show` | `--json` | write |
 | `tui` | `--url URL` | write |
@@ -157,6 +162,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | GET | `/api/spend/history` | autofactory/api.py::_dispatch | no |
 | GET | `/api/spend` | autofactory/api.py::_dispatch | no |
 | GET | `/api/status` | autofactory/api.py::_dispatch | no |
+| GET | `/api/storage` | autofactory/api.py::_dispatch | no |
 | GET | `/api/watch` | autofactory/api.py::_dispatch | no |
 | PATCH | `/api/fences/{id}` | autofactory/api.py::_dispatch[fences] | yes |
 | PATCH | `/api/items/{id}` | autofactory/api.py::_dispatch[items] | yes |
@@ -252,6 +258,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/scheduler/toggle/` | `board_scheduler_toggle` | `scheduler_toggle` autofactory/webdjango/views.py::scheduler_toggle | required | write |
 | `/board/shipped/` | `board_shipped` | `shipped_page` autofactory/webdjango/views.py::shipped_page | — | read |
 | `/board/spend/daily/` | `board_daily` | `daily_page` autofactory/webdjango/views.py::daily_page | — | read |
+| `/board/storage/` | `board_storage` | `storage_page` autofactory/webdjango/views.py::storage_page | — | read |
 | `/board/support/<str:gate_id>/<str:action>/` | `board_support_action` | `support_action` autofactory/webdjango/views.py::support_action | required | write |
 | `/board/support/` | `board_support` | `technical_page` autofactory/webdjango/views.py::technical_page | — | read |
 | `/board/support/items/<str:item_id>/<str:action>/` | `board_support_item_action` | `support_item_action` autofactory/webdjango/views.py::support_item_action | required | write |
@@ -323,6 +330,7 @@ into one run, and failures back off 60 s doubling up to the interval.
 | `repo_sync` | 600s | `run_repo_sync` autofactory/reposync.py::run_repo_sync | reposync.run_repo_sync: fast-forward the shared clone | no | no |
 | `self-deploy` | 300s | `run_self_deploy` autofactory/selfdeploy.py::run_self_deploy | selfdeploy.run_self_deploy: deploy while the queue is paused | no | no |
 | `spend-rollups` | 300s | `run_spend_rollups` autofactory/scheduled.py::run_spend_rollups | spend.rollup_tick: refresh open and missing closed spend buckets | no | no |
+| `storage-warden` | 3600s | `run_storage_warden` autofactory/scheduled.py::run_storage_warden | storage.warden: df usage, head sentinel, per-node floors, README drift | no | yes |
 | `watch` | 300s | `run_watch` autofactory/scheduled.py::run_watch | watch.handler.run_watch report-only pass | yes | no |
 <!-- appmap:end tasks -->
 
@@ -362,6 +370,7 @@ and the fence audit logs are append-only by trigger.
 | `spend_rollups` | Derived daily/weekly/monthly spend aggregates | spend.py, db.py |
 | `stage_runs` | Per-attempt execution ledger | db.py |
 | `stage_state` | Per-tick-stage cadence and last verdict | db.py, scheduler.py |
+| `storage_ledger` | Append-only pool admissions and measured frees, paired oldest-first | db.py, storage.py |
 | `watch_findings` | Persisted watch findings | watch/ |
 <!-- appmap:end tables -->
 
@@ -381,6 +390,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | `shipped` | `/board/shipped/` | `shipped_page` autofactory/webdjango/views.py::shipped_page | Recently shipped and retired items | Ship: Shipped | `GET /api/items?track=support`, `GET /api/shipped` | read |
 | `pull_requests` | `/board/pull-requests/` | `pull_requests_page` autofactory/webdjango/views.py::pull_requests_page | Open factory PRs, CI state and merge readiness | Ship: Pull Requests | `GET /api/item-titles?…`, `GET /api/prs`, `GET /api/prs/live?persist=1` | read |
 | `fleet` | `/board/fleet/` | `fleet_page` autofactory/webdjango/views.py::fleet_page | Node inventory, leases, reservations, fences and gaps | Operate: WOPR Fleet | `GET /api/fleet`, `GET /api/item-titles?…`, `GET /api/recipes` | read |
+| `storage` | `/board/storage/` | `storage_page` autofactory/webdjango/views.py::storage_page | Pool cap, ledger, per-node floors and the warden's findings | Operate: Storage | `GET /api/storage` | read |
 | `scheduled` | `/board/scheduled/` | `scheduled_page` autofactory/webdjango/views.py::scheduled_page | Scheduled task rows: cadence, last outcome, controls | Operate: Scheduled | `GET /api/scheduled-tasks` | read |
 | `watch` | `/board/watch/` | `watch_page` autofactory/webdjango/views.py::watch_page | Persisted watch findings, suppressions and escalations | Operate: Watch | `GET /api/watch?state=…` | read |
 | `receipts` | `/board/receipts/` | `receipts_page` autofactory/webdjango/views.py::receipts_page | Performance receipts and their log tails | Operate: Receipts | `GET /api/item-titles?…`, `GET /api/receipts?include_drained=…` | read |
