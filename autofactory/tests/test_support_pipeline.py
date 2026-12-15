@@ -196,6 +196,13 @@ class SupportPipelineTests(unittest.TestCase):
             transcript_dir=self.tmp / "state" / "sessions" / "support",
         )
 
+    def _add_spend(self, item, stage: Stage, n: int, cost_usd: float):
+        """One finished stage run that spent money in the item's episode."""
+        run = self.db.create_stage_run(
+            item_id=item.id, stage=stage, attempt=n, runner_kind=RunnerKind.OMP
+        )
+        return self.db.finish_stage_run(run.id, status="failed", cost_usd=cost_usd)
+
     def test_backlog_plan_advances_to_researching(self) -> None:
         cfg = _cfg(self.tmp)
         item = self._running(Stage.BACKLOG)
@@ -411,16 +418,11 @@ class SupportPipelineTests(unittest.TestCase):
         # the item with a reason instead of opening an owner card.
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.PARKED)
 
-    def test_deferred_support_retry_does_not_reset_the_loop_guard(self) -> None:
+    def test_deferred_support_retry_does_not_reset_the_cost_bound(self) -> None:
         cfg = _cfg(self.tmp)
         item = self._running(Stage.RESEARCHING)
-        for idx in range(6):
-            self.db.create_stage_run(
-                item_id=item.id,
-                stage=Stage.RESEARCHING,
-                attempt=idx + 1,
-                runner_kind=RunnerKind.OMP,
-            )
+        for idx in range(3):
+            self._add_spend(item, Stage.RESEARCHING, idx + 1, 4.0)
         self.db.append_event(
             "item",
             item.id,
@@ -1732,8 +1734,8 @@ class SupportPipelineTests(unittest.TestCase):
         updated = self.db.get_item(item.id)
         self.assertEqual((updated.stage, updated.status), (Stage.AUTHORING, ItemStatus.QUEUED))
 
-    def test_verifying_input_carries_bounded_stage_runs_and_api_url(self) -> None:
-        """The stage input itself, not just _recent_runs, carries the history."""
+    def test_verifying_input_carries_the_support_history_and_api_url(self) -> None:
+        """The stage input itself carries the bounded digest of every prior turn."""
         bare, src = _init_bare_and_source(self.tmp)
         cfg = _cfg(self.tmp)
         cfg.app.paths.repo_dir = src
@@ -1750,7 +1752,7 @@ class SupportPipelineTests(unittest.TestCase):
                 run.id,
                 status="failed",
                 error_detail="e" * 2000 if n == 5 else f"boom {n}",
-                output={"n": n},
+                output={"payload": {"verdict": "fail", "checks": [{"name": "pin"}]}},
             )
             with self.db.transaction() as conn:
                 conn.execute(
@@ -1787,19 +1789,33 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertIn("http://127.0.0.1:9100", prompt)
         self.assertNotIn("{factory.api_url}", prompt)
         context = json.loads(prompt.split("## Stage Input", 1)[1].strip())
-        block = context["stage_runs"]
+        block = context["support_history"]
+        self.assertFalse(block["first_turn"])
         self.assertEqual(block["total"], 5)
-        self.assertEqual(block["count"], 5)
-        self.assertTrue(block["truncated"])
+        self.assertEqual(len(block["runs"]), 5)
+        self.assertTrue(block["truncated"])  # the 2 000-char failure line was clipped
         self.assertEqual(block["runs"][0]["attempt"], 5)
-        self.assertEqual(block["runs"][-1]["attempt"], 1)
+        self.assertIn("verifying #1", block["runs"][-1]["line"])
+        self.assertIn(block["runs"][-1]["run_id"], block["runs"][-1]["line"])
         self.assertEqual(block["runs"][0]["stage"], "verifying")
-        self.assertLessEqual(len(block["runs"][0]["error_detail"]), 400)
-        self.assertTrue(block["runs"][0]["error_detail"].endswith("..."))
+        self.assertEqual(block["runs"][0]["failure_line"], "e" * 297 + "...")
+        self.assertEqual(block["runs"][0]["action"], "fail")
+        self.assertEqual(block["runs"][0]["outcome"], "failed checks=1")
+        self.assertIn("transcript", block["runs"][0])
         for entry in block["runs"]:
-            self.assertLessEqual(len(entry["output_excerpt"]), 800)
-        self.assertLessEqual(len(json.dumps(block)), 6000)
+            self.assertLessEqual(len(json.dumps(entry)), 1600)
+        self.assertLessEqual(len(json.dumps(block)), 20000)
+        self.assertEqual(context["episode"], {"runs": 5, "spent_usd": 0.0, "max_usd": 10.0})
         self.assertEqual(context["factory"]["api_url"], "http://127.0.0.1:9100")
+        # The finished run records which turns its prompt carried.
+        finished = self.db.list_stage_runs(item_id=item.id)[-1]
+        self.assertEqual(
+            finished.output["context_runs"], [run["run_id"] for run in block["runs"]]
+        )
+        self.assertEqual(
+            self.db.get_item(item.id).spec["support"]["last_context_runs"],
+            [run["run_id"] for run in block["runs"]],
+        )
 
     def _apply_direct(self, apply, item, payload):
         if apply is _apply_verifying:
@@ -2999,16 +3015,11 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(res.error_class, "teardown_dirty")
         lease_manager.release.assert_not_called()
 
-    def test_loop_guard_opens_a_gate_without_an_omp_turn(self) -> None:
+    def test_episode_cost_bound_parks_without_an_omp_turn(self) -> None:
         cfg = _cfg(self.tmp)
         item = self._running(Stage.RESEARCHING)
-        for idx in range(6):
-            self.db.create_stage_run(
-                item_id=item.id,
-                stage=Stage.RESEARCHING,
-                attempt=idx + 1,
-                runner_kind=RunnerKind.OMP,
-            )
+        for idx in range(3):
+            self._add_spend(item, Stage.RESEARCHING, idx + 1, 4.0)
         omp = mock.Mock()
         res = run_support_stage(
             self.db,
@@ -3024,23 +3035,45 @@ class SupportPipelineTests(unittest.TestCase):
         parked = self.db.get_item(item.id)
         self.assertEqual(parked.status, ItemStatus.PARKED)
         self.assertIn("episode bound", parked.spec["support"]["park_reason"])
+        # The bound names the spend and records the class the repair table knows.
+        self.assertEqual(parked.spec["support"]["failure_class"], "loop_bound")
 
-    def test_episode_reset_allows_a_fresh_support_turn(self) -> None:
+    def test_agent_advance_does_not_reset_the_cost_episode(self) -> None:
         cfg = _cfg(self.tmp)
         item = self._running(Stage.RESEARCHING)
-        for idx in range(6):
-            self.db.create_stage_run(
-                item_id=item.id,
-                stage=Stage.RESEARCHING,
-                attempt=idx + 1,
-                runner_kind=RunnerKind.OMP,
-            )
+        for idx in range(3):
+            self._add_spend(item, Stage.RESEARCHING, idx + 1, 4.0)
         self.db.append_event(
             "item",
             item.id,
             "item.transitioned",
             actor="fit",
             payload={"to_status": "queued", "reason": "stage succeeded"},
+        )
+        omp = mock.Mock()
+        run_support_stage(
+            self.db,
+            cfg,
+            omp,
+            item,
+            repo_dir=self.repo,
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+        )
+        omp.run_stage.assert_not_called()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.PARKED)
+
+    def test_operator_transition_restarts_the_cost_episode(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        for idx in range(3):
+            self._add_spend(item, Stage.RESEARCHING, idx + 1, 4.0)
+        self.db.append_event(
+            "item",
+            item.id,
+            "item.transitioned",
+            actor="operator:panel",
+            payload={"to_status": "queued", "reason": "retry after the fix"},
         )
         res = self._run(
             cfg,
@@ -3244,6 +3277,13 @@ class FactoryStateContextTests(unittest.TestCase):
         return self.db.transition_item(
             item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
         )
+
+    def _add_spend(self, item, stage: Stage, n: int, cost_usd: float):
+        """One finished stage run that spent money in the item's episode."""
+        run = self.db.create_stage_run(
+            item_id=item.id, stage=stage, attempt=n, runner_kind=RunnerKind.OMP
+        )
+        return self.db.finish_stage_run(run.id, status="failed", cost_usd=cost_usd)
 
     def _add_run(self, item, n: int, *, error_detail: str = "", output=None):
         run = self.db.create_stage_run(

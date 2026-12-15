@@ -41,6 +41,14 @@ the git work yourself (see `## Merge-repair items`).
   factory; `escalation` is only for a real authority boundary.
 - Answer with JSON only; no prose outside the object.
 
+## Prior support turns
+
+The Stage Input carries `support_history`: the factory's own digest of this
+item's earlier turns — the newest with their failure line, action and outcome,
+older ones as one line each, and finished items that failed the same way. Read
+it first and do not re-derive what it states. A turn's `transcript` path may be
+read once when you need that turn's full detail.
+
 ## Work budget
 
 Read at most 6 files and make at most 30 tool calls. The item, its evidence and
@@ -51,8 +59,9 @@ name what remains in `reason` so the verifying turn hands it back.
 
 ## Factory state (one call, never SQL)
 
-The Stage Input already carries the item and its newest stage runs. For anything
-else, ask the running factory API instead of the database:
+The Stage Input already carries the item and its prior turns
+(`support_history`). For anything else, ask the running factory API instead of
+the database:
 
 - `curl -s '{factory.api_url}/api/items/<item-id>'` returns the item, its gates,
   stage runs and receipts.

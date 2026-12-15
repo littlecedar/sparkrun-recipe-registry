@@ -22,6 +22,7 @@ from typing import Any, Callable, Mapping
 
 from autofactory import escalation as escalation_evidence
 from autofactory import gates
+from autofactory import support_context
 from autofactory.commit_message import support_commit, support_pr_body
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
@@ -74,6 +75,10 @@ from autofactory.workspace import (
 
 
 SUPPORT_BOOT_BACKOFF_S = 60.0
+# The assembled support prompt (template plus stage input) refuses above this
+# size with ``prompt_over_budget`` instead of sending a turn the model cannot
+# read; the prompt rides the child's stdin, never its argv.
+SUPPORT_PROMPT_BUDGET_CHARS = 180_000
 # A support turn that fails validation or cannot be applied is retried in place
 # with the exact failure and prior payload injected; only then does a tier-3
 # technical card open (the owner ruling: no silent or opaque support failure).
@@ -1363,8 +1368,45 @@ def _resolved_gates(db: FactoryDB, item: Item) -> list[dict[str, Any]]:
     ]
 
 
-def _episode_boundary_ts(db: FactoryDB, item: Item, triage_actor: str) -> str:
-    """Timestamps of stage successes, gate approvals and explicit episode resets."""
+def _operator_actor(actor: Any) -> bool:
+    """A human's own action, never an agent's or the runtime's."""
+    value = str(actor or "")
+    return value == "operator" or value.startswith("operator:")
+
+
+def _episode_boundary_ts(db: FactoryDB, item: Item) -> str:
+    """When a human last restarted the item's cost episode.
+
+    Only an explicit episode reset, an operator transition, or an operator's
+    approved gate restarts it.  Support's own advances and the runtime's
+    requeues never do, so ``support_max_episode_cost_usd`` accumulates over the
+    item's whole life instead of resetting every turn.
+    """
+    boundary = ""
+    for event in db.list_recent_events(entity_type="item", entity_id=item.id, limit=2000):
+        if event.event_type == "troubleshooting.episode_reset":
+            boundary = max(boundary, event.ts)
+        elif event.event_type == "item.transitioned" and _operator_actor(event.actor):
+            boundary = max(boundary, event.ts)
+    for event in db.list_recent_events(entity_type="gate", limit=2000):
+        if (
+            event.event_type == "gate.resolved"
+            and str(event.payload.get("item_id") or "") == item.id
+            and str(event.payload.get("decision") or "") == "approved"
+            and _operator_actor(event.actor)
+        ):
+            boundary = max(boundary, event.ts)
+    return boundary
+
+
+def _pass_boundary_ts(db: FactoryDB, item: Item, triage_actor: str) -> str:
+    """When the item last advanced, for the verification boot's own pass id.
+
+    A boot's leg receipts belong to one pass: a stage success (or an operator
+    action) starts a new one, so receipts of a superseded pass are ignored.  A
+    paused turn keeps its pass.  This is deliberately wider than the cost
+    episode above; the two only shared a function by accident.
+    """
     boundary = ""
     for event in db.list_recent_events(entity_type="item", entity_id=item.id, limit=2000):
         if event.event_type == "troubleshooting.episode_reset":
@@ -1409,16 +1451,21 @@ def _loop_gate(
     *,
     runs: list[Any],
     actor: str,
-    limit_runs: int,
     limit_usd: float,
 ) -> Gate | None:
+    """Park the item on the episode cost bound, naming the spend and stage mix.
+
+    The text carries ``loop_bound``'s own pattern, so the item's stored
+    ``support.failure_class`` records the class with no extra write.
+    """
     spent = sum(float(run.cost_usd) for run in runs)
+    stages = ", ".join(sorted({run.stage.value for run in runs})) or "none"
     summary = (
         f"Support episode bound reached for {item.title}: "
-        f"{len(runs)} stage runs, ${spent:.2f} spent"
+        f"{len(runs)} stage runs over {stages}, ${spent:.2f} of ${limit_usd:.2f} spent"
     )[:300]
     question = (
-        "The support episode hit its run/cost bound without finishing. "
+        "The support episode hit its cost bound without finishing. "
         "Retry with a narrower plan, park it, or retire it."
     )
     gates.self_repair_item(
@@ -2912,7 +2959,7 @@ def _run_support_boot(
     exclusive = bool(boot.get("exclusive"))
     triage_actor = getattr(getattr(cfg.app, "troubleshooting", None), "actor", "triage-agent")
     progress = _boot_progress(
-        item, legs, pin_nodes, pass_id=_episode_boundary_ts(db, item, triage_actor)
+        item, legs, pin_nodes, pass_id=_pass_boundary_ts(db, item, triage_actor)
     )
     recorded = {str(k): str(v) for k, v in (progress.get("leg_receipts") or {}).items()}
     if all(leg["label"] in recorded for leg in legs):
@@ -3668,26 +3715,22 @@ def run_support_stage(
     # Multi-node capacity is reserved automatically at boot time (see
     # ``_run_support_boot``); idle nodes never wait on an owner approval.
     scheduler = cfg.app.scheduler
-    max_stage_runs = int(getattr(scheduler, "support_max_stage_runs", 6))
     max_episode_cost = float(getattr(scheduler, "support_max_episode_cost_usd", 10.0))
-    triage_actor = getattr(getattr(cfg.app, "troubleshooting", None), "actor", "triage-agent")
-    boundary_ts = _episode_boundary_ts(db, item, triage_actor)
-    runs = _episode_runs(db, item, boundary_ts)
-    if len(runs) >= max_stage_runs or (
-        sum(float(run.cost_usd) for run in runs) > max_episode_cost
-    ):
-        spent = sum(float(run.cost_usd) for run in runs)
+    episode_runs = _episode_runs(db, item, _episode_boundary_ts(db, item))
+    spent = sum(float(run.cost_usd) for run in episode_runs)
+    if spent > max_episode_cost:
         if _delegation_state(item):
             gate = _escalate_delegation(
                 db,
                 item,
                 kind="capability",
                 question=(
-                    f"Support bounds exhausted for {item.title}: {len(runs)} turns, "
-                    f"${spent:.2f} spent. Decide whether to approve, retry or retire."
+                    f"Support episode cost spent for {item.title}: {len(episode_runs)} turns, "
+                    f"${spent:.2f} of ${max_episode_cost:.2f}. Decide whether to approve, "
+                    "retry or retire."
                 ),
                 options=["approve", "retry", "retire"],
-                reason=f"support_max_stage_runs={max_stage_runs}, cost={spent:.2f}",
+                reason=f"cost={spent:.2f} of ${max_episode_cost:.2f}"[:300],
                 actor=actor,
             )
             if gate is not None:
@@ -3696,12 +3739,7 @@ def run_support_stage(
                 )
                 return SupportStageResult(ok=True, item=retired, gate=gate)
         gate = _loop_gate(
-            db,
-            item,
-            runs=runs,
-            actor=actor,
-            limit_runs=max_stage_runs,
-            limit_usd=max_episode_cost,
+            db, item, runs=episode_runs, actor=actor, limit_usd=max_episode_cost
         )
         return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
 
@@ -3801,6 +3839,9 @@ def run_support_stage(
     )
     delegation = _delegation_state(item)
     factory_api_url = _factory_api_url(cfg)
+    history = support_context.build_support_history(db, item, exclude_run_id=run.id)
+    context_runs = [str(entry["run_id"]) for entry in history["runs"] if "run_id" in entry]
+    item = _record_context_runs(db, item, context_runs, actor=actor)
     context = {
         "item": item.to_dict(),
         "support": _support_state(item),
@@ -3809,9 +3850,13 @@ def run_support_stage(
         "boot_evidence": boot_outcome.evidence if boot_outcome is not None else None,
         "factory": {"api_url": factory_api_url},
         "rules": "Return only the JSON object for this support stage.",
+        "support_history": history,
+        "episode": {
+            "runs": len(episode_runs),
+            "spent_usd": round(spent, 2),
+            "max_usd": max_episode_cost,
+        },
     }
-    if item.stage in {Stage.AUTHORING, Stage.VERIFYING}:
-        context["stage_runs"] = _recent_runs(db, item.id, exclude_run_id=run.id)
     if repair_batch_context is not None:
         context["repair_batch"] = repair_batch_context
     if pr_state is not None:
@@ -3949,6 +3994,7 @@ def run_support_stage(
             prompt_vars={"factory.api_url": factory_api_url},
             item_id=item.id,
             on_output=stage_run_progress(db, run),
+            max_prompt_chars=SUPPORT_PROMPT_BUDGET_CHARS,
         )
         cost_usd += float(omp_res.cost_usd)
         tokens_in += int(omp_res.tokens_in)
@@ -4041,7 +4087,13 @@ def run_support_stage(
             tokens_out=tokens_out,
             model=model,
             provider=provider,
-            output={"payload": payload, "attempts": attempts, "interruptions": interruptions, "turns": turn},
+            output={
+                "payload": payload,
+                "attempts": attempts,
+                "interruptions": interruptions,
+                "turns": turn,
+                "context_runs": context_runs,
+            },
             log_path=log_path,
             actor=actor,
         )
@@ -4058,7 +4110,12 @@ def run_support_stage(
             tokens_out=tokens_out,
             model=model,
             provider=provider,
-            output={"attempts": [], "interruptions": interruptions, "turns": turn},
+            output={
+                "attempts": [],
+                "interruptions": interruptions,
+                "turns": turn,
+                "context_runs": context_runs,
+            },
             log_path=log_path,
             error_class=cause,
             error_detail=(
@@ -4082,7 +4139,12 @@ def run_support_stage(
         cost_usd=cost_usd,
         tokens_in=tokens_in,
         tokens_out=tokens_out,
-        output={"attempts": attempts, "interruptions": interruptions, "turns": turn},
+        output={
+            "attempts": attempts,
+            "interruptions": interruptions,
+            "turns": turn,
+            "context_runs": context_runs,
+        },
         log_path=log_path,
         error_class=str(failed.get("error_class") or "capability_failed"),
         error_detail=str(failed.get("detail") or failed.get("error") or "support turn failed")[:2000],
@@ -4097,6 +4159,22 @@ def run_support_stage(
         detail=str(failed.get("detail") or failed.get("error") or "")[:2000],
         exec_status="capability_failed",
     )
+
+
+def _record_context_runs(
+    db: FactoryDB, item: Item, run_ids: list[str], *, actor: str
+) -> Item:
+    """Mirror the turns this turn was handed onto the card's support state."""
+    item = db.get_item(item.id) or item
+    support = _support_state(item)
+    if support.get("last_context_runs") == run_ids:
+        return item
+    spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+    spec["support"] = {**support, "last_context_runs": run_ids}
+    try:
+        return db.update_item(item.id, spec=spec, actor=actor)
+    except Exception:  # noqa: BLE001 - lineage is evidence, never a turn blocker
+        return item
 
 
 def _factory_api_url(cfg: FactoryConfig) -> str:
@@ -4128,10 +4206,11 @@ def _clip_run_text(text: str, cap: int) -> tuple[str, bool]:
 def _recent_runs(
     db: FactoryDB, item_id: str, *, exclude_run_id: str | None
 ) -> dict[str, Any]:
-    """Bounded newest-first stage-run history for a stage input.
+    """Bounded newest-first stage-run history for the triage turn's input.
 
+    Support turns read ``support_context.build_support_history`` instead;
     ``FactoryDB.list_stage_runs`` is oldest-first, so the reversal happens here,
-    once, before the slice; every caller shares these caps.
+    once, before the slice.
     """
     runs = [
         run

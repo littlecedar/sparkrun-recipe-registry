@@ -1834,6 +1834,7 @@ class FactoryRuntime:
                 prior_actions=prior_actions,
                 bounds=bounds,
                 transcript_path=str(getattr(run_result, "transcript_path", "") or "") if run_result is not None else "",
+                triage_error_class=str(getattr(run_result, "error_class", "") or ""),
             )
             return
 
@@ -1891,7 +1892,6 @@ class FactoryRuntime:
                     status=ItemStatus.QUEUED,
                     updates={
                         "retry_count": 0,
-                        "last_error_sig": "",
                         "next_retry_at": 0.0,
                         "spec": spec,
                     },
@@ -2128,6 +2128,7 @@ class FactoryRuntime:
         if run is not None:
             try:
                 interrupted = bool(getattr(result, "ok", False)) is False and self._stopping.is_set()
+                verdict = getattr(result, "payload", {}) or {}
                 self.db.finish_stage_run(
                     run.id,
                     status=(
@@ -2140,6 +2141,7 @@ class FactoryRuntime:
                     tokens_out=int(getattr(result, "tokens_out", 0) or 0),
                     model=str(getattr(result, "model", "") or ""),
                     provider=str(getattr(result, "provider", "") or ""),
+                    output=dict(verdict) if isinstance(verdict, Mapping) else {},
                     log_path=str(getattr(result, "transcript_path", "") or transcript),
                     error_class="" if interrupted else str(getattr(result, "error_class", "") or ""),
                     error_detail=(
@@ -2187,6 +2189,7 @@ class FactoryRuntime:
         transcript_path: str = "",
         confidence: str = "",
         origin_run_id: str = "",
+        triage_error_class: str = "",
     ) -> Any:
         """Open the exhaustion/escalation gate with the full attempt log."""
         if self._stopping.is_set():
@@ -2238,7 +2241,28 @@ class FactoryRuntime:
             details.get("exec_detail"),
             details.get("agent_reason"),
         )
+        if failure_cls is None and origin == "triage_error" and triage_error_class in {
+            "timeout",
+            "exec_error",
+        }:
+            # The triage turn itself died: retry the stage once after a backoff
+            # instead of parking it as an unnamed cause.
+            failure_cls = failure_classes.by_name("triage_turn_timeout")
         details["failure_class"] = failure_cls.name if failure_cls is not None else ""
+        signature = self._failure_signature(
+            current.stage,
+            str(getattr(result, "error_class", "") or ""),
+            str(getattr(result, "detail", "") or getattr(result, "error", "") or ""),
+        )
+        details["error_sig"] = signature
+        details["identical_error_streak"] = sum(
+            1 for action in prior_actions if str(action.get("error_sig") or "") == signature
+        )
+        if failure_cls is not None:
+            # The class leads the tail so a reader (and the self-repair sweep)
+            # names the same failure this gate was classified as.
+            suffix = f" [class: {failure_cls.name}]"
+            summary = summary[: 300 - len(suffix)] + suffix
         try:
             gate = gates.open_technical_gate(
                 self.db,

@@ -124,6 +124,17 @@ CLASSES: tuple[FailureClass, ...] = (
         "Pin the working dependency version.",
     ),
     FailureClass(
+        "triage_turn_timeout",
+        (
+            r"triage_turn_timeout",
+            r"triage turn failed",
+            r"triage turn timed out",
+        ),
+        "Back off, then re-run the stage without triage: the triage turn itself "
+        "timed out or could not run.",
+        backoff_s=300.0,
+    ),
+    FailureClass(
         "loop_bound",
         (
             r"loop_bound",

@@ -1030,6 +1030,79 @@ class RequirementDecisionTests(unittest.TestCase):
         )
 
 
+class RepinPolicyPrecheckTests(unittest.TestCase):
+    """A re-pin the policy refuses never opens a delegated agent turn."""
+
+    FAILURE = (
+        "fit_assessment failed for re-pin arm: recipes/x.yaml does not carry the "
+        "card's pin [repin-pin-not-applied] (triage escalation: bounds)"
+    )
+
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _repin(self, spec: dict | None = None):
+        return self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="re-pin arm",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            spec=spec or {},
+        )
+
+    def test_no_trigger_repin_gate_rejects_without_delegating(self) -> None:
+        item = self._repin()
+        gate = gates.open_technical_gate(
+            self.db, item, GateType.FAILURE_TRIAGE, self.FAILURE, actor="test"
+        )
+        self.assertIs(gate.status, GateStatus.REJECTED)
+        self.assertEqual(self.db.list_items(track=Track.SUPPORT), [])
+        retired = self.db.get_item(item.id)
+        self.assertEqual((retired.stage, retired.status), (Stage.RETIRED, ItemStatus.RETIRED))
+        self.assertEqual(retired.spec["repin"]["outcome"]["code"], "no_trigger")
+        events = [
+            event.event_type
+            for event in self.db.list_recent_events(entity_type="item", entity_id=item.id)
+        ]
+        self.assertIn("item.repin_not_required", events)
+
+    def test_an_authorized_repin_gate_still_delegates(self) -> None:
+        item = self._repin(
+            {
+                "repin": {
+                    "trigger": {
+                        "kind": "security",
+                        "ref": ["CVE-2026-0001"],
+                        "reason": "the pin patches the advisory",
+                    }
+                }
+            }
+        )
+        gate = gates.open_technical_gate(
+            self.db, item, GateType.FAILURE_TRIAGE, self.FAILURE, actor="test"
+        )
+        self.assertIsNot(gate.status, GateStatus.REJECTED)
+        delegated = self.db.list_items(track=Track.SUPPORT)
+        self.assertEqual(len(delegated), 1)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+
+    def test_a_boot_failure_on_a_repin_card_is_not_the_policy_signature(self) -> None:
+        item = self._repin()
+        gate = gates.open_technical_gate(
+            self.db,
+            item,
+            GateType.FAILURE_TRIAGE,
+            "fit_assessment failed for re-pin arm: boot exited 3 (triage escalation: bounds)",
+            actor="test",
+        )
+        self.assertIsNot(gate.status, GateStatus.REJECTED)
+        self.assertEqual(len(self.db.list_items(track=Track.SUPPORT)), 1)
+
+
 class TechnicalSelfRepairTests(unittest.TestCase):
     """One self-repair path: support self-repairs, production delegates, both park."""
 

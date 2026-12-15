@@ -524,7 +524,6 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[scheduler]` | `support_dispatch` | `True` | Dispatch general support stages (merge jobs run regardless) |
 | `[scheduler]` | `support_max_runs` | `1` | Support stage runs in flight |
 | `[scheduler]` | `support_overflow_runs` | `1` | Extra support slots seeded once from this pair |
-| `[scheduler]` | `support_max_stage_runs` | `6` | Stage runs per support episode |
 | `[scheduler]` | `support_max_attempts` | `3` | Support attempts before the item parks |
 | `[scheduler]` | `support_max_episode_cost_usd` | `10.0` | Support episode cost ceiling |
 | `[scheduler]` | `support_verification_boot` | `True` | Allow a verification boot in support |
