@@ -13,6 +13,10 @@ body rule in `.githooks/commit-msg`.  Parallel sessions do not install hooks, so
 commits being pushed are run through that same script -- one implementation shared
 with a human's clone and with autofactory's `commit_and_push`.
 
+A fourth owns the registry's size budget: a new recipe needs a ranked retirement
+(`tools/recipe-conservation.py`).  It needs the repository's history, so it runs
+against the checkout rather than the extracted tree.
+
 It reads the **committed** tree (`git archive HEAD`), not the worktree: that is
 what CI checks out, and on this shared clone the worktree `AGENTS.md`
 also carries a peer's uncommitted count edit (`test_doc_hygiene` reads it).
@@ -213,6 +217,28 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
         sys.stderr.write("push-gate: SKIPPED bash -n -- bash not on PATH\n")
     for rel in shells:
         ok &= run(f"bash -n {rel}", ["bash", "-n", str(tree / rel)], tree, ENV).returncode == 0
+
+    # The registry's size budget.  Against the checkout, not `tree`: the check is a diff and
+    # needs history, which the archive has no `.git` for.  Exit 2 is a refusal too -- a gate
+    # that cannot run must not pass.
+    if not (tree / "tools" / "recipe-conservation.py").is_file():
+        sys.stderr.write("push-gate: SKIPPED recipe conservation -- "
+                         "tools/recipe-conservation.py not in HEAD\n")
+    elif not base:
+        sys.stderr.write("push-gate: SKIPPED recipe conservation -- no upstream to diff against\n")
+    else:
+        conservation = run("recipe conservation (new arms need a ranked retirement)",
+                           [sys.executable, "-B",
+                            str(REPO / "tools" / "recipe-conservation.py"), "--base", base],
+                           REPO, ENV)
+        ok &= conservation.returncode == 0
+        if conservation.returncode == 1:
+            sys.stderr.write("push-gate: repair: a new recipe needs an arm moved to attic/ "
+                             "that the ranked list proposed; the tool names the path\n")
+        elif conservation.returncode != 0:
+            sys.stderr.write("push-gate: repair: the conservation gate could not run; it must "
+                             "pass, not be skipped -- freeze `.scratch/storage/retire-<base>.json`"
+                             " or land `tools/retire-select.py`\n")
 
     # The register's preparation rules and job liveness are retired with the legacy queue; the
     # frozen register is not validated and autofactory's own state machine is the live record.
