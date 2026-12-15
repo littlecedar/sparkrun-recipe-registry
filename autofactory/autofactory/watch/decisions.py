@@ -57,7 +57,12 @@ def allowed_repairs(detector: str, state: str = "open") -> tuple[str, ...]:
 
 
 def apply_decision(
-    db: Any, finding: Any, snapshot: dict[str, Any], action: str
+    db: Any,
+    finding: Any,
+    snapshot: dict[str, Any],
+    action: str,
+    *,
+    transport: Any = None,
 ) -> repairs.RepairResult:
     """Run the finding's own repair when ``action`` is the one it allows."""
     if action not in allowed_repairs(finding.detector, finding.state):
@@ -70,6 +75,9 @@ def apply_decision(
                 f"allowed {list(allowed_repairs(finding.detector, finding.state)) or 'none'}"
             ),
         )
+    if action == "fail_dead_run":
+        # Only the dead-run repair stops a boot, so only it takes the transport.
+        return _REPAIR_FUNCS[action](db, finding, snapshot, transport=transport)
     return _REPAIR_FUNCS[action](db, finding, snapshot)
 
 
@@ -355,7 +363,9 @@ def decide(
 
     applied = repairs.RepairResult("", False, "")
     if action != DECLINE:
-        applied = apply_decision(db, finding, snapshot, action)
+        applied = apply_decision(
+            db, finding, snapshot, action, transport=getattr(ctx, "transport", None)
+        )
     _finish(
         db,
         run_id,

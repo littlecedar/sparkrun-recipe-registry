@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from autofactory import failure_classes, gates
+from autofactory.fleet import reap_and_verify, stop_detached_launcher
 from autofactory.logs import tail_capped
 from autofactory.models import (
     TERMINAL_STAGES,
@@ -125,8 +126,87 @@ def requeue_item(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairR
     return RepairResult("requeue_item", True, detail)
 
 
-def fail_dead_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairResult:
-    """Fail a run only on the ladder's dead or stalled conclusion; silence never qualifies."""
+def _run_lease(snapshot: dict[str, Any], run_id: str) -> dict[str, Any] | None:
+    """The held lease whose launch record names this run or one of its legs."""
+    for lease in snapshot.get("leases", []):
+        if lease.get("released_at") or str(lease.get("purpose") or "") == "fence":
+            continue
+        meta = lease.get("launch_meta")
+        launched = str((meta if isinstance(meta, dict) else {}).get("run_id") or "")
+        if launched == run_id or launched.startswith(f"{run_id}-"):
+            return lease
+    return None
+
+
+def _stop_dead_boot(lease: dict[str, Any], transport: Any) -> tuple[bool, str, str]:
+    """Stop a dead run's boot through the executor's own teardown path.
+
+    Returns ``(clean, task_id, detail)``; ``clean`` only when the detached
+    launcher is verified stopped, every leased node probed and zero containers
+    survived the scoped stop.  The detail names every stop, probe or launcher
+    failure.
+    """
+    meta = lease.get("launch_meta") if isinstance(lease.get("launch_meta"), dict) else {}
+    task_id = str(meta.get("sparkrun_task_id") or "").strip()
+    recipe_label = str(meta.get("remote_recipe_path") or "").strip()
+    stage_dir = str(meta.get("remote_stage_dir") or "").strip()
+    node_ids = [str(nid) for nid in (meta.get("node_ids") or lease.get("node_ids") or [])]
+    fleet_config = getattr(transport, "fleet_config", None)
+    if transport is None or fleet_config is None:
+        return False, task_id, "no fleet transport to stop the recorded boot"
+    if not task_id and not recipe_label:
+        return False, task_id, "lease records no launch identity to stop"
+    if not node_ids:
+        return False, task_id, "lease records no node to probe"
+    try:
+        nodes = [fleet_config.node_by_id(nid) for nid in node_ids]
+    except Exception as exc:  # noqa: BLE001 - an unresolvable node keeps the lease held
+        return False, task_id, f"unknown leased node: {type(exc).__name__}: {exc}"
+    errors: list[str] = []
+    launcher_ok = True
+    if stage_dir:
+        try:
+            launcher = stop_detached_launcher(stage_dir, transport)
+            launcher_ok = launcher.stopped
+            if not launcher_ok:
+                errors.append(f"launcher-stop({launcher.state}): {launcher.detail}")
+        except Exception as exc:  # noqa: BLE001 - the reap below still owns the containers
+            launcher_ok = False
+            errors.append(f"launcher-stop: {type(exc).__name__}: {exc}")
+    try:
+        reap = reap_and_verify(
+            nodes,
+            transport,
+            recipe_label=recipe_label or None,
+            task_id=task_id or None,
+        )
+    except Exception as exc:  # noqa: BLE001 - an unverifiable teardown is never clean
+        return False, task_id, "; ".join([*errors, f"reap: {type(exc).__name__}: {exc}"])
+    for stop in reap.stop_results:
+        if not stop.ok:
+            errors.append(f"sparkrun-stop({stop.task_id}): rc={stop.returncode} {stop.detail}")
+    for node_id, name in reap.survivors:
+        errors.append(f"survivor({node_id}): {name}")
+    for node_id in reap.unprobeable_nodes:
+        errors.append(f"unprobeable({node_id}): teardown could not be verified")
+    if not reap.clean or not launcher_ok:
+        return False, task_id, "; ".join(errors) or "a container survived the reap"
+    return True, task_id, "; ".join(errors)
+
+
+def fail_dead_run(
+    db: Any, finding: Finding, snapshot: dict[str, Any], *, transport: Any = None
+) -> RepairResult:
+    """Fail a run only on the ladder's dead or stalled conclusion; silence never qualifies.
+
+    The verdict fires while the boot's container may still be up, and the
+    executor releases its lease only on a clean teardown of its own pass — so a
+    dead run is stopped before it is failed: the detached launcher's process
+    group, then the scoped ``sparkrun stop`` and zero-survivor re-probe the
+    executor runs.  The lease is released only when the boot is provably gone;
+    otherwise the stop failure rides the failed run's teardown record and the
+    lease is left to the orphan-lease repair.
+    """
     run_id = str(finding.evidence.get("run_id") or "")
     verdict = str(finding.evidence.get("verdict") or "")
     if verdict not in {"dead", "stalled"}:
@@ -144,11 +224,44 @@ def fail_dead_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> Repair
     oom = str(finding.evidence.get("oom_verdict") or "")
     if oom and oom != "unknown":
         reason = f"oom_verdict={oom}: {reason}"[:300]
+    teardown: dict[str, Any] = {}
+    lease = _run_lease(snapshot, run_id)
+    if lease is not None:
+        lease_id = str(lease.get("id") or "")
+        clean, task_id, stop_detail = _stop_dead_boot(lease, transport)
+        teardown = {
+            "clean": clean,
+            "task_id": task_id,
+            "lease_id": lease_id,
+            "detail": stop_detail,
+        }
+        if clean:
+            try:
+                db.release_lease(
+                    lease_id,
+                    actor="watch",
+                    reason=(
+                        f"watch: dead run {run_id} stopped its boot "
+                        f"({task_id or 'recorded recipe label'})"
+                    ),
+                )
+            except ConflictError:
+                pass  # a concurrent pass released it; the stop proved the boot gone
+            except Exception as exc:  # noqa: BLE001 - the run still fails; the lease waits
+                teardown["clean"] = False
+                teardown["detail"] = "; ".join(
+                    part
+                    for part in (stop_detail, f"release: {type(exc).__name__}: {exc}")
+                    if part
+                )
+        if not teardown["clean"]:
+            teardown["left_to"] = "orphan_lease"
     db.finish_stage_run(
         run_id,
         status="failed",
         error_class="watch_stalled_run" if verdict == "stalled" else "watch_dead_run",
         error_detail=reason,
+        output={"teardown": teardown} if teardown else None,
         actor="watch",
     )
     item = _item_row(snapshot, item_id)
@@ -168,6 +281,17 @@ def fail_dead_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> Repair
         except (ConflictError, InvalidTransitionError):
             pass
     detail = f"run {run_id} failed as {verdict}: {reason}"
+    if teardown:
+        if teardown["clean"]:
+            detail += (
+                f"; boot {teardown['task_id'] or 'unrecorded'} stopped and "
+                f"lease {teardown['lease_id']} released"
+            )
+        else:
+            detail += (
+                f"; boot not stopped ({teardown['detail']}); "
+                f"lease {teardown['lease_id']} left to the orphan-lease repair"
+            )
     _record(db, finding, "fail_dead_run", detail)
     return RepairResult("fail_dead_run", True, detail)
 
@@ -418,13 +542,13 @@ def apply_terminal_verdict(
 
 
 def apply_allowlist(
-    db: Any, finding: Finding, snapshot: dict[str, Any]
+    db: Any, finding: Finding, snapshot: dict[str, Any], *, transport: Any = None
 ) -> RepairResult | None:
     """Dispatch one finding to its one allowlisted repair; None when there is none."""
     if finding.detector == "stalled_item":
         return requeue_item(db, finding, snapshot)
     if finding.detector == "dead_run" and finding.state == "open":
-        return fail_dead_run(db, finding, snapshot)
+        return fail_dead_run(db, finding, snapshot, transport=transport)
     if finding.detector == "log_run_fatal" and finding.state == "open":
         return fail_fatal_run(db, finding, snapshot)
     if finding.detector == "orphan_lease":

@@ -822,7 +822,9 @@ def run_watch(
             if not decided:
                 result = None
                 if apply_repairs:
-                    result = repairs.apply_allowlist(db, finding, snapshot)
+                    result = repairs.apply_allowlist(
+                        db, finding, snapshot, transport=getattr(ctx, "transport", None)
+                    )
                 if result is not None and result.applied:
                     repairs_out.append(result.to_dict())
                     updated = db.set_watch_finding_action(
