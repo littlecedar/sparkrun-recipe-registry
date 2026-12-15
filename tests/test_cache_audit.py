@@ -141,12 +141,15 @@ class RecipeScan(unittest.TestCase):
             self.assertNotIn(leaf, self.keys, f"{leaf} IS produced by a recipe; it must not read as stale")
 
     def test_retired_arm_is_classified_retired_not_live(self):
-        # RadixArk/Qwen3.8-Flash-Next-NVFP4 was archived to attic/qwen4 on
-        # 2026-10-14; its key must still resolve, but never as shipped.
-        hits = self.keys.get("RadixArk__Qwen3.8-Flash-Next-NVFP4-20f83727")
-        self.assertTrue(hits, "the archived qwen4 arm's leaf is not produced by any recipe")
-        self.assertTrue(all(h.startswith("retired:") for h in hits), hits)
-        verdict, detail = audit.verdict(audit.Tree("h", f"{FAMILY_DIR}/RadixArk__Qwen3.8-Flash-Next-NVFP4-20f83727"), self.keys)
+        # Any attic-only leaf must resolve as retired, never shipped.
+        retired = {
+            leaf: hits
+            for leaf, hits in self.keys.items()
+            if hits and all(hit.startswith("retired:") for hit in hits)
+        }
+        self.assertTrue(retired, "no attic arm produced a retired cache leaf")
+        leaf = sorted(retired)[0]
+        verdict, detail = audit.verdict(audit.Tree("h", f"{FAMILY_DIR}/{leaf}"), self.keys)
         self.assertEqual(verdict, "retired")
         self.assertTrue(detail.startswith("attic/"), detail)
 

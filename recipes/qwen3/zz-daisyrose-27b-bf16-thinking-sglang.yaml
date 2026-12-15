@@ -13,7 +13,7 @@ max_nodes: 1
 
 description: >-
   DRAFT trial — authored, not booted; no index row and no flags until a measured
-  boot renames it. RadixArk/DaisyRose-27B, an RL finetune of Qwen/Qwen3.8-27B in
+  boot renames it. RadixArk/DaisyRose-27B, an RL finetune of the Qwen3.8-27B base in
   BF16 (55.56 GB over 18 shards, index-complete, no adapter files), served on ONE
   DGX Spark through SGLang. qwen3_5 dense hybrid VLM: 64 layers = 48 GDN +
   16 full-attention, 4 KV heads x 256 head_dim, 262,144-token window, mRoPE

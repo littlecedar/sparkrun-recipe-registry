@@ -8,8 +8,8 @@ Why this file exists
 --------------------
 `recipes/qwen4/` now ships a single checkpoint, the locally-quantised
 `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` (the "labquant" export); the
-`RadixArk/Qwen3.8-Flash-Next-NVFP4` reference arm was archived to
-`attic/qwen4/arms/` on 2026-10-14.  This instrument still runs against either
+RadixArk reference arm (`attic/qwen4/arms/zz-qwen38-next-vllm-tp2-pinned.yaml`)
+was archived on 2026-10-14.  This instrument still runs against either
 checkpoint (it is a paired comparator).  The
 labquant export quantises attention/GDN projections *and* the PLE n-gram table
 where RadixArk leaves them BF16 (WORK doc §6 item 5, §17 byte-family table),

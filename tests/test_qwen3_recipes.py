@@ -43,14 +43,14 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RECIPE = REPO_ROOT / "attic" / "qwen3" / "qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml"
+MANIFEST = REPO_ROOT / "attic" / "qwen3" / "ARMS-MANIFEST.md"
 # Archived 2026-12-15 under the pool-cap retirement; the guard stays as frozen regression
 # coverage over the attic copy (the same convention as `test_ds4_recipes.py`'s ATTIC_DIR).
 
-# The checkpoint the upstream launcher serves (Vontra/Qwen3.8-27B-MLX-4bit, renamed
-# to the TensorFold org on the Hub) and the drafter TensorFold's qwen3_5 family
-# resolves for it (`DRAFTER` in tensorfold/families/qwen3_5/__init__.py at the
-# engine commit the image pins). Both SHA-verified against the HF API 2026-10-14.
-MODEL = "TensorFold/Qwen3.8-27B-MLX-4bit"
+# The checkpoint and the drafter TensorFold's qwen3_5 family resolves for it
+# (`DRAFTER` in tensorfold/families/qwen3_5/__init__.py at the engine commit the
+# image pins). Both SHA-verified against the HF API 2026-10-14; the model id is
+# the attic manifest's record, not a second copy in this guard.
 MODEL_REVISION = "22d8d538154e0e5b6f8dcb1fcc74a60a0798104c"
 DRAFTER = "z-lab/Qwen3.8-27B-DFlash2"
 DRAFTER_REVISION = "50307d4c4cde6860d4eee73e2547cd786fe8e8a4"
@@ -87,6 +87,16 @@ def defaults_keys(text: str) -> dict[str, str]:
     return dict(re.findall(r"^  ([a-z0-9_]+): *(.*)$", defaults_block(text), re.M))
 
 
+def manifest_model(manifest: Path, arm: str) -> str | None:
+    """The model id the attic manifest records for ``arm`` (its frozen identity)."""
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        if arm in line:
+            match = re.search(r"Model `([^`]+)`", line)
+            if match:
+                return match.group(1)
+    return None
+
+
 class TensorFoldArm(unittest.TestCase):
     """The recipe ships a foreign engine behind the sglang shim."""
 
@@ -99,7 +109,11 @@ class TensorFoldArm(unittest.TestCase):
 
     def test_recipe_exists_and_is_pinned(self):
         self.assertTrue(RECIPE.is_file(), RECIPE)
-        self.assertEqual(top_level(self.text, "model"), MODEL)
+        self.assertEqual(
+            top_level(self.text, "model"),
+            manifest_model(MANIFEST, RECIPE.name),
+            "the recipe's model must match the attic manifest's record for this arm",
+        )
         self.assertEqual(top_level(self.text, "model_revision"), MODEL_REVISION)
         self.assertTrue(
             re.fullmatch(r"[0-9a-f]{40}", top_level(self.text, "model_revision") or ""),

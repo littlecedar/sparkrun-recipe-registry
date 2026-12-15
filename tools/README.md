@@ -1216,8 +1216,8 @@ Lane state: `attic/qwen4/AGENTS.md` (the W4 row); run record and reproducer shap
 
 `recipes/qwen4/` now ships a single checkpoint, the locally-quantised
 `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` (the "labquant" export); the
-`RadixArk/Qwen3.8-Flash-Next-NVFP4` reference arm was archived to `attic/qwen4/arms/` on
-2026-10-14 (the instrument still runs against either). Labquant quantises
+RadixArk reference arm (`attic/qwen4/arms/zz-qwen38-next-vllm-tp2-pinned.yaml`)
+was archived on 2026-10-14 (the instrument still runs against either). Labquant quantises
 attention/GDN projections *and* the PLE n-gram table where RadixArk leaves them BF16, and its
 own recipe caveat says benchmark wins are **not** evidence of equal quality — the lane had no
 eval. `quality-battery.py` is a small generic battery shared with the DS4 lane; this is the
