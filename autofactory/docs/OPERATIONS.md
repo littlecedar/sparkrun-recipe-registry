@@ -365,6 +365,22 @@ Fenced nodes stay healthy in the fleet view; a fence only removes them from auto
 
 Approved asset acquisitions download checkpoints with `hf download` on head `.30` into `cluster.beegfs_hf_hub`, and execute container builds: one free node is leased, the item branch is built for `linux/arm64`, the image is pushed to `ghcr.io` and made public, the anonymous pull probe must pass, and the captured digest is pinned on the branch with a receipt carrying the build log. Publishing a *new* package's visibility needs a token with `write:packages`; when the change is refused and the image is not anonymously pullable, the failure names the missing scope instead of a bare 404.
 
+A checkpoint download is one resumable head-side command, shaped exactly like the daemon's own
+(`runtime.py`'s approved-acquisition hook):
+
+```bash
+HF_HUB_CACHE=<cluster.beegfs_hf_hub> hf download <org>/<name> --revision <40-char sha>
+```
+
+Pass the full pinned revision and neither `--include` nor `--exclude` (include patterns are silently
+dropped, and the asset gate wants the whole snapshot); a partial transfer is safe to rerun without
+deleting blobs first. Completion is the snapshot directory the asset check reads
+(`fleet.snapshot_dir_for_model`): `<cluster.beegfs_hf_hub>/models--<org>--<name>/snapshots/<sha>`
+holds every file of that revision, non-empty, no entry still an unfetched git-lfs pointer, and each
+entry resolves into the sibling `blobs/` tree. Because the sentinel is that BeeGFS path, a download
+run anywhere else — a node's `~/.cache/huggingface`, or a host without the pool mounted — succeeds
+without moving the gate.
+
 Open the board at `http://127.0.0.1:8420/board/` (`/admin/` is the Django admin) or use the
 full-parity CLI from any directory:
 ```bash
