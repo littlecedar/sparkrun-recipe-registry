@@ -9,6 +9,27 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Every published PR has one `pull_requests` record (schema 34): `record_published_pr` writes it at
+  the four publish sites, the reconcile pass follows each open view's state (`open`, `conflicted`,
+  `green`, sticky `merged`/`closed` with `terminal_at`), and orphan `autofactory/<id>` branches are
+  adopted into a done `item-pr-<N>` card so no PR is permanently unowned; `agent/*` and `fix/*`
+  branches are recorded `factory=0` and never adopted. A fresh workspace branch now starts at
+  `refs/remotes/origin/<base>` and `commit_and_push` rebases before pushing, refusing a conflicting
+  base with `base_sync_conflict: <paths>` instead of opening a born-conflicted PR.
+- A blocked PR whose repair loop cannot progress escalates to the owner instead of looping:
+  `_pr_repair_exhausted` proves C1 recurrence on the same conflict signature, C2 two failed repair
+  runs, C3 the retry bound with an unchanged head, or C4 a terminal card with a frozen head, and
+  the pass opens one `failure_triage` gate with `boundary=structural_change` and `details.conflict`.
+  The decide route (and CLI gate verbs) gain an `option` field validated against
+  `details.agent_options`: `approve` re-arms once with the note, `reject-and-close` closes with the
+  conflict evidence (`closed_reason=owner_declined`), `reject-and-leave` stops retrying and records
+  `owner_declined_open`. A gate on a done card decides the question without moving the card.
+- `gc-sweep` reclaims terminal branches: a `merged`/`closed` record past `[gc].branch_grace_s`
+  (24 h) or a factory-prefix branch with no record at all is deleted with
+  `pr.branch_pruned {branch, reason}`; never `main`, a live record's branch, a branch a non-terminal
+  item claims, or the gc digest branch while its digest is open. The watch gains a report-only
+  `pr_drain_stalled` finding for a `factory=1` record not observed within `[watch].pr_stale_s` (6 h).
+
 - Discovery is a three-stage track: the `discovery` scheduled task is its `scout`, and two
   tick-driven holding stages, `intake_new` (model/runtime/combo) and `intake_repin` (repin), lift
   cards across the one declared cross-track edge to production `fit_assessment`. Their live

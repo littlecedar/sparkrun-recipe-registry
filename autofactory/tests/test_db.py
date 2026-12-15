@@ -2501,6 +2501,41 @@ class PullRequestRecordSchemaTests(FactoryDBTestBase):
         self.assertIsNone(cleared["item_id"])
         self.assertEqual(cleared["state"], "open")
 
+    def test_update_pull_request_writes_only_named_fields(self) -> None:
+        self.db.record_published_pr(
+            None,
+            "https://github.com/example/repo/pull/11",
+            branch="autofactory/eleven",
+        )
+        first = self.db.update_pull_request(
+            "example/repo", 11, conflict_signature="sig-1"
+        )
+        assert first is not None
+        self.assertEqual(
+            (first["conflict_signature"], first["escalation_gate_id"], first["closed_reason"]),
+            ("sig-1", "", ""),
+        )
+        second = self.db.update_pull_request(
+            "example/repo", 11, escalation_gate_id="gate-1"
+        )
+        assert second is not None
+        self.assertEqual(
+            (second["conflict_signature"], second["escalation_gate_id"]),
+            ("sig-1", "gate-1"),
+        )
+        third = self.db.note_pr_conflict(
+            "https://github.com/example/repo/pull/11", "sig-2"
+        )
+        assert third is not None
+        self.assertEqual(
+            (third["conflict_signature"], third["escalation_gate_id"]),
+            ("sig-2", "gate-1"),
+        )
+        self.assertIsNone(
+            self.db.update_pull_request("example/repo", 999, closed_reason="owner_declined")
+        )
+        self.assertIsNone(self.db.note_pr_conflict("not a pull request", "sig-3"))
+
 
 class DiscoveryTrackSchemaTests(FactoryDBTestBase):
     """The items CHECK: scout is refused and a stage must belong to its track."""

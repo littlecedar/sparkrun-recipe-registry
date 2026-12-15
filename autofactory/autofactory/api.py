@@ -2046,6 +2046,17 @@ class FactoryAPI:
                 if gate is None:
                     raise NotFoundError(f"gate not found: {gate_id!r}")
                 extra_details: dict[str, Any] | None = None
+                option = str(data.get("option") or "").strip()
+                if option:
+                    allowed = [
+                        str(value)
+                        for value in (gate.details.get("agent_options") or [])
+                    ]
+                    if option not in allowed:
+                        raise ValueError(
+                            f"gate option {option!r} is not one of {sorted(allowed)}"
+                        )
+                    extra_details = {"chosen_option": option}
                 if verb in {"approve", "retest"} and gate.details.get("retest_cap_exhausted"):
                     raise ConflictError(
                         "retest budget is spent for this item; choose ship or retire explicitly"
@@ -2086,7 +2097,11 @@ class FactoryAPI:
                     note=str(data.get("note", "")),
                     next_item_stage=next_stage,
                     next_item_status=next_status,
-                    details=extra_details,
+                    details=(
+                        {**(extra_details or {}), "chosen_option": option}
+                        if option
+                        else extra_details
+                    ),
                 )
                 item = self.db.get_item(resolved.item_id)
                 return APIResponse(200, {"gate": resolved.to_dict(), "item": item.to_dict() if item else None})

@@ -430,6 +430,11 @@ def rejection_transition(
     db: Any, gate: Gate | Mapping[str, Any]
 ) -> tuple[Stage | None, ItemStatus | None]:
     """A rejected gate retires its item only when this gate is the last blocker."""
+    item_id = gate.get("item_id") if isinstance(gate, Mapping) else gate.item_id
+    item = db.get_item(item_id) if item_id else None
+    if item is not None and item.stage in (Stage.DONE, Stage.RETIRED):
+        # A finished card has no legal retirement move; the decision stands alone.
+        return None, None
     if other_blockers(db, gate):
         return None, None
     return Stage.RETIRED, ItemStatus.RETIRED

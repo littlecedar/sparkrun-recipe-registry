@@ -51,10 +51,10 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `fleet reserve` | `nodes` `--holder HOLDER` `--ttl TTL` `--reason REASON` `--node-cost NODE_COST` `--tp TP` `--count COUNT` `--for-item FOR_ITEM` | write |
 | `fleet status` | — | read |
 | `fleet unfence` | `--lease-id LEASE_ID` `--nodes NODES` `--reason REASON!` `--force` | write |
-| `gates approve` | `gate_id` `--note NOTE` `--actor ACTOR` | write |
-| `gates defer` | `gate_id` `--note NOTE` `--actor ACTOR` | write |
+| `gates approve` | `gate_id` `--note NOTE` `--option OPTION` `--actor ACTOR` | write |
+| `gates defer` | `gate_id` `--note NOTE` `--option OPTION` `--actor ACTOR` | write |
 | `gates list` | `--status STATUS` `--type GATE_TYPE` | read |
-| `gates reject` | `gate_id` `--note NOTE` `--actor ACTOR` | write |
+| `gates reject` | `gate_id` `--note NOTE` `--option OPTION` `--actor ACTOR` | write |
 | `gates selfresolve` | `--dry-run` `--apply` `--actor ACTOR` | write |
 | `gates show` | `gate_id` | read |
 | `gc run` | `--dry-run` | write |
@@ -594,12 +594,14 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[gc]` | `receipt_grace_s` | `86400.0` | Receipt retention |
 | `[gc]` | `shipped_card_grace_s` | `10800.0` | Shipped-card retention |
 | `[gc]` | `reclaim_grace_hours` | `24.0` | Superseded artifact retention |
+| `[gc]` | `branch_grace_s` | `86400.0` | Terminal-PR branch retention before reclamation |
 | `[gc]` | `dry_run` | `False` | Report without deleting |
 | `[watch]` | `auto_repair` | `True` | Apply deterministic class repairs inside the watch timer |
 | `[watch]` | `shared_checkout_path` | `~/src/sparkrun-recipe-registry` | Shared clone the off-main detector reads |
 | `[watch]` | `boot_silence_s` | `150.0` | Boot silence that marks a child stalled |
 | `[watch]` | `absence_grace_s` | `900.0` | Never-seen run before the warning |
 | `[watch]` | `gap_drain_alert_s` | `21600.0` | Drain time before a gap warning |
+| `[watch]` | `pr_stale_s` | `21600.0` | Unobserved-PR record age before the drain finding |
 | `[watch.decisions]` | `timeout_s` | `900` | One watch decision's wall clock |
 | `[watch.decisions]` | `budget_usd` | `0.25` | One decision's dollar bound |
 | `[watch.decisions]` | `pass_budget_usd` | `1.0` | One acting pass's dollar bound |
