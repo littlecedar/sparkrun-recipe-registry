@@ -26,6 +26,7 @@ from autofactory import estimates
 from autofactory import failure_classes
 from autofactory import gates, health
 from autofactory import repin
+from autofactory import storage as storage_mod
 from autofactory.autonomy import (
     GATE_AUTONOMY_FILE_NAME,
     AutonomyStore,
@@ -184,6 +185,17 @@ class _StageFailure:
 def _hf_repo_id(value: str) -> str:
     """The bare HF repo id, dropping a llama.cpp ``repo:tier`` selector."""
     return value.strip().split(":", 1)[0].strip()
+
+
+def make_head_storage_admitter(
+    cfg: FactoryConfig, transport: SSHTransport, db: FactoryDB
+) -> Callable[[Item, AssetCheckResult], Any]:
+    """Reserve a download's bytes in the pool ledger before its gate opens."""
+
+    def _admit(item: Item, info: AssetCheckResult) -> Any:
+        return storage_mod.admit_item(db, item, info, cfg=cfg, transport=transport)
+
+    return _admit
 
 
 def make_head_asset_checker(
@@ -426,6 +438,10 @@ def make_head_asset_acquirer(
             return
         if not item.model_repo.strip():
             raise AssetAcquisitionError("asset download approved but item has no model_repo")
+        if db is not None:
+            # The same receipt as the preprod seam: a replay returns the first
+            # row, so the bytes are reserved exactly once per item.
+            storage_mod.admit_item(db, item, info, cfg=cfg, transport=transport)
         hub = cfg.fleet.cluster.beegfs_hf_hub
         cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(_hf_repo_id(item.model_repo))}"
         if item.model_revision.strip():
@@ -2357,6 +2373,9 @@ class FactoryRuntime:
             gh_bin=self.cfg.app.github.gh_binary,
             sparkrun_home=self.cfg.app.sparkrun.home_override,
             asset_checker=make_head_asset_checker(self.cfg, self.transport),
+            storage_admitter=make_head_storage_admitter(
+                self.cfg, self.transport, self.db
+            ),
             asset_acquirer=make_head_asset_acquirer(
                 self.cfg,
                 self.transport,

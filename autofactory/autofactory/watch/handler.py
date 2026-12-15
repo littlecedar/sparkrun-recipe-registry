@@ -63,6 +63,11 @@ INERT_DETECTORS = frozenset(
     }
 )
 
+# Findings another scheduled pass derives and closes itself. The watch sweep's
+# close rule ("not fired this pass") would otherwise close them every tick; the
+# storage warden owns its keys and its own thresholds.
+EXTERNAL_DETECTORS = frozenset({"storage"})
+
 
 @dataclass(frozen=True)
 class WatchResult:
@@ -701,7 +706,11 @@ def run_watch(
                 actor=REPORT_ACTOR,
             )
         for row in db.list_watch_findings():
-            if row.key not in fired and row.state in {"open", "quiet", "escalated"}:
+            if (
+                row.key not in fired
+                and row.state in {"open", "quiet", "escalated"}
+                and row.detector not in EXTERNAL_DETECTORS
+            ):
                 db.close_watch_finding(row.key, actor=REPORT_ACTOR)
                 _close_pair(ctx, db.get_watch_finding(row.key) or row)
                 closed += 1

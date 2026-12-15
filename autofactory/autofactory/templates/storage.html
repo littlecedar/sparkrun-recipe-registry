@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h2>BeeGFS pool cap</h2>
+  <div class="meta">The cap is a byte budget on <code>df -B1 --output=used {{ report.policy.mount }}</code>; policy: <code>{{ report.policy.source }}</code> · probe {{ report.policy.probe_host }}</div>
+</div>
+{% if api_error %}<p class="status-err" role="alert">{{ api_error }}</p>{% endif %}
+{% if report.policy_error %}<p class="status-err" role="alert">Policy problem: {{ report.policy_error }} The shipped defaults are shown; admission refuses until the file is fixed.</p>{% endif %}
+
+<section class="spend-summary" aria-labelledby="pool-summary-heading">
+  <h3 id="pool-summary-heading">Pool</h3>
+  <div class="fields">
+    <div class="field"><span class="field-label">Used</span><span class="field-value">{{ report.used_gb }} GB</span></div>
+    <div class="field"><span class="field-label">Target (cap − buffer)</span><span class="field-value">{{ report.target_gb }} GB</span></div>
+    <div class="field"><span class="field-label">Cap</span><span class="field-value">{{ report.cap_gb }} GB</span></div>
+    <div class="field"><span class="field-label">Status</span><span class="field-value"><span class="badge {% if report.pool_status == 'ok' %}ok{% elif report.pool_status == 'unknown' %}muted{% else %}warn{% endif %}">{{ report.pool_status }}</span></span></div>
+    <div class="field"><span class="field-label">Unpaired credit</span><span class="field-value">{{ report.unpaired_gb }} GB · {{ report.unpaired.models }} model(s) · {{ report.unpaired.rows }} row(s)</span></div>
+    <div class="field"><span class="field-label">Measured</span><span class="field-value">{% if report.measured_used %}live{% else %}last warden tick{% endif %}</span></div>
+  </div>
+  {% if report.sentinel %}
+  <p class="status-err" role="alert">Head sentinel present since {{ report.sentinel.since }} at {{ report.sentinel.measured_used }} bytes. Freeing: {{ report.sentinel.freeing }}</p>
+  {% else %}
+  <p class="meta">Head sentinel absent: <code>run-arm.sh</code> is not refused by the cap.</p>
+  {% endif %}
+</section>
+
+<section class="gate-section" aria-labelledby="pool-nodes-heading">
+  <h3 id="pool-nodes-heading">Per-node floor</h3>
+  <table>
+    <thead><tr><th>Node</th><th>Free (GB)</th><th>Floor (GB)</th><th>Unreferenced (GB)</th><th>No digest (GB)</th><th>Freeing</th></tr></thead>
+    <tbody>
+      {% for node in report.nodes %}
+      <tr>
+        <td>{{ node.node_id }}</td>
+        <td>{{ node.free_gb }}</td>
+        <td>{{ node.floor_gb }}</td>
+        <td>{{ node.unreferenced_gb|default_if_none:"" }}</td>
+        <td>{{ node.unattributed_gb|default_if_none:"" }}</td>
+        <td>{{ node.freeing|default:"" }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6" class="meta">No node below its floor, or the warden has not run.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="gate-section" aria-labelledby="pool-ledger-heading">
+  <h3 id="pool-ledger-heading">Ledger (last {{ report.ledger|length }})</h3>
+  <table>
+    <thead><tr><th>Created</th><th>Kind</th><th>GB</th><th>Models</th><th>Subject</th><th>Paired</th><th>Receipt</th></tr></thead>
+    <tbody>
+      {% for entry in report.ledger %}
+      <tr>
+        <td>{{ entry.created_at }}</td>
+        <td>{{ entry.kind }}</td>
+        <td>{{ entry.gb }}</td>
+        <td>{{ entry.models }}</td>
+        <td>{{ entry.subject }}</td>
+        <td>{{ entry.paired_id|default:"-" }}</td>
+        <td>{{ entry.receipt }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="7" class="meta">No ledger rows yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="meta">A free row grants credit only until an admit stamps its paired id; whole rows are consumed oldest-first.</p>
+</section>
+
+<section class="gate-section" aria-labelledby="pool-preauth-heading">
+  <h3 id="pool-preauth-heading">Pre-authorized</h3>
+  <ul>
+    {% for entry in report.preauthorized %}
+    <li>{{ entry.subject }} — {% if entry.used %}consumed{% else %}not yet admitted{% endif %}</li>
+    {% empty %}
+    <li class="meta">None listed in the policy.</li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="gate-section" aria-labelledby="pool-findings-heading">
+  <h3 id="pool-findings-heading">Findings</h3>
+  <table>
+    <thead><tr><th>Key</th><th>Severity</th><th>State</th><th>Evidence</th></tr></thead>
+    <tbody>
+      {% for finding in report.findings %}
+      <tr>
+        <td>{{ finding.key }}</td>
+        <td>{{ finding.severity }}</td>
+        <td>{{ finding.state }}</td>
+        <td><code>{{ finding.evidence_json }}</code></td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="4" class="meta">No storage findings.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if report.last_warden %}
+  <p class="meta">Last warden: {{ report.last_warden.last_outcome|default:"not run" }} {{ report.last_warden.last_finished_at }} {{ report.last_warden.last_detail }}</p>
+  {% endif %}
+</section>
+{% endblock %}

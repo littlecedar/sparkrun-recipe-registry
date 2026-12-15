@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, failure_classes, gates, gc, repin, repin_ingest, resolver, roles, spend
+from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, failure_classes, gates, gc, repin, repin_ingest, resolver, roles, spend, storage
 from autofactory import fenceworkload
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
@@ -437,6 +437,7 @@ class FactoryAPI:
         gap_cutover: Callable[[str], dict[str, Any]] | None = None,
         watch_runner: Callable[..., Any] | None = None,
         watch_escalator: Callable[[Any], dict[str, Any]] | None = None,
+        transport: Any | None = None,
     ) -> None:
         self.db = db
         self.leases = lease_manager
@@ -455,6 +456,7 @@ class FactoryAPI:
         self._watch_runner = watch_runner
         self._watch_escalator = watch_escalator
         self._factory_config = factory_config
+        self.transport = transport
         self.repo_dir = repo_dir
         self.log_path = log_path
         self.state_dir = Path(state_dir) if state_dir is not None else None
@@ -1789,6 +1791,18 @@ class FactoryAPI:
                 actor=str(data.get("actor", "operator")),
             )
             return APIResponse(200, {"removed": removed, "blocker_id": blocker_id, "blocked_id": blocked_id})
+
+        # ---- Storage pool ----
+        if method == "GET" and path == "/api/storage":
+            return APIResponse(
+                200,
+                storage.status(
+                    self.db,
+                    repo_dir=self.repo_dir,
+                    cfg=self._factory_config,
+                    transport=self.transport,
+                ),
+            )
 
         # ---- Budget document ----
         if method == "GET" and path == "/api/budget":

@@ -1213,3 +1213,40 @@ class WatchFinding:
             "action_at": self.action_at,
             "agent_run_id": self.agent_run_id,
         }
+
+
+@dataclass(frozen=True)
+class StorageEntry:
+    """One append-only pool ledger row: an admission or a measured free.
+
+    ``bytes`` is the checkpoint size an admit reserves, or the measured
+    ``df -B1`` delta a free recorded. ``models`` is 1 only when a whole repo
+    enters or leaves the cache; a re-pin is 0 on both sides. A ``free`` row
+    grants credit only while ``paired_id`` is empty; an admit stamps the rows it
+    consumed oldest-first with its own id.
+    """
+
+    id: str
+    created_at: str
+    kind: str  # 'admit' | 'free'
+    bytes: int
+    models: int
+    subject: str
+    item_id: str = ""
+    paired_id: str = ""
+    note: str = ""
+    receipt: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "created_at": self.created_at,
+            "kind": self.kind,
+            "bytes": self.bytes,
+            "models": self.models,
+            "subject": self.subject,
+            "item_id": self.item_id,
+            "paired_id": self.paired_id,
+            "note": self.note,
+            "receipt": self.receipt,
+        }

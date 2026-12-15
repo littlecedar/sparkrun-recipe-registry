@@ -2516,7 +2516,7 @@ class WebdjangoBoardTests(unittest.TestCase):
 
     def test_dropdown_menu_is_styled(self) -> None:
         nav = self._nav_html("/board/gates/")
-        self.assertEqual(len(re.findall(r"<a\b", nav)), 14, nav)
+        self.assertEqual(len(re.findall(r"<a\b", nav)), 15, nav)
 
         css = b"".join(
             self.client.get("/static/app.css", streaming=True).streaming_content
@@ -6135,6 +6135,7 @@ PARITY_ROUTES = [
     ),
     ("POST", "/api/items/disc-a/promote", {}, False, False),
     ("GET", "/api/shipped", None, False, False),
+    ("GET", "/api/storage", None, False, False),
     ("GET", "/api/lanes", None, False, False),
     ("POST", "/api/lanes", {"name": "parity-lane"}, False, False),
     ("GET", "/api/graph", None, False, False),
@@ -6470,7 +6471,7 @@ class RouteParityTests(unittest.TestCase):
 
         from autofactory.webdjango import services, views
 
-        self.assertEqual(len(PARITY_ROUTES), 42)
+        self.assertEqual(len(PARITY_ROUTES), 43)
         compared = 0
         for index, (method, path, body, dependency, is_sse) in enumerate(PARITY_ROUTES):
             with self.subTest(route=f"{method} {path}"):
@@ -6513,7 +6514,7 @@ class RouteParityTests(unittest.TestCase):
                     db_a.close()
                     db_b.close()
                     services.reset()
-        self.assertEqual(compared, 40)
+        self.assertEqual(compared, 41)
 
     def test_the_frozen_clock_reaches_the_estimates_clock(self) -> None:
         """The parity bytes must not depend on real milliseconds.

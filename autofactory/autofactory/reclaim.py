@@ -29,6 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from autofactory import storage
+
 GRACE_HOURS = 24.0
 
 _CONTAINER_FIELDS = frozenset({"container", "container_ref", "image", "container_image"})
@@ -451,12 +453,32 @@ def run_pass(
             earliest = next(t for t in candidate.targets if t.skip_reason)
             result["skipped"].append({**candidate.to_dict(), "reason": earliest.skip_reason})
             continue
+        mount = str(cfg.fleet.cluster.beegfs_mount)
+        used_before = storage.measure(transport, mount)
         outcome = _delete(db, transport, candidate, actor=actor)
         entry = {**candidate.to_dict(), **outcome}
         if outcome["error"]:
             result["failed"].append(entry)
         else:
             result["reclaimed"].append(entry)
+            used_after = storage.measure(transport, mount)
+            measured = (
+                max(0, used_before - used_after)
+                if used_before is not None and used_after is not None
+                else 0
+            )
+            # The deleter owns the receipt: one free row per successful candidate,
+            # bytes the measured pool delta, models 0 (a re-pin leaves the repo).
+            db.append_storage_entry(
+                kind="free",
+                bytes=measured,
+                models=0,
+                subject=str(candidate.reclaim.old_ref or candidate.reclaim.old_value),
+                item_id=str(candidate.reclaim.item_id or ""),
+                note="reclaim",
+                receipt=str(candidate.reclaim.id),
+                actor=actor,
+            )
         by_item.setdefault(candidate.reclaim.item_id, []).append(entry)
         if outcome["error"]:
             break

@@ -98,6 +98,13 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "interval_s": 300,
         "timeout_s": 120,
     },
+    # Hourly: one df on the head plus one per node. The head sentinel it writes
+    # is what run-arm.sh refuses on, so a stopped warden is an unprotected boot.
+    "storage-warden": {
+        "title": "Pool cap: usage, sentinel, per-node floors, README drift",
+        "interval_s": 3600,
+        "timeout_s": 300,
+    },
     # Five minutes: cheap file reads until a paused queue has a pending update,
     # then one bounded deploy attempt. The timeout clears the deploy's drain
     # bound plus restart and verification.
@@ -260,6 +267,29 @@ def run_spend_rollups(ctx: ScheduledContext) -> HandlerResult:
     return HandlerResult("ok", f"refreshed {report['buckets']} bucket row(s)")
 
 
+def run_storage_warden(ctx: ScheduledContext) -> HandlerResult:
+    """One pool measurement; the only writer of the over-cap head sentinel."""
+    from autofactory import storage
+
+    if ctx.transport is None:
+        return HandlerResult("failed", "no fleet transport configured")
+    report = storage.warden(
+        ctx.db,
+        cfg=ctx.cfg,
+        transport=ctx.transport,
+        clock=ctx.clock,
+        repo_dir=ctx.repo_dir,
+    )
+    detail = (
+        f"used {report.get('measured_used')} of {report.get('cap_bytes')} "
+        f"({report.get('pool_status')}), {len(report.get('nodes') or [])} node(s), "
+        f"{len(report.get('readme_stale') or [])} stale README row(s)"
+    )
+    if report.get("errors"):
+        detail += "; " + "; ".join(str(error) for error in report["errors"])
+    return HandlerResult("failed" if report.get("errors") else "ok", detail[:500])
+
+
 def run_fence_keepalive(ctx: ScheduledContext) -> HandlerResult:
     """One keeper pass over every permanent fence (autofactory.keepalive)."""
     from autofactory.keepalive import keepalive_pass
@@ -280,6 +310,7 @@ def handler_registry() -> dict[str, Handler]:
             "discovery": run_discovery,
             "recipe-updates": run_recipe_updates, "watch": run_watch,
             "gap-sweep": run_gap_sweep, "spend-rollups": run_spend_rollups,
+            "storage-warden": run_storage_warden,
             "fence-keepalive": run_fence_keepalive}
 
 
