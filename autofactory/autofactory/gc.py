@@ -932,6 +932,13 @@ def _digest_phase(
         pr = ws.open_or_update_pr(
             title=DIGEST_TITLE, body=_digest_body(digest), commit_sha=sha
         )
+        db.record_published_pr(
+            None,
+            pr.pr_url,
+            branch=DIGEST_BRANCH,
+            commit_sha=sha,
+            base=base_branch,
+        )
         digest["pr_url"] = pr.pr_url
         doc = store.read()
         doc["open_digest"] = digest

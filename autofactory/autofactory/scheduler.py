@@ -48,7 +48,7 @@ from autofactory import gates
 from autofactory import repin_ingest
 from autofactory.config import RepairBatchConfig
 from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
-from autofactory.db import FactoryDB
+from autofactory.db import PR_TERMINAL_STATES, FactoryDB
 from autofactory.budgets import BudgetStore
 from autofactory.autonomy import (
     PR_MERGE_SWITCH,
@@ -85,6 +85,7 @@ from autofactory.models import (
     ItemStatus,
     Stage,
     Track,
+    pr_slug,
     utc_now_iso,
 )
 
@@ -1101,7 +1102,7 @@ def _gh_run_process(
 
 
 def _slug_repo(url: str) -> str:
-    slug = _repo_slug(url)
+    slug = pr_slug(url)
     return slug if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", slug or "") else ""
 
 
@@ -1655,16 +1656,11 @@ def _fetch_pr_state(
     return state, str(commit.get("oid") or "") if isinstance(commit, dict) else ""
 
 
-def _repo_slug(pr_url: str) -> str:
-    match = re.search(r"github\.com[:/]+([^/]+)/([^/]+?)(?:\.git)?/pull/\d+", pr_url)
-    return f"{match.group(1)}/{match.group(2)}" if match else ""
-
-
 def _merged_pr_for_head(
     pr_url: str, head_sha: str, *, repo_dir: Path | None, gh_bin: str
 ) -> int:
     """The newest merged PR carrying this exact head commit, or 0."""
-    slug = _repo_slug(pr_url)
+    slug = pr_slug(pr_url)
     if not slug or not head_sha or repo_dir is None:
         return 0
     try:
@@ -1699,7 +1695,7 @@ def _head_on_base(
     pr_url: str, head_sha: str, base: str, *, repo_dir: Path | None, gh_bin: str
 ) -> bool:
     """True when every commit of the PR head is already contained in the base."""
-    slug = _repo_slug(pr_url)
+    slug = pr_slug(pr_url)
     if not slug or not head_sha or not base or repo_dir is None:
         return False
     out = _run_gh(
@@ -1795,7 +1791,7 @@ def _superseded_open_prs(
                 f"Superseded: head `{head[:12]}` is already merged by #{merged_by}. "
                 "The factory reconciliation pass closed this open PR instead of "
                 "merging an older variant. Evidence: "
-                f"`gh api repos/{_repo_slug(url)}/commits/{head}/pulls`."
+                f"`gh api repos/{pr_slug(url)}/commits/{head}/pulls`."
             )
         else:
             reason = f"head already contained in {base}"
@@ -1803,10 +1799,195 @@ def _superseded_open_prs(
                 f"Superseded: head `{head[:12]}` is already contained in `{base}`. "
                 "The factory reconciliation pass closed this stale PR instead of "
                 "merging an older variant. Evidence: "
-                f"`gh api repos/{_repo_slug(url)}/compare/{head}...{base}`."
+                f"`gh api repos/{pr_slug(url)}/compare/{head}...{base}`."
             )
-        closable[number] = {"reason": reason, "comment": comment, "merged_by": merged_by}
+        closable[number] = {
+            "reason": reason,
+            "comment": comment,
+            "merged_by": merged_by,
+            "repo": pr_slug(url),
+        }
     return closable, errors
+
+
+def _pr_record_state(view: Mapping[str, Any]) -> str:
+    """The record state one view proves: terminal, conflicted, green or open."""
+    state = str(view.get("state") or "").upper()
+    if state == "MERGED":
+        return "merged"
+    if state == "CLOSED":
+        return "closed"
+    if (
+        str(view.get("mergeable") or "").upper() == "CONFLICTING"
+        or str(view.get("mergeStateStatus") or "").upper() == "DIRTY"
+    ):
+        return "conflicted"
+    if check_rollup_verdict(view.get("statusCheckRollup"))[0] == "green":
+        return "green"
+    return "open"
+
+
+def _adopt_orphan_prs(
+    db: FactoryDB,
+    views: Sequence[Mapping[str, Any]],
+    *,
+    closable: Mapping[int, Mapping[str, Any]],
+    dry_run: bool,
+    actor: str,
+) -> dict[str, Any]:
+    """Give every orphan factory PR an owning item; foreign branches stay recorded.
+
+    ``autofactory/<id>`` naming an existing non-merge item links it; a branch
+    with no item creates a done ``item-pr-<N>`` adoption card, which is
+    undispatchable (the tick pulls queued rows only) but a valid merge owner.
+    A PR already in ``closable`` is skipped: its head landed, so it is closed
+    with evidence, never adopted. Idempotent per number.
+    """
+    report: dict[str, Any] = {
+        "adopted": [],
+        "adoption_errors": [],
+        "item_ids": {},
+        "owner_basis": {},
+    }
+    items = db.list_items()
+    items_by_pr, items_by_branch = _pr_item_index(items)
+    items_by_id = {item.id: item for item in items}
+    for view in views:
+        try:
+            number = int(view.get("number"))
+        except (TypeError, ValueError):
+            continue
+        if number <= 0 or number in closable:
+            continue
+        if str(view.get("state") or "").upper() != "OPEN" or view.get("isDraft"):
+            continue
+        branch = str(view.get("headRefName") or "")
+        if not branch.startswith("autofactory/"):
+            # Another session's branch: recorded by the state upsert, never
+            # adopted, because its work belongs to an owner that did not ask.
+            continue
+        if _linked_items(
+            items_by_pr,
+            items_by_branch,
+            items_by_id,
+            number,
+            branch,
+            str(view.get("body") or ""),
+        ):
+            continue
+        url = str(view.get("url") or "")
+        named = items_by_id.get(branch[len("autofactory/"):])
+        try:
+            if named is not None:
+                if named.kind is ItemKind.MERGE_PR or named.pr_url:
+                    # A merge job is not an owner, and an item that already
+                    # records another PR must not be relabelled onto this one.
+                    continue
+                if not named.pr_branch and not dry_run:
+                    db.update_item(
+                        named.id,
+                        expected_version=named.version,
+                        actor=actor,
+                        pr_branch=branch,
+                        pr_url=url,
+                    )
+                entry = {
+                    "pr_number": number,
+                    "item_id": named.id,
+                    "branch": branch,
+                    "linked": True,
+                }
+                basis = "branch_id"
+            else:
+                adoption_id = f"item-pr-{number}"
+                if not dry_run:
+                    db.create_item(
+                        kind="maintenance",
+                        title=f"Adopted PR #{number}: {branch}"[:200],
+                        item_id=adoption_id,
+                        track="support",
+                        source="maintenance",
+                        stage="done",
+                        status="done",
+                        pr_branch=branch,
+                        pr_url=url,
+                        spec={
+                            "adopted_pr": {
+                                "number": number,
+                                "url": url,
+                                "branch": branch,
+                                "head_sha": str(view.get("headRefOid") or ""),
+                            }
+                        },
+                        actor=actor,
+                    )
+                    db.append_event(
+                        "pr",
+                        str(number),
+                        "pr.adopted",
+                        actor=actor,
+                        payload={"item_id": adoption_id, "branch": branch},
+                    )
+                entry = {
+                    "pr_number": number,
+                    "item_id": adoption_id,
+                    "branch": branch,
+                    "created": True,
+                }
+                basis = "adopted_branch"
+        except Exception as exc:  # noqa: BLE001 - one bad PR must not stop the pass
+            report["adoption_errors"].append(
+                f"PR #{number} adoption ({branch}): {type(exc).__name__}: {exc}"
+            )
+            continue
+        if dry_run:
+            entry["dry_run"] = True
+        report["adopted"].append(entry)
+        report["item_ids"][number] = str(entry["item_id"])
+        report["owner_basis"][number] = basis
+    return report
+
+
+def _record_pull_request_states(
+    db: FactoryDB,
+    views: Sequence[Mapping[str, Any]],
+    *,
+    item_ids: Mapping[int, str],
+    owner_basis: Mapping[int, str],
+    closable: Mapping[int, Mapping[str, Any]],
+) -> list[str]:
+    """Upsert one record row per view; returns the errors, never raises."""
+    errors: list[str] = []
+    for view in views:
+        try:
+            number = int(view.get("number"))
+        except (TypeError, ValueError):
+            continue
+        repo = pr_slug(str(view.get("url") or ""))
+        if number <= 0 or not repo or number in closable:
+            continue
+        state = _pr_record_state(view)
+        try:
+            db.upsert_pull_request_state(
+                repo,
+                number,
+                state=state,
+                head_branch=str(view.get("headRefName") or ""),
+                base_branch=str(view.get("baseRefName") or "main"),
+                head_sha=str(view.get("headRefOid") or ""),
+                # GitHub builds no PR merge ref for a conflict, so no checks run:
+                # the verdict stays empty until the repair rebases and CI lands.
+                gate_verdict=(
+                    ""
+                    if state == "conflicted"
+                    else check_rollup_verdict(view.get("statusCheckRollup"))[0]
+                ),
+                item_id=item_ids.get(number),
+                owner_basis=owner_basis.get(number, ""),
+            )
+        except Exception as exc:  # noqa: BLE001 - one bad row must not stop the pass
+            errors.append(f"PR #{number} record: {type(exc).__name__}: {exc}")
+    return errors
 
 
 def _resolve_merge_job(
@@ -2077,7 +2258,12 @@ def _reconcile_missing_prs(
     dry_run: bool,
     actor: str,
 ) -> dict[str, Any]:
-    """Retire/finish jobs, repair cards and held cards whose PR is no longer open."""
+    """Retire/finish jobs, repair cards and held cards whose PR is no longer open.
+
+    A live record whose PR is absent from the listing is checked too: the
+    record is the only owner some PRs have, and a terminal state must be
+    recorded or the record rots as ``open`` forever.
+    """
     report: dict[str, Any] = {
         "resolved_jobs": [],
         "retired_repairs": [],
@@ -2085,6 +2271,12 @@ def _reconcile_missing_prs(
         "batch_repairs": [],
         "errors": [],
         "states": {},
+    }
+    records = {
+        int(row["number"]): row
+        for row in db.list_pull_requests()
+        if str(row["state"]) not in PR_TERMINAL_STATES
+        and int(row["number"]) not in open_numbers
     }
     batch_report = _reconcile_batch_repairs(
         db,
@@ -2140,7 +2332,12 @@ def _reconcile_missing_prs(
             }
         ):
             repairs_by_number.setdefault(number, []).append(item)
-    for number in sorted(set(jobs_by_number) | set(repairs_by_number) | set(held_by_number)):
+    for number in sorted(
+        set(jobs_by_number)
+        | set(repairs_by_number)
+        | set(held_by_number)
+        | set(records)
+    ):
         cards = [
             item.id
             for item in (
@@ -2163,6 +2360,20 @@ def _reconcile_missing_prs(
                 f"PR #{number}{where}: live state OPEN but absent from the listing"
             )
             continue
+        record = records.get(number)
+        if record is not None and not dry_run:
+            try:
+                db.close_pull_request(
+                    str(record["repo"]),
+                    number,
+                    state=state.lower(),
+                    reason=f"PR #{number} is {state} and no longer open",
+                    actor=actor,
+                )
+            except Exception as exc:  # noqa: BLE001 - one bad record must not stop the pass
+                report["errors"].append(
+                    f"PR #{number} record: {type(exc).__name__}: {exc}"
+                )
         for job in jobs_by_number.get(number, []):
             if dry_run:
                 report["resolved_jobs"].append(
@@ -2260,9 +2471,10 @@ def reconcile_open_pull_requests(
     ``repair``, ``close`` or ``wait`` with the reason, but never writes the DB,
     closes a PR or requests a merge. When applying it first reconciles jobs and
     repair cards and held cards whose PR already closed/merged, closes provably
-    superseded open PRs, then fills GitHub's merge queue with every ready PR,
-    and queues the remaining ready PRs and re-arms blocked jobs whose repair
-    landed — each through the same DB seams the board uses.
+    superseded open PRs, adopts every orphan factory branch into an owning
+    item, records each open PR's state, then fills GitHub's merge queue with
+    every ready PR, and queues the remaining ready PRs and re-arms blocked jobs
+    whose repair landed — each through the same DB seams the board uses.
     """
     report: dict[str, Any] = {
         "dry_run": bool(dry_run),
@@ -2279,6 +2491,8 @@ def reconcile_open_pull_requests(
         "retired_repairs": [],
         "retired_items": [],
         "batch_repairs": [],
+        "adopted": [],
+        "adoption_errors": [],
         "errors": [],
         "closed_pr_states": {},
     }
@@ -2347,6 +2561,37 @@ def reconcile_open_pull_requests(
             report["closed"].append(
                 {"pr_number": number, "reason": str(evidence["reason"])}
             )
+            repo = str(evidence.get("repo") or "")
+            if repo:
+                try:
+                    db.close_pull_request(
+                        repo, number, reason=str(evidence["reason"]), actor=actor
+                    )
+                except Exception as exc:  # noqa: BLE001 - one PR must not stop the pass
+                    report["errors"].append(
+                        f"PR #{number} record: {type(exc).__name__}: {exc}"
+                    )
+
+    adoption = _adopt_orphan_prs(
+        db,
+        [view for _, view in ordered],
+        closable=closable,
+        dry_run=dry_run,
+        actor=actor,
+    )
+    report["adopted"] = adoption["adopted"]
+    report["adoption_errors"] = adoption["adoption_errors"]
+    report["errors"].extend(adoption["adoption_errors"])
+    if not dry_run:
+        report["errors"].extend(
+            _record_pull_request_states(
+                db,
+                [view for _, view in ordered],
+                item_ids=adoption["item_ids"],
+                owner_basis=adoption["owner_basis"],
+                closable=closable,
+            )
+        )
 
     plan = classify_open_pull_requests(
         db,
@@ -3478,11 +3723,13 @@ class FactoryScheduler:
             or report["resolved_jobs"]
             or report["retired_repairs"]
             or report["batch_repairs"]
+            or report["adopted"]
             or report["errors"]
         ):
             LOGGER.info(
                 "PR reconcile: rows=%d queue=%d repair=%d close=%d wait=%d "
-                "queued=%d retried=%d closed=%d jobs=%d repairs=%d batches=%d errors=%d",
+                "queued=%d retried=%d closed=%d jobs=%d repairs=%d batches=%d "
+                "adopted=%d errors=%d",
                 len(report["rows"]),
                 int(counts.get("queue") or 0),
                 int(counts.get("repair") or 0),
@@ -3494,6 +3741,7 @@ class FactoryScheduler:
                 len(report["resolved_jobs"]),
                 len(report["retired_repairs"]),
                 len(report["batch_repairs"]),
+                len(report["adopted"]),
                 len(report["errors"]),
             )
         queue = report.get("merge_queue") or {}

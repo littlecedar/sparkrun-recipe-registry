@@ -11,7 +11,13 @@ import unittest
 from pathlib import Path
 
 from autofactory.config import load_fleet_config
-from autofactory.db import GATE_PASS_CACHE_CAP, SCHEMA_VERSION, FactoryDB, parent_run_id
+from autofactory.db import (
+    GATE_PASS_CACHE_CAP,
+    SCHEMA_VERSION,
+    FactoryDB,
+    _ITEMS_TABLE_DDL,
+    parent_run_id,
+)
 from autofactory.gaps import GapValidationError
 from autofactory.models import (
     GapState,
@@ -2394,6 +2400,108 @@ class DiscoveryTrackMigrationTests(unittest.TestCase):
             db.close()
 
 
+class PullRequestsMigrationTests(unittest.TestCase):
+    """v34 adds the pull_requests record table to an existing v33 database."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.path = Path(self._td.name) / "v33.db"
+        raw = sqlite3.connect(str(self.path))
+        try:
+            raw.execute(_ITEMS_TABLE_DDL.replace("{table}", "items"))
+            raw.execute(
+                "CREATE TABLE schema_migrations ("
+                "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL, "
+                "description TEXT NOT NULL)"
+            )
+            raw.executemany(
+                "INSERT INTO schema_migrations (version, applied_at, description) "
+                "VALUES (?, '2026-12-13T00:00:00.000000Z', 'v33 fixture')",
+                [(version,) for version in range(1, 34)],
+            )
+            raw.execute(
+                "INSERT INTO items (id, kind, title, stage, status, created_at, updated_at) "
+                "VALUES ('kept', 'model', 'Kept item', 'fit_assessment', 'queued', "
+                "'2026-12-13T00:00:00.000000Z', '2026-12-13T00:00:00.000000Z')"
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_migration_34_creates_pull_requests_on_a_v33_database(self) -> None:
+        db = FactoryDB(self.path)
+        db.initialize()
+        try:
+            self.assertEqual(db.pragma_info()["schema_version"], 34)
+            self.assertEqual(SCHEMA_VERSION, 34)
+            row = db._conn().execute(
+                "SELECT description FROM schema_migrations WHERE version = 34"
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row[0], "add the pull_requests record table")
+            columns = {
+                str(r["name"])
+                for r in db._conn().execute("PRAGMA table_info(pull_requests)")
+            }
+            for column in (
+                "repo",
+                "number",
+                "item_id",
+                "head_branch",
+                "base_branch",
+                "head_sha",
+                "state",
+                "gate_verdict",
+                "factory",
+                "last_checked_at",
+                "first_seen_at",
+                "repair_attempts",
+                "merge_item_id",
+                "owner_basis",
+                "escalation_gate_id",
+                "closed_reason",
+                "terminal_at",
+                "conflict_signature",
+            ):
+                self.assertIn(column, columns)
+            kept = db.get_item("kept")
+            assert kept is not None
+            self.assertEqual((kept.stage, kept.status), (Stage.FIT_ASSESSMENT, ItemStatus.QUEUED))
+        finally:
+            db.close()
+
+
+class PullRequestRecordSchemaTests(FactoryDBTestBase):
+    """The record's item FK: an item delete clears the owner, never the row."""
+
+    def test_record_item_id_clears_on_item_delete(self) -> None:
+        self.db.create_item(
+            kind="model",
+            title="Owner of the record",
+            item_id="owned",
+            stage="done",
+            status="done",
+            actor="test",
+        )
+        self.db.record_published_pr(
+            "owned",
+            "https://github.com/example/repo/pull/9",
+            branch="autofactory/owned",
+            commit_sha="a" * 40,
+        )
+        record = self.db.pull_request("example/repo", 9)
+        assert record is not None
+        self.assertEqual(record["item_id"], "owned")
+        self.db._conn().execute("DELETE FROM items WHERE id = 'owned'")
+        cleared = self.db.pull_request("example/repo", 9)
+        assert cleared is not None
+        self.assertIsNone(cleared["item_id"])
+        self.assertEqual(cleared["state"], "open")
+
+
 class DiscoveryTrackSchemaTests(FactoryDBTestBase):
     """The items CHECK: scout is refused and a stage must belong to its track."""
 
@@ -2523,7 +2631,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 33)
+            self.assertEqual(SCHEMA_VERSION, 34)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2885,7 +2993,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 33)
+        self.assertEqual(SCHEMA_VERSION, 34)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -2980,7 +3088,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 33)
+            self.assertEqual(SCHEMA_VERSION, 34)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
@@ -3059,7 +3167,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 33)
+            self.assertEqual(SCHEMA_VERSION, 34)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
@@ -3137,7 +3245,7 @@ class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 33)
+        self.assertEqual(SCHEMA_VERSION, 34)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -3192,7 +3300,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 33)
+            self.assertEqual(SCHEMA_VERSION, 34)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"

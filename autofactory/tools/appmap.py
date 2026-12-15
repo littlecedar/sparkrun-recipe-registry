@@ -176,6 +176,10 @@ TABLE_INFO = {
     "operator_tokens": ("One-time operator-intent tokens for lease priority", "db.py, api.py"),
     "item_deferrals": ("Repeated-dispatch dedupe counters", "db.py"),
     "lanes": ("Known recipe lanes", "db.py"),
+    "pull_requests": (
+        "One row per factory PR: owner, head, state and repair bound",
+        "db.py, scheduler.py",
+    ),
     "merge_lock": ("Single-row serialized merge lane", "db.py, pipeline/merge.py"),
     "gate_pass_cache": ("Recalled approved gate payloads for local passes", "db.py"),
 }

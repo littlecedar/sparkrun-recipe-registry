@@ -97,6 +97,7 @@ CLASSES: tuple[FailureClass, ...] = (
         "rebase_conflict",
         (
             r"rebase_conflict",
+            r"base_sync_conflict",
             r"rebase.*conflict",
             r"conflict.*rebase",
             r"conflict \(content\)",

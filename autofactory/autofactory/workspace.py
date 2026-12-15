@@ -474,6 +474,10 @@ class IsolatedWorkspace:
         # A resume clone checks out the existing remote branch (a merge fix
         # repairs the PR in place) instead of starting a fresh feature branch.
         self.resume_branch = bool(resume_branch)
+        # ``""`` until a base sync is attempted; ``synced`` when the branch
+        # carries the remote base, ``skipped`` when the fetch failed and the
+        # push falls back to today's source-head behaviour.
+        self.base_sync = ""
         # A retried stage rebinds the retained clone so an uncommitted correction
         # is committed instead of being lost to a fresh ``item-run`` path.
         self.path = path.resolve() if path is not None else self.workspaces_root / f"{item_id}-{run_id}"
@@ -495,6 +499,57 @@ class IsolatedWorkspace:
                 f"git {' '.join(args)} failed (rc={proc.returncode}): {(proc.stderr or proc.stdout).strip()[:300]}"
             )
         return proc
+
+    def _base_ref(self) -> str:
+        return f"refs/remotes/{self.push_remote}/{self.base_branch}"
+
+    def _fetch_base(self) -> bool:
+        """Fetch the base branch to its remote-tracking ref; False when it cannot."""
+        try:
+            self._run_git(
+                [
+                    "fetch",
+                    self.push_remote,
+                    f"+refs/heads/{self.base_branch}:{self._base_ref()}",
+                ]
+            )
+        except WorkspaceError:
+            return False
+        return True
+
+    def _sync_base(self) -> bool:
+        """Rebase HEAD onto the fetched base; False when the fetch failed.
+
+        A no-op when the base is already an ancestor. A conflict aborts the
+        rebase and raises ``base_sync_conflict: <paths>`` so the stage fails
+        with a signature instead of opening a PR that is born conflicted.
+        """
+        if not self._fetch_base():
+            self.base_sync = "skipped"
+            return False
+        base_ref = self._base_ref()
+        if (
+            self._run_git(
+                ["merge-base", "--is-ancestor", base_ref, "HEAD"], check=False
+            ).returncode
+            == 0
+        ):
+            self.base_sync = "synced"
+            return True
+        rebase = self._run_git(["rebase", base_ref], check=False)
+        if rebase.returncode != 0:
+            paths = [
+                line.strip()
+                for line in self._run_git(
+                    ["diff", "--name-only", "--diff-filter=U"], check=False
+                ).stdout.splitlines()
+                if line.strip()
+            ]
+            self._run_git(["rebase", "--abort"], check=False)
+            detail = ", ".join(paths) or (rebase.stderr or rebase.stdout).strip()[:200]
+            raise WorkspaceError(f"base_sync_conflict: {detail or 'unknown'}")
+        self.base_sync = "synced"
+        return True
 
     def clone(self) -> Path:
         """Create a fresh disposable clone via ``git clone --no-hardlinks`` (never git worktree)."""
@@ -531,8 +586,20 @@ class IsolatedWorkspace:
                 ]
             )
             return self.path
-        # Create or reset feature branch autofactory/<item-id>.
-        self._run_git(["checkout", "-B", self.branch_name])
+        # Create or reset the feature branch at the remote base tip, never the
+        # source checkout's HEAD: a behind source clone would publish a
+        # born-behind PR. The local clone already carries origin/<base>; the
+        # fetch only refreshes it, and its failure keeps that ref as the start.
+        self._fetch_base()
+        base_ref = self._base_ref()
+        has_base = (
+            self._run_git(["rev-parse", "--verify", "--quiet", base_ref], check=False)
+            .returncode
+            == 0
+        )
+        self._run_git(
+            ["checkout", "-B", self.branch_name, *([base_ref] if has_base else [])]
+        )
         return self.path
 
     def cleanup(self) -> None:
@@ -825,6 +892,7 @@ class IsolatedWorkspace:
                 # The validated artifact is byte-identical to main (for example,
                 # a recipe an earlier run already landed): nothing to commit is
                 # success, and HEAD is the commit to build on.
+                self._sync_base()
                 return self._run_git(["rev-parse", "HEAD"]).stdout.strip()
             raise WorkspaceError("no staged changes to commit")
         # The clone carries the repo's own hook; a message it would refuse is refused here
@@ -844,6 +912,10 @@ class IsolatedWorkspace:
                 message,
             ]
         )
+        # Rebase onto the live base before publishing: a no-op when the base is
+        # an ancestor, a refusal (``base_sync_conflict``) when the base touched
+        # the same lines, and a fallback push when the fetch itself failed.
+        self._sync_base()
         sha = self._run_git(["rev-parse", "HEAD"]).stdout.strip()
         if push:
             self._push_branch_with_lease()

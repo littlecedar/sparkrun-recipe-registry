@@ -89,10 +89,15 @@ from .models import (
     http_urls,
     normalize_item_budget,
     model_card_url,
+    pr_slug,
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
+# A pull request's record state: the reconcile pass's last observation of it.
+# ``merged``/``closed`` are terminal and never regress to a live state.
+PR_STATES: frozenset[str] = frozenset({"open", "conflicted", "green", "merged", "closed"})
+PR_TERMINAL_STATES: frozenset[str] = frozenset({"merged", "closed"})
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -641,6 +646,37 @@ CREATE TABLE IF NOT EXISTS lanes (
   name TEXT PRIMARY KEY CHECK(length(trim(name)) > 0),
   created_at TEXT NOT NULL
 );
+
+-- One row per pull request the factory published, adopted or saw terminal.
+-- state is the reconcile pass's last observation; the merge job stays the drain
+-- node, and this record is bookkeeping (owner, head, repair bound, escalation).
+-- merged/closed are sticky: terminal_at is stamped once and never cleared.
+CREATE TABLE IF NOT EXISTS pull_requests (
+  repo TEXT NOT NULL CHECK(length(trim(repo)) > 0),
+  number INTEGER NOT NULL CHECK(number > 0),
+  item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+  head_branch TEXT NOT NULL DEFAULT '',
+  base_branch TEXT NOT NULL DEFAULT 'main',
+  head_sha TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'open'
+    CHECK(state IN ('open','conflicted','green','merged','closed')),
+  gate_verdict TEXT NOT NULL DEFAULT '',
+  factory INTEGER NOT NULL DEFAULT 0 CHECK(factory IN (0,1)),
+  last_checked_at TEXT NOT NULL DEFAULT '',
+  first_seen_at TEXT NOT NULL,
+  repair_attempts INTEGER NOT NULL DEFAULT 0 CHECK(repair_attempts >= 0),
+  merge_item_id TEXT NOT NULL DEFAULT '',
+  owner_basis TEXT NOT NULL DEFAULT '',
+  escalation_gate_id TEXT NOT NULL DEFAULT '',
+  closed_reason TEXT NOT NULL DEFAULT '',
+  terminal_at TEXT NOT NULL DEFAULT '',
+  conflict_signature TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (repo, number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pull_requests_item ON pull_requests(item_id);
+CREATE INDEX IF NOT EXISTS idx_pull_requests_state
+  ON pull_requests(state, last_checked_at);
 
 -- One row: the single-merge-queue lock. A merge job holds it from the rebase
 -- through the merge call so two merges can never interleave rebases.
@@ -2128,6 +2164,13 @@ class FactoryDB:
                     "move the discovery holding stage onto its own track "
                     "(intake_new/intake_repin), add discovery_refusals and stage_state",
                 ),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (34, now_iso, "add the pull_requests record table"),
             )
 
     def close_thread_connection(self) -> None:
@@ -3765,6 +3808,269 @@ class FactoryDB:
                 "ORDER BY created_at DESC, rowid DESC LIMIT ?)",
                 (GATE_PASS_CACHE_CAP,),
             )
+
+    # ------------------------------------------------------------------
+    # Pull-request record: ownership and state, never an arm authority
+    # ------------------------------------------------------------------
+
+    def record_published_pr(
+        self,
+        item_id: str | None,
+        pr_url: str,
+        *,
+        branch: str = "",
+        commit_sha: str = "",
+        base: str = "",
+    ) -> dict[str, Any] | None:
+        """Record a freshly published PR; a URL with no repo/number records nothing.
+
+        The publish has already happened, so a failure here is recorded as an
+        event and swallowed: it must never sink a published PR. A resolved
+        ``item_id`` survives a later publish that passes ``None``, and a
+        terminal state is never reset.
+        """
+        repo = pr_slug(pr_url)
+        number = _pull_request_number(pr_url)
+        if not repo or number is None:
+            return None
+        now = utc_now_iso()
+        try:
+            with self.transaction() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO pull_requests
+                      (repo, number, item_id, head_branch, base_branch, head_sha, state,
+                       factory, first_seen_at, last_checked_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'open', 1, ?, ?)
+                    ON CONFLICT(repo, number) DO UPDATE SET
+                      item_id = COALESCE(excluded.item_id, pull_requests.item_id),
+                      head_branch = excluded.head_branch,
+                      base_branch = excluded.base_branch,
+                      head_sha = excluded.head_sha,
+                      last_checked_at = excluded.last_checked_at
+                    """,
+                    (
+                        repo,
+                        number,
+                        item_id,
+                        branch,
+                        base or "main",
+                        commit_sha,
+                        now,
+                        now,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM pull_requests WHERE repo = ? AND number = ?",
+                    (repo, number),
+                ).fetchone()
+        except Exception as exc:  # noqa: BLE001 - bookkeeping never sinks a publish
+            logging.getLogger(__name__).warning(
+                "pull request record failed for %s: %s", pr_url, exc
+            )
+            try:
+                self.append_event(
+                    "pr",
+                    str(number),
+                    "pr.record_failed",
+                    payload={"pr_url": str(pr_url), "error": str(exc)[:300]},
+                )
+            except Exception:  # noqa: BLE001 - the record is already lost
+                pass
+            return None
+        return dict(row)
+
+    def upsert_pull_request_state(
+        self,
+        repo: str,
+        number: int,
+        *,
+        state: str,
+        head_branch: str = "",
+        base_branch: str = "",
+        head_sha: str = "",
+        gate_verdict: str = "",
+        factory: int | None = None,
+        item_id: str | None = None,
+        owner_basis: str = "",
+        merge_item_id: str = "",
+        now_iso: str | None = None,
+    ) -> dict[str, Any]:
+        """Record one pass's observation of a PR; terminal rows never regress.
+
+        ``item_id`` is sticky: a resolved owner is never overwritten with NULL.
+        ``factory`` defaults to the branch family, so a foreign branch is
+        recorded but never treated as factory work.
+        """
+        clean_repo = str(repo or "").strip()
+        if not clean_repo:
+            raise ValueError("pull request repo must be non-empty")
+        number = int(number)
+        if number <= 0:
+            raise ValueError("pull request number must be positive")
+        if state not in PR_STATES:
+            raise ValueError(f"unknown pull request state: {state!r}")
+        now = now_iso or utc_now_iso()
+        with self.transaction() as conn:
+            prior = conn.execute(
+                "SELECT * FROM pull_requests WHERE repo = ? AND number = ?",
+                (clean_repo, number),
+            ).fetchone()
+            if prior is not None and str(prior["state"]) in PR_TERMINAL_STATES:
+                conn.execute(
+                    "UPDATE pull_requests SET last_checked_at = ? "
+                    "WHERE repo = ? AND number = ?",
+                    (now, clean_repo, number),
+                )
+            else:
+                branch = head_branch or (str(prior["head_branch"]) if prior else "")
+                if factory is None:
+                    factory = (
+                        int(prior["factory"])
+                        if prior is not None
+                        else int(branch.startswith("autofactory/"))
+                    )
+                terminal = now if state in PR_TERMINAL_STATES else ""
+                conn.execute(
+                    """
+                    INSERT INTO pull_requests (
+                      repo, number, item_id, head_branch, base_branch, head_sha,
+                      state, gate_verdict, factory, last_checked_at, first_seen_at,
+                      merge_item_id, owner_basis, terminal_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(repo, number) DO UPDATE SET
+                      item_id = COALESCE(excluded.item_id, pull_requests.item_id),
+                      head_branch = excluded.head_branch,
+                      base_branch = excluded.base_branch,
+                      head_sha = excluded.head_sha,
+                      state = excluded.state,
+                      gate_verdict = excluded.gate_verdict,
+                      factory = excluded.factory,
+                      last_checked_at = excluded.last_checked_at,
+                      merge_item_id = CASE WHEN excluded.merge_item_id != ''
+                        THEN excluded.merge_item_id ELSE pull_requests.merge_item_id END,
+                      owner_basis = CASE WHEN excluded.owner_basis != ''
+                        THEN excluded.owner_basis ELSE pull_requests.owner_basis END,
+                      terminal_at = CASE WHEN excluded.terminal_at != ''
+                        THEN excluded.terminal_at ELSE pull_requests.terminal_at END
+                    """,
+                    (
+                        clean_repo,
+                        number,
+                        item_id,
+                        branch,
+                        base_branch or "main",
+                        head_sha,
+                        state,
+                        gate_verdict,
+                        factory,
+                        now,
+                        now,
+                        merge_item_id,
+                        owner_basis,
+                        terminal,
+                    ),
+                )
+            row = conn.execute(
+                "SELECT * FROM pull_requests WHERE repo = ? AND number = ?",
+                (clean_repo, number),
+            ).fetchone()
+        return dict(row)
+
+    def close_pull_request(
+        self,
+        repo: str,
+        number: int,
+        *,
+        state: str = "closed",
+        reason: str = "",
+        actor: str = "policy",
+    ) -> dict[str, Any] | None:
+        """Mark a PR record terminal; an absent row is created terminal.
+
+        The pass may close a PR it never recorded (a superseded open PR), so the
+        close writes the row rather than losing the fact. ``state`` is
+        ``merged`` or ``closed``; a later observation never clears either.
+        """
+        if state not in PR_TERMINAL_STATES:
+            raise ValueError(f"not a terminal pull request state: {state!r}")
+        clean_repo = str(repo or "").strip()
+        if not clean_repo:
+            raise ValueError("pull request repo must be non-empty")
+        number = int(number)
+        if number <= 0:
+            raise ValueError("pull request number must be positive")
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO pull_requests
+                  (repo, number, state, last_checked_at, first_seen_at,
+                   closed_reason, terminal_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(repo, number) DO UPDATE SET
+                  state = excluded.state,
+                  last_checked_at = excluded.last_checked_at,
+                  closed_reason = CASE WHEN excluded.closed_reason != ''
+                    THEN excluded.closed_reason ELSE pull_requests.closed_reason END,
+                  terminal_at = CASE WHEN pull_requests.terminal_at != ''
+                    THEN pull_requests.terminal_at ELSE excluded.terminal_at END
+                """,
+                (clean_repo, number, state, now, now, str(reason or ""), now),
+            )
+            self._insert_event(
+                conn,
+                "pr",
+                str(number),
+                "pr.record_closed",
+                actor,
+                {"repo": clean_repo, "state": state, "reason": str(reason or "")[:300]},
+            )
+            row = conn.execute(
+                "SELECT * FROM pull_requests WHERE repo = ? AND number = ?",
+                (clean_repo, number),
+            ).fetchone()
+        return dict(row)
+
+    def bump_pr_repair(self, repo: str, number: int) -> int:
+        """Count one repair card for a PR; returns the new count (0 without a row)."""
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE pull_requests SET repair_attempts = repair_attempts + 1, "
+                "last_checked_at = ? WHERE repo = ? AND number = ?",
+                (utc_now_iso(), str(repo), int(number)),
+            )
+            if cur.rowcount != 1:
+                return 0
+            row = conn.execute(
+                "SELECT repair_attempts FROM pull_requests WHERE repo = ? AND number = ?",
+                (str(repo), int(number)),
+            ).fetchone()
+        return int(row["repair_attempts"]) if row is not None else 0
+
+    def list_pull_requests(
+        self, *, repo: str = "", state: str | None = None
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if repo:
+            clauses.append("repo = ?")
+            params.append(str(repo))
+        if state is not None:
+            clauses.append("state = ?")
+            params.append(str(state))
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn().execute(
+            f"SELECT * FROM pull_requests{where} ORDER BY number DESC", params
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def pull_request(self, repo: str, number: int) -> dict[str, Any] | None:
+        row = self._conn().execute(
+            "SELECT * FROM pull_requests WHERE repo = ? AND number = ?",
+            (str(repo), int(number)),
+        ).fetchone()
+        return None if row is None else dict(row)
 
     def request_pr_merge(
         self,

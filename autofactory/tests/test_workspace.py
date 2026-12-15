@@ -671,6 +671,110 @@ class WorkspaceTests(unittest.TestCase):
             with self.assertRaises(WorkspaceError):
                 ws.commit_and_push(paths=["README.md"], message="Author embed arm", push=False)
 
+    def _move_main(self, root: Path, bare: Path, rel: str, text: str) -> str:
+        """Land one commit on main from a second clone; returns the new tip."""
+        other = root / "other"
+        if not other.exists():
+            _git(root, "clone", str(bare), str(other))
+        target = other / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        _git(other, "add", rel)
+        _git(other, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", f"land {rel}")
+        _git(other, "push", "origin", "main")
+        return _git(bare, "rev-parse", "refs/heads/main")
+
+    def test_fresh_branch_starts_at_origin_main_not_the_source_head(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, src = _init_bare_and_source(root)
+            main_tip = self._move_main(root, bare, "landed.txt", "landed\n")
+            self.assertNotEqual(
+                _git(src, "rev-parse", "HEAD"), main_tip, "the source checkout is behind"
+            )
+
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-fresh",
+                run_id="r-fresh",
+            )
+            ws.clone()
+            self.assertEqual(_git(ws.path, "rev-parse", "HEAD"), main_tip)
+            self.assertTrue((ws.path / "landed.txt").is_file())
+
+    def test_commit_and_push_rebases_onto_a_moved_main(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, src = _init_bare_and_source(root)
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-moved",
+                run_id="r-moved",
+            )
+            ws.clone()
+            (ws.path / "mine.txt").write_text("mine\n", encoding="utf-8")
+            main_tip = self._move_main(root, bare, "theirs.txt", "theirs\n")
+
+            sha = ws.commit_and_push(
+                paths=["mine.txt"], message="Add the mine fixture file", push=True
+            )
+            self.assertEqual(ws.base_sync, "synced")
+            self.assertEqual(_git(bare, "rev-parse", f"refs/heads/{ws.branch_name}"), sha)
+            # The pushed branch is the moved main plus exactly our commit.
+            self.assertEqual(_git(ws.path, "rev-list", "--count", f"{main_tip}..HEAD"), "1")
+            self.assertTrue((ws.path / "theirs.txt").is_file())
+
+    def test_commit_and_push_refuses_a_conflicting_base_with_a_signature(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, src = _init_bare_and_source(root)
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-conflict",
+                run_id="r-conflict",
+            )
+            ws.clone()
+            (ws.path / "README.md").write_text("# Registry\n\nmine\n", encoding="utf-8")
+            self._move_main(root, bare, "README.md", "# Registry\n\ntheirs\n")
+
+            with self.assertRaises(WorkspaceError) as caught:
+                ws.commit_and_push(
+                    paths=["README.md"], message="Update the fixture readme"
+                )
+            self.assertIn("base_sync_conflict: README.md", str(caught.exception))
+            # The rebase was aborted: the branch is back on our own commit and the
+            # branch never reached the remote.
+            self.assertEqual(_git(ws.path, "rev-parse", "--abbrev-ref", "HEAD"), ws.branch_name)
+            self.assertEqual(_git(ws.path, "status", "--porcelain"), "")
+            self.assertEqual(_git(bare, "branch", "--list", ws.branch_name), "")
+
+    def test_base_sync_fetch_failure_falls_back(self) -> None:
+        class _NoFetchWorkspace(IsolatedWorkspace):
+            def _run_git(self, args, *, cwd=None, check=True):
+                if args and args[0] == "fetch":
+                    raise WorkspaceError("fetch unavailable")
+                return super()._run_git(args, cwd=cwd, check=check)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, src = _init_bare_and_source(root)
+            ws = _NoFetchWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-nofetch",
+                run_id="r-nofetch",
+            )
+            ws.clone()
+            (ws.path / "fallback.txt").write_text("fallback\n", encoding="utf-8")
+            sha = ws.commit_and_push(
+                paths=["fallback.txt"], message="Add the fallback fixture", push=True
+            )
+            self.assertEqual(ws.base_sync, "skipped")
+            self.assertEqual(_git(bare, "rev-parse", f"refs/heads/{ws.branch_name}"), sha)
+
 
 if __name__ == "__main__":
     unittest.main()

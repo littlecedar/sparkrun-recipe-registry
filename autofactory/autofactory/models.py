@@ -158,6 +158,15 @@ def model_card_url(model_repo: str) -> str:
     return f"https://huggingface.co/{repo}" if HF_REPO_ID.match(repo) else ""
 
 
+_GITHUB_PR_URL = re.compile(r"github\.com[:/]+([^/]+)/([^/]+?)(?:\.git)?/pull/(\d+)")
+
+
+def pr_slug(url: str) -> str:
+    """``owner/repo`` from a GitHub pull-request URL, or ``""`` for any other text."""
+    match = _GITHUB_PR_URL.search(str(url or ""))
+    return f"{match.group(1)}/{match.group(2)}" if match else ""
+
+
 def http_urls(values: Any) -> tuple[str, ...]:
     """Return de-duplicated http(s) URLs from a candidate-provided list."""
     out: list[str] = []
