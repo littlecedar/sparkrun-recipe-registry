@@ -445,7 +445,11 @@ named in `AGENTS.md`; PATCH releases do not.
   zero-survivor re-probe) and releases the lease only when no container survived, recording
   `output.teardown` — an unverified stop keeps the lease for the orphan-lease repair. The
   `fail_fatal_run` repair (`log_run_fatal`) takes the same teardown before it fails the row as
-  `watch_fatal_line`, so a fatal line can no longer leave its boot up and its lease held. An
+  `watch_fatal_line`, so a fatal line can no longer leave its boot up and its lease held. The
+  supervisor's own sweeps take that teardown too: a stalled run, a run whose item left `running`,
+  and an orphan run the startup sweep closes each stop the recorded boot and release the lease
+  before the row is finished, with the release reason naming the sweep and the run, and an
+  unverified stop keeps the lease for the orphan-lease repair. An
   unreadable syslog or a missing io counter fails closed and never invents a verdict.
 - The queue viewer reads those receipts itself: `L` opens an index of every `<receipts>/<item>/<run>`
   with its `tools/run-log-state.py` verdict, the run's persisted log with follow/page/top/re-read, and

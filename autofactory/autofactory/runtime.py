@@ -117,6 +117,7 @@ from autofactory.omp_runner import (
     validate_stage_payload,
 )
 from autofactory.workspace import IsolatedWorkspace, run_recipe_validate
+from autofactory.watch.repairs import run_lease, stop_run_boot, teardown_note
 from autofactory.discovery_sources import DISCOVERY_SOURCES_FILE_NAME
 from autofactory.pipeline.discovery import (
     REVIEW_CONTEXT_LIMIT,
@@ -2845,6 +2846,27 @@ class FactoryRuntime:
         return probe_fleet(self.transport, db=self.db)
 
     # ---- startup ----
+    def _teardown_finished_run(
+        self, run_id: str, *, actor: str, why: str
+    ) -> dict[str, Any]:
+        """Stop a run a sweep is closing; release its lease only when provably gone.
+
+        A run finished by a sweep has no handler left to tear down its boot, so
+        the recorded launch is stopped here.  An unverifiable stop keeps the
+        lease for the orphan-lease repair and its failure rides the record.
+        """
+        lease = run_lease([row.to_dict() for row in self.db.list_leases()], run_id)
+        if lease is None:
+            return {}
+        return stop_run_boot(
+            self.db,
+            lease,
+            transport=self.transport,
+            actor=actor,
+            why=why,
+            run_id=run_id,
+        )
+
     def finish_orphan_stage_runs(self, *, min_age_s: float = 60.0) -> list[str]:
         """Close every unfinished run whose item is no longer running.
 
@@ -2870,12 +2892,19 @@ class FactoryRuntime:
                 continue
             if self._event_epoch(run.started_at) > cutoff:
                 continue
+            teardown = self._teardown_finished_run(
+                run.id, actor="runtime", why="orphan run at startup"
+            )
             try:
                 self.db.finish_stage_run(
                     run.id,
                     status="interrupted",
                     error_class="daemon_restart",
-                    error_detail="daemon restarted before this run finished",
+                    error_detail=(
+                        "daemon restarted before this run finished"
+                        + teardown_note(teardown)
+                    )[:2000],
+                    output={"teardown": teardown} if teardown else None,
                     actor="runtime",
                 )
             except Exception:  # noqa: BLE001 - recovery must keep going
@@ -3599,12 +3628,16 @@ class FactoryRuntime:
                 f"stalled: {run['reason']}; elapsed {run['elapsed_s']}s, "
                 f"last progress {run['last_progress_at']}"
             )
+            teardown = self._teardown_finished_run(
+                run["run_id"], actor="supervisor", why="stalled run"
+            )
             try:
                 self.db.finish_stage_run(
                     run["run_id"],
                     status="failed",
                     error_class="stalled",
-                    error_detail=reason[:2000],
+                    error_detail=(reason + teardown_note(teardown))[:2000],
+                    output={"teardown": teardown} if teardown else None,
                     actor="supervisor",
                 )
             except Exception:  # noqa: BLE001 - one bad row must not stop the sweep
@@ -3695,12 +3728,16 @@ class FactoryRuntime:
                 f"item left {current.status.value if current else 'missing'} while "
                 "this run was open"
             )
+            teardown = self._teardown_finished_run(
+                run.id, actor="supervisor", why="orphan run"
+            )
             try:
                 self.db.finish_stage_run(
                     run.id,
                     status="interrupted",
                     error_class="item_left_running",
-                    error_detail=detail,
+                    error_detail=(detail + teardown_note(teardown))[:2000],
+                    output={"teardown": teardown} if teardown else None,
                     actor="supervisor",
                 )
             except Exception:  # noqa: BLE001 - the sweep must keep going

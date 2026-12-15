@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+import json
+import shlex
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -33,7 +35,8 @@ from autofactory.models import (
 )
 from autofactory.runtime import FactoryRuntime
 from autofactory.scheduler import FactoryScheduler, rank_support_items
-from tests.support import make_test_fleet_config
+from autofactory.ssh import SSHResult
+from tests.support import FakeSSHTransport, make_test_fleet_config
 from tests.test_runtime import _cfg
 
 
@@ -492,6 +495,204 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(events, [])
         row = {w["item_id"]: w for w in snap["waiting_items"]}[waiting.id]
         self.assertEqual(row["reason"], "not_yet_admitted:intake_new")
+
+
+class RunTeardownSweepTests(unittest.TestCase):
+    """A run a sweep finishes has its boot stopped and its lease released."""
+
+    TASK_ID = "cf2fa46ce6ce7ddd_61b0e8575d41"
+    CONTAINER = f"sparkrun_{TASK_ID}_node_0"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.cfg = _cfg(self.tmp)
+        self.db.sync_nodes_from_fleet(self.cfg.fleet)
+        self.containers = {"node-35": [self.CONTAINER]}
+        self.ssh = self._transport()
+        self.rt = FactoryRuntime(
+            cfg=self.cfg,
+            db=self.db,
+            transport=self.ssh,
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+
+    def tearDown(self) -> None:
+        self.rt.shutdown()
+        self.db.close()
+        self._tmp.cleanup()
+
+    def _transport(self) -> FakeSSHTransport:
+        ssh = FakeSSHTransport(self.cfg.fleet)
+
+        def _handle(node, cmd, _stdin):
+            if "STATE=no_stage_dir" in cmd:
+                return SSHResult(node.host, cmd, 0, "STATE=no_stage_dir\n", "")
+            if "daemon resources list" in cmd:
+                return SSHResult(node.host, cmd, 0, "[]", "")
+            if "sparkrun status --json" in cmd:
+                return SSHResult(
+                    node.host, cmd, 0, json.dumps({"groups": {}, "solo_entries": []}), ""
+                )
+            if "sparkrun stop" in cmd:
+                tid = shlex.split(cmd)[-1]
+                self.containers[node.node_id] = [
+                    c for c in self.containers.get(node.node_id, []) if tid not in c
+                ]
+                return SSHResult(node.host, cmd, 0, "stopped\n", "")
+            if cmd.startswith("docker ps -a "):
+                return SSHResult(
+                    node.host, cmd, 0, "\n".join(self.containers.get(node.node_id, [])), ""
+                )
+            if cmd.startswith("docker rm -f "):
+                name = shlex.split(cmd)[-1]
+                self.containers[node.node_id] = [
+                    c for c in self.containers.get(node.node_id, []) if c != name
+                ]
+                return SSHResult(node.host, cmd, 0, name + "\n", "")
+            return None
+
+        ssh.add_handler(_handle)
+        return ssh
+
+    def _leased_run(
+        self,
+        *,
+        run_id: str = "run-stall",
+        lease_id: str = "lease-stall",
+        stage_dir: str | None = "/home/op/.local/share/autofactory-stage/run-stall-b1",
+    ):
+        item = self.db.create_item(
+            item_id=f"item-{run_id}",
+            kind=ItemKind.MODEL,
+            title="stalled boot",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        transcript = self.tmp / f"omp-perf-{run_id}.jsonl"
+        transcript.write_text("{}\n", encoding="utf-8")
+        transcript.with_suffix(".pid").write_text("424242", encoding="utf-8")
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=item.stage,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            run_id=run_id,
+            log_path=str(transcript),
+        )
+        self.db.create_lease(
+            lease_id=lease_id,
+            item_id=item.id,
+            holder=f"perf:{item.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-35"],
+            expires_at=time.time() + 7200,
+            launch_meta={
+                "run_id": run_id,
+                "node_ids": ["node-35"],
+                "remote_recipe_path": f"/home/op/stage/{run_id}-b1/recipes/x/arm.yaml",
+                "remote_stage_dir": stage_dir or "",
+                "sparkrun_task_id": self.TASK_ID,
+            },
+        )
+        return item, run
+
+    def _stops(self) -> list[str]:
+        return [
+            call.command
+            for call in self.ssh.calls
+            if "sparkrun stop " + self.TASK_ID in call.command
+        ]
+
+    def test_a_stalled_run_stops_its_task_and_releases_the_lease(self) -> None:
+        self._leased_run()
+        with mock.patch.object(health, "pid_alive", return_value=False):
+            snap = self.rt.supervise_stalls(now=time.time() + 2000.0)
+        self.assertEqual([r["run_id"] for r in snap["stalled_runs"]], ["run-stall"])
+        self.assertTrue(self._stops())
+        lease = self.db.get_lease("lease-stall")
+        self.assertTrue(lease.released_at)
+        self.assertIn("supervisor: stalled run run-stall", lease.release_reason)
+        failed = self.db.get_stage_run("run-stall")
+        self.assertEqual(failed.status, "failed")
+        self.assertEqual(failed.error_class, "stalled")
+        self.assertTrue(failed.output["teardown"]["clean"])
+        self.assertIn("lease lease-stall released", failed.error_detail)
+        self.assertNotIn(self.CONTAINER, self.containers["node-35"])
+
+    def test_a_failed_stop_keeps_the_lease_and_records_the_failure(self) -> None:
+        self._leased_run(stage_dir="")
+        dirty = ReapResult(
+            found=(("node-35", self.CONTAINER),),
+            stopped_tasks=(),
+            removed=(),
+            survivors=(("node-35", self.CONTAINER),),
+            unprobeable_nodes=(),
+        )
+        with mock.patch.object(health, "pid_alive", return_value=False), mock.patch(
+            "autofactory.watch.repairs.reap_and_verify", return_value=dirty
+        ):
+            self.rt.supervise_stalls(now=time.time() + 2000.0)
+        self.assertEqual(self.db.get_lease("lease-stall").released_at, "")
+        failed = self.db.get_stage_run("run-stall")
+        self.assertEqual(failed.status, "failed")
+        self.assertFalse(failed.output["teardown"]["clean"])
+        self.assertEqual(failed.output["teardown"]["left_to"], "orphan_lease")
+        self.assertIn(self.CONTAINER, failed.output["teardown"]["detail"])
+        self.assertIn("boot not stopped", failed.error_detail)
+
+    def test_a_second_pass_is_a_no_op(self) -> None:
+        self._leased_run()
+        with mock.patch.object(health, "pid_alive", return_value=False):
+            self.rt.supervise_stalls(now=time.time() + 2000.0)
+        before = len(self.ssh.calls)
+        with mock.patch.object(health, "pid_alive", return_value=False):
+            snap = self.rt.supervise_stalls(now=time.time() + 4000.0)
+        self.assertEqual(snap["stalled_runs"], [])
+        self.assertEqual(len(self.ssh.calls), before)
+        self.assertTrue(self.db.get_lease("lease-stall").released_at)
+
+    def test_an_orphan_run_stops_its_task_and_releases_the_lease(self) -> None:
+        item, _run = self._leased_run(run_id="run-orphan", lease_id="lease-orphan")
+        self.db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+            reason="gate approved and requeued",
+        )
+        self.rt.supervise_stalls(now=time.time() + 120.0)
+        self.assertTrue(self._stops())
+        lease = self.db.get_lease("lease-orphan")
+        self.assertTrue(lease.released_at)
+        self.assertIn("supervisor: orphan run run-orphan", lease.release_reason)
+        closed = self.db.get_stage_run("run-orphan")
+        self.assertEqual(closed.status, "interrupted")
+        self.assertEqual(closed.error_class, "item_left_running")
+        self.assertTrue(closed.output["teardown"]["clean"])
+
+    def test_the_startup_orphan_sweep_stops_the_boot_and_releases_the_lease(self) -> None:
+        item, _run = self._leased_run(run_id="run-left", lease_id="lease-left")
+        self.db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+            reason="gate approved and requeued",
+        )
+        self.assertEqual(self.rt.finish_orphan_stage_runs(min_age_s=0.0), ["run-left"])
+        self.assertTrue(self._stops())
+        lease = self.db.get_lease("lease-left")
+        self.assertTrue(lease.released_at)
+        self.assertIn("runtime: orphan run at startup run-left", lease.release_reason)
+        closed = self.db.get_stage_run("run-left")
+        self.assertEqual(closed.status, "interrupted")
+        self.assertEqual(closed.error_class, "daemon_restart")
+        self.assertTrue(closed.output["teardown"]["clean"])
 
 
 class EndedLeaseSweepTests(unittest.TestCase):
