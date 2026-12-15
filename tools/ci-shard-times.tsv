@@ -285,6 +285,7 @@ ms	tests	kind	unit
 663	1	class	tests.test_pr_auto_merge.RetrySwitchTests
 4336	10	class	tests.test_pr_auto_merge.RetryTests
 1420	3	class	tests.test_pr_auto_merge.SchedulerPassTests
+254	7	module	tests.test_pr_ownership
 10241	28	module	tests.test_pr_reconcile
 1000	2	class	tests.test_pr_reconcile.DispatchGuardTests
 1405	3	class	tests.test_pr_reconcile.HeldCardReconcileTests
