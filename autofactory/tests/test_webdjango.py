@@ -8164,6 +8164,54 @@ class DiscoveryTrackPageTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("per_tick", response.content.decode("utf-8"))
 
+    def test_the_form_round_trips_a_changed_per_day_for_both_stages(self) -> None:
+        response = self.client.post(
+            "/board/discovery/track/",
+            {
+                "stage": "intake_new",
+                "enabled": "on",
+                "min_interval_s": "300",
+                "per_tick": "2",
+                "per_day": "5",
+                "max_in_flight": "6",
+                "min_age_s": "1800",
+                "kinds": ["model"],
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        response = self.client.post(
+            "/board/discovery/track/",
+            {
+                "stage": "intake_repin",
+                "enabled": "on",
+                "min_interval_s": "60",
+                "per_tick": "1",
+                "per_day": "3",
+                "max_in_flight": "2",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        policy = self.store.policies()
+        self.assertEqual(policy.intake_new.per_day, 5)
+        self.assertEqual(policy.intake_new.min_age_s, 1800.0)
+        self.assertEqual(policy.intake_repin.limits.per_day, 3)
+        events = self.db.list_recent_events(event_type="stage_policies.updated", limit=5)
+        self.assertEqual(events[-1].payload["after"]["intake_repin"]["per_day"], 3)
+        # The panel renders the stored values, so the next edit starts from them.
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
+        self.assertIn('name="per_day" value="5"', page)
+        self.assertIn('name="per_day" value="3"', page)
+
+    def test_a_negative_per_day_is_refused_and_shown(self) -> None:
+        before = self.store.policies().intake_new.per_day
+        response = self.client.post(
+            "/board/discovery/track/",
+            {"stage": "intake_new", "per_day": "-1"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("per_day", response.content.decode("utf-8"))
+        self.assertEqual(self.store.policies().intake_new.per_day, before)
+
     def test_the_scheduled_page_labels_the_scout_row_and_links_the_panel(self) -> None:
         page = self.client.get("/board/scheduled/").content.decode("utf-8")
         self.assertIn("scout stage of the", page)

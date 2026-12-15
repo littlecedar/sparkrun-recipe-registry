@@ -402,7 +402,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | `LogScreen` | autofactory/tui.py::LogScreen | `escape` Back, `f` Follow, `t` Source, `j` Down, `k` Up | Live stage-run log, follow/scroll |
 | `ReceiptScreen` | autofactory/tui.py::ReceiptScreen | `j` Next, `k` Prev, `f` Follow, `space` Page, `b` Page, `g` Top, `G` Bottom, `r` Re-read, `escape` Back | Receipt browser with the persisted run log verdict |
 | `LimitsScreen` | autofactory/tui.py::LimitsScreen | `escape` Close, `plus` +1, `minus` -1, `x` Clear, `enter` Exact, `d` Discovery track, `s` Save | Per-stage/track/global concurrency caps, plus read-only discovery rows |
-| `DiscoveryScreen` | autofactory/tui.py::DiscoveryScreen | `escape` Close, `t` On/off, `e` Cadence, `s` Save, `r` Refresh | The three discovery stages and their live intake policies |
+| `DiscoveryScreen` | autofactory/tui.py::DiscoveryScreen | `escape` Close, `t` On/off, `e` Edit, `s` Save, `r` Refresh | The three discovery stages and their live intake policies |
 | `BudgetsScreen` | autofactory/tui.py::BudgetsScreen | `escape` Close, `enter` Set, `s` Save, `r` Refresh | Every budget row: stored, effective and source, one save |
 | `RolesScreen` | autofactory/tui.py::RolesScreen | `escape` Close, `ctrl+s` Save, `ctrl+r` Refresh | Per-worker model slot dropdowns |
 | `AutonomyScreen` | autofactory/tui.py::AutonomyScreen | `escape` Close, `r` Refresh | Every autonomy switch and class from one view model |

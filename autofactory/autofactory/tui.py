@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime
+import math
 from pathlib import Path
 import re
 import sys
@@ -175,6 +176,20 @@ def group_items(items: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, A
 
 # The three discovery stages, in ladder order; the scout is the scheduled row.
 DISCOVERY_STAGE_KEYS: tuple[str, ...] = ("scout", "intake_new", "intake_repin")
+
+# The discovery screen's table, in drawn order. The policy columns are exactly the
+# fields each stage's schema can store, so every drawn cell is one editable knob.
+TRACK_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("stage", "Stage"),
+    ("enabled", "Enabled"),
+    ("cadence", "Cadence"),
+    ("per_tick", "Per tick"),
+    ("per_day", "Per day"),
+    ("max_in_flight", "In flight"),
+    ("min_age_s", "Min age"),
+    ("last", "Last pass"),
+    ("depth", "Depth"),
+)
 
 
 def limit_row_specs() -> list[tuple[str, str, str, bool]]:
@@ -2057,16 +2072,18 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
 class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
     """The three discovery stages: one row each, one policy write on save.
 
-    ``t`` toggles the selected stage, ``e`` edits its cadence (``min_interval_s``
-    for an intake stage; the scout's interval or fixed hour), ``s`` saves every
-    edited stage through the same API the web page and the CLI use. With no
-    payload (the API unreachable) the screen is read-only and says so.
+    ``t`` toggles the selected stage; left/right picks a column and ``e`` edits the
+    value under the cursor (the scout's interval or fixed hour, or one intake knob:
+    ``min_interval_s``, ``per_tick``, ``per_day``, ``max_in_flight`` and, for
+    ``intake_new`` only, ``min_age_s``); ``s`` saves every edited stage through the
+    same API the web page and the CLI use. With no payload (the API unreachable)
+    the screen is read-only and says so.
     """
 
     BINDINGS = [
         Binding("escape", "close", "Close"),
         Binding("t", "toggle", "On/off"),
-        Binding("e", "edit", "Cadence", show=False),
+        Binding("e", "edit", "Edit", show=False),
         Binding("s", "save", "Save"),
         Binding("r", "refresh", "Refresh", show=False),
     ]
@@ -2079,6 +2096,7 @@ class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
         self.message = ""
         self.error_text = error
         self._editing = ""
+        self._editing_field = ""
         if payload is not None:
             self.apply(payload)
 
@@ -2087,7 +2105,7 @@ class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
             yield Static(self.head_text(), id="track-head")
             yield DataTable(id="track-table")
             yield Input(
-                placeholder="cadence for the selected stage; enter applies",
+                placeholder="value for the selected column; enter applies",
                 id="track-input",
             )
             yield Static(id="track-status")
@@ -2095,13 +2113,10 @@ class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        table.cursor_type = "row"
+        table.cursor_type = "cell"
         table.clear(columns=True)
-        table.add_column("Stage", key="stage")
-        table.add_column("Enabled", key="enabled")
-        table.add_column("Cadence", key="cadence")
-        table.add_column("Last pass", key="last")
-        table.add_column("Depth", key="depth")
+        for field, label in TRACK_COLUMNS:
+            table.add_column(label, key=field)
         self.render_rows()
         self._update_status()
         table.focus()
@@ -2111,9 +2126,9 @@ class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
         text = Text("Discovery track: scout + two intake stages", style="bold")
         text.append(f" · {clean(self.payload.get('file') or 'code defaults', 120)}\n", style="dim")
         text.append(
-            "t toggles the selected stage; e edits its cadence; s saves every edit. "
-            "The scout row is the scheduled discovery task; the intake stages run on "
-            "the scheduler tick.",
+            "t toggles the selected stage; left/right picks a value and e edits it; "
+            "s saves every edit. The scout row is the scheduled discovery task; the "
+            "intake stages run on the scheduler tick.",
             style="dim",
         )
         return text
@@ -2145,9 +2160,12 @@ class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
                     "per_tick": int(stage.get("per_tick") or 0),
                     "per_day": int(stage.get("per_day") or 0),
                     "max_in_flight": int(stage.get("max_in_flight") or 0),
-                    "min_age_s": float(stage.get("min_age_s") or 0),
                     "kinds": list(stage.get("kinds") or []),
                 }
+                if name == "intake_new":
+                    # Re-pin's schema has no minimum age; omitting it leaves that
+                    # cell uneditable instead of silently dropping the edit on save.
+                    self.doc[name]["min_age_s"] = float(stage.get("min_age_s") or 0)
         self.dirty.clear()
         self.render_rows()
         self._update_status()
@@ -2167,6 +2185,28 @@ class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
             return str(int(row.get("interval_s") or 0))
         return f"{float(row.get('min_interval_s') or 0):g}"
 
+    def _cell_text(
+        self, name: str, row: dict[str, Any], stage: dict[str, Any], field: str
+    ) -> str:
+        if field == "stage":
+            return clean(name, 20)
+        if field == "enabled":
+            return "on" if row.get("enabled") else "off"
+        if field == "cadence":
+            return self._cadence_text(name, row)
+        if field == "last":
+            return (
+                f"{clean(stage.get('last_finished_at') or 'never', 30)} "
+                f"{clean(stage.get('last_outcome') or '-', 12)}"
+            )
+        if field == "depth":
+            return str(stage.get("depth") or 0)
+        if name == "scout" or field not in row:
+            return "—"
+        if field == "min_age_s":
+            return f"{float(row[field] or 0):g}s"
+        return str(int(row.get(field) or 0))
+
     # ---- rendering ----
     def render_rows(self) -> None:
         if not self.query(DataTable) or not self.query("#track-head"):
@@ -2178,14 +2218,13 @@ class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
             name = str(stage.get("stage"))
             row = self.doc.get(name) or {}
             table.add_row(
-                Text(clean(name, 20)),
-                Text("on" if row.get("enabled") else "off"),
-                Text(self._cadence_text(name, row)),
-                Text(
-                    f"{clean(stage.get('last_finished_at') or 'never', 30)} "
-                    f"{clean(stage.get('last_outcome') or '-', 12)}"
-                ),
-                Text(str(stage.get("depth") or 0), justify="right"),
+                *[
+                    Text(
+                        self._cell_text(name, row, stage, field),
+                        justify="right" if field == "depth" else "left",
+                    )
+                    for field, _label in TRACK_COLUMNS
+                ],
                 key=name,
             )
         if table.row_count:
@@ -2206,7 +2245,7 @@ class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
         elif self.message:
             status.update(Text(clean(self.message, 200), style="green"))
         else:
-            status.update(Text("t toggle · e cadence · s save · r refresh", style="dim"))
+            status.update(Text("←/→ pick · e edit · t toggle · s save · r refresh", style="dim"))
 
     # ---- actions ----
     def action_toggle(self) -> None:
@@ -2222,39 +2261,63 @@ class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
         self.render_rows()
         self._update_status()
 
+    def _column_field(self) -> str:
+        table = self.query_one(DataTable)
+        columns = table.ordered_columns
+        if 0 <= table.cursor_column < len(columns):
+            # add_column(key=...) is wrapped in a ColumnKey, whose string is .value.
+            return str(getattr(columns[table.cursor_column].key, "value", ""))
+        return ""
+
     def action_edit(self) -> None:
         stage = self.stage_at_cursor()
         if stage is None or not self.payload:
             return
-        self._editing = str(stage.get("stage"))
-        row = self.doc.get(self._editing) or {}
+        name = str(stage.get("stage"))
+        row = self.doc.get(name) or {}
+        field = self._column_field()
+        try:
+            self._check_editable(name, row, field)
+        except ValueError as exc:
+            self.error_text = str(exc)
+            self._update_status()
+            return
+        self._editing = name
+        self._editing_field = field
         box = self.query_one("#track-input", Input)
-        box.value = self._cadence_value(self._editing, row)
+        box.placeholder = f"{field.replace('_', ' ')} for {name}; enter applies"
+        box.value = self._field_value(name, row, field)
         box.focus()
+
+    def _check_editable(self, name: str, row: dict[str, Any], field: str) -> None:
+        """Refuse a column that holds no policy value, naming the wall."""
+        if field in {"stage", "last", "depth"}:
+            raise ValueError("that column is read-only; move right to a policy value")
+        if field == "enabled":
+            raise ValueError("t toggles the stage; e edits the other columns")
+        if name == "scout" and field != "cadence":
+            raise ValueError(
+                "the scout is a scheduled task; only its cadence is editable here"
+            )
+        if field not in row:
+            raise ValueError(f"{name} has no {field.replace('_', ' ')} policy value")
+
+    def _field_value(self, name: str, row: dict[str, Any], field: str) -> str:
+        if field == "cadence":
+            return self._cadence_value(name, row)
+        if field == "min_age_s":
+            return f"{float(row.get(field) or 0):g}"
+        return str(int(row.get(field) or 0))
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         name = self._editing
         row = self.doc.get(name)
-        if not name or row is None:
+        if not name or row is None or not self._editing_field:
             return
         try:
-            if name == "scout" and row.get("at_hour"):
-                value = event.value.strip()
-                if not value:
-                    raise ValueError("enter HH:MM")
-                row["at_hour"] = value
-            elif name == "scout":
-                interval = int(event.value)
-                if interval < 60:
-                    raise ValueError("the interval must be at least 60 seconds")
-                row["interval_s"] = interval
-            else:
-                number = float(event.value)
-                if number < 0:
-                    raise ValueError("the interval must be 0 or more")
-                row["min_interval_s"] = number
+            self._apply_edit(name, row, self._editing_field, event.value.strip())
         except ValueError as exc:
-            self.error_text = f"cadence: {exc}"
+            self.error_text = f"{self._editing_field}: {exc}"
             self._update_status()
             return
         self.doc[name] = row
@@ -2264,6 +2327,49 @@ class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
         self.query_one(DataTable).focus()
         self.render_rows()
         self._update_status()
+
+    def _apply_edit(
+        self, name: str, row: dict[str, Any], field: str, text: str
+    ) -> None:
+        """One cell's new value, bounded the way the policy store bounds it."""
+        if name == "scout":
+            if row.get("at_hour"):
+                if not text:
+                    raise ValueError("enter HH:MM")
+                row["at_hour"] = text
+                return
+            interval = self._number(text, int)
+            if interval < 60:
+                raise ValueError("the interval must be at least 60 seconds")
+            row["interval_s"] = interval
+            return
+        kind = float if field in {"cadence", "min_age_s"} else int
+        number = self._number(text, kind)
+        if not math.isfinite(number):
+            raise ValueError("a finite number")
+        if field == "cadence":
+            if number < 0:
+                raise ValueError("the interval must be 0 or more")
+            row["min_interval_s"] = number
+        elif field == "min_age_s":
+            if number < 0:
+                raise ValueError("the age must be 0 or more")
+            row["min_age_s"] = number
+        else:
+            # intake_new's ceilings start at 1; intake_repin's 0 is the unbounded sentinel.
+            floor = 1 if name == "intake_new" else 0
+            if number < floor:
+                raise ValueError(f"must be at least {floor}")
+            row[field] = int(number)
+
+    @staticmethod
+    def _number(text: str, kind: type) -> float:
+        try:
+            return kind(text)
+        except ValueError:
+            raise ValueError(
+                "a whole number" if kind is int else "a number"
+            ) from None
 
     def action_save(self) -> None:
         if not self.payload:

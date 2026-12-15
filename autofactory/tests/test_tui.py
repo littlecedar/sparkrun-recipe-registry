@@ -45,7 +45,7 @@ from tests.support import FactoryTestServer
 try:
     import textual  # noqa: F401
 
-    from textual.widgets import DataTable, RichLog, Select, Static
+    from textual.widgets import DataTable, Input, RichLog, Select, Static
 
     HAVE_TEXTUAL = True
 except ImportError:  # the tui extra is optional
@@ -1058,6 +1058,48 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
                 pilot,
                 lambda: self.db.get_scheduled_task("discovery").enabled is False,
             )
+
+    async def test_discovery_screen_edits_per_day_and_saves_it(self) -> None:
+        async with self._running(size=(120, 30)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query(DataTable) != [])
+            await pilot.press("d")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DiscoveryScreen))
+            screen = app.screen
+            table = screen.query_one(DataTable)
+            await self.wait_for(pilot, lambda: table.row_count == 3)
+            table.move_cursor(row=1, column=table.get_column_index("per_day"))
+            await pilot.press("e")
+            screen.query_one("#track-input", Input).value = "5"
+            await pilot.press("enter")
+            await pilot.press("s")
+            await self.wait_for(
+                pilot, lambda: self.stage_policies.policies().intake_new.per_day == 5
+            )
+            after = self._events("stage_policies.updated")[-1].payload["after"]
+            self.assertEqual(after["intake_new"]["per_day"], 5)
+            # The other stage is untouched, not reset by this stage's save.
+            self.assertEqual(after["intake_repin"]["per_day"], 0)
+
+    async def test_discovery_screen_refuses_a_negative_cap(self) -> None:
+        async with self._running(size=(120, 30)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query(DataTable) != [])
+            await pilot.press("d")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DiscoveryScreen))
+            screen = app.screen
+            table = screen.query_one(DataTable)
+            await self.wait_for(pilot, lambda: table.row_count == 3)
+            table.move_cursor(row=1, column=table.get_column_index("per_day"))
+            await pilot.press("e")
+            screen.query_one("#track-input", Input).value = "-1"
+            await pilot.press("enter")
+            await self.wait_for(pilot, lambda: bool(screen.error_text))
+            self.assertIn(
+                "at least", screen.query_one("#track-status").content.plain
+            )
+            await pilot.press("s")
+            await pilot.pause(0.3)
+            self.assertEqual(self.stage_policies.policies().intake_new.per_day, 8)
+            self.assertEqual(self._events("stage_policies.updated"), [])
 
     async def test_discovery_screen_is_read_only_without_the_api(self) -> None:
         async with self._running(base_url="http://127.0.0.1:1") as (app, pilot):
