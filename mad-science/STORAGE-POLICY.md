@@ -400,6 +400,8 @@ The two lanes the register names, measured rather than assumed:
 
 ### The budget
 
+**Superseded 2026-12-15:** the HF cap below is replaced by the byte budget in [`storage-budget.json`](../storage-budget.json) — 20.0e12 bytes cap, 1.0e12 buffer, 19.0e12 enforced target.
+
 > **Runtime cache ≤ 0.5 TB per node. HF cache ≤ 90 % of the BeeGFS pool's capacity (≈ 20.7 TiB of
 > 23 TiB today). `df /home` free ≥ 1.0 TB at all times, on every node.**
 >

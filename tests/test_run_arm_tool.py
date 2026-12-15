@@ -2475,7 +2475,7 @@ class ExecutedBlock(unittest.TestCase):
 
     def run_block(self, body, hosts=("head.test",), files=None, recipe="runtime: vllm\n",
                   ready="yes", house=False, hub=True, hub_text=None, env_extra=None, timeout=60,
-                  receipt_extra=None, path_prefix=None):
+                  receipt_extra=None, path_prefix=None, cwd=None):
         files = files or {}
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -2520,7 +2520,7 @@ class ExecutedBlock(unittest.TestCase):
             run_env.update(env_extra or {})
             out = subprocess.run(
                 ["bash", str(script)], capture_output=True, text=True, check=False, timeout=timeout,
-                env=run_env,
+                env=run_env, cwd=cwd,
             )
             receipt_files = {p.name: p.read_text(errors="replace")
                              for p in sorted(receipt.iterdir()) if p.is_file()}
@@ -2972,6 +2972,117 @@ class PoolGate(ExecutedBlock):
         self.assertLess(text.index(DP_END), at, "the daemon probe must run first")
         self.assertLess(at, text.index("CAPTURE_DIR="), "the capture is armed before the gate")
         self.assertLess(at, text.index("\nlaunch_arm\n"), "the launch precedes the gate")
+
+
+SC_START = "# storage-cap: start"
+SC_END = "# storage-cap: end"
+SCM_START = "# storage-cap: measure start"
+
+
+class StorageCap(ExecutedBlock):
+    """The 20.0e12-byte pool cap refuses a launch at 20, before a missing snapshot reads as 12.
+
+    The warden on the head writes a sentinel when `df` reaches the cap, and a launch can also meet
+    a full pool between warden ticks.  Both are the same refusal: `pool-over-cap`, exit 20, and a
+    row in `pool-preflight.txt` so the receipt says which reason fired.  The sentinel is read
+    before the pool probe, and the measured check sits after `pool-reconnecting` and before the
+    snapshot verdict, so an over-cap pool never reports a misleading missing model.
+    """
+
+    CAP = 20_000_000_000_000
+
+    def block(self):
+        return block_region(read_tool(), MP_START, MP_END)
+
+    def run_storage(self, ls_fixture=POOL_PRESENT, **kwargs):
+        kwargs.setdefault("recipe", MODEL_RECIPE)
+        kwargs.setdefault("cwd", REPO_ROOT)
+        files = {"head.test.ls": ls_fixture, "head.test.units": UNITS_ACTIVE,
+                 "head.test.mount": MOUNT_LINE, "head.test.port": PORT_OK,
+                 "head.test.ip": SERVER_IP_LINE}
+        files.update(kwargs.pop("files", {}))
+        return self.run_block(self.block(), files=files, **kwargs)
+
+    def df_shim(self, used_bytes: int) -> str:
+        """A temp dir whose `df` answers only the local `-B1 --output=used` read."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        path = Path(tmp) / "df"
+        path.write_text(
+            "#!/bin/sh\n"
+            'case " $* " in\n'
+            f'  *" --output=used "*) printf \'%s\\n\' {used_bytes} ;;\n'
+            "  *) exit 1 ;;\n"
+            "esac\n"
+        )
+        path.chmod(0o755)
+        return tmp
+
+    def test_a_sentinel_refuses_at_20_before_any_pool_probe(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        sentinel = Path(tmp) / "storage-blocked.json"
+        sentinel.write_text(json.dumps({
+            "measured_used": 20_100_000_000_000, "cap": self.CAP,
+            "target": 19_000_000_000_000, "since": "2026-12-15T00:00:00Z",
+            "freeing": "autofactory storage clear --operator red"}))
+        rc, out, files, _ = self.run_storage(
+            env_extra={"ARM_STORAGE_SENTINEL": str(sentinel)})
+        self.assertEqual(rc, 20, out)
+        self.assertIn("the pool is over its 20.0e12-byte cap", out)
+        self.assertIn("autofactory storage clear --operator red", out)
+        self.assertIn("20100000000000", out)
+        self.assertIn("status=pool-over-cap", files["pool-preflight.txt"])
+        self.assertNotIn("head.test ts=", files["pool-preflight.txt"],
+                         "a pool probe ran despite the sentinel")
+        self.assertNotIn("NEXT", out)
+
+    def test_the_sentinel_path_is_head_relative_from_the_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "storage-budget.json").write_text(
+                '{"sentinel": ".local/share/autofactory/storage-blocked.json"}')
+            sentinel = root / ".local" / "share" / "autofactory" / "storage-blocked.json"
+            sentinel.parent.mkdir(parents=True)
+            sentinel.write_text('{"freeing": "free it now"}')
+            receipt = root / "receipt"
+            receipt.mkdir()
+            script = root / "sentinel.sh"
+            script.write_text(
+                "#!/usr/bin/env bash\nset -uo pipefail\n"
+                f"L={receipt}\nNAME=stub-arm\nHOME={root}\n"
+                ': > "$L/pool-preflight.txt"\n'
+                + block_region(read_tool(), SC_START, SC_END) + "\necho NEXT\n")
+            out = subprocess.run(["bash", str(script)], cwd=str(root),
+                                 capture_output=True, text=True, check=False, timeout=30)
+            self.assertEqual(out.returncode, 20, out.stdout + out.stderr)
+            self.assertIn("free it now", out.stdout)
+            self.assertIn("status=pool-over-cap", (receipt / "pool-preflight.txt").read_text())
+
+    def test_a_measured_over_cap_pool_refuses_at_20(self):
+        shim = self.df_shim(self.CAP)
+        rc, out, files, _ = self.run_storage(path_prefix=shim)
+        self.assertEqual(rc, 20, out)
+        self.assertIn("the pool is over its 20.0e12-byte cap", out)
+        self.assertIn("20000000000000 bytes", out)
+        self.assertIn("status=pool-over-cap", files["pool-preflight.txt"])
+        self.assertNotIn("NEXT", out)
+
+    def test_under_the_target_with_no_sentinel_proceeds_pool_ready(self):
+        shim = self.df_shim(18_000_000_000_000)
+        rc, out, files, _ = self.run_storage(path_prefix=shim)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NEXT", out)
+        self.assertIn("status=pool-ready", files["pool-preflight.txt"])
+        self.assertNotIn("pool-over-cap", files["pool-preflight.txt"])
+
+    def test_the_cap_check_sits_between_reconnect_and_the_snapshot_verdict(self):
+        block = self.block()
+        self.assertLess(block.index(SCM_START),
+                        block.index("if [ ${#MP_MISS[@]} -gt 0 ]; then"),
+                        "a full pool must refuse before a missing snapshot reads as 12")
+        self.assertLess(block.index(SC_START), block.index('for hn in $(echo "$HOSTS"'),
+                        "the sentinel must be read before the pool probe")
 
 
 class CacheInspectGate(ExecutedBlock):

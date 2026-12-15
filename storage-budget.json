@@ -1,0 +1,13 @@
+{
+  "cap_bytes": 20000000000000,
+  "buffer_bytes": 1000000000000,
+  "mount": "/mnt/beegfs",
+  "probe_host": "node-30",
+  "node_target_path": "/srv/beegfs/storage",
+  "node_floor_free_bytes": 53687091200,
+  "sentinel": ".local/share/autofactory/storage-blocked.json",
+  "preauthorized": [
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "local-inference-lab/DeepSeek-V4.1-Flash-1017-FLARE"
+  ]
+}
