@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from autofactory import failure_classes, gates
 from autofactory.fleet import reap_and_verify, stop_detached_launcher
@@ -126,9 +126,9 @@ def requeue_item(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairR
     return RepairResult("requeue_item", True, detail)
 
 
-def _run_lease(snapshot: dict[str, Any], run_id: str) -> dict[str, Any] | None:
+def run_lease(leases: Iterable[dict[str, Any]], run_id: str) -> dict[str, Any] | None:
     """The held lease whose launch record names this run or one of its legs."""
-    for lease in snapshot.get("leases", []):
+    for lease in leases:
         if lease.get("released_at") or str(lease.get("purpose") or "") == "fence":
             continue
         meta = lease.get("launch_meta")
@@ -136,6 +136,10 @@ def _run_lease(snapshot: dict[str, Any], run_id: str) -> dict[str, Any] | None:
         if launched == run_id or launched.startswith(f"{run_id}-"):
             return lease
     return None
+
+
+def _run_lease(snapshot: dict[str, Any], run_id: str) -> dict[str, Any] | None:
+    return run_lease(snapshot.get("leases", []), run_id)
 
 
 def _stop_dead_boot(lease: dict[str, Any], transport: Any) -> tuple[bool, str, str]:
@@ -194,18 +198,21 @@ def _stop_dead_boot(lease: dict[str, Any], transport: Any) -> tuple[bool, str, s
     return True, task_id, "; ".join(errors)
 
 
-def _stop_run_boot(
-    db: Any, snapshot: dict[str, Any], run_id: str, *, transport: Any, why: str
+def stop_run_boot(
+    db: Any,
+    lease: dict[str, Any],
+    *,
+    transport: Any,
+    actor: str,
+    why: str,
+    run_id: str,
 ) -> dict[str, Any]:
-    """Stop a failed run's recorded boot; release its lease only when provably gone.
+    """Stop a finished run's recorded boot; release its lease only when provably gone.
 
-    ``why`` names the failure in the release reason.  A stop that cannot be
+    ``why`` names the sweep in the release reason.  A stop that cannot be
     verified keeps the lease for the orphan-lease repair and its failure rides
     the returned teardown record.
     """
-    lease = _run_lease(snapshot, run_id)
-    if lease is None:
-        return {}
     lease_id = str(lease.get("id") or "")
     clean, task_id, stop_detail = _stop_dead_boot(lease, transport)
     teardown: dict[str, Any] = {
@@ -218,9 +225,9 @@ def _stop_run_boot(
         try:
             db.release_lease(
                 lease_id,
-                actor="watch",
+                actor=actor,
                 reason=(
-                    f"watch: {why} {run_id} stopped its boot "
+                    f"{actor}: {why} {run_id} stopped its boot "
                     f"({task_id or 'recorded recipe label'})"
                 ),
             )
@@ -238,7 +245,19 @@ def _stop_run_boot(
     return teardown
 
 
-def _teardown_note(teardown: dict[str, Any]) -> str:
+def _stop_run_boot(
+    db: Any, snapshot: dict[str, Any], run_id: str, *, transport: Any, why: str
+) -> dict[str, Any]:
+    """Stop a failed run's recorded boot; release its lease only when provably gone."""
+    lease = _run_lease(snapshot, run_id)
+    if lease is None:
+        return {}
+    return stop_run_boot(
+        db, lease, transport=transport, actor="watch", why=why, run_id=run_id
+    )
+
+
+def teardown_note(teardown: dict[str, Any]) -> str:
     """The failed-run detail's sentence for a stopped or left-behind boot."""
     if not teardown:
         return ""
@@ -309,7 +328,7 @@ def fail_dead_run(
         except (ConflictError, InvalidTransitionError):
             pass
     detail = f"run {run_id} failed as {verdict}: {reason}"
-    detail += _teardown_note(teardown)
+    detail += teardown_note(teardown)
     _record(db, finding, "fail_dead_run", detail)
     return RepairResult("fail_dead_run", True, detail)
 
@@ -460,7 +479,7 @@ def fail_fatal_run(
         except (ConflictError, InvalidTransitionError):
             pass
     detail = f"run {run_id} failed on a fatal line: {line[:300]}"
-    detail += _teardown_note(teardown)
+    detail += teardown_note(teardown)
     _record(db, finding, "fail_fatal_run", detail)
     return RepairResult("fail_fatal_run", True, detail)
 
