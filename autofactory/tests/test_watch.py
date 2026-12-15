@@ -1546,8 +1546,8 @@ class RepairTests(_DBTestCase):
         self.assertGreater(task.next_run_at, 100.0)
 
 
-class DeadRunTeardownTests(_DBTestCase):
-    """A dead run's boot is stopped and its lease released before the row fails."""
+class _RunTeardownFixture(_DBTestCase):
+    """One open run, one held lease and a fake fleet for the run-failing repairs."""
 
     TASK_ID = "cf2fa46ce6ce7ddd_61b0e8575d41"
     CONTAINER = f"sparkrun_{TASK_ID}_node_0"
@@ -1586,11 +1586,7 @@ class DeadRunTeardownTests(_DBTestCase):
         snap = self._snapshot()
         snap["runs"] = [run_row.to_dict()]
         snap["open_runs"] = [run_row.to_dict()]
-        finding = Finding(
-            "dead_run", "critical", "subject", "sig",
-            {"run_id": run_row.id, "verdict": "dead", "reason": "tailer ended"},
-        )
-        return item, run_row, snap, finding
+        return item, run_row, snap
 
     def _transport(self, containers):
         ssh = FakeSSHTransport(make_test_fleet_config())
@@ -1624,6 +1620,18 @@ class DeadRunTeardownTests(_DBTestCase):
 
         ssh.add_handler(_handle)
         return ssh
+
+
+class DeadRunTeardownTests(_RunTeardownFixture):
+    """A dead run's boot is stopped and its lease released before the row fails."""
+
+    def _fixture(self, *, stage_dir="/home/op/.local/share/autofactory-stage/run-dead-b1"):
+        item, run_row, snap = super()._fixture(stage_dir=stage_dir)
+        finding = Finding(
+            "dead_run", "critical", "subject", "sig",
+            {"run_id": run_row.id, "verdict": "dead", "reason": "tailer ended"},
+        )
+        return item, run_row, snap, finding
 
     def test_a_dead_run_stops_its_task_and_releases_the_lease(self):
         item, run_row, snap, finding = self._fixture()
@@ -1682,6 +1690,87 @@ class DeadRunTeardownTests(_DBTestCase):
         self.assertTrue(repairs.fail_dead_run(self.db, finding, snap, transport=ssh).applied)
         before = len(ssh.calls)
         second = repairs.fail_dead_run(
+            self.db, finding, self._snapshot(), transport=ssh
+        )
+        self.assertFalse(second.applied)
+        self.assertIn("not open", second.refusal)
+        self.assertEqual(len(ssh.calls), before)
+        self.assertTrue(self.db.get_lease("lease-dead").released_at)
+
+
+class FatalRunTeardownTests(_RunTeardownFixture):
+    """A fatal run's boot is stopped and its lease released before the row fails."""
+
+    def _fixture(self, *, stage_dir="/home/op/.local/share/autofactory-stage/run-dead-b1"):
+        item, run_row, snap = super()._fixture(stage_dir=stage_dir)
+        finding = Finding(
+            "log_run_fatal", "critical", "subject", "sig",
+            {
+                "run_id": run_row.id,
+                "line": "CUDA error: an illegal memory access was encountered",
+                "artifact": "run.log",
+                "offset": 42,
+            },
+        )
+        return item, run_row, snap, finding
+
+    def test_a_fatal_run_stops_its_task_and_releases_the_lease(self):
+        item, run_row, snap, finding = self._fixture()
+        ssh = self._transport({"node-35": [self.CONTAINER]})
+        result = repairs.fail_fatal_run(self.db, finding, snap, transport=ssh)
+        self.assertTrue(result.applied)
+        self.assertTrue(
+            any(
+                "sparkrun stop " + self.TASK_ID in call.command
+                for call in ssh.calls
+                if call.kind == "run"
+            ),
+            [call.command for call in ssh.calls],
+        )
+        lease = self.db.get_lease("lease-dead")
+        self.assertTrue(lease.released_at)
+        self.assertIn(run_row.id, lease.release_reason)
+        self.assertIn("fatal run", lease.release_reason)
+        failed = self.db.get_stage_run(run_row.id)
+        self.assertEqual(failed.status, "failed")
+        self.assertEqual(failed.error_class, "watch_fatal_line")
+        self.assertTrue(failed.output["teardown"]["clean"])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertIn("lease lease-dead released", result.detail)
+
+    def test_a_failed_stop_keeps_the_lease_and_records_the_failure(self):
+        item, run_row, snap, finding = self._fixture(stage_dir="")
+        dirty = ReapResult(
+            found=(("node-35", self.CONTAINER),),
+            stopped_tasks=(),
+            removed=(),
+            survivors=(("node-35", self.CONTAINER),),
+            unprobeable_nodes=(),
+            stop_results=(StopTaskResult(self.TASK_ID, False, 1, False, "docker daemon gone"),),
+        )
+        with mock.patch.object(
+            repairs, "reap_and_verify", return_value=dirty
+        ) as reap:
+            result = repairs.fail_fatal_run(
+                self.db, finding, snap, transport=FakeSSHTransport(make_test_fleet_config())
+            )
+        self.assertTrue(result.applied)
+        self.assertEqual(reap.call_args.kwargs["task_id"], self.TASK_ID)
+        self.assertEqual(self.db.get_lease("lease-dead").released_at, "")
+        failed = self.db.get_stage_run(run_row.id)
+        self.assertEqual(failed.status, "failed")
+        self.assertFalse(failed.output["teardown"]["clean"])
+        self.assertEqual(failed.output["teardown"]["left_to"], "orphan_lease")
+        self.assertIn(self.CONTAINER, failed.output["teardown"]["detail"])
+        self.assertIn("orphan-lease repair", result.detail)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+
+    def test_a_second_pass_is_a_no_op(self):
+        _item, run_row, snap, finding = self._fixture()
+        ssh = self._transport({"node-35": [self.CONTAINER]})
+        self.assertTrue(repairs.fail_fatal_run(self.db, finding, snap, transport=ssh).applied)
+        before = len(ssh.calls)
+        second = repairs.fail_fatal_run(
             self.db, finding, self._snapshot(), transport=ssh
         )
         self.assertFalse(second.applied)

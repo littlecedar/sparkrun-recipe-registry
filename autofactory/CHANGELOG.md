@@ -443,7 +443,9 @@ named in `AGENTS.md`; PATCH releases do not.
   item, so the row leaves `running` instead of holding the queue; before it fails the row it stops
   the run's recorded boot (the executor's launcher-stop plus scoped `sparkrun stop` and
   zero-survivor re-probe) and releases the lease only when no container survived, recording
-  `output.teardown` — an unverified stop keeps the lease for the orphan-lease repair. An
+  `output.teardown` — an unverified stop keeps the lease for the orphan-lease repair. The
+  `fail_fatal_run` repair (`log_run_fatal`) takes the same teardown before it fails the row as
+  `watch_fatal_line`, so a fatal line can no longer leave its boot up and its lease held. An
   unreadable syslog or a missing io counter fails closed and never invents a verdict.
 - The queue viewer reads those receipts itself: `L` opens an index of every `<receipts>/<item>/<run>`
   with its `tools/run-log-state.py` verdict, the run's persisted log with follow/page/top/re-read, and

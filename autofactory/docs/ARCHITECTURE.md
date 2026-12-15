@@ -695,13 +695,14 @@ Findings persist in `watch_findings` (schema v16) keyed by
 `sha1(detector|subject|signature)[:12]`, with `state` (`open|quiet|repaired|escalated|stale|closed`),
 first/last seen, the action and its resolver pair id. A key that stops firing closes; a changed
 signature opens a new key. `watch/repairs.py` is a closed list — `requeue_item` (no gate, no open
-run, not already queued), `fail_dead_run` (evidence `dead` or `stalled` only; it first stops the
-run's recorded boot through the executor's own launcher-stop plus scoped `sparkrun stop` and
-zero-survivor re-probe, then releases the lease only when no container survived — a stop it cannot
-verify leaves the lease to the orphan-lease repair and rides the failed run's `output.teardown`),
-`clear_orphan_lease` (item terminal/missing, or expired with no workload; never a fence) and
-`fail_cadence` (next run before the recorded failure) — and every applied repair writes its
-evidence to the event log. Repairs are off in the scheduled task until a live report-only pass is
+run, not already queued), `fail_dead_run` (evidence `dead` or `stalled` only), `fail_fatal_run` (an
+open run whose own log carries a fatal line), `clear_orphan_lease` (item terminal/missing, or
+expired with no workload; never a fence) and `fail_cadence` (next run before the recorded failure).
+The two run-failing repairs first stop the run's recorded boot through the executor's own
+launcher-stop plus scoped `sparkrun stop` and zero-survivor re-probe, then release the lease only
+when no container survived; a stop they cannot verify leaves the lease to the orphan-lease repair
+and rides the failed run's `output.teardown`. Every applied repair writes its evidence to the event
+log. Repairs are off in the scheduled task until a live report-only pass is
 compared with the thread that motivated it. On an explicit acting pass with an `omp` runner, the
 four repairable detectors instead get one bounded decision turn each (`watch/decisions.py`, prompt
 `prompts/watch.md`): the model may pick the finding's one allowed repair or decline, and the repair
