@@ -184,7 +184,6 @@ _SCHEDULER_KEYS = frozenset(
         "resume_grant",
         "support_max_runs",
         "support_overflow_runs",
-        "support_max_stage_runs",
         "support_max_attempts",
         "support_max_episode_cost_usd",
         "support_verification_boot",
@@ -384,10 +383,9 @@ class SchedulerConfig:
     # The legacy pair seeds the default support track cap once; the live lever
     # afterwards is ``tracks.support`` (scheduler-limits.json).
     support_overflow_runs: int = 1
-    support_max_stage_runs: int = 6
-    # Max stage runs per support episode; the next failure parks the item instead
-    # of re-dispatching it, and dispatch refuses an exhausted item.
     support_max_attempts: int = 3
+    # The episode's cost stop: the only episode bound, accumulating over the
+    # item's whole life until an operator transition restarts it.
     support_max_episode_cost_usd: float = 10.0
     support_verification_boot: bool = True
     # A run with no progress event and no live pid for this long is stale.
@@ -1162,9 +1160,6 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
         gate_stuck_s=_optional_float(
             sched_tbl, "gate_stuck_s", 3600.0, "scheduler", min_value=0.0
-        ),
-        support_max_stage_runs=_optional_int(
-            sched_tbl, "support_max_stage_runs", 6, "scheduler", min_value=1
         ),
         support_max_attempts=_optional_int(
             sched_tbl, "support_max_attempts", 3, "scheduler", min_value=1

@@ -21,6 +21,7 @@ from .models import (
     GateStatus,
     GateType,
     Item,
+    ItemKind,
     ItemStatus,
     ItemSource,
     Stage,
@@ -522,6 +523,56 @@ def create_delegated_item(
     )
 
 
+_REPIN_FAILURE_MARKERS = (
+    "repin-pin-not-applied",
+    "repin_pin_not_applied",
+    "the card names no trigger",
+)
+
+
+def _repin_refusal(db: Any, item: Item, gate: Gate) -> str:
+    """The refusal code when a re-pin card's failure gate cannot earn a turn.
+
+    A re-pin boots only for a trigger the policy accepts: a security fix or a
+    measured improvement.  When the card carries none and its own evidence earns
+    none, no agent turn can create one, so the gate is refused here instead of
+    delegating a card that can only retire.  Only the re-pin policy signature is
+    checked; a boot, build or measurement failure is unaffected.
+    """
+    from . import repin, repin_ingest
+
+    if item.kind is not ItemKind.REPIN or gate.gate_type is not GateType.FAILURE_TRIAGE:
+        return ""
+    if not any(marker in _gate_failure_text(gate) for marker in _REPIN_FAILURE_MARKERS):
+        return ""
+    code = repin.trigger_error(item.spec)
+    if code not in (repin.NO_TRIGGER, repin.INVALID_TRIGGER):
+        return ""
+    if repin_ingest._infer_trigger(db, item) is not None:
+        return ""
+    return code
+
+
+def _refuse_repin_card(db: Any, item: Item, gate: Gate, code: str, *, actor: str) -> None:
+    """Retire the card exactly as the re-pin reconciler retires it."""
+    from . import repin, repin_ingest
+
+    trigger = repin.trigger_of(item.spec)
+    outcome = repin.evaluate(
+        db, item, {**repin.evidence(db, item), **({"trigger": trigger} if trigger else {})}
+    )
+    noted = f"{outcome.note()}; {trigger.get('kind') + ' trigger' if trigger else 'no trigger'}"
+    repin_ingest.retire_repin_card(
+        db,
+        item,
+        code=code,
+        detail=repin.trigger_detail(code),
+        note=noted,
+        trigger=trigger,
+        actor=actor,
+    )
+
+
 def open_technical_gate(
     db: Any,
     item: Item,
@@ -568,6 +619,10 @@ def open_technical_gate(
             actor=actor,
             instruction=str(merged.get("agent_reason") or merged.get("question") or ""),
         )
+        return db.get_gate(gate.id) or gate
+    refusal = _repin_refusal(db, item, gate)
+    if refusal:
+        _refuse_repin_card(db, item, gate, refusal, actor=actor)
         return db.get_gate(gate.id) or gate
     try:
         _delegate_self_repair(

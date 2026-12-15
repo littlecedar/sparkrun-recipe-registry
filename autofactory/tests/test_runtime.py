@@ -18,6 +18,7 @@ from autofactory.config import (
     OmpStageBudget,
     SchedulerConfig,
     SelfDeployConfig,
+    TroubleshootingConfig,
 )
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult
@@ -1257,6 +1258,57 @@ class RuntimeTests(unittest.TestCase):
         gates = self.db.list_gates(item_id=item.id)
         self.assertEqual(gates[0].details["origin"], "bounds")
         self.assertIn("identical error signature", gates[0].details["agent_reason"])
+
+    def test_triage_turn_persists_its_verdict_on_the_run(self) -> None:
+        item = self._running_support()
+        self.cfg.app.troubleshooting = TroubleshootingConfig()
+        workspace = self.tmp / "triage-ws"
+        workspace.mkdir()
+        payload = {"action": "retry", "reason": "transient", "confidence": "low"}
+        self.rt.omp.run_stage.return_value = SimpleNamespace(
+            ok=True,
+            payload=payload,
+            cost_usd=0.02,
+            tokens_in=5,
+            tokens_out=6,
+            transcript_path="/tmp/triage.jsonl",
+            error_class="",
+            error_detail="",
+            truncations=(),
+        )
+        self.rt._run_triage_turn(item, {"stage_run_id": ""}, workspace, attempt=1)
+        runs = [
+            run for run in self.db.list_stage_runs(item_id=item.id) if run.run_kind == "triage"
+        ]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0].output, payload)
+
+    def test_a_triage_turn_timeout_self_repairs_once_instead_of_parking(self) -> None:
+        item = self._running_support()
+        with mock.patch.object(self.rt, "_run_triage_turn") as turn:
+            turn.return_value = SimpleNamespace(
+                ok=False,
+                payload={},
+                error_class="timeout",
+                error_detail="timed out after 1800s",
+                transcript_path="/tmp/triage.jsonl",
+            )
+            self.rt._run_guarded(
+                lambda _it: SimpleNamespace(
+                    ok=False,
+                    error="serve did not answer",
+                    error_class="transport_error",
+                    detail="serve did not answer",
+                ),
+                item,
+            )
+        updated = self.db.get_item(item.id)
+        self.assertEqual(updated.status, ItemStatus.QUEUED)
+        self.assertGreater(updated.next_retry_at, 0.0)
+        self.assertEqual(updated.spec["support"]["failure_class"], "triage_turn_timeout")
+        gate = self.db.list_gates(item_id=item.id)[0]
+        self.assertEqual(gate.details["failure_class"], "triage_turn_timeout")
+        self.assertIn("[class: triage_turn_timeout]", gate.summary)
 
     def test_attempt_bound_exhaustion_escalates_without_a_triage_turn(self) -> None:
         item = self._running()

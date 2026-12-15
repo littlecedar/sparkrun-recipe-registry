@@ -315,14 +315,14 @@ class TierLifecycleTests(unittest.TestCase):
     def test_bounds_exhaustion_escalates_instead_of_looping(self) -> None:
         _, gate = self._source_and_gate()
         item = self._at(self._delegated(gate.id), Stage.RESEARCHING, tier=2)
-        for idx in range(6):
-            self.db.create_stage_run(
+        for idx in range(3):
+            run = self.db.create_stage_run(
                 item_id=item.id,
                 stage=Stage.RESEARCHING,
                 attempt=idx + 1,
                 runner_kind=RunnerKind.OMP,
-                status="succeeded",
             )
+            self.db.finish_stage_run(run.id, status="failed", cost_usd=4.0)
         omp = mock.Mock()
         res = run_support_stage(
             self.db,
