@@ -11,6 +11,7 @@ from unittest import mock
 from autofactory.db import FactoryDB
 from autofactory.discovery_quality import score_candidate
 from autofactory.discovery_screen import (
+    EVIDENCE_SIGNALS,
     FLEET_MAX_TP_NODES,
     FLEET_USABLE_GIB_PER_NODE,
     RUNTIME_OVERHEAD_FACTOR,
@@ -288,6 +289,19 @@ class NewerCheckpointTests(unittest.TestCase):
         self.assertEqual(verdict.reason, "supersede_required")
         self.assertIn("recipes/ds4/deepseek-v4.1-flash-1017.yaml", verdict.detail)
 
+    def test_a_newer_checkpoint_with_no_evidence_signal_still_requires_a_link(self) -> None:
+        candidate = self._candidate(
+            rationale="official FP8 weights with FP4 experts, 1M context"
+        )
+        quality = score_candidate(candidate, arms=self.arms)
+        self.assertFalse(
+            {signal["code"] for signal in quality["signals"]} & EVIDENCE_SIGNALS,
+            quality,
+        )
+        verdict = screen_candidate(candidate, arms=self.arms, items=[], quality=quality)
+        self.assertEqual(verdict.reason, "supersede_required")
+        self.assertIn("recipes/ds4/deepseek-v4.1-flash-1017.yaml", verdict.detail)
+
     def test_an_equal_or_older_checkpoint_still_refuses_existing_better(self) -> None:
         equivalent = self._candidate(model_repo="acme/DeepSeek-V4.1-Flash-1017-weights")
         older = self._candidate(model_repo="acme/DeepSeek-V4.1-Flash-1000")
@@ -295,6 +309,25 @@ class NewerCheckpointTests(unittest.TestCase):
             verdict = self._verdict(candidate)
             self.assertFalse(verdict.accepted)
             self.assertEqual(verdict.reason, "existing_better", verdict.detail)
+
+    def test_an_equal_or_older_checkpoint_without_signals_still_falls_through(self) -> None:
+        rationale = "official FP8 weights with FP4 experts, 1M context"
+        equal = self._candidate(
+            model_repo="acme/DeepSeek-V4.1-Flash-NVFP4-1017", rationale=rationale
+        )
+        older = self._candidate(
+            model_repo="acme/DeepSeek-V4.1-Flash-1000", rationale=rationale
+        )
+        for candidate in (equal, older):
+            quality = score_candidate(candidate, arms=self.arms)
+            self.assertFalse(
+                {signal["code"] for signal in quality["signals"]} & EVIDENCE_SIGNALS,
+                quality,
+            )
+            verdict = screen_candidate(
+                candidate, arms=self.arms, items=[], quality=quality
+            )
+            self.assertTrue(verdict.accepted, verdict)
 
 
 class NewerCheckpointSweepTests(unittest.TestCase):

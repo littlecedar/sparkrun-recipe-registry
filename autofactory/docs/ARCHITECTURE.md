@@ -163,10 +163,10 @@ limit): over budget it keeps the newest 40 rows per list, keeps per-family/quant
 dropped rows, and names the omitted count in `census.summarised.marker`; a prompt still over the
 150,000-character stage budget is refused as `prompt_over_budget` rather than sent. Each
 candidate gets a deterministic `discovery_quality.score_candidate` score stored as
-`spec.quality`; >= 50 is refused `low_confidence`, and a same-family shipped match carrying an
-evidence/math/availability signal is refused `existing_better` unless the candidate's trailing
-4-digit checkpoint token is newer, which is refused `supersede_required`. Exact `(family, size,
-quant, runtime)` equality is `duplicate_variant` and cannot be overridden.
+`spec.quality`; >= 50 is refused `low_confidence`, a same-family shipped match carrying an
+evidence/math/availability signal is refused `existing_better`, and a candidate whose trailing
+4-digit checkpoint token is newer than that arm's is refused `supersede_required`. Exact
+`(family, size, quant, runtime)` equality is `duplicate_variant` and cannot be overridden.
 
 A candidate may supersede the live recipe it replaces (`spec.supersedes` = `recipe_path`,
 `served_model_name`, `why`). `discovery_screen.validate_supersede` checks the link when the card is

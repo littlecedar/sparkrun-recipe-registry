@@ -431,22 +431,23 @@ def screen_candidate(
             detail="score "
             f"{(quality or {}).get('score')} suppressed: {', '.join(sorted(signals))}",
         )
+    if family_arm is not None:
+        checkpoint = _checkpoint_token(candidate.get("model_repo")) or _checkpoint_token(name)
+        shipped_checkpoint = _checkpoint_token(family_arm.model)
+        if (
+            checkpoint is not None
+            and shipped_checkpoint is not None
+            and checkpoint > shipped_checkpoint
+        ):
+            return ScreenVerdict(
+                reason="supersede_required",
+                detail=(
+                    f"checkpoint {checkpoint} is newer than {family_arm.path}; "
+                    "an accepted supersedes link is required"
+                ),
+            )
     if signals & EVIDENCE_SIGNALS:
         if family_arm is not None:
-            checkpoint = _checkpoint_token(candidate.get("model_repo")) or _checkpoint_token(name)
-            shipped_checkpoint = _checkpoint_token(family_arm.model)
-            if (
-                checkpoint is not None
-                and shipped_checkpoint is not None
-                and checkpoint > shipped_checkpoint
-            ):
-                return ScreenVerdict(
-                    reason="supersede_required",
-                    detail=(
-                        f"checkpoint {checkpoint} is newer than {family_arm.path}; "
-                        "an accepted supersedes link is required"
-                    ),
-                )
             return ScreenVerdict(
                 reason="existing_better",
                 detail=(
