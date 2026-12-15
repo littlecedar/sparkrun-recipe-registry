@@ -2097,6 +2097,53 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual((fresh.stage, fresh.status), (Stage.BACKLOG, ItemStatus.BLOCKED))
         self.assertEqual(health.awaiting_without_owner_gate(self.db), [])
 
+    def _open_option_gate(self):
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Stuck PR escalation",
+            track=Track.SUPPORT,
+            stage=Stage.DONE,
+            status=ItemStatus.DONE,
+        )
+        gate = gates.open_gate(
+            self.db,
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "PR #41 is stuck",
+            details={
+                "support_class": "owner",
+                "boundary": "structural_change",
+                "decision_kind": "structural_change",
+                "question": "Approve, close, or leave open?",
+                "agent_options": ["approve", "reject-and-close", "reject-and-leave"],
+            },
+        )
+        return item, gate
+
+    def test_gate_decision_rejects_an_option_outside_agent_options(self) -> None:
+        _item, gate = self._open_option_gate()
+        code, raw = self._req(
+            "POST",
+            f"/api/gates/{gate.id}/approve",
+            {"actor": "operator", "option": "reject-everything"},
+        )
+        self.assertEqual(code, 400, raw)
+        self.assertIn("not one of", raw)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+    def test_gate_decision_stores_the_chosen_option(self) -> None:
+        _item, gate = self._open_option_gate()
+        code, raw = self._req(
+            "POST",
+            f"/api/gates/{gate.id}/reject",
+            {"actor": "operator", "option": "reject-and-leave", "note": "leave it"},
+        )
+        self.assertEqual(code, 200, raw)
+        resolved = self.db.get_gate(gate.id)
+        self.assertIs(resolved.status, GateStatus.REJECTED)
+        self.assertEqual(resolved.details["chosen_option"], "reject-and-leave")
+        self.assertEqual(resolved.decision_note, "leave it")
+
     def test_awaiting_without_owner_gate_reads_gates_in_one_scan(self) -> None:
         from autofactory import health
 

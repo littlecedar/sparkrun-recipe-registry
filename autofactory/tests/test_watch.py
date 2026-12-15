@@ -2403,6 +2403,7 @@ class RoleNoticeTests(unittest.TestCase):
                 "role_default_missing",
                 "stage_budgets_unconfigured",
                 "registry_freshness",
+                "pr_drain_stalled",
             },
         )
         self.assertTrue(INERT_DETECTORS <= set(WATCH_DETECTORS))

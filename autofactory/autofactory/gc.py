@@ -27,7 +27,12 @@ import time
 from typing import Any
 
 from autofactory.config import GcConfig
-from autofactory.db import FactoryDB, _signature_is_live, process_signature
+from autofactory.db import (
+    PR_TERMINAL_STATES,
+    FactoryDB,
+    _signature_is_live,
+    process_signature,
+)
 from autofactory.models import (
     RESOLVED_GATE_STATUSES,
     TERMINAL_STAGES,
@@ -56,6 +61,10 @@ before it removes anything.
 #: guard reads every other tracked file only. Without this exclusion a digested
 #: receipt could never be purged: its own digest line would block it.
 DIGEST_PATH_SUFFIX = "/RECEIPTS.md"
+
+# Branches the factory may reclaim; another session's ``agent/``/``fix/`` branch
+# is reclaimed only through its terminal PR record, never as an unrecorded tip.
+FACTORY_BRANCH_PREFIXES = ("autofactory/", "agent/", "fix/")
 
 CARD_RULE_PR = "pr-terminal"
 CARD_RULE_SHIPPED = "shipped-no-pr"
@@ -212,6 +221,8 @@ class SweepReport:
     cards_refused: list[dict[str, str]] = field(default_factory=list)
     receipts_digested: list[str] = field(default_factory=list)
     receipts_purged: list[str] = field(default_factory=list)
+    branches_pruned: list[dict[str, Any]] = field(default_factory=list)
+    branches_kept: list[dict[str, str]] = field(default_factory=list)
     orphans_reaped: list[str] = field(default_factory=list)
     receipts_kept: int = 0
     receipts_refused: list[dict[str, str]] = field(default_factory=list)
@@ -233,6 +244,7 @@ class SweepReport:
             "finished_at": utc_now_iso(),
             "dry_run": self.dry_run,
             "cards": {"dismissed": self.cards_dismissed, "refused": self.cards_refused},
+            "branches": {"pruned": self.branches_pruned, "kept": self.branches_kept},
             "receipts": {
                 "digested": self.receipts_digested,
                 "purged": self.receipts_purged,
@@ -711,7 +723,7 @@ def _default_legs(
     actor: str,
     reclaim: Callable[[bool], dict[str, Any]] | None = None,
 ) -> dict[str, Callable[[], None]]:
-    """The real sweep as four ordered legs; injected legs replace the whole set."""
+    """The real sweep as six ordered legs; injected legs replace the whole set."""
     state: dict[str, Any] = {"blocked": False, "due": []}
 
     def delete_leg() -> None:
@@ -795,12 +807,33 @@ def _default_legs(
             return
         report.reclaims = dict(reclaim(report.dry_run) or {})
 
+    def branches_leg() -> None:
+        if repo_dir is None:
+            _refuse(db, report, actor, "no repo_dir configured; branches untouched", {})
+            return
+        result = prune_terminal_branches(
+            db,
+            store=store,
+            repo_dir=repo_dir,
+            remote=remote,
+            base_branch=base_branch,
+            grace_s=cfg.branch_grace_s,
+            now=now,
+            dry_run=report.dry_run,
+            actor=actor,
+        )
+        report.branches_pruned.extend(result["pruned"])
+        report.branches_kept.extend(result["kept"])
+        for error in result["errors"]:
+            report.errors.append(f"branches: {error}")
+
     return {
         "delete": delete_leg,
         "cards": cards_leg,
         "receipts": receipts_leg,
         "digest": digest_leg,
         "reclaims": reclaim_leg,
+        "branches": branches_leg,
     }
 
 
@@ -1095,6 +1128,135 @@ def _delete_phase(
 # ---------------------------------------------------------------------------
 # Scheduled-task handler
 # ---------------------------------------------------------------------------
+
+
+def prune_terminal_branches(
+    db: FactoryDB,
+    *,
+    store: GcStore,
+    repo_dir: Path | None,
+    remote: str,
+    base_branch: str,
+    grace_s: float,
+    now: float,
+    dry_run: bool,
+    actor: str,
+) -> dict[str, Any]:
+    """Delete a branch only when its PR is terminal or it has no PR at all.
+
+    Never the base branch, never a branch a non-terminal item claims, never one
+    with a live record, and never the gc digest branch while its digest is
+    open. A fetch failure proves nothing and deletes nothing.
+    """
+    report: dict[str, Any] = {"pruned": [], "kept": [], "errors": []}
+    if repo_dir is None:
+        report["errors"].append("no repo_dir configured; branches untouched")
+        return report
+    fetch = _git(repo_dir, "fetch", "--prune", remote, check=False)
+    if fetch.returncode != 0:
+        report["errors"].append(
+            f"git fetch {remote} failed: {(fetch.stderr or fetch.stdout).strip()[:300]}"
+        )
+        return report
+    listing = _git(
+        repo_dir,
+        "for-each-ref",
+        "--format=%(refname:short)\t%(committerdate:unix)",
+        f"refs/remotes/{remote}",
+        check=False,
+    )
+    if listing.returncode != 0:
+        report["errors"].append("branch listing failed; nothing deleted")
+        return report
+    tips: dict[str, float] = {}
+    for line in listing.stdout.splitlines():
+        name, _, stamp = line.partition("\t")
+        short = name.strip()
+        short = short[len(f"{remote}/"):] if short.startswith(f"{remote}/") else short
+        if not short or short == "HEAD" or short == base_branch:
+            continue
+        try:
+            tips[short] = float(stamp.strip() or 0)
+        except ValueError:
+            tips[short] = 0.0
+    by_branch: dict[str, list[dict[str, Any]]] = {}
+    for row in db.list_pull_requests():
+        branch = str(row.get("head_branch") or "")
+        if branch:
+            by_branch.setdefault(branch, []).append(row)
+    claimed = {
+        item.pr_branch
+        for item in db.list_items()
+        if item.pr_branch and item.stage not in TERMINAL_STAGES
+    }
+    digest_open = store.open_digest() is not None
+    for branch in sorted(tips):
+        if branch == DIGEST_BRANCH and digest_open:
+            report["kept"].append({"branch": branch, "reason": "digest_open"})
+            continue
+        if branch in claimed:
+            report["kept"].append({"branch": branch, "reason": "item_claims_branch"})
+            continue
+        rows = by_branch.get(branch) or []
+        if any(str(row.get("state") or "") not in PR_TERMINAL_STATES for row in rows):
+            report["kept"].append({"branch": branch, "reason": "open_pr"})
+            continue
+        terminal = [row for row in rows if str(row.get("state") or "") in PR_TERMINAL_STATES]
+        candidate: dict[str, Any] | None = None
+        if terminal:
+            newest = max(terminal, key=lambda row: str(row.get("terminal_at") or ""))
+            ended = _epoch(newest.get("terminal_at"))
+            if ended is None or now - ended < grace_s:
+                report["kept"].append({"branch": branch, "reason": "grace"})
+                continue
+            candidate = {
+                "branch": branch,
+                "reason": "pr_terminal",
+                "number": int(newest.get("number") or 0),
+                "state": str(newest.get("state") or ""),
+                "terminal_at": str(newest.get("terminal_at") or ""),
+            }
+        elif not rows and branch.startswith(FACTORY_BRANCH_PREFIXES):
+            if now - tips[branch] < grace_s:
+                report["kept"].append({"branch": branch, "reason": "grace"})
+                continue
+            candidate = {"branch": branch, "reason": "no_pr", "tip": tips[branch]}
+        else:
+            report["kept"].append({"branch": branch, "reason": "no_terminal_record"})
+            continue
+        if dry_run:
+            report["pruned"].append({**candidate, "dry_run": True})
+            continue
+        deleted = _git(repo_dir, "push", remote, "--delete", branch, check=False)
+        if deleted.returncode != 0:
+            report["errors"].append(
+                f"{branch}: delete refused: {(deleted.stderr or deleted.stdout).strip()[:300]}"
+            )
+            continue
+        if candidate["reason"] == "pr_terminal":
+            db.append_event(
+                "pr",
+                str(candidate["number"]),
+                "pr.branch_pruned",
+                actor=actor,
+                payload={
+                    "number": candidate["number"],
+                    "branch": branch,
+                    "reason": "pr_terminal",
+                    "state": candidate["state"],
+                    "terminal_at": candidate["terminal_at"],
+                },
+            )
+        else:
+            db.append_event(
+                "branch",
+                branch,
+                "pr.branch_pruned",
+                actor=actor,
+                payload={"branch": branch, "reason": "no_pr", "tip": candidate["tip"]},
+            )
+        report["pruned"].append(candidate)
+    return report
 
 
 def run_gc_sweep(ctx: Any) -> Any:

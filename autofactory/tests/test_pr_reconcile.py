@@ -304,6 +304,27 @@ class ReconcileTests(unittest.TestCase):
         self.assertIn("#77", closed[0][1])
         self.assertEqual(self._row(report, 9)["action"], "close")
 
+    def test_classify_marks_an_escalated_pr_wait(self) -> None:
+        owner = _item(self.db, "owner-77", pr=77, branch="autofactory/item-77")
+        job = _job(
+            self.db,
+            77,
+            status="blocked",
+            reason="rebase onto the current base conflicted; paths: a.yaml",
+        )
+        spec = job.spec
+        self.db.update_item(
+            job.id,
+            actor="test",
+            spec={**spec, "merge": {**spec["merge"], "escalated": True}},
+        )
+        _repair(self.db, 77)
+        plan = classify_open_pull_requests(
+            self.db, views=[_view(77, owner.pr_branch)], lane_cap=1
+        )
+        row = plan["rows"][0]
+        self.assertEqual((row["action"], row["reason"]), ("wait", "escalated_to_owner"))
+
     def test_superseded_mutation_control_without_evidence_waits(self) -> None:
         view = _view(9, "autofactory/orphan-9")
         closed: list[int] = []

@@ -614,6 +614,11 @@ def build_parser() -> argparse.ArgumentParser:
         p_ga = g_sub.add_parser(gact, help=f"{gact.capitalize()} a gate")
         p_ga.add_argument("gate_id")
         p_ga.add_argument("--note", default="")
+        p_ga.add_argument(
+            "--option",
+            default="",
+            help="The gate's agent_options token this decision carries",
+        )
         p_ga.add_argument("--actor", default="operator")
 
     # autonomy
@@ -2343,10 +2348,13 @@ def main(argv: list[str] | None = None) -> int:
                     body={"dry_run": bool(args.dry_run), "actor": args.actor},
                 )
             else:
+                body = {"actor": args.actor, "note": args.note}
+                if getattr(args, "option", ""):
+                    body["option"] = args.option
                 data = client.request(
                     "POST",
                     f"/api/gates/{urllib.parse.quote(args.gate_id, safe='')}/{args.g_cmd}",
-                    body={"actor": args.actor, "note": args.note},
+                    body=body,
                 )
             _emit(data, as_json=args.as_json)
             return 0

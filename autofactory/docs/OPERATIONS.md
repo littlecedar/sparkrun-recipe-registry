@@ -598,8 +598,16 @@ gated on the dispatch pause: it deletes nothing live.
   `last_detail`, while the counts still report; the per-leg verdicts are in the report's `legs`
   block. The report lands in `<state_dir>/logs/gc/gc-latest.json`. `autofactory gc run --dry-run` computes every candidate and
   writes nothing (no event, branch, row or directory), which is the way to preview a sweep.
-- **Blast radius.** Irreversible: the purged receipt row and its artifact tree. Surviving: the digest
-  line, `receipt.recorded` and `gc.receipt_purged` events, the stage runs, the item row and the PR.
+- **Terminal branches are reclaimed.** The sweep's `branches` leg deletes a remote branch only
+  when its `pull_requests` record is `merged`/`closed` past `[gc].branch_grace_s` (default 24 h), or
+  when it is a factory-prefix branch (`autofactory/`, `agent/`, `fix/`) with no record at all and a
+  tip past the grace. Never `main`, never a branch with a live record, never one a non-terminal item
+  claims, and never `autofactory/gc-receipts` while a digest is open. Each delete writes
+  `pr.branch_pruned {branch, reason: pr_terminal|no_pr}`; a failed fetch lists nothing and deletes
+  nothing. `autofactory gc run --dry-run` lists the candidates without deleting.
+- **Blast radius.** Irreversible: the purged receipt row and its artifact tree, and a deleted
+  branch (recoverable only from a clone still holding the ref). Surviving: the digest line,
+  `receipt.recorded` and `gc.receipt_purged` events, the stage runs, the item row and the PR.
   Dismissal is fully reversible.
 
 ## 6d. Watch decisions

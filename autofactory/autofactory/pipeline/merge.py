@@ -51,7 +51,15 @@ from typing import Any, Callable
 
 from autofactory.config import FactoryConfig, RepairBatchConfig
 from autofactory.db import FactoryDB
-from autofactory.models import ConflictError, Item, ItemKind, ItemStatus, Stage
+from autofactory.models import (
+    ConflictError,
+    Item,
+    ItemKind,
+    ItemStatus,
+    Stage,
+    pr_slug,
+    utc_now_iso,
+)
 
 
 # Bounded waits: a PR whose checks never settle must block, not hang the daemon.
@@ -470,6 +478,7 @@ def _prepare(
                     fix_paths=paths,
                     fix_output=output,
                     batch=batch,
+                    base_sha=base_sha,
                 )
             head_for_checks = _git_out(tree, "rev-parse", "HEAD")
             _record_step(
@@ -2420,6 +2429,12 @@ def _adopt_into_batch(
     return ""
 
 
+def _conflict_signature(paths: list[str] | tuple[str, ...]) -> str:
+    """A stable digest of the conflicted paths, so a recurrence is recognisable."""
+    clean = sorted({str(path).strip() for path in paths if str(path).strip()})
+    return hashlib.sha1("\n".join(clean).encode("utf-8")).hexdigest() if clean else ""
+
+
 def _block(
     db: FactoryDB,
     item: Item,
@@ -2432,6 +2447,7 @@ def _block(
     fix_paths: list[str] | tuple[str, ...] = (),
     fix_output: str = "",
     batch: RepairBatchConfig | None = None,
+    base_sha: str = "",
 ) -> MergeOutcome:
     """Block the item with the exact reason; one maintenance item owns a technical fix."""
     fix_item_id = ""
@@ -2447,11 +2463,19 @@ def _block(
             reason=reason,
             batch=batch,
         )
+    # The repair bound reads this block's conflict against the previous one, so
+    # the job keeps both signatures and the first block's time.
+    previous = str(merge.get("conflict_signature") or "")
+    signature = _conflict_signature(fix_paths)
     merge = {
         **merge,
         "state": "blocked",
         "blocked_reason": reason[:1000],
         "fix_item_id": fix_item_id,
+        "base_sha": base_sha or str(merge.get("base_sha") or ""),
+        "previous_conflict_signature": previous,
+        "conflict_signature": signature or previous,
+        "first_blocked_at": str(merge.get("first_blocked_at") or utc_now_iso()),
     }
     spec = _merge_spec(item, merge)
     _record_step(db, item, actor=actor, step=step, status="blocked", detail=reason[:2000])
@@ -2464,6 +2488,8 @@ def _block(
         reason=reason[:300],
     )
     _record_state(db, item, merge, actor=actor)
+    if signature:
+        db.note_pr_conflict(str(merge.get("pr_url") or ""), signature)
     return MergeOutcome(
         ok=True, item=item, detail=reason[:2000],
         error_class="merge_blocked", exec_status="blocked",
@@ -2539,6 +2565,9 @@ def _ensure_fix_item(
     fix_id = f"item-merge-fix-pr-{pr_number}"
     held = db.get_item(fix_id)
     if held is not None and held.stage is not Stage.RETIRED and not force_new:
+        # The repair bound compares the live head with the head this block saw;
+        # a reused card must carry the latest block's head, not the first one's.
+        _refresh_fix_head(db, held, merge, actor=actor)
         return held.id
     if held is not None:
         # An operator retired the old repair card, or a batch member was
@@ -2582,7 +2611,35 @@ def _ensure_fix_item(
         },
         actor=actor,
     )
+    repo, number = _pr_key(str(merge.get("pr_url") or item.pr_url or ""))
+    if repo and number:
+        db.bump_pr_repair(repo, number)
     return fix.id
+
+
+def _pr_key(pr_url: str) -> tuple[str, int]:
+    """``(repo, number)`` for the record key; ``("", 0)`` when the URL is unusable."""
+    return (pr_slug(pr_url), _pr_number_from_url(pr_url))
+
+
+def _refresh_fix_head(
+    db: FactoryDB, fix: Item, merge: dict[str, Any], *, actor: str
+) -> None:
+    """Point a reused repair card at the head the latest block saw."""
+    head = str(merge.get("head_sha") or "")
+    spec = dict(fix.spec) if isinstance(fix.spec, dict) else {}
+    current = spec.get("merge_fix") if isinstance(spec.get("merge_fix"), dict) else {}
+    if not head or str(current.get("head_sha") or "") == head:
+        return
+    try:
+        db.update_item(
+            fix.id,
+            expected_version=fix.version,
+            actor=actor,
+            spec={**spec, "merge_fix": {**current, "head_sha": head}},
+        )
+    except ConflictError:
+        pass
 
 
 def _merge_state(item: Item) -> dict[str, Any]:

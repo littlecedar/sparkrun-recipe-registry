@@ -255,6 +255,7 @@ ms	tests	kind	unit
 1029	1	class	tests.test_gc.ShippedRetentionTests
 2279	4	class	tests.test_gc.TaskIntegrationTests
 1575	3	class	tests.test_gc.WindowTests
+789	6	module	tests.test_gc_branch_prune
 100	1	module	tests.test_graph_visualization
 877	7	module	tests.test_health_cache
 7080	18	module	tests.test_intake
@@ -286,6 +287,7 @@ ms	tests	kind	unit
 4336	10	class	tests.test_pr_auto_merge.RetryTests
 1420	3	class	tests.test_pr_auto_merge.SchedulerPassTests
 254	7	module	tests.test_pr_ownership
+301	11	module	tests.test_pr_drain_bound
 10241	28	module	tests.test_pr_reconcile
 1000	2	class	tests.test_pr_reconcile.DispatchGuardTests
 1405	3	class	tests.test_pr_reconcile.HeldCardReconcileTests
@@ -358,5 +360,6 @@ ms	tests	kind	unit
 1931	5	class	tests.test_webdjango.SseParityTests
 3052	4	class	tests.test_webdjango.WebdjangoAdminTests
 53008	112	class	tests.test_webdjango.WebdjangoBoardTests
+265	3	module	tests.test_watch_pr_drain
 2071	14	module	tests.test_workspace
 249	4	module	tests.test_worktree_health

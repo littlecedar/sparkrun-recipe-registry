@@ -531,8 +531,26 @@ board's own Retry path (`request_pr_merge`) only when the owning item is still e
 job's repair card reached a terminal state after the job blocked, the live PR is open and
 GitHub-mergeable, the head moved past the repair card's record with every check green, and at most
 two auto-retries were spent (`pr.auto_merge_retried` with the repair and both timestamps). Every
-other case skips with a deduplicated reason. `autofactory pr reconcile` prints the read-only
-queue/repair/close/wait plan; `--apply` runs it. `GET /api/gates/autonomy` reports `"pr_merge"`
+other case skips with a deduplicated reason. A blocked job whose conflict keeps coming back stops
+looping: `_pr_repair_exhausted` proves one of four conditions — C1 the same conflicted-path
+signature returned after a repair ran since the first block, C2 two failed runs on the repair card
+(`validation_failed`/`hygiene_error`), C3 the retry bound is spent with the live head still the
+card's recorded head, C4 the card is terminal and the live head still the job's — and
+`_escalate_exhausted_pr` opens one owner `failure_triage` gate (`boundary`/`decision_kind`
+`structural_change`, `details.conflict` carrying paths, excerpt, both signatures, base/head shas,
+retry and repair counts, failed runs and `first_blocked_at`). The job keeps `merge.escalated` so
+the retry pass skips `retry_escalated` and classification reports `escalated_to_owner`;
+`_apply_pr_escalations` applies exactly one chosen option from the decide route's `option` field
+(validated against `details.agent_options`): `approve` re-arms once with the note and one retry
+slot, `reject-and-close` closes the PR with the conflict evidence and records
+`closed_reason=owner_declined`, `reject-and-leave` leaves it open, records `owner_declined_open`
+and stops retrying. Absent an option, APPROVED means `approve` and REJECTED means
+`reject-and-close`; a pending escalation is voided when the PR goes terminal, and a gate on a done
+card decides the question without moving the card. Every PR also has one `pull_requests` record
+(schema 34) written at publish and followed each pass; orphan factory branches are adopted into a
+done `item-pr-<N>` card, and the watch's `pr_drain_stalled` finding reports a `factory=1` record
+the pass has not observed for `[watch].pr_stale_s` (6 h) without repairing it. `autofactory pr
+reconcile` prints the read-only queue/repair/close/wait plan; `--apply` runs it. `GET /api/gates/autonomy` reports `"pr_merge"`
 and a POST `{"gate_type": "pr_merge", "auto_approve": bool}` flips it.
 
 #### Deploy-pending fence (`deploy.py`, `scheduled.py`, `deploycheck.py`)

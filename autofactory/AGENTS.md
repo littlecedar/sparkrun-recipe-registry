@@ -173,7 +173,23 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   holds it. A blocked job is re-armed through the board's Retry path only when the owning item is
   still eligible, its repair card reached a terminal state after the job blocked, the PR is open
   and GitHub-mergeable, the head moved past the repair card's record with every check green, and
-  at most two auto-retries were spent (`pr.auto_merge_retried`). `autofactory pr reconcile` is the
+  at most two auto-retries were spent (`pr.auto_merge_retried`). A blocked job whose conflict keeps
+  coming back escalates instead of looping: any of C1 (the same conflicted-path signature after a
+  repair ran), C2 (two failed runs on the repair card with `validation_failed`/`hygiene_error`),
+  C3 (the two-retry bound spent with the head still the card's recorded one) or C4 (terminal card,
+  head equal to the job's) opens one owner `failure_triage` gate with `boundary=structural_change`
+  and `details.conflict`, and the job stays `escalated` (`retry_escalated`, `escalated_to_owner`)
+  until the owner picks `approve` (one more repair with the note, one retry slot), `reject-and-close`
+  (close with the conflict evidence, `closed_reason=owner_declined`) or `reject-and-leave` (stay
+  open, stop retrying, `owner_declined_open`). The choice travels in the decide route's `option`
+  field (CLI `--option`), validated against `details.agent_options`. Every published PR also has one
+  `pull_requests` row (schema 34): publish sites write it, the pass follows each open view's state
+  (`open`/`conflicted`/`green`, sticky `merged`/`closed` with `terminal_at`), and adopts every
+  orphan `autofactory/<id>` branch into a done `item-pr-<N>` card so no PR is permanently unowned;
+  `agent/*`/`fix/*` are recorded `factory=0`. A fresh workspace branch starts at
+  `refs/remotes/origin/<base>` and `commit_and_push` rebases before pushing, aborting with
+  `base_sync_conflict: <paths>` (classified `rebase_conflict`) rather than opening a born-conflicted
+  PR. `autofactory pr reconcile` is the
   read-only dry run (queue/repair/close/wait + reason per PR); `--apply` executes it. Technical and
   delegated gates, `unknown_exception`, deferred owner gates and discovery candidates are never
   touched; a non-re-pin discovery candidate still needs the operator's accept/reject, and

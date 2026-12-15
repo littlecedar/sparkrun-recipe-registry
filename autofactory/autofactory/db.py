@@ -4048,6 +4048,55 @@ class FactoryDB:
             ).fetchone()
         return int(row["repair_attempts"]) if row is not None else 0
 
+    def update_pull_request(
+        self,
+        repo: str,
+        number: int,
+        *,
+        conflict_signature: str = "",
+        escalation_gate_id: str = "",
+        closed_reason: str = "",
+    ) -> dict[str, Any] | None:
+        """Update the record's block/escalation bookkeeping; absent rows are untouched.
+
+        Only the fields the caller names are written, so a block never clears an
+        escalation and a decision never clears the last conflict signature.
+        """
+        assignments: list[str] = []
+        params: list[Any] = []
+        for column, value in (
+            ("conflict_signature", conflict_signature),
+            ("escalation_gate_id", escalation_gate_id),
+            ("closed_reason", closed_reason),
+        ):
+            if value:
+                assignments.append(f"{column} = ?")
+                params.append(str(value)[:1000])
+        if not assignments:
+            return self.pull_request(repo, number)
+        params.extend([str(repo), int(number)])
+        with self.transaction() as conn:
+            conn.execute(
+                f"UPDATE pull_requests SET {', '.join(assignments)} "
+                "WHERE repo = ? AND number = ?",
+                params,
+            )
+            row = conn.execute(
+                "SELECT * FROM pull_requests WHERE repo = ? AND number = ?",
+                (str(repo), int(number)),
+            ).fetchone()
+        return None if row is None else dict(row)
+
+    def note_pr_conflict(self, pr_url: str, signature: str) -> dict[str, Any] | None:
+        """Keep the last conflict signature on a published PR's record."""
+        repo = pr_slug(pr_url)
+        number = _pull_request_number(pr_url)
+        if not repo or number is None or not signature:
+            return None
+        return self.update_pull_request(
+            repo, number, conflict_signature=str(signature)
+        )
+
     def list_pull_requests(
         self, *, repo: str = "", state: str | None = None
     ) -> list[dict[str, Any]]:
@@ -6256,6 +6305,14 @@ class FactoryDB:
                 raise ConflictError(
                     f"gate {gate_id!r} is already resolved ({current.status.value})"
                 )
+            item_row = conn.execute(
+                "SELECT stage FROM items WHERE id = ?", (current.item_id,)
+            ).fetchone()
+            if item_row is not None and str(item_row["stage"]) in {"done", "retired"}:
+                # A gate on a finished card decides the question, never the card:
+                # the terminal stage has no legal move to requeue or retire it.
+                next_item_stage = None
+                next_item_status = None
 
             now = utc_now_iso()
             cur = conn.execute(

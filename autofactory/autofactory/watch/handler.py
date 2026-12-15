@@ -51,12 +51,15 @@ RUN_WINDOW_S = 6 * 3600.0
 # call, and no resolver pair. They stay informational or a standing warning.
 # ``registry_freshness`` is inert too: its repair is the registry_sync row, a
 # re-pin, or the generic Run-now endpoint — never a resolver turn.
+# ``pr_drain_stalled`` is report-only by design: it proves the pass is blind,
+# and the fix is the pass itself, not a decision turn.
 INERT_DETECTORS = frozenset(
     {
         "role_default_fallback",
         "role_default_missing",
         "stage_budgets_unconfigured",
         "registry_freshness",
+        "pr_drain_stalled",
     }
 )
 
@@ -389,8 +392,10 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
         "gaps": [gap.to_dict() for gap in db.list_gaps()],
         "gap_audit_log": [entry.to_dict() for entry in db.list_gap_audit_log()],
         "thresholds": {
-            "gap_drain_alert_s": float(getattr(watch_cfg, "gap_drain_alert_s", 21600.0))
+            "gap_drain_alert_s": float(getattr(watch_cfg, "gap_drain_alert_s", 21600.0)),
+            "pr_stale_s": float(getattr(watch_cfg, "pr_stale_s", 21600.0)),
         },
+        "pull_requests": db.list_pull_requests(),
         "scheduled": [task.to_dict() for task in db.list_scheduled_tasks()],
         "nodes": [node.to_dict() for node in nodes],
         "scheduler": _scheduler_state(Path(ctx.state_dir)),

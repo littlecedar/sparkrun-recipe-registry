@@ -32,6 +32,10 @@ LOOP_DEFECT_STATUSES = frozenset(
 DEPLOY_DRIFT_S = 30 * 60.0
 DEPLOY_DRAIN_BOUND_S = 30 * 60.0
 AGED_GATE_S = 24 * 3600.0
+# A factory PR record the reconcile pass has not observed for this long means
+# the pass stopped seeing it: gh unreachable, pr_merge off, or the daemon down.
+PR_STALE_S = 6 * 3600.0
+PR_RECORD_TERMINAL = frozenset({"merged", "closed"})
 # A teardown that leaves survivors is expected to settle within the normal stop
 # window (sparkrun stop 120 s + bounded reap); past it the node is held blind.
 DIRTY_TEARDOWN_GRACE_S = 300.0
@@ -739,6 +743,56 @@ def shared_checkout_off_main(snapshot: dict[str, Any]) -> list[Finding]:
             evidence,
         )
     ]
+
+
+def pr_drain_stalled(snapshot: dict[str, Any]) -> list[Finding]:
+    """A factory PR record the reconcile pass stopped observing; report only.
+
+    The record's ``last_checked_at`` is the pass's heartbeat for that PR, not
+    the PR's age: a stale stamp means the drain is blind, so the PR would rot
+    silently. Never repairs; the operator sees one finding per PR.
+    """
+    rows = snapshot.get("pull_requests")
+    if not isinstance(rows, list):
+        return []
+    thresholds = (
+        snapshot.get("thresholds") if isinstance(snapshot.get("thresholds"), dict) else {}
+    )
+    stale_s = float(thresholds.get("pr_stale_s") or PR_STALE_S)
+    now = float(snapshot.get("now") or 0.0)
+    out: list[Finding] = []
+    for row in rows:
+        if not isinstance(row, dict) or int(row.get("factory") or 0) != 1:
+            continue
+        state = str(row.get("state") or "")
+        if state in PR_RECORD_TERMINAL:
+            continue
+        checked = _epoch(row.get("last_checked_at"))
+        age = max(0.0, now - checked)
+        if checked <= 0 or age <= stale_s:
+            continue
+        number = int(row.get("number") or 0)
+        branch = str(row.get("head_branch") or "")
+        out.append(
+            Finding(
+                "pr_drain_stalled",
+                "warn",
+                f"pr_drain_stalled:{number}",
+                f"{branch}|{state}|{row.get('last_checked_at')}",
+                {
+                    "pr_number": number,
+                    "branch": branch,
+                    "state": state,
+                    "last_checked_at": str(row.get("last_checked_at") or ""),
+                    "age_s": int(age),
+                    "reason": (
+                        "the reconcile pass has not observed this PR within "
+                        f"{int(stale_s)} s; the drain is blind to it"
+                    ),
+                },
+            )
+        )
+    return out
 
 
 def registry_freshness(snapshot: dict[str, Any]) -> list[Finding]:
@@ -1655,6 +1709,7 @@ DETECTORS = (
     capacity,
     shared_checkout_off_main,
     registry_freshness,
+    pr_drain_stalled,
     flaky_gate,
     log_run_fatal,
     log_signature_recurring,

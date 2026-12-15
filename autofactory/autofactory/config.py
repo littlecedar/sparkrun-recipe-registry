@@ -105,6 +105,7 @@ _WATCH_KEYS = frozenset(
         "absence_grace_s",
         "decisions",
         "gap_drain_alert_s",
+        "pr_stale_s",
     }
 )
 _WATCH_DECISION_KEYS = frozenset({"timeout_s", "budget_usd", "pass_budget_usd"})
@@ -123,6 +124,7 @@ _GC_KEYS = frozenset(
         "receipt_grace_s",
         "shipped_card_grace_s",
         "reclaim_grace_hours",
+        "branch_grace_s",
         "dry_run",
     }
 )
@@ -500,6 +502,9 @@ class GcConfig:
     shipped_card_grace_s: float = 10800.0
     # A superseded image/weight stays put this long after the re-pin ships.
     reclaim_grace_hours: float = 24.0
+    # A branch outlives its PR by this long before the sweep may delete it, so
+    # post-merge readers keep their ref for a day.
+    branch_grace_s: float = 86400.0
     dry_run: bool = False
 
 
@@ -538,6 +543,9 @@ class WatchConfig:
     # A gap closing while a loaned job drains is informational; only past this
     # generous bound (six hours) does the drain become a warning.
     gap_drain_alert_s: float = 21600.0
+    # A factory PR record the reconcile pass has not looked at for this long
+    # means the pass stopped seeing it (gh down, pr_merge off, daemon down).
+    pr_stale_s: float = 21600.0
 
 
 @dataclass(frozen=True)
@@ -1335,6 +1343,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         shipped_card_grace_s=_optional_float(
             gc_tbl, "shipped_card_grace_s", 10800.0, "gc", min_value=0.0
         ),
+        branch_grace_s=_optional_float(
+            gc_tbl, "branch_grace_s", 86400.0, "gc", min_value=0.0
+        ),
         reclaim_grace_hours=_optional_float(
             gc_tbl, "reclaim_grace_hours", 24.0, "gc", min_value=0.0
         ),
@@ -1382,6 +1393,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         decisions=watch_decisions,
         gap_drain_alert_s=_optional_float(
             watch_tbl, "gap_drain_alert_s", 21600.0, "watch", min_value=1.0
+        ),
+        pr_stale_s=_optional_float(
+            watch_tbl, "pr_stale_s", 21600.0, "watch", min_value=1.0
         ),
     )
 
