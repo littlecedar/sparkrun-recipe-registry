@@ -249,7 +249,7 @@ class PerfMissingAssetRequeueTests(unittest.TestCase):
                 make_test_fleet_config(),
                 lease_manager,
                 executor,
-                mock.Mock(),
+                FakeSSHTransport(make_test_fleet_config()),
                 item,
                 repo_dir=root,
                 receipts_root=root / "receipts",

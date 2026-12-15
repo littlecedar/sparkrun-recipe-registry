@@ -1108,7 +1108,7 @@ one when its size changed.
   `test_dagr_board.py` drive `web/static/graph.js` and `board-dagr.js` through system `node` (skipped
   when absent).
 - `test_e2e.py` is the only end-to-end test (all five stages with real DB/leases/API, fake SSH,
-  stubbed executor). `pipeline/perf.py` has no dedicated unit test — it is exercised only there, so
-  changes to it need an e2e run or a new focused test.
+  stubbed executor). `pipeline/perf.py` is exercised end to end there; its pool gate has focused
+  tests in `test_perf.py`, so a change to that gate needs both modules.
 - A change is done when the full suite passes from `autofactory/`; no CI or linter will catch it for
   you.

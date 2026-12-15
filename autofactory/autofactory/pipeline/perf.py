@@ -1,9 +1,11 @@
 """Stage 4: Performance Assessment — 100% deterministic Python orchestration (zero LLM).
 
-Acquires an atomic multi-rank fleet lease, stages and boots the arm via
-:class:`ArmExecutor`, runs lane-appropriate benchmarks while healthy, verifies
-clean all-rank teardown before releasing the lease, evaluates field-based
-receipt predicates, and advances measured arms to ``inclusion_assessment``.
+Refuses before a lease or a boot when the pool is over cap or the warden's head
+sentinel is present, then acquires an atomic multi-rank fleet lease, stages and
+boots the arm via :class:`ArmExecutor`, runs lane-appropriate benchmarks while
+healthy, verifies clean all-rank teardown before releasing the lease, evaluates
+field-based receipt predicates, and advances measured arms to
+``inclusion_assessment``.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from autofactory.benchmarks.receipts import (
 )
 from autofactory.benchmarks.throughput import measured_decode_tps, run_throughput_benchmark
 from autofactory.config import FleetConfig, NodeConfig
-from autofactory import gates, repin, security
+from autofactory import gates, repin, security, storage
 from autofactory.db import FactoryDB
 from autofactory.executor import (
     ArmExecutor,
@@ -242,6 +244,17 @@ def _default_benchmark_runner(
 
 
 
+def _storage_refused_result(item: Item, reason: str, detail: str) -> PerfStageResult:
+    """A pool refusal is a clean stage failure, never a crash or an open gate."""
+    return PerfStageResult(
+        ok=False,
+        item=item,
+        error=f"storage-refused: {reason}",
+        detail=detail,
+        exec_status="storage_refused",
+    )
+
+
 def run_perf_stage(
     db: FactoryDB,
     fleet_config: FleetConfig,
@@ -287,6 +300,42 @@ def run_perf_stage(
             item=item,
             error="missing recipe_path",
             detail="Performance Assessment missing recipe_path",
+        )
+
+    # Every leg of this stage boots a container, so the pool cap gates the stage
+    # here: once, before a lease is acquired or a boot is launched. A refusal is
+    # an environment condition (the failure classifier names it `storage_pool`),
+    # never a card-level gate.
+    try:
+        policy = storage.load_policy(repo_dir)
+    except storage.PolicyError as exc:
+        return _storage_refused_result(item, "policy-invalid", str(exc))
+    sentinel = storage.read_sentinel(transport, policy)
+    if sentinel is not None:
+        measured = sentinel.get("measured_used")
+        since = str(sentinel.get("since") or "").strip()
+        return _storage_refused_result(
+            item,
+            "storage-blocked",
+            f"the head sentinel {policy.sentinel} is present"
+            + (f" since {since}" if since else "")
+            + (f" at {measured} bytes" if isinstance(measured, int) else "")
+            + f" (cap {policy.cap_bytes}, target {policy.target_bytes}); {storage.FREEING}",
+        )
+    used = storage.measure(transport, policy.mount)
+    if used is None:
+        return _storage_refused_result(
+            item,
+            "unmeasurable",
+            f"df -B1 --output=used {policy.mount} could not be read on the head; "
+            + storage.FREEING,
+        )
+    if used > policy.target_bytes:
+        return _storage_refused_result(
+            item,
+            "over-budget",
+            f"pool used {used} bytes against a target of {policy.target_bytes} "
+            f"(cap {policy.cap_bytes} - buffer {policy.buffer_bytes}); {storage.FREEING}",
         )
 
     effective_repo = Path(str(item.spec.get("workspace_path") or repo_dir))
