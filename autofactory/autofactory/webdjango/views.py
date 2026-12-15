@@ -2549,6 +2549,22 @@ def _render_pull_requests(request, *, status: int = 200, api_error: str = ""):
     )
 
 
+def _days_since(now: str, then: str) -> int | None:
+    """Whole days from ``then`` to ``now``; None when either side is unusable."""
+    if not now or not then:
+        return None
+    try:
+        end = datetime.fromisoformat(now.replace("Z", "+00:00"))
+        start = datetime.fromisoformat(then.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    return max(0, (end - start).days)
+
+
 def _render_lanes(request, *, api_error: str = ""):
     payload: dict[str, Any] = {}
     if not api_error:
@@ -2556,24 +2572,91 @@ def _render_lanes(request, *, api_error: str = ""):
             payload = _call("GET", "/api/lanes/arms")
         except BoardAPIError as exc:
             api_error = str(exc.detail)
+    now = str(payload.get("now") or "")
     lanes = payload.get("lanes") or []
+    arms = payload.get("arms") or []
+    # One table holds both kinds of row, so an arm row is placed under its lane
+    # row and a lane row's last activity is the newest receipt among its arms.
+    newest: dict[str, str] = {}
+    by_lane: dict[str, list[dict[str, Any]]] = {}
+    for arm in arms:
+        name = str(arm.get("lane") or "")
+        by_lane.setdefault(name, []).append(arm)
+        at = str(arm.get("last_receipt") or "")
+        if at > newest.get(name, ""):
+            newest[name] = at
+
+    def arm_row(arm: dict[str, Any]) -> dict[str, Any]:
+        activity = str(arm.get("last_receipt") or "")
+        return {
+            "kind": "arm",
+            "lane": str(arm.get("lane") or ""),
+            "target": str(arm.get("path") or ""),
+            "verdict": str(arm.get("verdict") or ""),
+            "activity": activity,
+            "age_days": _days_since(now, activity),
+            "gb": arm.get("model_gb"),
+            "score": arm.get("score"),
+            "detail": str(arm.get("family") or ""),
+            "hold": bool(arm.get("hold")),
+            "selected": bool(arm.get("selected")),
+            "batch_id": str(arm.get("batch_id") or ""),
+            "selectable": not (arm.get("hold") and not arm.get("selected")),
+            "summary": "",
+            "whole": False,
+            "partial": False,
+        }
+
+    rows: list[dict[str, Any]] = []
     for lane in lanes:
-        lane["retires_count"] = len(lane.get("retires") or ())
-        lane["skipped_count"] = len(lane.get("skipped") or ())
-        # A lane-level hold blocks the move; a lane with nothing eligible (a
-        # one-arm lane whose arm is held) has no move to offer.
-        lane["selectable"] = bool(lane.get("whole") or lane.get("partial")) and not lane.get("hold")
-        lane["summary"] = (
-            f"{lane['retires_count']} of {lane['arms']} arms, "
-            f"{lane['skipped_count']} held/skipped"
+        name = str(lane.get("lane") or "")
+        retires = len(lane.get("retires") or ())
+        skipped = len(lane.get("skipped") or ())
+        hold = bool(lane.get("hold"))
+        activity = newest.get(name, "")
+        rows.append(
+            {
+                "kind": "lane",
+                "lane": name,
+                "target": name,
+                "verdict": "",
+                "activity": activity,
+                "age_days": _days_since(now, activity),
+                "gb": lane.get("reclaimable_gb"),
+                "score": lane.get("score"),
+                "detail": (
+                    f"{int(lane.get('arms') or 0)} "
+                    f"{'arm' if int(lane.get('arms') or 0) == 1 else 'arms'}, "
+                    f"{int(lane.get('scored') or 0)} scored · {retires} retire · "
+                    f"{skipped} held/skipped"
+                ),
+                "hold": hold,
+                "selected": bool(lane.get("selected")),
+                "batch_id": str(lane.get("batch_id") or ""),
+                # A lane-level hold blocks the move; a lane with nothing eligible
+                # (a one-arm lane whose arm is held) has no move to offer.
+                "selectable": bool(lane.get("whole") or lane.get("partial")) and not hold,
+                "summary": f"{retires} of {int(lane.get('arms') or 0)} arms, {skipped} held/skipped",
+                "whole": bool(lane.get("whole")),
+                "partial": bool(lane.get("partial")),
+            }
         )
+        rows.extend(arm_row(arm) for arm in by_lane.pop(name, []))
+    for leftover in by_lane.values():
+        rows.extend(arm_row(arm) for arm in leftover)
+    for row in rows:
+        row["status"] = "2" if row["hold"] else ("1" if row["selected"] else "0")
+        row["search"] = " ".join(
+            [row["lane"], row["target"], row["verdict"]]
+            + (["held"] if row["hold"] else [])
+            + (["selected"] if row["selected"] else [])
+        ).lower()
     return _render(
         request,
         "lanes.html",
         "lanes",
         api_error=api_error,
-        lane_rows=lanes,
-        arm_rows=payload.get("arms") or [],
+        rows=rows,
     )
 
 

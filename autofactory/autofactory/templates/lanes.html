@@ -6,77 +6,134 @@
 </div>
 {% if api_error %}<p class="status-err" role="alert">{{ api_error }}</p>{% endif %}
 
-<section class="gate-section" aria-labelledby="lanes-heading">
-  <h3 id="lanes-heading">Lanes</h3>
-  <p class="meta">Retires is what a whole-lane move would take; skipped is what it leaves held. GB is the reclaimable model size of the retiring arms only.</p>
-  <table class="limits-table">
-    <thead><tr><th>Lane</th><th>Arms</th><th>Score</th><th>Retires</th><th>Skipped</th><th>GB</th><th>Move</th></tr></thead>
-    <tbody>
-      {% for lane in lane_rows %}
-      <tr>
-        <td>{{ lane.lane }}{% if lane.hold %} <span class="badge warn">held</span>{% endif %}</td>
-        <td>{{ lane.arms }} ({{ lane.scored }} scored)</td>
-        <td>{{ lane.score|floatformat:1 }}</td>
-        <td>{{ lane.retires_count }}</td>
-        <td>{{ lane.skipped_count }}</td>
-        <td>{{ lane.reclaimable_gb|floatformat:1 }}</td>
-        <td>
-          <button type="button" data-retirement="select" data-kind="lane" data-target="{{ lane.lane }}" data-selected="{{ lane.selected|yesno:'1,0' }}"{% if lane.hold or not lane.selectable %} disabled{% endif %}>{% if lane.selected %}deselect{% else %}select{% endif %}</button>
-          <button type="button" data-retirement="hold" data-kind="lane" data-target="{{ lane.lane }}" data-hold="{{ lane.hold|yesno:'1,0' }}">{% if lane.hold %}release{% else %}hold{% endif %}</button>
-          {% if lane.selected %}<span class="badge ok">{{ lane.summary }}</span>{% endif %}
-          {% if lane.whole %}<span class="badge">whole</span>{% elif lane.partial %}<span class="badge">partial</span>{% endif %}
-        </td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="7" class="meta">No recipes are ranked.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+<section class="gate-section" aria-labelledby="lanes-help-heading">
+  <h3 id="lanes-help-heading">What the buttons do</h3>
+  <ul class="meta">
+    <li><strong>select</strong> (lane) — adds every arm this lane would retire to the current retirement batch; the browser asks for a note, which a lane move requires. The button then reads <strong>deselect</strong> and removes the lane from the batch. Disabled while the lane is held or has nothing eligible to retire.</li>
+    <li><strong>select</strong> (arm) — adds the arm to the current retirement batch, starting one when none is open; <strong>deselect</strong> removes it. Disabled while the arm is held.</li>
+    <li><strong>hold</strong> — vetoes the lane or arm: a held arm is skipped by every retirement move and a held lane is skipped whole. The button then reads <strong>release</strong>, which lifts the veto. A selection survives a hold.</li>
+    <li>Every button posts to the board API and reloads this page. Repeated selections accumulate in one batch, and a batch becomes one retirement pull request; no button here moves or deletes a file.</li>
+  </ul>
 </section>
 
-<section class="gate-section" aria-labelledby="arms-heading">
-  <h3 id="arms-heading">Arms</h3>
-  <p class="meta">Score is the retirement rank; last receipt is the newest recorded observation behind it. A held arm stays listed until released.</p>
-  <table class="limits-table">
-    <thead><tr><th>Arm</th><th>Lane</th><th>Score</th><th>Last receipt</th><th>Verdict</th><th>Model GB</th><th>Family</th><th>Select</th><th>Hold</th></tr></thead>
-    <tbody>
-      {% for arm in arm_rows %}
+<section class="gate-section" aria-labelledby="lanes-heading">
+  <h3 id="lanes-heading">Ranked rows</h3>
+  <p class="meta">Click a column header (or focus it and press Enter) to sort; type in the filter to narrow by lane, arm or verdict.</p>
+  <div class="filter-bar">
+    <label for="retirement-filter">Filter</label>
+    <input id="retirement-filter" type="search" placeholder="lane, arm or verdict" aria-controls="retirement-table" />
+  </div>
+  <table class="limits-table" id="retirement-table">
+    <thead>
       <tr>
-        <td>{{ arm.path }}</td>
-        <td>{{ arm.lane }}</td>
-        <td>{% if arm.score is not None %}{{ arm.score|floatformat:1 }}{% else %}—{% endif %}</td>
-        <td>{{ arm.last_receipt|default:"—" }}</td>
-        <td>{{ arm.verdict }}</td>
-        <td>{% if arm.model_gb is not None %}{{ arm.model_gb|floatformat:1 }}{% else %}—{% endif %}</td>
-        <td>{{ arm.family|default:"—" }}</td>
-        <td>
-          <button type="button" data-retirement="select" data-kind="arm" data-target="{{ arm.path }}" data-selected="{{ arm.selected|yesno:'1,0' }}"{% if arm.hold and not arm.selected %} disabled{% endif %}>{% if arm.selected %}deselect{% else %}select{% endif %}</button>
-          {% if arm.selected %}<span class="badge ok">{{ arm.batch_id }}</span>{% endif %}
+        <th data-sort-key="lane" aria-sort="none">Lane</th>
+        <th data-sort-key="target" aria-sort="none">Arm</th>
+        <th data-sort-key="status" aria-sort="none">Status</th>
+        <th data-sort-key="verdict" aria-sort="none">Verdict</th>
+        <th data-sort-key="age" aria-sort="none">Age</th>
+        <th data-sort-key="gb" aria-sort="none">GB</th>
+        <th data-sort-key="activity" aria-sort="none">Last activity</th>
+        <th data-sort-key="score" aria-sort="none">Score</th>
+        <th data-sort-key="detail" aria-sort="none">Detail</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr class="retirement-row" data-search="{{ row.search }}">
+        <td data-sort="{{ row.lane }}">{% if row.kind == "lane" %}<strong>{{ row.lane }}</strong>{% else %}{{ row.lane }}{% endif %}</td>
+        <td data-sort="{{ row.target }}">{% if row.kind == "lane" %}—{% else %}{{ row.target }}{% endif %}</td>
+        <td data-sort="{{ row.status }}">
+          {% if row.hold %}<span class="badge warn">held</span>{% endif %}
+          {% if row.selected %}{% if row.kind == "lane" %}<span class="badge ok">selected: {{ row.summary }}</span>{% else %}<span class="badge ok">selected {{ row.batch_id }}</span>{% endif %}{% endif %}
+          {% if row.whole %}<span class="badge">whole</span>{% elif row.partial %}<span class="badge">partial</span>{% endif %}
         </td>
+        <td data-sort="{{ row.verdict }}">{{ row.verdict|default:"—" }}</td>
+        <td data-sort="{{ row.age_days|default_if_none:'' }}">{% if row.age_days is not None %}{{ row.age_days }} d{% else %}—{% endif %}</td>
+        <td data-sort="{{ row.gb|default_if_none:'' }}">{% if row.gb is not None %}{{ row.gb|floatformat:1 }}{% else %}—{% endif %}</td>
+        <td data-sort="{{ row.activity }}">{{ row.activity|default:"—" }}</td>
+        <td data-sort="{{ row.score|default_if_none:'' }}">{% if row.score is not None %}{{ row.score|floatformat:1 }}{% else %}—{% endif %}</td>
+        <td data-sort="{{ row.detail }}">{{ row.detail|default:"—" }}</td>
         <td>
-          <button type="button" data-retirement="hold" data-kind="arm" data-target="{{ arm.path }}" data-hold="{{ arm.hold|yesno:'1,0' }}">{% if arm.hold %}release{% else %}hold{% endif %}</button>
-          {% if arm.hold %}<span class="badge warn">held</span>{% endif %}
+          <button type="button" data-retirement="select" data-kind="{{ row.kind }}" data-target="{{ row.target }}" data-selected="{% if row.selected %}1{% else %}0{% endif %}" title="{% if row.kind == 'lane' %}Select every retiring arm in this lane for the current retirement batch (a note is required); click again to deselect{% else %}Select this arm for the current retirement batch; click again to deselect{% endif %}"{% if row.hold or not row.selectable %} disabled{% endif %}>{% if row.selected %}deselect{% else %}select{% endif %}</button>
+          <button type="button" data-retirement="hold" data-kind="{{ row.kind }}" data-target="{{ row.target }}" data-hold="{% if row.hold %}1{% else %}0{% endif %}" title="{% if row.kind == 'lane' %}Hold this lane: every arm in it is skipped by retirement moves; click again to release{% else %}Hold this arm: it is skipped by retirement moves; click again to release{% endif %}">{% if row.hold %}release{% else %}hold{% endif %}</button>
         </td>
       </tr>
       {% empty %}
-      <tr><td colspan="9" class="meta">No arms are ranked for retirement.</td></tr>
+      <tr><td colspan="10" class="meta">No lanes or arms are ranked.</td></tr>
       {% endfor %}
     </tbody>
+    <tfoot>
+      <tr id="retirement-filter-empty" hidden><td colspan="10" class="meta">No rows match the filter.</td></tr>
+    </tfoot>
   </table>
+  <p class="meta">Score is the retirement rank; last activity is the newest recorded observation behind it. For a lane, Detail counts its arms and what a whole-lane move would retire, skip or leave held, and GB is the reclaimable model size of its retiring arms only. A held arm stays listed until released.</p>
 </section>
 {% endblock %}
 
 {% block page_scripts %}
 <script type="module">
+const table = document.getElementById("retirement-table");
+if (table) {
+  const body = table.tBodies[0];
+  const headers = [...table.tHead.rows[0].cells].filter((cell) => cell.dataset.sortKey !== undefined);
+  const noMatch = document.getElementById("retirement-filter-empty");
+  let sorted = null;
+  const sortKey = (row, index) => {
+    const cell = row.cells[index];
+    const raw = (cell.dataset.sort ?? cell.textContent).trim();
+    const number = Number(raw);
+    return raw !== "" && Number.isFinite(number) ? number : raw.toLowerCase();
+  };
+  const sortBy = (header, index) => {
+    const ascending = !(sorted && sorted.index === index && sorted.ascending);
+    sorted = {index, ascending};
+    for (const cell of headers) {
+      cell.setAttribute("aria-sort", cell === header ? (ascending ? "ascending" : "descending") : "none");
+    }
+    const direction = ascending ? 1 : -1;
+    const rows = [...body.querySelectorAll("tr.retirement-row")];
+    rows.sort((left, right) => {
+      const a = sortKey(left, index);
+      const b = sortKey(right, index);
+      if (a === b) return 0;
+      if (typeof a === "number" && typeof b === "number") return direction * (a - b);
+      return direction * (String(a) < String(b) ? -1 : 1);
+    });
+    for (const row of rows) body.appendChild(row);
+  };
+  for (const header of headers) {
+    const index = header.cellIndex;
+    header.tabIndex = 0;
+    header.addEventListener("click", () => sortBy(header, index));
+    header.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      sortBy(header, index);
+    });
+  }
+  const filter = document.getElementById("retirement-filter");
+  filter.addEventListener("input", () => {
+    const query = filter.value.trim().toLowerCase();
+    let shown = 0;
+    for (const row of body.querySelectorAll("tr.retirement-row")) {
+      const match = !query || row.dataset.search.includes(query);
+      row.hidden = !match;
+      if (match) shown += 1;
+    }
+    if (noMatch) noMatch.hidden = shown !== 0;
+  });
+}
+
 for (const button of document.querySelectorAll("button[data-retirement]")) {
   button.addEventListener("click", async () => {
     const kind = button.dataset.kind;
     const target = button.dataset.target;
-    let body;
+    let payload;
     let path;
     if (button.dataset.retirement === "hold") {
       path = "/api/retirement/hold";
-      body = {target_kind: kind, target, hold: button.dataset.hold !== "1"};
+      payload = {target_kind: kind, target, hold: button.dataset.hold !== "1"};
     } else {
       const selected = button.dataset.selected !== "1";
       let note = "";
@@ -90,7 +147,7 @@ for (const button of document.querySelectorAll("button[data-retirement]")) {
     const response = await fetch(path, {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
     });
     if (!response.ok) {
       window.alert(await response.text());
