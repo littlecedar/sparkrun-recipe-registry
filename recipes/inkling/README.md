@@ -61,11 +61,26 @@ the only arm here that does not fit one node.
 | `harness-hub/Inkling-2-Mini-pi-adapted-GGUF` | `610e917b` | merged Q8_0, 27.82 GB |
 | `harness-hub/Inkling-2-Mini-pi-adapted` | — | adapter repo 116,065,714 B; the arm does not load it (see below) |
 | `incoai/Inkling-2-Mini-DFlash2` | `4f9088ea` | the DFlash2 drafter; RightNow's config pin |
+| `RedHatAI/Inkling-2-Mini-speculator.dflash2` | `c7850bd1` | `DFlash2DraftModel` speculator package, 385.8M BF16 params (771,644,320 B); no arm loads it yet |
 | `thinkingmachines/Inkling-2-Small` | `4d564489` | the 24-shard body the TP4 fit math is built on |
 
 The base drift is real: the lane's two boot-verified Mini arms are **not** on the current head. Do
 not re-point them without a re-boot — and note the adapter card names no base revision, which is
 why the PI arm serves the adapter repo's merged GGUF instead of binding a PEFT adapter to a pin.
+
+**The speculator package is a second DFlash2 draft, not a copy of the `incoai` one.**
+`RedHatAI/Inkling-2-Mini-speculator.dflash2@c7850bd1` declares
+`architectures: ["DFlash2DraftModel"]` with `auto_map` `config.DFlash2SpeculatorConfig`
+custom code, and its single BF16 safetensors shard is 771,644,320 B of 385.8M-parameter
+draft weights — against the 989,975,616 B, block-8 draft the shipped arms prepare from
+`incoai`. No recipe references it yet, so the vocab clamp recorded below still describes
+the `incoai` drafter and the speculator arm owns its own first boot (including the
+201,024-vs-200,058 clamp check). Any new arm resolves it, like the rest of the lane, from
+the shared pool (`models--RedHatAI--Inkling-2-Mini-speculator.dflash2` under
+`/mnt/beegfs/huggingface/hub`) at `c7850bd1d133a5cf04af153df9c631ced4a838ee`. License
+evidence comes from the files themselves: `licenses/Speculators-Apache-2.0.txt` carries the
+verbatim Apache-2.0 body and the speculator repo's `README.md` states no license, so record
+the finding as evidence only — do not tag the drafter metadata `apache-2.0`.
 
 ## Routes
 
