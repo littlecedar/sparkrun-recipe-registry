@@ -113,6 +113,7 @@ class FakeSSHTransport:
         self.remote_dirs: dict[tuple[str, str], dict[str, bytes]] = {}
         self.upload_error: SSHResult | None = None
         self.head_home: str = "/home/op"
+        self.pool_used_bytes: int = 1_000_000_000
 
     @property
     def fleet_config(self) -> FleetConfig:
@@ -161,6 +162,9 @@ class FakeSSHTransport:
         # Port probes (docker publications + `ss`) report an unbound port.
         if stdin_text is not None and "__PORT_PROBE_DONE__" in stdin_text:
             return SSHResult(node_cfg.host, command, 0, "__PORT_PROBE_DONE__\n", "")
+        # The pool measurement (`storage.measure`) reads a head under any sane cap.
+        if "df -B1 --output=used" in command:
+            return SSHResult(node_cfg.host, command, 0, f"{self.pool_used_bytes}\n", "")
         # Default helper for head $HOME lookup.
         if node_cfg.node_id == self._fleet_config.head_node.node_id and '"$HOME"' in command and "printf" in command:
             return SSHResult(node_cfg.host, command, 0, f"{self.head_home}\n", "")
