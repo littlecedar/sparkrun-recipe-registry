@@ -563,6 +563,7 @@ NAV_MENUS: tuple[tuple[str, tuple[dict[str, Any], ...]], ...] = (
                 "label": "Pull Requests",
                 "url": "board_pull_requests",
             },
+            {"page": "lanes", "label": "Lanes and Arms", "url": "board_lanes"},
         ),
     ),
     (
@@ -2546,6 +2547,38 @@ def _render_pull_requests(request, *, status: int = 200, api_error: str = ""):
         pr_sync_error=pr_sync_error,
         pr_summary=pr_summary,
     )
+
+
+def _render_lanes(request, *, api_error: str = ""):
+    payload: dict[str, Any] = {}
+    if not api_error:
+        try:
+            payload = _call("GET", "/api/lanes/arms")
+        except BoardAPIError as exc:
+            api_error = str(exc.detail)
+    lanes = payload.get("lanes") or []
+    for lane in lanes:
+        lane["retires_count"] = len(lane.get("retires") or ())
+        lane["skipped_count"] = len(lane.get("skipped") or ())
+        # A lane-level hold blocks the move; a lane with nothing eligible (a
+        # one-arm lane whose arm is held) has no move to offer.
+        lane["selectable"] = bool(lane.get("whole") or lane.get("partial")) and not lane.get("hold")
+        lane["summary"] = (
+            f"{lane['retires_count']} of {lane['arms']} arms, "
+            f"{lane['skipped_count']} held/skipped"
+        )
+    return _render(
+        request,
+        "lanes.html",
+        "lanes",
+        api_error=api_error,
+        lane_rows=lanes,
+        arm_rows=payload.get("arms") or [],
+    )
+
+
+def lanes_page(request):
+    return _render_lanes(request)
 
 
 def board_pr_merge(request, number: str):

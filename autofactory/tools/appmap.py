@@ -46,7 +46,7 @@ CLI_READS = {
     "gates list", "gates show", "autonomy show", "spend show",
     "fleet status", "fleet gap list", "receipts list", "receipts show",
     "receipts logs", "pr status", "gc status", "export", "queue list",
-    "queue show", "storage status", "storage ledger",
+    "queue show", "retire list", "storage status", "storage ledger",
 }
 
 # urlconf route name -> what the page shows (pages only; actions are "write").
@@ -64,6 +64,7 @@ PAGE_SHOWS = {
     "discovery": "Discovered candidates and the source list",
     "receipts": "Performance receipts and their log tails",
     "pull_requests": "Open factory PRs, CI state and merge readiness",
+    "lanes": "Retirement selection: ranked lanes and arms, with holds and selects",
     "scheduled": "Scheduled task rows: cadence, last outcome, controls",
     "watch": "Persisted watch findings, suppressions and escalations",
 }

@@ -2516,7 +2516,7 @@ class WebdjangoBoardTests(unittest.TestCase):
 
     def test_dropdown_menu_is_styled(self) -> None:
         nav = self._nav_html("/board/gates/")
-        self.assertEqual(len(re.findall(r"<a\b", nav)), 15, nav)
+        self.assertEqual(len(re.findall(r"<a\b", nav)), 16, nav)
 
         css = b"".join(
             self.client.get("/static/app.css", streaming=True).streaming_content
@@ -8217,6 +8217,300 @@ class DiscoveryTrackPageTests(unittest.TestCase):
         page = self.client.get("/board/scheduled/").content.decode("utf-8")
         self.assertIn("scout stage of the", page)
         self.assertIn("/board/discovery/", page)
+
+
+def _retirement_document() -> dict:
+    """The ranked document ``tools/retire-select.py --json`` would print.
+
+    Three qwen3 arms with one held (so the tool vetoes it out of the ranked
+    list) and a one-arm explore lane whose only arm is held: the page's two
+    edge cases, without the live fleet or the hf cache.
+    """
+    return {
+        "schema": 1,
+        "now": "2026-12-15T00:00:00Z",
+        "digest": "fixture-digest",
+        "lanes": [
+            {
+                "lane": "explore",
+                "arms": 1,
+                "scored": 0,
+                "score": 0.0,
+                "retires": [],
+                "skipped": ["recipes/explore/zz-probe.yaml"],
+                "reclaimable_gb": 0.0,
+                "whole": False,
+                "partial": False,
+            },
+            {
+                "lane": "qwen3",
+                "arms": 3,
+                "scored": 2,
+                "score": 71.5,
+                "retires": ["recipes/qwen3/a.yaml", "recipes/qwen3/b.yaml"],
+                "skipped": ["recipes/qwen3/c.yaml"],
+                "reclaimable_gb": 120.0,
+                "whole": True,
+                "partial": True,
+            },
+        ],
+        "arms": [
+            {
+                "path": "recipes/qwen3/a.yaml",
+                "lane": "qwen3",
+                "score": 71.5,
+                "model_gb": 60.0,
+                "family": "Qwen3-8B",
+                "verdict": "healthy",
+                "evidence_at": "2026-12-01T00:00:00Z",
+            },
+            {
+                "path": "recipes/qwen3/b.yaml",
+                "lane": "qwen3",
+                "score": 64.0,
+                "model_gb": 60.0,
+                "family": "Qwen3-8B",
+                "verdict": "failed",
+                "evidence_at": "2026-11-01T00:00:00Z",
+            },
+        ],
+    }
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class RetirementLanesTests(unittest.TestCase):
+    """The Lanes and Arms page and the retirement hold/select surface.
+
+    The ranked document is injected: the real one comes from
+    ``tools/retire-select.py`` over the live fleet and cache, and the page must
+    be provable without either. The choices live in the test's own DB, so the
+    hold/select round-trip is the real store.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._td = tempfile.TemporaryDirectory()
+        root = Path(cls._td.name)
+        cls.db = FactoryDB(root / "factory.db")
+        cls.db.initialize()
+        cls.api = FactoryAPI(cls.db, retirement_provider=_retirement_document)
+        cls.server = FactoryTestServer(cls.api).start(background=True)
+        cls._old_board_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
+        os.environ["AUTOFACTORY_BOARD_API_URL"] = cls.server.base_url
+        _ensure_django()
+        from django.test import Client, override_settings
+
+        from autofactory.webdjango import services, views as board_views
+
+        # /api/ dispatches to the configured in-process API; the page's _call
+        # proxy reaches the same object over the test server.
+        services.configure(cls.api)
+        cls._override = override_settings(
+            ALLOWED_HOSTS=["testserver"], FACTORY_DB_PATH=str(root / "factory.db")
+        )
+        cls._override.enable()
+        board_views.get_factory_api.cache_clear()
+        cls.client = Client()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import services, views as board_views
+
+        if board_views.get_factory_api.cache_info().currsize:
+            board_views.get_factory_api().db.close()
+        board_views.get_factory_api.cache_clear()
+        services.reset()
+        cls._override.disable()
+        if cls._old_board_url is None:
+            os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+        else:
+            os.environ["AUTOFACTORY_BOARD_API_URL"] = cls._old_board_url
+        cls.server.stop()
+        cls.db.close()
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def setUp(self) -> None:
+        # Choices are the class's one mutable store; every test starts clean.
+        for row in self.db.list_retirement_choices():
+            if row["hold"]:
+                self.db.set_retirement_hold(row["target_kind"], row["target"], False)
+            if row["selected_at"]:
+                self.db.select_retirement(row["target_kind"], row["target"], False)
+        self.api.invalidate_board_snapshot()
+
+    def _post(self, path: str, body: dict):
+        return self.client.post(
+            path, data=json.dumps(body), content_type="application/json"
+        )
+
+    def _rows(self) -> dict:
+        response = self.client.get("/api/lanes/arms")
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def _page(self) -> str:
+        response = self.client.get("/board/lanes/")
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode("utf-8")
+
+    def _button(self, page: str, kind: str, target: str, action: str = "select") -> str:
+        match = re.search(
+            r'<button[^>]*data-retirement="%s"[^>]*data-kind="%s"[^>]*data-target="%s"[^>]*>'
+            % (action, kind, re.escape(target)),
+            page,
+        )
+        self.assertIsNotNone(match, (kind, target, action))
+        return match.group(0)
+
+    def test_the_page_renders_the_ranked_tables(self) -> None:
+        page = self._page()
+        for needle in (
+            "Lanes and Arms",
+            "qwen3",
+            "recipes/qwen3/a.yaml",
+            "71.5",
+            "healthy",
+            "Qwen3-8B",
+            "60.0",
+        ):
+            self.assertIn(needle, page)
+
+    def test_hold_and_select_round_trip(self) -> None:
+        held = "recipes/qwen3/c.yaml"
+        response = self._post(
+            "/api/retirement/hold",
+            {"target_kind": "arm", "target": held, "hold": True},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["choice"]["hold"], 1)
+        row = next(r for r in self._rows()["arms"] if r["path"] == held)
+        self.assertTrue(row["hold"])
+        self.assertEqual(row["verdict"], "held")
+
+        self._post(
+            "/api/retirement/hold",
+            {"target_kind": "arm", "target": held, "hold": False},
+        )
+        self.assertFalse(any(r["path"] == held for r in self._rows()["arms"]))
+
+        arm = "recipes/qwen3/a.yaml"
+        response = self._post(
+            "/api/retirement/select",
+            {"target_kind": "arm", "target": arm, "selected": True},
+        )
+        self.assertEqual(response.status_code, 200)
+        choice = response.json()["choice"]
+        self.assertTrue(choice["selected_at"])
+        self.assertTrue(choice["batch_id"])
+        row = next(r for r in self._rows()["arms"] if r["path"] == arm)
+        self.assertTrue(row["selected"])
+        self.assertEqual(row["batch_id"], choice["batch_id"])
+
+        self.assertEqual(
+            self._post(
+                "/api/retirement/select",
+                {"target_kind": "lane", "target": "qwen3", "selected": True},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self._post(
+                "/api/retirement/select",
+                {
+                    "target_kind": "lane",
+                    "target": "qwen3",
+                    "selected": True,
+                    "note": "the probes go first",
+                },
+            ).status_code,
+            200,
+        )
+
+        self._post(
+            "/api/retirement/select",
+            {"target_kind": "arm", "target": arm, "selected": False},
+        )
+        row = next(r for r in self._rows()["arms"] if r["path"] == arm)
+        self.assertFalse(row["selected"])
+
+        # The CLI is the same three routes; hold and select go through it too.
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(
+                cli_main(["--url", self.server.base_url, "--json", "retire", "hold", "arm", arm]),
+                0,
+            )
+        self.assertEqual(json.loads(buf.getvalue())["choice"]["hold"], 1)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(
+                cli_main(
+                    ["--url", self.server.base_url, "--json", "retire", "hold", "arm", arm, "--release"]
+                ),
+                0,
+            )
+        self.assertEqual(json.loads(buf.getvalue())["choice"]["hold"], 0)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(
+                cli_main(
+                    ["--url", self.server.base_url, "--json", "retire", "select", "lane", "qwen3", "--note", "the probes go first"]
+                ),
+                0,
+            )
+        self.assertTrue(json.loads(buf.getvalue())["choice"]["selected_at"])
+
+    def test_a_lane_selection_reports_what_it_skips(self) -> None:
+        self._post(
+            "/api/retirement/hold",
+            {"target_kind": "arm", "target": "recipes/qwen3/c.yaml", "hold": True},
+        )
+        self._post(
+            "/api/retirement/select",
+            {
+                "target_kind": "lane",
+                "target": "qwen3",
+                "selected": True,
+                "note": "retire the two dead probes",
+            },
+        )
+        self.assertIn("2 of 3 arms, 1 held/skipped", self._page())
+
+    def test_a_lane_hold_disables_the_lane_select(self) -> None:
+        self._post(
+            "/api/retirement/hold",
+            {"target_kind": "arm", "target": "recipes/explore/zz-probe.yaml", "hold": True},
+        )
+        self.assertIn("disabled", self._button(self._page(), "lane", "explore"))
+        self.assertNotIn("disabled", self._button(self._page(), "lane", "qwen3"))
+        self._post(
+            "/api/retirement/hold",
+            {"target_kind": "lane", "target": "qwen3", "hold": True},
+        )
+        self.assertIn("disabled", self._button(self._page(), "lane", "qwen3"))
+
+    def test_a_held_arm_disables_its_select(self) -> None:
+        held = "recipes/qwen3/c.yaml"
+        self._post(
+            "/api/retirement/hold",
+            {"target_kind": "arm", "target": held, "hold": True},
+        )
+        self.assertIn("disabled", self._button(self._page(), "arm", held))
+        self.assertNotIn(
+            "disabled", self._button(self._page(), "arm", "recipes/qwen3/a.yaml")
+        )
+
+    def test_retire_list_matches_the_lanes_arms_row_for_row(self) -> None:
+        self._post(
+            "/api/retirement/hold",
+            {"target_kind": "arm", "target": "recipes/qwen3/c.yaml", "hold": True},
+        )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli_main(["--url", self.server.base_url, "--json", "retire", "list"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(buf.getvalue()), self._rows())
 
 
 if __name__ == "__main__":

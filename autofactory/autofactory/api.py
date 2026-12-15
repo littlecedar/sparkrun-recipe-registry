@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -396,6 +397,10 @@ def _flag(raw: Any) -> bool:
     return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+class RetirementRankError(RuntimeError):
+    """``tools/retire-select.py`` could not rank the tree."""
+
+
 @dataclass(frozen=True)
 class APIResponse:
     status: int
@@ -437,6 +442,7 @@ class FactoryAPI:
         gap_cutover: Callable[[str], dict[str, Any]] | None = None,
         watch_runner: Callable[..., Any] | None = None,
         watch_escalator: Callable[[Any], dict[str, Any]] | None = None,
+        retirement_provider: Callable[[], dict[str, Any]] | None = None,
         transport: Any | None = None,
     ) -> None:
         self.db = db
@@ -455,6 +461,7 @@ class FactoryAPI:
         self._gap_cutover = gap_cutover
         self._watch_runner = watch_runner
         self._watch_escalator = watch_escalator
+        self._retirement_provider = retirement_provider
         self._factory_config = factory_config
         self.transport = transport
         self.repo_dir = repo_dir
@@ -629,6 +636,127 @@ class FactoryAPI:
             raise ConflictError(f"lane README already exists: {readme}") from exc
         except OSError as exc:
             raise ValueError(f"cannot scaffold lane at {lane_dir}: {exc}") from exc
+
+    def retirement_document(self) -> dict[str, Any]:
+        """The ranked lanes and arms, from ``tools/retire-select.py --json``.
+
+        The page, the CLI and the conservation gate quote one tool, so the
+        endpoint invokes it instead of re-deriving a score. Tests inject a
+        document through ``retirement_provider``.
+        """
+        if self._retirement_provider is not None:
+            return self._retirement_provider()
+        root = (
+            Path(self.repo_dir)
+            if self.repo_dir is not None
+            else Path(__file__).resolve().parents[2]
+        )
+        tool = root / "tools" / "retire-select.py"
+        if not tool.is_file():
+            raise RetirementRankError(f"tools/retire-select.py is missing under {root}")
+        # A caller's GIT_DIR would answer for another repository.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-B", str(tool), "--json"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=120,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RetirementRankError(f"retire-select did not run: {exc}") from exc
+        if proc.returncode != 0:
+            lines = (proc.stderr or proc.stdout).strip().splitlines()
+            raise RetirementRankError(
+                f"retire-select exited {proc.returncode}: "
+                f"{lines[-1] if lines else 'no output'}"
+            )
+        try:
+            document = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise RetirementRankError(f"retire-select printed no JSON: {exc}") from exc
+        if not isinstance(document, dict) or not isinstance(document.get("arms"), list):
+            raise RetirementRankError("retire-select printed no arms array")
+        return document
+
+    def _retirement_rows(self, document: dict[str, Any]) -> dict[str, Any]:
+        """The ranked document merged with the operator's holds and selections."""
+        choices = {
+            (str(row["target_kind"]), str(row["target"])): row
+            for row in self.db.list_retirement_choices()
+        }
+
+        def state(kind: str, target: str) -> dict[str, Any]:
+            row = choices.get((kind, target)) or {}
+            return {
+                "hold": bool(row.get("hold")),
+                "selected": bool(row.get("selected_at")),
+                "batch_id": str(row.get("batch_id") or ""),
+            }
+
+        lanes = []
+        for row in document.get("lanes") or []:
+            lane = str(row.get("lane") or "")
+            lanes.append(
+                {
+                    "lane": lane,
+                    "arms": int(row.get("arms") or 0),
+                    "scored": int(row.get("scored") or 0),
+                    "score": float(row.get("score") or 0.0),
+                    "retires": [str(path) for path in row.get("retires") or ()],
+                    "skipped": [str(path) for path in row.get("skipped") or ()],
+                    "reclaimable_gb": float(row.get("reclaimable_gb") or 0.0),
+                    "whole": bool(row.get("whole")),
+                    "partial": bool(row.get("partial")),
+                    **state("lane", lane),
+                }
+            )
+        arms = []
+        ranked: set[str] = set()
+        for row in document.get("arms") or []:
+            path = str(row.get("path") or "")
+            if not path:
+                continue
+            ranked.add(path)
+            arms.append(
+                {
+                    "path": path,
+                    "lane": str(row.get("lane") or ""),
+                    "score": float(row.get("score") or 0.0),
+                    "model_gb": float(row.get("model_gb") or 0.0),
+                    "family": str(row.get("family") or ""),
+                    # The newest recorded observation the ranking tool scored.
+                    "last_receipt": str(row.get("evidence_at") or ""),
+                    "verdict": str(row.get("verdict") or ""),
+                    **state("arm", path),
+                }
+            )
+        # A held arm is a veto, so the tool drops it from the ranked list; its
+        # store row is the only trace, and the page shows it until released.
+        for (kind, target), row in sorted(choices.items()):
+            if kind != "arm" or target in ranked or not row.get("hold"):
+                continue
+            parts = target.split("/")
+            arms.append(
+                {
+                    "path": target,
+                    "lane": parts[1] if len(parts) > 2 else "",
+                    "score": None,
+                    "model_gb": None,
+                    "family": "",
+                    "last_receipt": "",
+                    "verdict": "held",
+                    **state("arm", target),
+                }
+            )
+        return {
+            "lanes": lanes,
+            "arms": arms,
+            "now": str(document.get("now") or ""),
+            "digest": str(document.get("digest") or ""),
+        }
 
     def _lease_origin(
         self,
@@ -1410,6 +1538,40 @@ class FactoryAPI:
             self._scaffold_lane(name)
             self.db.create_lane(name, actor=str(data.get("actor", "operator")))
             return APIResponse(201, {"lane": name})
+
+        if method == "GET" and path == "/api/lanes/arms":
+            try:
+                document = self.retirement_document()
+            except RetirementRankError as exc:
+                return APIResponse(
+                    503, {"error": "retirement_rank_unavailable", "detail": str(exc)}
+                )
+            return APIResponse(200, self._retirement_rows(document))
+
+        if method == "POST" and path == "/api/retirement/hold":
+            hold = data.get("hold")
+            if not isinstance(hold, bool):
+                raise ValueError("hold must be true or false")
+            row = self.db.set_retirement_hold(
+                str(data.get("target_kind") or ""),
+                str(data.get("target") or ""),
+                hold,
+                actor=str(data.get("actor") or "operator"),
+            )
+            return APIResponse(200, {"choice": row})
+
+        if method == "POST" and path == "/api/retirement/select":
+            selected = data.get("selected")
+            if not isinstance(selected, bool):
+                raise ValueError("selected must be true or false")
+            row = self.db.select_retirement(
+                str(data.get("target_kind") or ""),
+                str(data.get("target") or ""),
+                selected,
+                note=str(data.get("note") or ""),
+                actor=str(data.get("actor") or "operator"),
+            )
+            return APIResponse(200, {"choice": row})
 
         parts = [unquote(p) for p in path.strip("/").split("/")]
         if len(parts) >= 3 and parts[0] == "api" and parts[1] == "items":
