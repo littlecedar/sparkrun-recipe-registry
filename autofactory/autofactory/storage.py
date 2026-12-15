@@ -22,8 +22,10 @@ The warden deletes nothing. It opens ``storage:pool-usage`` at or above
 (``critical``) at or above the cap, clears the sentinel and closes the critical
 at or below ``cap - buffer``, reports every node below its free floor with its
 images classified (tracked / unreferenced / no digest), and flags README table
-rows that still claim a freed repo. Between the target and the cap it leaves
-both states as they are, and an unprobeable measurement changes nothing.
+rows that still claim a freed repo. A reference scan that cannot run opens one
+``storage:scan-unavailable`` finding and marks every image ``unattributed`` —
+never unreferenced. Between the target and the cap it leaves both states as they
+are, and an unprobeable measurement changes nothing.
 """
 
 from __future__ import annotations
@@ -47,6 +49,7 @@ FINDING_USAGE = "storage:pool-usage"
 FINDING_OVER_CAP = "storage:pool-over-cap"
 FINDING_POLICY = "storage:policy-disagreement"
 FINDING_POLICY_INVALID = "storage:policy-invalid"
+FINDING_SCAN = "storage:scan-unavailable"
 ADMIT_FINDING_PREFIX = "storage:admit:"
 FLOOR_FINDING_PREFIX = "storage:node-floor:"
 README_FINDING_PREFIX = "storage:readme-stale:"
@@ -571,14 +574,17 @@ _REF_BOUNDARY = "A-Za-z0-9._/-"
 
 def image_citations(
     repo_dir: Path | str | None, needles: set[str]
-) -> dict[str, str]:
+) -> tuple[dict[str, str], str]:
     """needle -> the first tracked ``path:line`` that cites it as a whole token.
 
-    A scan that cannot run (no repo, no git) yields no citations; the warden runs on the
-    head's clone, where the tracked tree is always there.
+    The second value is the scan error: ``""`` when ``git grep`` ran (including its exit 1,
+    "no matches"), and a message when it could not run at all. An empty citation map from a
+    failed scan is not evidence that nothing cites an image.
     """
-    if repo_dir is None or not needles:
-        return {}
+    if not needles:
+        return {}, ""
+    if repo_dir is None:
+        return {}, "no repo directory is configured for the reference scan"
     args = ["git", "-C", str(Path(repo_dir)), "grep", "-n", "-I", "-F"]
     for needle in sorted(needles):
         args.extend(["-e", needle])
@@ -587,10 +593,15 @@ def image_citations(
         res = subprocess.run(
             args, capture_output=True, text=True, check=False, timeout=120
         )
-    except (OSError, subprocess.SubprocessError):
-        return {}
+    except FileNotFoundError:
+        return {}, "git is not installed or not on PATH"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {}, f"git grep could not run: {exc}"
+    if res.returncode == 1:
+        return {}, ""
     if res.returncode != 0:
-        return {}
+        lines = res.stderr.strip().splitlines()
+        return {}, lines[0] if lines else f"git grep exited {res.returncode}"
     patterns = {
         needle: re.compile(
             rf"(?<![{_REF_BOUNDARY}]){re.escape(needle)}(?![{_REF_BOUNDARY}])"
@@ -605,16 +616,18 @@ def image_citations(
         for needle, pattern in patterns.items():
             if needle in content and pattern.search(content):
                 citations.setdefault(needle, where)
-    return citations
+    return citations, ""
 
 
 def classify_images(
     transport: Any, node: Any, repo_dir: Path | str | None
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], str]:
     """Every image on one node, classified tracked / unreferenced / no digest.
 
     Each row names the tracked-tree ``path:line`` that cites it, or ``no reference found``;
-    a cited image is tracked whether or not docker reports a digest for it.
+    a cited image is tracked whether or not docker reports a digest for it. When the
+    reference scan cannot run, every row is ``unattributed`` and names
+    :data:`FINDING_SCAN` instead: a failed scan is not an empty reference set.
     """
     res = transport.run(
         node,
@@ -623,7 +636,7 @@ def classify_images(
         timeout=120.0,
     )
     if not res.ok:
-        return []
+        return [], ""
     rows: list[tuple[str, str, list[str]]] = []
     for line in res.stdout.splitlines():
         parts = line.strip().split("|", 3)
@@ -641,7 +654,7 @@ def classify_images(
                 [str(d) for d in digests] if isinstance(digests, list) else [],
             )
         )
-    citations = image_citations(
+    citations, scan_error = image_citations(
         repo_dir,
         {
             needle
@@ -653,22 +666,28 @@ def classify_images(
     images: list[dict[str, Any]] = []
     for ref, size_text, digests in rows:
         cited = [citations[n] for n in (ref, *digests) if n in citations]
-        if cited:
+        if scan_error:
+            klass = "unattributed"
+            evidence = FINDING_SCAN
+        elif cited:
             klass = "tracked"
+            evidence = cited[0]
         elif not digests:
             klass = "no digest"
+            evidence = NO_REFERENCE
         else:
             klass = "unreferenced"
+            evidence = NO_REFERENCE
         images.append(
             {
                 "ref": ref,
                 "gb": _parse_size_gb(size_text),
                 "class": klass,
-                "evidence": cited[0] if cited else NO_REFERENCE,
+                "evidence": evidence,
             }
         )
     images.sort(key=lambda entry: (-float(entry["gb"]), str(entry["ref"])))
-    return images
+    return images, scan_error
 
 
 def _floor_freeing(node_id: str, images: list[dict[str, Any]]) -> str:
@@ -685,6 +704,19 @@ def _floor_freeing(node_id: str, images: list[dict[str, Any]]) -> str:
         )
     names = ", ".join(removable[:5])
     return f"docker image rm {names} on {node_id} (by tag, never prune -a)"
+
+
+def _scan_unavailable(db: Any, host: str, error: str) -> None:
+    """One warn finding for a scan that could not run; the fixed key keeps it one row."""
+    db.upsert_watch_finding(
+        key=FINDING_SCAN,
+        detector=DETECTOR,
+        severity="warn",
+        subject=host,
+        evidence={"host": host, "error": error},
+        state="open",
+        actor="storage",
+    )
 
 
 def _recipe_arms(root: Path) -> dict[str, set[str]]:
@@ -884,6 +916,8 @@ def warden(
         getattr(getattr(cfg, "fleet", None), "nodes", None)
         or transport.fleet_config.nodes
     )
+    scan_error = ""
+    scanned = False
     for node in nodes:
         key = FLOOR_FINDING_PREFIX + node.node_id
         free_bytes = node_free(transport, node, policy.node_target_path)
@@ -896,12 +930,22 @@ def warden(
             "floor_bytes": policy.node_floor_free_bytes,
         }
         if free_bytes < policy.node_floor_free_bytes:
-            images = classify_images(transport, node, repo_dir)
+            images, error = classify_images(transport, node, repo_dir)
+            scanned = True
+            if error and not scan_error:
+                scan_error = error
+                _scan_unavailable(db, policy.probe_host, error)
+                report["errors"].append(f"image attribution unavailable: {error}")
             unreferenced_gb = round(
                 sum(float(i["gb"]) for i in images if i["class"] == "unreferenced"), 3
             )
             unattributed_gb = round(
-                sum(float(i["gb"]) for i in images if i["class"] == "no digest"), 3
+                sum(
+                    float(i["gb"])
+                    for i in images
+                    if i["class"] in {"no digest", "unattributed"}
+                ),
+                3,
             )
             evidence = {
                 **row,
@@ -932,6 +976,8 @@ def warden(
             _close_if_live(db, key)
             row["below_floor"] = False
         report["nodes"].append(row)
+    if scanned and not scan_error:
+        _close_if_live(db, FINDING_SCAN)
     if repo_dir is not None:
         hits = readme_drift(db, repo_dir)
         report["readme_stale"] = hits

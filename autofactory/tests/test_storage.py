@@ -15,6 +15,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -502,6 +503,81 @@ class WardenTests(StorageCase):
         self.assertEqual(
             images["ghcr.io/littlecedar/gone:1"]["evidence"], storage.NO_REFERENCE
         )
+
+    @contextlib.contextmanager
+    def _without_git(self):
+        """A PATH shim holding the tools the head path needs, but no git."""
+        shim = Path(tempfile.mkdtemp(prefix="no-git-"))
+        for name in ("sh", "rm"):
+            found = shutil.which(name)
+            if found is not None:
+                (shim / name).symlink_to(found)
+        old = os.environ.get("PATH", "")
+        os.environ["PATH"] = str(shim)
+        try:
+            yield
+        finally:
+            os.environ["PATH"] = old
+            shutil.rmtree(shim, ignore_errors=True)
+
+    def test_an_unavailable_scan_is_a_finding_not_an_empty_reference_set(self) -> None:
+        """No git means no attribution: one finding, every image `unattributed`, never unreferenced."""
+        self.transport.used = 18_500_000_000_000
+        self.transport.node_free["node-33"] = 34_000_000_000
+        self.transport.images["node-33"] = [
+            'ghcr.io/littlecedar/tracked:1|sha256:1|10GB|'
+            '["ghcr.io/littlecedar/tracked:1@sha256:aaa"]',
+            'ghcr.io/other/unref:2|sha256:2|20GB|'
+            '["ghcr.io/other/unref:2@sha256:bbb"]',
+        ]
+        with self._without_git():
+            self._warden()
+        finding = self._finding(storage.FINDING_SCAN)
+        self.assertIsNotNone(finding)
+        self.assertEqual(finding.state, "open")
+        self.assertEqual(finding.evidence["host"], POLICY["probe_host"])
+        self.assertIn("git", finding.evidence["error"])
+        self.assertEqual(
+            len(
+                [
+                    row
+                    for row in self.db.list_watch_findings()
+                    if row.key == storage.FINDING_SCAN
+                ]
+            ),
+            1,
+        )
+        floor = self._finding("storage:node-floor:node-33").evidence
+        images = {entry["ref"]: entry for entry in floor["images"]}
+        self.assertTrue(all(e["class"] == "unattributed" for e in images.values()))
+        self.assertTrue(
+            all(e["evidence"] == storage.FINDING_SCAN for e in images.values())
+        )
+        self.assertNotIn("unreferenced", {e["class"] for e in images.values()})
+        self.assertEqual(floor["unreferenced_gb"], 0.0)
+
+        recipes = self.root / "recipes" / "lane"
+        recipes.mkdir(parents=True)
+        (recipes / "tracked.yaml").write_text(
+            "container: ghcr.io/littlecedar/tracked:1@sha256:aaa\n", encoding="utf-8"
+        )
+        self._track()
+        self._warden()
+        self.assertEqual(self._finding(storage.FINDING_SCAN).state, "closed")
+        classes = {
+            entry["ref"]: entry["class"]
+            for entry in self._finding("storage:node-floor:node-33").evidence["images"]
+        }
+        self.assertEqual(classes["ghcr.io/littlecedar/tracked:1"], "tracked")
+        self.assertEqual(classes["ghcr.io/other/unref:2"], "unreferenced")
+
+    def test_a_failed_scan_reports_the_error_and_an_empty_one_does_not(self) -> None:
+        citations, error = storage.image_citations(self.root, {"ghcr.io/x:1"})
+        self.assertEqual(citations, {})
+        self.assertIn("not a git repository", error)
+        self._track()
+        citations, error = storage.image_citations(self.root, {"ghcr.io/x:1"})
+        self.assertEqual((citations, error), ({}, ""))
 
     def test_readme_drift_fires_only_on_a_table_row(self) -> None:
         self.transport.used = 18_500_000_000_000
