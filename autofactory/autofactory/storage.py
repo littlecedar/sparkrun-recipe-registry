@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -552,35 +553,69 @@ def _parse_size_gb(text: str) -> float:
     return round(amount * scale, 3) if scale is not None else 0.0
 
 
-def tracked_images(repo_dir: Path | str | None) -> tuple[set[str], set[str]]:
-    """``(refs, digests)`` named by a live or attic recipe's ``container:`` line."""
-    refs: set[str] = set()
-    digests: set[str] = set()
-    if repo_dir is None:
-        return refs, digests
-    root = Path(repo_dir)
-    for pattern in ("recipes/*/*.yaml", "attic/*/*.yaml"):
-        for path in sorted(root.glob(pattern)):
-            try:
-                text = path.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            for line in text.splitlines():
-                match = re.match(r"^container:\s*[\"']?([^\"'\s#]+)", line)
-                if not match:
-                    continue
-                ref = match.group(1).strip()
-                refs.add(ref)
-                if "@" in ref:
-                    digests.add(ref.split("@", 1)[1])
-                    refs.add(ref.split("@", 1)[0])
-    return refs, digests
+# An image stays while any tracked file cites it (AGENTS.md §Node hygiene): the git-grep list
+# covers `container:` pins and prose alike, so a tag named only in a README still protects it.
+CITATION_TREES = (
+    "recipes",
+    "attic",
+    "mods",
+    "tools",
+    "benchmarks",
+    "plugins",
+    "mad-science",
+    "tests",
+)
+NO_REFERENCE = "no reference found"
+_REF_BOUNDARY = "A-Za-z0-9._/-"
+
+
+def image_citations(
+    repo_dir: Path | str | None, needles: set[str]
+) -> dict[str, str]:
+    """needle -> the first tracked ``path:line`` that cites it as a whole token.
+
+    A scan that cannot run (no repo, no git) yields no citations; the warden runs on the
+    head's clone, where the tracked tree is always there.
+    """
+    if repo_dir is None or not needles:
+        return {}
+    args = ["git", "-C", str(Path(repo_dir)), "grep", "-n", "-I", "-F"]
+    for needle in sorted(needles):
+        args.extend(["-e", needle])
+    args.extend(["--", *CITATION_TREES])
+    try:
+        res = subprocess.run(
+            args, capture_output=True, text=True, check=False, timeout=120
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if res.returncode != 0:
+        return {}
+    patterns = {
+        needle: re.compile(
+            rf"(?<![{_REF_BOUNDARY}]){re.escape(needle)}(?![{_REF_BOUNDARY}])"
+        )
+        for needle in needles
+    }
+    citations: dict[str, str] = {}
+    for row in res.stdout.splitlines():
+        path, _, rest = row.partition(":")
+        lineno, _, content = rest.partition(":")
+        where = f"{path}:{lineno}"
+        for needle, pattern in patterns.items():
+            if needle in content and pattern.search(content):
+                citations.setdefault(needle, where)
+    return citations
 
 
 def classify_images(
     transport: Any, node: Any, repo_dir: Path | str | None
 ) -> list[dict[str, Any]]:
-    """Every image on one node, classified tracked / unreferenced / no digest."""
+    """Every image on one node, classified tracked / unreferenced / no digest.
+
+    Each row names the tracked-tree ``path:line`` that cites it, or ``no reference found``;
+    a cited image is tracked whether or not docker reports a digest for it.
+    """
     res = transport.run(
         node,
         "docker images --format '{{.Repository}}:{{.Tag}}|{{.ID}}|{{.Size}}|"
@@ -589,27 +624,48 @@ def classify_images(
     )
     if not res.ok:
         return []
-    refs, digests = tracked_images(repo_dir)
-    images: list[dict[str, Any]] = []
+    rows: list[tuple[str, str, list[str]]] = []
     for line in res.stdout.splitlines():
         parts = line.strip().split("|", 3)
         if len(parts) < 4:
             continue
         ref, _image_id, size_text, digests_text = parts
         try:
-            image_digests = json.loads(digests_text) if digests_text.strip() else []
+            digests = json.loads(digests_text) if digests_text.strip() else []
         except ValueError:
-            image_digests = []
-        if not isinstance(image_digests, list):
-            image_digests = []
-        if not image_digests:
-            klass = "no digest"
-        elif ref in refs or any(str(d) in digests for d in image_digests):
+            digests = []
+        rows.append(
+            (
+                ref,
+                size_text,
+                [str(d) for d in digests] if isinstance(digests, list) else [],
+            )
+        )
+    citations = image_citations(
+        repo_dir,
+        {
+            needle
+            for ref, _size, digests in rows
+            for needle in (ref, *digests)
+            if needle and not needle.startswith("<none>")
+        },
+    )
+    images: list[dict[str, Any]] = []
+    for ref, size_text, digests in rows:
+        cited = [citations[n] for n in (ref, *digests) if n in citations]
+        if cited:
             klass = "tracked"
+        elif not digests:
+            klass = "no digest"
         else:
             klass = "unreferenced"
         images.append(
-            {"ref": ref, "gb": _parse_size_gb(size_text), "class": klass}
+            {
+                "ref": ref,
+                "gb": _parse_size_gb(size_text),
+                "class": klass,
+                "evidence": cited[0] if cited else NO_REFERENCE,
+            }
         )
     images.sort(key=lambda entry: (-float(entry["gb"]), str(entry["ref"])))
     return images

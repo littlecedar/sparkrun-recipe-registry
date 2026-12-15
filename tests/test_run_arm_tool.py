@@ -2991,12 +2991,23 @@ class StorageCap(ExecutedBlock):
 
     CAP = 20_000_000_000_000
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # The harness stubs `python3` (the node port probe); the cap and sentinel are parsed
+        # locally, so a real interpreter in front of the stubs keeps these tests about the verdict.
+        cls.pybin = Path(tempfile.mkdtemp(prefix="storagecap-py-"))
+        (cls.pybin / "python3").symlink_to(sys.executable)
+        cls.addClassCleanup(shutil.rmtree, cls.pybin, ignore_errors=True)
+
     def block(self):
         return block_region(read_tool(), MP_START, MP_END)
 
     def run_storage(self, ls_fixture=POOL_PRESENT, **kwargs):
         kwargs.setdefault("recipe", MODEL_RECIPE)
         kwargs.setdefault("cwd", REPO_ROOT)
+        prefix = kwargs.pop("path_prefix", None)
+        kwargs["path_prefix"] = f"{prefix}:{self.pybin}" if prefix else str(self.pybin)
         files = {"head.test.ls": ls_fixture, "head.test.units": UNITS_ACTIVE,
                  "head.test.mount": MOUNT_LINE, "head.test.port": PORT_OK,
                  "head.test.ip": SERVER_IP_LINE}
@@ -3058,6 +3069,77 @@ class StorageCap(ExecutedBlock):
             self.assertEqual(out.returncode, 20, out.stdout + out.stderr)
             self.assertIn("free it now", out.stdout)
             self.assertIn("status=pool-over-cap", (receipt / "pool-preflight.txt").read_text())
+
+    def _no_parser_run(self, body, policy=None, env_extra=None):
+        """Run a storage block on a host with no python3 and no jq (a `date` stub only)."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        root = Path(tmp)
+        bins = root / "bin"
+        bins.mkdir()
+        (bins / "date").write_text("#!/bin/sh\necho 2026-12-15T00:00:00Z\n")
+        (bins / "date").chmod(0o755)
+        if policy is not None:
+            (root / "storage-budget.json").write_text(json.dumps(policy))
+        receipt = root / "receipt"
+        receipt.mkdir()
+        script = root / "storage.sh"
+        script.write_text(
+            "#!/usr/bin/env bash\nset -uo pipefail\n"
+            f"L={receipt}\nNAME=stub-arm\nHOME={root}\n"
+            ': > "$L/pool-preflight.txt"\n'
+            + body + "\necho NEXT\n")
+        out = subprocess.run(
+            [shutil.which("bash"), str(script)], cwd=str(root), capture_output=True,
+            text=True, check=False, timeout=30,
+            env={"PATH": str(bins), "HOME": str(root), **(env_extra or {})})
+        return out, receipt
+
+    def test_a_host_with_no_json_parser_refuses_the_sentinel_check_at_20(self):
+        """A budget that cannot be read is a refusal; jq was missing on the fleet and this passed."""
+        out, receipt = self._no_parser_run(
+            block_region(read_tool(), SC_START, SC_END),
+            policy={"sentinel": ".local/share/autofactory/storage-blocked.json"})
+        self.assertEqual(out.returncode, 20, out.stdout + out.stderr)
+        self.assertIn("pool-check-unavailable", out.stdout)
+        self.assertNotIn("NEXT", out.stdout)
+        self.assertIn("status=pool-check-unavailable",
+                      (receipt / "pool-preflight.txt").read_text())
+
+    def test_a_host_with_no_json_parser_refuses_the_measured_cap_check_at_20(self):
+        body = (block_region(read_tool(), SC_START, SC_END) + "\n"
+                + block_region(read_tool(), SCM_START, "# storage-cap: measure end"))
+        out, receipt = self._no_parser_run(
+            body, policy={"cap_bytes": self.CAP, "buffer_bytes": 1_000_000_000_000},
+            env_extra={"ARM_STORAGE_SENTINEL": "/nonexistent/storage-blocked.json"})
+        self.assertEqual(out.returncode, 20, out.stdout + out.stderr)
+        self.assertIn("pool-check-unavailable", out.stdout)
+        self.assertNotIn("NEXT", out.stdout)
+        self.assertIn("status=pool-check-unavailable",
+                      (receipt / "pool-preflight.txt").read_text())
+
+    def test_a_sentinel_without_freeing_still_refuses_with_the_generic_hint(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        root = Path(tmp)
+        sentinel = root / "storage-blocked.json"
+        sentinel.write_text('{"measured_used": 20100000000000}')
+        receipt = root / "receipt"
+        receipt.mkdir()
+        script = root / "sentinel.sh"
+        script.write_text(
+            "#!/usr/bin/env bash\nset -uo pipefail\n"
+            f"L={receipt}\nNAME=stub-arm\nHOME={root}\n"
+            ': > "$L/pool-preflight.txt"\n'
+            + block_region(read_tool(), SC_START, SC_END) + "\necho NEXT\n")
+        out = subprocess.run(
+            ["bash", str(script)], cwd=str(root), capture_output=True, text=True,
+            check=False, timeout=30,
+            env={**os.environ, "ARM_STORAGE_SENTINEL": str(sentinel), "HOME": str(root)})
+        self.assertEqual(out.returncode, 20, out.stdout + out.stderr)
+        self.assertIn("autofactory storage clear", out.stdout)
+        self.assertIn("20100000000000", out.stdout)
+        self.assertNotIn("NEXT", out.stdout)
 
     def test_a_measured_over_cap_pool_refuses_at_20(self):
         shim = self.df_shim(self.CAP)
