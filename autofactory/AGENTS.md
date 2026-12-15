@@ -280,16 +280,19 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   6), `superseded_by` (a live recipe of the same family carries a higher version token; the reason
   names the successor), `duplicate_variant` (normalized `(family, size, quant, runtime)` equality
   against a shipped arm, a queued card, or an unlanded authored arm; it cannot be overridden),
-  `low_confidence` (`discovery_quality.py::score_candidate` >= 50, naming every signal), 
-  `existing_better` (a same-family shipped arm plus an evidence/math/availability signal), and
-  `deprecated_attic`. A rejected candidate writes no item, and an exact published match cannot be
-  overridden by `why_not_duplicate`; the family-level `why_not_duplicate` judgement is otherwise
-  unchanged.
+  `low_confidence` (`discovery_quality.py::score_candidate` >= 50, naming every signal),
+  `existing_better` (a same-family shipped arm plus an evidence/math/availability signal),
+  `supersede_required` (that arm's checkpoint token is older than the candidate's trailing 4-digit
+  token, so a later build needs an accepted supersedes link), and `deprecated_attic`. A rejected
+  candidate writes no item, and an exact published match cannot be overridden by
+  `why_not_duplicate`; the family-level `why_not_duplicate` judgement is otherwise unchanged.
 - Every candidate carries a deterministic bullshit score (`discovery_quality.py`, weights in one
   table: `no_sources`, `model_without_repo`, `model_without_hub_url`, `no_weights_signal`,
-  `claim_without_evidence`, `impossible_quant`, `quant_dtype_conflict`, `license_gap`,
-  `license_conflict`, `thin_novelty`; bands clean < 25, caution 25-49, suppressed >= 50). An
-  accepted card stores `spec.quality = {score, band, signals}` and the Discovery page renders it.
+  `claim_without_evidence`, `impossible_quant`, `quant_dtype_conflict` (a 16-bit dtype, or FP8
+  without FP4, on a 4-bit-class card; FP8 weights with FP4 experts is DeepSeek's documented
+  hybrid), `license_gap`, `license_conflict`, `thin_novelty`; bands clean < 25, caution 25-49,
+  suppressed >= 50). An accepted card stores `spec.quality = {score, band, signals}` and the
+  Discovery page renders it.
 - The sweep injects `census`: the tracked `tools/recipe-census.json` snapshot (recipes, attic, one
   row per family), the live queued Discovery cards, and the authored-but-unlanded arms, replacing
   the old 80-name sample. A snapshot whose `source_commit` differs from `HEAD` logs `census_stale`
@@ -309,8 +312,8 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   over `malformed`, `missing_reason`, `wrong_card_kind`, `same_path`, `missing_recipe`,
   `retired_only`, `no_served_id`, `served_mismatch`, `claimed_elsewhere`. A refused link is stored
   as `spec.supersede_refused` and the card lands unlinked.
-- A validated link overrides exactly one screen rejection: `already_published`. Every other reason
-  still rejects the candidate.
+- A validated link overrides two screen rejections: `already_published` and `supersede_required`.
+  Every other reason still rejects the candidate.
 - The `supersede` decision class (`autonomy.py`, default off, `executable: True`) is the ship gate
   that removes the old recipe; with it off an approved swap waits for the owner. A re-pin or
   maintenance card naming another arm's file is refused `foreign_recipe` at Pre-Production and lands
@@ -696,7 +699,7 @@ Module map:
 | `watch/*` | Headless watch: the run evidence ladder (`quiet`/`unresolvable` first-class, `stalled` past the 150 s boot-silence band, `dead` from a sighted container's two absent scans or the node's own earlyoom SIGTERM, and `never_appeared` as a warn once an unseen run passes `[watch] absence_grace_s`), the log reader (`logs.py`), twenty pure detectors over a snapshot (sixteen board, four log; three inert configuration notices), four allowlisted repairs with refusals, one bounded `watch` decision turn per repairable finding (strict answer validation, per-decision and per-pass money/time bounds), and a pass handler that dedupes by key, closes stopped evidence, repairs or decides inside the list, and escalates one resolver pair per key; schema v16 `watch_findings`, `stage='watch'`/`run_kind='watch'` money rows, 300 s scheduled task, `autofactory watch run\|findings\|escalate`, `/api/watch`, the Watch page and `sessions/watch/latest.json` |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
 | `recipe_index.py` | Discovery dedupe against the tracked tree: scans `recipes/**` and `attic/**` into model/served/family identities and ranks candidate matches (shipped before archived) |
-| `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
+| `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `supersede_required`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
 | `gaps.py` | Pure gap logic: one-time and weekday recurrence (cross-midnight, documented `fold=0` DST policy), the lift rule, missed-window detection, and fail-closed validation of a gap and of the fence workload record with named refusal reasons |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all; the two pre-fence discovery intake passes, each reading its live policy from the store and stamping `stage_state` |
 | `stagepolicy.py`, `trackpolicy.py`, `intake.py`, `repin_ingest.py` | The live stage-policy store (`<state_dir>/stage-policies.json`), its strict document parser and the code defaults; `intake_new` promotion with screening refusals; `intake_repin` promotion with the recorded-evidence gates |

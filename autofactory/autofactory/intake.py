@@ -296,7 +296,8 @@ def _screen(
     """Re-run the scout's screen over a queued card before promotion.
 
     A card whose recorded ``supersedes`` link re-validates may replace a shipped
-    recipe; that is the same excuse the sweep accepts for ``already_published``.
+    recipe; that is the same excuse the sweep accepts for ``already_published``
+    and ``supersede_required``.
     """
     spec = _spec(item)
     candidate = _candidate(item)
@@ -307,7 +308,7 @@ def _screen(
     link = spec.get("supersedes")
     if (
         not verdict.accepted
-        and verdict.reason == "already_published"
+        and verdict.reason in {"already_published", "supersede_required"}
         and isinstance(link, dict)
     ):
         revalidated = validate_supersede(

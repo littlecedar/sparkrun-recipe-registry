@@ -488,6 +488,10 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Discovery no longer refuses a documented FP8-weight/FP4-expert hybrid as a
+  `quant_dtype_conflict`, and a later build of a shipped family is refused `supersede_required`
+  instead of `existing_better`, so an accepted `supersedes` link (already the `already_published`
+  override) lands it through the sweep and intake.
 - The watch ladder resolves a perf boot from the artifacts it really writes. A perf stage's row
   names `<receipt>/run.log`, but every leg writes `legs/<leg>/run.log`, its heartbeat, the launcher
   pid and the leg receipt one level deeper, so both live runs read `unresolvable` (heartbeat absent,

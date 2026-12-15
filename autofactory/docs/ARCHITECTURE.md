@@ -164,22 +164,23 @@ dropped rows, and names the omitted count in `census.summarised.marker`; a promp
 150,000-character stage budget is refused as `prompt_over_budget` rather than sent. Each
 candidate gets a deterministic `discovery_quality.score_candidate` score stored as
 `spec.quality`; >= 50 is refused `low_confidence`, and a same-family shipped match carrying an
-evidence/math/availability signal is refused `existing_better`. Exact `(family, size, quant,
-runtime)` equality is `duplicate_variant` and cannot be overridden.
+evidence/math/availability signal is refused `existing_better` unless the candidate's trailing
+4-digit checkpoint token is newer, which is refused `supersede_required`. Exact `(family, size,
+quant, runtime)` equality is `duplicate_variant` and cannot be overridden.
 
 A candidate may supersede the live recipe it replaces (`spec.supersedes` = `recipe_path`,
 `served_model_name`, `why`). `discovery_screen.validate_supersede` checks the link when the card is
 created, first match wins over `malformed`, `missing_reason`, `wrong_card_kind`, `same_path`,
 `missing_recipe`, `retired_only`, `no_served_id`, `served_mismatch` and `claimed_elsewhere`; a refused
 link is kept as `spec.supersede_refused` and the card lands unlinked, and a validated link is the one
-thing that overrides an `already_published` screen rejection. Pre-Production re-asserts the authored
-recipe's served id against the link before a boot is spent (dropping the link as `served_mismatch`
-otherwise) and refuses a re-pin or maintenance card naming another arm's file. On ship,
-`pipeline/inclusion.apply_inclusion_decision` validates the whole swap before touching a file and
-lands it in one commit: the new recipe, the old file in `attic/<lane>/` with an `ARMS-MANIFEST.md`
-entry, the removed root README row and lane footnote, and only the old arm's mods/Dockerfiles that no
-surviving tracked file references (kept ones are listed in the manifest). The `supersede` decision
-class (default off) is what lets an approved ship do this unattended.
+thing that overrides an `already_published` or `supersede_required` screen rejection. Pre-Production
+re-asserts the authored recipe's served id against the link before a boot is spent (dropping the link
+as `served_mismatch` otherwise) and refuses a re-pin or maintenance card naming another arm's file.
+On ship, `pipeline/inclusion.apply_inclusion_decision` validates the whole swap before touching a
+file and lands it in one commit: the new recipe, the old file in `attic/<lane>/` with an
+`ARMS-MANIFEST.md` entry, the removed root README row and lane footnote, and only the old arm's
+mods/Dockerfiles that no surviving tracked file references (kept ones are listed in the manifest).
+The `supersede` decision class (default off) is what lets an approved ship do this unattended.
 
 Discovery is a three-stage track (`Track.DISCOVERY`). `scout` is run-only: the `discovery`
 scheduled task drives the sweep and no item ever holds the stage. The sweep lands candidates at

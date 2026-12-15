@@ -401,3 +401,38 @@ class StageAndScreeningTests(IntakeTestCase):
         self.assertEqual(report.promoted, [card.id])
         self.assertEqual(report.screened_out, [])
         self.assertEqual(self.db.get_item(card.id).stage, Stage.FIT_ASSESSMENT)
+
+    def test_an_accepted_link_lands_a_newer_checkpoint_card(self) -> None:
+        path = self.repo / "recipes" / "ds4" / "flash-1017.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "model: deepseek-ai/DeepSeek-V4.1-Flash-1017\n"
+            "served_model_name: deepseek-v4.1-flash\n",
+            encoding="utf-8",
+        )
+        card = self.candidate(
+            "DeepSeek-V4.1-Flash-1214",
+            model_repo="deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            spec={
+                "source": "discovery",
+                "quantization": "mxfp4",
+                "why_not_duplicate": "a later official build of the shipped family",
+                "quality": {
+                    "score": 25,
+                    "band": "caution",
+                    "signals": [
+                        {"code": "claim_without_evidence", "weight": 25, "detail": "x"}
+                    ],
+                },
+                "supersedes": {
+                    "recipe_path": "recipes/ds4/flash-1017.yaml",
+                    "served_model_name": "deepseek-v4.1-flash",
+                    "why": "a later official build of the same family",
+                },
+            },
+        )
+
+        report = self.run_pass(self.policy(per_tick=5))
+
+        self.assertEqual(report.promoted, [card.id])
+        self.assertEqual(report.screened_out, [])

@@ -62,6 +62,8 @@ _NODES_RE = re.compile(r"(?<![A-Za-z0-9])(\d+)\s*(?:x\s*)?(?:nodes?|sparks?|gb10
 
 _TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9.]+")
 _VERSION_TOKEN_RE = re.compile(r"^([a-z]*?)(v?\d+(?:\.\d+)*)$")
+# A checkpoint build token at the end of a repo name: DeepSeek-V4.1-Flash-1214.
+_CHECKPOINT_RE = re.compile(r"(?:^|[-_.])(\d{4})$")
 _NON_FAMILY_RE = re.compile(
     r"^(?:\d+(?:\.\d+)?bpw|nvfp4|nvfp4a16|mxfp4|mxfp8|fp4|fp8|fp16|bf16|int4|int8|"
     r"awq|gguf|exl2|exl3|q\d+(?:k(?:m|s)?)?|w\d+a\d+|tp\d+|pp\d+|ep\d+|dp\d+|"
@@ -223,6 +225,12 @@ def _successor_name(parts: Sequence[tuple[str, tuple[int, ...] | None]], version
             prefix = raw[0] if raw[:1].lower() == "v" else ""
             words.append(f"{prefix}{rendered}")
     return "-".join(words)
+
+
+def _checkpoint_token(value: Any) -> int | None:
+    """The trailing 4-digit checkpoint token of a repo/name, else ``None``."""
+    match = _CHECKPOINT_RE.search(strip_org(str(value or "")))
+    return int(match.group(1)) if match else None
 
 
 def _parameter_count(candidate: Mapping[str, Any]) -> float:
@@ -425,6 +433,20 @@ def screen_candidate(
         )
     if signals & EVIDENCE_SIGNALS:
         if family_arm is not None:
+            checkpoint = _checkpoint_token(candidate.get("model_repo")) or _checkpoint_token(name)
+            shipped_checkpoint = _checkpoint_token(family_arm.model)
+            if (
+                checkpoint is not None
+                and shipped_checkpoint is not None
+                and checkpoint > shipped_checkpoint
+            ):
+                return ScreenVerdict(
+                    reason="supersede_required",
+                    detail=(
+                        f"checkpoint {checkpoint} is newer than {family_arm.path}; "
+                        "an accepted supersedes link is required"
+                    ),
+                )
             return ScreenVerdict(
                 reason="existing_better",
                 detail=(

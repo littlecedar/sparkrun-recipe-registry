@@ -50,7 +50,9 @@ _EVIDENCE_RE = re.compile(
 )
 _BYTES_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:GiB|GB|G)\b", re.IGNORECASE)
 _PARAMS_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*([TtBb])(?![A-Za-z])")
-_DTYPE_RE = re.compile(r"\b(bf16|bfloat16|fp16|fp8)\b", re.IGNORECASE)
+_16BIT_RE = re.compile(r"\b(bf16|bfloat16|fp16)\b", re.IGNORECASE)
+_FP8_RE = re.compile(r"\b(?:fp8|e4m3)\b", re.IGNORECASE)
+_FP4_RE = re.compile(r"\b(?:fp4|e2m1)\b", re.IGNORECASE)
 _LICENSE_CONFLICT_RE = re.compile(
     r"non[-\s]?commercial|research[-\s]?only|evaluation[-\s]?only|proprietary",
     re.IGNORECASE,
@@ -163,7 +165,10 @@ def score_candidate(
     impossible = _impossible_quant(quant, rationale)
     if impossible:
         add("impossible_quant", f"4-bit-class checkpoint math is impossible: {impossible}")
-    if _is_4bit(quant) and _DTYPE_RE.search(corpus):
+    # FP8 weights with FP4 experts is DeepSeek's documented hybrid, not a conflict.
+    if _is_4bit(quant) and (
+        _16BIT_RE.search(corpus) or (_FP8_RE.search(corpus) and not _FP4_RE.search(corpus))
+    ):
         add("quant_dtype_conflict", f"{quant} card also names a 16/8-bit dtype")
     if not license_text or license_text.lower() == "unknown":
         add("license_gap", "license is empty or unknown")

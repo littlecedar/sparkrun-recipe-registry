@@ -111,10 +111,23 @@ class RubricTests(unittest.TestCase):
             "quant_dtype_conflict",
             _codes(_model(quantization="nvfp4", rationale="NVFP4 weights with a BF16 drafter")),
         )
+        self.assertIn(
+            "quant_dtype_conflict",
+            _codes(_model(quantization="mxfp4", rationale="mxfp4 experts with bf16 weights")),
+        )
         self.assertNotIn(
             "quant_dtype_conflict",
             _codes(_model(quantization="nvfp4", rationale="NVFP4 weights")),
         )
+
+    def test_a_documented_fp8_fp4_hybrid_is_not_a_dtype_conflict(self) -> None:
+        hybrid = _model(
+            title="DeepSeek-V4.1-Flash-1214 (official FP8 + FP4-expert, 1M ctx)",
+            model_repo="deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            quantization="mxfp4",
+            rationale="official FP8 weights with FP4 experts, 1M context",
+        )
+        self.assertNotIn("quant_dtype_conflict", _codes(hybrid))
 
     def test_license_gap_and_conflict(self) -> None:
         self.assertIn("license_gap", _codes(_model(license="")))
