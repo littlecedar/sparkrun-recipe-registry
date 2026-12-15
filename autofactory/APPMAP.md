@@ -351,10 +351,12 @@ and the fence audit logs are append-only by trigger.
 | `nodes` | Fleet inventory and cached probe telemetry | db.py, leases.py |
 | `operator_tokens` | One-time operator-intent tokens for lease priority | db.py, api.py |
 | `pull_requests` | One row per factory PR: owner, head, state and repair bound | db.py, scheduler.py |
+| `receipt_history` | Backfilled benchmark-tree evidence the receipt rows never captured | db.py, tools/retire-select.py |
 | `receipts` | Performance measurement artifacts | db.py, benchmarks/ |
 | `reclaims` | Pins a shipped re-pin superseded | reclaim.py |
 | `reservations` | Queued whole-node holds above dispatch | leases.py |
 | `resume_intents` | One-time human resume tokens | db.py, scheduler.py |
+| `retirement_choices` | Operator holds and selections for the next retirement batch | db.py, tools/retire-select.py |
 | `scheduled_tasks` | In-daemon periodic work rows | scheduled.py |
 | `schema_migrations` | Applied schema versions | db.py |
 | `spend_rollups` | Derived daily/weekly/monthly spend aggregates | spend.py, db.py |
@@ -474,6 +476,7 @@ repository root unless the docstring says otherwise.
 | `tools/recipe-updates.py` | Daily recipe-updates census: what about the shipped arms could move. |
 | `tools/refresh-sweep-accepted.json` | Recorded accepted refresh-sweep findings (test fixture) |
 | `tools/refresh-sweep.py` | Pin refresh sweep: which recipe pins have fallen behind, and by what. |
+| `tools/retire-select.py` | Rank registry arms for retirement, and propose lane moves, from recorded evidence. |
 | `tools/run-arm.sh` | run-arm.sh <recipe-path> [node] — one arm end to end: boot, watch, measure, STOP, verify. |
 | `tools/run-log-state.py` | One verdict for a run's receipt: `quiet \| dead \| node_down \| unresolvable`. |
 | `tools/run-log-tail.py` | Tail one arm's live logs into a receipt: `run.log`, heartbeat, resume offsets. |

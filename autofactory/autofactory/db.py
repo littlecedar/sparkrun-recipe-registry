@@ -93,11 +93,15 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 35
 # A pull request's record state: the reconcile pass's last observation of it.
 # ``merged``/``closed`` are terminal and never regress to a live state.
 PR_STATES: frozenset[str] = frozenset({"open", "conflicted", "green", "merged", "closed"})
 PR_TERMINAL_STATES: frozenset[str] = frozenset({"merged", "closed"})
+# A retirement target is a lane name or an arm recipe path.
+RETIREMENT_TARGET_KINDS: frozenset[str] = frozenset({"lane", "arm"})
+# Backfilled evidence carries the three verdicts a benchmark tree can show.
+RECEIPT_HISTORY_VERDICTS: frozenset[str] = frozenset({"healthy", "failed", "unknown"})
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -619,6 +623,22 @@ CREATE TABLE IF NOT EXISTS receipts (
 
 CREATE INDEX IF NOT EXISTS idx_receipts_item ON receipts(item_id, created_at);
 
+-- Evidence the receipt rows never captured: one row per observed benchmark
+-- tree (the ``~/benchmarks/<dir>/<stem>`` backfill). Idempotent on the triple,
+-- so a second backfill writes nothing.
+CREATE TABLE IF NOT EXISTS receipt_history (
+  recipe_path TEXT NOT NULL CHECK(length(trim(recipe_path)) > 0),
+  observed_at TEXT NOT NULL CHECK(length(trim(observed_at)) > 0),
+  verdict TEXT NOT NULL CHECK(verdict IN ('healthy','failed','unknown')),
+  source TEXT NOT NULL DEFAULT '',
+  pool_used_gb REAL CHECK(pool_used_gb IS NULL OR pool_used_gb >= 0.0),
+  backfilled INTEGER NOT NULL DEFAULT 1 CHECK(backfilled IN (0,1)),
+  UNIQUE(recipe_path, observed_at, verdict)
+);
+
+CREATE INDEX IF NOT EXISTS idx_receipt_history_recipe
+  ON receipt_history(recipe_path, observed_at);
+
 CREATE TABLE IF NOT EXISTS reclaims (
   id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
   item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -645,6 +665,20 @@ CREATE INDEX IF NOT EXISTS idx_reclaims_state ON reclaims(reclaim_state, ship_at
 CREATE TABLE IF NOT EXISTS lanes (
   name TEXT PRIMARY KEY CHECK(length(trim(name)) > 0),
   created_at TEXT NOT NULL
+);
+
+-- The operator's retirement intent. A hold is a veto on the arm (or lane) row;
+-- a selection stamps the batch the next PR carries. One row per target, so both
+-- mutations are idempotent upserts.
+CREATE TABLE IF NOT EXISTS retirement_choices (
+  target_kind TEXT NOT NULL CHECK(target_kind IN ('lane','arm')),
+  target TEXT NOT NULL CHECK(length(trim(target)) > 0),
+  hold INTEGER NOT NULL DEFAULT 0 CHECK(hold IN (0,1)),
+  selected_at TEXT NOT NULL DEFAULT '',
+  batch_id TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (target_kind, target)
 );
 
 -- One row per pull request the factory published, adopted or saw terminal.
@@ -863,6 +897,21 @@ def validate_lane_name(name: str) -> str:
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+def _retirement_kind(target_kind: str) -> str:
+    kind = str(target_kind or "").strip()
+    if kind not in RETIREMENT_TARGET_KINDS:
+        raise ValueError(f"target_kind must be one of {sorted(RETIREMENT_TARGET_KINDS)}")
+    return kind
+
+
+def _retirement_target(target_kind: str, target: str) -> tuple[str, str]:
+    kind = _retirement_kind(target_kind)
+    clean = str(target or "").strip()
+    if not clean:
+        raise ValueError("retirement target must be non-empty")
+    return kind, clean
 
 
 # A run id's legs: perf boots append -a1/-b2, support retries -r2, and a
@@ -2171,6 +2220,18 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (34, now_iso, "add the pull_requests record table"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    35,
+                    now_iso,
+                    "add receipt_history and retirement_choices "
+                    "for retirement selection",
+                ),
             )
 
     def close_thread_connection(self) -> None:
@@ -4416,6 +4477,158 @@ class FactoryDB:
     def list_lanes(self) -> list[str]:
         rows = self._conn().execute("SELECT name FROM lanes ORDER BY name").fetchall()
         return [str(r["name"]) for r in rows]
+
+    def retirement_choice(self, target_kind: str, target: str) -> dict[str, Any] | None:
+        """One stored hold/selection row, or ``None``."""
+        kind, clean = _retirement_target(target_kind, target)
+        row = self._conn().execute(
+            "SELECT * FROM retirement_choices WHERE target_kind = ? AND target = ?",
+            (kind, clean),
+        ).fetchone()
+        return None if row is None else dict(row)
+
+    def list_retirement_choices(self, *, kind: str | None = None) -> list[dict[str, Any]]:
+        """Every stored row, by target kind and name."""
+        if kind is None:
+            rows = self._conn().execute(
+                "SELECT * FROM retirement_choices ORDER BY target_kind ASC, target ASC"
+            ).fetchall()
+        else:
+            rows = self._conn().execute(
+                "SELECT * FROM retirement_choices WHERE target_kind = ? "
+                "ORDER BY target ASC",
+                (_retirement_kind(kind),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_retirement_hold(
+        self,
+        target_kind: str,
+        target: str,
+        hold: bool,
+        *,
+        actor: str = "operator",
+    ) -> dict[str, Any]:
+        """Set or release a hold; idempotent, and a selection on the row survives."""
+        kind, clean = _retirement_target(target_kind, target)
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO retirement_choices (target_kind, target, hold, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(target_kind, target) DO UPDATE SET
+                  hold = excluded.hold,
+                  updated_at = excluded.updated_at
+                """,
+                (kind, clean, 1 if hold else 0, now),
+            )
+            self._insert_event(
+                conn,
+                kind,
+                clean,
+                "retirement.hold" if hold else "retirement.release",
+                actor,
+                {"hold": bool(hold)},
+            )
+            row = conn.execute(
+                "SELECT * FROM retirement_choices WHERE target_kind = ? AND target = ?",
+                (kind, clean),
+            ).fetchone()
+            return dict(row)
+
+    def select_retirement(
+        self,
+        target_kind: str,
+        target: str,
+        selected: bool,
+        *,
+        note: str = "",
+        batch_id: str | None = None,
+        actor: str = "operator",
+    ) -> dict[str, Any]:
+        """Select (or deselect) a target for the next retirement batch.
+
+        Selecting without a ``batch_id`` joins the newest open batch, minting one
+        when nothing is selected yet, so repeated clicks accumulate in one PR.
+        A lane selection moves many arms, so it carries a note; an arm's record
+        is the batch PR body.
+        """
+        kind, clean = _retirement_target(target_kind, target)
+        if selected and kind == "lane" and not str(note or "").strip():
+            raise ValueError("a lane selection requires a note")
+        now = utc_now_iso()
+        batch = ""
+        with self.transaction() as conn:
+            if selected:
+                batch = (batch_id or "").strip() or self._current_retirement_batch(conn)
+                if not batch:
+                    batch = _new_id("retire")
+                conn.execute(
+                    """
+                    INSERT INTO retirement_choices
+                      (target_kind, target, selected_at, batch_id, note, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(target_kind, target) DO UPDATE SET
+                      selected_at = excluded.selected_at,
+                      batch_id = excluded.batch_id,
+                      note = CASE WHEN excluded.note != ''
+                        THEN excluded.note ELSE retirement_choices.note END,
+                      updated_at = excluded.updated_at
+                    """,
+                    (kind, clean, now, batch, str(note or ""), now),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO retirement_choices
+                      (target_kind, target, selected_at, batch_id, note, updated_at)
+                    VALUES (?, ?, '', '', ?, ?)
+                    ON CONFLICT(target_kind, target) DO UPDATE SET
+                      selected_at = '',
+                      batch_id = '',
+                      updated_at = excluded.updated_at
+                    """,
+                    (kind, clean, str(note or ""), now),
+                )
+            self._insert_event(
+                conn,
+                kind,
+                clean,
+                "retirement.select" if selected else "retirement.deselect",
+                actor,
+                {"selected": bool(selected), "batch_id": batch if selected else "", "note": str(note or "")},
+            )
+            row = conn.execute(
+                "SELECT * FROM retirement_choices WHERE target_kind = ? AND target = ?",
+                (kind, clean),
+            ).fetchone()
+            return dict(row)
+
+    def retirement_batch(self, batch_id: str | None = None) -> list[dict[str, Any]]:
+        """Selected rows of one batch; the current batch when no id is given."""
+        clean = (batch_id or "").strip()
+        conn = self._conn()
+        if not clean:
+            clean = self._current_retirement_batch(conn)
+            if not clean:
+                return []
+        rows = conn.execute(
+            "SELECT * FROM retirement_choices "
+            "WHERE selected_at != '' AND batch_id = ? "
+            "ORDER BY target_kind ASC, target ASC",
+            (clean,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def _current_retirement_batch(conn: sqlite3.Connection) -> str:
+        row = conn.execute(
+            "SELECT batch_id FROM retirement_choices "
+            "WHERE selected_at != '' AND batch_id != '' "
+            "ORDER BY selected_at DESC, target_kind ASC, target ASC LIMIT 1"
+        ).fetchone()
+        return "" if row is None else str(row["batch_id"])
 
     def _prepare_item_updates(
         self, current: Item, updates: dict[str, Any]
@@ -8625,6 +8838,75 @@ class FactoryDB:
     def get_receipt(self, receipt_id: str) -> Receipt | None:
         row = self._conn().execute("SELECT * FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
         return None if row is None else _row_to_receipt(row)
+
+    def latest_receipts(self) -> dict[str, Receipt]:
+        """``recipe_path -> newest receipt`` by ``created_at``.
+
+        Every verdict counts, not only measured rows: a failed boot is evidence
+        too, and ``latest_measured_receipts`` would hide it.
+        """
+        latest: dict[str, Receipt] = {}
+        for receipt in self.list_receipts():
+            latest[receipt.recipe_path] = receipt
+        return latest
+
+    def add_receipt_history(
+        self,
+        *,
+        recipe_path: str,
+        observed_at: str,
+        verdict: str,
+        source: str = "",
+        pool_used_gb: float | None = None,
+        backfilled: bool = True,
+    ) -> bool:
+        """Record one observed benchmark tree; ``False`` when the row already exists.
+
+        Idempotent on ``(recipe_path, observed_at, verdict)`` so a repeated
+        backfill writes nothing.
+        """
+        path = str(recipe_path or "").strip()
+        if not path:
+            raise ValueError("receipt_history.recipe_path must be non-empty")
+        stamp = str(observed_at or "").strip()
+        if not stamp:
+            raise ValueError("receipt_history.observed_at must be non-empty")
+        if verdict not in RECEIPT_HISTORY_VERDICTS:
+            raise ValueError(
+                f"receipt_history.verdict must be one of {sorted(RECEIPT_HISTORY_VERDICTS)}"
+            )
+        if pool_used_gb is not None and float(pool_used_gb) < 0.0:
+            raise ValueError("receipt_history.pool_used_gb must be >= 0")
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO receipt_history "
+                "(recipe_path, observed_at, verdict, source, pool_used_gb, backfilled) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    path,
+                    stamp,
+                    verdict,
+                    str(source or ""),
+                    None if pool_used_gb is None else float(pool_used_gb),
+                    1 if backfilled else 0,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def list_receipt_history(self, *, recipe_path: str | None = None) -> list[dict[str, Any]]:
+        """Backfilled evidence rows, oldest first."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if recipe_path is not None:
+            clauses.append("recipe_path = ?")
+            params.append(recipe_path)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn().execute(
+            f"SELECT * FROM receipt_history {where} "
+            "ORDER BY observed_at ASC, recipe_path ASC, verdict ASC",
+            params,
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def list_receipts(
         self, *, item_id: str | None = None, measured_only: bool = False
