@@ -132,11 +132,9 @@ Lane doc: [`recipes/qwen3/README.md`](recipes/qwen3/README.md).
 
 | Recipe                                | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size |  Mem% | TP | Model Cards                                                                                                                                                                                                   |
 |:--------------------------------------|:------|-------:|-------:|-------:|--------:|---------------------:|------:|---:|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| qwen3.8-27b-nvfp4-dflash2-sglang      | 🌲👀   |   33.8 |   57.4 |   89.5 |   100.9 | 21.9GB + 3.9GB draft |   85% |  1 | [Model][RadixArk/Qwen3.8-27B-NVFP4] [Draft][z-lab/Qwen3.8-27B-DFlash2]                                                                                                                                        |
 | qwen3-coder-next-int4-autoround-vllm  | 🌲🚀    |   70.4 |  114.0 |  177.1 |   249.5 |               43.6GB |   85% |  1 | [Model][Intel/Qwen3-Coder-Next-int4-AutoRound]                                                                                                                                                                |
-| qwen3.8-27b-mlx4bit-tensorfold-sglang | 👀     |   44.8 |   57.7 |   64.4 |    65.6 | 16.1GB + 3.9GB draft | 30%\* |  1 | [Model][TensorFold/Qwen3.8-27B-MLX-4bit] [Draft][z-lab/Qwen3.8-27B-DFlash2]                                                                                                                                   |
 
-* _Cells are d0 / pp 2048 / tg 128, n=5 unless noted. The TensorFold row's bfcl cell is the 4096-token re-run (88.2%), its C1 mixes boots, and its `30%*` is the engine's startup estimate, not a util._
+* _Cells are d0 / pp 2048 / tg 128, n=5 unless noted._
 
 ## Qwen 4x
 

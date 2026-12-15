@@ -6,24 +6,24 @@
     "shipped": 1
    },
    "cybersec": {
-    "attic": 0,
-    "shipped": 12
+    "attic": 1,
+    "shipped": 11
    },
    "decision": {
     "attic": 0,
     "shipped": 14
    },
    "ds4": {
-    "attic": 24,
-    "shipped": 11
+    "attic": 25,
+    "shipped": 10
    },
    "embed": {
     "attic": 0,
     "shipped": 5
    },
    "explore": {
-    "attic": 30,
-    "shipped": 37
+    "attic": 31,
+    "shipped": 36
    },
    "glm": {
     "attic": 4,
@@ -50,16 +50,16 @@
     "shipped": 20
    },
    "ornith": {
-    "attic": 7,
-    "shipped": 11
+    "attic": 9,
+    "shipped": 9
    },
    "qwen3": {
-    "attic": 3,
-    "shipped": 5
+    "attic": 6,
+    "shipped": 2
    },
    "qwen4": {
-    "attic": 31,
-    "shipped": 12
+    "attic": 34,
+    "shipped": 10
    },
    "rerank": {
     "attic": 0,
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 107,
-   "shipped": 149
+   "attic": 118,
+   "shipped": 139
   }
  },
  "counts": {
-  "families": 117,
-  "recipes": 256
+  "families": 118,
+  "recipes": 257
  },
  "families": [
   {
@@ -242,7 +242,7 @@
    ]
   },
   {
-   "attic": 17,
+   "attic": 18,
    "family": "deepseek-v4.1-flash",
    "quants": [
     "bfloat16",
@@ -254,7 +254,7 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 9,
+   "shipped": 8,
    "shipped_path": "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
    "sizes": [
     "552B"
@@ -991,7 +991,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "ling-3.2-air",
    "quants": [
     "fp8"
@@ -999,8 +999,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/ling-3.2-air-tp4-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "124B total / 5.5B active"
    ]
@@ -1262,7 +1262,7 @@
    ]
   },
   {
-   "attic": 3,
+   "attic": 4,
    "family": "ornith-1.5",
    "quants": [
     "int4",
@@ -1272,7 +1272,7 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 9,
+   "shipped": 8,
    "shipped_path": "recipes/ornith/ornith-1.5-35b-a3b-nvfp4-dflash2-sglang.yaml",
    "sizes": [
     "122B",
@@ -1283,7 +1283,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "ornith-1.5-ablated",
    "quants": [
     "nvfp4"
@@ -1291,8 +1291,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/cybersec/zz-devsecllm-ornith-1.5-122b-nvfp4-ablated-dflash2-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "122B"
    ]
@@ -1313,7 +1313,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "ornith-1.5-ud-q3-k-xl",
    "quants": [
     "int4"
@@ -1321,8 +1321,8 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/ornith/zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "122B"
    ]
@@ -1460,7 +1460,7 @@
    ]
   },
   {
-   "attic": 2,
+   "attic": 5,
    "family": "qwen3.8",
    "quants": [
     "bf16",
@@ -1470,8 +1470,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 3,
-   "shipped_path": "recipes/qwen3/qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "27B"
    ]
@@ -1492,7 +1492,7 @@
    ]
   },
   {
-   "attic": 30,
+   "attic": 32,
    "family": "qwen3.8-flash-next",
    "quants": [
     "nvfp4"
@@ -1502,12 +1502,27 @@
     "vllm",
     "vllm-distributed"
    ],
-   "shipped": 6,
+   "shipped": 4,
    "shipped_path": "recipes/qwen4/qwen3.8-flash-next-nvfp4-labquant-highcon-sglang.yaml",
    "sizes": [
     "125B",
     "180B",
     "35B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "qwen3.8-flash-next-local",
+   "quants": [
+    "nvfp4"
+   ],
+   "runtimes": [
+    "vllm"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "125B"
    ]
   },
   {
@@ -1979,7 +1994,7 @@
    "model": "orcarouter/OrcaCyber-Nano-1.0:Mix-13G",
    "model_dtype": "iq3_xxs",
    "model_params": "27.32B",
-   "model_revision": "1af1635aa22b97e965450c2d69525761d9bd463f",
+   "model_revision": "ca34079a45aac40475cd1b1fcd3e68797f2b094f",
    "path": "recipes/cybersec/orcacyber-nano-1.0-13g-gguf-llamacpp.yaml",
    "quant": "iq3_xxs",
    "runtime": "llama-cpp",
@@ -2007,7 +2022,7 @@
    "model": "orcarouter/OrcaCyber-Nano-1.0:Mix-15.7G",
    "model_dtype": "iq4_xs",
    "model_params": "27.32B",
-   "model_revision": "1af1635aa22b97e965450c2d69525761d9bd463f",
+   "model_revision": "ca34079a45aac40475cd1b1fcd3e68797f2b094f",
    "path": "recipes/cybersec/orcacyber-nano-1.0-15.7g-dflash2-llamacpp.yaml",
    "quant": "iq4_xs",
    "runtime": "llama-cpp",
@@ -2087,7 +2102,7 @@
    "model": "orcarouter/Qwen3.8-27B-Uncensored-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "27B",
-   "model_revision": "d350e02d82203d5bf07a1e203c997581f235f407",
+   "model_revision": "94643e8c46f43f41f79b1422f15e66dc8ecd1855",
    "path": "recipes/cybersec/qwen3.8-27b-uncensored-nvfp4-nextn-sglang.yaml",
    "quant": "nvfp4",
    "runtime": "sglang",
@@ -2111,7 +2126,7 @@
    "model": "orcarouter/Qwen3.8-27B-Uncensored-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "27B",
-   "model_revision": "d350e02d82203d5bf07a1e203c997581f235f407",
+   "model_revision": "94643e8c46f43f41f79b1422f15e66dc8ecd1855",
    "path": "recipes/cybersec/qwen3.8-27b-uncensored-nvfp4-sglang.yaml",
    "quant": "nvfp4",
    "runtime": "sglang",
@@ -2167,34 +2182,6 @@
    "status": "shipped",
    "tags": [
     "vision"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
-   "draft_model": "incoai/Ornith-1.5-122B-DFlash2",
-   "eval_only": true,
-   "family": "ornith-1.5-ablated",
-   "kv_dtype": "fp8_e4m3",
-   "lane": "cybersec",
-   "license": "mit",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "devsecllm/Ornith-1.5-122B-NVFP4-ablated",
-   "model_dtype": "nvfp4",
-   "model_params": "122B",
-   "model_revision": "e80d38d75f1d1222a1e7aca520316437827cc21e",
-   "path": "recipes/cybersec/zz-devsecllm-ornith-1.5-122b-nvfp4-ablated-dflash2-sglang.yaml",
-   "quant": "nvfp4",
-   "runtime": "sglang",
-   "served": "devsecllm/Ornith-1.5-122B-NVFP4-ablated",
-   "status": "shipped",
-   "tags": [
-    "uncensored",
-    "cybersecurity",
-    "reasoning",
-    "agent",
-    "tools"
    ]
   },
   {
@@ -2544,7 +2531,7 @@
   },
   {
    "base_model": "https://huggingface.co/LiquidAI/LFM3-Omni-2B",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
    "family": "d1-omni-0",
@@ -2753,30 +2740,6 @@
     "large_context",
     "single_user",
     "vision"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/aneda@sha256:886041fd76a2e781d7f0cc2fcaed79a5a42f3a125d6038c53a5fe5df92a07e8b",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "deepseek-v4.1-flash",
-   "kv_dtype": "fp8",
-   "lane": "ds4",
-   "license": "unstated",
-   "max_nodes": 0,
-   "min_nodes": 4,
-   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-   "model_dtype": "mxfp4",
-   "model_params": "552B",
-   "model_revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
-   "path": "recipes/ds4/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang.yaml",
-   "quant": "mxfp4",
-   "runtime": "sglang",
-   "served": "",
-   "status": "shipped",
-   "tags": [
-    "trial"
    ]
   },
   {
@@ -3070,7 +3033,7 @@
   },
   {
    "base_model": "",
-   "container": "vllm/vllm-openai:v0.35.0@sha256:d1fdd7c61c747b95f00d537e5209733025e207e32b6af81ab3028ccf424cbef0",
+   "container": "vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56",
    "draft_model": "",
    "eval_only": false,
    "family": "hy-mt3",
@@ -3097,7 +3060,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:a1b09d85740298fb954cddeb1f2985b0b0b4755edd1eef54a116c92d25d8f2c1",
+   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:72ff107bbf6315494d20b012eec082dec4bfd42639e033d8f2b149f5b9130213",
    "draft_model": "",
    "eval_only": false,
    "family": "kolibri-1-apex-apex-2.4bpw",
@@ -3145,33 +3108,6 @@
    "tags": [
     "explore",
     "reasoning"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-sglang-ling3:tc0.16.0.dev20260813@sha256:7bea7a6d7b55d1db373b95b6de3f15da948d3aa179b255df5ccaf4423ab6c968",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "ling-3.2-air",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "inclusionAI/Ling-3.2-air",
-   "model_dtype": "fp8",
-   "model_params": "124B total / 5.5B active",
-   "model_revision": "d2c0f18ceafe47b3f7e5a894cc26ddc975f6668b",
-   "path": "recipes/explore/ling-3.2-air-tp4-sglang.yaml",
-   "quant": "fp8",
-   "runtime": "sglang",
-   "served": "inclusionAI/Ling-3.2-air",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "ling",
-    "multimodal",
-    "moe"
    ]
   },
   {
@@ -3262,7 +3198,7 @@
    "model": "JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:Q4_K_M",
    "model_dtype": "q4_k_m",
    "model_params": "12B",
-   "model_revision": "4159d684ffdb09ba89dc2a58feb3e75c54eef036",
+   "model_revision": "42f68c5f53975b7b88bd6dca61161ae88dc3c149",
    "path": "recipes/explore/mellum2.1-12b-a2.5b-q4km-thinking-llamacpp.yaml",
    "quant": "q4_k_m",
    "runtime": "llama-cpp",
@@ -3675,7 +3611,7 @@
    "model": "shashanth-27xA9/Kimi-K3.1-Pro-SuperExpert-12GB",
    "model_dtype": "int4",
    "model_params": "24B",
-   "model_revision": "b88a90e89430b3fcd59ff1b5f2e629981af8524f",
+   "model_revision": "3e992f2631b427e825e9ec40df6e152b54ff6427",
    "path": "recipes/explore/zz-kimi-k3.1-pro-superexpert-24b-q4p-ref-vllm.yaml",
    "quant": "int4",
    "runtime": "vllm",
@@ -3688,7 +3624,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
    "draft_model": "",
    "eval_only": false,
    "family": "lfm3-k-m",
@@ -5184,32 +5120,6 @@
    "family": "ornith-1.5",
    "kv_dtype": "fp8_e4m3",
    "lane": "ornith",
-   "license": "mit",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "cyankiwi/Ornith-1.5-122B-AWQ-INT4",
-   "model_dtype": "int4",
-   "model_params": "122B",
-   "model_revision": "f37c82fdabf818ea4c8643aa63157b9f17f2ae0f",
-   "path": "recipes/ornith/zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml",
-   "quant": "int4",
-   "runtime": "sglang",
-   "served": "cyankiwi/Ornith-1.5-122B-AWQ-INT4",
-   "status": "shipped",
-   "tags": [
-    "reasoning",
-    "agent",
-    "tools"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
-   "draft_model": "incoai/Ornith-1.5-122B-DFlash2",
-   "eval_only": false,
-   "family": "ornith-1.5",
-   "kv_dtype": "fp8_e4m3",
-   "lane": "ornith",
    "license": "unstated",
    "max_nodes": 1,
    "min_nodes": 1,
@@ -5345,34 +5255,6 @@
   },
   {
    "base_model": "",
-   "container": "littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "ornith-1.5-ud-q3-k-xl",
-   "kv_dtype": "fp16",
-   "lane": "ornith",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "unsloth/Ornith-1.5-122B-GGUF:UD-Q3_K_XL",
-   "model_dtype": "int4",
-   "model_params": "122B",
-   "model_revision": "745bd742473a6cdddb1c6f78fb9a3b3a9293bd41",
-   "path": "recipes/ornith/zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml",
-   "quant": "int4",
-   "runtime": "llama-cpp",
-   "served": "unsloth/Ornith-1.5-122B-GGUF",
-   "status": "shipped",
-   "tags": [
-    "ornith",
-    "reasoning",
-    "agent",
-    "tools",
-    "vision"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98",
    "draft_model": "",
    "eval_only": false,
@@ -5394,55 +5276,6 @@
    "tags": [
     "lcg_favorite",
     "fast"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/miaai-lab/qwen3.8-27b-dgx-spark-tensorfold@sha256:043d192b9e1725f55c5439fc9672055de891433e5b31448ed8963918e3c460e9",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.8",
-   "kv_dtype": "fp8",
-   "lane": "qwen3",
-   "license": "unstated",
-   "max_nodes": 0,
-   "min_nodes": 1,
-   "model": "TensorFold/Qwen3.8-27B-MLX-4bit",
-   "model_dtype": "int4",
-   "model_params": "27B",
-   "model_revision": "22d8d538154e0e5b6f8dcb1fcc74a60a0798104c",
-   "path": "recipes/qwen3/qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml",
-   "quant": "int4",
-   "runtime": "sglang",
-   "served": "Qwen3.8-27B",
-   "status": "shipped",
-   "tags": [
-    "vision"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.8",
-   "kv_dtype": "fp8_e4m3",
-   "lane": "qwen3",
-   "license": "unstated",
-   "max_nodes": 0,
-   "min_nodes": 0,
-   "model": "RadixArk/Qwen3.8-27B-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "27B",
-   "model_revision": "319f741cce68d7914884900c138a1fbb70a42f30",
-   "path": "recipes/qwen3/qwen3.8-27b-nvfp4-dflash2-sglang.yaml",
-   "quant": "nvfp4",
-   "runtime": "sglang",
-   "served": "RadixArk/Qwen3.8-27B-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "lcg_favorite",
-    "vision"
    ]
   },
   {
@@ -5471,32 +5304,6 @@
     "reasoning",
     "tools",
     "apache-2.0"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.8",
-   "kv_dtype": "bf16",
-   "lane": "qwen3",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "Qwen/Qwen3.8-27B",
-   "model_dtype": "bf16",
-   "model_params": "27B",
-   "model_revision": "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
-   "path": "recipes/qwen3/zz-qwen3.8-27b-pi-adapted-lora-sglang.yaml",
-   "quant": "bf16",
-   "runtime": "sglang",
-   "served": "Qwen/Qwen3.8-27B",
-   "status": "shipped",
-   "tags": [
-    "agent",
-    "lora",
-    "trial"
    ]
   },
   {
@@ -5636,7 +5443,7 @@
    "model": "RadixArk/Qwen4-35B-A3B-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "35B",
-   "model_revision": "7d83fac3c8f038eebf69d6373e332853fb5001a7",
+   "model_revision": "b5e5f103d0413640b83981af5b9cb932fd0e6d53",
    "path": "recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml",
    "quant": "nvfp4",
    "runtime": "sglang",
@@ -5695,30 +5502,6 @@
    ]
   },
   {
-   "base_model": "",
-   "container": "lmsysorg/sglang:dev-cu13-qwen38-next-local@sha256:9d2a843c706c74bc259c0d9abf360551eb2734e1e7d255ab012a6965f10480b6",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.8-flash-next",
-   "kv_dtype": "bf16",
-   "lane": "qwen4",
-   "license": "unstated",
-   "max_nodes": 2,
-   "min_nodes": 2,
-   "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "180B",
-   "model_revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
-   "path": "recipes/qwen4/zz-labq-no-diag.yaml",
-   "quant": "nvfp4",
-   "runtime": "sglang",
-   "served": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "lcg_favorite"
-   ]
-  },
-  {
    "base_model": "https://huggingface.co/Qwen/Qwen3.8-Flash-Next",
    "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
    "draft_model": "",
@@ -5761,30 +5544,6 @@
    "model_params": "180B",
    "model_revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
    "path": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "",
-   "status": "shipped",
-   "tags": [
-    "lcg_favorite"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3.8-flash-next",
-   "kv_dtype": "fp8",
-   "lane": "qwen4",
-   "license": "unstated",
-   "max_nodes": 2,
-   "min_nodes": 2,
-   "model": "RadixArk/Qwen3.8-Flash-Next-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "180B",
-   "model_revision": "7b719225242aacd3dbd3f9407468c2ee9a9d2594",
-   "path": "recipes/qwen4/zz-qwen38-next-vllm-tp2-pinned.yaml",
    "quant": "nvfp4",
    "runtime": "vllm",
    "served": "",
@@ -5846,6 +5605,34 @@
     "vision",
     "reranking",
     "smol"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "incoai/Ornith-1.5-122B-DFlash2",
+   "eval_only": true,
+   "family": "ornith-1.5-ablated",
+   "kv_dtype": "fp8_e4m3",
+   "lane": "cybersec",
+   "license": "mit",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "devsecllm/Ornith-1.5-122B-NVFP4-ablated",
+   "model_dtype": "nvfp4",
+   "model_params": "122B",
+   "model_revision": "e80d38d75f1d1222a1e7aca520316437827cc21e",
+   "path": "attic/cybersec/zz-devsecllm-ornith-1.5-122b-nvfp4-ablated-dflash2-sglang.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "devsecllm/Ornith-1.5-122B-NVFP4-ablated",
+   "status": "attic",
+   "tags": [
+    "uncensored",
+    "cybersecurity",
+    "reasoning",
+    "agent",
+    "tools"
    ]
   },
   {
@@ -6022,6 +5809,30 @@
     "large_context",
     "lcg_favorite",
     "vision"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/aneda@sha256:886041fd76a2e781d7f0cc2fcaed79a5a42f3a125d6038c53a5fe5df92a07e8b",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash",
+   "kv_dtype": "fp8",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 0,
+   "min_nodes": 4,
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+   "model_dtype": "mxfp4",
+   "model_params": "552B",
+   "model_revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+   "path": "attic/ds4/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "",
+   "status": "attic",
+   "tags": [
+    "trial"
    ]
   },
   {
@@ -6739,6 +6550,33 @@
     "explore",
     "moe",
     "agent"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-sglang-ling3:tc0.16.0.dev20260813@sha256:7bea7a6d7b55d1db373b95b6de3f15da948d3aa179b255df5ccaf4423ab6c968",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "ling-3.2-air",
+   "kv_dtype": "bf16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "inclusionAI/Ling-3.2-air",
+   "model_dtype": "fp8",
+   "model_params": "124B total / 5.5B active",
+   "model_revision": "d2c0f18ceafe47b3f7e5a894cc26ddc975f6668b",
+   "path": "attic/explore/ling-3.2-air-tp4-sglang.yaml",
+   "quant": "fp8",
+   "runtime": "sglang",
+   "served": "inclusionAI/Ling-3.2-air",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "ling",
+    "multimodal",
+    "moe"
    ]
   },
   {
@@ -7675,6 +7513,32 @@
   },
   {
    "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "incoai/Ornith-1.5-122B-DFlash2",
+   "eval_only": false,
+   "family": "ornith-1.5",
+   "kv_dtype": "fp8_e4m3",
+   "lane": "ornith",
+   "license": "mit",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "cyankiwi/Ornith-1.5-122B-AWQ-INT4",
+   "model_dtype": "int4",
+   "model_params": "122B",
+   "model_revision": "f37c82fdabf818ea4c8643aa63157b9f17f2ae0f",
+   "path": "attic/ornith/zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml",
+   "quant": "int4",
+   "runtime": "sglang",
+   "served": "cyankiwi/Ornith-1.5-122B-AWQ-INT4",
+   "status": "attic",
+   "tags": [
+    "reasoning",
+    "agent",
+    "tools"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:v0.5.22@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae",
    "draft_model": "incoai/Ornith-1.5-122B-DFlash2",
    "eval_only": true,
@@ -7756,6 +7620,83 @@
   },
   {
    "base_model": "",
+   "container": "littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "ornith-1.5-ud-q3-k-xl",
+   "kv_dtype": "fp16",
+   "lane": "ornith",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "unsloth/Ornith-1.5-122B-GGUF:UD-Q3_K_XL",
+   "model_dtype": "int4",
+   "model_params": "122B",
+   "model_revision": "745bd742473a6cdddb1c6f78fb9a3b3a9293bd41",
+   "path": "attic/ornith/zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml",
+   "quant": "int4",
+   "runtime": "llama-cpp",
+   "served": "unsloth/Ornith-1.5-122B-GGUF",
+   "status": "attic",
+   "tags": [
+    "ornith",
+    "reasoning",
+    "agent",
+    "tools",
+    "vision"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/miaai-lab/qwen3.8-27b-dgx-spark-tensorfold@sha256:043d192b9e1725f55c5439fc9672055de891433e5b31448ed8963918e3c460e9",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8",
+   "kv_dtype": "fp8",
+   "lane": "qwen3",
+   "license": "unstated",
+   "max_nodes": 0,
+   "min_nodes": 1,
+   "model": "TensorFold/Qwen3.8-27B-MLX-4bit",
+   "model_dtype": "int4",
+   "model_params": "27B",
+   "model_revision": "22d8d538154e0e5b6f8dcb1fcc74a60a0798104c",
+   "path": "attic/qwen3/qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml",
+   "quant": "int4",
+   "runtime": "sglang",
+   "served": "Qwen3.8-27B",
+   "status": "attic",
+   "tags": [
+    "vision"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8",
+   "kv_dtype": "fp8_e4m3",
+   "lane": "qwen3",
+   "license": "unstated",
+   "max_nodes": 0,
+   "min_nodes": 0,
+   "model": "RadixArk/Qwen3.8-27B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "27B",
+   "model_revision": "319f741cce68d7914884900c138a1fbb70a42f30",
+   "path": "attic/qwen3/qwen3.8-27b-nvfp4-dflash2-sglang.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "RadixArk/Qwen3.8-27B-NVFP4",
+   "status": "attic",
+   "tags": [
+    "lcg_favorite",
+    "vision"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:dev-cu13",
    "draft_model": "",
    "eval_only": false,
@@ -7830,6 +7771,32 @@
   },
   {
    "base_model": "",
+   "container": "lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8",
+   "kv_dtype": "bf16",
+   "lane": "qwen3",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Qwen/Qwen3.8-27B",
+   "model_dtype": "bf16",
+   "model_params": "27B",
+   "model_revision": "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
+   "path": "attic/qwen3/zz-qwen3.8-27b-pi-adapted-lora-sglang.yaml",
+   "quant": "bf16",
+   "runtime": "sglang",
+   "served": "Qwen/Qwen3.8-27B",
+   "status": "attic",
+   "tags": [
+    "agent",
+    "lora",
+    "trial"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x:latest",
    "draft_model": "",
    "eval_only": false,
@@ -7869,6 +7836,28 @@
    "quant": "",
    "runtime": "vllm-distributed",
    "served": "",
+   "status": "attic",
+   "tags": []
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8-flash-next-local",
+   "kv_dtype": "fp8",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "nvidia/Qwen3.8-Flash-Next-FP4-Local",
+   "model_dtype": "nvfp4",
+   "model_params": "125B",
+   "model_revision": "b9ce18a6887e18c089fdea8509a33e63429a3300",
+   "path": "attic/qwen4/arms/qwen3.8-flash-next-fp4-local-solo-vllm-b12x.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "nvidia/Qwen3.8-Flash-Next-FP4-Local",
    "status": "attic",
    "tags": []
   },
@@ -8274,6 +8263,30 @@
    "kv_dtype": "bf16",
    "lane": "qwen4",
    "license": "unstated",
+   "max_nodes": 2,
+   "min_nodes": 2,
+   "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "180B",
+   "model_revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+   "path": "attic/qwen4/arms/zz-labq-no-diag.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
+   "status": "attic",
+   "tags": [
+    "lcg_favorite"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:dev-cu13-qwen38-next-local@sha256:9d2a843c706c74bc259c0d9abf360551eb2734e1e7d255ab012a6965f10480b6",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8-flash-next",
+   "kv_dtype": "bf16",
+   "lane": "qwen4",
+   "license": "unstated",
    "max_nodes": 0,
    "min_nodes": 2,
    "model": "local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
@@ -8388,6 +8401,30 @@
    "tags": [
     "lcg_favorite",
     "fast"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3.8-flash-next",
+   "kv_dtype": "fp8",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 2,
+   "min_nodes": 2,
+   "model": "RadixArk/Qwen3.8-Flash-Next-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "180B",
+   "model_revision": "7b719225242aacd3dbd3f9407468c2ee9a9d2594",
+   "path": "attic/qwen4/arms/zz-qwen38-next-vllm-tp2-pinned.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "",
+   "status": "attic",
+   "tags": [
+    "lcg_favorite"
    ]
   },
   {
@@ -8588,6 +8625,6 @@
    "tags": []
   }
  ],
- "source_commit": "75a738b731ccaae548f4571512b3b68ae2a2d6b1",
+ "source_commit": "949b490867c7df0c1c0b486e698249fb1ff0d76d",
  "version": 1
 }

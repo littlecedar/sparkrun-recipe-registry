@@ -26,13 +26,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MOD_DIR = REPO_ROOT / "attic" / "qwen4" / "mods" / "fix-qwen3.8-flash-next-vllm"
-# One copy per lane: the attic arm resolves `../mods`, the shipped-tree probe resolves its own
-# `mods/`. Duplication is the repo's lane-locality rule, so parity is asserted instead of assumed.
+# One copy per lane: the archived arms resolve `../mods`, and the lane keeps its own copy.
+# Duplication is the repo's lane-locality rule, so parity is asserted instead of assumed.
 MOD_DIR_LANE = REPO_ROOT / "recipes" / "qwen4" / "mods" / "fix-qwen3.8-flash-next-vllm"
 MOD_NAME = "fix-qwen3.8-flash-next-vllm"
 ARMS = (
     REPO_ROOT / "attic" / "qwen4" / "arms" / "qwen3.8-flash-next-nvfp4-vllm.yaml",
-    REPO_ROOT / "recipes" / "qwen4" / "zz-qwen38-next-vllm-tp2-pinned.yaml",
+    REPO_ROOT / "attic" / "qwen4" / "arms" / "zz-qwen38-next-vllm-tp2-pinned.yaml",
 )
 NEEDLE = "if not isinstance(quant_config, Fp8Config):"
 
@@ -120,18 +120,14 @@ class NegativeControls(unittest.TestCase):
         self.assertFalse((arm.parent / f"mods/{MOD_NAME}").is_dir())
         self.assertTrue((arm.parent / f"../mods/{MOD_NAME}").is_dir())
 
-    def test_shipped_probe_resolves_its_own_lane_copy(self):
-        arm = ARMS[1]
-        self.assertTrue((arm.parent / f"mods/{MOD_NAME}").is_dir())
-
     def test_registry_reference_is_detected(self):
         text = ARMS[1].read_text(encoding="utf-8").replace(
-            f'"mods/{MOD_NAME}"', f'"@eugr/mods/{MOD_NAME}"'
+            f'"../mods/{MOD_NAME}"', f'"@eugr/mods/{MOD_NAME}"'
         )
         self.assertIn(f"@eugr/mods/{MOD_NAME}", text)
 
     def test_removed_mount_is_detected(self):
-        text = ARMS[1].read_text(encoding="utf-8").replace(f'  - "mods/{MOD_NAME}"\n', "")
+        text = ARMS[1].read_text(encoding="utf-8").replace(f'  - "../mods/{MOD_NAME}"\n', "")
         names = [e.rsplit("/", 1)[-1] for e in mod_entries(text)]
         self.assertNotIn(MOD_NAME, names)
 

@@ -211,3 +211,13 @@ so they moved (plain `mv`, still tracked) out of the curated library and the
 `bs-sweep-high.yaml` **stayed** in `benchmarking/`: this manifest cites it (above) as one of the
 three profiles that name `zz-rk-moebackend.yaml`, so its path must keep resolving.
 - `recipes/qwen4/qwen4-35b-a3b-bf16-fp8kv-solo-vllm.yaml`: Dominated by both existing solo Qwen4-35B-A3B arms on every measured cell: C1 15.39 vs 49.10-49.21 t/s, C5 23.94 vs 142.08-143.23 t/s, C10 9.44 (below its own C1) vs 135.47-181.53 t/s, and TTR 697 s vs 243-268 s, with no quality gain (same hard 1/2 and GSM8K miss, house 3/4 vs 2/4-3/4, BFCL/needle 2/2). BF16 weights plus FP8 KV are intrinsically heavier and slower than the MXFP4/NVFP4 exports, so the arm adds no distinct capability; archive under attic/qwen4/ (receipt rcpt-60a51464d3ce, run-328f9037675c).
+
+## Pool-cap retirement (2026-12-15)
+
+Frozen ranked list `retire-949b4908.json` (`tools/retire-select.py --json --now 2026-12-15T00:00:00Z
+--base 949b4908`), retired under the 20 TB pool cap. Each line is the ranked-list row — rank · score
+· newest evidence · verdict · model GB · family — and the model's disposition.
+
+- `recipes/qwen4/zz-qwen38-next-vllm-tp2-pinned.yaml` — #6 · 58.6 · 2026-12-02 · verdict unknown · 135.3 GB · Qwen3.8-Flash-Next. The W12 cross-runtime vLLM TP=2 probe; its `mods:` entry now resolves `../mods/` from `arms/`. Model `RadixArk/Qwen3.8-Flash-Next-NVFP4` **retained**: cited in `tests/test_cache_audit.py`, `tests/test_qwen4_vllm_ple_mod.py`, `tests/test_retire_select.py`, `tools/README.md` and `tools/qwen4-quality-eval.py`.
+- `recipes/qwen4/qwen3.8-flash-next-fp4-local-solo-vllm-b12x.yaml` — #9 · 50.0 · 2026-12-15 · verdict none · 0.0 GB · Qwen3.8-Flash-Next. Model `nvidia/Qwen3.8-Flash-Next-FP4-Local`: the reference scan is empty, but the repo is absent from the head's HF cache, so no bytes were deleted.
+- `recipes/qwen4/zz-labq-no-diag.yaml` — #10 · 47.5 · 2026-11-08 · verdict unknown · 106.4 GB · Qwen3.8-Flash-Next. The diagnostic-free labquant probe. Model `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` **retained**: shared with four shipped qwen4 recipes and cited by the labquant mods.

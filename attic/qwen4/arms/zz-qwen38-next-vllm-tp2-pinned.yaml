@@ -34,7 +34,9 @@ metadata:
 mods:
   - "@eugr/mods/drop-caches"
   - "@eugr/mods/instanttensor-hybrid-draft-loader"
-  - "mods/fix-qwen3.8-flash-next-vllm"
+  # From `arms/` the lane's mods dir is one level up (sparkrun resolves `mods:`
+  # against the recipe's own directory); see attic/qwen4/arms/qwen3.8-flash-next-nvfp4-vllm.yaml.
+  - "../mods/fix-qwen3.8-flash-next-vllm"
 
 env:
   SAFETENSORS_FAST_GPU: 1
