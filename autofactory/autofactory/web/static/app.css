@@ -482,6 +482,11 @@ details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; 
 .limits-table { border-collapse: collapse; width: 100%; font-size: 0.875rem; }
 .limits-table th { text-align: left; color: var(--muted); padding: 0.2rem 0.75rem 0.2rem 0; }
 .limits-table td { padding: 0.2rem 0.75rem 0.2rem 0; border-top: 1px solid var(--border); }
+/* Lanes and Arms: a sortable header shows its direction, and the filter row sits above the table. */
+.limits-table th[data-sort-key] { cursor: pointer; user-select: none; }
+.limits-table th[data-sort-key]:hover, .limits-table th[data-sort-key]:focus-visible { color: var(--text); }
+.limits-table th[aria-sort="ascending"]::after { content: " ▲"; }
+.limits-table th[aria-sort="descending"]::after { content: " ▼"; }
 .limits-editor { display: flex; flex-direction: column; gap: 0.35rem; max-width: 44rem; }
 .limit-row input { width: 22rem; max-width: 100%; }
 @media (max-width: 720px) {

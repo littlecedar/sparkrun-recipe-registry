@@ -8376,6 +8376,51 @@ class RetirementLanesTests(unittest.TestCase):
         ):
             self.assertIn(needle, page)
 
+    def test_the_page_is_one_sortable_filtered_table(self) -> None:
+        page = self._page()
+        self.assertEqual(page.count("<table"), 1)
+        self.assertEqual(page.count("<tbody>"), 1)
+        # Every lane and every ranked arm is a row of the same table, and each
+        # row keeps the fields the two sectioned tables used to show.
+        self.assertEqual(page.count('class="retirement-row"'), 4)
+        self.assertIn('<label for="retirement-filter">Filter</label>', page)
+        self.assertIn('aria-controls="retirement-table"', page)
+        for key in (
+            "lane",
+            "target",
+            "status",
+            "verdict",
+            "age",
+            "gb",
+            "activity",
+            "score",
+            "detail",
+        ):
+            self.assertIn('data-sort-key="%s" aria-sort="none"' % key, page)
+        # Age is measured against the document's own now: 14 days for the
+        # 2026-12-01 receipt and 44 for the 2026-11-01 one.
+        self.assertIn(">14 d</td>", page)
+        self.assertIn(">44 d</td>", page)
+        self.assertIn("3 arms, 2 scored · 2 retire · 1 held/skipped", page)
+
+    def test_every_button_is_described(self) -> None:
+        page = self._page()
+        self.assertIn("What the buttons do", page)
+        for needle in (
+            "adds every arm this lane would retire",
+            "adds the arm to the current retirement batch",
+            "vetoes the lane or arm",
+            "no button here moves or deletes a file",
+        ):
+            self.assertIn(needle, page)
+        for kind, target, action in (
+            ("lane", "qwen3", "select"),
+            ("lane", "qwen3", "hold"),
+            ("arm", "recipes/qwen3/a.yaml", "select"),
+            ("arm", "recipes/qwen3/a.yaml", "hold"),
+        ):
+            self.assertIn("title=", self._button(page, kind, target, action))
+
     def test_hold_and_select_round_trip(self) -> None:
         held = "recipes/qwen3/c.yaml"
         response = self._post(
