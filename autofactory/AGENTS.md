@@ -588,11 +588,23 @@ with exactly three answers: retry with an operator instruction, park, or retire.
 (`spec.resolver_case`, `resolver.py`) is the one path that keeps iterating instead: a tier-3 gate, a
 stuck item, one repeated failure signature or one defect class failing several items opens a case, a
 resolver turn pre-commits a changeset and a fresh reviewer in its own agent session votes on it from
-the separate `resolver_review` role (a shared model is fine; a reused session is refused); any non-agree vote, insufficient evidence, apply failure or tampered patch starts
-another iteration; there is no turn-count allowance. Each turn's money and wall clock are its own
-step's per-turn ceilings (the live budget document, else `[resolver]`), and only a turn
-that exhausts one of them opens the tier-3 card — it is never re-queued first. The class `structural_change` (default off) can auto-apply only an agreeing review;
-the reviewer's independence is enforced at spawn, where its session id must differ from the resolver's. A force-majeure
+the separate `resolver_review` role (a shared model is fine; a reused session is refused); any non-agree
+vote, insufficient evidence, apply failure or tampered patch continues the conversation; there is no
+turn-count allowance. Every turn is appended to
+`<state>/resolver/<case>/conversation.jsonl` (two rows per exchange) and each turn is handed a
+newest-first projection of it capped by the models page's `conversation_max_bytes` (default 262144,
+floor 16384) plus every earlier patch under `.resolver/previous/`. The case's own allowance is written
+at creation from `[resolver] case_cost_usd`/`case_time_h` (10 USD/24 h); before each turn the recorded
+spend and run time plus that turn's own step ceiling are compared against it, and a shortfall stops
+the pair as `case_budget_exhausted` with one `resolver.stopped` event — a total failure the daily
+page's System notices lists, while a turn-ceiling stop, a reviewer no-fix and a budget extension do
+not appear. A resolver `no_fix` is a proposal: the reviewer answers it with no patch in front of it,
+and only a reviewer `no_fix` retires the affected work (`resolver.no_fix` carries `by: reviewer`); a
+reviewer `disagree` continues. Each turn's money and wall clock are its own step's per-turn ceilings
+(the live budget document, else `[resolver]`), and only a turn that exhausts one of them opens the
+tier-3 card — it is never re-queued first. The class `structural_change` (default off) can
+auto-apply only an agreeing review; the reviewer's independence is enforced at spawn, where its
+session id must differ from the resolver's. A force-majeure
 termination (daemon restart/SIGTERM 143, host OOM, pool outage) is an interruption, not an attempt: it
 is recorded under `support.interruptions`, never increments `retry_count`, never opens or escalates a
 card, and the item requeues free at the same stage; the card shows interruptions apart from real

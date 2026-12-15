@@ -177,6 +177,7 @@ def _open_case(ctx: Any, fence: Lease, evidence: dict) -> Any:
         {"key": _case_key(fence), "family": FAMILY, "kind": "keepalive", "evidence": evidence},
         repo_dir=ctx.cfg.app.paths.repo_dir,
         actor="keepalive",
+        cfg=ctx.cfg,
     )
 
 

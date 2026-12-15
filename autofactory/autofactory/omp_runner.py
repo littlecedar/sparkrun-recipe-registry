@@ -749,6 +749,7 @@ _SUPPORT_AFTER_VERIFY = frozenset({"authoring", "researching", "backlog"})
 _RESOLVER_KEYS = frozenset(
     {
         "insufficient_evidence",
+        "recommendation",
         "reason",
         "symptom",
         "root_cause",
@@ -786,6 +787,17 @@ def _validate_resolver_payload(payload: dict[str, Any]) -> dict[str, Any]:
     unknown = set(payload) - _RESOLVER_KEYS
     if unknown:
         raise OmpSchemaError(f"resolver payload has unknown key(s): {sorted(unknown)}")
+    recommendation = str(payload.get("recommendation") or "").strip()
+    if recommendation:
+        # A no-fix proposal: it carries no patch, so the reviewer decides it.
+        if recommendation != "no_fix":
+            raise OmpSchemaError("resolver recommendation must be 'no_fix'")
+        if not str(payload.get("reason") or "").strip():
+            raise OmpSchemaError("a no-fix recommendation requires a reason")
+        for key in ("base_sha", "anomaly_key"):
+            if not isinstance(payload.get(key), str) or not payload[key].strip():
+                raise OmpSchemaError("resolver payload missing " + repr(key))
+        return payload
     insufficient = payload.get("insufficient_evidence")
     if not isinstance(insufficient, bool):
         raise OmpSchemaError("resolver payload requires boolean 'insufficient_evidence'")
@@ -829,12 +841,25 @@ def _validate_resolver_review_payload(payload: dict[str, Any]) -> dict[str, Any]
     unknown = set(payload) - _REVIEW_KEYS
     if unknown:
         raise OmpSchemaError(f"resolver_review payload has unknown key(s): {sorted(unknown)}")
-    if str(payload.get("verdict") or "") not in {
+    verdict = str(payload.get("verdict") or "")
+    if verdict not in {
         "agree",
         "disagree",
         "insufficient_evidence",
+        "no_fix",
     }:
-        raise OmpSchemaError("reviewer verdict must be agree, disagree or insufficient_evidence")
+        raise OmpSchemaError(
+            "reviewer verdict must be agree, disagree, insufficient_evidence or no_fix"
+        )
+    if verdict == "no_fix":
+        # A no-fix proposal has no patch: it is judged on its reason alone.
+        for key in ("diagnosis", "reason", "model"):
+            if not isinstance(payload.get(key), str) or not payload[key].strip():
+                raise OmpSchemaError(f"resolver_review payload requires non-empty {key!r}")
+        for key in ("disagreements", "inspected"):
+            if not isinstance(payload.get(key), list):
+                raise OmpSchemaError(f"resolver_review payload requires list {key!r}")
+        return payload
     for key in ("diagnosis", "verification", "falsifier_tested", "reason", "model"):
         if not isinstance(payload.get(key), str) or not payload[key].strip():
             raise OmpSchemaError(f"resolver_review payload requires non-empty {key!r}")

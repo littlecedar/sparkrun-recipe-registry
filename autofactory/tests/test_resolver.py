@@ -207,11 +207,33 @@ class _StepBudgetStore:
         self.rows = rows
 
     def resolve_step(self, stage: str) -> dict[str, dict]:
-        cost, seconds = self.rows[stage]
+        # Unlisted steps resolve to nothing, as a real store's empty rows do; the
+        # case's explicit spec.budget is what the pair is actually bounded by.
+        cost, seconds = self.rows.get(stage, (0.0, 0))
         return {
             "max_cost_usd": {"value": cost, "source": f"step:{stage}"},
             "max_time_s": {"value": seconds, "source": f"step:{stage}"},
         }
+
+
+def no_fix_payload(base_sha: str, key: str, reason: str) -> dict:
+    return {
+        "recommendation": "no_fix",
+        "reason": reason,
+        "base_sha": base_sha,
+        "anomaly_key": key,
+    }
+
+
+def no_fix_review_payload(*, verdict: str = "no_fix", reason: str = "") -> dict:
+    return {
+        "verdict": verdict,
+        "diagnosis": "the blocked work is obsolete",
+        "reason": reason or "no change inside this repository clears it",
+        "disagreements": [] if verdict == "no_fix" else ["the work is still wanted"],
+        "inspected": ["f.txt"],
+        "model": "@plan",
+    }
 
 
 def resolver_payload(base_sha: str, key: str, *, diff: str = DIFF, verification=None) -> dict:
@@ -382,8 +404,8 @@ class ResolverTests(unittest.TestCase):
         assert case_item is not None
         return item, case_item
 
-    # 1. A disagreement never escalates; it iterates with a larger budget.
-    def test_disagreement_iterates_with_growing_budget_and_findings(self) -> None:
+    # 1. A disagreement never escalates; the pair continues the same conversation.
+    def test_disagreement_iterates_with_the_conversation(self) -> None:
         affected, case_item = self._case()
         omp = FakeOmp(
             [resolver_payload(self.base, case_item.spec["resolver_case"]["key"])] * 3,
@@ -419,6 +441,13 @@ class ResolverTests(unittest.TestCase):
         self.assertFalse(self.db.list_gates(item_id=case_item.id))
         self.assertEqual(self.db.list_items(kind=ItemKind.MERGE_PR), [])
         self.assertEqual(self.db.get_item(case_item.id).pr_url, "")
+        # The conversation is the record: two ordered rows per exchange.
+        rows = resolver._conversation_rows(Path(case["conversation_path"]))
+        self.assertEqual([row["role"] for row in rows], ["resolver", "reviewer"] * 3)
+        self.assertEqual([row["attempt"] for row in rows], [1, 1, 2, 2, 3, 3])
+        self.assertEqual([row["n"] for row in rows], [1, 2, 3, 4, 5, 6])
+        self.assertEqual(rows[0]["changeset"]["sha256"], rows[1]["changeset"]["sha256"])
+        self.assertEqual(rows[1]["verdict"], "disagree")
 
     def test_turn_ceiling_exhaustion_is_the_only_owner_card(self) -> None:
         affected, case_item = self._case()
@@ -912,6 +941,7 @@ class ResolverTests(unittest.TestCase):
             sha=SHA,
             cost_usd=5.0,
             max_time_s=600,
+            max_bytes=262_144,
             transcript_dir=self.transcripts,
             actor="test",
         )
@@ -1020,22 +1050,15 @@ class ResolverTests(unittest.TestCase):
         )
         return self.db.defer_gate(gate.id, actor="test")
 
-    # 6b. Only the resolver's own no-fix verdict retires the affected work.
-    def test_no_fix_outcome_retires_with_verdict(self) -> None:
+    # 6b. Only the reviewer's no-fix verdict retires the affected work.
+    def test_no_fix_retires_only_when_the_reviewer_agrees(self) -> None:
         affected, case_item = self._case()
         key = case_item.spec["resolver_case"]["key"]
         gate = self._defer_gate_to_case(affected, case_item)
         verdict = "the arm was retired upstream; no change in this repository clears it"
         omp = FakeOmp(
-            [
-                {
-                    "recommendation": "no_fix",
-                    "reason": verdict,
-                    "base_sha": self.base,
-                    "anomaly_key": key,
-                }
-            ],
-            [],
+            [no_fix_payload(self.base, key, verdict)],
+            [no_fix_review_payload(verdict="no_fix", reason=verdict)],
         )
         result = resolver.run_case_turn(
             self.db,
@@ -1047,10 +1070,13 @@ class ResolverTests(unittest.TestCase):
             actor="support",
         )
         self.assertTrue(result.ok)
-        self.assertEqual(omp.review_calls, [])
+        # The proposal spawned one no-patch review, never a self-approval.
+        self.assertEqual(len(omp.review_calls), 1)
+        self.assertIn('"recommendation": "no_fix"', omp.review_calls[0]["context"])
         case = resolver.case_spec(self.db.get_item(case_item.id))
         self.assertEqual(case["state"], "not_fixable")
         self.assertEqual(case["no_fix_reason"], verdict)
+        self.assertEqual(case["no_fix_by"], "reviewer")
         # The turn records the verdict; only the sweep retires.
         self.assertIsNot(self.db.get_item(affected.id).status, ItemStatus.RETIRED)
 
@@ -1071,6 +1097,34 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].payload["reason"], verdict)
         self.assertEqual(events[0].payload["affected"], [affected.id])
+        self.assertEqual(events[0].payload["by"], "reviewer")
+
+    def test_no_fix_proposal_the_reviewer_rejects_keeps_iterating(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [no_fix_payload(self.base, key, "no change clears it")],
+            [no_fix_review_payload(verdict="disagree")],
+        )
+        result = resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(len(omp.review_calls), 1)
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "iterating")
+        self.assertEqual(case["iterations"][-1]["resolver_outcome"], "review_disagreed")
+        self.assertIsNot(self.db.get_item(affected.id).status, ItemStatus.RETIRED)
+        rows = resolver._conversation_rows(Path(case["conversation_path"]))
+        self.assertEqual([row["role"] for row in rows], ["resolver", "reviewer"])
+        self.assertEqual(rows[1]["verdict"], "disagree")
+        self.assertIn("the work is still wanted", case["nudge"])
 
     def test_no_fix_without_a_reason_never_retires(self) -> None:
         affected, case_item = self._case()
@@ -1092,6 +1146,230 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(case["state"], "iterating")
         self.assertEqual(case["iterations"][-1]["resolver_outcome"], "invalid_no_fix")
         self.assertIsNot(self.db.get_item(affected.id).status, ItemStatus.RETIRED)
+
+    # 1. Consensus on the latest patch ends the conversation.
+    def test_consensus_in_two_exchanges(self) -> None:
+        _affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)] * 2,
+            [review_payload(verdict="disagree"), review_payload(verdict="agree")],
+        )
+        for _ in range(2):
+            result = resolver.run_case_turn(
+                self.db,
+                self.cfg,
+                omp,
+                self.db.get_item(case_item.id),
+                repo_dir=self.repo,
+                transcript_dir=self.transcripts,
+                actor="support",
+            )
+            self.assertTrue(result.ok)
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "awaiting_approval")
+        gate = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)
+        self.assertEqual(len(gate), 1)
+        self.assertEqual(gate[0].details["changeset_sha"], SHA)
+        self.assertEqual(len(case["iterations"]), 2)
+        rows = resolver._conversation_rows(Path(case["conversation_path"]))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([row["role"] for row in rows], ["resolver", "reviewer"] * 2)
+        # The second resolver turn is handed the first reviewer disagreement.
+        self.assertIn("does not test the alternative", omp.resolver_calls[1]["context"])
+
+    # 2. The case allowance, not a round bound, ends the pair.
+    def test_case_budget_exhausted_stops_and_a_higher_allowance_continues(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)] * 4,
+            [review_payload(verdict="disagree")] * 4,
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        spec = dict(self.db.get_item(case_item.id).spec)
+        spec["budget"] = {"allowed_usd": 5.0, "allowed_h": 24.0}
+        self.db.update_item(case_item.id, spec=spec, actor="test")
+        calls = len(omp.resolver_calls)
+        result = resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(len(omp.resolver_calls), calls)  # stopped before the turn
+        saved = self.db.get_item(case_item.id)
+        self.assertEqual(saved.stage, Stage.RETIRED)
+        case = resolver.case_spec(saved)
+        self.assertEqual(case["state"], "case_budget_exhausted")
+        gates = self.db.list_gates(item_id=affected.id, status=GateStatus.PENDING)
+        self.assertEqual(len(gates), 1)
+        block = gates[0].details["resolver_case"]
+        self.assertEqual(block["state"], "case_budget_exhausted")
+        self.assertEqual(block["attempts"], 1)
+        rows = resolver._conversation_rows(Path(block["conversation_path"]))
+        self.assertEqual(len(rows), 2)
+        stopped = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=case_item.id)
+            if event.event_type == "resolver.stopped"
+        ]
+        self.assertEqual(len(stopped), 1)
+        self.assertEqual(stopped[0].payload["state"], "case_budget_exhausted")
+        self.assertEqual(stopped[0].payload["measured_usd"], 1.0)
+        self.assertEqual(stopped[0].payload["allowed_usd"], 5.0)
+
+        # Negative control: the same pair with room in its allowance continues.
+        _affected2, case_item2 = self._case(key="sig:backlog:ValueError:second")
+        spec2 = dict(self.db.get_item(case_item2.id).spec)
+        spec2["budget"] = {"allowed_usd": 50.0, "allowed_h": 24.0}
+        self.db.update_item(case_item2.id, spec=spec2, actor="test")
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item2.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        self.assertEqual(len(omp.resolver_calls), calls + 1)
+
+    # 3. The stored cap bounds the projection, never the JSONL.
+    def test_projection_honours_the_stored_cap(self) -> None:
+        path = self.root / "state" / "resolver" / "item-cap" / "conversation.jsonl"
+        for index in range(100):
+            resolver._append_conversation(
+                path,
+                {
+                    "n": index + 1,
+                    "attempt": index + 1,
+                    "role": "resolver",
+                    "outcome": "proposed",
+                    "reason": "x" * 400,
+                    "at": "2026-01-01T00:00:00Z",
+                },
+            )
+        rows = resolver._conversation_rows(path)
+        self.assertEqual(len(rows), 100)
+        first = resolver._conversation_context(rows, 16_384)
+        second = resolver._conversation_context(rows, 16_384)
+        self.assertEqual(first, second)
+        self.assertLessEqual(len(json.dumps(first, sort_keys=True).encode()), 16_384)
+        self.assertEqual(first[-1]["n"], 100)
+        self.assertNotIn(1, [row["n"] for row in first])
+        self.assertEqual(len(resolver._conversation_rows(path)), 100)
+
+    # 4. A below-floor save is refused; a bad store value is clamped up.
+    def test_below_the_floor_is_refused_and_a_stub_clamps(self) -> None:
+        from autofactory.roles import RolesError, RolesStore
+
+        path = self.root / "state" / "omp-roles.json"
+        store = RolesStore(path)
+        with self.assertRaisesRegex(RolesError, "between 16384 and 16777216"):
+            store.write({"conversation_max_bytes": 4096})
+        self.assertFalse(path.exists())
+        self.assertEqual(store.conversation_max_bytes(), 262_144)
+        stub = SimpleNamespace(
+            roles_store=SimpleNamespace(conversation_max_bytes=lambda: 1024)
+        )
+        self.assertEqual(resolver._conversation_limit(stub), 16_384)
+
+    # 5. No stored value means the shipped default.
+    def test_unset_cap_uses_the_default(self) -> None:
+        self.assertEqual(resolver._conversation_limit(SimpleNamespace()), 262_144)
+        rows = [
+            {"n": index, "role": "resolver", "reason": "x" * 2000}
+            for index in range(1, 201)
+        ]
+        context = resolver._conversation_context(
+            rows, resolver._conversation_limit(SimpleNamespace())
+        )
+        self.assertLessEqual(len(json.dumps(context, sort_keys=True).encode()), 262_144)
+        self.assertLess(len(context), 200)
+        self.assertEqual(context[-1]["n"], 200)
+
+    # 7. A resumed case re-reads its conversation from disk.
+    def test_transcript_reread_on_resume(self) -> None:
+        _affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)] * 2,
+            [review_payload(verdict="disagree")] * 2,
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        again = self.db.get_item(case_item.id)
+        case = resolver.case_spec(again)
+        self.assertEqual(len(resolver._conversation_rows(Path(case["conversation_path"]))), 2)
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            again,
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        second = omp.resolver_calls[1]["context"]
+        self.assertIn('"n": 1', second)
+        self.assertIn("does not test the alternative", second)
+        self.assertEqual(
+            resolver.case_spec(self.db.get_item(case_item.id))["attempt"], 2
+        )
+
+    # 9. No patch, no review: the next resolver turn sees the reason.
+    def test_insufficient_evidence_leaves_the_reviewer_out(self) -> None:
+        _affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [
+                {"insufficient_evidence": True, "reason": "no log shows the trigger"},
+                resolver_payload(self.base, key),
+            ],
+            [review_payload(verdict="agree")],
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        self.assertEqual(omp.review_calls, [])
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "iterating")
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        self.assertIn("no log shows the trigger", omp.resolver_calls[1]["context"])
 
     # 6c. An owner rejection is not a no-fix verdict: the case reopens with the note.
     def test_owner_rejected_fix_reopens_case_with_note(self) -> None:

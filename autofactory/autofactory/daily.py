@@ -17,6 +17,11 @@ from autofactory.models import GateStatus, GateType, ItemKind
 
 GROUP_CAP = 10
 BOOT_CAP = 10
+# A resolver stop that ends with neither a fix nor a decision: the pair spent
+# its whole allowance. A turn-ceiling stop, a reviewer no-fix retirement and an
+# operator budget extension are recoverable or decided, so they never appear.
+TOTAL_FAILURE_STATES = frozenset({"case_budget_exhausted"})
+RESOLVER_STOP_EVENT = "resolver.stopped"
 # The events table has no timestamp index; one event type at a bounded limit is
 # the only cheap read. Upgrade trigger: a day holding more than 500 bypasses.
 BYPASS_LIMIT = 500
@@ -84,6 +89,7 @@ def report(
         "in_progress": day == current.date(),
         "previous_date": (day - timedelta(days=1)).isoformat(),
         "next_date": (day + timedelta(days=1)).isoformat() if day < current.date() else "",
+        "notices": _notices(db, day_start, day_end),
         "money": _money(db, budget_store, runs, day_start, day_end, anchor),
         "ships": ships,
         "repins": _repins(db, items, ships),
@@ -92,6 +98,59 @@ def report(
         "gates": _gates(db, day_start, day_end),
         "boots": _boots(db, day_start, day_end),
         "discoveries": _discoveries(db, day_start, day_end),
+    }
+
+
+# ---------------------------------------------------------------------------
+# System notices
+# ---------------------------------------------------------------------------
+
+
+def _notices(db: Any, start: str, end: str) -> dict[str, Any]:
+    """Total failures only: a resolver pair that spent its allowance and stopped."""
+    events = db.list_recent_events(event_type=RESOLVER_STOP_EVENT, limit=BYPASS_LIMIT)
+    truncated = len(events) >= BYPASS_LIMIT and _in_window(events[0].ts, start, end)
+    rows: list[dict[str, Any]] = []
+    for event in events:
+        if not _in_window(event.ts, start, end):
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        state = str(payload.get("state") or "")
+        if state not in TOTAL_FAILURE_STATES:
+            continue
+        case_item_id = str(payload.get("case_item_id") or event.entity_id or "")
+        case_item = db.get_item(case_item_id) if case_item_id else None
+        affected = []
+        for item_id in payload.get("affected") or []:
+            target = db.get_item(str(item_id))
+            affected.append(
+                {
+                    "item_id": str(item_id),
+                    "title": target.title if target is not None else str(item_id),
+                }
+            )
+        rows.append(
+            {
+                "case_item_id": case_item_id,
+                "case_title": case_item.title if case_item is not None else case_item_id,
+                "affected": affected,
+                "state": state,
+                "which": str(payload.get("which") or ""),
+                "reason": _first_line(payload.get("reason")),
+                "attempts": int(payload.get("attempts") or 0),
+                "measured_usd": float(payload.get("measured_usd") or 0.0),
+                "allowed_usd": float(payload.get("allowed_usd") or 0.0),
+                "measured_h": float(payload.get("measured_h") or 0.0),
+                "allowed_h": float(payload.get("allowed_h") or 0.0),
+                "conversation_path": str(payload.get("conversation_path") or ""),
+                "gate_id": str(payload.get("gate_id") or ""),
+                "at": event.ts,
+            }
+        )
+    return {
+        "failures": rows[:GROUP_CAP],
+        "more": max(0, len(rows) - GROUP_CAP),
+        "truncated": truncated,
     }
 
 

@@ -15,6 +15,25 @@
 <p class="meta">All times UTC. This page reads stored records only: the band above is the configured budget window, the money block below is this UTC day.</p>
 
 <section>
+  <h3>System notices</h3>
+  {% for notice in report.notices.failures %}
+  <div class="field">
+    <span class="field-label"><a href="/board/items/{{ notice.case_item_id }}/detail/">{{ notice.case_title }}</a></span>
+    <span class="field-value">{{ notice.state }}{% if notice.which %} · {{ notice.which }}{% endif %} · {{ notice.attempts }} attempt{{ notice.attempts|pluralize }} · ${{ notice.measured_usd|floatformat:2 }} of ${{ notice.allowed_usd|floatformat:2 }} · {{ notice.measured_h|floatformat:2 }} h of {{ notice.allowed_h|floatformat:2 }} h</span>
+  </div>
+  <p class="meta">
+    {% if notice.reason %}{{ notice.reason }} · {% endif %}
+    affected {% for row in notice.affected %}<a href="/board/items/{{ row.item_id }}/detail/">{{ row.title }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}
+    · <a href="/board/items/{{ notice.case_item_id }}/conversation/">conversation</a>
+    {% if notice.gate_id %}· <a href="{% url 'board_gates' %}">decision inbox</a>{% endif %}
+  </p>
+  {% empty %}
+  <p class="meta">None: no total failure was recorded on this UTC day.</p>
+  {% endfor %}
+  {% if report.notices.more %}<p class="meta">and {{ report.notices.more }} more total failure{{ report.notices.more|pluralize }}.</p>{% endif %}
+</section>
+
+<section>
   <h3>Money</h3>
   {% if report.money.run_count == 0 %}
   <p class="meta">No stage run was recorded on this UTC day.{% if report.money.before_ledger %} The run ledger starts at {{ report.money.ledger_start }}.{% endif %}</p>

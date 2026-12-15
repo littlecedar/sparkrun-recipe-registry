@@ -287,6 +287,8 @@ CONFIG_INFO = {
     ("gates", "technical_park_on_exhaustion"): "Park at the repair bound instead of retrying forever",
     ("resolver", "turn_cost_usd"): "Fallback resolver turn cost ceiling (budget store wins)",
     ("resolver", "turn_time_s"): "Fallback resolver turn wall-clock ceiling (budget store wins)",
+    ("resolver", "case_cost_usd"): "The whole resolver conversation's money allowance",
+    ("resolver", "case_time_h"): "The whole resolver conversation's wall-clock allowance",
     ("resolver", "grace_s"): "Silence before a case is checked",
     ("resolver", "stuck_s"): "Age that marks a case stuck",
     ("resolver", "repeat_n"): "Identical-turn repeats before action",

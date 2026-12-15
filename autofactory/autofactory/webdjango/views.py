@@ -26,6 +26,7 @@ from urllib.parse import quote, urlsplit
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.http import (
+    Http404,
     HttpRequest,
     HttpResponse,
     JsonResponse,
@@ -37,7 +38,7 @@ from django.urls import Resolver404, resolve
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import csrf_exempt
 
-from autofactory import budgetpage, daily, discovery_sources, estimates, rolepage
+from autofactory import budgetpage, daily, discovery_sources, estimates, resolver, rolepage
 from autofactory.api import FactoryAPI
 from autofactory.autonomy import (
     DECISION_CLASSES,
@@ -1752,10 +1753,14 @@ def _roles_context(
                     )
                     known.add(row["value"])
     catalog = roles_report.get("catalog") or {}
+    settings = rolepage.settings_row(roles_report)
+    if submitted and "conversation_max_bytes" in submitted:
+        settings["value"] = str(submitted["conversation_max_bytes"] or settings["value"])
     context = {
         "roles_report": roles_report,
         "sections": sections,
         "options": options,
+        "settings": settings,
         "file_error": roles_report.get("file_error"),
         "catalog_error": catalog.get("error"),
         "catalog_checked_at": str(catalog.get("fetched_at") or ""),
@@ -2634,6 +2639,22 @@ def item_detail(request, item_id: str, *, api_error: str = ""):
             api_error=api_error,
         )
     return JsonResponse(data)
+
+
+def board_resolver_conversation(request, item_id: str) -> HttpResponse:
+    """One resolver case's append-only conversation, read-only."""
+    item = api.db.get_item(item_id)
+    path_text = str(resolver.case_spec(item).get("conversation_path") or "") if item else ""
+    path = Path(path_text) if path_text else None
+    # The spec is daemon-written data; still, only this case's own file is served.
+    if (
+        path is None
+        or path.parent.name != item_id
+        or path.parent.parent.name != "resolver"
+        or not path.is_file()
+    ):
+        raise Http404("no conversation for this item")
+    return HttpResponse(path.read_text(encoding="utf-8"), content_type="text/plain; charset=utf-8")
 
 
 async def board_events(request):

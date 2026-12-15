@@ -9,6 +9,22 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The resolver pair keeps one persisted conversation instead of one fresh exchange:
+  every turn appends a row to `<state>/resolver/<case>/conversation.jsonl` (resolver
+  proposal, then reviewer verdict), each turn receives a newest-first projection of
+  it capped by the models page's `conversation_max_bytes` setting (default 262144,
+  floor 16384, schema-validated on save) plus every earlier patch under
+  `.resolver/previous/`, and `_finish_iteration` records `attempt`,
+  `resolver_session` and `conversation_path`. There is still no round bound: the case
+  item's own allowance (`spec.budget`, written at creation from `[resolver]
+  case_cost_usd`/`case_time_h`, default 10 USD/24 h) stops the pair before a turn
+  whose per-turn ceiling would exceed it, as `case_budget_exhausted` with one
+  `resolver.stopped` event. A resolver `recommendation: no_fix` is now a proposal the
+  reviewer answers with no patch (`no_fix` retires, `disagree` continues); only that
+  reviewer verdict retires the work, and `resolver.no_fix` carries `by: reviewer`.
+  The daily page gains a SYSTEM NOTICES section that lists total failures only (a
+  `case_budget_exhausted` stop), each linking its case, affected work, conversation
+  file (`/board/items/<id>/conversation/`) and decision inbox.
 - A deterministic screen refusal the reviewer may overturn (`existing_better`,
   `low_confidence`, and the reserved `supersede_required`) gets one bounded adjudication
   turn (`discovery_review.review_refusal`, stage `discovery_screen_review`, prompt

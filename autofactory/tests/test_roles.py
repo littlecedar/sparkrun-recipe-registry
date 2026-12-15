@@ -138,6 +138,26 @@ class RolesStoreTests(unittest.TestCase):
         self.assertEqual(report["stages"]["resolver_review"]["slot"], "@plan")
         self.assertEqual(self.store.resolve_stage("resolver_review").model, "@plan")
 
+    def test_conversation_cap_round_trips(self) -> None:
+        report = self.store.write({"conversation_max_bytes": 16_384})
+        self.assertEqual(report["conversation_max_bytes"], 16_384)
+        self.assertEqual(report["choices"]["conversation_max_bytes"], 16_384)
+        self.assertEqual(self.store.conversation_max_bytes(), 16_384)
+        self.assertEqual(
+            json.loads(self.path.read_text())["conversation_max_bytes"], 16_384
+        )
+
+    def test_below_floor_cap_is_refused_and_stores_nothing(self) -> None:
+        with self.assertRaisesRegex(RolesError, "between 16384 and 16777216"):
+            self.store.write({"conversation_max_bytes": 4096})
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.store.conversation_max_bytes(), 262_144)
+
+    def test_absent_cap_reports_the_default(self) -> None:
+        self.store.write({"default": "@tiny"})
+        self.assertEqual(self.store.report()["conversation_max_bytes"], 262_144)
+        self.assertEqual(self.store.conversation_max_bytes(), 262_144)
+
     def test_refresh_catalog_reads_omp_slots(self) -> None:
         script = self.tmp / "omp"
         script.write_text(
