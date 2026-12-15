@@ -9,7 +9,9 @@ import unittest
 from unittest import mock
 
 from autofactory.db import FactoryDB
+from autofactory.discovery_quality import score_candidate
 from autofactory.discovery_screen import (
+    EVIDENCE_SIGNALS,
     FLEET_MAX_TP_NODES,
     FLEET_USABLE_GIB_PER_NODE,
     RUNTIME_OVERHEAD_FACTOR,
@@ -245,6 +247,149 @@ def _write_arm(root: Path, rel: str, model: str, served: str = "") -> None:
     if served:
         body += f"served_model_name: {served}\n"
     path.write_text(body, encoding="utf-8")
+
+
+class NewerCheckpointTests(unittest.TestCase):
+    """A later build of a shipped family needs an accepted supersedes link."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        _write(
+            self.root,
+            "recipes/ds4/deepseek-v4.1-flash-1017.yaml",
+            "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        )
+        self.arms = scan_recipe_arms(self.root)
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def _candidate(self, **overrides: object) -> dict:
+        candidate = {
+            "title": "DeepSeek-V4.1-Flash-1214 (official FP8 + FP4-expert, 1M ctx)",
+            "kind": "model",
+            "model_repo": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "quantization": "mxfp4",
+            "license": "mit",
+            "source_urls": ["https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214"],
+            "why_not_duplicate": "a later official build of the shipped family",
+            "rationale": "beats the shipped 1017 arm by 2x; FP8 weights with FP4 experts",
+        }
+        candidate.update(overrides)
+        return candidate
+
+    def _verdict(self, candidate: dict) -> object:
+        quality = score_candidate(candidate, arms=self.arms)
+        return screen_candidate(candidate, arms=self.arms, items=[], quality=quality)
+
+    def test_a_newer_checkpoint_requires_a_supersede_link(self) -> None:
+        verdict = self._verdict(self._candidate())
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "supersede_required")
+        self.assertIn("recipes/ds4/deepseek-v4.1-flash-1017.yaml", verdict.detail)
+
+    def test_a_newer_checkpoint_with_no_evidence_signal_still_requires_a_link(self) -> None:
+        candidate = self._candidate(
+            rationale="official FP8 weights with FP4 experts, 1M context"
+        )
+        quality = score_candidate(candidate, arms=self.arms)
+        self.assertFalse(
+            {signal["code"] for signal in quality["signals"]} & EVIDENCE_SIGNALS,
+            quality,
+        )
+        verdict = screen_candidate(candidate, arms=self.arms, items=[], quality=quality)
+        self.assertEqual(verdict.reason, "supersede_required")
+        self.assertIn("recipes/ds4/deepseek-v4.1-flash-1017.yaml", verdict.detail)
+
+    def test_an_equal_or_older_checkpoint_still_refuses_existing_better(self) -> None:
+        equivalent = self._candidate(model_repo="acme/DeepSeek-V4.1-Flash-1017-weights")
+        older = self._candidate(model_repo="acme/DeepSeek-V4.1-Flash-1000")
+        for candidate in (equivalent, older):
+            verdict = self._verdict(candidate)
+            self.assertFalse(verdict.accepted)
+            self.assertEqual(verdict.reason, "existing_better", verdict.detail)
+
+    def test_an_equal_or_older_checkpoint_without_signals_still_falls_through(self) -> None:
+        rationale = "official FP8 weights with FP4 experts, 1M context"
+        equal = self._candidate(
+            model_repo="acme/DeepSeek-V4.1-Flash-NVFP4-1017", rationale=rationale
+        )
+        older = self._candidate(
+            model_repo="acme/DeepSeek-V4.1-Flash-1000", rationale=rationale
+        )
+        for candidate in (equal, older):
+            quality = score_candidate(candidate, arms=self.arms)
+            self.assertFalse(
+                {signal["code"] for signal in quality["signals"]} & EVIDENCE_SIGNALS,
+                quality,
+            )
+            verdict = screen_candidate(
+                candidate, arms=self.arms, items=[], quality=quality
+            )
+            self.assertTrue(verdict.accepted, verdict)
+
+
+class NewerCheckpointSweepTests(unittest.TestCase):
+    """An accepted supersedes link lands a newer checkpoint; without one it is refused."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        _write_arm(
+            self.root,
+            "recipes/ds4/deepseek-v4.1-flash-1017.yaml",
+            "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "deepseek-v4.1-flash",
+        )
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.link = {
+            "recipe_path": "recipes/ds4/deepseek-v4.1-flash-1017.yaml",
+            "served_model_name": "deepseek-v4.1-flash",
+            "why": "a later official build of the same family",
+        }
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _run(self, candidate: dict, run_id: str):
+        card = {
+            "title": "DeepSeek-V4.1-Flash-1214 (official FP8 + FP4-expert, 1M ctx)",
+            "kind": "model",
+            "model_repo": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "source_urls": ["https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214"],
+            "license": "mit",
+            "quantization": "mxfp4",
+            "why_not_duplicate": "a later official build of the shipped family",
+            "rationale": "beats the shipped 1017 arm by 2x; FP8 weights with FP4 experts",
+        }
+        card.update(candidate)
+        return run_discovery_sweep(
+            self.db,
+            _FakeOmp([card]),  # type: ignore[arg-type]
+            repo_dir=self.root,
+            transcript_dir=self.root / "t",
+            run_id=run_id,
+        )
+
+    def test_an_accepted_link_lands_the_newer_checkpoint(self) -> None:
+        res = self._run({"supersedes": self.link}, "disc-newer-checkpoint")
+        self.assertTrue(res.ok)
+        self.assertEqual(len(res.discovered), 1)
+        self.assertEqual(res.screen_report[0].decision, "accepted")
+        self.assertEqual(res.discovered[0].spec["supersedes"], self.link)
+
+    def test_without_a_link_the_card_is_refused_supersede_required(self) -> None:
+        res = self._run({}, "disc-newer-checkpoint-unlinked")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.discovered, ())
+        self.assertEqual(res.screen_report[0].decision, "rejected")
+        self.assertEqual(res.screen_report[0].reason, "supersede_required")
+        self.assertIn(
+            "recipes/ds4/deepseek-v4.1-flash-1017.yaml", res.screen_report[0].detail
+        )
 
 
 class SupersedeValidationTests(unittest.TestCase):

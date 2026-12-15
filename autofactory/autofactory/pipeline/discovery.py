@@ -316,7 +316,9 @@ def run_discovery_sweep(
             refused=refused_keys,
         )
         if not verdict.accepted and not (
-            verdict.reason == "already_published" and link is not None and link.accepted
+            verdict.reason in {"already_published", "supersede_required"}
+            and link is not None
+            and link.accepted
         ):
             reject(title, model_repo, verdict.reason, verdict.detail)
             skipped.append(key or title or "unknown")
