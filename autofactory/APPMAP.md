@@ -85,6 +85,9 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `receipts show` | `receipt_id` | read |
 | `repin propose` | `--recipe RECIPE!` `--field FIELD` `--from PIN_FROM!` `--to PIN_TO!` `--kind KIND!` `--ref REF` `--reason REASON!` `--title TITLE` `--lane LANE` `--actor ACTOR` | write |
 | `repin reconcile` | `--apply` `--actor ACTOR` | write |
+| `retire hold` | `target_kind` `target` `--release` | write |
+| `retire list` | — | read |
+| `retire select` | `target_kind` `target` `--deselect` `--note NOTE` | write |
 | `review` | `item_id` `--context CONTEXT` `--actor ACTOR` | write |
 | `roles` | `--set KEY=SLOT` `--refresh` `--actor ACTOR` `--json` | write |
 | `runs log` | `run_id` `--format LOG_FORMAT` `--follow` `--lines LINES` | read |
@@ -138,6 +141,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | GET | `/api/item-titles` | autofactory/api.py::_dispatch | no |
 | GET | `/api/items/{id}` | autofactory/api.py::_dispatch[items] | no |
 | GET | `/api/items` | autofactory/api.py::_dispatch | no |
+| GET | `/api/lanes/arms` | autofactory/api.py::_dispatch | no |
 | GET | `/api/lanes` | autofactory/api.py::_dispatch | no |
 | GET | `/api/logs` | autofactory/api.py::_dispatch | no |
 | GET | `/api/prs/live` | autofactory/api.py::_dispatch | no |
@@ -180,6 +184,8 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | POST | `/api/prs/reconcile` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/repin/propose` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/repin/reconcile` | autofactory/api.py::_dispatch | yes |
+| POST | `/api/retirement/hold` | autofactory/api.py::_dispatch | yes |
+| POST | `/api/retirement/select` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/roles/refresh` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/scheduled-tasks/run` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/scheduled-tasks/update` | autofactory/api.py::_dispatch | yes |
@@ -234,6 +240,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/items/<str:item_id>/conversation/` | `board_resolver_conversation` | `board_resolver_conversation` autofactory/webdjango/views.py::board_resolver_conversation | — | read |
 | `/board/items/<str:item_id>/detail/` | `board_item_detail` | `item_detail` autofactory/webdjango/views.py::item_detail | — | read |
 | `/board/items/create/` | `board_item_create` | `item_create` autofactory/webdjango/views.py::item_create | required | write |
+| `/board/lanes/` | `board_lanes` | `lanes_page` autofactory/webdjango/views.py::lanes_page | — | read |
 | `/board/lanes/create/` | `board_lane_create` | `lane_create` autofactory/webdjango/views.py::lane_create | required | write |
 | `/board/leases/<str:lease_id>/release/` | `board_lease_release` | `lease_release` autofactory/webdjango/views.py::lease_release | required | write |
 | `/board/leases/create/` | `board_lease_create` | `lease_create` autofactory/webdjango/views.py::lease_create | required | write |
@@ -380,6 +387,7 @@ Django sidecar (`autofactory.webdjango`), served beside the daemon. The roster i
 | `support` | `/board/support/` | `technical_page` autofactory/webdjango/views.py::technical_page | Technical support queue and its episodes | Work: Technical Support | `GET /api/items?track=support` | read |
 | `shipped` | `/board/shipped/` | `shipped_page` autofactory/webdjango/views.py::shipped_page | Recently shipped and retired items | Ship: Shipped | `GET /api/items?track=support`, `GET /api/shipped` | read |
 | `pull_requests` | `/board/pull-requests/` | `pull_requests_page` autofactory/webdjango/views.py::pull_requests_page | Open factory PRs, CI state and merge readiness | Ship: Pull Requests | `GET /api/item-titles?…`, `GET /api/prs`, `GET /api/prs/live?persist=1` | read |
+| `lanes` | `/board/lanes/` | `lanes_page` autofactory/webdjango/views.py::lanes_page | Retirement selection: ranked lanes and arms, with holds and selects | Ship: Lanes and Arms | `GET /api/lanes/arms` | read |
 | `fleet` | `/board/fleet/` | `fleet_page` autofactory/webdjango/views.py::fleet_page | Node inventory, leases, reservations, fences and gaps | Operate: WOPR Fleet | `GET /api/fleet`, `GET /api/item-titles?…`, `GET /api/recipes` | read |
 | `scheduled` | `/board/scheduled/` | `scheduled_page` autofactory/webdjango/views.py::scheduled_page | Scheduled task rows: cadence, last outcome, controls | Operate: Scheduled | `GET /api/scheduled-tasks` | read |
 | `watch` | `/board/watch/` | `watch_page` autofactory/webdjango/views.py::watch_page | Persisted watch findings, suppressions and escalations | Operate: Watch | `GET /api/watch?state=…` | read |

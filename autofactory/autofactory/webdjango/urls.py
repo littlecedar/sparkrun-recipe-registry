@@ -98,6 +98,7 @@ urlpatterns = [
     ),
     path("board/items/<str:item_id>/action/", views.item_action, name="board_item_action"),
     path("board/items/<str:item_id>/budget/", views.board_item_budget, name="board_item_budget"),
+    path("board/lanes/", views.lanes_page, name="board_lanes"),
     path("board/lanes/create/", views.lane_create, name="board_lane_create"),
     path(
         "board/dependencies/create/",

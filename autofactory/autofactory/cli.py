@@ -621,6 +621,24 @@ def build_parser() -> argparse.ArgumentParser:
         )
         p_ga.add_argument("--actor", default="operator")
 
+    # retire
+    p_ret = sub.add_parser(
+        "retire", help="Rank arms for retirement and record holds/selections"
+    )
+    r_sub = p_ret.add_subparsers(dest="r_cmd", required=True)
+    r_sub.add_parser("list", help="Lanes and arms ranked for retirement")
+    p_rh = r_sub.add_parser("hold", help="Hold an arm or lane, or release it")
+    p_rh.add_argument("target_kind", choices=("lane", "arm"))
+    p_rh.add_argument("target")
+    p_rh.add_argument("--release", action="store_true", help="Release the hold")
+    p_rs = r_sub.add_parser(
+        "select", help="Select or deselect a target for the next retirement batch"
+    )
+    p_rs.add_argument("target_kind", choices=("lane", "arm"))
+    p_rs.add_argument("target")
+    p_rs.add_argument("--deselect", action="store_true", help="Deselect instead of select")
+    p_rs.add_argument("--note", default="", help="Required when selecting a lane")
+
     # autonomy
     p_au = sub.add_parser(
         "autonomy", help="Show or flip the gate-autonomy switches (gate types, switches, classes)"
@@ -2355,6 +2373,35 @@ def main(argv: list[str] | None = None) -> int:
                     "POST",
                     f"/api/gates/{urllib.parse.quote(args.gate_id, safe='')}/{args.g_cmd}",
                     body=body,
+                )
+            _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "retire":
+            if args.r_cmd == "list":
+                data = client.request("GET", "/api/lanes/arms")
+            elif args.r_cmd == "hold":
+                data = client.request(
+                    "POST",
+                    "/api/retirement/hold",
+                    body={
+                        "target_kind": args.target_kind,
+                        "target": args.target,
+                        "hold": not args.release,
+                        "actor": "cli",
+                    },
+                )
+            else:
+                data = client.request(
+                    "POST",
+                    "/api/retirement/select",
+                    body={
+                        "target_kind": args.target_kind,
+                        "target": args.target,
+                        "selected": not args.deselect,
+                        "note": args.note,
+                        "actor": "cli",
+                    },
                 )
             _emit(data, as_json=args.as_json)
             return 0

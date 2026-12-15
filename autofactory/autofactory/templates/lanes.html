@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h2>Lanes and Arms</h2>
+  <div class="meta">Ranked from recorded evidence. A hold keeps a target out of the next retirement batch; this page moves no file.</div>
+</div>
+{% if api_error %}<p class="status-err" role="alert">{{ api_error }}</p>{% endif %}
+
+<section class="gate-section" aria-labelledby="lanes-heading">
+  <h3 id="lanes-heading">Lanes</h3>
+  <p class="meta">Retires is what a whole-lane move would take; skipped is what it leaves held. GB is the reclaimable model size of the retiring arms only.</p>
+  <table class="limits-table">
+    <thead><tr><th>Lane</th><th>Arms</th><th>Score</th><th>Retires</th><th>Skipped</th><th>GB</th><th>Move</th></tr></thead>
+    <tbody>
+      {% for lane in lane_rows %}
+      <tr>
+        <td>{{ lane.lane }}{% if lane.hold %} <span class="badge warn">held</span>{% endif %}</td>
+        <td>{{ lane.arms }} ({{ lane.scored }} scored)</td>
+        <td>{{ lane.score|floatformat:1 }}</td>
+        <td>{{ lane.retires_count }}</td>
+        <td>{{ lane.skipped_count }}</td>
+        <td>{{ lane.reclaimable_gb|floatformat:1 }}</td>
+        <td>
+          <button type="button" data-retirement="select" data-kind="lane" data-target="{{ lane.lane }}" data-selected="{{ lane.selected|yesno:'1,0' }}"{% if lane.hold or not lane.selectable %} disabled{% endif %}>{% if lane.selected %}deselect{% else %}select{% endif %}</button>
+          <button type="button" data-retirement="hold" data-kind="lane" data-target="{{ lane.lane }}" data-hold="{{ lane.hold|yesno:'1,0' }}">{% if lane.hold %}release{% else %}hold{% endif %}</button>
+          {% if lane.selected %}<span class="badge ok">{{ lane.summary }}</span>{% endif %}
+          {% if lane.whole %}<span class="badge">whole</span>{% elif lane.partial %}<span class="badge">partial</span>{% endif %}
+        </td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="7" class="meta">No recipes are ranked.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="gate-section" aria-labelledby="arms-heading">
+  <h3 id="arms-heading">Arms</h3>
+  <p class="meta">Score is the retirement rank; last receipt is the newest recorded observation behind it. A held arm stays listed until released.</p>
+  <table class="limits-table">
+    <thead><tr><th>Arm</th><th>Lane</th><th>Score</th><th>Last receipt</th><th>Verdict</th><th>Model GB</th><th>Family</th><th>Select</th><th>Hold</th></tr></thead>
+    <tbody>
+      {% for arm in arm_rows %}
+      <tr>
+        <td>{{ arm.path }}</td>
+        <td>{{ arm.lane }}</td>
+        <td>{% if arm.score is not None %}{{ arm.score|floatformat:1 }}{% else %}—{% endif %}</td>
+        <td>{{ arm.last_receipt|default:"—" }}</td>
+        <td>{{ arm.verdict }}</td>
+        <td>{% if arm.model_gb is not None %}{{ arm.model_gb|floatformat:1 }}{% else %}—{% endif %}</td>
+        <td>{{ arm.family|default:"—" }}</td>
+        <td>
+          <button type="button" data-retirement="select" data-kind="arm" data-target="{{ arm.path }}" data-selected="{{ arm.selected|yesno:'1,0' }}"{% if arm.hold and not arm.selected %} disabled{% endif %}>{% if arm.selected %}deselect{% else %}select{% endif %}</button>
+          {% if arm.selected %}<span class="badge ok">{{ arm.batch_id }}</span>{% endif %}
+        </td>
+        <td>
+          <button type="button" data-retirement="hold" data-kind="arm" data-target="{{ arm.path }}" data-hold="{{ arm.hold|yesno:'1,0' }}">{% if arm.hold %}release{% else %}hold{% endif %}</button>
+          {% if arm.hold %}<span class="badge warn">held</span>{% endif %}
+        </td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="9" class="meta">No arms are ranked for retirement.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}
+
+{% block page_scripts %}
+<script type="module">
+for (const button of document.querySelectorAll("button[data-retirement]")) {
+  button.addEventListener("click", async () => {
+    const kind = button.dataset.kind;
+    const target = button.dataset.target;
+    let body;
+    let path;
+    if (button.dataset.retirement === "hold") {
+      path = "/api/retirement/hold";
+      body = {target_kind: kind, target, hold: button.dataset.hold !== "1"};
+    } else {
+      const selected = button.dataset.selected !== "1";
+      let note = "";
+      if (selected && kind === "lane") {
+        note = window.prompt("Note for this lane move (required):") || "";
+        if (!note.trim()) return;
+      }
+      path = "/api/retirement/select";
+      body = {target_kind: kind, target, selected, note};
+    }
+    const response = await fetch(path, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      window.alert(await response.text());
+      return;
+    }
+    window.location.reload();
+  });
+}
+</script>
+{% endblock %}
