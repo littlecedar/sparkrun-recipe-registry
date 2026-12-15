@@ -172,6 +172,14 @@ TABLE_INFO = {
     "stage_state": ("Per-tick-stage cadence and last verdict", "db.py, scheduler.py"),
     "spend_rollups": ("Derived daily/weekly/monthly spend aggregates", "spend.py, db.py"),
     "receipts": ("Performance measurement artifacts", "db.py, benchmarks/"),
+    "receipt_history": (
+        "Backfilled benchmark-tree evidence the receipt rows never captured",
+        "db.py, tools/retire-select.py",
+    ),
+    "retirement_choices": (
+        "Operator holds and selections for the next retirement batch",
+        "db.py, tools/retire-select.py",
+    ),
     "scheduled_tasks": ("In-daemon periodic work rows", "scheduled.py"),
     "watch_findings": ("Persisted watch findings", "watch/"),
     "reclaims": ("Pins a shipped re-pin superseded", "reclaim.py"),
