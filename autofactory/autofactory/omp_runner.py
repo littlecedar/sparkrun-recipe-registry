@@ -130,6 +130,11 @@ DEFAULT_STAGE_SPECS: dict[str, OmpStageSpec] = {
     "discovery_review": _stage_spec(
         "discovery_review", "discovery-review.md", ("read", "grep", "find", "web_search")
     ),
+    # One adjudication of a deterministic screen refusal; the card, the fired
+    # signals and the family's shipped arms are inline, so it may only read.
+    "discovery_screen_review": _stage_spec(
+        "discovery_screen_review", "discovery_review.md", ("read",)
+    ),
 }
 
 
@@ -373,6 +378,8 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
         return _validate_resolver_review_payload(payload)
     if stage == "discovery_review":
         return _validate_discovery_review_payload(payload)
+    if stage == "discovery_screen_review":
+        return _validate_discovery_screen_review_payload(payload)
 
     if stage == "discovery":
         cands = payload.get("candidates")
@@ -865,6 +872,32 @@ _DISCOVERY_REVIEW_TEXT_LIMITS = {
     "existing_recipe": 400,
     "why_not_duplicate": 2000,
 }
+_DISCOVERY_SCREEN_DECISIONS = frozenset({"admit", "supersede", "reject"})
+
+
+def _validate_discovery_screen_review_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """One adjudication of a screen refusal: admit, supersede one arm, or reject."""
+    decision = payload.get("decision")
+    if decision not in _DISCOVERY_SCREEN_DECISIONS:
+        raise OmpSchemaError(
+            "discovery_screen_review 'decision' must be admit, supersede or reject"
+        )
+    reason = payload.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise OmpSchemaError("discovery_screen_review payload missing non-empty 'reason'")
+    if len(reason) > 400:
+        raise OmpSchemaError("discovery_screen_review 'reason' exceeds 400 characters")
+    supersedes = payload.get("supersedes")
+    if decision == "supersede":
+        if not isinstance(supersedes, str) or not supersedes.strip():
+            raise OmpSchemaError(
+                "discovery_screen_review supersede requires a 'supersedes' recipe path"
+            )
+    elif supersedes not in (None, ""):
+        raise OmpSchemaError(
+            "discovery_screen_review 'supersedes' is only for a supersede decision"
+        )
+    return payload
 
 
 def _validate_discovery_review_payload(payload: dict[str, Any]) -> dict[str, Any]:

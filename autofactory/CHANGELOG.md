@@ -9,6 +9,15 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- A deterministic screen refusal the reviewer may overturn (`existing_better`,
+  `low_confidence`, and the reserved `supersede_required`) gets one bounded adjudication
+  turn (`discovery_review.review_refusal`, stage `discovery_screen_review`, prompt
+  `prompts/discovery_review.md`) that may admit the card, name one shipped arm to
+  supersede, or keep the refusal; at most `[discovery] review_per_sweep` (default 3) per
+  sweep, and every failure, timeout or unparseable answer keeps the original refusal with
+  the raw tail in the `discovery.finished` payload. An admitted card records
+  `spec.screen_review`, which `intake._screen` accepts for that exact reason so the
+  admit survives promotion.
 - Every published PR has one `pull_requests` record (schema 34): `record_published_pr` writes it at
   the four publish sites, the reconcile pass follows each open view's state (`open`, `conflicted`,
   `green`, sticky `merged`/`closed` with `terminal_at`), and orphan `autofactory/<id>` branches are

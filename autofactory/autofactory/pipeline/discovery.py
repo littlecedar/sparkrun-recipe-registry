@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
+from autofactory.config import DISCOVERY_REVIEW_PER_SWEEP
 from autofactory.db import FactoryDB
 from autofactory.discovery_screen import (
     ScreenReportRow,
@@ -35,6 +36,11 @@ from autofactory.models import (
     utc_now_iso,
 )
 from autofactory.discovery_quality import score_candidate
+from autofactory.discovery_review import (
+    ReviewContext,
+    review_refusal,
+    reviewable,
+)
 from autofactory.omp_runner import OmpRunner, format_omp_progress
 from autofactory.recipe_census import (
     CENSUS_BUDGET_CHARS,
@@ -102,6 +108,9 @@ class DiscoverySweepResult:
     discovered: tuple[Item, ...] = ()
     skipped_duplicates: tuple[str, ...] = ()
     screen_report: tuple[ScreenReportRow, ...] = ()
+    # One entry per screen refusal handed to the reviewer, shaped for the
+    # ``discovery.finished`` event payload.
+    reviews: tuple[dict[str, Any], ...] = ()
     cost_usd: float = 0.0
     transcript_path: str = ""
     error: str = ""
@@ -163,6 +172,7 @@ def run_discovery_sweep(
     sources_path: Path | None = None,
     mode: str = "sweep",
     context: str = "",
+    review_per_sweep: int = DISCOVERY_REVIEW_PER_SWEEP,
 ) -> DiscoverySweepResult:
     """Execute one bounded Discovery turn and insert novel candidates at ``discovery/queued``.
 
@@ -170,7 +180,9 @@ def run_discovery_sweep(
     before any ``omp`` turn is spent, and an absent or empty list leaves the context
     exactly as it was. A targeted run is the operator's request alone: it skips the
     sources file, refuses a blank prompt before any ``omp`` call, and carries the
-    request and its URLs into the stage context.
+    request and its URLs into the stage context. A refusal the reviewer may overturn
+    (``discovery_review.REVIEWABLE_REASONS``) gets one bounded adjudication turn, at
+    most ``review_per_sweep`` per sweep; the refusal stands on any doubt.
     """
     mode = str(mode or "sweep").strip().lower()
     request_text = str(context or "").strip()
@@ -268,6 +280,11 @@ def run_discovery_sweep(
     created: list[Item] = []
     skipped: list[str] = []
     report: list[ScreenReportRow] = []
+    reviews: list[dict[str, Any]] = []
+    review_cost = 0.0
+    review_ctx = ReviewContext(
+        omp=omp, repo_dir=repo_dir, transcript_dir=transcript_dir, run_id=run_id
+    )
     seen_batch: set[str] = set()
     items = db.list_items(include_dismissed=True)
 
@@ -315,14 +332,60 @@ def run_discovery_sweep(
             quality=quality,
             refused=refused_keys,
         )
+        review: dict[str, Any] | None = None
         if not verdict.accepted and not (
             verdict.reason in {"already_published", "supersede_required"}
             and link is not None
             and link.accepted
         ):
-            reject(title, model_repo, verdict.reason, verdict.detail)
-            skipped.append(key or title or "unknown")
-            continue
+            label = model_repo or title or "unknown"
+            if reviewable(verdict):
+                if len(reviews) < review_per_sweep:
+                    outcome = review_refusal(
+                        review_ctx,
+                        cand,
+                        verdict,
+                        quality,
+                        arms,
+                        census,
+                        review_per_sweep - len(reviews),
+                    )
+                    review_cost += outcome.cost_usd
+                    review = {
+                        "card_key": key or title or "unknown",
+                        "screen_reason": verdict.reason,
+                        "decision": outcome.decision,
+                        "reason": outcome.reason,
+                        "model": outcome.model,
+                        "cost_usd": round(outcome.cost_usd, 6),
+                        "duration_s": outcome.duration_s,
+                        "supersedes": outcome.supersedes,
+                    }
+                    if outcome.raw_tail:
+                        review["raw_tail"] = outcome.raw_tail
+                    reviews.append(review)
+                    emit(
+                        f"screen review: {label} {verdict.reason} -> "
+                        f"{outcome.decision} ({outcome.reason})"
+                    )
+                else:
+                    emit(f"review_skipped: cap ({label} {verdict.reason})")
+            if review is None or review["decision"] == "reject":
+                detail = verdict.detail
+                if review is not None:
+                    detail = f"review: {review['reason']}; screen: {verdict.detail}"
+                reject(title, model_repo, verdict.reason, detail)
+                skipped.append(key or title or "unknown")
+                continue
+            if review["decision"] == "supersede" and "supersedes" not in extra:
+                target = next(arm for arm in arms if arm.path == review["supersedes"])
+                extra["supersedes"] = {
+                    "recipe_path": target.path,
+                    "served_model_name": target.served,
+                    "why": review["reason"],
+                }
+            # Intake re-runs the same screen; the recorded verdict is its excuse.
+            extra["screen_review"] = review
         if not key:
             reject(title, model_repo, "in_pipeline", "candidate carries no identity")
             continue
@@ -342,6 +405,9 @@ def run_discovery_sweep(
         if shipped is not None:
             if link is not None and link.accepted:
                 # The valid supersede link is what makes the shipped match acceptable.
+                pass
+            elif review is not None and review["decision"] in {"admit", "supersede"}:
+                # The reviewer's verdict is what makes the shipped match acceptable.
                 pass
             elif not why:
                 reject(title, model_repo, "already_published", f"already ships in {shipped.path}")
@@ -389,7 +455,8 @@ def run_discovery_sweep(
         discovered=tuple(created),
         skipped_duplicates=tuple(skipped),
         screen_report=tuple(report),
-        cost_usd=res.cost_usd,
+        reviews=tuple(reviews),
+        cost_usd=res.cost_usd + review_cost,
         transcript_path=res.transcript_path,
     )
 

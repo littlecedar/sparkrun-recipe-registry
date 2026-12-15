@@ -51,6 +51,9 @@ OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
     "resolver_review": (2.0, 2400),
     # One bounded read-only review turn over one Discovery card.
     "discovery_review": (0.50, 600),
+    # One bounded adjudication of a deterministic screen refusal: the card, the
+    # fired signals, the family's shipped arms and a census brief, in one answer.
+    "discovery_screen_review": (0.10, 120),
 }
 # Stages whose default model role differs from omp.default_model.  The reviewer
 # must never resolve to the resolver's own model, or a same-model review could
@@ -58,6 +61,7 @@ OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
 _STAGE_MODEL_DEFAULTS: dict[str, str] = {
     "resolver_review": "@plan",
     "discovery_review": "@task",
+    "discovery_screen_review": "@task",
 }
 
 _APP_TOP_KEYS = frozenset(
@@ -77,6 +81,7 @@ _APP_TOP_KEYS = frozenset(
         "watch",
         "repo_sync",
         "registry_sync",
+        "discovery",
     }
 )
 _BUDGET_KEYS = frozenset({"file", "item_allowed_h", "item_allowed_usd"})
@@ -111,6 +116,7 @@ _WATCH_KEYS = frozenset(
 _WATCH_DECISION_KEYS = frozenset({"timeout_s", "budget_usd", "pass_budget_usd"})
 _REPO_SYNC_KEYS = frozenset({"enabled", "path", "remote", "branch"})
 _REGISTRY_SYNC_KEYS = frozenset({"enabled", "registries", "branch", "interval_s"})
+_DISCOVERY_KEYS = frozenset({"review_per_sweep"})
 # A registry name is a directory component under sparkrun's cache, never a path.
 _REGISTRY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _SELF_DEPLOY_KEYS = frozenset(
@@ -579,6 +585,18 @@ class RegistrySyncConfig:
     interval_s: int = 600
 
 
+# How many screen refusals one sweep may hand to the reviewer. Each is one
+# bounded turn, so this is the sweep's own money bound as well as a cap.
+DISCOVERY_REVIEW_PER_SWEEP = 3
+
+
+@dataclass(frozen=True)
+class DiscoveryConfig:
+    """Bounds on the screen-refusal reviewer (``discovery_screen_review``)."""
+
+    review_per_sweep: int = DISCOVERY_REVIEW_PER_SWEEP
+
+
 @dataclass(frozen=True)
 class AppConfig:
     server: ServerConfig
@@ -597,6 +615,7 @@ class AppConfig:
     watch: WatchConfig = field(default_factory=WatchConfig)
     repo_sync: RepoSyncConfig = field(default_factory=RepoSyncConfig)
     registry_sync: RegistrySyncConfig = field(default_factory=RegistrySyncConfig)
+    discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
 
 
 @dataclass(frozen=True)
@@ -1455,6 +1474,18 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
     )
 
+    discovery_tbl = _optional_table(data, "discovery", "discovery")
+    _check_keys(discovery_tbl, _DISCOVERY_KEYS, "discovery")
+    discovery_config = DiscoveryConfig(
+        review_per_sweep=_optional_int(
+            discovery_tbl,
+            "review_per_sweep",
+            DISCOVERY_REVIEW_PER_SWEEP,
+            "discovery",
+            min_value=0,
+        ),
+    )
+
     return AppConfig(
         server=server,
         paths=paths,
@@ -1472,6 +1503,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         watch=watch_config,
         repo_sync=repo_sync_config,
         registry_sync=registry_sync_config,
+        discovery=discovery_config,
     )
 
 

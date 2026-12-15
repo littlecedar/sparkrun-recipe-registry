@@ -126,6 +126,9 @@ STAGE_INFO = {
     "discovery_review": ("autofactory.pipeline.discovery", "run_discovery_review",
                          "none (read-only review)",
                          "card verdict and rewritten card fields"),
+    "discovery_screen_review": ("autofactory.discovery_review", "review_refusal",
+                                "none (refusal adjudication)",
+                                "admit/supersede/reject verdict on one screen refusal"),
 }
 
 # scheduled name -> (what it calls, "yes"/"no" spend, "yes"/"no" nodes)
@@ -316,6 +319,7 @@ CONFIG_INFO = {
     ("registry_sync", "registries"): "Registry clones to keep current on each launch host",
     ("registry_sync", "branch"): "Branch the clones fast-forward to",
     ("registry_sync", "interval_s"): "Sync cadence at first seed (floor 60 s)",
+    ("discovery", "review_per_sweep"): "Screen refusals one sweep may hand to the reviewer (0 disables)",
     ("cluster", "name"): "Cluster name",
     ("cluster", "ssh_user"): "SSH user on every node",
     ("cluster", "head_node_id"): "Node id that is the head",
@@ -912,6 +916,7 @@ def config_sections() -> list[tuple[str, type]]:
         ("watch.decisions", C.WatchDecisionsConfig),
         ("repo_sync", C.RepoSyncConfig),
         ("registry_sync", C.RegistrySyncConfig),
+        ("discovery", C.DiscoveryConfig),
         ("cluster", C.ClusterConfig),
         ("nodes[]", C.NodeConfig),
     ]

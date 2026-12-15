@@ -297,7 +297,8 @@ def _screen(
 
     A card whose recorded ``supersedes`` link re-validates may replace a shipped
     recipe; that is the same excuse the sweep accepts for ``already_published``
-    and ``supersede_required``.
+    and ``supersede_required``. A card the sweep's reviewer admitted for this
+    exact refusal is accepted too, or the admit would die here.
     """
     spec = _spec(item)
     candidate = _candidate(item)
@@ -316,6 +317,16 @@ def _screen(
         )
         if revalidated.accepted:
             return ScreenVerdict(accepted=True)
+    review = spec.get("screen_review")
+    if (
+        not verdict.accepted
+        and isinstance(review, dict)
+        and str(review.get("decision") or "") == "admit"
+        and str(review.get("screen_reason") or "") == verdict.reason
+    ):
+        # The sweep's reviewer already adjudicated this exact refusal. A supersede
+        # verdict is excused by the link above, which revalidates the arm.
+        return ScreenVerdict(accepted=True)
     return verdict
 
 

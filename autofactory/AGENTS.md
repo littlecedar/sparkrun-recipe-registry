@@ -286,6 +286,20 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   token, so a later build needs an accepted supersedes link), and `deprecated_attic`. A rejected
   candidate writes no item, and an exact published match cannot be overridden by
   `why_not_duplicate`; the family-level `why_not_duplicate` judgement is otherwise unchanged.
+- A refusal in `REVIEWABLE_REASONS` (`existing_better`, `low_confidence`, `supersede_required`)
+  may be adjudicated once by `discovery_review.review_refusal` (stage
+  `discovery_screen_review`, prompt `prompts/discovery_review.md`, tools `read`): one bounded turn
+  reads the card verbatim, `screen`, `quality`, every shipped arm of the matched family and a
+  census brief, and answers `admit`, `supersede <recipe_path>` or `reject`. `admit`/`supersede`
+  let the card proceed (a supersede hint is stored as `spec.supersedes`, never as a ship
+  decision); `reject` keeps the screen reason with the reviewer's reason prefixed `review:`. At
+  most `[discovery] review_per_sweep` (default 3) turns per sweep, then `review_skipped: cap`;
+  every error, timeout or unparseable answer keeps the original refusal and the
+  `discovery.finished` payload carries `reviews`, `reviewed`, `admitted` and any `raw_tail`.
+  A card the screen exempts (an accepted supersedes link, or a `supersede_required` card the
+  pipeline already lets through) never reaches the reviewer. An admitted card stores
+  `spec.screen_review`, and `intake._screen` accepts that card only for the exact reason the
+  reviewer admitted; a supersede verdict is still excused by its revalidated link.
 - Every candidate carries a deterministic bullshit score (`discovery_quality.py`, weights in one
   table: `no_sources`, `model_without_repo`, `model_without_hub_url`, `no_weights_signal`,
   `claim_without_evidence`, `impossible_quant`, `quant_dtype_conflict` (a 16-bit dtype, or FP8

@@ -38,6 +38,7 @@ GLOBAL_ONLY: tuple[str, ...] = (
     "resolver",
     "resolver_review",
     "discovery_review",
+    "discovery_screen_review",
 )
 ROLE_STAGES: tuple[str, ...] = tuple(
     [step for steps in ROLE_TRACKS.values() for step in steps] + list(GLOBAL_ONLY)

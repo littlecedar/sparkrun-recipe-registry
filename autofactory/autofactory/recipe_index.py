@@ -78,6 +78,8 @@ class RecipeArm:
     archived: bool
     runtime: str = ""
     quant: str = ""
+    # The context window the recipe declares, empty when it declares none.
+    context: str = ""
 
     @property
     def repo(self) -> str:
@@ -201,6 +203,8 @@ def recipe_facts(text: str) -> dict[str, Any]:
         "model_params": meta.get("model_params", ""),
         "model_dtype": meta.get("model_dtype", ""),
         "kv_dtype": meta.get("kv_dtype", ""),
+        # The context window an arm declares, when it declares one.
+        "context": meta.get("context_length", "") or meta.get("context", ""),
         "tags": tags,
         "license": meta.get("license", "") or "unstated",
         "eval_only": meta.get("eval_only", "").lower() in {"true", "yes"},
@@ -288,6 +292,7 @@ def scan_recipe_arms(repo_dir: Path) -> list[RecipeArm]:
                         or _first(_QUANT_DTYPE_RE, text)
                         or _first(_QUANT_KEY_RE, text)
                     ),
+                    context=facts["context"],
                 )
             )
     return arms
