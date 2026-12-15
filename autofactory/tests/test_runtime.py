@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from autofactory.config import (
+    DiscoveryConfig,
     OmpConfig,
     OmpStageBudget,
     SchedulerConfig,
@@ -90,6 +91,7 @@ def _cfg(
         ),
         sparkrun=SimpleNamespace(binary="sparkrun", home_override=None),
         github=SimpleNamespace(gh_binary="gh"),
+        discovery=DiscoveryConfig(),
         source_path=tmp / "config.toml",
     )
     return SimpleNamespace(app=app, fleet=make_test_fleet_config())

@@ -274,6 +274,7 @@ Production stages advance an item; support stages repair one.
 | `backlog` | `prompts/support-backlog.md` | `read` `web_search` `grep` `find` | $0.25 / 1800s | `run_support_stage` autofactory/pipeline/support.py::run_support_stage | none (planning) | support plan for the episode |
 | `discovery` | `prompts/discovery.md` | `read` `web_search` | $1.00 / 1800s | `run_discovery_sweep` autofactory/pipeline/discovery.py::run_discovery_sweep | none; intake policy or the operator promotes it | discovery-stage candidate items |
 | `discovery_review` | `prompts/discovery-review.md` | `read` `grep` `find` `web_search` | $0.50 / 600s | `run_discovery_review` autofactory/pipeline/discovery.py::run_discovery_review | none (read-only review) | card verdict and rewritten card fields |
+| `discovery_screen_review` | `prompts/discovery_review.md` | `read` | $0.10 / 120s | `review_refusal` autofactory/discovery_review.py::review_refusal | none (refusal adjudication) | admit/supersede/reject verdict on one screen refusal |
 | `fit` | `prompts/fit.md` | `read` `web_search` | $0.75 / 1800s | `run_fit_stage` autofactory/pipeline/fit.py::run_fit_stage | post_fit | fit verdict JSON and its gate |
 | `inclusion` | `prompts/inclusion.md` | `read` `grep` `find` | $1.00 / 1800s | `run_inclusion_assessment` autofactory/pipeline/inclusion.py::run_inclusion_assessment | ship_or_retire, structural_change | ship/retire recommendation and gate |
 | `preprod` | `prompts/preprod.md` | `read` `write` `edit` `grep` `find` `bash` | $2.50 / 1800s | `run_preprod_stage` autofactory/pipeline/preprod.py::run_preprod_stage | model_download, container_build, external_access, credentials, licence | branch, recipe/mod edits, build receipts |
@@ -613,6 +614,7 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[registry_sync]` | `registries` | `["littlecedar"]` | Registry clones to keep current on each launch host |
 | `[registry_sync]` | `branch` | `main` | Branch the clones fast-forward to |
 | `[registry_sync]` | `interval_s` | `600` | Sync cadence at first seed (floor 60 s) |
+| `[discovery]` | `review_per_sweep` | `3` | Screen refusals one sweep may hand to the reviewer (0 disables) |
 | `[cluster]` | `name` | required | Cluster name |
 | `[cluster]` | `ssh_user` | required | SSH user on every node |
 | `[cluster]` | `head_node_id` | required | Node id that is the head |

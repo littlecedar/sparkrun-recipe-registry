@@ -7933,7 +7933,7 @@ class RolesPageTests(unittest.TestCase):
 
     def test_page_renders_three_sections_and_every_row_select(self) -> None:
         page = self.client.get("/board/roles/").content.decode("utf-8")
-        self.assertEqual(page.count("<select"), 17, page)
+        self.assertEqual(page.count("<select"), 18, page)
         self.assertIn("production stream", page)
         self.assertIn("technical support stream", page)
         self.assertIn("Shared, no stream", page)
@@ -7943,7 +7943,7 @@ class RolesPageTests(unittest.TestCase):
         self.assertIn("This page overrides", page)
         self.assertIn("/board/roles/refresh/", page)
         names = re.findall(r'<select name="([^"]+)" required>', page)
-        self.assertEqual(len(names), 17, page)
+        self.assertEqual(len(names), 18, page)
         self.assertTrue(all(name.startswith("role.") for name in names), names)
         # A required select rejects the empty placeholder a browser also needs.
         self.assertNotIn('<option value=""', page)

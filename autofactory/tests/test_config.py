@@ -115,6 +115,7 @@ class ConfigLoaderTests(unittest.TestCase):
                 "updates",
                 "watch",
                 "discovery_review",
+                "discovery_screen_review",
             }:
                 continue
             self.assertEqual(budget.max_time_s, 1800, stage_name)

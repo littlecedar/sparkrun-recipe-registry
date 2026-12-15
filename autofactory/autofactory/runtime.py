@@ -2493,6 +2493,7 @@ class FactoryRuntime:
             / DISCOVERY_SOURCES_FILE_NAME,
             mode=mode,
             context=text,
+            review_per_sweep=self.cfg.app.discovery.review_per_sweep,
         )
         return {
             "ok": result.ok,
@@ -2500,6 +2501,13 @@ class FactoryRuntime:
             "discovered": [it.id for it in result.discovered],
             "skipped_duplicates": list(result.skipped_duplicates),
             "screen_report": [row.to_dict() for row in result.screen_report],
+            "reviews": list(result.reviews),
+            "reviewed": len(result.reviews),
+            "admitted": sum(
+                1
+                for row in result.reviews
+                if row.get("decision") in {"admit", "supersede"}
+            ),
             "cost_usd": result.cost_usd,
             "transcript_path": result.transcript_path,
             "error": result.error,
