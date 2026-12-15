@@ -89,6 +89,8 @@ _RESOLVER_KEYS = frozenset(
     {
         "turn_cost_usd",
         "turn_time_s",
+        "case_cost_usd",
+        "case_time_h",
         "grace_s",
         "stuck_s",
         "repeat_n",
@@ -486,10 +488,17 @@ class BudgetConfig:
 
 @dataclass(frozen=True)
 class ResolverConfig:
-    """Fallback per-turn ceilings and trigger timings; the budget store wins."""
+    """Fallback per-turn ceilings and trigger timings; the budget store wins.
+
+    The case pair is the whole conversation's allowance, written once onto the
+    case item at creation. Ten dollars funds two full-ceiling turns; the turn
+    ceiling bounds any overshoot.
+    """
 
     turn_cost_usd: float = 5.0
     turn_time_s: int = 4 * 3600
+    case_cost_usd: float = 10.0
+    case_time_h: float = 24.0
     grace_s: float = 900.0
     stuck_s: float = 3600.0
     repeat_n: int = 3
@@ -1335,6 +1344,12 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
         turn_time_s=_optional_int(
             resolver_tbl, "turn_time_s", 4 * 3600, "resolver", min_value=1
+        ),
+        case_cost_usd=_optional_float(
+            resolver_tbl, "case_cost_usd", 10.0, "resolver", strictly_positive=True
+        ),
+        case_time_h=_optional_float(
+            resolver_tbl, "case_time_h", 24.0, "resolver", strictly_positive=True
         ),
         grace_s=_optional_float(resolver_tbl, "grace_s", 900.0, "resolver", min_value=0.0),
         stuck_s=_optional_float(

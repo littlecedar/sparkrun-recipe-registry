@@ -8,8 +8,11 @@ pre-commit an exact changeset that fixes it.
 Everything is under `.resolver/` in this clone: `case.json` (the anomaly, the
 trigger evidence, the gate's escalation payload, the previous outcome, the nudge
 for this iteration, and the recorded `base_sha`), `logs/` (bounded log tails),
-`db-snapshot.db` (a read-only copy of the factory state), and on iterations after
-the first the reviewer's earlier findings in `case.json`.
+`db-snapshot.db` (a read-only copy of the factory state), `conversation.jsonl`
+(every earlier turn of this pair, one JSON object per line: the resolver's
+proposals and the reviewer's verdicts and disagreements), and `previous/`
+(each earlier changeset as `iter-<n>.patch`). `case.json` also carries a bounded
+`conversation` projection of the newest turns; the JSONL is the full record.
 
 ## What to produce
 
@@ -23,8 +26,8 @@ the first the reviewer's earlier findings in `case.json`.
 4. List honestly what you did not fix. An empty list means nothing is left.
 
 If the evidence cannot support a diagnosis, do not guess: set
-`"insufficient_evidence": true` and give a `reason`. That starts another
-iteration with a larger budget, as does a reviewer disagreement.
+`"insufficient_evidence": true` and give a `reason`. The next turn sees this
+exchange and continues; the conversation runs while the case allowance lasts.
 
 ## Prohibitions
 
@@ -62,7 +65,7 @@ two identity fields.
 
 If the evidence shows the anomaly cannot be fixed at all — the work it blocks is
 obsolete, or no change inside this repository can clear it — do not guess or
-iterate: set `"recommendation": "no_fix"` with a non-empty `"reason"`. That is
-the only reply that retires the affected work; it carries the verdict into the
-retirement record. Return only the two identity fields, `recommendation`, and
-`reason`.
+iterate: set `"recommendation": "no_fix"` with a non-empty `"reason"`. That is a
+proposal, not a verdict: the reviewer decides it with no patch in front of it,
+and only the reviewer's `no_fix` retires the affected work. Return only the two
+identity fields, `recommendation`, and `reason`.

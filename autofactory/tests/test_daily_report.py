@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -269,6 +270,56 @@ class DailyFixture(unittest.TestCase):
                 state="open",
                 now_iso=last_seen,
             )
+
+    def _resolver_stop(
+        self,
+        *,
+        state: str = "case_budget_exhausted",
+        reason: str = "recorded $10.00 of $10.00 and 2.50 h of 24.00 h",
+    ):
+        affected = self._item(kind="maintenance", title="Affected arm")
+        case_item = self._item(kind="maintenance", title="Resolver case: affected arm")
+        gate = self.db.open_gate(
+            case_item.id,
+            GateType.FAILURE_TRIAGE,
+            "Resolver case stopped",
+            details={
+                "origin": "resolver",
+                "boundary": "ambiguity",
+                "support_class": "owner",
+                "question": "extend, park or retire?",
+            },
+        )
+        # Events are append-only: insert the row with the day's stamp rather than
+        # appending "now" and rewriting it.
+        payload = {
+            "state": state,
+            "which": "budget",
+            "reason": reason,
+            "case_item_id": case_item.id,
+            "affected": [affected.id],
+            "attempts": 3,
+            "measured_usd": 10.0,
+            "allowed_usd": 10.0,
+            "measured_h": 2.5,
+            "allowed_h": 24.0,
+            "conversation_path": str(
+                self.root / "state" / "resolver" / case_item.id / "conversation.jsonl"
+            ),
+            "gate_id": gate.id,
+        }
+        with self.db.transaction() as conn:
+            cursor = conn.execute(
+                "INSERT INTO events (ts, entity_type, entity_id, event_type, actor, payload_json)"
+                " VALUES (?, 'item', ?, 'resolver.stopped', 'resolver', ?)",
+                (
+                    f"{DAY.isoformat()}T12:00:00.000000Z",
+                    case_item.id,
+                    json.dumps(payload, sort_keys=True),
+                ),
+            )
+        self.assertTrue(cursor.lastrowid)
+        return case_item, affected, gate
 
     def _report(self, day: date = DAY, *, now: datetime = NOW) -> dict:
         return daily.report(self.db, self.store, day, now=now)
@@ -570,6 +621,39 @@ class DailyReportTests(DailyFixture):
         self.assertTrue(report["in_progress"])
         self.assertEqual(report["next_date"], "")
 
+    def test_resolver_total_failure_is_a_system_notice(self) -> None:
+        case_item, affected, gate = self._resolver_stop()
+        notices = self._report()["notices"]
+        self.assertEqual(len(notices["failures"]), 1)
+        row = notices["failures"][0]
+        self.assertEqual(row["case_item_id"], case_item.id)
+        self.assertEqual(row["case_title"], case_item.title)
+        self.assertEqual(
+            row["affected"], [{"item_id": affected.id, "title": affected.title}]
+        )
+        self.assertEqual(row["attempts"], 3)
+        self.assertEqual(row["measured_usd"], 10.0)
+        self.assertEqual(row["allowed_usd"], 10.0)
+        self.assertEqual(row["gate_id"], gate.id)
+        self.assertTrue(row["conversation_path"].endswith("conversation.jsonl"))
+
+    def test_only_total_failures_are_notices(self) -> None:
+        # A turn-ceiling stop, a reviewer no-fix retirement and an operator budget
+        # extension are recoverable or decided outcomes, never total failures.
+        self._resolver_stop(state="turn_ceiling_exhausted")
+        self.db.append_event(
+            "item",
+            "item-case-x",
+            "resolver.no_fix",
+            actor="resolver",
+            payload={"by": "reviewer", "reason": "obsolete", "affected": ["item-x"]},
+        )
+        self.db.append_event(
+            "item", "item-x", "item.budget_extended", actor="operator", payload={"usd": 5.0}
+        )
+        report = self._report()
+        self.assertEqual(report["notices"]["failures"], [])
+
 
 @unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
 class DiscoveryReportTests(DailyFixture):
@@ -669,6 +753,23 @@ class DailyPageTests(DailyFixture):
             self.assertIn(sentence, html)
         self.assertNotIn("Measured spend</span>", html)
         self.assertIn("All times UTC.", html)
+
+    def test_resolver_notice_renders_with_its_links(self) -> None:
+        case_item, affected, _gate = self._resolver_stop()
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("System notices", html)
+        self.assertIn(f"/board/items/{case_item.id}/detail/", html)
+        self.assertIn(f"/board/items/{case_item.id}/conversation/", html)
+        self.assertIn(affected.title, html)
+        self.assertIn("/board/gates/", html)
+        self.assertIn("3 attempts", html)
+
+    def test_quiet_notices_day_prints_the_none_line(self) -> None:
+        self._resolver_stop(state="turn_ceiling_exhausted")
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("System notices", html)
+        self.assertIn("None: no total failure was recorded on this UTC day.", html)
+        self.assertNotIn("/conversation/", html)
 
     def test_day_before_the_ledger_names_it(self) -> None:
         item = self._item()

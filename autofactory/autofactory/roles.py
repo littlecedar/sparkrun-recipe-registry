@@ -23,6 +23,11 @@ from autofactory.config import _STAGE_MODEL_DEFAULTS
 
 ROLE_FILE_NAME = "omp-roles.json"
 CATALOG_TTL_S = 12 * 3600
+# The resolver pair's conversation projection cap, in bytes. A turn is a few KB,
+# so the floor keeps several turns of projection; above it the newest turns fit.
+CONVERSATION_DEFAULT_MAX_BYTES = 262_144
+CONVERSATION_MIN_BYTES = 16_384
+CONVERSATION_MAX_BYTES = 16_777_216
 
 # The eight stream-bound workers, then the five with no stream. The roster
 # guard asserts the union equals the stage registry exactly once each, so a
@@ -46,7 +51,7 @@ ROLE_STAGES: tuple[str, ...] = tuple(
 _TRACK_OF: dict[str, str] = {
     step: name for name, steps in ROLE_TRACKS.items() for step in steps
 }
-_TOP_KEYS = frozenset({"default", "track", "stage"})
+_TOP_KEYS = frozenset({"default", "track", "stage", "conversation_max_bytes"})
 
 
 class RolesError(ValueError):
@@ -71,6 +76,17 @@ def _slot(value: Any, label: str, slots: set[str] | None) -> str:
     return text
 
 
+def _max_bytes(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise RolesError("roles.conversation_max_bytes must be an integer")
+    if not CONVERSATION_MIN_BYTES <= value <= CONVERSATION_MAX_BYTES:
+        raise RolesError(
+            "roles.conversation_max_bytes must be between "
+            f"{CONVERSATION_MIN_BYTES} and {CONVERSATION_MAX_BYTES} bytes"
+        )
+    return value
+
+
 def parse_roles(payload: Any, *, slots: set[str] | None = None) -> dict[str, Any]:
     """Validate a roles document; ``slots`` enables the catalog membership check."""
     if not isinstance(payload, Mapping):
@@ -81,6 +97,8 @@ def parse_roles(payload: Any, *, slots: set[str] | None = None) -> dict[str, Any
     out: dict[str, Any] = {}
     if "default" in payload:
         out["default"] = _slot(payload["default"], "default", slots)
+    if "conversation_max_bytes" in payload:
+        out["conversation_max_bytes"] = _max_bytes(payload["conversation_max_bytes"])
     for key, allowed, label in (
         ("track", tuple(ROLE_TRACKS), "stream"),
         ("stage", ROLE_STAGES, "step"),
@@ -201,6 +219,15 @@ class RolesStore:
     def resolve_stage(self, stage: str) -> ResolvedRole:
         return self.resolve().get(stage) or ResolvedRole("", "none")
 
+    def conversation_max_bytes(self) -> int:
+        """The stored projection cap, else the shipped default."""
+        with self._lock:
+            self._reload_locked()
+            return int(
+                self._choices.get("conversation_max_bytes")
+                or CONVERSATION_DEFAULT_MAX_BYTES
+            )
+
     def catalog(self) -> dict[str, Any]:
         with self._lock:
             fetched = self._catalog["fetched_epoch"]
@@ -266,6 +293,9 @@ class RolesStore:
             "file": str(self._path) if self._path is not None else None,
             "file_error": file_error,
             "choices": choices,
+            "conversation_max_bytes": int(
+                choices.get("conversation_max_bytes") or CONVERSATION_DEFAULT_MAX_BYTES
+            ),
             "tracks": {
                 name: {"steps": list(steps), "slot": file_track.get(name, "")}
                 for name, steps in ROLE_TRACKS.items()

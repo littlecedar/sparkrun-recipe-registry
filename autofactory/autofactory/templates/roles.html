@@ -67,6 +67,21 @@
     </fieldset>
     {% endfor %}
 
+    <fieldset>
+      <legend>Resolver conversation</legend>
+      <table>
+        <tbody>
+        <tr>
+          <td class="label-cell">{{ settings.label }}</td>
+          <td class="value-cell">Newest turns kept, oldest dropped past this size.</td>
+          <td>
+            <input type="number" name="role.{{ settings.field }}" value="{{ settings.value }}" min="{{ settings.min }}" max="{{ settings.max }}" step="1">
+          </td>
+        </tr>
+        </tbody>
+      </table>
+    </fieldset>
+
     <div class="form-actions">
       <button type="submit" class="primary">Save roles</button>
     </div>

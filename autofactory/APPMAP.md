@@ -231,6 +231,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/graph/` | `board_graph` | `board_graph` autofactory/webdjango/views.py::board_graph | — | read |
 | `/board/items/<str:item_id>/action/` | `board_item_action` | `item_action` autofactory/webdjango/views.py::item_action | required | write |
 | `/board/items/<str:item_id>/budget/` | `board_item_budget` | `board_item_budget` autofactory/webdjango/views.py::board_item_budget | required | write |
+| `/board/items/<str:item_id>/conversation/` | `board_resolver_conversation` | `board_resolver_conversation` autofactory/webdjango/views.py::board_resolver_conversation | — | read |
 | `/board/items/<str:item_id>/detail/` | `board_item_detail` | `item_detail` autofactory/webdjango/views.py::item_detail | — | read |
 | `/board/items/create/` | `board_item_create` | `item_create` autofactory/webdjango/views.py::item_create | required | write |
 | `/board/lanes/create/` | `board_lane_create` | `lane_create` autofactory/webdjango/views.py::lane_create | required | write |
@@ -582,6 +583,8 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[gates]` | `technical_park_on_exhaustion` | `True` | Park at the repair bound instead of retrying forever |
 | `[resolver]` | `turn_cost_usd` | `5.0` | Fallback resolver turn cost ceiling (budget store wins) |
 | `[resolver]` | `turn_time_s` | `14400` | Fallback resolver turn wall-clock ceiling (budget store wins) |
+| `[resolver]` | `case_cost_usd` | `10.0` | The whole resolver conversation's money allowance |
+| `[resolver]` | `case_time_h` | `24.0` | The whole resolver conversation's wall-clock allowance |
 | `[resolver]` | `grace_s` | `900.0` | Silence before a case is checked |
 | `[resolver]` | `stuck_s` | `3600.0` | Age that marks a case stuck |
 | `[resolver]` | `repeat_n` | `3` | Identical-turn repeats before action |

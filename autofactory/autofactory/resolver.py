@@ -24,7 +24,7 @@ import subprocess
 import time
 from typing import Any, Callable, Iterable, Mapping
 
-from autofactory import autonomy, health, identity
+from autofactory import autonomy, estimates, health, identity, roles
 from autofactory import gates as gates_mod
 from autofactory.commit_message import checklist, pr_body
 from autofactory.config import FactoryConfig
@@ -43,12 +43,16 @@ from autofactory.models import (
     RunnerKind,
     Stage,
     Track,
+    normalize_item_budget,
     utc_now_iso,
 )
 from autofactory.workspace import IsolatedWorkspace, WorkspaceError
 
 TURN_COST_USD = 5.0
 TURN_TIME_S = 14_400
+CASE_COST_USD = 10.0
+CASE_TIME_H = 24.0
+CONVERSATION_TEXT_LIMIT = 2000
 TIER3_GRACE_S = 900.0
 STUCK_S = 3600.0
 REPEAT_N = 3
@@ -65,6 +69,7 @@ TERMINAL_STATES = frozenset(
         "verified",
         "resolved",
         "turn_ceiling_exhausted",
+        "case_budget_exhausted",
         "rejected",
         "not_fixable",
         "merge_blocked",
@@ -237,10 +242,13 @@ def _finish_iteration(
     n = len(iterations) + 1
     entry = {
         "n": n,
+        "attempt": int(case.get("attempt") or n),
         "resolver_outcome": resolver_outcome,
         "verdict": str((review or {}).get("verdict") or ""),
         "model": str((review or {}).get("model") or ""),
         "session_id": str((review or {}).get("session_id") or ""),
+        "resolver_session": str(case.get("resolver_session") or ""),
+        "conversation_path": str(case.get("conversation_path") or ""),
         "cost_usd": round(float(cost_usd), 6),
         "duration_s": round(float(duration_s), 1),
         "detail": str(detail)[:2000],
@@ -284,24 +292,54 @@ def _exhaust(
     which: str,
     *,
     actor: str,
+    state: str = "turn_ceiling_exhausted",
+    boundary: str = "spend",
+    reason: str = "",
+    numbers: Mapping[str, Any] | None = None,
 ) -> Item:
-    """The only owner escalation: a turn exhausted its own money or time ceiling."""
-    case["state"] = "turn_ceiling_exhausted"
-    case["outcome"] = f"turn_ceiling_exhausted:{which}"
+    """The only owner escalation: a turn's ceiling or the case's whole allowance ran out."""
+    case["state"] = state
+    case["outcome"] = f"{state}:{which}"
     tb = case.get("turn_budget") if isinstance(case.get("turn_budget"), dict) else {}
     cost_usd = float(tb.get("cost_usd") or TURN_COST_USD)
     time_s = int(tb.get("time_s") or TURN_TIME_S)
     affected = [str(x) for x in case.get("affected") or [] if str(x)]
     target_id = affected[0] if affected else item.id
-    summary = (
-        f"Resolver case {item.id} stopped when a turn exhausted its {which} ceiling "
-        f"(${cost_usd:.2f} / {time_s}s per turn)."
-    )[:300]
+    measured = dict(numbers or {})
+    attempts = int(case.get("attempt") or 0)
+    conversation_path = str(case.get("conversation_path") or "")
+    rows = _conversation_rows(Path(conversation_path)) if conversation_path else []
+    completed = sum(1 for row in rows if str(row.get("role")) == "resolver")
+    if completed:
+        attempts = completed
+    last_exchange = rows[-1] if rows else {}
+    if state == "case_budget_exhausted":
+        summary = (
+            f"Resolver case {item.id} spent its case allowance without consensus or a "
+            f"no-fix verdict ({reason[:160]})."
+        )[:300]
+        boot = "the resolver pair spent its case allowance without consensus or a no-fix verdict"
+        question = (
+            "The resolver pair spent its whole case allowance with neither an agreed "
+            "changeset nor a reviewer no-fix verdict. Extend the allowance, park, or "
+            "retire the affected work."
+        )
+    else:
+        summary = (
+            f"Resolver case {item.id} stopped when a turn exhausted its {which} ceiling "
+            f"(${cost_usd:.2f} / {time_s}s per turn)."
+        )[:300]
+        boot = "the resolver turn exhausted its own money or wall-clock ceiling"
+        question = (
+            "A resolver turn exhausted its own money or wall-clock ceiling without a "
+            "verified fix. Retry with an instruction, park, or retire the affected work."
+        )
     details = {
         "origin": "resolver",
-        "boundary": "spend",
+        "boundary": boundary,
+        "support_class": "owner",
         "needs_boot": True,
-        "boot": "the resolver turn exhausted its own money or wall-clock ceiling",
+        "boot": boot,
         "resolver_case": {
             "case_item_id": item.id,
             "key": case.get("key", ""),
@@ -310,11 +348,23 @@ def _exhaust(
             "iterations": list(case.get("iterations") or []),
             "turn_budget": {"cost_usd": cost_usd, "time_s": time_s, "which": which},
             "outcome": case.get("outcome", ""),
+            "conversation_path": conversation_path,
+            "attempts": attempts,
+            "last_exchange": last_exchange,
+            **{
+                key: measured[key]
+                for key in (
+                    "measured_usd",
+                    "allowed_usd",
+                    "measured_h",
+                    "allowed_h",
+                    "projected_usd",
+                    "projected_h",
+                )
+                if key in measured
+            },
         },
-        "question": (
-            "A resolver turn exhausted its own money or wall-clock ceiling without a "
-            "verified fix. Retry with an instruction, park, or retire the affected work."
-        ),
+        "question": question,
         "on_approval": "retry the affected work with your instruction",
         "on_decline": "leave the anomaly in place",
         "options": ["retry", "park", "retire"],
@@ -327,7 +377,7 @@ def _exhaust(
             GateType.FAILURE_TRIAGE,
             summary,
             details=details,
-            agent_reason=summary,
+            agent_reason=reason or summary,
             question=str(details["question"]),
             options=details["options"],
             actor=actor,
@@ -339,8 +389,21 @@ def _exhaust(
     _record(
         db,
         saved.id,
-        "resolver.turn_ceiling_exhausted",
-        {"which": which},
+        "resolver.stopped",
+        {
+            "state": state,
+            "which": which,
+            "reason": str(reason or summary)[:2000],
+            "case_item_id": saved.id,
+            "affected": affected,
+            "attempts": attempts,
+            "measured_usd": float(measured.get("measured_usd") or 0.0),
+            "allowed_usd": float(measured.get("allowed_usd") or 0.0),
+            "measured_h": float(measured.get("measured_h") or 0.0),
+            "allowed_h": float(measured.get("allowed_h") or 0.0),
+            "conversation_path": conversation_path,
+            "gate_id": str(case.get("gate_id") or ""),
+        },
         actor=actor,
     )
     if saved.status not in {ItemStatus.RETIRED, ItemStatus.DONE}:
@@ -350,7 +413,7 @@ def _exhaust(
                 to_stage=Stage.RETIRED,
                 to_status=ItemStatus.RETIRED,
                 actor=actor,
-                reason="resolver turn exhausted its money/time ceiling; owner card opened"[:300],
+                reason=f"resolver stopped ({state}); owner card opened"[:300],
             )
         except (ConflictError, InvalidTransitionError):
             saved = db.get_item(saved.id) or saved
@@ -411,7 +474,7 @@ def _case_target(
     if held is not None:
         prior = case_spec(held)
         outcome = str(prior.get("outcome") or "")
-        if outcome.startswith("turn_ceiling_exhausted"):
+        if outcome.startswith(("turn_ceiling_exhausted", "case_budget_exhausted")):
             return base_id, None, "", False, True
         prior_case = held.id
         force_owner = outcome == "wrong_diagnosis"
@@ -427,12 +490,21 @@ def _case_target(
     return base_id, None, "", False, False
 
 
+def _case_budget(resolver_cfg: Any = None) -> dict[str, float]:
+    """The case's whole-conversation allowance, from ``[resolver]`` when available."""
+    return normalize_item_budget(
+        float(getattr(resolver_cfg, "case_time_h", CASE_TIME_H)),
+        float(getattr(resolver_cfg, "case_cost_usd", CASE_COST_USD)),
+    )
+
+
 def ensure_case(
     db: FactoryDB,
     candidate: Mapping[str, Any],
     *,
     repo_dir: Path | str | None = None,
     actor: str = "resolver",
+    cfg: FactoryConfig | None = None,
 ) -> Item | None:
     """Create or fold one anomaly into its case item, or return None when suppressed."""
     key = str(candidate.get("key") or "").strip()
@@ -446,7 +518,7 @@ def ensure_case(
                 db,
                 base_id,
                 "resolver.suppressed",
-                {"key": key, "reason": "owner was told a turn ceiling was exhausted"},
+                {"key": key, "reason": "owner was told the case allowance was exhausted"},
                 actor=actor,
             )
         return None
@@ -517,7 +589,10 @@ def ensure_case(
         stage=Stage.BACKLOG,
         status=ItemStatus.QUEUED,
         priority_tier=1,
-        spec={"resolver_case": case},
+        spec={
+            "resolver_case": case,
+            "budget": _case_budget(getattr(getattr(cfg, "app", None), "resolver", None)),
+        },
         actor=actor,
     )
     _record(db, created.id, "resolver.case_opened", {"key": key, "family": family}, actor=actor)
@@ -560,6 +635,7 @@ def escalate_failure(
         candidate,
         repo_dir=getattr(repo_dir, "repo_dir", None),
         actor=actor,
+        cfg=cfg,
     )
     if case_item is None:
         return None
@@ -861,6 +937,130 @@ def _subject_gate_id(db: FactoryDB, case: Mapping[str, Any]) -> str:
     return ""
 
 
+def _conversation_path(cfg: FactoryConfig, item: Item) -> Path:
+    """The case's append-only JSONL, a sibling of the per-iteration patch dirs."""
+    return Path(cfg.app.paths.state_dir) / "resolver" / item.id / "conversation.jsonl"
+
+
+def _bounded(value: Any, limit: int = CONVERSATION_TEXT_LIMIT) -> str:
+    return str(value or "")[:limit]
+
+
+def _append_conversation(path: Path, row: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(dict(row), sort_keys=True) + "\n")
+
+
+def _conversation_rows(path: Path) -> list[dict[str, Any]]:
+    """Every intact row; a torn or corrupt line is skipped, never fatal."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def _conversation_context(
+    rows: list[dict[str, Any]], max_bytes: int
+) -> list[dict[str, Any]]:
+    """Newest-first fit under ``max_bytes``, returned oldest-first; the newest row is trimmed, never dropped."""
+    kept: list[dict[str, Any]] = []
+    for row in reversed(rows):
+        candidate = [row, *kept]
+        if len(json.dumps(candidate, sort_keys=True).encode("utf-8")) <= max_bytes:
+            kept = candidate
+            continue
+        if not kept:
+            trimmed = {
+                key: row[key]
+                for key in (
+                    "n",
+                    "attempt",
+                    "role",
+                    "model",
+                    "session_id",
+                    "outcome",
+                    "verdict",
+                    "cost_usd",
+                    "at",
+                )
+                if key in row
+            }
+            trimmed["truncated"] = True
+            if len(json.dumps([trimmed], sort_keys=True).encode("utf-8")) <= max_bytes:
+                kept = [trimmed]
+        break
+    return kept
+
+
+def _conversation_limit(omp: Any) -> int:
+    """The stored projection cap, floored at the minimum so a projection always fits a few turns."""
+    store = getattr(omp, "roles_store", None)
+    value: int | None = None
+    if store is not None:
+        try:
+            value = int(store.conversation_max_bytes())
+        except (TypeError, ValueError):
+            value = None
+    if value is None:
+        return roles.CONVERSATION_DEFAULT_MAX_BYTES
+    return max(roles.CONVERSATION_MIN_BYTES, value)
+
+
+def _note(path: Path, attempt: int, role: str, **fields: Any) -> None:
+    """Append one conversation row with the next index."""
+    row = {
+        "n": len(_conversation_rows(path)) + 1,
+        "attempt": attempt,
+        "role": role,
+        "at": utc_now_iso(),
+        **fields,
+    }
+    _append_conversation(path, row)
+
+
+def _budget_stop(
+    db: FactoryDB, omp: Any, item: Item, cost_usd: float, max_time_s: int
+) -> dict[str, Any] | None:
+    """The case allowance this turn's ceiling would exceed, or ``None``.
+
+    Grants (an operator-approved overage) extend the allowance, exactly as the
+    overage card computes it.
+    """
+    store = getattr(omp, "budget_store", None)
+    totals = estimates.item_totals(db, item)
+    grants = estimates.item_budget_grants(item)
+    allowed_usd = round(estimates.budget_usd(item, store) + grants["usd_extension"], 6)
+    allowed_h = round(
+        estimates.time_envelope_s(item, store) / 3600.0 + grants["h_extension"], 3
+    )
+    measured_usd = float(totals["recorded_usd"])
+    measured_h = float(totals["recorded_h"])
+    projected_usd = round(measured_usd + float(cost_usd), 6)
+    projected_h = round(measured_h + float(max_time_s) / 3600.0, 3)
+    if projected_usd <= allowed_usd and projected_h <= allowed_h:
+        return None
+    return {
+        "measured_usd": measured_usd,
+        "measured_h": measured_h,
+        "allowed_usd": allowed_usd,
+        "allowed_h": allowed_h,
+        "projected_usd": projected_usd,
+        "projected_h": projected_h,
+    }
+
+
 def _write_inputs(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -869,12 +1069,14 @@ def _write_inputs(
     clone: Path,
     *,
     iteration: int,
+    max_bytes: int,
     review: bool = False,
     patch_path: Path | None = None,
 ) -> dict[str, Any]:
     root = clone / ".resolver"
     (root / "logs").mkdir(parents=True, exist_ok=True)
     (root / "verify").mkdir(parents=True, exist_ok=True)
+    conversation = _conversation_rows(_conversation_path(cfg, case_item))
     payload: dict[str, Any] = {
         "case_item_id": case_item.id,
         "anomaly_key": case.get("key", ""),
@@ -897,6 +1099,7 @@ def _write_inputs(
             "resolver's own implementation and tests; they are not the subject of this case."
         ),
         "iteration": iteration,
+        "conversation": _conversation_context(conversation, max_bytes),
         "turn_budget": case.get("turn_budget")
         or {"cost_usd": TURN_COST_USD, "time_s": TURN_TIME_S},
     }
@@ -918,6 +1121,11 @@ def _write_inputs(
                 "changeset_sha": (case.get("changeset") or {}).get("sha256", ""),
             }
         )
+        if patch_path is None:
+            payload["proposal"] = {
+                "recommendation": "no_fix",
+                "reason": case.get("no_fix_reason", ""),
+            }
     else:
         payload["previous_outcome"] = case.get("nudge", "")
         payload["previous_iterations"] = [
@@ -930,6 +1138,12 @@ def _write_inputs(
             for entry in (case.get("iterations") or [])[-3:]
         ]
     (root / "case.json").write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    if conversation:
+        (root / "conversation.jsonl").write_text(
+            "".join(json.dumps(row, sort_keys=True) + "\n" for row in conversation),
+            encoding="utf-8",
+        )
+    _copy_previous_patches(cfg, case_item, root, iteration=iteration)
     for idx, (path, tail) in enumerate(_log_tails(db, case.get("affected") or []).items()):
         (root / "logs" / f"{idx:02d}-{Path(path).name}").write_text(tail, encoding="utf-8")
     snapshot = root / "db-snapshot.db"
@@ -938,6 +1152,23 @@ def _write_inputs(
         (root / "changeset.patch").write_bytes(patch_path.read_bytes())
     (root / "verify").mkdir(exist_ok=True)
     return payload
+
+
+def _copy_previous_patches(
+    cfg: FactoryConfig, case_item: Item, root: Path, *, iteration: int
+) -> None:
+    """Every earlier changeset, so an old finding reaches a turn the projection dropped."""
+    base = Path(cfg.app.paths.state_dir) / "resolver" / case_item.id
+    for path in sorted(base.glob("iter-*/changeset.patch")):
+        try:
+            number = int(path.parent.name.split("-", 1)[1])
+        except (IndexError, ValueError):
+            continue
+        if number >= iteration:
+            continue
+        target = root / "previous" / f"iter-{number}.patch"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(path.read_bytes())
 
 
 def _diff_files(diff: str) -> list[str]:
@@ -1018,9 +1249,26 @@ def _validate_changeset(
 
 
 def _review_verdict(
-    payload: Mapping[str, Any], *, sha: str, forbidden: Iterable[Path]
+    payload: Mapping[str, Any],
+    *,
+    sha: str,
+    forbidden: Iterable[Path],
+    no_patch: bool = False,
 ) -> dict[str, Any]:
     verdict = str(payload.get("verdict") or "").strip()
+    if no_patch:
+        # A no-fix proposal has nothing to diff: the reviewer either accepts the
+        # claim or sends the pair back to the conversation.
+        if verdict not in {"no_fix", "disagree"}:
+            raise ValueError("a no-fix proposal is answered no_fix or disagree")
+        for key in ("diagnosis", "reason", "model"):
+            if not isinstance(payload.get(key), str) or not str(payload[key]).strip():
+                raise ValueError(f"reviewer payload requires non-empty {key!r}")
+        for key in ("disagreements", "inspected"):
+            if not isinstance(payload.get(key), list):
+                raise ValueError(f"reviewer payload requires list {key!r}")
+        _check_inspected(payload, forbidden)
+        return dict(payload)
     if verdict not in {"agree", "disagree", "insufficient_evidence"}:
         raise ValueError("reviewer verdict must be agree, disagree or insufficient_evidence")
     for key in ("diagnosis", "verification", "falsifier_tested", "reason", "model"):
@@ -1034,13 +1282,7 @@ def _review_verdict(
     for key in ("disagreements", "inspected"):
         if not isinstance(payload.get(key), list):
             raise ValueError(f"reviewer payload requires list {key!r}")
-    roots = [str(path.resolve()) for path in forbidden if str(path)]
-    for entry in payload.get("inspected") or []:
-        text = str(entry)
-        resolved = str(Path(text).expanduser().resolve()) if text else ""
-        for root in roots:
-            if root and (text == root or text.startswith(root + "/") or resolved.startswith(root + "/")):
-                raise ValueError("reviewer inspected a tainted resolver path")
+    _check_inspected(payload, forbidden)
     if verdict == "agree" and not all(
         bool(payload.get(key))
         for key in (
@@ -1055,6 +1297,16 @@ def _review_verdict(
     return dict(payload)
 
 
+def _check_inspected(payload: Mapping[str, Any], forbidden: Iterable[Path]) -> None:
+    roots = [str(path.resolve()) for path in forbidden if str(path)]
+    for entry in payload.get("inspected") or []:
+        text = str(entry)
+        resolved = str(Path(text).expanduser().resolve()) if text else ""
+        for root in roots:
+            if root and (text == root or text.startswith(root + "/") or resolved.startswith(root + "/")):
+                raise ValueError("reviewer inspected a tainted resolver path")
+
+
 def _run_reviewer(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -1063,10 +1315,11 @@ def _run_reviewer(
     case: dict[str, Any],
     *,
     iteration: int,
-    patch_path: Path,
+    patch_path: Path | None,
     sha: str,
     cost_usd: float,
     max_time_s: int,
+    max_bytes: int,
     transcript_dir: Path,
     actor: str,
     is_paused: Callable[[], bool] | None = None,
@@ -1119,7 +1372,8 @@ def _run_reviewer(
     )
     verdict_ok = False
     try:
-        _git(workspace.path, ["apply", "--index", str(patch_path)])
+        if patch_path is not None:
+            _git(workspace.path, ["apply", "--index", str(patch_path)])
         data = _write_inputs(
             db,
             cfg,
@@ -1127,28 +1381,35 @@ def _run_reviewer(
             case,
             workspace.path,
             iteration=iteration,
+            max_bytes=max_bytes,
             review=True,
             patch_path=patch_path,
         )
-        (workspace.path / ".resolver" / "review-request.json").write_text(
-            json.dumps(
-                {
-                    "rubric": [
-                        "does the diff entail the diagnosis",
-                        "is the root cause supported by the cited pointers",
-                        "does the recorded verification falsify the named alternatives",
-                        "is the rollback executable",
-                        "is not_fixed honest",
-                    ],
-                    "patch": ".resolver/changeset.patch",
-                    "case": ".resolver/case.json",
-                    "changeset_sha": sha,
-                    "turn_budget": {"cost_usd": cost_usd, "time_s": max_time_s},
-                    "notice": _turn_notice(cost_usd, max_time_s),
-                },
-                indent=2,
-                sort_keys=True,
+        request = {
+            "rubric": (
+                [
+                    "does the no-fix claim hold: is the blocked work obsolete or unfixable here",
+                    "did the resolver support it from the case evidence",
+                ]
+                if patch_path is None
+                else [
+                    "does the diff entail the diagnosis",
+                    "is the root cause supported by the cited pointers",
+                    "does the recorded verification falsify the named alternatives",
+                    "is the rollback executable",
+                    "is not_fixed honest",
+                ]
             ),
+            "patch": ".resolver/changeset.patch" if patch_path is not None else "",
+            "case": ".resolver/case.json",
+            "changeset_sha": sha,
+            "turn_budget": {"cost_usd": cost_usd, "time_s": max_time_s},
+            "notice": _turn_notice(cost_usd, max_time_s),
+        }
+        if patch_path is None:
+            request["proposal"] = "no_fix"
+        (workspace.path / ".resolver" / "review-request.json").write_text(
+            json.dumps(request, indent=2, sort_keys=True),
             encoding="utf-8",
         )
         forbidden = [Path(cfg.app.paths.sessions_dir), transcript_dir]
@@ -1179,7 +1440,10 @@ def _run_reviewer(
                     break
                 try:
                     verdict = _review_verdict(
-                        result.payload, sha=sha, forbidden=forbidden
+                        result.payload,
+                        sha=sha,
+                        forbidden=forbidden,
+                        no_patch=patch_path is None,
                     )
                     turn.duration_s = time.time() - started
                     verdict_ok = True
@@ -1226,6 +1490,214 @@ def _turn_notice(cost_usd: float, time_s: int) -> str:
     return f"${cost_usd:.2f} and {hours:g}h per turn"
 
 
+def _budget_reason(stop: Mapping[str, Any]) -> str:
+    return (
+        f"recorded ${stop['measured_usd']:.2f} of ${stop['allowed_usd']:.2f} and "
+        f"{stop['measured_h']:.2f} h of {stop['allowed_h']:.2f} h; the next turn's "
+        f"ceiling would reach ${stop['projected_usd']:.2f} / {stop['projected_h']:.2f} h"
+    )
+
+
+def _review_exchange(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    omp: Any,
+    item: Item,
+    case: dict[str, Any],
+    *,
+    iteration: int,
+    turn: _Turn,
+    no_fix: str,
+    max_bytes: int,
+    transcript_dir: Path,
+    actor: str,
+    is_paused: Callable[[], bool] | None,
+    pause_identity: Callable[[], dict[str, Any]] | None,
+) -> Any:
+    """One reviewer turn on the latest proposal, then the case's next state."""
+    from autofactory.pipeline.support import SupportStageResult
+
+    conversation_path = Path(str(case.get("conversation_path") or ""))
+    attempt = int(case.get("attempt") or 0)
+    reviewed_sha = "" if no_fix else str((case.get("changeset") or {}).get("sha256") or "")
+    patch_path = (
+        None
+        if no_fix
+        else Path(str((case.get("changeset") or {}).get("path") or ""))
+    )
+    review_cost_usd, review_time_s = _turn_settings(cfg, omp, "resolver_review")
+    # The reviewer's prompt, request file, and any ceiling card all read this.
+    case["turn_budget"] = {"cost_usd": review_cost_usd, "time_s": review_time_s}
+    stop = _budget_stop(db, omp, item, review_cost_usd, review_time_s)
+    if stop is not None:
+        saved = _finish_iteration(
+            db,
+            item,
+            case,
+            actor=actor,
+            resolver_outcome="case_budget_exhausted",
+            detail=_budget_reason(stop),
+            cost_usd=turn.cost_usd,
+            duration_s=turn.duration_s,
+            next_state="case_budget_exhausted",
+        )
+        return SupportStageResult(
+            ok=True,
+            item=_exhaust(
+                db,
+                saved,
+                case_spec(saved),
+                "budget",
+                actor=actor,
+                state="case_budget_exhausted",
+                boundary="ambiguity",
+                reason=_budget_reason(stop),
+                numbers=stop,
+            ),
+        )
+    review, review_turn = _run_reviewer(
+        db,
+        cfg,
+        omp,
+        item,
+        case,
+        iteration=iteration,
+        patch_path=patch_path,
+        sha=reviewed_sha,
+        cost_usd=review_cost_usd,
+        max_time_s=review_time_s,
+        max_bytes=max_bytes,
+        transcript_dir=transcript_dir,
+        actor=actor,
+        is_paused=is_paused,
+        pause_identity=pause_identity,
+    )
+    if getattr(review_turn, "paused", False):
+        saved = _finish_iteration(
+            db,
+            item,
+            case,
+            actor=actor,
+            resolver_outcome="paused",
+            detail=review_turn.error,
+            cost_usd=turn.cost_usd,
+            duration_s=turn.duration_s,
+        )
+        return SupportStageResult(
+            ok=False,
+            item=saved,
+            error="paused before the resolver review",
+            error_class="paused",
+            exec_status="paused",
+        )
+    _note(
+        conversation_path,
+        attempt,
+        "reviewer",
+        model=review_turn.model,
+        session_id=review_turn.session_id,
+        verdict=str((review or {}).get("verdict") or ""),
+        reason=_bounded(review_turn.error or (review or {}).get("reason") or ""),
+        disagreements=[
+            _bounded(entry) for entry in ((review or {}).get("disagreements") or [])
+        ][:50],
+        changeset={"sha256": reviewed_sha} if reviewed_sha else {},
+        cost_usd=review_turn.cost_usd,
+    )
+    case["review_session"] = review_turn.session_id
+    # The model that ran the review, from the stream; the agent's own report
+    # and the live slot are fallbacks, config last.
+    review_model = review_turn.model or str(review.get("model") or "")
+    case["review_model"] = (
+        review_model or _live_model(omp, "resolver_review") or _models(cfg)[1]
+    )
+    if review:
+        review = {
+            **review,
+            "model": case["review_model"],
+            "session_id": review_turn.session_id,
+        }
+    case["review"] = review
+    total_cost = turn.cost_usd + review_turn.cost_usd
+    total_duration = turn.duration_s + review_turn.duration_s
+    ceiling = _ceiling_error(review_turn)
+    if ceiling:
+        saved = _finish_iteration(
+            db,
+            item,
+            case,
+            actor=actor,
+            resolver_outcome="reviewer_turn_ceiling",
+            detail=review_turn.error,
+            review=review or None,
+            cost_usd=total_cost,
+            duration_s=total_duration,
+            next_state="turn_ceiling_exhausted",
+        )
+        return SupportStageResult(
+            ok=True,
+            item=_exhaust(db, saved, case_spec(saved), ceiling, actor=actor),
+        )
+    if no_fix:
+        if review and str(review.get("verdict")) == "no_fix":
+            case["no_fix_by"] = "reviewer"
+            saved = _finish_iteration(
+                db,
+                item,
+                case,
+                actor=actor,
+                resolver_outcome="not_fixable",
+                detail=str(case.get("no_fix_reason") or "")[:2000],
+                review=review,
+                cost_usd=total_cost,
+                duration_s=total_duration,
+                next_state="not_fixable",
+            )
+            return SupportStageResult(ok=True, item=saved)
+        detail = review_turn.error or "the reviewer did not accept the no-fix proposal"
+        outcome = "insufficient_evidence" if not review else "review_disagreed"
+        saved = _finish_iteration(
+            db,
+            item,
+            case,
+            actor=actor,
+            resolver_outcome=outcome,
+            detail=detail,
+            review=review,
+            cost_usd=total_cost,
+            duration_s=total_duration,
+        )
+        return SupportStageResult(ok=True, item=saved)
+    if review and str(review.get("verdict")) == "agree":
+        saved = _finish_iteration(
+            db,
+            item,
+            case,
+            actor=actor,
+            resolver_outcome="reviewed_agree",
+            review=review,
+            cost_usd=total_cost,
+            duration_s=total_duration,
+            next_state="reviewed_agree",
+        )
+        saved = _reviewed_agree(db, saved, case_spec(saved), actor=actor, review=review)
+        return SupportStageResult(ok=True, item=db.get_item(saved.id) or saved)
+    detail = review_turn.error or "reviewer did not agree"
+    outcome = "insufficient_evidence" if not review else "review_disagreed"
+    saved = _finish_iteration(
+        db,
+        item,
+        case,
+        actor=actor,
+        resolver_outcome=outcome,
+        detail=detail,
+        review=review,
+        cost_usd=total_cost,
+        duration_s=total_duration,
+    )
+    return SupportStageResult(ok=True, item=saved)
+
+
 def _run_iteration(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -1257,6 +1729,32 @@ def _run_iteration(
     iteration = len(case.get("iterations") or []) + 1
     cost_usd, max_time_s = _turn_settings(cfg, omp)
     case["turn_budget"] = {"cost_usd": cost_usd, "time_s": max_time_s}
+    conversation_path = _conversation_path(cfg, item)
+    attempt = 1 + sum(
+        1
+        for row in _conversation_rows(conversation_path)
+        if str(row.get("role")) == "resolver"
+    )
+    case["attempt"] = attempt
+    case["conversation_path"] = str(conversation_path)
+    max_bytes = _conversation_limit(omp)
+    stop = _budget_stop(db, omp, item, cost_usd, max_time_s)
+    if stop is not None:
+        return SupportStageResult(
+            ok=True,
+            item=_exhaust(
+                db,
+                item,
+                case,
+                "budget",
+                actor=actor,
+                state="case_budget_exhausted",
+                boundary="ambiguity",
+                reason=_budget_reason(stop),
+                numbers=stop,
+            ),
+        )
+    no_fix = ""
     workspace: IsolatedWorkspace | None = None
     started = time.time()
     run = db.create_stage_run(
@@ -1273,7 +1771,9 @@ def _run_iteration(
         workspace = _clone(cfg, item.id, f"resolve-{iteration}")
         if case.get("base_sha"):
             _git(workspace.path, ["checkout", "--detach", str(case["base_sha"])])
-        inputs = _write_inputs(db, cfg, item, case, workspace.path, iteration=iteration)
+        inputs = _write_inputs(
+            db, cfg, item, case, workspace.path, iteration=iteration, max_bytes=max_bytes
+        )
         (workspace.path / ".resolver" / "turn-request.json").write_text(
             json.dumps(
                 {
@@ -1308,6 +1808,16 @@ def _run_iteration(
         if not result.ok:
             turn.error_class = result.error_class or "resolver_failed"
             turn.error = (result.error_detail or "resolver turn failed")[:2000]
+            _note(
+                conversation_path,
+                attempt,
+                "resolver",
+                model=turn.model,
+                session_id=turn.session_id,
+                outcome="failed",
+                reason=_bounded(turn.error),
+                cost_usd=turn.cost_usd,
+            )
             db.finish_stage_run(
                 run.id,
                 status="failed",
@@ -1340,6 +1850,16 @@ def _run_iteration(
             return SupportStageResult(ok=True, item=saved)
         payload = dict(result.payload)
         if payload.get("insufficient_evidence"):
+            _note(
+                conversation_path,
+                attempt,
+                "resolver",
+                model=turn.model,
+                session_id=turn.session_id,
+                outcome="insufficient_evidence",
+                reason=_bounded(payload.get("reason")),
+                cost_usd=turn.cost_usd,
+            )
             db.finish_stage_run(
                 run.id,
                 status="succeeded",
@@ -1374,6 +1894,16 @@ def _run_iteration(
                 actor=actor,
             )
             if not reason:
+                _note(
+                    conversation_path,
+                    attempt,
+                    "resolver",
+                    model=turn.model,
+                    session_id=turn.session_id,
+                    outcome="invalid_no_fix",
+                    reason="a no-fix reply needs a non-empty reason",
+                    cost_usd=turn.cost_usd,
+                )
                 saved = _finish_iteration(
                     db,
                     item,
@@ -1386,18 +1916,32 @@ def _run_iteration(
                 )
                 return SupportStageResult(ok=True, item=saved)
             case["no_fix_reason"] = reason[:2000]
-            saved = _finish_iteration(
+            _note(
+                conversation_path,
+                attempt,
+                "resolver",
+                model=turn.model,
+                session_id=turn.session_id,
+                outcome="no_fix",
+                reason=_bounded(reason),
+                cost_usd=turn.cost_usd,
+            )
+            # A proposal, not a verdict: the reviewer confirms or sends it back.
+            return _review_exchange(
                 db,
+                cfg,
+                omp,
                 item,
                 case,
+                iteration=iteration,
+                turn=turn,
+                no_fix=reason,
+                max_bytes=max_bytes,
+                transcript_dir=transcript_dir,
                 actor=actor,
-                resolver_outcome="not_fixable",
-                detail=reason[:2000],
-                cost_usd=turn.cost_usd,
-                duration_s=turn.duration_s,
-                next_state="not_fixable",
+                is_paused=is_paused,
+                pause_identity=pause_identity,
             )
-            return SupportStageResult(ok=True, item=saved)
         case.update(
             {
                 "symptom": str(payload.get("symptom") or case.get("symptom") or ""),
@@ -1414,6 +1958,16 @@ def _run_iteration(
         except ValueError as exc:
             turn.error_class = "invalid_changeset"
             turn.error = str(exc)[:2000]
+            _note(
+                conversation_path,
+                attempt,
+                "resolver",
+                model=turn.model,
+                session_id=turn.session_id,
+                outcome="invalid_changeset",
+                reason=_bounded(turn.error),
+                cost_usd=turn.cost_usd,
+            )
             db.finish_stage_run(
                 run.id,
                 status="failed",
@@ -1453,6 +2007,24 @@ def _run_iteration(
             "stat": changeset["stat"],
         }
         case["verification"] = changeset["verification"]
+        _note(
+            conversation_path,
+            attempt,
+            "resolver",
+            model=turn.model,
+            session_id=turn.session_id,
+            outcome="proposed",
+            diagnosis={
+                "symptom": _bounded(case.get("symptom")),
+                "root_cause": _bounded(case.get("root_cause")),
+                "existing_paths_failed": _bounded(case.get("existing_paths_failed")),
+                "blast_radius": _bounded(case.get("blast_radius")),
+                "rollback": _bounded(case.get("rollback")),
+                "not_fixed": [_bounded(x) for x in case.get("not_fixed") or []][:50],
+            },
+            changeset=dict(case["changeset"]),
+            cost_usd=turn.cost_usd,
+        )
         db.finish_stage_run(
             run.id,
             status="succeeded",
@@ -1467,6 +2039,16 @@ def _run_iteration(
         turn.error_class = "workspace_error"
         turn.error = str(exc)[:2000]
         turn.duration_s = time.time() - started
+        _note(
+            conversation_path,
+            attempt,
+            "resolver",
+            model=turn.model,
+            session_id=turn.session_id,
+            outcome="workspace_error",
+            reason=_bounded(turn.error),
+            cost_usd=turn.cost_usd,
+        )
         if not run.finished_at:
             db.finish_stage_run(
                 run.id,
@@ -1492,107 +2074,21 @@ def _run_iteration(
         if workspace is not None:
             workspace.cleanup()
 
-    reviewed_sha = str((case.get("changeset") or {}).get("sha256") or "")
-    patch_path = Path((case.get("changeset") or {}).get("path") or "")
-    review_cost_usd, review_time_s = _turn_settings(cfg, omp, "resolver_review")
-    # The reviewer's prompt, request file, and any ceiling card all read this.
-    case["turn_budget"] = {"cost_usd": review_cost_usd, "time_s": review_time_s}
-    review, review_turn = _run_reviewer(
+    return _review_exchange(
         db,
         cfg,
         omp,
         item,
         case,
         iteration=iteration,
-        patch_path=patch_path,
-        sha=reviewed_sha,
-        cost_usd=review_cost_usd,
-        max_time_s=review_time_s,
+        turn=turn,
+        no_fix=no_fix,
+        max_bytes=max_bytes,
         transcript_dir=transcript_dir,
         actor=actor,
         is_paused=is_paused,
         pause_identity=pause_identity,
     )
-    if getattr(review_turn, "paused", False):
-        saved = _finish_iteration(
-            db,
-            item,
-            case,
-            actor=actor,
-            resolver_outcome="paused",
-            detail=review_turn.error,
-            cost_usd=turn.cost_usd,
-            duration_s=turn.duration_s,
-        )
-        return SupportStageResult(
-            ok=False,
-            item=saved,
-            error="paused before the resolver review",
-            error_class="paused",
-            exec_status="paused",
-        )
-    case["review_session"] = review_turn.session_id
-    # The model that ran the review, from the stream; the agent's own report
-    # and the live slot are fallbacks, config last.
-    review_model = review_turn.model or str(review.get("model") or "")
-    case["review_model"] = (
-        review_model or _live_model(omp, "resolver_review") or _models(cfg)[1]
-    )
-    if review:
-        review = {
-            **review,
-            "model": case["review_model"],
-            "session_id": review_turn.session_id,
-        }
-    case["review"] = review
-    total_cost = turn.cost_usd + review_turn.cost_usd
-    total_duration = turn.duration_s + review_turn.duration_s
-    ceiling = _ceiling_error(review_turn)
-    if ceiling:
-        saved = _finish_iteration(
-            db,
-            item,
-            case,
-            actor=actor,
-            resolver_outcome="reviewer_turn_ceiling",
-            detail=review_turn.error,
-            review=review or None,
-            cost_usd=total_cost,
-            duration_s=total_duration,
-            next_state="turn_ceiling_exhausted",
-        )
-        return SupportStageResult(
-            ok=True,
-            item=_exhaust(db, saved, case_spec(saved), ceiling, actor=actor),
-        )
-    if review and str(review.get("verdict")) == "agree":
-        saved = _finish_iteration(
-            db,
-            item,
-            case,
-            actor=actor,
-            resolver_outcome="reviewed_agree",
-            review=review,
-            cost_usd=total_cost,
-            duration_s=total_duration,
-            next_state="reviewed_agree",
-        )
-        saved = _reviewed_agree(db, saved, case_spec(saved), actor=actor, review=review)
-        return SupportStageResult(ok=True, item=db.get_item(saved.id) or saved)
-    detail = review_turn.error or "reviewer did not agree"
-    outcome = "insufficient_evidence" if not review else "review_disagreed"
-    saved = _finish_iteration(
-        db,
-        item,
-        case,
-        actor=actor,
-        resolver_outcome=outcome,
-        detail=detail,
-        review=review,
-        cost_usd=total_cost,
-        duration_s=total_duration,
-    )
-    return SupportStageResult(ok=True, item=saved)
 
 
 def _reviewed_agree(
@@ -1976,9 +2472,15 @@ def _linked_gates(db: FactoryDB, item: Item, case: Mapping[str, Any]) -> list[Ga
 
 
 def _retire_unfixable(
-    db: FactoryDB, item: Item, case: dict[str, Any], *, verdict: str, actor: str
+    db: FactoryDB,
+    item: Item,
+    case: dict[str, Any],
+    *,
+    verdict: str,
+    actor: str,
+    by: str = "resolver",
 ) -> Item:
-    """The resolver's no-fix verdict: reject the linked gates, retire the work."""
+    """A no-fix verdict: reject the linked gates, retire the work."""
     reason = f"not fixable: {verdict}"
     for gate in _linked_gates(db, item, case):
         try:
@@ -1997,7 +2499,13 @@ def _retire_unfixable(
         db,
         item.id,
         "resolver.no_fix",
-        {"key": case.get("key", ""), "family": case.get("family", ""), "reason": verdict[:1000], "affected": affected},
+        {
+            "key": case.get("key", ""),
+            "family": case.get("family", ""),
+            "reason": verdict[:1000],
+            "affected": affected,
+            "by": by,
+        },
         actor=actor,
     )
     saved = _save(db, item, case, actor=actor)
@@ -2037,7 +2545,7 @@ def _reopen_rejected(
             "evidence": evidence,
         }
         created = ensure_case(
-            db, candidate, repo_dir=cfg.app.paths.repo_dir, actor=actor
+            db, candidate, repo_dir=cfg.app.paths.repo_dir, actor=actor, cfg=cfg
         )
         if created is None:
             continue
@@ -2198,7 +2706,17 @@ def _advance_case(
         case["outcome"] = "not_fixable"
         case["no_fix_reason"] = reason
         report["no_fix"].append(item.id)
-        return _retire_unfixable(db, item, case, verdict=reason, actor=actor), case
+        return (
+            _retire_unfixable(
+                db,
+                item,
+                case,
+                verdict=reason,
+                actor=actor,
+                by=str(case.get("no_fix_by") or "resolver"),
+            ),
+            case,
+        )
     if state in TERMINAL_STATES:
         return item, case
     if state in {"new", "iterating"} and item.status is not ItemStatus.RUNNING:
@@ -2450,7 +2968,9 @@ def sweep(
         repeat_n=int(getattr(resolver_cfg, "repeat_n", REPEAT_N)),
     )
     for candidate in candidates:
-        created = ensure_case(db, candidate, repo_dir=cfg.app.paths.repo_dir, actor=actor)
+        created = ensure_case(
+            db, candidate, repo_dir=cfg.app.paths.repo_dir, actor=actor, cfg=cfg
+        )
         if created is not None:
             report["created"].append(created.id)
             break

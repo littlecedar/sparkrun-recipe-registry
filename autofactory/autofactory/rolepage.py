@@ -11,7 +11,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from autofactory.roles import GLOBAL_ONLY, ROLE_TRACKS
+from autofactory.roles import (
+    CONVERSATION_DEFAULT_MAX_BYTES,
+    CONVERSATION_MAX_BYTES,
+    CONVERSATION_MIN_BYTES,
+    GLOBAL_ONLY,
+    ROLE_TRACKS,
+)
 
 TRACK_LABELS = {"production": "production", "support": "technical support"}
 
@@ -100,12 +106,28 @@ def sections(report: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def settings_row(report: dict[str, Any]) -> dict[str, Any]:
+    """The resolver conversation cap row: stored bytes, or the shipped default."""
+    return {
+        "field": "conversation_max_bytes",
+        "label": "Resolver conversation cap (bytes)",
+        "value": str(
+            report.get("conversation_max_bytes") or CONVERSATION_DEFAULT_MAX_BYTES
+        ),
+        "min": CONVERSATION_MIN_BYTES,
+        "max": CONVERSATION_MAX_BYTES,
+    }
+
+
 def document(fields: dict[str, Any]) -> dict[str, Any]:
     """Turn submitted ``field -> selection`` pairs into a roles document."""
     doc: dict[str, Any] = {}
     for field, raw in fields.items():
         value = str(raw or "").strip()
         if not value or value == INHERIT:
+            continue
+        if field == "conversation_max_bytes":
+            doc[field] = int(value)
             continue
         if field == "default":
             doc["default"] = value
