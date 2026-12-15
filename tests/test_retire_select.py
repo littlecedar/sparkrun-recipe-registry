@@ -213,14 +213,14 @@ class Fixture(unittest.TestCase):
 class FamilyAndImageTests(unittest.TestCase):
     def test_family_key_cuts_at_the_size_token_else_three_segments(self) -> None:
         cases = {
-            "Qwen/Qwen3.8-27B": "Qwen3.8-27B",
-            "unsloth/Ornith-1.5-122B-GGUF:UD-Q3_K_XL": "Ornith-1.5-122B",
-            "cyankiwi/Ornith-1.5-122B-AWQ-INT4": "Ornith-1.5-122B",
-            "TensorFold/Qwen3.8-27B-MLX-4bit": "Qwen3.8-27B",
+            "example/Model-7B": "Model-7B",
+            "example/Model-122B-GGUF:UD-Q3_K_XL": "Model-122B",
+            "example/Model-122B-AWQ-INT4": "Model-122B",
+            "example/Model-27B-MLX-4bit": "Model-27B",
             "RicursiveAI/Ripple-65B-Preview": "Ripple-65B",
             "harness-hub/Inkling-2-Mini-pi-adapted-GGUF:Q8_0": "Inkling-2-Mini",
-            "deepseek-ai/DeepSeek-V4.1-Flash-1017": "DeepSeek-V4.1-Flash",
-            "RadixArk/Qwen3.8-Flash-Next-NVFP4": "Qwen3.8-Flash-Next",
+            "example/Model-V4.1-Flash-1017": "Model-V4.1-Flash",
+            "example/Model-Flash-Next-NVFP4": "Model-Flash-Next",
         }
         for model, expected in cases.items():
             with self.subTest(model=model):

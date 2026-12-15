@@ -63,7 +63,7 @@ and `~/benchmarks/fastsafetensors-retry-20261202/zz-daisyrose-27b-bf16-thinking-
 |---|---|
 | recipe | `zz-daisyrose-27b-bf16-thinking-sglang.yaml` |
 | runtime / container | SGLang (`lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9…`, digest-pinned — the tag is rebuilt upstream) |
-| model | [RadixArk/DaisyRose-27B] — BF16 RL finetune of `Qwen/Qwen3.8-27B`: 55.56 GB over 18 shards (index-complete, 18 mapped, no adapter files), qwen3_5 dense hybrid, image-text-to-text |
+| model | [RadixArk/DaisyRose-27B] — BF16 RL finetune of the Qwen3.8-27B base: 55.56 GB over 18 shards (index-complete, 18 mapped, no adapter files), qwen3_5 dense hybrid, image-text-to-text |
 | size / mem / TP | one DGX Spark, TP=1, `gpu_memory_utilization: 0.85`; 262,144-token window; bf16 KV (`auto` — this checkpoint carries no `quantization_config`, unlike the NVFP4 sibling) |
 | license | Apache-2.0, ungated (checked 2026-11-20) |
 
@@ -71,7 +71,7 @@ and `~/benchmarks/fastsafetensors-retry-20261202/zz-daisyrose-27b-bf16-thinking-
   `python/sglang/srt/models/qwen3_5.py` ends in
   `EntryClass = [Qwen3_5MoeForConditionalGeneration, Qwen3_5ForConditionalGeneration]`, and the
   checkpoint's `architectures` is the latter. The discriminator that matters is local: DaisyRose's
-  `config.json` is `RadixArk/Qwen3.8-27B-NVFP4`'s **minus `quantization_config`** — same
+  `config.json` is the retired NVFP4 sibling's ([attic arm](../../attic/qwen3/qwen3.8-27b-nvfp4-dflash2-sglang.yaml)) **minus `quantization_config`** — same
   `qwen3_5_text` geometry (5120 hidden, 64 layers = 48 GDN + 16 full attention, 4 KV heads × 256
   head_dim, mRoPE 11/11/10, partial rotary 0.25, 262,144 positions, 1 MTP layer), so the arch has
   already been loaded and served on this pinned build. There is no `*.py` in the repo and no
@@ -140,10 +140,7 @@ the moved VL recipes are covered by
 [`tests/test_qwen3_vl_embeddings.py`](../../tests/test_qwen3_vl_embeddings.py).
 
 <!-- Links -->
-[RadixArk/Qwen3.8-27B-NVFP4]: https://huggingface.co/RadixArk/Qwen3.8-27B-NVFP4
 [RadixArk/DaisyRose-27B]: https://huggingface.co/RadixArk/DaisyRose-27B
-[Qwen/Qwen3.8-27B]: https://huggingface.co/Qwen/Qwen3.8-27B
 [harness-hub/Qwen3.8-27B-pi-adapted]: https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted
 [Intel/Qwen3-Coder-Next-int4-AutoRound]: https://huggingface.co/Intel/Qwen3-Coder-Next-int4-AutoRound
-[TensorFold/Qwen3.8-27B-MLX-4bit]: https://huggingface.co/TensorFold/Qwen3.8-27B-MLX-4bit
 [z-lab/Qwen3.8-27B-DFlash2]: https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2

@@ -166,10 +166,10 @@ class Arm:
 def family_key(model: str) -> str:
     """Cut after the first parameter-count token, else after the third segment.
 
-    ``Qwen/Qwen3.8-27B`` -> ``Qwen3.8-27B``; ``unsloth/Ornith-1.5-122B-GGUF:UD``
-    -> ``Ornith-1.5-122B``; ``harness-hub/Inkling-2-Mini-pi-adapted`` ->
-    ``Inkling-2-Mini``; ``deepseek-ai/DeepSeek-V4.1-Flash-1017`` ->
-    ``DeepSeek-V4.1-Flash``.
+    ``example/Model-7B`` -> ``Model-7B``; ``example/Model-122B-GGUF:UD``
+    -> ``Model-122B``; ``harness-hub/Inkling-2-Mini-pi-adapted`` ->
+    ``Inkling-2-Mini``; ``example/Model-V4.1-Flash-1017`` ->
+    ``Model-V4.1-Flash``.
     """
     name = str(model or "").strip().rsplit("/", 1)[-1].split(":", 1)[0]
     parts = [p for p in name.split("-") if p]
