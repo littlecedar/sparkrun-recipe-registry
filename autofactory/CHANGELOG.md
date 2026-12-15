@@ -449,7 +449,10 @@ named in `AGENTS.md`; PATCH releases do not.
   supervisor's own sweeps take that teardown too: a stalled run, a run whose item left `running`,
   and an orphan run the startup sweep closes each stop the recorded boot and release the lease
   before the row is finished, with the release reason naming the sweep and the run, and an
-  unverified stop keeps the lease for the orphan-lease repair. An
+  unverified stop keeps the lease for the orphan-lease repair. A Discovery review or intake-stage
+  run is left open by the supervisor's orphan sweep, because its card stays queued while the review
+  runs and the item's status is not evidence the run died; a genuinely orphaned run is still
+  closed. An
   unreadable syslog or a missing io counter fails closed and never invents a verdict.
 - The queue viewer reads those receipts itself: `L` opens an index of every `<receipts>/<item>/<run>`
   with its `tools/run-log-state.py` verdict, the run's persisted log with follow/page/top/re-read, and
