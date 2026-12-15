@@ -167,6 +167,31 @@ class Conservation(unittest.TestCase):
         self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
         self.assertIn("not on the ranked list", out.stderr)
 
+    def test_a_shallow_checkout_uses_the_given_base(self):
+        """CI checks out the merge commit depth=1 and fetches the base depth=1."""
+        self.write("recipes/alpha/three.yaml", "model: three\n")
+        self.move_to_attic("two")
+        self.commit("Trade an arm the list proposed")
+        run(["git", "-C", str(self.root), "config", "uploadpack.allowAnySHA1InWant", "true"],
+            self.root)
+        clone = Path(self._tmp.name) / "shallow"
+        out = run(["git", "clone", "-q", "--depth=1", f"file://{self.root}", str(clone)],
+                  self.root)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        out = run(["git", "-C", str(clone), "fetch", "-q", "--depth=1", "origin", self.base],
+                  self.root)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        frozen = clone / ".scratch" / "storage" / f"retire-{self.base}.json"
+        frozen.parent.mkdir(parents=True)
+        frozen.write_text(
+            json.dumps({"schema": 1, "arms": [{"path": "recipes/alpha/two.yaml"}]}),
+            encoding="utf-8")
+        out = run([sys.executable, "-B", str(clone / "tools/recipe-conservation.py"),
+                   "--base", self.base], clone)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("shallow", out.stdout)
+        self.assertIn("added 1, retired 1", out.stdout)
+
     def test_the_subprocess_call_is_the_documented_cli(self):
         """CI has no frozen file, so the fallback must call `--json --now <base time> --base`."""
         self.write("tools/retire-select.py", STUB)

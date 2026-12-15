@@ -76,6 +76,14 @@ def resolve_base(ref: str) -> str:
     sha = out.stdout.strip()
     merged = git("merge-base", sha, "HEAD")
     if merged.returncode != 0:
+        # CI checks out the pull request's merge commit depth=1 and fetches the base
+        # depth=1: the two roots have no recorded ancestry, so the given base is the
+        # only usable one.  A full clone with no merge base still cannot run.
+        shallow = git("rev-parse", "--is-shallow-repository")
+        if shallow.returncode == 0 and shallow.stdout.strip() == "true":
+            print(f"recipe-conservation: no merge base in a shallow clone; "
+                  f"using base {sha[:12]} as the diff base", flush=True)
+            return sha
         cannot(f"no merge base between {ref} and HEAD")
     base = merged.stdout.strip()
     if base != sha:

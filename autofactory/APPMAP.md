@@ -470,6 +470,7 @@ repository root unless the docstring says otherwise.
 | `tools/qwen4-quality-eval.py` | W3 quality eval for the Qwen3.8-Flash-Next labquant export. |
 | `tools/recipe-census.json` | — |
 | `tools/recipe-census.py` | Generate or verify ``tools/recipe-census.json``. |
+| `tools/recipe-conservation.py` | Refuse a registry change that adds a recipe without a ranked retirement. |
 | `tools/recipe-updates-accepted.json` | Recorded accepted recipe-updates findings (test fixture) |
 | `tools/recipe-updates.py` | Daily recipe-updates census: what about the shipped arms could move. |
 | `tools/refresh-sweep-accepted.json` | Recorded accepted refresh-sweep findings (test fixture) |
