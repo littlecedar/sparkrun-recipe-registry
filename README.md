@@ -296,6 +296,7 @@ Lane doc: [`recipes/cybersec/README.md`](recipes/cybersec/README.md).
 | orcacyber-nano-1.0-15.7g-dflash2-llamacpp                   | 👀🏴📜  |   31.2 |   41.0 |   35.6 |    31.0 | 15.7GB + 2.0GB draft |   —   |  1 | [Model][orcarouter/OrcaCyber-Nano-1.0]                                                                                                                                    |
 | orcacyber-nano-1.0-13g-gguf-llamacpp                        | 👀🏴📜  |   28.1 |   46.3 |   38.3 |   34.1 |  12.1GB + 0.9 mmproj  |   —   |  1 | [Model][orcarouter/OrcaCyber-Nano-1.0]                                                                    |
 | orcacyber-nano-1.0-13g-gguf-llamacpp | 👀🏴📜 | 28.1 | 46.3 | 38.3 | 34.1 | 12.1GB + 0.9 mmproj | — | 1 | [Model][orcarouter/OrcaCyber-Nano-1.0] |
+| qwen3.8-27b-uncensored-nvfp4-nextn-sglang                   | 👀🏴📜  |  14.72 |      — |      — |       — |               24.7GB |   85% |  1 | [Model][orcarouter/Qwen3.8-27B-Uncensored-NVFP4] |
 
 * _`*` no recipe util — the arm's documented `≤ 0.85` ceiling. Every arm in this lane is gated on the Hub (`gated: auto`): each node needs an `HF_TOKEN` with that repo's release accepted._
 * _Four route records keep their recipes but have no row: `nex-n2.5-mini-uncensored-nvfp4-{sglang,vllm}` and `qwen3.8-flash-next-uncensored-nvfp4-{sglang,vllm}` cannot serve on the engines tried; see [`recipes/cybersec/README.md`](recipes/cybersec/README.md)._
