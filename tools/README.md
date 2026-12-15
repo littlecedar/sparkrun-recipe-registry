@@ -1624,17 +1624,20 @@ sparkrun's sweeps rather than as free space.
 label-cap case `…-AEON-ULTIMATE-UNCENSO-b9f737e7`, so a reader who "fixes" the truncation fails it),
 the recipe scan finding the shipped keys and *not* producing the two stale ds4 keys, both parser
 shapes, the merge rule, and the 72 h gate; `tests/test_cache_audit.py` re-runs that ladder inside the
-repo's gate. Policy, budget derivation, and the reclaim list live in
-`mad-science/STORAGE-POLICY.md`.
+repo's gate. Policy and the reclaim list live in `mad-science/STORAGE-POLICY.md`; the byte budget
+every reader shares is the repo-root `storage-budget.json`.
 
 **The HF cache gets a pool verdict, not a node one.** Every node reports the same HF-cache usage
-through the shared hub, so a per-node cap cannot be measured at all — the policy restates that rule at
-pool level (2026-11-09). `--pool-usage-gb` plus `--pool-capacity-gb` prints the pool's usage, the cap
-(90 % of capacity) and one PASS/OVER line, and exits 1 when over; either number absent is an error
-rather than a default, because a guessed capacity would read as measured. It runs without a census:
+through the shared hub, so a per-node cap cannot be measured at all. The cap is a byte budget in the
+repo-root `storage-budget.json` (20.0e12 bytes, with a 1.0e12-byte buffer, so the enforced target is
+19.0e12); `--policy` names another budget file. `--pool-usage-gb` plus `--pool-capacity-gb` override
+`df` on the policy's mount (both decimal GB) and print the pool's usage against the target and the
+cap, exiting 1 over; either number absent is an error rather than a default, because a guessed
+capacity would read as measured. `--json` prints the same verdict as one object, with
+`shortfall_bytes` at 0 when the pool passes. It runs without a census:
 
 ```sh
-uv run python -B tools/cache-audit.py --pool-usage-gb 13400 --pool-capacity-gb 24786
+uv run python -B tools/cache-audit.py --pool-usage-gb 22024 --pool-capacity-gb 24191
 ```
 
 ## refresh-sweep.py

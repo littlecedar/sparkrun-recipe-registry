@@ -155,6 +155,7 @@ ms	tests	kind	unit
 8598	5	class	tests.test_run_arm_tool.OverrideEvidence
 199	3	class	tests.test_run_arm_tool.PlacementRefusalAndContainerBinding
 1288	19	class	tests.test_run_arm_tool.PoolGate
+450	5	class	tests.test_run_arm_tool.StorageCap
 118	3	class	tests.test_run_arm_tool.PoolingReceipt
 91	3	class	tests.test_run_arm_tool.PoolingReceiptNegativeControls
 10722	9	class	tests.test_run_arm_tool.ReadinessCeiling
