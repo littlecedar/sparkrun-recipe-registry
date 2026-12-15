@@ -3,7 +3,10 @@
 Novel candidates land on the discovery track's ``intake_new`` holding stage as ``queued``; the
 scheduler never dispatches that stage, so a survivor moves to production ``fit_assessment`` by an
 explicit operator promote or by the live ``intake_new`` policy in ``stage-policies.json`` (off until
-a human enables it), which records every decision on the item under ``spec.intake``.
+a human enables it), which records every decision on the item under ``spec.intake``. A card that
+supersedes a shipped arm — an accepted ``supersedes`` link for a newer checkpoint, or a reviewer
+``supersede`` verdict — lands as a ``repin`` card at ``intake_repin`` instead, so the enabled
+``intake_repin`` policy can schedule the re-pin.
 """
 
 from __future__ import annotations
@@ -333,6 +336,8 @@ def run_discovery_sweep(
             refused=refused_keys,
         )
         review: dict[str, Any] | None = None
+        # A card that supersedes a shipped arm replaces it, so it lands as a re-pin.
+        repin = False
         if not verdict.accepted and not (
             verdict.reason in {"already_published", "supersede_required"}
             and link is not None
@@ -377,15 +382,20 @@ def run_discovery_sweep(
                 reject(title, model_repo, verdict.reason, detail)
                 skipped.append(key or title or "unknown")
                 continue
-            if review["decision"] == "supersede" and "supersedes" not in extra:
-                target = next(arm for arm in arms if arm.path == review["supersedes"])
-                extra["supersedes"] = {
-                    "recipe_path": target.path,
-                    "served_model_name": target.served,
-                    "why": review["reason"],
-                }
+            if review["decision"] == "supersede":
+                repin = True
+                if "supersedes" not in extra:
+                    target = next(arm for arm in arms if arm.path == review["supersedes"])
+                    extra["supersedes"] = {
+                        "recipe_path": target.path,
+                        "served_model_name": target.served,
+                        "why": review["reason"],
+                    }
             # Intake re-runs the same screen; the recorded verdict is its excuse.
             extra["screen_review"] = review
+        elif verdict.reason == "supersede_required":
+            # The accepted link is the screen's own exemption: a newer checkpoint.
+            repin = True
         if not key:
             reject(title, model_repo, "in_pipeline", "candidate carries no identity")
             continue
@@ -421,14 +431,15 @@ def run_discovery_sweep(
             reject(title, model_repo, "deprecated_attic", f"only variant is retired: {archived.path}")
             skipped.append(key)
             continue
+        kind = ItemKind.REPIN if repin else ItemKind(cand["kind"])
         item = db.create_item(
-            kind=ItemKind(cand["kind"]),
+            kind=kind,
             title=title,
             model_repo=model_repo,
             model_revision=str(cand.get("model_revision") or "").strip(),
             runtime_name=str(cand.get("runtime_name") or "").strip(),
             track=Track.DISCOVERY,
-            stage=holding_stage_for(cand["kind"]),
+            stage=holding_stage_for(kind),
             status=ItemStatus.QUEUED,
             source=ItemSource.DISCOVERY,
             spec={
