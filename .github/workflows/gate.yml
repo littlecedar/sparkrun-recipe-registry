@@ -163,6 +163,22 @@ jobs:
             echo "::endgroup::"
           done
 
+      # The registry's size budget: a new recipe needs a ranked retirement, and an arm may
+      # leave only through attic/.  The diff needs the base tree, so fetch that one commit;
+      # an unfetchable base is red (a gap is not safe), a missing base (a branch's first
+      # push) skips.
+      - name: Recipe conservation (new arms need a ranked retirement)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          set -e
+          if [ -z "${BASE:-}" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "SKIPPED: no base commit for event ${{ github.event_name }}"
+            exit 0
+          fi
+          git fetch --no-tags --quiet --depth=1 origin "$BASE"
+          python3 -B tools/recipe-conservation.py --base "$BASE"
+
   # bash -n and py_compile. py_compile is one invocation: per-file `uv run` cost 89 s
   # (0.4 s of process start each), one batched call costs 2 s.
   syntax:
