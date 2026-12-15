@@ -336,10 +336,12 @@ fi
 # ports (`8008` mgmtd, `8003` storage) -- because `beegfs-ctl` and `beegfs-check-servers` are not
 # installed on this fleet. The snapshot `ls` is a bounded follow-up inside a reconnect window,
 # never a one-shot refusal.
-# Three pool verdicts, then the model verdict:
+# Four pool verdicts, then the model verdict:
 #   pool-unhealthy      an installed unit is not active, or mgmtd/storage is not listening: exit 11
 #   pool-reconnecting   the server side is healthy and the client still cannot read the snapshot
 #                       inside `ARM_POOL_WAIT` (default 60 s): exit 13, never called dead
+#   pool-over-cap       the byte budget in `storage-budget.json` is spent -- the warden's sentinel
+#                       is present, or a measured `df -B1 --output=used` is at or over the cap: exit 20
 #   pool-ready          a snapshot `ls` succeeded
 # and the model path `<hf_cache>/hub/models--<org>--<name>/snapshots/<revision>`
 # (`models/acquisition.py:49`, `models/_cache_agent.py:68`; a GGUF spec drops its `:quant`,
@@ -369,6 +371,61 @@ printf '# hub=%s model=%s revision=%s path=%s wait=%ss driver=%s view=host\n' \
   "${MP_HUB:--}" "${MP_MODEL:--}" "${MP_REV:--}" "${MP_PATH:--}" "$POOL_WAIT" "$MP_DRIVER" \
   > "$L/model-preflight.txt"
 printf '# ts wait=%ss role units ports DF status detail view=host\n' "$POOL_WAIT" > "$L/pool-preflight.txt"
+# storage-cap: start
+# A full pool is a refusal, not a slow boot: the warden on the head writes a sentinel once
+# `df -B1 --output=used` reaches the byte budget's cap, and it is read before any pool probe.
+# The path is head-relative (`$HOME/<sentinel>`); ARM_STORAGE_SENTINEL overrides it.
+# Both checks parse JSON with python3 (on every fleet node); jq is not on the fleet. A host with
+# neither parser cannot judge the cap, and an unjudged cap is a refusal (pool-check-unavailable,
+# exit 20), never a pass.
+STORAGE_POLICY="$PWD/storage-budget.json"
+_storage_json() {
+  # $1 file, $2 key: a JSON scalar on stdout; 1 = no value; 2 = no JSON parser on this host.
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json,sys
+try: v = json.load(open(sys.argv[1])).get(sys.argv[2])
+except Exception: sys.exit(1)
+if v is None or isinstance(v, (dict, list)): sys.exit(1)
+print(v)' "$1" "$2" 2>/dev/null && return 0
+    return 1
+  fi
+  if command -v jq >/dev/null 2>&1; then
+    jq -r --arg key "$2" '.[$key] // empty' "$1" 2>/dev/null
+    return $?
+  fi
+  return 2
+}
+_storage_no_parser() {
+  printf 'head ts=%s role=- units=- ports=- DF=- status=pool-check-unavailable detail=no-json-parser view=host\n' \
+    "$(date -u +%FT%TZ)" >> "$L/pool-preflight.txt"
+  echo "ARM REFUSED $NAME: the pool cap cannot be checked on this host (pool-check-unavailable):"
+  echo "  neither python3 nor jq is available to read $STORAGE_POLICY. An unread cap is a"
+  echo "  refusal, never a pass. Install python3 on the head and relaunch."
+  echo "  Probe evidence: $L/pool-preflight.txt"
+  exit 20
+}
+STORAGE_SENTINEL=${ARM_STORAGE_SENTINEL:-}
+if [ -z "$STORAGE_SENTINEL" ] && [ -r "$STORAGE_POLICY" ]; then
+  _sentinel_rel=$(_storage_json "$STORAGE_POLICY" sentinel); _sentinel_rc=$?
+  if [ "$_sentinel_rc" -eq 2 ]; then _storage_no_parser; fi
+  if [ "$_sentinel_rc" -eq 0 ] && [ -n "$_sentinel_rel" ]; then
+    STORAGE_SENTINEL="$HOME/$_sentinel_rel"
+  fi
+fi
+if [ -n "$STORAGE_SENTINEL" ] && [ -f "$STORAGE_SENTINEL" ]; then
+  _used=$(_storage_json "$STORAGE_SENTINEL" measured_used || true)
+  _target=$(_storage_json "$STORAGE_SENTINEL" target || true)
+  _freeing=$(_storage_json "$STORAGE_SENTINEL" freeing || true)
+  printf 'head ts=%s role=- units=- ports=- DF=- status=pool-over-cap detail=sentinel view=host\n' \
+    "$(date -u +%FT%TZ)" >> "$L/pool-preflight.txt"
+  echo "ARM REFUSED $NAME: the pool is over its 20.0e12-byte cap."
+  echo "  The warden on the head blocked launches with $STORAGE_SENTINEL"
+  echo "  (used ${_used:-?} bytes, target ${_target:-19000000000000} bytes)."
+  echo "  Free the pool, then clear the sentinel: ${_freeing:-autofactory storage clear}"
+  echo "  Probe evidence: $L/pool-preflight.txt"
+  exit 20
+fi
+# storage-cap: end
 # A cluster-less host cannot name the cache root, and reporting that as "the model path could not
 # be resolved" sends the reader hunting staging instead of a missing definition. A launch always
 # names `--cluster WOPR` and never falls back to an anonymous cluster -- that would fan the weights
@@ -508,6 +565,31 @@ if [ ${#MP_CONN[@]} -gt 0 ]; then
   echo "  Probe evidence: $L/pool-preflight.txt, $L/model-preflight.txt"
   exit 13
 fi
+# storage-cap: measure start
+# The warden ticks hourly, so a launch can meet a full pool before the sentinel exists. `df` on
+# the head is the counter every reader uses; a failed read is no verdict (the pool probe above
+# already judged the mount), so only a numeric reading at or over the cap refuses. A budget this
+# host cannot parse is a refusal, never a pass: `_storage_json` exits 2 with no parser present.
+if [ -r "$STORAGE_POLICY" ]; then
+  STORAGE_CAP=$(_storage_json "$STORAGE_POLICY" cap_bytes); _cap_rc=$?
+  STORAGE_BUFFER=$(_storage_json "$STORAGE_POLICY" buffer_bytes); _buffer_rc=$?
+  if [ "$_cap_rc" -eq 2 ] || [ "$_buffer_rc" -eq 2 ]; then _storage_no_parser; fi
+  if [ -n "$STORAGE_CAP" ] && [ -n "$STORAGE_BUFFER" ]; then
+    STORAGE_TARGET=$((STORAGE_CAP - STORAGE_BUFFER))
+    STORAGE_USED=$(timeout 10 df -B1 --output=used /mnt/beegfs 2>/dev/null | tail -1 | tr -cd '0-9')
+    if [ -n "$STORAGE_USED" ] && [ "$STORAGE_USED" -ge "$STORAGE_CAP" ]; then
+      printf 'head ts=%s role=- units=- ports=- DF=%s status=pool-over-cap detail=used-over-cap view=host\n' \
+        "$(date -u +%FT%TZ)" "$STORAGE_USED" >> "$L/pool-preflight.txt"
+      echo "ARM REFUSED $NAME: the pool is over its 20.0e12-byte cap."
+      echo "  df -B1 --output=used /mnt/beegfs = $STORAGE_USED bytes; the target is $STORAGE_TARGET"
+      echo "  bytes (cap $STORAGE_CAP, buffer $STORAGE_BUFFER). Free the pool, then relaunch:"
+      echo "    autofactory storage status"
+      echo "  Probe evidence: $L/pool-preflight.txt"
+      exit 20
+    fi
+  fi
+fi
+# storage-cap: measure end
 if [ ${#MP_MISS[@]} -gt 0 ]; then
   echo "ARM REFUSED $NAME: the model snapshot is missing or empty on ${MP_MISS[*]};"
   echo "  the pool answered, so the model was never staged at this revision."

@@ -39,13 +39,14 @@ Stdlib only, no network, no cluster access.  Input is a read-only census:
         --all --dry-run > census.txt
     uv run python -B tools/cache-audit.py --census census.txt --budget-gb 2000
 
-The HF cache is **one pool, not six copies**, so its rule is a single pool-level
-verdict that no per-node figure can answer (STORAGE-POLICY §"The budget",
-restated 2026-11-09): `--pool-usage-gb` is the cache's size on the shared hub,
-`--pool-capacity-gb` the BeeGFS pool's capacity, and the cap is 90 % of it.
-Either number absent is an error, never a default:
+The HF cache is **one pool, not six copies**, so its rule is a single byte budget
+that no per-node figure can answer: repo-root `storage-budget.json` carries
+`cap_bytes` (20.0e12), `buffer_bytes` (1.0e12) and `mount`, and the enforced
+target is `cap - buffer` (19.0e12).  `--pool-usage-gb` and `--pool-capacity-gb`
+override `df` on that mount, both decimal GB, so a receipt from another host
+still works:
 
-    uv run python -B tools/cache-audit.py --pool-usage-gb 13400 --pool-capacity-gb 24786
+    uv run python -B tools/cache-audit.py --pool-usage-gb 22024 --pool-capacity-gb 24191
 
 Any line carrying ``<host>:/absolute/path`` is parsed; an optional size beside
 it (``94.8 GB`` or ``49980704K``) and an optional ``YYYY-MM-DD[ _]HH:MM``
@@ -59,7 +60,9 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -300,38 +303,91 @@ def human(n: int | None) -> str:
     return f"{n} B"
 
 
-#: STORAGE-POLICY §"The budget": the HF cache is one pool, and its cap is a fraction
-#: of that pool's capacity — never a per-node figure (restated pool-level 2026-11-09,
-#: QUESTIONS.md #75, because all six nodes report the same usage through the hub).
-POOL_CAP_FRACTION = 0.9
+#: The byte budget every reader shares (repo-root `storage-budget.json`).  The constants are the
+#: file's values, so a checkout without it still answers; the policy half of the fleet reads the
+#: same keys (`autofactory/autofactory/storage.py`).
+POLICY_FILE = REPO_ROOT / "storage-budget.json"
+DEFAULT_CAP_BYTES = 20_000_000_000_000
+DEFAULT_BUFFER_BYTES = 1_000_000_000_000
+DEFAULT_MOUNT = "/mnt/beegfs"
 
 
-def pool_verdict(usage_gb: float, capacity_gb: float,
-                 fraction: float = POOL_CAP_FRACTION) -> tuple[str, bool]:
-    """One HF-pool verdict block and whether it passes (pure).
+def load_policy(path: Path) -> dict:
+    """`cap_bytes`, `buffer_bytes` and `mount` from the byte-budget file.
 
-    Both figures are pool-level and are given, never inferred: `usage` is the HF
-    cache's size on the shared hub and `capacity` is the BeeGFS pool's. The
+    A missing file or key falls back to the file's own defaults, never to a fraction of capacity:
+    the cap is a byte budget on `df -B1 --output=used`, and the buffer is the terabyte of headroom
+    below it.
+    """
+    policy = {"cap_bytes": DEFAULT_CAP_BYTES, "buffer_bytes": DEFAULT_BUFFER_BYTES,
+              "mount": DEFAULT_MOUNT}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return policy
+    for key in ("cap_bytes", "buffer_bytes"):
+        value = data.get(key)
+        if isinstance(value, int) and value > 0:
+            policy[key] = value
+    mount = data.get("mount")
+    if isinstance(mount, str) and mount:
+        policy["mount"] = mount
+    return policy
+
+
+def measure_pool(mount: str) -> tuple[int | None, int | None]:
+    """`(used, size)` bytes for the pool's mount, or `(None, None)` where `df` cannot answer.
+
+    A workstation without the mount is not an error: the census half still runs, and a caller
+    holding another host's receipt passes `--pool-usage-gb`/`--pool-capacity-gb` instead.  A stale
+    mount hangs `df`, so the read is bounded and a timeout is no reading.
+    """
+    readings = []
+    for field in ("used", "size"):
+        try:
+            run = subprocess.run(["df", "-B1", f"--output={field}", mount],
+                                 capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return None, None
+        lines = [line.strip() for line in run.stdout.splitlines() if line.strip().isdigit()]
+        if run.returncode != 0 or not lines:
+            return None, None
+        readings.append(int(lines[-1]))
+    return readings[0], readings[1]
+
+
+def budget_human(n: int) -> str:
+    """Decimal units, unlike `human`: the cap is a decimal-byte budget (20.0e12 bytes)."""
+    return f"{n / 1e12:.3f} TB"
+
+
+def pool_verdict(used: int, cap: int, buffer: int) -> tuple[str, bool]:
+    """One pool verdict block and whether it passes (pure).
+
+    `used` is `df -B1 --output=used` on the pool's mount; the enforced target is `cap - buffer`
+    (the terabyte below the cap is headroom for the disks the pool shares), so the pool passes
+    only at or under the target.  The figures are pool-level and are given, never inferred; the
     runtime-cache `--budget-gb` rule below is per node and cannot answer this one.
     """
-    cap_gb = capacity_gb * fraction
-    pct = 100.0 * usage_gb / capacity_gb if capacity_gb else float("nan")
-    headroom = cap_gb - usage_gb
-    verdict_word = "PASS" if headroom >= 0 else "OVER BUDGET"
-    detail = (f"{human(int(headroom * 1024**3))} under the cap" if headroom >= 0
-              else f"{human(int(-headroom * 1024**3))} over the cap")
+    target = cap - buffer
+    ok = used <= target
+    if ok:
+        detail = f"{budget_human(target - used)} under the {budget_human(target)} target"
+    else:
+        detail = f"{budget_human(used - target)} over the {budget_human(target)} target"
+        detail += (f", {budget_human(used - cap)} over the {budget_human(cap)} cap"
+                   if used > cap else f", within the {budget_human(cap)} cap")
     return (
-        "== HF pool (one cache, one cap) ==\n"
-        f"  used {human(int(usage_gb * 1024**3))} of {human(int(capacity_gb * 1024**3))} "
-        f"capacity = {pct:.1f} %\n"
-        f"  cap {fraction:.0%} of capacity = {human(int(cap_gb * 1024**3))}   "
-        f"{verdict_word} ({detail})",
-        headroom >= 0,
+        "== BeeGFS pool (one byte budget) ==\n"
+        f"  used {budget_human(used)} of a {budget_human(cap)} cap; "
+        f"target {budget_human(target)} (cap - {budget_human(buffer)} buffer)\n"
+        f"  {'PASS' if ok else 'OVER BUDGET'} ({detail})",
+        ok,
     )
 
 
 def report(trees: list[Tree], keys: dict[str, list[str]], budget_gb: float,
-           pool: tuple[float, float, float] | None = None) -> int:
+           pool: tuple[int, int, int, int | None] | None = None) -> int:
     now = dt.datetime.now()
     by_host: dict[str, list[Tree]] = {}
     for tree in trees:
@@ -342,7 +398,11 @@ def report(trees: list[Tree], keys: dict[str, list[str]], budget_gb: float,
               f"budget {budget_gb:.0f} GB of cache per node\n")
 
     if pool is not None:
-        text, pool_ok = pool_verdict(*pool)
+        used, cap, buffer, capacity = pool
+        text, pool_ok = pool_verdict(used, cap, buffer)
+        if capacity:
+            text += (f"\n  capacity {budget_human(capacity)} "
+                     f"({100.0 * used / capacity:.1f} % used)")
         print(text + "\n")
         if not trees:
             return 0 if pool_ok else 1
@@ -396,6 +456,53 @@ def report(trees: list[Tree], keys: dict[str, list[str]], budget_gb: float,
         f"before\nreclaiming: a tree touched inside {IN_USE_HOURS} h is in use by the hygiene rule."
     )
     return 0 if (pool_ok and not over_budget) else 1
+
+
+def report_json(trees: list[Tree], keys: dict[str, list[str]], budget_gb: float,
+                pool: tuple[int, int, int, int | None] | None = None) -> int:
+    """The census and the pool verdict as one JSON object; the exit code matches `report`.
+
+    `shortfall_bytes` is what the pool still has to free to reach the target (0 when it passes),
+    so a harness can gate on it without re-deriving the buffer.
+    """
+    now = dt.datetime.now()
+    rows = []
+    for tree in sorted(trees, key=lambda t: (t.host, t.path)):
+        kind, detail = verdict(tree, keys)
+        rows.append({
+            "host": tree.host,
+            "path": tree.path,
+            "family": tree.family,
+            "leaf": tree.leaf,
+            "size_bytes": tree.size,
+            "age_hours": age_hours(tree.stamp, now),
+            "verdict": kind,
+            "detail": detail,
+            "action": reclaim_note(tree, kind, now),
+        })
+    per_host: dict[str, int] = {}
+    for tree in trees:
+        per_host[tree.host] = per_host.get(tree.host, 0) + (tree.size or 0)
+    over = sorted(host for host, total in per_host.items() if total > budget_gb * 1024**3)
+    payload: dict = {"budget_gb": budget_gb, "trees": rows, "over_budget_nodes": over}
+    ok = not over
+    if pool is not None:
+        used, cap, buffer, capacity = pool
+        target = cap - buffer
+        pool_ok = used <= target
+        ok = ok and pool_ok
+        payload["pool"] = {
+            "used_bytes": used,
+            "cap_bytes": cap,
+            "buffer_bytes": buffer,
+            "target_bytes": target,
+            "capacity_bytes": capacity,
+            "shortfall_bytes": max(0, used - target),
+            "over_cap_bytes": max(0, used - cap),
+            "verdict": "PASS" if pool_ok else "OVER BUDGET",
+        }
+    print(json.dumps(payload, indent=2, sort_keys=True))
+    return 0 if ok else 1
 
 
 # ---------------------------------------------------------------------------
@@ -519,33 +626,45 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--census", action="append", type=Path, default=[], help="census receipt; repeatable")
     parser.add_argument("--budget-gb", type=float, default=2000.0, help="per-node runtime-cache budget (default 2000)")
+    parser.add_argument("--policy", type=Path, default=POLICY_FILE,
+                        help="byte-budget file (cap_bytes, buffer_bytes, mount); "
+                             f"default {POLICY_FILE.relative_to(REPO_ROOT)}")
     parser.add_argument("--pool-usage-gb", type=float, default=None,
-                        help="HF-cache size on the shared hub, for the one pool-level verdict "
-                             "(STORAGE-POLICY §The budget); needs --pool-capacity-gb")
+                        help="pool used, decimal GB; overrides `df` on the policy's mount; "
+                             "needs --pool-capacity-gb")
     parser.add_argument("--pool-capacity-gb", type=float, default=None,
-                        help="BeeGFS pool capacity; the cap is this times --pool-fraction")
-    parser.add_argument("--pool-fraction", type=float, default=POOL_CAP_FRACTION,
-                        help=f"cap as a fraction of pool capacity (default {POOL_CAP_FRACTION})")
+                        help="pool capacity, decimal GB; overrides `df` on the policy's mount; "
+                             "needs --pool-usage-gb")
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--selftest", action="store_true", help="offline self-check; no census needed")
     args = parser.parse_args(argv)
 
     if args.selftest:
         return selftest()
+    policy = load_policy(args.policy)
     pool = None
     if args.pool_usage_gb is not None or args.pool_capacity_gb is not None:
         if args.pool_usage_gb is None or args.pool_capacity_gb is None:
             parser.error("--pool-usage-gb and --pool-capacity-gb go together: a pool verdict needs "
-                         "both the usage and the capacity, and neither has a default")
-        pool = (args.pool_usage_gb, args.pool_capacity_gb, args.pool_fraction)
+                         "both the used bytes and the pool's capacity, and neither has a default")
+        pool = (int(args.pool_usage_gb * 1e9), policy["cap_bytes"], policy["buffer_bytes"],
+                int(args.pool_capacity_gb * 1e9))
+    else:
+        used, size = measure_pool(policy["mount"])
+        if used is not None:
+            pool = (used, policy["cap_bytes"], policy["buffer_bytes"], size)
     if not args.census and pool is None:
-        parser.error("give at least one --census file, the --pool-usage-gb/--pool-capacity-gb pair, "
-                     "or --selftest")
+        parser.error("give at least one --census file, a pool reading (--pool-usage-gb/"
+                     "--pool-capacity-gb or a readable policy mount), or --selftest")
 
     trees = parse_census(args.census) if args.census else []
     if args.census and not trees:
         print("no `<host>:/path` lines found in " + ", ".join(str(p) for p in args.census), file=sys.stderr)
         return 2
-    return report(trees, recipe_keys(REPO_ROOT), args.budget_gb, pool)
+    keys = recipe_keys(REPO_ROOT)
+    if args.json:
+        return report_json(trees, keys, args.budget_gb, pool)
+    return report(trees, keys, args.budget_gb, pool)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ from autofactory.escalation import clean_line
 from autofactory.pipeline import stage_run_progress
 from autofactory.pipeline.fit import HFCheckpointInfo, default_hf_inspector
 from autofactory.db import FactoryDB
+from autofactory.storage import StorageRefused
 from autofactory.models import (
     AssetAcquisitionError,
     Gate,
@@ -209,6 +210,20 @@ def _has_approved_gate(db: FactoryDB, item_id: str, gate_type: GateType) -> bool
     return len(gates) > 0
 
 
+def _storage_refused_result(
+    db: FactoryDB, item: Item, exc: StorageRefused
+) -> PreProdStageResult:
+    """A pool refusal is a clean stage failure, never a crash or an open gate."""
+    return PreProdStageResult(
+        ok=False,
+        item=db.get_item(item.id) or item,
+        error=f"storage-refused: {exc.reason}",
+        detail=redact_secrets(exc.detail or str(exc)),
+        exec_status="storage_refused",
+        error_class="StorageRefused",
+    )
+
+
 def run_preprod_stage(
     db: FactoryDB,
     omp: OmpRunner,
@@ -222,6 +237,7 @@ def run_preprod_stage(
     sparkrun_home: Path | None = None,
     asset_checker: Callable[[Item], AssetCheckResult] | None = None,
     asset_acquirer: Callable[[Item, AssetCheckResult], None] | None = None,
+    storage_admitter: Callable[[Item, AssetCheckResult], Any] | None = None,
     hf_inspector: Callable[[str, str], HFCheckpointInfo] = default_hf_inspector,
     max_retries: int = 3,
     push_branch: bool = False,
@@ -274,6 +290,14 @@ def run_preprod_stage(
         item = db.update_item(
             item.id, expected_version=item.version, actor=actor, **pair_updates
         )
+
+    # 1b. The pool budget: reserve the bytes before a download gate opens, so a
+    # refused pool never leaves an approved acquisition with nowhere to land.
+    if asset_info.needs_download and storage_admitter is not None:
+        try:
+            storage_admitter(item, asset_info)
+        except StorageRefused as exc:
+            return _storage_refused_result(db, item, exc)
 
     if (asset_info.needs_download or asset_info.needs_container_build) and not _has_approved_gate(
         db, item.id, GateType.ASSET_ACQUISITION
@@ -332,6 +356,8 @@ def run_preprod_stage(
     if (asset_info.needs_download or asset_info.needs_container_build) and asset_acquirer is not None:
         try:
             asset_acquirer(item, asset_info)
+        except StorageRefused as exc:
+            return _storage_refused_result(db, item, exc)
         except AssetAcquisitionError as exc:
             verdict = classify_download_failure(
                 type(exc).__name__,

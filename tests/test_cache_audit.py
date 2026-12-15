@@ -25,9 +25,12 @@ to agree with them.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import importlib.util
+import io
+import json
 import re
 import sys
 import tempfile
@@ -37,6 +40,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOL = REPO_ROOT / "tools" / "cache-audit.py"
 POLICY = REPO_ROOT / "mad-science" / "STORAGE-POLICY.md"
+BUDGET = REPO_ROOT / "storage-budget.json"
 POLICY_INDEX = REPO_ROOT / "mad-science" / "README.md"
 
 FAMILY_DIR = "/<home-dir>/.cache/sparkrun/runtime-cache/sglang"
@@ -336,32 +340,46 @@ class PolicyCrossReference(unittest.TestCase):
 
 
 class PoolBudget(unittest.TestCase):
-    """The HF cache is one pool, so its verdict is one line and one exit code.
+    """The HF cache is one pool, so its verdict is one byte budget and one exit code.
 
-    STORAGE-POLICY §"The budget" restates the rule at pool level (2026-11-09,
-    QUESTIONS.md #75): all six nodes report the same usage through the shared hub,
-    so the per-node `--budget-gb` rule cannot answer it at all.
+    The cap is 20.0e12 bytes with a 1.0e12-byte buffer (repo-root `storage-budget.json`), so the
+    enforced target is 19.0e12; the per-node `--budget-gb` rule cannot answer the pool at all.
     """
 
-    #: The pool's own numbers as the 2026-11-10 receipt read them.
-    CAPACITY_GB = 24786.0
+    CAP = 20_000_000_000_000
+    BUFFER = 1_000_000_000_000
+    TARGET = CAP - BUFFER
 
-    def test_a_pool_under_the_cap_passes(self):
-        text, ok = audit.pool_verdict(13400.0, self.CAPACITY_GB)
+    def test_a_pool_at_the_target_passes(self):
+        text, ok = audit.pool_verdict(self.TARGET, self.CAP, self.BUFFER)
         self.assertTrue(ok)
         self.assertIn("PASS", text)
-        self.assertIn("under the cap", text)
-        self.assertIn("cap 90% of capacity", text)
+        self.assertIn("under the 19.000 TB target", text)
 
-    def test_a_pool_over_the_cap_fails(self):
-        text, ok = audit.pool_verdict(self.CAPACITY_GB * 0.95, self.CAPACITY_GB)
+    def test_a_pool_over_the_target_fails(self):
+        text, ok = audit.pool_verdict(self.TARGET + 1, self.CAP, self.BUFFER)
         self.assertFalse(ok)
         self.assertIn("OVER BUDGET", text)
-        self.assertIn("over the cap", text)
+        self.assertIn("over the 19.000 TB target", text)
 
-    def test_the_cap_is_a_fraction_of_capacity_not_a_node_budget(self):
-        # 90 % of 24786 GB, not the per-node 2000 GB runtime-cache budget.
-        self.assertAlmostEqual(self.CAPACITY_GB * audit.POOL_CAP_FRACTION, 22307.4, places=1)
+    def test_the_2026_12_14_measurement_names_both_overshoots(self):
+        # 22.024e12 used against the 20.0e12 cap: 3.024 TB over the target, 2.024 TB over the cap.
+        text, ok = audit.pool_verdict(22_024_103_731_200, self.CAP, self.BUFFER)
+        self.assertFalse(ok)
+        self.assertIn("3.024 TB over the 19.000 TB target", text)
+        self.assertIn("2.024 TB over the 20.000 TB cap", text)
+
+    def test_the_policy_file_is_the_budget(self):
+        policy = audit.load_policy(BUDGET)
+        self.assertEqual(policy["cap_bytes"], self.CAP)
+        self.assertEqual(policy["buffer_bytes"], self.BUFFER)
+        self.assertEqual(policy["mount"], "/mnt/beegfs")
+
+    def test_a_missing_policy_falls_back_to_the_files_own_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = audit.load_policy(Path(tmp) / "absent.json")
+        self.assertEqual(policy["cap_bytes"], self.CAP)
+        self.assertEqual(policy["buffer_bytes"], self.BUFFER)
 
     def test_the_pool_pair_is_required_together(self):
         for argv in (["--pool-usage-gb", "100"], ["--pool-capacity-gb", "200"]):
@@ -370,11 +388,30 @@ class PoolBudget(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 2, argv)
 
     def test_pool_mode_alone_needs_no_census(self):
-        self.assertEqual(audit.main(["--pool-usage-gb", "13400",
-                                     "--pool-capacity-gb", str(self.CAPACITY_GB)]), 0)
-        self.assertEqual(audit.main(["--pool-usage-gb", "24000",
-                                     "--pool-capacity-gb", str(self.CAPACITY_GB)]), 1)
+        self.assertEqual(audit.main(["--pool-usage-gb", "18000",
+                                     "--pool-capacity-gb", "24191"]), 0)
+        self.assertEqual(audit.main(["--pool-usage-gb", "22024",
+                                     "--pool-capacity-gb", "24191"]), 1)
 
+    def test_json_reports_the_shortfall_a_harness_gates_on(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = audit.main(["--pool-usage-gb", "22024", "--pool-capacity-gb", "24191", "--json"])
+        payload = json.loads(out.getvalue())
+        self.assertEqual(rc, 1)
+        self.assertEqual(payload["pool"]["verdict"], "OVER BUDGET")
+        self.assertEqual(payload["pool"]["used_bytes"], 22_024_000_000_000)
+        self.assertEqual(payload["pool"]["target_bytes"], self.TARGET)
+        self.assertEqual(payload["pool"]["shortfall_bytes"], 3_024_000_000_000)
+
+    def test_json_under_the_target_has_zero_shortfall(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = audit.main(["--pool-usage-gb", "18000", "--pool-capacity-gb", "24191", "--json"])
+        payload = json.loads(out.getvalue())
+        self.assertEqual(rc, 0)
+        self.assertEqual(payload["pool"]["verdict"], "PASS")
+        self.assertEqual(payload["pool"]["shortfall_bytes"], 0)
 
 if __name__ == "__main__":
     unittest.main()

@@ -56,6 +56,9 @@ class HFCheckpointInfo:
     detail: str = ""
     requires_remote_code: bool = False
     tool_call_parser: str = ""
+    # The Hub's whole-repo ``usedStorage``; the fallback size when the
+    # safetensors index is absent (8,832,598,582 bytes on a live repo).
+    used_storage_bytes: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -65,6 +68,7 @@ class HFCheckpointInfo:
             "total_size_gib": round(self.total_size_bytes / (1024**3), 2)
             if self.total_size_bytes is not None
             else None,
+            "used_storage_bytes": self.used_storage_bytes,
             "gated": self.gated,
             "license_name": self.license_name,
             "license_status": self.license_status.value,
@@ -220,6 +224,12 @@ def default_hf_inspector(model_repo: str, revision: str = "") -> HFCheckpointInf
     )
 
     total_bytes: int | None = None
+    used_storage = meta.get("usedStorage")
+    used_storage_bytes = (
+        int(used_storage)
+        if isinstance(used_storage, int) and not isinstance(used_storage, bool) and used_storage > 0
+        else None
+    )
     st = meta.get("safetensors")
     if isinstance(st, dict) and isinstance(st.get("total"), int):
         # Some HF responses carry safetensors.total parameter count; prefer index metadata.total_size.
@@ -245,6 +255,7 @@ def default_hf_inspector(model_repo: str, revision: str = "") -> HFCheckpointInf
         architectures=archs,
         requires_remote_code=requires_remote_code,
         tool_call_parser=tool_call_parser,
+        used_storage_bytes=used_storage_bytes,
     )
 
 

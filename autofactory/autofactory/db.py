@@ -78,6 +78,7 @@ from .models import (
     ScheduledTask,
     Stage,
     StageRun,
+    StorageEntry,
     Track,
     TROUBLESHOOTING_ENTRY_STATUSES,
     TROUBLESHOOTING_EXIT_STATUSES,
@@ -661,6 +662,25 @@ CREATE TABLE IF NOT EXISTS reclaims (
 );
 
 CREATE INDEX IF NOT EXISTS idx_reclaims_state ON reclaims(reclaim_state, ship_at);
+
+-- The pool ledger: one append-only row per admitted checkpoint (kind='admit')
+-- and per measured free (kind='free'). A free row grants credit only until an
+-- admit stamps its paired_id; the unique triple makes a replay write nothing.
+CREATE TABLE IF NOT EXISTS storage_ledger (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  created_at TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('admit','free')),
+  bytes INTEGER NOT NULL CHECK(bytes >= 0),
+  models INTEGER NOT NULL DEFAULT 0 CHECK(models >= 0),
+  subject TEXT NOT NULL CHECK(length(trim(subject)) > 0),
+  item_id TEXT NOT NULL DEFAULT '',
+  paired_id TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  receipt TEXT NOT NULL CHECK(length(trim(receipt)) > 0),
+  UNIQUE (kind, subject, receipt)
+);
+
+CREATE INDEX IF NOT EXISTS idx_storage_ledger_paired ON storage_ledger(kind, paired_id);
 
 CREATE TABLE IF NOT EXISTS lanes (
   name TEXT PRIMARY KEY CHECK(length(trim(name)) > 0),
@@ -1279,6 +1299,21 @@ def _row_to_watch_finding(row: sqlite3.Row) -> WatchFinding:
         action=row["action"],
         action_at=row["action_at"],
         agent_run_id=row["agent_run_id"],
+    )
+
+
+def _row_to_storage_entry(row: sqlite3.Row) -> StorageEntry:
+    return StorageEntry(
+        id=row["id"],
+        created_at=row["created_at"],
+        kind=row["kind"],
+        bytes=int(row["bytes"]),
+        models=int(row["models"]),
+        subject=row["subject"],
+        item_id=row["item_id"],
+        paired_id=row["paired_id"],
+        note=row["note"],
+        receipt=row["receipt"],
     )
 
 
@@ -3831,6 +3866,185 @@ class FactoryDB:
                 "SELECT * FROM watch_findings WHERE key = ?", (str(key),)
             ).fetchone()
         return _row_to_watch_finding(row)
+
+    # ------------------------------------------------------------------
+    # Storage ledger: append-only admissions and measured frees
+    # ------------------------------------------------------------------
+
+    def append_storage_entry(
+        self,
+        *,
+        kind: str,
+        bytes: int,
+        subject: str,
+        receipt: str,
+        models: int = 0,
+        item_id: str = "",
+        paired_id: str = "",
+        note: str = "",
+        actor: str = "storage",
+        now_iso: str | None = None,
+    ) -> StorageEntry:
+        """One ledger row; a replay of ``(kind, subject, receipt)`` returns the first."""
+        if kind not in {"admit", "free"}:
+            raise ValueError(f"unknown storage ledger kind: {kind!r}")
+        clean_subject = str(subject).strip()
+        clean_receipt = str(receipt).strip()
+        if not clean_subject or not clean_receipt:
+            raise ValueError("a storage ledger row needs a subject and a receipt")
+        amount = int(bytes)
+        count = int(models)
+        if amount < 0 or count < 0:
+            raise ValueError("storage ledger bytes and models must be non-negative")
+        now = now_iso or utc_now_iso()
+        with self.transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM storage_ledger WHERE kind = ? AND subject = ? AND receipt = ?",
+                (kind, clean_subject, clean_receipt),
+            ).fetchone()
+            if existing is not None:
+                return _row_to_storage_entry(existing)
+            entry_id = _new_id("storage")
+            conn.execute(
+                "INSERT INTO storage_ledger (id, created_at, kind, bytes, models, subject, "
+                "item_id, paired_id, note, receipt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    entry_id,
+                    now,
+                    kind,
+                    amount,
+                    count,
+                    clean_subject,
+                    str(item_id or ""),
+                    str(paired_id or ""),
+                    str(note or ""),
+                    clean_receipt,
+                ),
+            )
+            self._insert_event(
+                conn,
+                "storage",
+                entry_id,
+                f"storage.{kind}",
+                actor,
+                {
+                    "bytes": amount,
+                    "models": count,
+                    "subject": clean_subject,
+                    "item_id": str(item_id or ""),
+                    "receipt": clean_receipt,
+                },
+            )
+            row = conn.execute(
+                "SELECT * FROM storage_ledger WHERE id = ?", (entry_id,)
+            ).fetchone()
+        return _row_to_storage_entry(row)
+
+    def get_storage_entry(
+        self, *, kind: str, subject: str, receipt: str
+    ) -> StorageEntry | None:
+        row = self._conn().execute(
+            "SELECT * FROM storage_ledger WHERE kind = ? AND subject = ? AND receipt = ?",
+            (str(kind), str(subject).strip(), str(receipt).strip()),
+        ).fetchone()
+        return None if row is None else _row_to_storage_entry(row)
+
+    def list_storage_entries(
+        self, *, kind: str | None = None, limit: int | None = 20
+    ) -> list[StorageEntry]:
+        sql = "SELECT * FROM storage_ledger"
+        params: list[Any] = []
+        if kind is not None:
+            sql += " WHERE kind = ?"
+            params.append(str(kind))
+        sql += " ORDER BY created_at DESC, rowid DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(max(0, int(limit)))
+        rows = self._conn().execute(sql, params).fetchall()
+        return [_row_to_storage_entry(row) for row in rows]
+
+    def unpaired_freed(self) -> dict[str, int]:
+        """The free rows no admit has consumed: the only credit an admit may pair."""
+        row = self._conn().execute(
+            "SELECT COUNT(*) AS rows, COALESCE(SUM(bytes), 0) AS bytes, "
+            "COALESCE(SUM(models), 0) AS models FROM storage_ledger "
+            "WHERE kind = 'free' AND paired_id = ''"
+        ).fetchone()
+        return {
+            "rows": int(row["rows"]),
+            "bytes": int(row["bytes"]),
+            "models": int(row["models"]),
+        }
+
+    def consume_credit(self, admit_id: str, *, bytes: int, models: int = 0) -> list[str]:
+        """Stamp whole unpaired free rows oldest-first until both sums cover the admit."""
+        need_bytes = max(0, int(bytes))
+        need_models = max(0, int(models))
+        with self.transaction() as conn:
+            admit = conn.execute(
+                "SELECT kind FROM storage_ledger WHERE id = ?", (str(admit_id),)
+            ).fetchone()
+            if admit is None or str(admit["kind"]) != "admit":
+                raise NotFoundError(f"storage admit row not found: {admit_id!r}")
+            rows = conn.execute(
+                "SELECT id, bytes, models FROM storage_ledger WHERE kind = 'free' "
+                "AND paired_id = '' ORDER BY created_at, rowid"
+            ).fetchall()
+            chosen: list[sqlite3.Row] = []
+            got_bytes = got_models = 0
+            for row in rows:
+                if got_bytes >= need_bytes and got_models >= need_models:
+                    break
+                amount = int(row["bytes"])
+                count = int(row["models"])
+                if amount == 0 and count == 0:
+                    continue
+                chosen.append(row)
+                got_bytes += amount
+                got_models += count
+            if got_bytes < need_bytes or got_models < need_models:
+                raise ValueError(
+                    f"unpaired free credit covers {got_bytes} bytes / {got_models} models, "
+                    f"not {need_bytes} / {need_models}"
+                )
+            for row in chosen:
+                conn.execute(
+                    "UPDATE storage_ledger SET paired_id = ? WHERE id = ?",
+                    (str(admit_id), str(row["id"])),
+                )
+            return [str(row["id"]) for row in chosen]
+
+    def storage_models_present(self, subject: str) -> bool:
+        """True when the ledger's net model count says the repo is in the cache."""
+        row = self._conn().execute(
+            "SELECT COALESCE(SUM(CASE kind WHEN 'admit' THEN models ELSE -models END), 0) "
+            "AS net FROM storage_ledger WHERE subject = ?",
+            (str(subject).strip(),),
+        ).fetchone()
+        return int(row["net"]) > 0
+
+    def storage_preauthorized_used(self, subject: str) -> bool:
+        row = self._conn().execute(
+            "SELECT 1 FROM storage_ledger WHERE kind = 'admit' AND subject = ? "
+            "AND note = 'preauthorized' LIMIT 1",
+            (str(subject).strip(),),
+        ).fetchone()
+        return row is not None
+
+    def storage_summary(self) -> dict[str, int]:
+        row = self._conn().execute(
+            "SELECT "
+            "COALESCE(SUM(CASE WHEN kind = 'admit' THEN 1 ELSE 0 END), 0) AS admit_rows, "
+            "COALESCE(SUM(CASE WHEN kind = 'free' THEN 1 ELSE 0 END), 0) AS free_rows, "
+            "COALESCE(SUM(CASE WHEN kind = 'admit' THEN bytes ELSE 0 END), 0) AS admitted_bytes, "
+            "COALESCE(SUM(CASE WHEN kind = 'free' THEN bytes ELSE 0 END), 0) AS freed_bytes, "
+            "COALESCE(SUM(CASE WHEN kind = 'free' AND paired_id = '' THEN bytes ELSE 0 END), 0) "
+            "AS unpaired_bytes, "
+            "COALESCE(SUM(CASE WHEN kind = 'free' AND paired_id = '' THEN models ELSE 0 END), 0) "
+            "AS unpaired_models FROM storage_ledger"
+        ).fetchone()
+        return {key: int(row[key]) for key in row.keys()}
 
     def gate_pass_cached(
         self, tree_sha: str, base_sha: str, gate_version: str

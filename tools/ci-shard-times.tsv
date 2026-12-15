@@ -155,6 +155,7 @@ ms	tests	kind	unit
 8598	5	class	tests.test_run_arm_tool.OverrideEvidence
 199	3	class	tests.test_run_arm_tool.PlacementRefusalAndContainerBinding
 1288	19	class	tests.test_run_arm_tool.PoolGate
+450	5	class	tests.test_run_arm_tool.StorageCap
 118	3	class	tests.test_run_arm_tool.PoolingReceipt
 91	3	class	tests.test_run_arm_tool.PoolingReceiptNegativeControls
 10722	9	class	tests.test_run_arm_tool.ReadinessCeiling
@@ -333,6 +334,7 @@ ms	tests	kind	unit
 895	21	module	tests.test_spend
 1103	5	module	tests.test_ssh
 668	34	module	tests.test_stall
+1563	29	module	tests.test_storage
 1209	10	module	tests.test_supersede_ship
 80	8	module	tests.test_support_context
 8589	82	module	tests.test_support_pipeline

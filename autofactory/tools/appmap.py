@@ -46,7 +46,7 @@ CLI_READS = {
     "gates list", "gates show", "autonomy show", "spend show",
     "fleet status", "fleet gap list", "receipts list", "receipts show",
     "receipts logs", "pr status", "gc status", "export", "queue list",
-    "queue show", "retire list",
+    "queue show", "retire list", "storage status", "storage ledger",
 }
 
 # urlconf route name -> what the page shows (pages only; actions are "write").
@@ -55,6 +55,7 @@ PAGE_SHOWS = {
     "activity": "Recent operator/daemon activity feed",
     "gates": "Approval inbox: owner and delegated gates by bucket",
     "budget": "Spend windows, limits and per-item allowance defaults",
+    "storage": "Pool cap, ledger, per-node floors and the warden's findings",
     "daily": "One UTC day: money, ships, re-pins, failures, gates, boots",
     "roles": "Per-worker model slots and the effective slot list",
     "support": "Technical support queue and its episodes",
@@ -152,6 +153,11 @@ TASK_INFO = {
         "yes",
     ),
     "spend-rollups": ("spend.rollup_tick: refresh open and missing closed spend buckets", "no", "no"),
+    "storage-warden": (
+        "storage.warden: df usage, head sentinel, per-node floors, README drift",
+        "no",
+        "yes",
+    ),
     "self-deploy": ("selfdeploy.run_self_deploy: deploy while the queue is paused", "no", "no"),
 }
 
@@ -184,6 +190,10 @@ TABLE_INFO = {
     "scheduled_tasks": ("In-daemon periodic work rows", "scheduled.py"),
     "watch_findings": ("Persisted watch findings", "watch/"),
     "reclaims": ("Pins a shipped re-pin superseded", "reclaim.py"),
+    "storage_ledger": (
+        "Append-only pool admissions and measured frees, paired oldest-first",
+        "db.py, storage.py",
+    ),
     "resume_intents": ("One-time human resume tokens", "db.py, scheduler.py"),
     "operator_tokens": ("One-time operator-intent tokens for lease priority", "db.py, api.py"),
     "item_deferrals": ("Repeated-dispatch dedupe counters", "db.py"),
