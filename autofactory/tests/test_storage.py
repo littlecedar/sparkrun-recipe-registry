@@ -144,6 +144,11 @@ class StorageCase(unittest.TestCase):
     def _finding(self, key: str):
         return self.db.get_watch_finding(key)
 
+    def _track(self) -> None:
+        """Put the temp root under git so `git grep` sees its files, as the head's clone does."""
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+
 
 class PolicyTests(StorageCase):
     def test_the_file_supplies_every_key(self) -> None:
@@ -443,15 +448,23 @@ class WardenTests(StorageCase):
         (recipes / "tracked.yaml").write_text(
             "container: ghcr.io/littlecedar/tracked:1@sha256:aaa\n", encoding="utf-8"
         )
+        self._track()
         report = self._warden()
         node = next(row for row in report["nodes"] if row["node_id"] == "node-33")
         self.assertTrue(node["below_floor"])
         finding = self._finding("storage:node-floor:node-33")
         self.assertEqual(finding.state, "open")
-        classes = {entry["ref"]: entry["class"] for entry in finding.evidence["images"]}
-        self.assertEqual(classes["ghcr.io/littlecedar/tracked:1"], "tracked")
-        self.assertEqual(classes["ghcr.io/other/unref:2"], "unreferenced")
-        self.assertEqual(classes["local/build:3"], "no digest")
+        images = {entry["ref"]: entry for entry in finding.evidence["images"]}
+        self.assertEqual(images["ghcr.io/littlecedar/tracked:1"]["class"], "tracked")
+        self.assertEqual(
+            images["ghcr.io/littlecedar/tracked:1"]["evidence"],
+            "recipes/lane/tracked.yaml:1",
+        )
+        self.assertEqual(images["ghcr.io/other/unref:2"]["class"], "unreferenced")
+        self.assertEqual(
+            images["ghcr.io/other/unref:2"]["evidence"], storage.NO_REFERENCE
+        )
+        self.assertEqual(images["local/build:3"]["class"], "no digest")
         self.assertEqual(finding.evidence["unreferenced_gb"], 20.0)
         self.assertEqual(finding.evidence["unattributed_gb"], 4.0)
         self.assertIn("ghcr.io/other/unref:2", finding.evidence["freeing"])
@@ -459,6 +472,36 @@ class WardenTests(StorageCase):
         self.transport.node_free["node-33"] = 200_000_000_000
         self._warden()
         self.assertEqual(self._finding("storage:node-floor:node-33").state, "closed")
+
+    def test_a_prose_citation_in_the_tracked_tree_marks_an_image_tracked(self) -> None:
+        """A README's `repo:tag` protects an image as a `container:` pin does (AGENTS.md)."""
+        self.transport.used = 18_500_000_000_000
+        self.transport.node_free["node-33"] = 34_000_000_000
+        self.transport.images["node-33"] = [
+            'ghcr.io/littlecedar/prose:1|sha256:4|10GB|'
+            '["ghcr.io/littlecedar/prose:1@sha256:ccc"]',
+            'ghcr.io/littlecedar/gone:1|sha256:5|5GB|'
+            '["ghcr.io/littlecedar/gone:1@sha256:ddd"]',
+        ]
+        tools = self.root / "tools"
+        tools.mkdir()
+        (tools / "README.md").write_text(
+            "Pull `ghcr.io/littlecedar/prose:1` before the run.\n", encoding="utf-8"
+        )
+        self._track()
+        self._warden()
+        images = {
+            entry["ref"]: entry
+            for entry in self._finding("storage:node-floor:node-33").evidence["images"]
+        }
+        self.assertEqual(images["ghcr.io/littlecedar/prose:1"]["class"], "tracked")
+        self.assertEqual(
+            images["ghcr.io/littlecedar/prose:1"]["evidence"], "tools/README.md:1"
+        )
+        self.assertEqual(images["ghcr.io/littlecedar/gone:1"]["class"], "unreferenced")
+        self.assertEqual(
+            images["ghcr.io/littlecedar/gone:1"]["evidence"], storage.NO_REFERENCE
+        )
 
     def test_readme_drift_fires_only_on_a_table_row(self) -> None:
         self.transport.used = 18_500_000_000_000

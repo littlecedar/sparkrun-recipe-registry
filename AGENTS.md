@@ -639,7 +639,7 @@ observations are still true of the head, which every concurrent session shares.
 
 **An image is protected by any tree reference, and the allowlist is rebuilt per host.** An image stays if
 its `RepoDigest` — or its `repo:tag` — appears anywhere in `recipes/`, `attic/`, `mods/`, `tools/`,
-`benchmarks/`, `plugins/` or `mad-science/`, **including `container:` pins inside a recipe's `defaults:`
+`benchmarks/`, `plugins/`, `mad-science/` or `tests/`, **including `container:` pins inside a recipe's `defaults:`
 block, not only an `image:` in prose**; regenerate that list with `git grep` against the current tree on
 every host that prunes, and never carry one host's list to another. Measured 2026-10-22: the head
 clean-up deleted `vllm/vllm-openai:v0.32.0@sha256:befccf0e…` (image `4ceb6c60eed2`) as unattributed
