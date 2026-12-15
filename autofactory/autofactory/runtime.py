@@ -3724,6 +3724,10 @@ class FactoryRuntime:
                 ItemStatus.TROUBLESHOOTING,
             ):
                 continue
+            if run.stage in HOLDING_STAGES or run.stage is Stage.DISCOVERY:
+                # A Discovery review runs while its card stays queued: the item's
+                # status is not evidence the run died. Its claim TTL frees it.
+                continue
             detail = (
                 f"item left {current.status.value if current else 'missing'} while "
                 "this run was open"

@@ -379,6 +379,57 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.db.get_stage_run("run-dead").status, "running")
         self.assertEqual(self.db.get_item(self.item.id).status, ItemStatus.RUNNING)
 
+    def test_a_live_discovery_review_run_is_left_open(self) -> None:
+        card = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="card under review",
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.create_stage_run(
+            item_id=card.id,
+            stage=Stage.INTAKE_NEW,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            run_id="run-review",
+        )
+        legacy = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="pre-migration review",
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_REPIN,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.create_stage_run(
+            item_id=legacy.id,
+            stage=Stage.DISCOVERY,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            run_id="run-legacy",
+        )
+        left = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="left running",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.create_stage_run(
+            item_id=left.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            run_id="run-left",
+        )
+        self.rt.supervise_stalls(now=time.time() + 120.0)
+        # A review runs while its card stays queued; only a dispatching stage's
+        # open run is a phantom.
+        self.assertEqual(self.db.get_stage_run("run-review").status, "running")
+        self.assertEqual(self.db.get_stage_run("run-legacy").status, "running")
+        closed = self.db.get_stage_run("run-left")
+        self.assertEqual(closed.status, "interrupted")
+        self.assertEqual(closed.error_class, "item_left_running")
+
     def test_second_stall_escalates_instead_of_retrying_forever(self) -> None:
         self.db.append_event("item", self.item.id, "factory.stall", payload={"attempt": 1})
         self.db.append_event("item", self.item.id, "factory.stall", payload={"attempt": 2})
