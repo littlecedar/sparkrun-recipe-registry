@@ -37,7 +37,7 @@ from autofactory.models import (
     Stage,
     Track,
 )
-from autofactory.roles import RolesStore
+from autofactory.roles import ROLE_STAGES, ROLE_TRACKS, RolesStore
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from autofactory.stagepolicy import StagePolicyStore
 from tests.support import FactoryTestServer
@@ -149,6 +149,12 @@ class TuiHelperTests(unittest.TestCase):
         changes = cap_changes(report, before, after)
         self.assertEqual(changes, ["Overall: 4 → 6"])
         self.assertEqual(cap_changes(report, before, before), [])
+
+
+# One dropdown per setting the roles registry defines: the global default, one
+# stream default per track, and one per stage. Derived, never pinned, so a new
+# stage cannot silently stop the screen from mounting it.
+ROLE_SELECTS = 1 + len(ROLE_TRACKS) + len(ROLE_STAGES)
 
 
 @unittest.skipUnless(HAVE_TEXTUAL, "install autofactory[tui]")
@@ -413,7 +419,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             ) as request:
                 await pilot.press("m")
                 await self.wait_for(pilot, lambda: isinstance(app.screen, RolesScreen))
-                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == 17)
+                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == ROLE_SELECTS)
                 screen = app.screen
                 authoring = screen.query_one("#role-stage-authoring", Select)
                 prompts = [prompt for prompt, _value in authoring._options]
@@ -455,7 +461,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             ) as request:
                 await pilot.press("m")
                 await self.wait_for(pilot, lambda: isinstance(app.screen, RolesScreen))
-                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == 17)
+                await self.wait_for(pilot, lambda: len(app.screen.query(Select)) == ROLE_SELECTS)
                 await pilot.press("ctrl+r")
                 await self.wait_for(
                     pilot,
