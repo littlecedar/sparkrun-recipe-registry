@@ -144,6 +144,24 @@ CLASSES: tuple[FailureClass, ...] = (
         ),
         "Retry with a narrower plan, park, or retire; the episode bound is spent.",
     ),
+    FailureClass(
+        "storage_pool",
+        (
+            r"storage-refused",
+            r"over-budget",
+            r"unpaired-bytes",
+            r"unpaired-models",
+            r"size-unknown",
+            r"unmeasurable",
+            r"policy-invalid",
+            r"storage-blocked",
+        ),
+        "Free pool bytes before retrying: `autofactory storage status` shows the "
+        "pool, the sentinel and the node floors, and the retirement batch records "
+        "each removal (`autofactory storage free --receipt retire:<arm>@<sha>`); "
+        "if the pool must grow, raise the cap deliberately in storage-budget.json. "
+        "This is an environment condition, never a code repair.",
+    ),
 )
 
 _COMPILED: dict[str, tuple[re.Pattern[str], ...]] = {

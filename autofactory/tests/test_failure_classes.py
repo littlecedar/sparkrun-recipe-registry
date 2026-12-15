@@ -20,6 +20,7 @@ class ClassifyTests(unittest.TestCase):
             "probe_in_attention_path": "probe in attention path instrumentation",
             "dependency_version": "dependency version conflict in the lock file",
             "loop_bound": "support episode bound reached",
+            "storage_pool": "storage-refused: over-budget",
         }
         for name, text in cases.items():
             with self.subTest(name=name):
@@ -56,6 +57,46 @@ class ClassifyTests(unittest.TestCase):
         self.assertTrue(stale.clear_merge_fix_head)
         sqlite = failure_classes.by_name("sqlite_write_lock")
         self.assertEqual(sqlite.backoff_s, 120.0)
+
+
+class StoragePoolClassTests(unittest.TestCase):
+    """A pool refusal is a known environment class, never an unknown resolver case."""
+
+    REASONS = (
+        "storage-refused",
+        "over-budget",
+        "unpaired-bytes",
+        "unpaired-models",
+        "size-unknown",
+        "unmeasurable",
+        "policy-invalid",
+        "storage-blocked",
+    )
+
+    def test_every_pool_reason_classifies_as_storage_pool(self) -> None:
+        for reason in self.REASONS:
+            with self.subTest(reason=reason):
+                cls = failure_classes.classify(f"storage-refused: {reason}")
+                self.assertIsNotNone(cls)
+                self.assertEqual(cls.name, "storage_pool")
+
+    def test_the_preprod_error_string_matches(self) -> None:
+        # The exact string PreProdStageResult.error carries for an over-budget refusal.
+        cls = failure_classes.classify("storage-refused: over-budget")
+        self.assertIsNotNone(cls)
+        self.assertEqual(cls.name, "storage_pool")
+
+    def test_the_class_carries_no_code_repair_or_escalation(self) -> None:
+        cls = failure_classes.by_name("storage_pool")
+        self.assertIsNotNone(cls)
+        self.assertFalse(cls.reset_workspace)
+        self.assertFalse(cls.clear_merge_fix_head)
+        self.assertEqual(cls.backoff_s, 0.0)
+        self.assertIn("autofactory storage status", cls.instruction)
+        self.assertIn("storage-budget.json", cls.instruction)
+
+    def test_an_unrelated_unknown_string_still_returns_none(self) -> None:
+        self.assertIsNone(failure_classes.classify("the widget turned blue"))
 
 
 class OwnerStoryTests(unittest.TestCase):
