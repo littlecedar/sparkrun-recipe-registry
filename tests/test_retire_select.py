@@ -523,7 +523,7 @@ class BackfillTests(Fixture):
         completed.mkdir(parents=True)
         (completed / "house.json").write_text('{"status": "completed"}', encoding="utf-8")
         (completed / "pool-preflight.txt").write_text(
-            "10.0.4.31 ts=2026-12-01T00:00:00Z role=client DF=16T/23T status=pool-ready\n",
+            "198.51.100.31 ts=2026-12-01T00:00:00Z role=client DF=16T/23T status=pool-ready\n",
             encoding="utf-8",
         )
         failed = self.benchmarks / "boot-20261202" / "arm-b"
