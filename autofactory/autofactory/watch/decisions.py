@@ -75,8 +75,8 @@ def apply_decision(
                 f"allowed {list(allowed_repairs(finding.detector, finding.state)) or 'none'}"
             ),
         )
-    if action == "fail_dead_run":
-        # Only the dead-run repair stops a boot, so only it takes the transport.
+    if action in {"fail_dead_run", "fail_fatal_run"}:
+        # Only the run-failing repairs stop a boot, so only they take the transport.
         return _REPAIR_FUNCS[action](db, finding, snapshot, transport=transport)
     return _REPAIR_FUNCS[action](db, finding, snapshot)
 

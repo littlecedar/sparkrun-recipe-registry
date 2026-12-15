@@ -194,6 +194,65 @@ def _stop_dead_boot(lease: dict[str, Any], transport: Any) -> tuple[bool, str, s
     return True, task_id, "; ".join(errors)
 
 
+def _stop_run_boot(
+    db: Any, snapshot: dict[str, Any], run_id: str, *, transport: Any, why: str
+) -> dict[str, Any]:
+    """Stop a failed run's recorded boot; release its lease only when provably gone.
+
+    ``why`` names the failure in the release reason.  A stop that cannot be
+    verified keeps the lease for the orphan-lease repair and its failure rides
+    the returned teardown record.
+    """
+    lease = _run_lease(snapshot, run_id)
+    if lease is None:
+        return {}
+    lease_id = str(lease.get("id") or "")
+    clean, task_id, stop_detail = _stop_dead_boot(lease, transport)
+    teardown: dict[str, Any] = {
+        "clean": clean,
+        "task_id": task_id,
+        "lease_id": lease_id,
+        "detail": stop_detail,
+    }
+    if clean:
+        try:
+            db.release_lease(
+                lease_id,
+                actor="watch",
+                reason=(
+                    f"watch: {why} {run_id} stopped its boot "
+                    f"({task_id or 'recorded recipe label'})"
+                ),
+            )
+        except ConflictError:
+            pass  # a concurrent pass released it; the stop proved the boot gone
+        except Exception as exc:  # noqa: BLE001 - the run still fails; the lease waits
+            teardown["clean"] = False
+            teardown["detail"] = "; ".join(
+                part
+                for part in (stop_detail, f"release: {type(exc).__name__}: {exc}")
+                if part
+            )
+    if not teardown["clean"]:
+        teardown["left_to"] = "orphan_lease"
+    return teardown
+
+
+def _teardown_note(teardown: dict[str, Any]) -> str:
+    """The failed-run detail's sentence for a stopped or left-behind boot."""
+    if not teardown:
+        return ""
+    if teardown["clean"]:
+        return (
+            f"; boot {teardown['task_id'] or 'unrecorded'} stopped and "
+            f"lease {teardown['lease_id']} released"
+        )
+    return (
+        f"; boot not stopped ({teardown['detail']}); "
+        f"lease {teardown['lease_id']} left to the orphan-lease repair"
+    )
+
+
 def fail_dead_run(
     db: Any, finding: Finding, snapshot: dict[str, Any], *, transport: Any = None
 ) -> RepairResult:
@@ -224,38 +283,7 @@ def fail_dead_run(
     oom = str(finding.evidence.get("oom_verdict") or "")
     if oom and oom != "unknown":
         reason = f"oom_verdict={oom}: {reason}"[:300]
-    teardown: dict[str, Any] = {}
-    lease = _run_lease(snapshot, run_id)
-    if lease is not None:
-        lease_id = str(lease.get("id") or "")
-        clean, task_id, stop_detail = _stop_dead_boot(lease, transport)
-        teardown = {
-            "clean": clean,
-            "task_id": task_id,
-            "lease_id": lease_id,
-            "detail": stop_detail,
-        }
-        if clean:
-            try:
-                db.release_lease(
-                    lease_id,
-                    actor="watch",
-                    reason=(
-                        f"watch: dead run {run_id} stopped its boot "
-                        f"({task_id or 'recorded recipe label'})"
-                    ),
-                )
-            except ConflictError:
-                pass  # a concurrent pass released it; the stop proved the boot gone
-            except Exception as exc:  # noqa: BLE001 - the run still fails; the lease waits
-                teardown["clean"] = False
-                teardown["detail"] = "; ".join(
-                    part
-                    for part in (stop_detail, f"release: {type(exc).__name__}: {exc}")
-                    if part
-                )
-        if not teardown["clean"]:
-            teardown["left_to"] = "orphan_lease"
+    teardown = _stop_run_boot(db, snapshot, run_id, transport=transport, why="dead run")
     db.finish_stage_run(
         run_id,
         status="failed",
@@ -281,17 +309,7 @@ def fail_dead_run(
         except (ConflictError, InvalidTransitionError):
             pass
     detail = f"run {run_id} failed as {verdict}: {reason}"
-    if teardown:
-        if teardown["clean"]:
-            detail += (
-                f"; boot {teardown['task_id'] or 'unrecorded'} stopped and "
-                f"lease {teardown['lease_id']} released"
-            )
-        else:
-            detail += (
-                f"; boot not stopped ({teardown['detail']}); "
-                f"lease {teardown['lease_id']} left to the orphan-lease repair"
-            )
+    detail += _teardown_note(teardown)
     _record(db, finding, "fail_dead_run", detail)
     return RepairResult("fail_dead_run", True, detail)
 
@@ -378,12 +396,17 @@ def _stamp_receipt(run_dir: str, *, line: str, offset: Any) -> None:
         return
 
 
-def fail_fatal_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairResult:
-    """Fail an open run on a fatal line in its own log; nothing is booted or stopped.
+def fail_fatal_run(
+    db: Any, finding: Finding, snapshot: dict[str, Any], *, transport: Any = None
+) -> RepairResult:
+    """Fail an open run on a fatal line in its own log, after stopping its boot.
 
     The line and its byte offset go into the run's failure text and, when a
-    receipt is already on disk, into its failure class. A second pass refuses:
-    the run is no longer open, so the repair is idempotent.
+    receipt is already on disk, into its failure class.  The boot's container
+    may still be up, so it is stopped through the executor's own teardown path
+    and the lease released only when the stop is verified; an unverified stop
+    keeps the lease and rides the failed run's teardown record.  A second pass
+    refuses: the run is no longer open, so the repair is idempotent.
     """
     run_id = str(finding.evidence.get("run_id") or "")
     line = str(finding.evidence.get("line") or "").strip()
@@ -405,11 +428,15 @@ def fail_fatal_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> Repai
     where = f"{artifact}+{offset}" if artifact else f"offset {offset}"
     reason = tail_capped(f"fatal line at {where}: {line}", max_lines=4, max_chars=2000)
     item_id = str(run.get("item_id") or "")
+    teardown = _stop_run_boot(
+        db, snapshot, run_id, transport=transport, why="fatal run"
+    )
     db.finish_stage_run(
         run_id,
         status="failed",
         error_class="watch_fatal_line",
         error_detail=reason,
+        output={"teardown": teardown} if teardown else None,
         actor="watch",
     )
     logs = snapshot.get("logs") if isinstance(snapshot.get("logs"), dict) else {}
@@ -433,6 +460,7 @@ def fail_fatal_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> Repai
         except (ConflictError, InvalidTransitionError):
             pass
     detail = f"run {run_id} failed on a fatal line: {line[:300]}"
+    detail += _teardown_note(teardown)
     _record(db, finding, "fail_fatal_run", detail)
     return RepairResult("fail_fatal_run", True, detail)
 
@@ -550,7 +578,7 @@ def apply_allowlist(
     if finding.detector == "dead_run" and finding.state == "open":
         return fail_dead_run(db, finding, snapshot, transport=transport)
     if finding.detector == "log_run_fatal" and finding.state == "open":
-        return fail_fatal_run(db, finding, snapshot)
+        return fail_fatal_run(db, finding, snapshot, transport=transport)
     if finding.detector == "orphan_lease":
         return clear_orphan_lease(db, finding, snapshot)
     if finding.detector == "cadence_broken":
