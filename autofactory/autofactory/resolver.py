@@ -1815,6 +1815,13 @@ def apply_case(db: FactoryDB, cfg: FactoryConfig, item: Item, *, actor: str = "r
             checklist=checklist(tests=True, push_gate=False, docs=False),
         )
         published = workspace.open_or_update_pr(title=title, body=body, commit_sha=commit_sha)
+        db.record_published_pr(
+            item.id,
+            published.pr_url,
+            branch=published.branch,
+            commit_sha=published.commit_sha,
+            base=workspace.base_branch,
+        )
     except (WorkspaceError, OSError) as exc:
         return _apply_iteration_failure(
             db, item, case, "apply_failed", str(exc)[:2000], actor=actor

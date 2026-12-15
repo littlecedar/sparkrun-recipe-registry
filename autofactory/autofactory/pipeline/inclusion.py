@@ -1005,6 +1005,13 @@ def apply_inclusion_decision(
             commit_sha=commit_sha,
         )
         pr_url = pr.pr_url
+        db.record_published_pr(
+            item.id,
+            pr.pr_url,
+            branch=ws.branch_name,
+            commit_sha=commit_sha,
+            base=ws.base_branch,
+        )
 
     db.finish_stage_run(
         run.id,

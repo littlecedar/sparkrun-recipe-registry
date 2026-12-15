@@ -2263,6 +2263,14 @@ def _apply_authoring(
         except WorkspaceError as exc:
             # Never leave a pushed branch without saying why no PR exists.
             pr_error = str(exc)[:2000]
+        if pr is not None:
+            db.record_published_pr(
+                item.id,
+                pr.pr_url,
+                branch=ws.branch_name,
+                commit_sha=commit_sha,
+                base=ws.base_branch,
+            )
     else:
         # Only a non-empty diff may create a branch; an empty one gets a receipt.
         receipt = db.create_receipt(

@@ -319,8 +319,12 @@ class ReconcileTests(unittest.TestCase):
                 self.db, views=[view], lane_cap=1
             )
         self.assertEqual(closed, [])
-        self.assertEqual(self._row(report, 9)["action"], "wait")
-        self.assertEqual(self._row(report, 9)["reason"], "owning_item_unknown")
+        # Without supersession evidence the PR is never closed; adoption gives
+        # the orphan branch a done owner, so it queues instead of waiting
+        # forever on ``owning_item_unknown``.
+        self.assertEqual(self._row(report, 9)["action"], "queue")
+        self.assertEqual(self._row(report, 9)["reason"], "item_done")
+        self.assertIsNotNone(self.db.get_item("item-pr-9"))
 
     # -- closed target -----------------------------------------------------
 
