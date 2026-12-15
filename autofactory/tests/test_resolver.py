@@ -145,6 +145,11 @@ class FakeOmp:
             }
         )
         run_id = str(kwargs.get("run_id") or "x")
+        transcript = self.transcript_path(
+            stage, run_id, Path(kwargs.get("transcript_dir") or ".")
+        )
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.write_text(f"# {stage} turn {run_id}\n", encoding="utf-8")
         session_id = (
             self.review_session
             if stage != "resolver" and self.review_session is not None
@@ -160,7 +165,7 @@ class FakeOmp:
                 error_detail=str(payload.get("_detail") or payload["_error"]),
                 cost_usd=float(payload.get("_cost") or 0.0),
                 session_id=session_id,
-                transcript_path=str(self.transcript_path(stage, kwargs.get("run_id") or "x", Path(kwargs.get("transcript_dir") or "."))),
+                transcript_path=str(transcript),
             )
         return OmpRunResult(
             ok=True,
@@ -172,7 +177,7 @@ class FakeOmp:
             tokens_out=5,
             model=self.resolver_model if stage == "resolver" else self.review_model,
             session_id=session_id,
-            transcript_path=str(self.transcript_path(stage, kwargs.get("run_id") or "x", Path(kwargs.get("transcript_dir") or "."))),
+            transcript_path=str(transcript),
         )
 
     def run_stage(self, stage: str, **kwargs):
@@ -193,6 +198,20 @@ class _PausingOmp(FakeOmp):
         if stage == "resolver":
             self.state["paused"] = True
         return result
+
+
+class _StepBudgetStore:
+    """Per-step ceilings keyed by stage, as the live budget store resolves them."""
+
+    def __init__(self, **rows: tuple[float, int]) -> None:
+        self.rows = rows
+
+    def resolve_step(self, stage: str) -> dict[str, dict]:
+        cost, seconds = self.rows[stage]
+        return {
+            "max_cost_usd": {"value": cost, "source": f"step:{stage}"},
+            "max_time_s": {"value": seconds, "source": f"step:{stage}"},
+        }
 
 
 def resolver_payload(base_sha: str, key: str, *, diff: str = DIFF, verification=None) -> dict:
@@ -499,6 +518,59 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(case["state"], "turn_ceiling_exhausted")
         self.assertEqual(case["outcome"], "turn_ceiling_exhausted:time")
         self.assertEqual(len(self.db.list_gates(item_id=affected.id)), 1)
+
+    def test_review_run_records_the_transcript_the_runner_wrote(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        # A schema rejection runs attempt 2, so the row must follow the retry.
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)],
+            [review_payload(verdict="maybe"), review_payload(verdict="agree")],
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        run = self.db.get_stage_run(f"{case_item.id}-review-i1")
+        assert run is not None
+        review_run_id = omp.review_calls[-1]["run_id"]
+        written = omp.transcript_path("resolver_review", review_run_id, self.transcripts)
+        self.assertEqual(run.log_path, str(written))
+        self.assertEqual(
+            Path(run.log_path).read_text(encoding="utf-8"),
+            f"# resolver_review turn {review_run_id}\n",
+        )
+
+    def test_review_turn_uses_the_review_step_ceiling(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp([resolver_payload(self.base, key)], [review_payload(verdict="agree")])
+        omp.budget_store = _StepBudgetStore(
+            resolver=(5.0, 14400), resolver_review=(2.0, 3600)
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        self.assertEqual(
+            (omp.resolver_calls[0]["max_cost_usd"], omp.resolver_calls[0]["max_time_s"]),
+            (5.0, 14400),
+        )
+        self.assertEqual(
+            (omp.review_calls[0]["max_cost_usd"], omp.review_calls[0]["max_time_s"]),
+            (2.0, 3600),
+        )
+        self.assertIn("$2.00 and 1h per turn", omp.review_calls[0]["context"])
 
     def test_finish_iteration_survives_a_mid_turn_version_bump(self) -> None:
         affected, case_item = self._case()
