@@ -599,6 +599,151 @@ class SupersedeSweepTests(unittest.TestCase):
         )
 
 
+class _ReviewOmp:
+    """Discovery returns the cards; every later stage returns ``review``."""
+
+    def __init__(self, candidates: list[dict], review: OmpRunResult) -> None:
+        self.candidates = candidates
+        self.review = review
+        self.stages: list[str] = []
+
+    def run_stage(self, stage: str, **_kwargs: object) -> OmpRunResult:
+        self.stages.append(stage)
+        if stage == "discovery":
+            return OmpRunResult(
+                ok=True, stage=stage, returncode=0, payload={"candidates": self.candidates}
+            )
+        return self.review
+
+
+class SupersedeRoutingTests(unittest.TestCase):
+    """A card that supersedes a shipped arm lands as a re-pin candidate."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        _write_arm(
+            self.root,
+            "recipes/ds4/deepseek-v4.1-flash-1017.yaml",
+            "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "deepseek-v4.1-flash",
+        )
+        _write_arm(
+            self.root, "recipes/qwen4/shipped.yaml", "Qwen/Qwen4-35B-A3B", "qwen4-35b-instruct"
+        )
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.ds4_link = {
+            "recipe_path": "recipes/ds4/deepseek-v4.1-flash-1017.yaml",
+            "served_model_name": "deepseek-v4.1-flash",
+            "why": "a later official build of the same family",
+        }
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _sweep(self, omp: object, run_id: str = "disc-routing"):
+        return run_discovery_sweep(
+            self.db,
+            omp,  # type: ignore[arg-type]
+            repo_dir=self.root,
+            transcript_dir=self.root / "t",
+            run_id=run_id,
+        )
+
+    def _evidence_less_qwen(self) -> dict:
+        """A card the screen refuses ``existing_better``: the family ships, no proof."""
+        return {
+            "title": "Qwen4 35B",
+            "kind": "model",
+            "model_repo": "acme/qwen4-35b",
+            "source_urls": ["https://huggingface.co/acme/qwen4-35b"],
+            "license": "apache-2.0",
+            "quantization": "nvfp4",
+            "why_not_duplicate": "NVFP4 variant",
+            "rationale": "beats the shipped arm by 2x; NVFP4 weights",
+        }
+
+    def test_an_accepted_link_lands_a_repin_card_at_intake_repin(self) -> None:
+        card = {
+            "title": "DeepSeek-V4.1-Flash-1214 (official FP8 + FP4-expert, 1M ctx)",
+            "kind": "model",
+            "model_repo": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "source_urls": ["https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214"],
+            "license": "mit",
+            "quantization": "mxfp4",
+            "why_not_duplicate": "a later official build of the shipped family",
+            "rationale": "beats the shipped 1017 arm by 2x; FP8 weights with FP4 experts",
+            "supersedes": self.ds4_link,
+        }
+        res = self._sweep(_FakeOmp([card]))
+
+        self.assertEqual(len(res.discovered), 1)
+        item = res.discovered[0]
+        self.assertEqual(item.kind, ItemKind.REPIN)
+        self.assertEqual(item.stage, Stage.INTAKE_REPIN)
+        self.assertEqual(item.spec["supersedes"], self.ds4_link)
+
+    def test_a_reviewer_supersede_lands_a_repin_card_at_intake_repin(self) -> None:
+        review = OmpRunResult(
+            ok=True,
+            stage="discovery_screen_review",
+            returncode=0,
+            payload={
+                "decision": "supersede",
+                "supersedes": "recipes/qwen4/shipped.yaml",
+                "reason": "a newer checkpoint of the shipped arm",
+            },
+        )
+        res = self._sweep(_ReviewOmp([self._evidence_less_qwen()], review))
+
+        self.assertEqual(len(res.discovered), 1)
+        item = res.discovered[0]
+        self.assertEqual(item.kind, ItemKind.REPIN)
+        self.assertEqual(item.stage, Stage.INTAKE_REPIN)
+        self.assertEqual(
+            item.spec["supersedes"],
+            {
+                "recipe_path": "recipes/qwen4/shipped.yaml",
+                "served_model_name": "qwen4-35b-instruct",
+                "why": "a newer checkpoint of the shipped arm",
+            },
+        )
+
+    def test_a_plain_model_card_still_lands_at_intake_new(self) -> None:
+        card = {
+            "title": "Acme-12B-Instruct NVFP4",
+            "kind": "model",
+            "model_repo": "acme/Acme-12B-Instruct-NVFP4",
+            "source_urls": ["https://huggingface.co/acme/Acme-12B-Instruct-NVFP4"],
+            "license": "apache-2.0",
+            "quantization": "nvfp4",
+            "rationale": "NVFP4 weights fit one DGX Spark",
+        }
+        res = self._sweep(_FakeOmp([card]))
+
+        self.assertEqual(len(res.discovered), 1)
+        item = res.discovered[0]
+        self.assertEqual(item.kind, ItemKind.MODEL)
+        self.assertEqual(item.stage, Stage.INTAKE_NEW)
+
+    def test_an_existing_better_refusal_with_a_link_still_refuses(self) -> None:
+        card = {
+            **self._evidence_less_qwen(),
+            "supersedes": {
+                "recipe_path": "recipes/qwen4/shipped.yaml",
+                "served_model_name": "qwen4-35b-instruct",
+                "why": "a newer checkpoint",
+            },
+        }
+        res = self._sweep(_FakeOmp([card]))
+
+        self.assertEqual(res.discovered, ())
+        self.assertEqual(res.screen_report[0].reason, "existing_better")
+        self.assertEqual(self.db.list_items(include_dismissed=True), [])
+
+
 class CensusBudgetTests(unittest.TestCase):
     """The injected census is capped; its summary names every omitted row."""
 
