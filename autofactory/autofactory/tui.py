@@ -2299,6 +2299,9 @@ class DiscoveryScreen(ModalScreen[dict[str, Any] | None]):
             raise ValueError(
                 "the scout is a scheduled task; only its cadence is editable here"
             )
+        # The cadence column is the stage's min_interval_s, not a row key of its own.
+        if field == "cadence":
+            return
         if field not in row:
             raise ValueError(f"{name} has no {field.replace('_', ' ')} policy value")
 

@@ -1080,6 +1080,23 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             # The other stage is untouched, not reset by this stage's save.
             self.assertEqual(after["intake_repin"]["per_day"], 0)
 
+    async def test_discovery_screen_edits_the_intake_cadence(self) -> None:
+        async with self._running(size=(120, 30)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query(DataTable) != [])
+            await pilot.press("d")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DiscoveryScreen))
+            screen = app.screen
+            table = screen.query_one(DataTable)
+            await self.wait_for(pilot, lambda: table.row_count == 3)
+            table.move_cursor(row=1, column=table.get_column_index("cadence"))
+            await pilot.press("e")
+            screen.query_one("#track-input", Input).value = "600"
+            await pilot.press("enter")
+            await pilot.press("s")
+            await self.wait_for(
+                pilot, lambda: self.stage_policies.policies().intake_new.min_interval_s == 600.0
+            )
+
     async def test_discovery_screen_refuses_a_negative_cap(self) -> None:
         async with self._running(size=(120, 30)) as (app, pilot):
             await self.wait_for(pilot, lambda: app.screen.query(DataTable) != [])
