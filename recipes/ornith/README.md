@@ -613,7 +613,7 @@ meaning.
 ## The 122B one-node probe (measured, not shipped)
 
 Two **draft** arms, [`zz-ornith-1.5-122b-nvfp4-vllm.yaml`](zz-ornith-1.5-122b-nvfp4-vllm.yaml) and
-[`zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml`](zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml), answer a
+[`zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml`](../../attic/ornith/zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml), answer a
 question the three shipped recipes cannot: can **one** DGX Spark absorb *simple* DeepSeek-V4.1-Flash
 traffic with the 125.09B / **8.85B-active** MoE? The owner's easy-traffic gate is one boot that clears
 **C1 ≥ 69.28**, **C10 ≥ 116.27 t/s** (both from the TP=4 DSv4 baseline, `bench_21011c740763`),
@@ -738,6 +738,8 @@ arms. Cite it rather than this README for anything historical.
 | [`zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-dflash2-sglang.yaml`](../../attic/ornith/zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-dflash2-sglang.yaml) | Archived arm (retired 2026-11-22) — the eval-only uncensored NVFP4 target with its DFlash2 drafter. Booted once: the drafter loads and accepts nothing (accept len 1.00 / rate 0.00; C1 10.3 t/s from the engine log). Receipt `~/benchmarks/campaign-20261122/ornith-122b-nvfp4-uncensored-dflash2-first-boot/run.md`. |
 | [`zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-nospec-rawchat-sglang.yaml`](../../attic/ornith/zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-nospec-rawchat-sglang.yaml) | Archived arm (retired 2026-11-22) — probe A of the no-drafter A/B: **token salad 4/4** on `/v1/completions` with the template bypassed. Receipt `~/benchmarks/campaign-20261122/ornith-122b-nospec-rawchat-boot/run.md`. |
 | [`zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-nospec-noparsers-sglang.yaml`](../../attic/ornith/zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-nospec-noparsers-sglang.yaml) | Archived arm (retired 2026-11-22) — probe B: **token salad 4/4** on `/v1/chat/completions` with no parsers. Receipt `~/benchmarks/campaign-20261122/ornith-122b-nospec-noparsers-boot/run.md`. |
+| [`zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml`](../../attic/ornith/zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml) | Archived arm (retired 2026-12-15 under the 20 TB pool cap, frozen ranked list `retire-949b4908.json`) — the AWQ INT4 quant-family control, ranked #1 (score 70.3, 85.4 GB); boot FAILED on the `384 vs 32` loader mismatch (see the survey tables above). |
+| [`zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml`](../../attic/ornith/zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml) | Archived arm (retired 2026-12-15 under the 20 TB pool cap, frozen ranked list `retire-949b4908.json`) — the 122B GGUF (UD-Q3_K_XL) route, ranked #4 (score 59.4, 908.8 GB). |
 
 The three archived recipes were moved to `attic/ornith/` (commit `9942a40`) and are **not** part of
 the shipped surface. The three 122B survey arms joined them on 2026-11-22, measured-rejected; their

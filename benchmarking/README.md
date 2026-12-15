@@ -242,8 +242,8 @@ fact only `bs-sweep-high.yaml` had that latent defect.)
 `attic/qwen3/DEPTH-COST.md` cites (`pp-slope`, `pp-vs-depth-acceptance` and
 `depth-slope-decode-metric` by path; `iso-kv` as the `iso-KV` experiment) — hence the
 `archived thread` status: read them as provenance for that closed investigation, not as a queue.
-Their arm of record, `qwen3.8-27b-nvfp4-dflash2-sglang`, is still shipped in `recipes/qwen3/`; what
-is archived is the lane's records.
+Their arm of record, `qwen3.8-27b-nvfp4-dflash2-sglang`, was retired to `attic/qwen3/` on
+2026-12-15; its receipts still resolve. What was archived here is the lane's records.
 
 **Archived 2026-10-04, deleted 2026-10-06 — the four `NOT RUN` rows of this family.** `pp-sweep-c4c8`,
 `a2-depth-gap-c8`, `kv-residency-dissociation`, and `d0-baseline-dissociation` were moved to

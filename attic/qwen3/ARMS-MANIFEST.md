@@ -66,14 +66,24 @@ Three profiles of the depth-cost / prefill-attribution family in `benchmarking/`
 thread this directory holds (`DEPTH-COST.md` §12) and are cited by no tracked doc, so they moved
 (plain `mv`, still tracked) out of the curated library and the `benchmarking/README.md` index was
 updated. Note the arm side: their arm of record is the 27B lane's
-`qwen3.8-27b-nvfp4-dflash2-sglang` recipe, which is **still shipped** in `recipes/qwen3/` — what was
-archived is this lane's records, not the arm.
+`qwen3.8-27b-nvfp4-dflash2-sglang` recipe, which was **retired to this directory on 2026-12-15**
+(see the pool-cap section below) — what was archived here on 2026-10-15 is the lane's records.
 
-- `peak-vs-depth.yaml`: moved from benchmarking/ 2026-10-15; served the archived depth-cost thread (no archived arm — the arm of record `qwen3.8-27b-nvfp4-dflash2-sglang` is still shipped).
-- `iso-prompt.yaml`: moved from benchmarking/ 2026-10-15; served the archived depth-cost thread (no archived arm — the arm of record `qwen3.8-27b-nvfp4-dflash2-sglang` is still shipped).
-- `pp-crossed-identifiability.yaml`: moved from benchmarking/ 2026-10-15; served the archived depth-cost thread (no archived arm — the arm of record `qwen3.8-27b-nvfp4-dflash2-sglang` is still shipped).
+- `peak-vs-depth.yaml`: moved from benchmarking/ 2026-10-15; served the archived depth-cost thread (the arm of record `qwen3.8-27b-nvfp4-dflash2-sglang` is archived here since 2026-12-15).
+- `iso-prompt.yaml`: moved from benchmarking/ 2026-10-15; served the archived depth-cost thread (the arm of record `qwen3.8-27b-nvfp4-dflash2-sglang` is archived here since 2026-12-15).
+- `pp-crossed-identifiability.yaml`: moved from benchmarking/ 2026-10-15; served the archived depth-cost thread (the arm of record `qwen3.8-27b-nvfp4-dflash2-sglang` is archived here since 2026-12-15).
 
 Their siblings `pp-slope.yaml`, `pp-vs-depth-acceptance.yaml`, `depth-slope-decode-metric.yaml` and
 `iso-kv.yaml` **stayed** in `benchmarking/`: `DEPTH-COST.md` cites the first three by path and names
 the `iso-KV` experiment in §12.27, so those paths must keep resolving.
 - `recipes/qwen3/qwen3.8-27b-nvfp4-qad-vllm.yaml`: Dominated at every ladder rung by the shipped qwen3.8-27b-nvfp4-dflash2-sglang (C1 31.7-33.8 vs 13.9 t/s, C2 54.3-57.4 vs 25.7, C5 89.5-95.5 vs 47.3, C10 94.5-100.9 vs 77.4) and weaker on quality (house 2/4, failing reverse and modular arithmetic, vs the shipped arm's 37/37). It fills no distinct capability gap: same 27B dense Qwen3.8 NVFP4 class, no speculative decode, and its C1 essentially matches the archived plain-decode control (12.56 t/s). License is unverified/unknown, so it cannot ship. Measurement is valid (receipt rcpt-09092232ac26, 2026-12-06, boot healthy, OOM clean, ttr 473 s), which is why this is a retire rather than a retest.
+
+## Pool-cap retirement (2026-12-15)
+
+Frozen ranked list `retire-949b4908.json` (`tools/retire-select.py --json --now 2026-12-15T00:00:00Z
+--base 949b4908`), retired under the 20 TB pool cap. Each line is the ranked-list row — rank · score
+· newest evidence · verdict · model GB · family — and the model's disposition.
+
+- `recipes/qwen3/qwen3.8-27b-nvfp4-dflash2-sglang.yaml` — #8 · 50.2 · 2026-12-02 · verdict unknown · 21.9 GB · Qwen3.8-27B. The 27B NVFP4 DFlash2 arm; its ladder, suite and knob rationale left `recipes/qwen3/README.md` with it. Model `RadixArk/Qwen3.8-27B-NVFP4` **retained**: cited in `benchmarking/README.md` and `benchmarking/bs-sweep-high.yaml` (arm of record for the archived depth-cost profiles).
+- `recipes/qwen3/qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml` — #3 · 59.5 · 2026-10-19 · verdict none · 16.1 GB · Qwen3.8-27B. The TensorFold MLX-4bit arm; `tests/test_qwen3_recipes.py` now guards this attic copy. Model `TensorFold/Qwen3.8-27B-MLX-4bit` **retained**: cited in `tests/test_qwen3_recipes.py` and `tests/test_retire_select.py`.
+- `recipes/qwen3/zz-qwen3.8-27b-pi-adapted-lora-sglang.yaml` — #2 · 62.2 · 2026-12-02 · verdict unknown · 55.6 GB · Qwen3.8-27B. The BF16 base + pi-adapted LoRA probe. Model `Qwen/Qwen3.8-27B` **retained**: cited in `recipes/qwen3/zz-daisyrose-27b-bf16-thinking-sglang.yaml` (lineage prose), `tests/test_retire_select.py` and `tools/retire-select.py`.

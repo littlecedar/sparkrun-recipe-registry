@@ -42,7 +42,9 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RECIPE = REPO_ROOT / "recipes" / "qwen3" / "qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml"
+RECIPE = REPO_ROOT / "attic" / "qwen3" / "qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml"
+# Archived 2026-12-15 under the pool-cap retirement; the guard stays as frozen regression
+# coverage over the attic copy (the same convention as `test_ds4_recipes.py`'s ATTIC_DIR).
 
 # The checkpoint the upstream launcher serves (Vontra/Qwen3.8-27B-MLX-4bit, renamed
 # to the TensorFold org on the Hub) and the drafter TensorFold's qwen3_5 family

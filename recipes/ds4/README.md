@@ -3639,6 +3639,7 @@ regression guards in `tests/` (via `ATTIC_DIR`), which is deliberate. Restore a 
 | `zz-ds4-1017-picom-engram-batch8.yaml` | Retired 2026-11-18 — Engram read batch 8: booted phase 4 (`head:~/benchmarks/picom-prod-20261118/phase4/`); FLAT, not adopted. |
 | `zz-ds4-1017-picom-out256k.yaml` | Retired 2026-11-18 — 262,144-token reply ceiling: booted phases 1–2 (`…/picom-prod-20261118/phase{1,2}/`); adopted into the production pair. |
 | `zz-ds4-1017-picom-prefill16k.yaml` | Retired 2026-11-18 — 16384-row prefill chunks: booted phase 3 (`…/phase3/`); PASS, adopted into the production pair. |
+| `zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang.yaml` | Retired 2026-12-15 under the 20 TB pool cap (frozen ranked list `retire-949b4908.json`, ranked #7: score 53.7, verdict failed) — the FP4-KV TP=4 1M probe with the symbol-retarget and overlay launcher mods. |
 | `zz-ds4-1017-sm121-arm3-control-marlin-dummy.yaml` | Retired 2026-11-18 — `load_format: dummy` loader probe: booted 2026-11-10, `head:~/benchmarks/tp4-20261110b/marlin-dummy-{078,085}/`. |
 | `zz-ds4-1017-sm121-arm3-control-marlin-serial.yaml` | Retired 2026-11-18 — single-thread loader variant: **attempted and refused** 2026-11-09/10, both boots died 4–6 s after `Load weight begin` (`head:~/benchmarks/tp4-20261110b/marlin-streamer-085{,b}/`). |
 | `zz-ds4-1017-sm121-arm3-control-marlin.yaml` | Retired 2026-11-18 — marlin MoE backend variant: boot attempt 7 (task `1c0dffa45afa6e47_ea9d4f8276e4`), and the canonical `/tmp/sparkrun_serve.log` capture limitation was measured on it. |

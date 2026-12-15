@@ -62,10 +62,6 @@ EXEMPT = {
     # forbids the key outright; rank comes from ANEDA_NODE_RANK.
     "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml": "AnedaContract forbids the key; launcher owns the rank",
     "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml": "AnedaContract forbids the key; launcher owns the rank",
-    # TensorFold is a custom sglang-shaped binary whose TP wants --rank/--master;
-    # sparkrun would append torch rendezvous flags it does not parse. Its guard
-    # (`test_qwen3_recipes.TensorFoldArm`) forbids the key.
-    "recipes/qwen3/qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml": "custom TensorFold engine; torch flags would not parse",
 }
 
 
