@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shlex
 import sqlite3
 import tempfile
 import time
@@ -20,6 +21,7 @@ from unittest import mock
 
 from autofactory import roles
 from autofactory.db import FactoryDB
+from autofactory.fleet import ReapResult, StopTaskResult
 from autofactory.models import (
     GateStatus,
     GateType,
@@ -29,6 +31,7 @@ from autofactory.models import (
     Stage,
     Track,
 )
+from autofactory.ssh import SSHResult
 from autofactory.watch import decisions, repairs
 from autofactory.watch.detectors import (
     Finding,
@@ -71,7 +74,7 @@ from autofactory.watch.handler import (
     record_container_scans,
     run_watch,
 )
-from tests.support import make_test_fleet_config
+from tests.support import FakeSSHTransport, make_test_fleet_config
 
 NOW = 1_800_000_000.0
 
@@ -1541,6 +1544,150 @@ class RepairTests(_DBTestCase):
         self.assertTrue(applied.applied)
         task = self.db.get_scheduled_task("watch")
         self.assertGreater(task.next_run_at, 100.0)
+
+
+class DeadRunTeardownTests(_DBTestCase):
+    """A dead run's boot is stopped and its lease released before the row fails."""
+
+    TASK_ID = "cf2fa46ce6ce7ddd_61b0e8575d41"
+    CONTAINER = f"sparkrun_{TASK_ID}_node_0"
+
+    def _snapshot(self):
+        return {
+            "now": time.time(),
+            "items": [row.to_dict() for row in self.db.list_items()],
+            "runs": [row.to_dict() for row in self.db.list_stage_runs()],
+            "open_runs": [],
+            "gates": [gate.to_dict() for gate in self.db.list_gates()],
+            "leases": [lease.to_dict() for lease in self.db.list_leases()],
+            "scheduled": [task.to_dict() for task in self.db.list_scheduled_tasks()],
+        }
+
+    def _fixture(self, *, stage_dir="/home/op/.local/share/autofactory-stage/run-dead-b1"):
+        item = self.db.create_item(
+            item_id="item-dead", kind=ItemKind.MODEL, title="Dead boot",
+            stage=Stage.PERFORMANCE_ASSESSMENT, status=ItemStatus.RUNNING,
+        )
+        run_row = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        self.db.create_lease(
+            lease_id="lease-dead", item_id=item.id, holder=f"perf:{item.id}",
+            purpose=LeasePurpose.BENCHMARK, node_ids=["node-35"],
+            expires_at=time.time() + 7200,
+            launch_meta={
+                "run_id": f"{run_row.id}-b1",
+                "node_ids": ["node-35"],
+                "remote_recipe_path": "/home/op/stage/run-dead-b1/recipes/x/arm.yaml",
+                "remote_stage_dir": stage_dir,
+                "sparkrun_task_id": self.TASK_ID,
+            },
+        )
+        snap = self._snapshot()
+        snap["runs"] = [run_row.to_dict()]
+        snap["open_runs"] = [run_row.to_dict()]
+        finding = Finding(
+            "dead_run", "critical", "subject", "sig",
+            {"run_id": run_row.id, "verdict": "dead", "reason": "tailer ended"},
+        )
+        return item, run_row, snap, finding
+
+    def _transport(self, containers):
+        ssh = FakeSSHTransport(make_test_fleet_config())
+
+        def _handle(node, cmd, _stdin):
+            if "STATE=no_stage_dir" in cmd:
+                return SSHResult(node.host, cmd, 0, "STATE=no_stage_dir\n", "")
+            if "daemon resources list" in cmd:
+                return SSHResult(node.host, cmd, 0, "[]", "")
+            if "sparkrun status --json" in cmd:
+                return SSHResult(
+                    node.host, cmd, 0, json.dumps({"groups": {}, "solo_entries": []}), ""
+                )
+            if "sparkrun stop" in cmd:
+                tid = shlex.split(cmd)[-1]
+                containers[node.node_id] = [
+                    c for c in containers.get(node.node_id, []) if tid not in c
+                ]
+                return SSHResult(node.host, cmd, 0, "stopped\n", "")
+            if cmd.startswith("docker ps -a "):
+                return SSHResult(
+                    node.host, cmd, 0, "\n".join(containers.get(node.node_id, [])), ""
+                )
+            if cmd.startswith("docker rm -f "):
+                name = shlex.split(cmd)[-1]
+                containers[node.node_id] = [
+                    c for c in containers.get(node.node_id, []) if c != name
+                ]
+                return SSHResult(node.host, cmd, 0, name + "\n", "")
+            return None
+
+        ssh.add_handler(_handle)
+        return ssh
+
+    def test_a_dead_run_stops_its_task_and_releases_the_lease(self):
+        item, run_row, snap, finding = self._fixture()
+        ssh = self._transport({"node-35": [self.CONTAINER]})
+        result = repairs.fail_dead_run(self.db, finding, snap, transport=ssh)
+        self.assertTrue(result.applied)
+        # The stop is the executor's own scoped CLI, with the recorded bare task id.
+        self.assertTrue(
+            any(
+                "sparkrun stop " + self.TASK_ID in call.command
+                for call in ssh.calls
+                if call.kind == "run"
+            ),
+            [call.command for call in ssh.calls],
+        )
+        lease = self.db.get_lease("lease-dead")
+        self.assertTrue(lease.released_at)
+        self.assertIn(run_row.id, lease.release_reason)
+        failed = self.db.get_stage_run(run_row.id)
+        self.assertEqual(failed.status, "failed")
+        self.assertEqual(failed.error_class, "watch_dead_run")
+        self.assertTrue(failed.output["teardown"]["clean"])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertIn("lease lease-dead released", result.detail)
+
+    def test_a_failed_stop_keeps_the_lease_and_records_the_failure(self):
+        item, run_row, snap, finding = self._fixture(stage_dir="")
+        dirty = ReapResult(
+            found=(("node-35", self.CONTAINER),),
+            stopped_tasks=(),
+            removed=(),
+            survivors=(("node-35", self.CONTAINER),),
+            unprobeable_nodes=(),
+            stop_results=(StopTaskResult(self.TASK_ID, False, 1, False, "docker daemon gone"),),
+        )
+        with mock.patch.object(
+            repairs, "reap_and_verify", return_value=dirty
+        ) as reap:
+            result = repairs.fail_dead_run(
+                self.db, finding, snap, transport=FakeSSHTransport(make_test_fleet_config())
+            )
+        self.assertTrue(result.applied)
+        self.assertEqual(reap.call_args.kwargs["task_id"], self.TASK_ID)
+        self.assertEqual(self.db.get_lease("lease-dead").released_at, "")
+        failed = self.db.get_stage_run(run_row.id)
+        self.assertEqual(failed.status, "failed")
+        self.assertFalse(failed.output["teardown"]["clean"])
+        self.assertEqual(failed.output["teardown"]["left_to"], "orphan_lease")
+        self.assertIn(self.CONTAINER, failed.output["teardown"]["detail"])
+        self.assertIn("orphan-lease repair", result.detail)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+
+    def test_a_second_pass_is_a_no_op(self):
+        _item, run_row, snap, finding = self._fixture()
+        ssh = self._transport({"node-35": [self.CONTAINER]})
+        self.assertTrue(repairs.fail_dead_run(self.db, finding, snap, transport=ssh).applied)
+        before = len(ssh.calls)
+        second = repairs.fail_dead_run(
+            self.db, finding, self._snapshot(), transport=ssh
+        )
+        self.assertFalse(second.applied)
+        self.assertIn("not open", second.refusal)
+        self.assertEqual(len(ssh.calls), before)
+        self.assertTrue(self.db.get_lease("lease-dead").released_at)
 
 
 class TerminalVerdictRepairTests(_DBTestCase):

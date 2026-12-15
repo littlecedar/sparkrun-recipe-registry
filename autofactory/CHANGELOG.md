@@ -440,8 +440,11 @@ named in `AGENTS.md`; PATCH releases do not.
   with `oom_verdict: earlyoom` and the matched syslog line — the keep-alive container reading
   `Up (healthy)` no longer hides it. Both are critical `dead_run` findings; the allowlisted
   `fail_dead_run` repair fails the run (`watch_stalled_run`/`watch_dead_run`) and re-queues the
-  item, so the row leaves `running` instead of holding the queue. An unreadable syslog or a
-  missing io counter fails closed and never invents a verdict.
+  item, so the row leaves `running` instead of holding the queue; before it fails the row it stops
+  the run's recorded boot (the executor's launcher-stop plus scoped `sparkrun stop` and
+  zero-survivor re-probe) and releases the lease only when no container survived, recording
+  `output.teardown` — an unverified stop keeps the lease for the orphan-lease repair. An
+  unreadable syslog or a missing io counter fails closed and never invents a verdict.
 - The queue viewer reads those receipts itself: `L` opens an index of every `<receipts>/<item>/<run>`
   with its `tools/run-log-state.py` verdict, the run's persisted log with follow/page/top/re-read, and
   the last heartbeat's container, serve, node and probe age on the state line beside it. The verdict is

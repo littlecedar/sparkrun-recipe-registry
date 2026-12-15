@@ -695,23 +695,27 @@ Findings persist in `watch_findings` (schema v16) keyed by
 `sha1(detector|subject|signature)[:12]`, with `state` (`open|quiet|repaired|escalated|stale|closed`),
 first/last seen, the action and its resolver pair id. A key that stops firing closes; a changed
 signature opens a new key. `watch/repairs.py` is a closed list — `requeue_item` (no gate, no open
-run, not already queued), `fail_dead_run` (evidence `dead` or `stalled` only), `clear_orphan_lease`
-(item terminal/missing, or expired with no workload; never a fence) and `fail_cadence` (next run
-before the recorded failure) — and every applied repair writes its evidence to the event log. Repairs
-are off in the scheduled task until a live report-only pass is compared with the thread that
-motivated it. On an explicit acting pass with an `omp` runner, the four repairable detectors instead
-get one bounded decision turn each (`watch/decisions.py`, prompt `prompts/watch.md`): the model may
-pick the finding's one allowed repair or decline, and the repair still checks its own precondition
-and may refuse. The answer is validated strictly (`finding_key`, `action`, `reason`, `evidence_keys`,
-`confidence`; anything else refused), and the row-specific checks — the key names this row, the
-action is the one its detector allows — refuse a foreign answer without repairing. A decline, a
-bound kill, or a refusal leaves the row open and the existing two-agent escalation applies. Each
-call is a `run_kind='watch'`, `stage='watch'` stage run on the finding's work card, finished with
-its cost, model and provider and the decision in `output`; a finding with no work card (a scheduled
-task's cadence, a lease whose item is missing) keeps the deterministic allowlist, which spends
-nothing. Bounds come from `[watch.decisions]`, never a count: `timeout_s` and `budget_usd` per
-decision, `pass_budget_usd` per pass. A pass reserves one worst-case decision before spending on it
-and stops before the next row when the remainder cannot pay one more, recording
+run, not already queued), `fail_dead_run` (evidence `dead` or `stalled` only; it first stops the
+run's recorded boot through the executor's own launcher-stop plus scoped `sparkrun stop` and
+zero-survivor re-probe, then releases the lease only when no container survived — a stop it cannot
+verify leaves the lease to the orphan-lease repair and rides the failed run's `output.teardown`),
+`clear_orphan_lease` (item terminal/missing, or expired with no workload; never a fence) and
+`fail_cadence` (next run before the recorded failure) — and every applied repair writes its
+evidence to the event log. Repairs are off in the scheduled task until a live report-only pass is
+compared with the thread that motivated it. On an explicit acting pass with an `omp` runner, the
+four repairable detectors instead get one bounded decision turn each (`watch/decisions.py`, prompt
+`prompts/watch.md`): the model may pick the finding's one allowed repair or decline, and the repair
+still checks its own precondition and may refuse. The answer is validated strictly
+(`finding_key`, `action`, `reason`, `evidence_keys`, `confidence`; anything else refused), and the
+row-specific checks — the key names this row, the action is the one its detector allows — refuse a
+foreign answer without repairing. A decline, a bound kill, or a refusal leaves the row open and the
+existing two-agent escalation applies. Each call is a `run_kind='watch'`, `stage='watch'` stage run
+on the finding's work card, finished with its cost, model and provider and the decision in
+`output`; a finding with no work card (a scheduled task's cadence, a lease whose item is missing)
+keeps the deterministic allowlist, which spends nothing. Bounds come from `[watch.decisions]`, never
+a count: `timeout_s` and `budget_usd` per decision, `pass_budget_usd` per pass. A pass reserves one
+worst-case decision before spending on it and stops before the next row when the remainder cannot
+pay one more, recording
 `decisions_stopped: "pass_budget"`, the amount spent and the rows left. A decision over time or
 money repairs nothing, keeps the row open, and records which bound was hit on the run and on the
 finding row. The timer never decides: `apply_repairs=False` makes zero calls and spends nothing.
