@@ -1,0 +1,102 @@
+recipe_version: "2"
+model: nvidia/Qwen3.8-Flash-Next-FP4-Local
+model_revision: b9ce18a6887e18c089fdea8509a33e63429a3300
+runtime: vllm
+container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Qwen3.8-Flash-Next FP4-Local, the official NVIDIA export (125B total / 6B active,
+  plus the 51B n-gram embedding table and 4B MTP head), on ONE DGX Spark at TP=1.
+  Every loader flag here is read off this revision's own metadata, not carried over
+  from the labquant arm: `config.json` reports `quant_method: modelopt` with
+  `quant_algo: MIXED_PRECISION`, NVFP4 group-16 routed experts and W4A16_NVFP4
+  vision linear layers, and the NVFP4 scale factors are in the compressed `csf`
+  encoding the model card says upstream vLLM cannot load — hence
+  `--quantization modelopt_mixed --load-format b12x` on the b12x engine, matching
+  the card's DGX Spark serve block at this exact revision. The card also lists
+  Spark as able to run with or without PLE offload; this arm offloads the 51B
+  n-gram embedding table (`VLLM_PLE_TABLE_MEMORY=disk` +
+  `B12X_DISK_BACKEND=io_uring`) so weights + KV keep the unified pool, and its
+  table dtype is not stated by the export (not assumed here). gpu_memory_utilization
+  is 0.78 (lane cap, card ships 0.8). Checkpoint shape at this revision: 21
+  shards under `tensors/` totalling ~102.25 GB (~96 GiB), index at snapshot root.
+  Authored 2026-12-15 from the pin's metadata and model card; boot proof pending
+  (see the queue record for the boot receipt).
+metadata:
+  model_url: https://huggingface.co/nvidia/Qwen3.8-Flash-Next-FP4-Local
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "125B"
+  model_dtype: nvfp4
+  kv_dtype: fp8
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: nvidia/Qwen3.8-Flash-Next-FP4-Local
+  tensor_parallel: 1
+  pipeline_parallel: 1
+  block_size: 16
+  max_model_len: 262144
+  kv_cache_dtype: fp8
+  # MTP k=4 with the GDN mamba state pool binds concurrency at 8, as on the
+  # labquant solo arm and the card's own DGX Spark serve line.
+  max_num_seqs: 8
+  max_num_batched_tokens: 4096
+  num_speculative_tokens: 4
+  gpu_memory_utilization: 0.78
+
+env:
+  # Keeps the 51B-parameter n-gram embedding table off the device (mmap/pread per
+  # step) instead of resident in the unified pool; io_uring is the card's disk
+  # backend for it. The card ships both shapes for Spark — this arm offloads.
+  VLLM_PLE_TABLE_MEMORY: "disk"
+  B12X_DISK_BACKEND: "io_uring"
+  SAFETENSORS_FAST_GPU: "1"
+  VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+  VLLM_SSM_CONV_STATE_LAYOUT: "DS"
+  VLLM_USE_AOT_COMPILE: "1"
+  VLLM_USE_MEGA_AOT_ARTIFACT: "1"
+  VLLM_USE_V2_MODEL_RUNNER: "1"
+  B12X_POLICY_MODE: "auto"
+  VLLM_MXFP8_LM_HEAD: "1"
+  VLLM_B12X_MOE_FP4_LAYER_MAX_INPUT_SCALE: "w13"
+  # Card-specific for this export's csf-encoded MoE scales (not present on the
+  # labquant arm): 16-bit activations for the FP4 routed experts, W4A16 prefill.
+  VLLM_B12X_MOE_FP4_FORCE_A16: "1"
+  B12X_W4A16_A4_PREFILL: "1"
+
+command: >
+  vllm serve {model}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --served-model-name {served_model_name}
+  --tensor-parallel-size {tensor_parallel}
+  --pipeline-parallel-size {pipeline_parallel}
+  --mamba-cache-mode align
+  --enable-prefix-caching
+  --enable-chunked-prefill
+  --dtype bfloat16
+  --kv-cache-dtype {kv_cache_dtype}
+  --quantization modelopt_mixed
+  --block-size {block_size}
+  --load-format b12x
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --speculative-config '{"method": "mtp", "num_speculative_tokens": {num_speculative_tokens}}'
+  --gdn-decode-kernel b12x
+  --linear-backend b12x
+  --moe-backend b12x
+  --no-enable-flashinfer-autotune
+  --mm-encoder-tp-mode data
+  --reasoning-parser qwen3
+  --tool-call-parser qwen3_xml
+  --enable-auto-tool-choice
+  --compilation-config '{"pass_config": {"fuse_act_quant": true}}'
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
