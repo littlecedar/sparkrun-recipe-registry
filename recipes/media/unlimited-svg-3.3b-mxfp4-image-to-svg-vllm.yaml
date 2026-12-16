@@ -1,0 +1,92 @@
+model: IteraCompute/Unlimited-SVG-MXFP4
+model_revision: fa34fe78c487d6942a163c4dd22919ca7240447b
+# 2.87 GiB OCP MXFP4 (compressed-tensors w4a16) requantisation of
+# baidu/Unlimited-SVG@b639846504cd82058351bd2db65da17c4a848b6c (MIT).
+# Authored, NOT booted: vLLM 0.33.0 compressed-tensors MXFP4 on GB10/sm_121
+# is unverified. The lane's already-published arm64 vLLM 0.33.0 child
+# (torch 2.14.0+cu130) carries the model card's required three-constant
+# DeepSeek-OCR image-processor launch patch via the lane-local mod below.
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  IteraCompute/Unlimited-SVG-MXFP4 — a 2.87 GiB OCP MXFP4 (compressed-tensors
+  w4a16) requantisation of baidu/Unlimited-SVG@b639846504cd82058351bd2db65da17c4a848b6c
+  (MIT), a 3.3B-parameter MoE (about 0.5B active) that redraws a whole image as
+  an editable SVG, served by vLLM 0.33.0 on ONE DGX Spark. This is the lane's
+  4-bit image-to-SVG arm; the BF16 image-to-SVG recipe is its explicit
+  quality-control sibling. DeepEncoder compresses one 2048 × 2048 view into
+  1024 vision tokens and the MoE decoder sustains more than 10k SVG tokens;
+  no explicit `--quantization` flag is passed, so vLLM reads the checkpoint's
+  own compressed-tensors MXFP4 config. The lane-local mod rewrites
+  `BASE_SIZE`/`IMAGE_SIZE`/`CROP_MODE` in vLLM's DeepSeek-OCR image processor
+  before the engine execs, so the arm needs no custom image. Greedy decoding
+  (`temperature: 0`) is the card's default for CAD, diagrams and charts.
+  `--gpu-memory-utilization 0.75` holds the lane's ≤ 0.78 GB10 cap. NOT booted:
+  vLLM 0.33.0 compressed-tensors MXFP4 on GB10/sm_121 is unverified.
+metadata:
+  model_url: https://huggingface.co/IteraCompute/Unlimited-SVG-MXFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "3.3B"
+  model_dtype: mxfp4
+  quantization: mxfp4
+  quant_bits: "4"
+  license: MIT
+  tags: media, image, svg, mxfp4, single_user
+
+mods:
+  - "mods/unlimited-svg-deepseek-ocr-patch"
+
+executor_config:
+  # vllm/vllm-openai declares ENTRYPOINT ["vllm","serve"]; clear it so the
+  # recipe's own `vllm serve` line runs instead of being parsed as flags.
+  entrypoint: ""
+
+env:
+  # The card's vLLM serve environment: the v1 model runner cannot host this
+  # custom remote-code architecture, and Triton must accept the checkpoint's
+  # non-constexpr globals during the graph build.
+  VLLM_USE_V2_MODEL_RUNNER: "0"
+  TRITON_ALLOW_NON_CONSTEXPR_GLOBALS: "1"
+
+readiness:
+  # No chat surface: readiness is the port plus vLLM's own `/health`.
+  inference: false
+  port_timeout_s: 2400
+  health_timeout_s: 1800
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  # Advertised id the card's client calls; `{model}` would render the
+  # snapshot path on a launch.
+  served_model_name: Unlimited-SVG
+  max_model_len: 32768
+  # C10 ladder floor: vLLM arms must admit at least 10 concurrent sequences.
+  max_num_seqs: 10
+  # Single-Spark arm: explicit rank hint the node-hint guard requires.
+  tensor_parallel: 1
+  # The card says 0.8; GB10's earlyoom floor (AGENTS.md) caps the lane at 0.78.
+  gpu_memory_utilization: 0.75
+
+# `--enable-force-include-usage` and the per-request metric flags are the
+# rollout guard's requirement for every vLLM arm.
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --trust-remote-code
+  --no-enable-prefix-caching
+  --mm-processor-cache-gb 0
+  --limit-mm-per-prompt '{"image":1}'
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8,16]}'
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
+  --host {host}
+  --port {port}

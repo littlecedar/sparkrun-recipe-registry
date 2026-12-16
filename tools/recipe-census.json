@@ -22,8 +22,8 @@
     "shipped": 5
    },
    "explore": {
-    "attic": 31,
-    "shipped": 36
+    "attic": 32,
+    "shipped": 35
    },
    "glm": {
     "attic": 4,
@@ -47,7 +47,7 @@
    },
    "media": {
     "attic": 1,
-    "shipped": 20
+    "shipped": 21
    },
    "ornith": {
     "attic": 9,
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 118,
+   "attic": 119,
    "shipped": 139
   }
  },
  "counts": {
   "families": 118,
-  "recipes": 257
+  "recipes": 258
  },
  "families": [
   {
@@ -1788,12 +1788,13 @@
    "attic": 0,
    "family": "unlimited-svg",
    "quants": [
-    "bf16"
+    "bf16",
+    "mxfp4"
    ],
    "runtimes": [
     "vllm"
    ],
-   "shipped": 2,
+   "shipped": 3,
    "shipped_path": "recipes/media/unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml",
    "sizes": [
     "3.3B"
@@ -1845,7 +1846,7 @@
    ]
   },
   {
-   "attic": 3,
+   "attic": 4,
    "family": "x2.6",
    "quants": [
     "bf16",
@@ -1855,7 +1856,7 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 2,
+   "shipped": 1,
    "shipped_path": "recipes/explore/spark-x2.6-4b-bf16-sglang.yaml",
    "sizes": [
     "4B"
@@ -3409,28 +3410,6 @@
   },
   {
    "base_model": "",
-   "container": "lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "x2.6",
-   "kv_dtype": "",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "XHToken/Spark-X2.6-4B-FP8",
-   "model_dtype": "",
-   "model_params": "",
-   "model_revision": "b0065cff38594d3a5e265a5ed12cfb552b179b7c",
-   "path": "recipes/explore/spark-x2.6-4b-fp8-sglang.yaml",
-   "quant": "",
-   "runtime": "sglang",
-   "served": "XHToken/Spark-X2.6-4B-FP8",
-   "status": "shipped",
-   "tags": []
-  },
-  {
-   "base_model": "",
    "container": "littlecedar/dgx-spark-llama-cpp:upstream-9df0b73-cu130@sha256:31181fd3105001f503136ff6a4cbbf5ac7d3ab53fd0c5d88a723a844826f94a1",
    "draft_model": "",
    "eval_only": false,
@@ -4823,6 +4802,34 @@
     "media",
     "image",
     "vision",
+    "single_user"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "unlimited-svg",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "MIT",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "IteraCompute/Unlimited-SVG-MXFP4",
+   "model_dtype": "mxfp4",
+   "model_params": "3.3B",
+   "model_revision": "fa34fe78c487d6942a163c4dd22919ca7240447b",
+   "path": "recipes/media/unlimited-svg-3.3b-mxfp4-image-to-svg-vllm.yaml",
+   "quant": "mxfp4",
+   "runtime": "vllm",
+   "served": "Unlimited-SVG",
+   "status": "shipped",
+   "tags": [
+    "media",
+    "image",
+    "svg",
+    "mxfp4",
     "single_user"
    ]
   },
@@ -6797,6 +6804,28 @@
   },
   {
    "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "x2.6",
+   "kv_dtype": "",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "XHToken/Spark-X2.6-4B-FP8",
+   "model_dtype": "",
+   "model_params": "",
+   "model_revision": "b0065cff38594d3a5e265a5ed12cfb552b179b7c",
+   "path": "attic/explore/spark-x2.6-4b-fp8-sglang.yaml",
+   "quant": "",
+   "runtime": "sglang",
+   "served": "XHToken/Spark-X2.6-4B-FP8",
+   "status": "attic",
+   "tags": []
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:629de834a1f6a9608a889a06ac2df0f1a80412561ff222bd6a5e9d9900854212",
    "draft_model": "",
    "eval_only": false,
@@ -8625,6 +8654,6 @@
    "tags": []
   }
  ],
- "source_commit": "949b490867c7df0c1c0b486e698249fb1ff0d76d",
+ "source_commit": "64dcc4e21ba0962efb68e9c871a45453a187329a",
  "version": 1
 }
