@@ -263,7 +263,7 @@ def run_preprod_stage(
         # authorization; the gate names the CVE, score and recipe.
         needed = repin.authorization_needed(db, item)
         if needed is not None:
-            gate = repin.open_security_authorization_gate(
+            gate = repin.route_security_to_resolver(
                 db, item, needed[0], needed[1], actor=actor
             )
             return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
@@ -409,6 +409,10 @@ def run_preprod_stage(
                     "license_notes": (
                         f"hf download authorization failure ({verdict.signature}): {first_line}"
                     ),
+                    "decision_kind": "license",
+                    "boundary": "license",
+                    "requires_owner_authority": True,
+                    "question": "Accept the license terms for this model?",
                     "signature": verdict.signature,
                     "signature_detail": error_detail,
                     "error_class": type(exc).__name__,

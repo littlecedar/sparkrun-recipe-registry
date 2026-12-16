@@ -439,7 +439,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertTrue(ok.ok, [e.summary for e in ok.errors])
 
             # A non-engine serve command (e.g. a mod's python server) never takes the flag.
-            script_rel = "recipes/embed/script.yaml"
+            script_rel = "recipes/rag/script.yaml"
             (ws.path / script_rel).parent.mkdir(parents=True)
             (ws.path / script_rel).write_text(
                 "model: org/model-a\nruntime: vllm\ncommand: python /workspace/mods/x/server.py --port 8010\n",
@@ -648,8 +648,8 @@ class WorkspaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _, src = _init_bare_and_source(root)
-            rel = "recipes/embed/already-here.yaml"
-            (src / "recipes" / "embed").mkdir(parents=True)
+            rel = "recipes/rag/already-here.yaml"
+            (src / "recipes" / "rag").mkdir(parents=True)
             (src / rel).write_text("model: org/embed\n", encoding="utf-8")
             _git(src, "add", rel)
             _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "land embed arm")

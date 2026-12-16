@@ -406,7 +406,7 @@ def run_fit_stage(
         # authorization before any boot; the card names the CVE, score and recipe.
         needed = repin.authorization_needed(db, updated)
         if needed is not None:
-            gate = repin.open_security_authorization_gate(
+            gate = repin.route_security_to_resolver(
                 db, updated, needed[0], needed[1], actor=actor
             )
             refreshed = db.get_item(item.id) or updated
@@ -415,6 +415,26 @@ def run_fit_stage(
                 opened_gates=(gate,),
             )
     gates: list[Gate] = []
+
+    db.append_event(
+        "item",
+        item.id,
+        "fit.verdict",
+        actor=actor,
+        payload={
+            "fit": fit_verdict,
+            "target_lane": updated.target_lane,
+            "node_cost": updated.node_cost,
+            "tp": updated.tp,
+            "pp": updated.pp,
+            "memory_risky": updated.memory_risky,
+            "needs_download": bool(payload["needs_download"]),
+            "needs_container_build": bool(payload["needs_container_build"]),
+            "rationale": payload["rationale"],
+            "license_status": effective_lic.value,
+            "hf_checkpoint": hf_info.to_dict(),
+        },
+    )
 
     if updated.model_repo and effective_lic is not LicenseStatus.PERMISSIVE:
         g_lic = db.open_gate(
@@ -429,6 +449,10 @@ def run_fit_stage(
                 "license_name": hf_info.license_name,
                 "gated": hf_info.gated,
                 "license_notes": payload.get("license_notes", ""),
+                "decision_kind": "license",
+                "boundary": "license",
+                "requires_owner_authority": True,
+                "question": "Accept the license terms for this model?",
             },
             actor=actor,
             pause_item=True,
@@ -436,30 +460,19 @@ def run_fit_stage(
         if g_lic is not None:
             gates.append(g_lic)
 
-    g_fit = db.open_gate(
+    if gates:
+        refreshed = db.get_item(item.id) or updated
+        return FitStageResult(
+            ok=True, item=refreshed, fit_verdict=fit_verdict, opened_gates=tuple(gates)
+        )
+    advanced = db.transition_item(
         item.id,
-        GateType.POST_FIT,
-        summary=(
-            f"Approve {updated.title} ({updated.target_lane}, {updated.node_cost}x Spark, "
-            f"est {updated.estimate_h:.1f}h) for Pre-Production"
-        ),
-        details={
-            "fit": fit_verdict,
-            "target_lane": updated.target_lane,
-            "node_cost": updated.node_cost,
-            "tp": updated.tp,
-            "pp": updated.pp,
-            "memory_risky": updated.memory_risky,
-            "needs_download": bool(payload["needs_download"]),
-            "needs_container_build": bool(payload["needs_container_build"]),
-            "rationale": payload["rationale"],
-            "hf_checkpoint": hf_info.to_dict(),
-        },
+        to_stage=Stage.PRE_PRODUCTION,
+        to_status=ItemStatus.QUEUED,
+        expected_version=updated.version,
         actor=actor,
-        pause_item=True,
+        reason=f"fit verdict {fit_verdict}: advanced to pre-production"[:300],
     )
-    if g_fit is not None:
-        gates.append(g_fit)
-
-    refreshed = db.get_item(item.id) or updated
-    return FitStageResult(ok=True, item=refreshed, fit_verdict=fit_verdict, opened_gates=tuple(gates))
+    return FitStageResult(
+        ok=True, item=advanced, fit_verdict=fit_verdict, opened_gates=()
+    )

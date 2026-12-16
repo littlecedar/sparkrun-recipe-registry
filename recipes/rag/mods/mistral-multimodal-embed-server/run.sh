@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Pre-launch mod for the Mistral-Multimodal-Embed-1B arm (embed lane).
+# Pre-launch mod for the Mistral-Multimodal-Embed-1B arm (RAG lane).
 #
 # No serving runtime ships this checkpoint (`mistral_contrastive` is custom
 # Transformers code). This mod stages the Python side on the image's own torch

@@ -76,6 +76,8 @@ Flags live in `metadata.tags:`.
 
 Lane doc: [`recipes/ds4/README.md`](recipes/ds4/README.md).
 
+Aneda recipes need the registry's runtime plugin: [install and enable it](recipes/ds4/ANEDA-PLUGIN-INSTALL.md).
+
 | Recipe                                       | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |  Size |  Mem% | TP | Model Cards                                                      |
 |:---------------------------------------------|:------|-------:|-------:|-------:|--------:|------:|------:|---:|:-----------------------------------------------------------------|
 | deepseek-v4.1-flash-knapcio-tp4-1m-sglang    | ✨🚀🚚🌲👀  |   70.4 |   83.4 |  127.3 |   160.9 | 510GB |   78% |  4 | [Model][deepseek-ai/DeepSeek-V4.1-Flash-1017]                    |
@@ -103,9 +105,9 @@ Lane doc: [`recipes/ornith/README.md`](recipes/ornith/README.md).
 
 * _Ladder cells are d0 / pp 2048 / tg 128, n=5. The YaRN row is depth-gated, not speed-gated: no ladder, and its 1M rung passed but failed twice before, so it is measured, not reliable._
 
-## Embed
+## Rag
 
-Lane doc: [`recipes/embed/README.md`](recipes/embed/README.md).
+Lane doc: [`recipes/rag/README.md`](recipes/rag/README.md).
 
 | Recipe                                   | Flags | C1 u/s | C2 u/s | C5 u/s | C10 u/s |   Size | Mem% |            API | TP | Model Cards                                    |
 |:-----------------------------------------|:------|-------:|-------:|-------:|--------:|-------:|-----:|---------------:|---:|:-----------------------------------------------|
@@ -114,19 +116,11 @@ Lane doc: [`recipes/embed/README.md`](recipes/embed/README.md).
 | qwen3-vl-embedding-2b-vllm-b12x          | 🌲👀📶🤏 |   38.2 |   45.5 |   85.2 |   102.4 | 4.26GB |  25% | /v1/embeddings |  1 | [Model][Qwen/Qwen3-VL-Embedding-2B]            |
 | qwen3-vl-embedding-8b-awq-4bit-vllm-b12x | 🌲👀📶🤏 |   15.9 |      — |      — |       — | 6.01GB |  30% | /v1/embeddings |  1 | [Model][gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit] |
 | mistral-multimodal-embed-1b-transformers | 👀📶🤏 | 41.8 | — | — | — | — | — | /v1/embeddings | 1 | [Model](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) |
+| qwen3-vl-reranker-2b-vllm-b12x           | 🚀🌲👀🔃🤏 |  100.6 |      — |      — |       — | 4.27GB |  30% | /v1/score |  1 | [Model][Qwen/Qwen3-VL-Reranker-2B] |
+| qwen3-vl-reranker-8b-vllm-b12x           | 🌲👀🔃🤏  |      — |      — |      — |       — | 17.6GB |  30% | /v1/score |  1 | [Model][Qwen/Qwen3-VL-Reranker-8B] |
 
-* _Units are requests/s; the 2B, 0.6B, 8B and Skill-Venus rows are different sweeps and not comparable. The 8B C1 receipt is in the [`recipes/embed/README.md`](recipes/embed/README.md) sweep record._
-
-## Rerank
-
-Lane doc: [`recipes/rerank/README.md`](recipes/rerank/README.md).
-
-| Recipe                         | Flags | C1 u/s | C2 u/s | C5 u/s | C10 u/s |   Size | Mem% |       API | TP | Model Cards                        |
-|:-------------------------------|:------|-------:|-------:|-------:|--------:|-------:|-----:|----------:|---:|:-----------------------------------|
-| qwen3-vl-reranker-2b-vllm-b12x | 🚀🌲👀🔃🤏 |  100.6 |      — |      — |       — | 4.27GB |  30% | /v1/score |  1 | [Model][Qwen/Qwen3-VL-Reranker-2B] |
-| qwen3-vl-reranker-8b-vllm-b12x | 🌲👀🔃🤏  |      — |      — |      — |       — | 17.6GB |  30% | /v1/score |  1 | [Model][Qwen/Qwen3-VL-Reranker-8B] |
-
-* _C1 only, from the [`recipes/rerank/README.md`](recipes/rerank/README.md) single-point measurement; no ladder was run._
+* _Units are requests/s; the 2B, 0.6B, 8B and Skill-Venus rows are different sweeps and not comparable. The 8B C1 receipt is in the [`recipes/rag/README.md`](recipes/rag/README.md) sweep record._
+* _Reranker C1 only, from the [`recipes/rag/README.md`](recipes/rag/README.md) single-point measurement; no ladder was run._
 
 ## Qwen 3x
 
@@ -224,7 +218,8 @@ Generation and tooling arms, not chat: the rate column is each arm's own task ra
 | audio8-realistic-air-0.6b-bf16-transformers-tts | 👄🤏1  | —                                    | 2.39GB |    — | /v1/audio/speech |  1 | [Model][Edge0/Audio8-TTS-Realistic-Air] |
 | idol-1.8b-bf16-3dgs-script                    | 🐢📜1    | —                                    | 3.08GB |    — | GET /health     |  1 | [Model][speridlabs/idol]               |
 | viggle-remake-h3-lora-v2v-comfyui-script      | 🎥📜1  | —                                    | 46.2GB |    — |   POST /generate |  1 | [Model][Viggle/Viggle-Remake]          |
-| unlimited-svg-3.3b-bf16-image-to-svg-vllm | 👀📸🐢1 | 18.54 s/img → SVG (0.0539 img/s) | — | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/baidu/Unlimited-SVG) |
+| unlimited-svg-3.3b-mxfp4-image-to-svg-vllm | 👀📸🐢1 | — (not booted) | 2.87GB | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/IteraCompute/Unlimited-SVG-MXFP4) |
+| unlimited-svg-3.3b-bf16-image-to-svg-vllm | 👀📸🐢1 (BF16 quality control) | 18.54 s/img → SVG (0.0539 img/s) | — | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/baidu/Unlimited-SVG) |
 | paddleocr-vl-1.8-0.9b-bf16-ocr-vllm | 👀🤏1 | 5.29 OCR req/s (0.19 s; 1-task probe) | ~1.8GB | — | /v1/chat/completions | 1 | [Model][PaddlePaddle/PaddleOCR-VL-1.8] |
 
 * _`*` Mem% is peak reserved or engine-reported memory, not a configured util._
@@ -249,7 +244,6 @@ Lane doc: [`recipes/explore/README.md`](recipes/explore/README.md).
 
 | Recipe                                        | Flags |      C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size |  Mem% |                  API | TP | Model Cards                                                                                                                                                                                                                                                              |
 |:----------------------------------------------|:------|------------:|-------:|-------:|--------:|---------------------:|------:|---------------------:|---:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| ling-3.0-flash-int4-dspark-sglang             | 🧠     |        45.5 |   66.2 |  100.2 |    85.9 |   77GB + 2.7GB draft |   80% | /v1/chat/completions |  1 | [Model][inclusionAI/Ling-3.0-flash-int4] [Draft][inclusionAI/Ling-3.0-flash-dspark]                                                                                                                                                                                      |
 | kolibri-1-apex-24bpw-llamacpp                 | 🚀🧠🔧   |       63.24 |  113.4 |   98.3 |    78.6 |               22.7GB |     — | /v1/chat/completions |  1 | [Model][Myric/Kolibri-1-APEX-GGUF]                                                                                                                                                                                                                                       |
 | poolside-laguna-xs-2.1-nvfp4-dflash-vllm      | ✨🚀🧠🔧   |        55.3 |   83.1 |  133.7 |   141.3 | 21.6GB + 0.9GB draft |   55% | /v1/chat/completions |  1 | [Model][poolside/Laguna-XS-2.1-NVFP4] [Draft][poolside/Laguna-XS-2.1-DFlash]                                                                                                                                                                                             |
 | poolside-laguna-m1-nvfp4-vllm-tp2            | ✨🧠🔧   |       12.85 |  21.85 |  34.15 |   34.64 |              139.3GB |   85% | /v1/chat/completions |  2 | [Model][poolside/Laguna-M.1-NVFP4] |
@@ -259,7 +253,6 @@ Lane doc: [`recipes/explore/README.md`](recipes/explore/README.md).
 | muse-glimmer-30b-q4km-thinking-tools-llamacpp | ✨🐢🧠🔧 | 12.5 | 24.6 | 29.4 | 61.3 | 16.76GB | — | /v1/chat/completions | 1 | [Model][meta-models/Muse-Glimmer-30B-GGUF] |
 | ternary-bonsai-2-9b-q2_0-llamacpp             | 👀🚀🧠   |        75.5 |  129.2 |  152.0 |   129.8 |               2.38GB |     — | /v1/chat/completions |  1 | [Model][prism-ml/Ternary-Bonsai-2-9B-gguf]                                                                                                                                                                                                                               |
 | spark-x2.6-4b-bf16-sglang                     | 🧠🦾🔧   |       20.38 |  46.38 |  99.27 |  156.20 |                8.22GB |   85% | /v1/chat/completions |  1 | [Model][XHToken/Spark-X2.6-4B] |
-| spark-x2.6-4b-fp8-sglang | — | 40.80 | 77.06 | 146.63 | 217.58 | 4.47GB | 85% | /v1/chat/completions | 1 | [Model][XHToken/Spark-X2.6-4B-FP8] |
 | ernie-5.5-flash-base-tp4-flashinfer-sparse-sglang | ✨📜 | — | — | — | — | 268.65GB | 78% | /v1/completions | 4 | [Model][baidu/ERNIE-5.5-Flash-Base] |
 | twil-8b-bf16-reasoning-sglang                 | 🧠📜    |           — |      — |      — |       — |               17.6GB |     — | /v1/chat/completions |  1 | [Model][webAI-Official/TwIL-8B] |
 | zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm | ✨🚚🧠🦾🔧 | 9.4 | 16.8 | 24.5 | 35.4 | 57.2GB + 8.1GB draft | 75% | /v1/chat/completions | 1 | [Model](https://huggingface.co/ricursiveAI/Ripple-65B-Preview-NVFP4) + DFlash2 draft |
@@ -327,6 +320,16 @@ Lane doc: [`recipes/inkling/README.md`](recipes/inkling/README.md).
   _and the `zz-` 594B TP4 arm are authored and unmeasured._
   _`zz-` marks a trial probe. No flag is a measured capability claim beyond the boot: 🧠 says the arm serves_
   _a thinking channel, not that a tool-calling battery passed._
+
+## Ling
+
+Lane doc: [`recipes/ling/README.md`](recipes/ling/README.md).
+
+| Recipe                                        | Flags |      C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size |  Mem% |                  API | TP | Model Cards                                                                                                                                                                                                                                                              |
+|:----------------------------------------------|:------|------------:|-------:|-------:|--------:|---------------------:|------:|---------------------:|---:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| ling-3.0-flash-int4-dspark-sglang             | 🧠     |        45.5 |   66.2 |  100.2 |    85.9 |   77GB + 2.7GB draft |   80% | /v1/chat/completions |  1 | [Model][inclusionAI/Ling-3.0-flash-int4] [Draft][inclusionAI/Ling-3.0-flash-dspark]                                                                                                                                                                                      |
+
+* _The Ling-3.0 row is the 2026-10-19 Explore accuracy leader; the three LingSante-3.1-flash-MXFP4 variants are authored and unmeasured._
 
 ## Hy
 
@@ -422,7 +425,6 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [bertholomus/GLM-5.3-EXL3-3.0bpw]: https://huggingface.co/bertholomus/GLM-5.3-EXL3-3.0bpw
 [poolside/Laguna-M.1-NVFP4]: https://huggingface.co/poolside/Laguna-M.1-NVFP4
 [XHToken/Spark-X2.6-4B]: https://huggingface.co/XHToken/Spark-X2.6-4B
-[XHToken/Spark-X2.6-4B-FP8]: https://huggingface.co/XHToken/Spark-X2.6-4B-FP8
 [autotrust/JEV-27B]: https://huggingface.co/autotrust/JEV-27B
 [jaredpalmer/kev-0.8b]: https://huggingface.co/jaredpalmer/kev-0.8b
 [convaiinnovations/laya]: https://huggingface.co/convaiinnovations/laya

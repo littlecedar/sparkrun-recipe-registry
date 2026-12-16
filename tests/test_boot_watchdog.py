@@ -993,7 +993,7 @@ class InferenceProbe(unittest.TestCase):
         self.assertEqual(rc, 0)
 
     def test_an_embeddings_only_engine_is_healthy_on_its_own_surface(self):
-        """`recipes/embed/` lanes serve `/v1/embeddings` and no chat surface at all; vLLM
+        """The RAG lane's encoders serve `/v1/embeddings` and no chat surface at all; vLLM
         answers a pooling engine's chat/completions with an error (here 400), not a 2xx."""
         rc, _calls, log = _drive(
             [self.GONE], endpoint=self._stub(400, embeddings=200),
@@ -1004,7 +1004,7 @@ class InferenceProbe(unittest.TestCase):
         self.assertEqual(rc, 0)
 
     def test_a_rerank_only_engine_is_healthy_on_its_own_surface(self):
-        """`recipes/rerank/` lanes: no chat, no embeddings, `/v1/rerank` answers."""
+        """The RAG lane's rerankers: no chat, no embeddings, `/v1/rerank` answers."""
         rc, _calls, log = _drive(
             [self.GONE], endpoint=self._stub(404, rerank=200),
             extra=self._argv(self._key_file()), require_inference=True,

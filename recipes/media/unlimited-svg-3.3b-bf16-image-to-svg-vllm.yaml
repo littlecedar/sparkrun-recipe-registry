@@ -10,7 +10,9 @@ min_nodes: 1
 max_nodes: 1
 
 description: >-
-  baidu/Unlimited-SVG — a 3.3B-parameter MoE (about 0.5B active) that redraws a
+  Explicit BF16 quality-control sibling beside the 4-bit MXFP4 arm
+  (unlimited-svg-3.3b-mxfp4-image-to-svg-vllm). baidu/Unlimited-SVG — a
+  3.3B-parameter MoE (about 0.5B active) that redraws a
   whole image as an editable SVG, served by vLLM 0.33.0 on ONE DGX Spark.
   DeepEncoder compresses a single 2048 × 2048 view into 1024 vision tokens and
   the MoE decoder sustains more than 10k SVG tokens. The checkpoint is served

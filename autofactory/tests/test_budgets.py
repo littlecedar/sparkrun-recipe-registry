@@ -359,6 +359,25 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(audits[-1][1]["revision"], 1)
             self.assertIn("cascade down", audits[-1][1]["error"])
 
+    def test_update_audits_actor_revision_and_changed_caps(self) -> None:
+        audits: list[tuple[str, dict]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BudgetStore(
+                Path(tmp) / "budget.json",
+                cfg=_cfg(),
+                audit=lambda event, payload: audits.append((event, payload)),
+            )
+            store.update({"total_usd": 5.0}, actor="tester")
+            store.update(
+                {"caps": {"stages": {"performance_assessment": 0}}}, actor="tui"
+            )
+        updates = [payload for event, payload in audits if event == "budget.updated"]
+        self.assertEqual(len(updates), 2)
+        self.assertEqual(updates[-1]["actor"], "tui")
+        self.assertEqual(updates[-1]["revision"], 2)
+        self.assertIn("stages.performance_assessment", updates[-1]["changed_caps"])
+        self.assertEqual(updates[0]["changed_caps"], [])
+
     def test_report_resolves_every_stream_and_step(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             report = self._store(tmp).report()

@@ -9,15 +9,15 @@ different unit: the unit is a *document* (texts embedded, or query-document
 pairs scored) and the request contract differs per mode — a plain
 ``/v1/embeddings`` body takes the **un-instructed** prompt path, while the chat
 form and ``/v2/embed`` apply the checkpoint's own instruction
-(``recipes/embed/README.md`` §Serving the encoder correctly).
+(``recipes/rag/README.md`` §Serving the encoder correctly).
 
 Nothing is measured here.  ``plugins/tools/pooling-bench.py`` is the instrument: it owns
 the request shapes, the correctness checks a 200 OK cannot satisfy, and the
-receipts the embed/rerank lanes publish.  This module is the adapter that lets a
+receipts the RAG lane publishes.  This module is the adapter that lets a
 *profile* ask sparkrun to run it, so a pooling sweep gets what every other lane
 gets from a framework — resumable per-cell artifacts, gap detection on a cell
 that measured nothing, an exported ``--output`` measurement, and one place the
-two lanes' ladders are described::
+two RAG ladder profiles are described::
 
     framework: pooling-bench
     args:

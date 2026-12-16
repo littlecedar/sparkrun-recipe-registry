@@ -257,6 +257,30 @@ def _held_nodes_label(node_ids: Any) -> str:
     return "/".join(names)
 
 
+def _disabled_cap_sentence(
+    limits_report: dict[str, Any] | None, key: str, label: str
+) -> str:
+    """Name a zero cap with its source, actor and timestamp when recorded."""
+    row = next(
+        (
+            entry
+            for entry in (limits_report or {}).get("disabled_caps") or []
+            if isinstance(entry, dict) and entry.get("key") == key
+        ),
+        None,
+    )
+    if row is None:
+        return f"Waiting: {label} disabled (cap 0)."
+    details = [f"cap 0", f"source {row.get('source') or 'unknown'}"]
+    actor = str(row.get("actor") or "")
+    stamp = str(row.get("updated_at") or "")
+    if actor:
+        details.append(f"by {actor}")
+    if stamp:
+        details.append(f"at {stamp}")
+    return f"Waiting: {label} disabled ({', '.join(details)})."
+
+
 def explain_dispatch_hold(
     db: Any,
     item: Any,
@@ -293,6 +317,10 @@ def explain_dispatch_hold(
     if head == "at_track_limit" and limits_report:
         cap = (limits_report.get("tracks") or {}).get(body)
         active = (counts.get("tracks") or {}).get(body)
+        if cap == 0:
+            return _disabled_cap_sentence(
+                limits_report, f"track.{body}", f"{body} track"
+            )
         if cap is not None and active is not None:
             return f"Waiting: {body} track at {active}/{cap} running."
     elif head == "at_stage_limit" and limits_report:
@@ -302,6 +330,10 @@ def explain_dispatch_hold(
             if body == "troubleshooting"
             else (counts.get("stages") or {}).get(body)
         )
+        if cap == 0:
+            return _disabled_cap_sentence(
+                limits_report, f"stage.{body}", f"{body} stage"
+            )
         if cap is not None and active is not None:
             return f"Waiting: {body} stage at {active}/{cap} running."
     elif reason == "at_repair_limit" and limits_report:
@@ -374,8 +406,11 @@ def queue_waits(
             )
         if not reason and item.stage in HOLDING_STAGES:
             # The holding stage is never dispatched, so this is not a capacity
-            # wait: report it as not yet admitted to the queue.
-            reason = f"not_yet_admitted:{item.stage.value}"
+            # wait: name the stored refusal when intake recorded one.
+            spec = item.spec if isinstance(item.spec, dict) else {}
+            intake = spec.get("intake") if isinstance(spec.get("intake"), dict) else {}
+            stored = str(intake.get("reason") or "").strip()
+            reason = stored or f"not_yet_admitted:{item.stage.value}"
         if not reason:
             busy = oldest_running.get(item.track)
             if busy is not None:
@@ -516,6 +551,13 @@ def duplicate_pending_gates(db: Any) -> list[dict[str, Any]]:
         }
         for row in pending_gate_duplicates(db)
     ]
+
+
+def stage_without_consumer(db: Any) -> list[dict[str, str]]:
+    """Non-terminal cards sitting in a stage no pass consumes."""
+    if not hasattr(db, "assert_stage_consumers"):
+        return []
+    return list(db.assert_stage_consumers())
 
 
 def waiting_on_deploy(db: Any, *, deployed_head: str | None = None) -> list[dict[str, Any]]:
@@ -935,6 +977,7 @@ def snapshot(
     failing_tasks = [t for t in tasks if t.last_outcome in {"failed", "timed_out"}]
     awaiting_violations = awaiting_without_owner_gate(db)
     gate_duplicates = duplicate_pending_gates(db)
+    stage_orphans = stage_without_consumer(db)
     deploy_waits = waiting_on_deploy(db)
     production_delegated = production_waiting_on_delegation(db)
     reservations = reservation_states(db, now=ts)
@@ -959,6 +1002,7 @@ def snapshot(
         or parked
         or awaiting_violations
         or gate_duplicates
+        or stage_orphans
         or idle_reservations
         or dag_unreachable
         or dead_ends
@@ -984,6 +1028,11 @@ def snapshot(
         banner = (
             f"{len(gate_duplicates)} item/stage pair(s) carry duplicate pending gates; "
             "repair them (see duplicate_pending_gates)"
+        )
+    elif stage_orphans:
+        banner = (
+            f"{len(stage_orphans)} item(s) sit in a stage with no consumer; "
+            "route or retire them (see stage_without_consumer)"
         )
     elif idle_reservations:
         banner = (
@@ -1011,6 +1060,25 @@ def snapshot(
         cap_note = f"{held} item(s) held by scheduler cap ({first})"
         banner = f"{banner}; {cap_note}" if banner else cap_note
     notes: list[str] = []
+    disabled_caps = [
+        row
+        for row in (scheduler_limits or {}).get("disabled_caps") or []
+        if isinstance(row, dict)
+    ]
+    if disabled_caps:
+        described = []
+        for row in disabled_caps:
+            name = str(row.get("stage") or row.get("track") or row.get("key") or "")
+            source = str(row.get("source") or "")
+            actor = str(row.get("actor") or "")
+            stamp = str(row.get("updated_at") or "")
+            detail = f"{name}={int(row.get('value') or 0)} source={source}"
+            if actor:
+                detail += f" actor={actor}"
+            if stamp:
+                detail += f" at={stamp}"
+            described.append(detail)
+        notes.append("cap disabled: " + ", ".join(described))
     if deploy_error:
         notes.append(f"deploy fence error: {deploy_error}")
     if update_flag:
@@ -1040,6 +1108,7 @@ def snapshot(
         "parked_items": parked,
         "awaiting_without_owner_gate": awaiting_violations,
         "duplicate_pending_gates": gate_duplicates,
+        "stage_without_consumer": stage_orphans,
         "waiting_on_deploy": deploy_waits,
         "production_waiting_on_delegation": production_delegated,
         "reservations": reservations,

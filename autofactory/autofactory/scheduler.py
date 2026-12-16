@@ -73,6 +73,7 @@ from autofactory.pipeline.merge import (
     set_repair_member_outcome,
 )
 from autofactory.spend import budget_state as read_budget_state
+from autofactory import waits
 from autofactory.models import (
     ORIGIN_AGENT,
     SUPPORT_DISPATCH_STAGES,
@@ -648,6 +649,8 @@ def auto_retry_blocked_merges(
     actor: str = "policy",
     max_auto_retries: int = MAX_AUTO_MERGE_RETRIES,
     batch: RepairBatchConfig | None = None,
+    repo_dir: Path | None = None,
+    gh_bin: str = "",
 ) -> dict[str, Any]:
     """Re-arm a blocked merge job only when its repair demonstrably landed.
 
@@ -690,6 +693,9 @@ def auto_retry_blocked_merges(
         merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
         number = int(merge.get("pr_number") or _pull_number(job.pr_url) or 0)
         if number <= 0:
+            continue
+        if merge.get("conflict_verdict"):
+            skip(number, "pr_conflict_verdict", merge_item_id=job.id)
             continue
         if merge.get("escalated"):
             # The owner holds the choice; a decided gate is applied elsewhere.
@@ -779,6 +785,8 @@ def auto_retry_blocked_merges(
                             evidence,
                             owner_id=owner_id,
                             actor=actor,
+                            repo_dir=repo_dir,
+                            gh_bin=gh_bin,
                         )
                     except Exception as exc:  # noqa: BLE001 - one bad job must not stop the pass
                         skip(
@@ -980,6 +988,8 @@ def _retry_block_reason(
     owner_id: str,
 ) -> tuple[str, str]:
     """``(action, reason)`` for an open PR whose merge job is blocked."""
+    if merge.get("conflict_verdict"):
+        return "wait", "conflict_verdict"
     if merge.get("escalated"):
         # The owner holds the choice: never re-arm, never open another card.
         return "wait", "escalated_to_owner"
@@ -1125,39 +1135,52 @@ def _escalate_exhausted_pr(
     *,
     owner_id: str,
     actor: str,
-) -> Gate:
-    """Open the owner's structural-change gate and mark the job escalated.
-
-    The gate hangs on the owning item (a done item is never paused by a gate);
-    the merge job keeps ``escalated`` so no pass re-arms it until a decision.
-    """
+    repo_dir: Path | None = None,
+    gh_bin: str = "",
+) -> dict[str, Any]:
+    """Close a PR whose repair loop cannot progress, with the conflict verdict."""
     number = int(evidence.get("pr_number") or 0)
-    gate = gates.open_owner_escalation(
-        db,
-        owner_id,
-        GateType.FAILURE_TRIAGE,
-        f"PR #{number} is stuck: the repair loop cannot clear its conflict",
-        details={
-            "boundary": "structural_change",
-            "decision_kind": "structural_change",
-            "conflict": dict(evidence),
-            "pr_escalation": {
-                "pr_number": number,
-                "repo": str((record or {}).get("repo") or ""),
-            },
-        },
-        agent_reason=(
-            f"{len(evidence.get('conditions') or [])} repair-bound condition(s) "
-            f"({', '.join(evidence.get('conditions') or [])}); the same conflict "
-            "keeps coming back and a repair card cannot express which landed change wins"
-        ),
-        question=(
-            "Approve one more repair with your instruction, close the PR with the "
-            "conflict evidence, or leave it open and stop retrying?"
-        ),
-        options=PR_ESCALATION_OPTIONS,
-        actor=actor,
+    conflict = dict(evidence)
+    signature = str(conflict.get("signature") or "")
+    paths = [str(path) for path in conflict.get("paths") or [] if str(path).strip()]
+    retries = int(conflict.get("auto_retries") or 0)
+    failed = int((conflict.get("failed_fix_runs") or {}).get("count") or 0)
+    base_sha = str(conflict.get("base_sha") or "")
+    comment = (
+        f"Closed automatically: the repair loop could not clear this conflict "
+        f"(signature `{signature[:12]}`, base `{base_sha[:12]}`, "
+        f"{retries} auto-retr(ies), {failed} failed repair run(s)). "
+        f"Paths: {', '.join(paths) or 'unknown'}."
     )
+    _close_pull_request(number, comment, repo_dir=repo_dir, gh_bin=gh_bin)
+    repo = str((record or {}).get("repo") or "")
+    if repo:
+        db.close_pull_request(
+            repo, number, state="closed", reason="conflict_verdict", actor=actor
+        )
+    repair_id = str(
+        conflict.get("fix_item_id")
+        or merge.get("fix_item_id")
+        or f"item-merge-fix-pr-{number}"
+    )
+    repair = db.get_item(repair_id)
+    if (
+        repair is not None
+        and repair.stage not in {Stage.DONE, Stage.RETIRED}
+        and repair.status not in {ItemStatus.DONE, ItemStatus.RETIRED}
+    ):
+        try:
+            db.transition_item(
+                repair.id,
+                to_stage=Stage.RETIRED,
+                to_status=ItemStatus.RETIRED,
+                expected_version=repair.version,
+                actor=actor,
+                reason="PR conflict verdict: the repair loop exhausted its bound"[:300],
+                allow_pending_gates=True,
+            )
+        except (ConflictError, InvalidTransitionError):
+            pass
     spec = job.spec if isinstance(job.spec, dict) else {}
     db.update_item(
         job.id,
@@ -1166,29 +1189,25 @@ def _escalate_exhausted_pr(
             **spec,
             "merge": {
                 **dict(merge),
-                "escalated": True,
-                "escalation_gate_id": gate.id,
-                "escalation_decision": "",
+                "conflict_verdict": True,
+                "conflict_signature": signature,
             },
         },
     )
-    if record is not None and str(record.get("repo") or ""):
-        db.update_pull_request(
-            str(record["repo"]), number, escalation_gate_id=gate.id
-        )
-    db.append_event(
-        "pr",
-        str(number),
-        "pr.escalated",
-        actor=actor,
-        payload={
-            "gate_id": gate.id,
-            "owner_item_id": owner_id,
-            "conditions": list(evidence.get("conditions") or []),
-            "signature": str(evidence.get("signature") or ""),
-        },
-    )
-    return gate
+    payload = {
+        "verdict": "conflict_verdict",
+        "pr_number": number,
+        "owner_item_id": owner_id,
+        "merge_item_id": job.id,
+        "fix_item_id": repair_id,
+        "conditions": list(conflict.get("conditions") or []),
+        "signature": signature,
+        "base_sha": base_sha,
+        "paths": paths,
+        "blocked_reason": str(conflict.get("blocked_reason") or ""),
+    }
+    db.append_event("pr", str(number), "pr.conflict_verdict", actor=actor, payload=payload)
+    return payload
 
 
 def _apply_pr_escalations(
@@ -2150,6 +2169,26 @@ def _superseded_open_prs(
             errors.append(f"PR #{number}: {exc}")
             continue
         if not merged_by and not on_base:
+            owner_id, basis, _owner_detail = _owner_decision(
+                candidates,
+                branch,
+                head_sha=head,
+                pool=all_items,
+            )
+            if (
+                basis == "owning_item_retired"
+                and check_rollup_verdict(view.get("statusCheckRollup"))[0] == "green"
+            ):
+                closable[number] = {
+                    "reason": "owning_item_retired",
+                    "comment": (
+                        f"Closing: owning item `{owner_id}` retired for a non-inclusion "
+                        "reason. The factory never merges a retired owner's PR; this green "
+                        "PR is orphaned and stays closed."
+                    ),
+                    "merged_by": 0,
+                    "repo": pr_slug(url),
+                }
             continue
         if merged_by:
             reason = f"head already merged by #{merged_by}"
@@ -2623,12 +2662,15 @@ def _reconcile_missing_prs(
     gh_bin: str,
     dry_run: bool,
     actor: str,
+    refresh_views: Callable[[], Sequence[Mapping[str, Any]] | None] | None = None,
 ) -> dict[str, Any]:
     """Retire/finish jobs, repair cards and held cards whose PR is no longer open.
 
     A live record whose PR is absent from the listing is checked too: the
     record is the only owner some PRs have, and a terminal state must be
-    recorded or the record rots as ``open`` forever.
+    recorded or the record rots as ``open`` forever. When a checked PR is still
+    OPEN, the listing is refreshed once and that row joins this pass instead of
+    failing the pass on a cached listing miss.
     """
     report: dict[str, Any] = {
         "resolved_jobs": [],
@@ -2637,7 +2679,11 @@ def _reconcile_missing_prs(
         "batch_repairs": [],
         "errors": [],
         "states": {},
+        "refreshed_views": [],
+        "listing_refreshed": False,
     }
+    refreshed_by_number: dict[int, Mapping[str, Any]] = {}
+    refresh_attempted = False
     records = {
         int(row["number"]): row
         for row in db.list_pull_requests()
@@ -2720,8 +2766,31 @@ def _reconcile_missing_prs(
             continue
         report["states"][str(number)] = state
         if state == "OPEN":
-            # The listing missed an open PR (lag, pagination, a race); leave its
-            # job and repair card alone rather than retire live work.
+            view = refreshed_by_number.get(number)
+            if view is None and refresh_views is not None and not refresh_attempted:
+                refresh_attempted = True
+                try:
+                    fresh = refresh_views()
+                except Exception as exc:  # noqa: BLE001 - probe failure must not stop the pass
+                    fresh = None
+                    report["errors"].append(
+                        f"PR listing refresh: {type(exc).__name__}: {exc}"
+                    )
+                if fresh is not None:
+                    refreshed_by_number = {
+                        int(row.get("number")): row
+                        for row in fresh
+                        if isinstance(row, Mapping)
+                        and str(row.get("number") or "").isdigit()
+                        and int(row.get("number") or 0) > 0
+                    }
+                    report["listing_refreshed"] = True
+                    view = refreshed_by_number.get(number)
+            if view is not None:
+                report["refreshed_views"].append(dict(view))
+                continue
+            # The listing missed an open PR and a refresh still lacks it; leave
+            # its job and repair card alone rather than retire live work.
             report["errors"].append(
                 f"PR #{number}{where}: live state OPEN but absent from the listing"
             )
@@ -2842,6 +2911,7 @@ def reconcile_open_pull_requests(
     merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
     gh_run: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
     repair_batch: RepairBatchConfig | None = None,
+    refresh_views: Callable[[], Sequence[Mapping[str, Any]] | None] | None = None,
 ) -> dict[str, Any]:
     """One pass that owns every open factory PR's lifecycle.
 
@@ -2852,7 +2922,10 @@ def reconcile_open_pull_requests(
     superseded open PRs, adopts every orphan factory branch into an owning
     item, records each open PR's state, then fills GitHub's merge queue with
     every ready PR, and queues the remaining ready PRs and re-arms blocked jobs
-    whose repair landed — each through the same DB seams the board uses.
+    whose repair landed — each through the same DB seams the board uses. A
+    verified-OPEN PR absent from the cached listing refreshes the listing once
+    and joins the same pass; a green PR whose owner retired for a non-inclusion
+    reason closes with ``owning_item_retired``.
     """
     report: dict[str, Any] = {
         "dry_run": bool(dry_run),
@@ -2894,6 +2967,7 @@ def reconcile_open_pull_requests(
         gh_bin=gh_bin,
         dry_run=dry_run,
         actor=actor,
+        refresh_views=refresh_views,
     )
     report["resolved_jobs"] = missing["resolved_jobs"]
     report["retired_repairs"] = missing["retired_repairs"]
@@ -2901,6 +2975,17 @@ def reconcile_open_pull_requests(
     report["batch_repairs"] = missing.get("batch_repairs") or []
     report["errors"].extend(missing["errors"])
     report["closed_pr_states"] = missing["states"]
+    refreshed_views = missing.get("refreshed_views") or []
+    if refreshed_views:
+        known = {number for number, _ in ordered}
+        for view in refreshed_views:
+            number = int(view.get("number") or 0)
+            if number > 0 and number not in known:
+                ordered.append((number, view))
+                known.add(number)
+        ordered.sort(key=lambda pair: pair[0])
+        open_numbers = set(known)
+        report["listing_refreshed"] = True
 
     escalation_report = _apply_pr_escalations(
         db, repo_dir=repo_dir, gh_bin=gh_bin, actor=actor, dry_run=dry_run
@@ -3075,6 +3160,8 @@ def reconcile_open_pull_requests(
             views=[view for _, view in ordered],
             actor=actor,
             batch=repair_batch,
+            repo_dir=repo_dir,
+            gh_bin=gh_bin,
         )
         report["retried"] = retry_report["retried"]
         report["escalated"] = retry_report.get("escalated") or []
@@ -3250,6 +3337,11 @@ def is_merge_repair(item: Item) -> bool:
         return False
     spec = item.spec if isinstance(item.spec, dict) else {}
     return isinstance(spec.get("merge_fix"), dict)
+
+
+def _force_turn_pending(item: Item) -> bool:
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    return isinstance(spec.get("wait_force_turn"), dict)
 
 
 def _rank_track(
@@ -3787,6 +3879,8 @@ class FactoryScheduler:
             "binding": binding,
             "at_limit": cap_skips,
             "zero_caps": zero_caps,
+            "disabled_caps": self._limits.disabled_caps(limits),
+            "cap_provenance": self._limits.provenance(),
             "intake": self.intake_report(),
         }
 
@@ -4093,6 +4187,7 @@ class FactoryScheduler:
                 merge_queue_fill=self._merge_queue_fill,
                 merge_queue_depth=self._merge_queue_depth,
                 repair_batch=self._repair_batch,
+                refresh_views=lambda: self._live_pr_list(refresh=True),
             )
             self._closed_pr_states = {
                 int(number): str(state)
@@ -4155,11 +4250,11 @@ class FactoryScheduler:
                 queue.get("drain_minutes"),
             )
 
-    def _live_pr_list(self) -> list[dict[str, Any]] | None:
+    def _live_pr_list(self, *, refresh: bool = False) -> list[dict[str, Any]] | None:
         """The open-PR listing, cached for a minute; ``None`` while gh cannot answer."""
         now = self._clock()
         cached = self._pr_list_cache
-        if cached is not None and now - cached[0] < self._pr_list_ttl_s:
+        if not refresh and cached is not None and now - cached[0] < self._pr_list_ttl_s:
             return cached[1]
         try:
             views = list(self._pr_list_fn() if self._pr_list_fn is not None else [])
@@ -4764,6 +4859,18 @@ class FactoryScheduler:
         dispatched.append(item.id)
         if kind is Track.SUPPORT:
             support_dispatched.append(item.id)
+        if _force_turn_pending(item):
+            fresh_spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+            fresh_spec.pop("wait_force_turn", None)
+            try:
+                self._db.update_item(
+                    running_item.id,
+                    expected_version=running_item.version,
+                    actor="scheduler",
+                    spec=fresh_spec,
+                )
+            except Exception:  # noqa: BLE001 - the turn is still one turn
+                pass
         try:
             handler(running_item)
         except DispatchPaused:
@@ -4804,6 +4911,8 @@ class FactoryScheduler:
         budget: Mapping[str, Any] | None = None,
     ) -> str:
         """The one recorded skip reason when a live cap blocks this item, else ``""``."""
+        if _force_turn_pending(item):
+            return ""
         if item.kind is ItemKind.MERGE_PR:
             # The merge lane: its own slot, exempt from the support track,
             # stage caps and the global total (a merge is not a stage turn).
@@ -4842,6 +4951,25 @@ class FactoryScheduler:
             return "at_stage_limit:troubleshooting"
         return ""
 
+    def _wait_deadline_pass(self, now: float) -> dict[str, Any]:
+        """Resolve expired waits; state changes, so this runs even while paused."""
+        document = None
+        if self._spend is not None and hasattr(self._spend, "document"):
+            try:
+                document = self._spend.document()
+            except Exception:  # noqa: BLE001 - malformed budget keeps defaults
+                document = None
+        try:
+            return waits.sweep(
+                self._db,
+                now=now,
+                actor="scheduler",
+                document=document,
+            )
+        except Exception:  # noqa: BLE001 - a wait sweep must not stop a tick
+            LOGGER.exception("wait deadline sweep failed")
+            return {"resolved": [], "skipped": [], "rows": []}
+
     def tick(self, *, max_dispatches: int = 4) -> SchedulerTickReport:
         """Pull eligible production/support items in priority-weight order and dispatch them."""
         # The one budget read this tick: the gate pass, the pause check and
@@ -4852,6 +4980,7 @@ class FactoryScheduler:
         # tick would refuse. Dispatch and the merge/repair queueing pass stay
         # fenced below.
         self._resolve_gates_pass(budget)
+        self._wait_deadline_pass(self._clock())
         # The two discovery admission passes are stage transitions, not launches:
         # a promoted card is admitted by this same tick when dispatch is open, and
         # a paused or fenced factory admits nothing it would not dispatch anyway.
@@ -4971,8 +5100,12 @@ class FactoryScheduler:
                 break
             is_merge = entry.item.kind is ItemKind.MERGE_PR
             is_repair = is_merge_repair(entry.item)
-            if not is_merge and total_active >= limits.global_total:
-                break
+            if (
+                not is_merge
+                and total_active >= limits.global_total
+                and not _force_turn_pending(entry.item)
+            ):
+                continue
             reason = self._limit_skip(
                 kind,
                 entry.item,

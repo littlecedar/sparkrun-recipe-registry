@@ -409,16 +409,18 @@ def _write_decision(
     return True
 
 
-def _route_to_support(db: "FactoryDB", item: Item, *, detail: str) -> bool:
-    """Keep a non-discovery source's work: move it to the support backlog."""
+def _route_to_support(
+    db: "FactoryDB", item: Item, *, detail: str, reason: str = "source_not_selected"
+) -> bool:
+    """Keep a card no lane can promote: move it to the support backlog as work."""
     intake = _intake_entry(item)
     now = utc_now_iso()
     history = list(intake.get("history") or [])
-    history.append({"at": now, "decision": "routed", "reason": "source_not_selected"})
+    history.append({"at": now, "decision": "routed", "reason": reason})
     intake.update(
         {
             "decision": "routed",
-            "reason": "source_not_selected",
+            "reason": reason,
             "detail": detail,
             "at": now,
             "actor": INTAKE_ACTOR,
@@ -448,7 +450,7 @@ def _route_to_support(db: "FactoryDB", item: Item, *, detail: str) -> bool:
         ROUTING_EVENT,
         actor=INTAKE_ACTOR,
         payload={
-            "reason": "source_not_selected",
+            "reason": reason,
             "detail": detail,
             "from_stage": item.stage.value,
             "to_track": SUPPORT_TARGET[0].value,
@@ -567,9 +569,30 @@ def run_intake(
     ts = time.time() if now is None else float(now)
     report = IntakeReport(enabled=True, promoted_today=promoted_today(db, ts))
     items = db.list_items()
-    report.in_flight = sum(
-        1 for item in items if _intake_promoted(item) and item.status not in TERMINAL_STATUSES
-    )
+    try:
+        gated = {
+            gate.item_id
+            for status in (GateStatus.PENDING, GateStatus.DEFERRED)
+            for gate in db.list_gates(status=status)
+        }
+    except Exception:  # noqa: BLE001 - conservative: treat every candidate as gated
+        report.error = "gate read failed"
+        gated = None
+    if gated is None:
+        report.in_flight = sum(
+            1
+            for item in items
+            if _intake_promoted(item) and item.status not in TERMINAL_STATUSES
+        )
+    else:
+        report.in_flight = sum(
+            1
+            for item in items
+            if _intake_promoted(item)
+            and item.status in {ItemStatus.QUEUED, ItemStatus.RUNNING}
+            and item.stage not in HOLDING_STAGES
+            and item.id not in gated
+        )
     candidates = sorted(
         (
             item
@@ -594,14 +617,7 @@ def run_intake(
         max(0, int(policy.per_day) - report.promoted_today),
         max(0, int(policy.max_in_flight) - report.in_flight),
     )
-    try:
-        gated = {
-            gate.item_id
-            for status in (GateStatus.PENDING, GateStatus.DEFERRED)
-            for gate in db.list_gates(status=status)
-        }
-    except Exception:  # noqa: BLE001 - conservative: treat every candidate as gated
-        report.error = "gate read failed"
+    if gated is None:
         gated = {item.id for item in candidates}
     arms: list[Any] | None = None
     refused: set[str] = set()

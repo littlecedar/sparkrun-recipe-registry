@@ -14,6 +14,30 @@
 {% if report %}
 <p class="meta">All times UTC. This page reads stored records only: the band above is the configured budget window, the money block below is this UTC day.</p>
 
+<section id="ratchet">
+  <h3>The ratchet</h3>
+  {% if report.mission.advanced %}
+  <table class="limits-table">
+    <thead><tr><th>Card</th><th>Lane</th><th>Recipe</th><th>Replaced</th><th>Evidence</th></tr></thead>
+    <tbody>
+      {% for row in report.mission.advanced %}
+      <tr>
+        <td><a href="/board/items/{{ row.item_id }}/detail/">{{ row.title }}</a></td>
+        <td>{{ row.lane }}</td>
+        <td>{{ row.recipe_path }}</td>
+        <td>{{ row.replaced }}</td>
+        <td>{% if row.evidence.ship.pr_number %}PR #{{ row.evidence.ship.pr_number }}{% endif %}{% if row.evidence.receipt_id %} · receipt {{ row.evidence.receipt_id }}{% endif %}{% if row.evidence.throughput %} · throughput {{ row.evidence.throughput }}{% endif %}{% if row.evidence.quality %} · quality {{ row.evidence.quality }}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="meta">{{ report.mission.sentence }}</p>
+  {% endif %}
+  {% if report.mission.top_defect %}<p class="status-err" role="alert">{{ report.mission.top_defect }}</p>{% endif %}
+  <p class="meta"><strong>Moved today (evidence)</strong> · {{ report.mission.counts.fitted }} fitted · {{ report.mission.counts.booted }} booted · {{ report.mission.counts.benchmarked }} benchmarked</p>
+</section>
+
 <section>
   <h3>System notices</h3>
   {% for notice in report.notices.failures %}
@@ -206,6 +230,21 @@
   <p class="meta">The factory recorded no decision on this day.</p>
   {% endif %}
   <p class="meta">{% if report.gates.waiting %}{{ report.gates.waiting }} waiting on you now.{% else %}Nothing is waiting on you now.{% endif %} <a href="{% url 'board_gates' %}">Approval Inbox</a> · <a href="{% url 'board_activity' %}">Activity</a></p>
+</section>
+
+<section>
+  <h3>Wait outcomes</h3>
+  {% if report.outcomes.rows %}
+  <table class="limits-table">
+    <thead><tr><th>Card</th><th>Result</th><th>Reason</th><th>When</th></tr></thead>
+    <tbody>
+      {% for row in report.outcomes.rows %}<tr><td><a href="/board/items/{{ row.item_id }}/detail/">{{ row.title }}</a></td><td>{{ row.result }}</td><td>{{ row.reason }}</td><td>{{ row.at }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% if report.outcomes.more %}<p class="meta">{{ report.outcomes.more }} more outcome{{ report.outcomes.more|pluralize }} in the activity record.</p>{% endif %}
+  {% else %}
+  <p class="meta">No wait outcome was recorded on this day.</p>
+  {% endif %}
 </section>
 
 <section>

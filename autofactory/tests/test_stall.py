@@ -139,9 +139,20 @@ class QueueFairnessTests(unittest.TestCase):
         self.db.sync_nodes_from_fleet(make_test_fleet_config())
         older = self._support("older")
         reserved = self._support("reserved")
+        now = time.time()
         self.db._conn().execute(
-            "UPDATE items SET updated_at = ? WHERE id IN (?, ?)",
-            ("2026-12-06T10:00:00.000000Z", older, reserved),
+            "UPDATE items SET updated_at = ? WHERE id = ?",
+            (
+                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 3600)),
+                older,
+            ),
+        )
+        self.db._conn().execute(
+            "UPDATE items SET updated_at = ? WHERE id = ?",
+            (
+                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 60)),
+                reserved,
+            ),
         )
         self.db.create_lease(
             holder=f"support:{reserved}",
@@ -389,6 +400,7 @@ class SupervisorTests(unittest.TestCase):
             track=Track.DISCOVERY,
             stage=Stage.INTAKE_NEW,
             status=ItemStatus.QUEUED,
+            source="discovery",
         )
         self.db.create_stage_run(
             item_id=card.id,
@@ -488,6 +500,7 @@ class SupervisorTests(unittest.TestCase):
                 title="discovery hold",
                 track=Track.DISCOVERY,
                 stage=Stage.INTAKE_NEW,
+                source="discovery",
             )
             db._conn().execute(
                 "UPDATE items SET updated_at = ? WHERE id = ?",
@@ -534,6 +547,7 @@ class SupervisorTests(unittest.TestCase):
             title="discovery hold",
             track=Track.DISCOVERY,
             stage=Stage.INTAKE_NEW,
+            source="discovery",
         )
         self.db._conn().execute(
             "UPDATE items SET updated_at = ? WHERE id = ?",

@@ -1454,12 +1454,12 @@ if [ "$ready" = yes ]; then
       fi
       artifacts "$L/ladder.json" "$L/teb-decision.log"
       ;;
-    */embed/*|*/rerank/*)
+    */rag/*)
       # A pooling engine has no /chat/completions, so llama-benchy fails its first task
       # and tool-eval-bench has no rows -- the gap the pooling lane documents. These arms
       # are measured by `benchmark pooling` against the shipped ladder profile, and the
       # chat suite does not apply to them at all.
-      kind=embed; case "$RECIPE" in */rerank/*) kind=rerank ;; esac
+      kind=embed; case "$RECIPE" in *rerank*) kind=rerank ;; esac
       # The ladder profile checks reply dimensions against the shipped 8B encoder (4096);
       # its own note says a 2B arm needs -b dimension_check=2048 or EVERY reply fails the
       # shape check -- measured 2026-10-30: [1/4] FAILED in 3.1 s with no traceback. The

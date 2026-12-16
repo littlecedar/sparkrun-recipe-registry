@@ -408,12 +408,20 @@ class DeployScriptTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
+        cached = self.fx.state / "deploy-remote-main.json"
+        cached.write_text(
+            json.dumps(
+                {"main_head": new, "checked_at": "2026-12-08T00:00:00.000000Z"}
+            ),
+            encoding="utf-8",
+        )
         api = StubAPI(head=new)
         self.addCleanup(api.close)
         log = Path(self._tmp.name) / "systemctl.log"
         proc = self.fx.run("--apply", env=self._apply_env(api, log))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(pending.exists(), "the pending marker survived the deploy")
+        self.assertFalse(cached.exists(), "the cached remote head survived the deploy")
 
     def test_up_to_date_apply_records_state(self) -> None:
         api = StubAPI(head=self.fx.head())

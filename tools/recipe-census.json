@@ -17,13 +17,9 @@
     "attic": 25,
     "shipped": 10
    },
-   "embed": {
-    "attic": 0,
-    "shipped": 5
-   },
    "explore": {
-    "attic": 31,
-    "shipped": 36
+    "attic": 32,
+    "shipped": 31
    },
    "glm": {
     "attic": 4,
@@ -38,8 +34,12 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 0,
+    "attic": 1,
     "shipped": 7
+   },
+   "ling": {
+    "attic": 0,
+    "shipped": 4
    },
    "liquidai": {
     "attic": 0,
@@ -47,7 +47,7 @@
    },
    "media": {
     "attic": 1,
-    "shipped": 20
+    "shipped": 21
    },
    "ornith": {
     "attic": 9,
@@ -61,19 +61,19 @@
     "attic": 34,
     "shipped": 10
    },
-   "rerank": {
+   "rag": {
     "attic": 0,
-    "shipped": 2
+    "shipped": 7
    }
   },
   "by_status": {
-   "attic": 118,
+   "attic": 120,
    "shipped": 139
   }
  },
  "counts": {
-  "families": 118,
-  "recipes": 257
+  "families": 120,
+  "recipes": 259
  },
  "families": [
   {
@@ -384,7 +384,7 @@
    "attic": 0,
    "family": "flung",
    "quants": [
-    "bf16"
+    "mxfp4"
    ],
    "runtimes": [
     "vllm"
@@ -561,6 +561,21 @@
    "shipped_path": "recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml",
    "sizes": [
     "26.4B",
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-3.03bpw-abliterated",
+   "quants": [
+    "exl3"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
     "26.4B total / 3.4B active"
    ]
   },
@@ -939,7 +954,22 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 2,
+   "shipped": 1,
+   "shipped_path": "recipes/liquidai/liquidai-lfm3-1.7b-q4km-llamacpp.yaml",
+   "sizes": [
+    "1.7B"
+   ]
+  },
+  {
+   "attic": 0,
+   "family": "lfm3-omarchy-lora-k-m-omk-k-m",
+   "quants": [
+    "q4_k_m"
+   ],
+   "runtimes": [
+    "llama-cpp"
+   ],
+   "shipped": 1,
    "shipped_path": "recipes/explore/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml",
    "sizes": [
     "1.7B"
@@ -985,7 +1015,7 @@
     "sglang"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/explore/ling-3.0-flash-int4-dspark-sglang.yaml",
+   "shipped_path": "recipes/ling/ling-3.0-flash-int4-dspark-sglang.yaml",
    "sizes": [
     "124B"
    ]
@@ -1015,7 +1045,7 @@
     "sglang"
    ],
    "shipped": 3,
-   "shipped_path": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml",
+   "shipped_path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml",
    "sizes": [
     "560B total / 25B active"
    ]
@@ -1120,7 +1150,7 @@
     "vllm"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/embed/mistral-multimodal-embed-1b-transformers.yaml",
+   "shipped_path": "recipes/rag/mistral-multimodal-embed-1b-transformers.yaml",
    "sizes": [
     "1.24B"
    ]
@@ -1406,7 +1436,7 @@
     "vllm"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/embed/qwen3-embedding-0.6b-vllm-b12x.yaml",
+   "shipped_path": "recipes/rag/qwen3-embedding-0.6b-vllm-b12x.yaml",
    "sizes": [
     "0.6B"
    ]
@@ -1422,7 +1452,7 @@
     "vllm"
    ],
    "shipped": 2,
-   "shipped_path": "recipes/embed/qwen3-vl-embedding-2b-vllm-b12x.yaml",
+   "shipped_path": "recipes/rag/qwen3-vl-embedding-2b-vllm-b12x.yaml",
    "sizes": [
     "2B",
     "8B"
@@ -1438,7 +1468,7 @@
     "vllm"
    ],
    "shipped": 2,
-   "shipped_path": "recipes/rerank/qwen3-vl-reranker-2b-vllm-b12x.yaml",
+   "shipped_path": "recipes/rag/qwen3-vl-reranker-2b-vllm-b12x.yaml",
    "sizes": [
     "2B",
     "8B"
@@ -1511,6 +1541,21 @@
    ]
   },
   {
+   "attic": 0,
+   "family": "qwen3.8-flash-next-abliterated-ud-ud-iq4-xs",
+   "quants": [
+    "int4"
+   ],
+   "runtimes": [
+    "llama-cpp"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/qwen4/zz-qwen3.8-flash-next-ud-q3k-xl-llamacpp.yaml",
+   "sizes": [
+    "180B"
+   ]
+  },
+  {
    "attic": 1,
    "family": "qwen3.8-flash-next-local",
    "quants": [
@@ -1523,21 +1568,6 @@
    "shipped_path": "",
    "sizes": [
     "125B"
-   ]
-  },
-  {
-   "attic": 0,
-   "family": "qwen3.8-flash-next-ud-q3-k-xl",
-   "quants": [
-    "int4"
-   ],
-   "runtimes": [
-    "llama-cpp"
-   ],
-   "shipped": 1,
-   "shipped_path": "recipes/qwen4/zz-qwen3.8-flash-next-ud-q3k-xl-llamacpp.yaml",
-   "sizes": [
-    "180B"
    ]
   },
   {
@@ -1704,7 +1734,7 @@
     "vllm"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/embed/skill-venus-embedding-0.6b-vllm.yaml",
+   "shipped_path": "recipes/rag/skill-venus-embedding-0.6b-vllm.yaml",
    "sizes": [
     "0.6B"
    ]
@@ -1788,12 +1818,13 @@
    "attic": 0,
    "family": "unlimited-svg",
    "quants": [
-    "bf16"
+    "bf16",
+    "mxfp4"
    ],
    "runtimes": [
     "vllm"
    ],
-   "shipped": 2,
+   "shipped": 3,
    "shipped_path": "recipes/media/unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml",
    "sizes": [
     "3.3B"
@@ -1845,7 +1876,7 @@
    ]
   },
   {
-   "attic": 3,
+   "attic": 4,
    "family": "x2.6",
    "quants": [
     "bf16",
@@ -1855,7 +1886,7 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 2,
+   "shipped": 1,
    "shipped_path": "recipes/explore/spark-x2.6-4b-bf16-sglang.yaml",
    "sizes": [
     "4B"
@@ -2558,7 +2589,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/aneda@sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6",
+   "container": "ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -2588,7 +2619,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/aneda@sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6",
+   "container": "ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -2818,136 +2849,6 @@
   },
   {
    "base_model": "",
-   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "mistral-multimodal-embed",
-   "kv_dtype": "",
-   "lane": "embed",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "mistralai/Mistral-Multimodal-Embed-1B",
-   "model_dtype": "bf16",
-   "model_params": "1.24B",
-   "model_revision": "bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff",
-   "path": "recipes/embed/mistral-multimodal-embed-1b-transformers.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "mistralai/Mistral-Multimodal-Embed-1B",
-   "status": "shipped",
-   "tags": [
-    "embedding",
-    "multimodal"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3-embedding",
-   "kv_dtype": "bf16",
-   "lane": "embed",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 0,
-   "model": "Qwen/Qwen3-Embedding-0.6B",
-   "model_dtype": "bf16",
-   "model_params": "0.6B",
-   "model_revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
-   "path": "recipes/embed/qwen3-embedding-0.6b-vllm-b12x.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "Qwen/Qwen3-Embedding-0.6B",
-   "status": "shipped",
-   "tags": [
-    "lcg_favorite",
-    "embedding",
-    "smol"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3-vl-embedding",
-   "kv_dtype": "bf16",
-   "lane": "embed",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 0,
-   "model": "Qwen/Qwen3-VL-Embedding-2B",
-   "model_dtype": "bf16",
-   "model_params": "2B",
-   "model_revision": "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda",
-   "path": "recipes/embed/qwen3-vl-embedding-2b-vllm-b12x.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "",
-   "status": "shipped",
-   "tags": [
-    "lcg_favorite",
-    "vision",
-    "embedding",
-    "smol"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen3-vl-embedding",
-   "kv_dtype": "bf16",
-   "lane": "embed",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 0,
-   "model": "gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit",
-   "model_dtype": "awq4",
-   "model_params": "8B",
-   "model_revision": "5c4cca00fcac14b9f1ab88ed432cacf1c57645c1",
-   "path": "recipes/embed/qwen3-vl-embedding-8b-awq-4bit-vllm-b12x.yaml",
-   "quant": "awq4",
-   "runtime": "vllm",
-   "served": "",
-   "status": "shipped",
-   "tags": [
-    "lcg_favorite",
-    "vision",
-    "embedding",
-    "smol"
-   ]
-  },
-  {
-   "base_model": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "skill-venus-embedding",
-   "kv_dtype": "bf16",
-   "lane": "embed",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "inclusionAI/Skill-Venus-Embedding-0.6B",
-   "model_dtype": "bf16",
-   "model_params": "0.6B",
-   "model_revision": "33d060aee1b6f08623f4b65586d3aa74aabab74a",
-   "path": "recipes/embed/skill-venus-embedding-0.6b-vllm.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "inclusionAI/Skill-Venus-Embedding-0.6B",
-   "status": "shipped",
-   "tags": [
-    "embedding",
-    "smol"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "lmsysorg/sglang:nightly-dev-cu13-20261110-4a5c6b8f@sha256:59197db6ceaca76a7dba64fe10e45a067952ff97f63434c38df3ac149e50c193",
    "draft_model": "",
    "eval_only": false,
@@ -3011,14 +2912,14 @@
    "license": "unstated",
    "max_nodes": 1,
    "min_nodes": 1,
-   "model": "black-forest-labs/flung-8b",
-   "model_dtype": "bf16",
+   "model": "IteraCompute/flung-8b-MXFP4",
+   "model_dtype": "mxfp4",
    "model_params": "9.03B",
-   "model_revision": "38e2406e4850e04e78f2032a7ad4c07e57ce81fe",
+   "model_revision": "62d98b133b7cc47304e36813eaa4270be5c0548d",
    "path": "recipes/explore/flung-8b-bf16-language-flow-transformers.yaml",
-   "quant": "bf16",
+   "quant": "mxfp4",
    "runtime": "vllm",
-   "served": "black-forest-labs/flung-8b",
+   "served": "IteraCompute/flung-8b-MXFP4",
    "status": "shipped",
    "tags": [
     "explore",
@@ -3028,7 +2929,8 @@
     "non-commercial",
     "language-flow",
     "non-autoregressive",
-    "custom-code"
+    "custom-code",
+    "mxfp4"
    ]
   },
   {
@@ -3084,105 +2986,6 @@
     "tools",
     "fast"
    ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:dev-Ling-3.0-flash@sha256:880d81d428e73aaad8eb944e33556951d17f9deaeba661803da5d391052840b6",
-   "draft_model": "inclusionAI/Ling-3.0-flash-dspark",
-   "eval_only": false,
-   "family": "ling-3.0-flash",
-   "kv_dtype": "fp8_e4m3",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "inclusionAI/Ling-3.0-flash-int4",
-   "model_dtype": "int4",
-   "model_params": "124B",
-   "model_revision": "7a27e9eb8179b2c2eb71eb214f0dab14ec6a63f2",
-   "path": "recipes/explore/ling-3.0-flash-int4-dspark-sglang.yaml",
-   "quant": "int4",
-   "runtime": "sglang",
-   "served": "inclusionAI/Ling-3.0-flash-int4",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lingsante-3.1-flash",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "model_dtype": "mxfp4",
-   "model_params": "560B total / 25B active",
-   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
-   "path": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml",
-   "quant": "mxfp4",
-   "runtime": "sglang",
-   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "ling",
-    "moe"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lingsante-3.1-flash",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "model_dtype": "mxfp4",
-   "model_params": "560B total / 25B active",
-   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
-   "path": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
-   "quant": "mxfp4",
-   "runtime": "sglang",
-   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "ling",
-    "moe"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lingsante-3.1-flash",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "model_dtype": "mxfp4",
-   "model_params": "",
-   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
-   "path": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-w4a16-sglang.yaml",
-   "quant": "mxfp4",
-   "runtime": "sglang",
-   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "status": "shipped",
-   "tags": []
   },
   {
    "base_model": "",
@@ -3409,28 +3212,6 @@
   },
   {
    "base_model": "",
-   "container": "lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "x2.6",
-   "kv_dtype": "",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "XHToken/Spark-X2.6-4B-FP8",
-   "model_dtype": "",
-   "model_params": "",
-   "model_revision": "b0065cff38594d3a5e265a5ed12cfb552b179b7c",
-   "path": "recipes/explore/spark-x2.6-4b-fp8-sglang.yaml",
-   "quant": "",
-   "runtime": "sglang",
-   "served": "XHToken/Spark-X2.6-4B-FP8",
-   "status": "shipped",
-   "tags": []
-  },
-  {
-   "base_model": "",
    "container": "littlecedar/dgx-spark-llama-cpp:upstream-9df0b73-cu130@sha256:31181fd3105001f503136ff6a4cbbf5ac7d3ab53fd0c5d88a723a844826f94a1",
    "draft_model": "",
    "eval_only": false,
@@ -3627,20 +3408,20 @@
    "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
    "draft_model": "",
    "eval_only": false,
-   "family": "lfm3-k-m",
+   "family": "lfm3-omarchy-lora-k-m-omk-k-m",
    "kv_dtype": "fp16",
    "lane": "explore",
    "license": "unstated",
    "max_nodes": 1,
    "min_nodes": 1,
-   "model": "LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
+   "model": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK:Q4_K_M",
    "model_dtype": "q4_k_m",
    "model_params": "1.7B",
-   "model_revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+   "model_revision": "081e348961b8e3b8e018d70fff101da909835477",
    "path": "recipes/explore/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml",
    "quant": "q4_k_m",
    "runtime": "llama-cpp",
-   "served": "LiquidAI/LFM3-1.7B-GGUF",
+   "served": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
    "status": "shipped",
    "tags": [
     "explore",
@@ -4324,6 +4105,105 @@
   },
   {
    "base_model": "",
+   "container": "lmsysorg/sglang:dev-Ling-3.0-flash@sha256:880d81d428e73aaad8eb944e33556951d17f9deaeba661803da5d391052840b6",
+   "draft_model": "inclusionAI/Ling-3.0-flash-dspark",
+   "eval_only": false,
+   "family": "ling-3.0-flash",
+   "kv_dtype": "fp8_e4m3",
+   "lane": "ling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "inclusionAI/Ling-3.0-flash-int4",
+   "model_dtype": "int4",
+   "model_params": "124B",
+   "model_revision": "7a27e9eb8179b2c2eb71eb214f0dab14ec6a63f2",
+   "path": "recipes/ling/ling-3.0-flash-int4-dspark-sglang.yaml",
+   "quant": "int4",
+   "runtime": "sglang",
+   "served": "inclusionAI/Ling-3.0-flash-int4",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "reasoning"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lingsante-3.1-flash",
+   "kv_dtype": "bf16",
+   "lane": "ling",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "model_dtype": "mxfp4",
+   "model_params": "560B total / 25B active",
+   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
+   "path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "ling",
+    "moe"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lingsante-3.1-flash",
+   "kv_dtype": "bf16",
+   "lane": "ling",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "model_dtype": "mxfp4",
+   "model_params": "560B total / 25B active",
+   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
+   "path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "ling",
+    "moe"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lingsante-3.1-flash",
+   "kv_dtype": "bf16",
+   "lane": "ling",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "model_dtype": "mxfp4",
+   "model_params": "",
+   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
+   "path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-w4a16-sglang.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "status": "shipped",
+   "tags": []
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
@@ -4823,6 +4703,34 @@
     "media",
     "image",
     "vision",
+    "single_user"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "unlimited-svg",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "MIT",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "IteraCompute/Unlimited-SVG-MXFP4",
+   "model_dtype": "mxfp4",
+   "model_params": "3.3B",
+   "model_revision": "fa34fe78c487d6942a163c4dd22919ca7240447b",
+   "path": "recipes/media/unlimited-svg-3.3b-mxfp4-image-to-svg-vllm.yaml",
+   "quant": "mxfp4",
+   "runtime": "vllm",
+   "served": "Unlimited-SVG",
+   "status": "shipped",
+   "tags": [
+    "media",
+    "image",
+    "svg",
+    "mxfp4",
     "single_user"
    ]
   },
@@ -5440,14 +5348,14 @@
    "license": "unstated",
    "max_nodes": 0,
    "min_nodes": 2,
-   "model": "RadixArk/Qwen4-35B-A3B-NVFP4",
+   "model": "nvidia/Qwen4-35B-A3B-NVFP4",
    "model_dtype": "nvfp4",
    "model_params": "35B",
-   "model_revision": "b5e5f103d0413640b83981af5b9cb932fd0e6d53",
+   "model_revision": "8e5a3e908c39c939720386f56dccabdcc4da79d1",
    "path": "recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml",
    "quant": "nvfp4",
    "runtime": "sglang",
-   "served": "RadixArk/Qwen4-35B-A3B-NVFP4",
+   "served": "nvidia/Qwen4-35B-A3B-NVFP4",
    "status": "shipped",
    "tags": []
   },
@@ -5502,30 +5410,31 @@
    ]
   },
   {
-   "base_model": "https://huggingface.co/Qwen/Qwen3.8-Flash-Next",
+   "base_model": "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF",
    "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
    "draft_model": "",
    "eval_only": false,
-   "family": "qwen3.8-flash-next-ud-q3-k-xl",
+   "family": "qwen3.8-flash-next-abliterated-ud-ud-iq4-xs",
    "kv_dtype": "fp16",
    "lane": "qwen4",
    "license": "unstated",
    "max_nodes": 1,
    "min_nodes": 1,
-   "model": "unsloth/Qwen3.8-Flash-Next-GGUF:UD-Q3_K_XL",
+   "model": "SC117/Qwen3.8-Flash-Next-abliterated-UD-GGUF:UD-IQ4_XS",
    "model_dtype": "int4",
    "model_params": "180B",
-   "model_revision": "f5d175de2cf7f720d45d6064019a81fcf056e986",
+   "model_revision": "afb7b3169b97d8083fe6e4b69acb0a0162dca037",
    "path": "recipes/qwen4/zz-qwen3.8-flash-next-ud-q3k-xl-llamacpp.yaml",
    "quant": "int4",
    "runtime": "llama-cpp",
-   "served": "unsloth/Qwen3.8-Flash-Next-GGUF",
+   "served": "SC117/Qwen3.8-Flash-Next-abliterated-UD-GGUF",
    "status": "shipped",
    "tags": [
     "explore",
     "reasoning",
     "long_context",
-    "gguf"
+    "gguf",
+    "abliterated"
    ]
   },
   {
@@ -5554,12 +5463,117 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "mistral-multimodal-embed",
+   "kv_dtype": "",
+   "lane": "rag",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "mistralai/Mistral-Multimodal-Embed-1B",
+   "model_dtype": "bf16",
+   "model_params": "1.24B",
+   "model_revision": "bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff",
+   "path": "recipes/rag/mistral-multimodal-embed-1b-transformers.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "mistralai/Mistral-Multimodal-Embed-1B",
+   "status": "shipped",
+   "tags": [
+    "embedding",
+    "multimodal"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3-embedding",
+   "kv_dtype": "bf16",
+   "lane": "rag",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 0,
+   "model": "Qwen/Qwen3-Embedding-0.6B",
+   "model_dtype": "bf16",
+   "model_params": "0.6B",
+   "model_revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+   "path": "recipes/rag/qwen3-embedding-0.6b-vllm-b12x.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "Qwen/Qwen3-Embedding-0.6B",
+   "status": "shipped",
+   "tags": [
+    "lcg_favorite",
+    "embedding",
+    "smol"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3-vl-embedding",
+   "kv_dtype": "bf16",
+   "lane": "rag",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 0,
+   "model": "Qwen/Qwen3-VL-Embedding-2B",
+   "model_dtype": "bf16",
+   "model_params": "2B",
+   "model_revision": "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda",
+   "path": "recipes/rag/qwen3-vl-embedding-2b-vllm-b12x.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "",
+   "status": "shipped",
+   "tags": [
+    "lcg_favorite",
+    "vision",
+    "embedding",
+    "smol"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen3-vl-embedding",
+   "kv_dtype": "bf16",
+   "lane": "rag",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 0,
+   "model": "gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit",
+   "model_dtype": "awq4",
+   "model_params": "8B",
+   "model_revision": "5c4cca00fcac14b9f1ab88ed432cacf1c57645c1",
+   "path": "recipes/rag/qwen3-vl-embedding-8b-awq-4bit-vllm-b12x.yaml",
+   "quant": "awq4",
+   "runtime": "vllm",
+   "served": "",
+   "status": "shipped",
+   "tags": [
+    "lcg_favorite",
+    "vision",
+    "embedding",
+    "smol"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
    "draft_model": "",
    "eval_only": false,
    "family": "qwen3-vl-reranker",
    "kv_dtype": "bf16",
-   "lane": "rerank",
+   "lane": "rag",
    "license": "unstated",
    "max_nodes": 1,
    "min_nodes": 0,
@@ -5567,7 +5581,7 @@
    "model_dtype": "bf16",
    "model_params": "2B",
    "model_revision": "4bd860ac4f15ad1897a214615cccc700f8f71818",
-   "path": "recipes/rerank/qwen3-vl-reranker-2b-vllm-b12x.yaml",
+   "path": "recipes/rag/qwen3-vl-reranker-2b-vllm-b12x.yaml",
    "quant": "bf16",
    "runtime": "vllm",
    "served": "",
@@ -5587,7 +5601,7 @@
    "eval_only": false,
    "family": "qwen3-vl-reranker",
    "kv_dtype": "bf16",
-   "lane": "rerank",
+   "lane": "rag",
    "license": "unstated",
    "max_nodes": 1,
    "min_nodes": 0,
@@ -5595,7 +5609,7 @@
    "model_dtype": "bf16",
    "model_params": "8B",
    "model_revision": "b212dc8c91a8164aef1ea2de9c1a867611e75c04",
-   "path": "recipes/rerank/qwen3-vl-reranker-8b-vllm-b12x.yaml",
+   "path": "recipes/rag/qwen3-vl-reranker-8b-vllm-b12x.yaml",
    "quant": "bf16",
    "runtime": "vllm",
    "served": "",
@@ -5604,6 +5618,31 @@
     "lcg_favorite",
     "vision",
     "reranking",
+    "smol"
+   ]
+  },
+  {
+   "base_model": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "skill-venus-embedding",
+   "kv_dtype": "bf16",
+   "lane": "rag",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "inclusionAI/Skill-Venus-Embedding-0.6B",
+   "model_dtype": "bf16",
+   "model_params": "0.6B",
+   "model_revision": "33d060aee1b6f08623f4b65586d3aa74aabab74a",
+   "path": "recipes/rag/skill-venus-embedding-0.6b-vllm.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "inclusionAI/Skill-Venus-Embedding-0.6B",
+   "status": "shipped",
+   "tags": [
+    "embedding",
     "smol"
    ]
   },
@@ -6797,6 +6836,28 @@
   },
   {
    "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "x2.6",
+   "kv_dtype": "",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "XHToken/Spark-X2.6-4B-FP8",
+   "model_dtype": "",
+   "model_params": "",
+   "model_revision": "b0065cff38594d3a5e265a5ed12cfb552b179b7c",
+   "path": "attic/explore/spark-x2.6-4b-fp8-sglang.yaml",
+   "quant": "",
+   "runtime": "sglang",
+   "served": "XHToken/Spark-X2.6-4B-FP8",
+   "status": "attic",
+   "tags": []
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:629de834a1f6a9608a889a06ac2df0f1a80412561ff222bd6a5e9d9900854212",
    "draft_model": "",
    "eval_only": false,
@@ -7379,6 +7440,33 @@
     "reasoning",
     "tools",
     "agent"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-3.03bpw-abliterated",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated",
+   "model_dtype": "exl3",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml",
+   "quant": "exl3",
+   "runtime": "sglang",
+   "served": "SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "exl3",
+    "inkling",
+    "do-not-boot"
    ]
   },
   {
@@ -8625,6 +8713,6 @@
    "tags": []
   }
  ],
- "source_commit": "949b490867c7df0c1c0b486e698249fb1ff0d76d",
+ "source_commit": "d28b44e126b68cd5982b86f74c32076e9f9dd440",
  "version": 1
 }

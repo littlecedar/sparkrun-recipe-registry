@@ -19,7 +19,7 @@
 #   (SGLang `20753cb4e`, arm64, torch 2.13.0+cu130, ffmpeg 6 libs)
 #
 # Build and publish (arm64 node, e.g. .31):
-#   docker build -f recipes/explore/Dockerfile.ling3-torchcodec \
+#   docker build -f recipes/ling/Dockerfile.ling3-torchcodec \
 #     -t ghcr.io/littlecedar/dgx-spark-sglang-ling3:tc0.16.0.dev20260813 .
 #   docker push ghcr.io/littlecedar/dgx-spark-sglang-ling3:tc0.16.0.dev20260813
 #

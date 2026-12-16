@@ -31,7 +31,7 @@
 #   (arm64, sm_121, torch 2.13.0+cu130, transformers 5.12.1)
 #
 # Build and publish (arm64 node, e.g. .31):
-#   docker build -f recipes/explore/Dockerfile.lingsante-sglang \
+#   docker build -f recipes/ling/Dockerfile.lingsante-sglang \
 #     -t ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e .
 #   docker push ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e
 FROM lmsysorg/sglang:dev-Ling-3.0-flash-VL@sha256:dae5421ae8d9bf9cceb59268681ef1a2eef8be168bb35c435449b9b728d22ced

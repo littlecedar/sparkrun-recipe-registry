@@ -17,7 +17,8 @@ import re
 import tempfile
 import unittest
 
-from autofactory.budgets import BudgetStore
+from autofactory import budgetpage, waits
+from autofactory.budgets import BudgetStore, BudgetsError
 from autofactory.cli import _print_budgets
 from autofactory.db import FactoryDB
 
@@ -146,6 +147,29 @@ class BudgetSurfaceDriftTests(unittest.TestCase):
 
         _ensure_django()
 
+    def test_zero_stage_cap_renders_disabled_with_provenance(self) -> None:
+        from autofactory import budgetpage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "budget.json"
+            store = BudgetStore(path)
+            store.update(
+                {"caps": {"stages": {"performance_assessment": 0}}}, actor="tui"
+            )
+            report = store.report()
+        rows = [
+            row
+            for section in budgetpage.rows(report)
+            for row in section["rows"]
+            if row["effective"] == "disabled"
+        ]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["value"], "0")
+        self.assertIn("Performance", row["label"])
+        self.assertTrue(row["source"].startswith("budget:tui@"))
+        self.assertIn("Disabled", row["note"])
+
     def test_one_report_renders_identically_on_all_three_surfaces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             report = _fixture(Path(tmp))
@@ -162,6 +186,107 @@ class BudgetSurfaceDriftTests(unittest.TestCase):
             )
             web = _web_rows(Path(tmp))
         self.assertEqual(web, cli)
+
+
+class WaitBudgetRowsTests(unittest.TestCase):
+    def test_waits_rows_round_trip_and_validate_unknown_or_non_numeric(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BudgetStore(Path(tmp) / "budget.json")
+            store.update(
+                {
+                    "waits": {
+                        "durations": {
+                            "owner_question": 3600,
+                            "parked": 100 * 3600,
+                        }
+                    }
+                },
+                actor="operator",
+            )
+            report = store.report()
+            rows = {
+                row["field"]: row
+                for section in budgetpage.rows(report)
+                for row in section["rows"]
+            }
+            self.assertIn("waits.durations.owner_question", rows)
+            self.assertEqual(rows["waits.durations.owner_question"]["effective"], "3600.0")
+            self.assertEqual(rows["waits.durations.owner_question"]["source"], "override")
+            self.assertEqual(
+                rows["waits.durations.parked"]["effective"], str(float(100 * 3600))
+            )
+            fields = {field: row["value"] for field, row in rows.items()}
+            parsed = budgetpage.document(fields)
+            self.assertEqual(parsed["waits"]["durations"]["owner_question"], 3600.0)
+            self.assertEqual(
+                parsed["waits"]["durations"]["parked"], float(100 * 3600)
+            )
+            store.update(parsed, actor="operator")
+            self.assertEqual(store.wait_durations()["parked"], 100 * 3600)
+
+            with self.assertRaises(ValueError):
+                budgetpage.document({"waits.durations.unknown_state": "10"})
+            with self.assertRaises(ValueError):
+                budgetpage.document({"waits.durations.owner_question": "soon"})
+            with self.assertRaises(BudgetsError):
+                store.update(
+                    {"waits": {"durations": {"unknown_state": 10}}},
+                    actor="operator",
+                )
+            with self.assertRaises(BudgetsError):
+                store.update(
+                    {"waits": {"durations": {"owner_question": "soon"}}},
+                    actor="operator",
+                )
+            self.assertEqual(
+                set(store.report()["document"]["waits"]["durations"]),
+                set(waits.DEFAULT_DURATIONS),
+            )
+
+            from autofactory.api import FactoryAPI
+
+            db = FactoryDB(":memory:")
+            db.initialize()
+            try:
+                api = FactoryAPI(db, budget_store=store)
+                response = api.handle(
+                    "PUT",
+                    "/api/budget",
+                    {
+                        "waits": {"durations": {"owner_question": 80 * 3600}},
+                        "actor": "operator",
+                    },
+                )
+                self.assertEqual(response.status, 200)
+                self.assertEqual(
+                    store.wait_durations()["owner_question"], 80 * 3600
+                )
+                audits = [
+                    event
+                    for event in db.list_recent_events(
+                        event_type="budget.updated", limit=20
+                    )
+                    if event.event_type == "budget.updated"
+                ]
+                self.assertEqual(len(audits), 1)
+                self.assertIn(
+                    "owner_question",
+                    audits[0].payload["after"]["waits"]["explicit"],
+                )
+                rejected = api.handle(
+                    "PUT",
+                    "/api/budget",
+                    {
+                        "waits": {"durations": {"owner_question": "soon"}},
+                        "actor": "operator",
+                    },
+                )
+                self.assertEqual(rejected.status, 400)
+                self.assertEqual(
+                    store.wait_durations()["owner_question"], 80 * 3600
+                )
+            finally:
+                db.close()
 
 
 if __name__ == "__main__":

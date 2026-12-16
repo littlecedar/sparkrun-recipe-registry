@@ -449,7 +449,7 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(rows[0]["changeset"]["sha256"], rows[1]["changeset"]["sha256"])
         self.assertEqual(rows[1]["verdict"], "disagree")
 
-    def test_turn_ceiling_exhaustion_is_the_only_owner_card(self) -> None:
+    def test_turn_ceiling_exhaustion_retires_with_recorded_verdict(self) -> None:
         affected, case_item = self._case()
         omp = FakeOmp(
             [{"_error": "budget_exceeded", "_returncode": 3}],
@@ -470,16 +470,17 @@ class ResolverTests(unittest.TestCase):
         case = resolver.case_spec(saved)
         self.assertEqual(case["state"], "turn_ceiling_exhausted")
         self.assertEqual(case["outcome"], "turn_ceiling_exhausted:money")
-        gates = self.db.list_gates(item_id=affected.id, status=GateStatus.PENDING)
-        self.assertEqual(len(gates), 1)
-        details = gates[0].details
-        self.assertEqual(details["origin"], "resolver")
-        block = details["resolver_case"]
-        self.assertEqual(block["turn_budget"]["cost_usd"], 5.0)
-        self.assertEqual(block["turn_budget"]["time_s"], 14400)
-        self.assertNotIn("turn_allowance", block)
-        self.assertIn("iterations", block)
-        # The overrun escalates; it never bounces the case back to the queue.
+        self.assertEqual(case["verdict"], "turn_ceiling_exhausted:money")
+        self.assertFalse(self.db.list_gates(item_id=affected.id))
+        stopped = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=case_item.id)
+            if event.event_type == "resolver.stopped"
+        ]
+        self.assertEqual(len(stopped), 1)
+        self.assertEqual(stopped[0].payload["action"], "retired_with_verdict")
+        self.assertEqual(stopped[0].payload["verdict"], "turn_ceiling_exhausted:money")
+        # The overrun retires; it never bounces the case back to the queue.
         requeued = [
             event
             for event in self.db.list_events(
@@ -546,7 +547,8 @@ class ResolverTests(unittest.TestCase):
         case = resolver.case_spec(self.db.get_item(case_item.id))
         self.assertEqual(case["state"], "turn_ceiling_exhausted")
         self.assertEqual(case["outcome"], "turn_ceiling_exhausted:time")
-        self.assertEqual(len(self.db.list_gates(item_id=affected.id)), 1)
+        self.assertEqual(case["verdict"], "turn_ceiling_exhausted:time")
+        self.assertFalse(self.db.list_gates(item_id=affected.id))
 
     def test_review_run_records_the_transcript_the_runner_wrote(self) -> None:
         affected, case_item = self._case()
@@ -897,19 +899,11 @@ class ResolverTests(unittest.TestCase):
             actor="support",
         )
         case = resolver.case_spec(self.db.get_item(case_item.id))
-        self.assertEqual(case["state"], "awaiting_approval")
-        gates = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)
-        self.assertEqual(len(gates), 1)
-        self.assertEqual(gates[0].details["boundary"], "structural_change")
+        self.assertEqual(case["state"], "approved")
+        self.assertEqual(self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING), [])
         self.assertEqual(self.db.list_items(kind=ItemKind.MERGE_PR), [])
         self.assertEqual(self.db.get_item(case_item.id).pr_url, "")
 
-        self.db.resolve_gate(
-            gates[0].id,
-            GateStatus.APPROVED,
-            actor="operator",
-            next_item_status=ItemStatus.BLOCKED,
-        )
         store = AutonomyStore(None)
         report = resolver.sweep(self.db, self.cfg, {}, actor="resolver", autonomy=store)
         self.assertIn(case_item.id, report["applied"])
@@ -922,6 +916,12 @@ class ResolverTests(unittest.TestCase):
         branch = f"autofactory/{case_item.id}"
         content = _git(self.bare, "show", f"{branch}:f.txt")
         self.assertEqual(content, "b")
+        applied_events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=case_item.id)
+            if event.event_type == "resolver.changeset_applied"
+        ]
+        self.assertEqual(len(applied_events), 1)
 
     def test_a_review_in_the_resolvers_session_is_refused(self) -> None:
         _affected, case_item, patch = self._prepared_case(diff=DIFF)
@@ -972,9 +972,6 @@ class ResolverTests(unittest.TestCase):
         self.assertTrue(case["resolver_session"])
         self.assertTrue(case["review_session"])
         self.assertNotEqual(case["resolver_session"], case["review_session"])
-        gate = self.db.list_gates(item_id=case_item.id)[0]
-        self.assertEqual(gate.details["resolver_session"], case["resolver_session"])
-        self.assertEqual(gate.details["review_session"], case["review_session"])
         events = [
             event
             for event in self.db.list_events(
@@ -982,6 +979,7 @@ class ResolverTests(unittest.TestCase):
             )
             if event.event_type == "resolver.reviewed_agree"
         ]
+        self.assertEqual(events[0].payload["resolver_session"], case["resolver_session"])
         self.assertEqual(events[0].payload["review_session"], case["review_session"])
 
     def test_resolver_model_is_stamped_from_the_run_not_config(self) -> None:
@@ -1167,10 +1165,10 @@ class ResolverTests(unittest.TestCase):
             )
             self.assertTrue(result.ok)
         case = resolver.case_spec(self.db.get_item(case_item.id))
-        self.assertEqual(case["state"], "awaiting_approval")
+        self.assertEqual(case["state"], "approved")
+        self.assertEqual(case["changeset"]["sha256"], SHA)
         gate = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)
-        self.assertEqual(len(gate), 1)
-        self.assertEqual(gate[0].details["changeset_sha"], SHA)
+        self.assertEqual(len(gate), 0)
         self.assertEqual(len(case["iterations"]), 2)
         rows = resolver._conversation_rows(Path(case["conversation_path"]))
         self.assertEqual(len(rows), 4)
@@ -1214,12 +1212,10 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(saved.stage, Stage.RETIRED)
         case = resolver.case_spec(saved)
         self.assertEqual(case["state"], "case_budget_exhausted")
-        gates = self.db.list_gates(item_id=affected.id, status=GateStatus.PENDING)
-        self.assertEqual(len(gates), 1)
-        block = gates[0].details["resolver_case"]
-        self.assertEqual(block["state"], "case_budget_exhausted")
-        self.assertEqual(block["attempts"], 1)
-        rows = resolver._conversation_rows(Path(block["conversation_path"]))
+        self.assertEqual(case["outcome"], "case_budget_exhausted:budget")
+        self.assertEqual(case["verdict"], "case_budget_exhausted:budget")
+        self.assertFalse(self.db.list_gates(item_id=affected.id))
+        rows = resolver._conversation_rows(Path(case["conversation_path"]))
         self.assertEqual(len(rows), 2)
         stopped = [
             event
@@ -1228,6 +1224,8 @@ class ResolverTests(unittest.TestCase):
         ]
         self.assertEqual(len(stopped), 1)
         self.assertEqual(stopped[0].payload["state"], "case_budget_exhausted")
+        self.assertEqual(stopped[0].payload["verdict"], "case_budget_exhausted:budget")
+        self.assertEqual(stopped[0].payload["action"], "retired_with_verdict")
         self.assertEqual(stopped[0].payload["measured_usd"], 1.0)
         self.assertEqual(stopped[0].payload["allowed_usd"], 5.0)
 
@@ -1389,8 +1387,25 @@ class ResolverTests(unittest.TestCase):
             actor="support",
         )
         case = resolver.case_spec(self.db.get_item(case_item.id))
-        self.assertEqual(case["state"], "awaiting_approval")
-        gate = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)[0]
+        self.assertEqual(case["state"], "approved")
+        gate = self.db.open_gate(
+            case_item.id,
+            GateType.FAILURE_TRIAGE,
+            "Apply the reviewed resolver changeset",
+            details={
+                "boundary": "structural_change",
+                "support_class": "owner",
+                "decision_kind": "structural_change",
+                "changeset_sha": case["changeset"]["sha256"],
+                "on_approval": "apply the reviewed changeset",
+                "question": "Apply the reviewed changeset?",
+            },
+            pause_item=False,
+            actor="test",
+        )
+        case["state"] = "awaiting_approval"
+        case["gate_id"] = gate.id
+        case_item = resolver._save(self.db, self.db.get_item(case_item.id), case, actor="test")
         tech_gate = self._defer_gate_to_case(affected, case_item)
         note = "this rewrites a shipped fixture; fix the instrument instead"
         self.db.resolve_gate(
@@ -1398,7 +1413,6 @@ class ResolverTests(unittest.TestCase):
             GateStatus.REJECTED,
             actor="operator",
             note=note,
-            next_item_status=ItemStatus.BLOCKED,
         )
         report = resolver.sweep(self.db, self.cfg, {})
         self.assertIn(case_item.id, report["rejected"])
@@ -1450,13 +1464,7 @@ class ResolverTests(unittest.TestCase):
             transcript_dir=self.transcripts,
             actor="support",
         )
-        gate = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)[0]
-        self.db.resolve_gate(
-            gate.id,
-            GateStatus.APPROVED,
-            actor="operator",
-            next_item_status=ItemStatus.BLOCKED,
-        )
+        self.assertEqual(self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING), [])
         report = resolver.sweep(self.db, self.cfg, {}, actor="resolver", autonomy=AutonomyStore(None))
         self.assertIn(case_item.id, report["applied"])
         refreshed = self.db.get_item(affected.id)
@@ -1599,6 +1607,30 @@ class ResolverTests(unittest.TestCase):
         self.assertIn("#1", resolver_text)
 
 
+    def test_ambiguity_exhaustion_retires_without_owner_card(self) -> None:
+        affected, case_item = self._case()
+        item = self.db.get_item(case_item.id)
+        saved = resolver._exhaust(
+            self.db,
+            item,
+            resolver.case_spec(item),
+            "turn",
+            actor="support",
+            boundary="ambiguity",
+            reason="the logs do not decide between two diagnoses",
+        )
+        self.assertIs(saved.stage, Stage.RETIRED)
+        self.assertEqual(self.db.list_gates(item_id=affected.id), [])
+        case = resolver.case_spec(saved)
+        self.assertEqual(case["verdict"], "turn_ceiling_exhausted:turn")
+        stopped = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=case_item.id)
+            if event.event_type == "resolver.stopped"
+        ]
+        self.assertEqual(len(stopped), 1)
+        self.assertEqual(stopped[0].payload["action"], "retired_with_verdict")
+
 class OperatorEvictTests(unittest.TestCase):
     """The operator handoff: one case, idempotent, and it survives a sweep."""
 
@@ -1621,6 +1653,27 @@ class OperatorEvictTests(unittest.TestCase):
             reason=reason,
             repo_dir=self.cfg.app.paths.repo_dir,
         )
+
+    def test_technical_case_is_not_clear_while_its_gate_is_deferred(self) -> None:
+        host = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Host",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            actor="test",
+        )
+        gate = self.db.open_gate(
+            host.id,
+            GateType.FAILURE_TRIAGE,
+            "deferred technical gate",
+            details={"support_class": "technical", "question": "what next?"},
+            pause_item=False,
+        )
+        self.db.defer_gate(gate.id, actor="test")
+        case = {"key": f"technical:{gate.id}", "family": "technical:unknown"}
+        self.assertFalse(resolver._anomaly_clear(self.db, self.cfg, case))
+        self.db.void_gate(gate.id, reason="test", actor="test")
+        self.assertTrue(resolver._anomaly_clear(self.db, self.cfg, case))
 
     def test_operator_case_survives_sweep(self) -> None:
         item = self.db.create_item(

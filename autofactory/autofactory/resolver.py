@@ -4,8 +4,9 @@ A daemon-computed anomaly key opens one support-track case item.  The daemon
 runs a resolver turn that pre-commits an exact changeset, then a fresh reviewer
 turn on a separately configured model.  A disagreement is never an escalation:
 the pair iterates.  Each turn's money and wall clock are its own step's
-per-turn ceilings (the budget store, else ``[resolver]``); only a turn that
-exhausts one of them opens an owner card, and it is never re-queued first.
+per-turn ceilings (the budget store, else ``[resolver]``); a case that exhausts
+its declared ceiling retires with a recorded verdict, and only an explicit
+owner boundary opens a pending owner card.
 
 Nothing here merges.  An agreed changeset is applied through the normal branch
 -> PR -> merge-job lane, and the case closes only on deploy evidence.
@@ -293,11 +294,17 @@ def _exhaust(
     *,
     actor: str,
     state: str = "turn_ceiling_exhausted",
-    boundary: str = "spend",
+    boundary: str = "",
     reason: str = "",
     numbers: Mapping[str, Any] | None = None,
 ) -> Item:
-    """The only owner escalation: a turn's ceiling or the case's whole allowance ran out."""
+    """Retire a resolver case with a verdict, or escalate a real owner boundary.
+
+    A turn or case ceiling (time or money) is the declared budget of the work
+    and retires the case with a recorded verdict; only an explicit owner
+    boundary (license, spend beyond the factory budget, cutover) opens a
+    pending owner escalation, and it can never be bypassed.
+    """
     case["state"] = state
     case["outcome"] = f"{state}:{which}"
     tb = case.get("turn_budget") if isinstance(case.get("turn_budget"), dict) else {}
@@ -334,43 +341,49 @@ def _exhaust(
             "A resolver turn exhausted its own money or wall-clock ceiling without a "
             "verified fix. Retry with an instruction, park, or retire the affected work."
         )
-    details = {
-        "origin": "resolver",
-        "boundary": boundary,
-        "support_class": "owner",
-        "needs_boot": True,
-        "boot": boot,
-        "resolver_case": {
-            "case_item_id": item.id,
-            "key": case.get("key", ""),
-            "family": case.get("family", ""),
-            "state": case.get("state", ""),
-            "iterations": list(case.get("iterations") or []),
-            "turn_budget": {"cost_usd": cost_usd, "time_s": time_s, "which": which},
-            "outcome": case.get("outcome", ""),
-            "conversation_path": conversation_path,
-            "attempts": attempts,
-            "last_exchange": last_exchange,
-            **{
-                key: measured[key]
-                for key in (
-                    "measured_usd",
-                    "allowed_usd",
-                    "measured_h",
-                    "allowed_h",
-                    "projected_usd",
-                    "projected_h",
-                )
-                if key in measured
+    owner_kind = gates_mod.owner_kind_of(boundary)
+    verdict = str(case.get("outcome") or f"{state}:{which}")
+    case["verdict"] = verdict
+    gate: Gate | None = None
+    if owner_kind:
+        details = {
+            "origin": "resolver",
+            "boundary": owner_kind,
+            "decision_kind": owner_kind,
+            "support_class": "owner",
+            "needs_boot": True,
+            "boot": boot,
+            "resolver_case": {
+                "case_item_id": item.id,
+                "key": case.get("key", ""),
+                "family": case.get("family", ""),
+                "state": case.get("state", ""),
+                "iterations": list(case.get("iterations") or []),
+                "turn_budget": {"cost_usd": cost_usd, "time_s": time_s, "which": which},
+                "outcome": case.get("outcome", ""),
+                "verdict": verdict,
+                "conversation_path": conversation_path,
+                "attempts": attempts,
+                "last_exchange": last_exchange,
+                **{
+                    key: measured[key]
+                    for key in (
+                        "measured_usd",
+                        "allowed_usd",
+                        "measured_h",
+                        "allowed_h",
+                        "projected_usd",
+                        "projected_h",
+                    )
+                    if key in measured
+                },
             },
-        },
-        "question": question,
-        "on_approval": "retry the affected work with your instruction",
-        "on_decline": "leave the anomaly in place",
-        "options": ["retry", "park", "retire"],
-        "stage": "backlog",
-    }
-    try:
+            "question": question,
+            "on_approval": "retry the affected work with your instruction",
+            "on_decline": "leave the anomaly in place",
+            "options": ["retry", "park", "retire"],
+            "stage": "backlog",
+        }
         gate = gates_mod.open_owner_escalation(
             db,
             target_id,
@@ -383,8 +396,8 @@ def _exhaust(
             actor=actor,
         )
         case["gate_id"] = gate.id
-    except (ConflictError, ValueError):
-        pass
+    else:
+        case["gate_id"] = ""
     saved = _save(db, item, case, actor=actor)
     _record(
         db,
@@ -393,6 +406,8 @@ def _exhaust(
         {
             "state": state,
             "which": which,
+            "verdict": verdict,
+            "action": "owner_escalated" if gate is not None else "retired_with_verdict",
             "reason": str(reason or summary)[:2000],
             "case_item_id": saved.id,
             "affected": affected,
@@ -402,7 +417,7 @@ def _exhaust(
             "measured_h": float(measured.get("measured_h") or 0.0),
             "allowed_h": float(measured.get("allowed_h") or 0.0),
             "conversation_path": conversation_path,
-            "gate_id": str(case.get("gate_id") or ""),
+            "gate_id": str(gate.id) if gate is not None else "",
         },
         actor=actor,
     )
@@ -413,7 +428,11 @@ def _exhaust(
                 to_stage=Stage.RETIRED,
                 to_status=ItemStatus.RETIRED,
                 actor=actor,
-                reason=f"resolver stopped ({state}); owner card opened"[:300],
+                reason=(
+                    f"resolver stopped ({state}); owner card opened"
+                    if gate is not None
+                    else f"resolver stopped ({state}); verdict recorded"
+                )[:300],
             )
         except (ConflictError, InvalidTransitionError):
             saved = db.get_item(saved.id) or saved
@@ -1550,7 +1569,6 @@ def _review_exchange(
                 "budget",
                 actor=actor,
                 state="case_budget_exhausted",
-                boundary="ambiguity",
                 reason=_budget_reason(stop),
                 numbers=stop,
             ),
@@ -1749,7 +1767,6 @@ def _run_iteration(
                 "budget",
                 actor=actor,
                 state="case_budget_exhausted",
-                boundary="ambiguity",
                 reason=_budget_reason(stop),
                 numbers=stop,
             ),
@@ -2096,74 +2113,31 @@ def _reviewed_agree(
 ) -> Item:
     changeset = case.get("changeset") or {}
     sha = str(changeset.get("sha256") or "")
-    case["state"] = "reviewed_agree"
+    case["state"] = "approved"
+    case["gate_id"] = ""
     saved = _save(db, item, case, actor=actor)
-    existing = db.list_gates(item_id=saved.id, status=GateStatus.PENDING)
-    gate = existing[0] if existing else None
-    if gate is None:
-        resolver_model = str((case.get("resolver_model") or ""))
-        gate = db.open_gate(
-            saved.id,
-            GateType.FAILURE_TRIAGE,
-            f"Apply the reviewed resolver changeset {sha[:12]}",
-            details={
-                "boundary": "structural_change",
-                "support_class": "owner",
-                "decision_kind": "structural_change",
-                "changeset_sha": sha,
-                "files": list(changeset.get("files") or []),
-                "review": dict(review),
-                "review_model": case.get("review_model", ""),
-                "review_session": case.get("review_session", ""),
-                "resolver_model": resolver_model,
-                "resolver_session": case.get("resolver_session", ""),
-                "force_owner": bool(case.get("force_owner")),
-                "on_approval": f"apply the reviewed changeset {sha} and queue its PR",
-                "on_decline": "discard the changeset; the anomaly stays for you",
-                "question": (
-                    "A factory code change is ready. Apply the reviewed changeset "
-                    f"({changeset.get('stat') or 'patch'})?"
-                ),
-                "options": ["approve", "decline"],
-                "case_item_id": saved.id,
-                "stage": "backlog",
-            },
-            actor=actor,
-            pause_item=True,
-        )
-    if gate is None:
-        # The structural_change class is on: creation-time autonomy approved
-        # the changeset, so the item event is the decision record and the case
-        # is ready to apply.
-        case = case_spec(db.get_item(saved.id) or saved)
-        case["gate_id"] = ""
-        case["state"] = "approved"
-        saved = _save(db, db.get_item(saved.id) or saved, case, actor=actor)
-        _record(
-            db,
-            saved.id,
-            "resolver.reviewed_agree",
-            {
-                "auto_approved": "structural_change",
-                "changeset_sha": sha,
-                "review_model": case.get("review_model", ""),
-            },
-            actor=actor,
-        )
-        return saved
-    case = case_spec(db.get_item(saved.id) or saved)
-    case["gate_id"] = gate.id
-    case["state"] = "awaiting_approval"
-    saved = _save(db, db.get_item(saved.id) or saved, case, actor=actor)
+    if saved.status is ItemStatus.RUNNING:
+        try:
+            saved = db.transition_item(
+                saved.id,
+                to_status=ItemStatus.BLOCKED,
+                expected_status=ItemStatus.RUNNING,
+                actor=actor,
+                reason="reviewer agreed; resolver changeset applies in budget"[:300],
+            )
+        except (ConflictError, InvalidTransitionError):
+            saved = db.get_item(saved.id) or saved
     _record(
         db,
         saved.id,
         "resolver.reviewed_agree",
         {
-            "gate_id": gate.id,
             "changeset_sha": sha,
+            "resolver_model": case.get("resolver_model", ""),
             "review_model": case.get("review_model", ""),
+            "resolver_session": case.get("resolver_session", ""),
             "review_session": case.get("review_session", ""),
+            "applied_in_budget": True,
         },
         actor=actor,
     )
@@ -2372,6 +2346,18 @@ def apply_case(db: FactoryDB, cfg: FactoryConfig, item: Item, *, actor: str = "r
         {"pr_url": published.pr_url, "changeset_sha": sha, "commit_sha": published.commit_sha},
         actor=actor,
     )
+    _record(
+        db,
+        saved.id,
+        "resolver.changeset_applied",
+        {
+            "pr_url": published.pr_url,
+            "changeset_sha": sha,
+            "commit_sha": published.commit_sha,
+            "affected": [str(x) for x in case.get("affected") or []],
+        },
+        actor=actor,
+    )
     if saved.status not in {ItemStatus.RETIRED, ItemStatus.DONE}:
         try:
             saved = db.transition_item(
@@ -2395,6 +2381,20 @@ def _anomaly_clear(db: FactoryDB, cfg: FactoryConfig, case: Mapping[str, Any]) -
     """True when the trigger that opened the case no longer holds."""
     key = str(case.get("key") or "")
     family = str(case.get("family") or "")
+    if key.startswith("technical:"):
+        gate_id = key.split(":", 1)[1].strip()
+        gate = db.get_gate(gate_id) if gate_id else None
+        if gate is None:
+            return True
+        if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+            return True
+        host = db.get_item(gate.item_id)
+        if host is None:
+            return True
+        return host.stage in {Stage.DONE, Stage.RETIRED} or host.status in {
+            ItemStatus.DONE,
+            ItemStatus.RETIRED,
+        }
     if key.startswith(("watch:", "operator:")) or family.startswith("watch:"):
         # The watch and the operator evict inject cases outside the daemon's
         # four triggers, so the candidate list cannot speak for them: the watch
@@ -2665,20 +2665,7 @@ def _clear_tier3(db: FactoryDB, item_id: str, *, actor: str) -> list[str]:
 
 def _verification_pending(db: FactoryDB, cfg: FactoryConfig, case: Mapping[str, Any]) -> tuple[bool, bool]:
     """(anomaly_clear, a stage run completed after deploy)."""
-    resolver_cfg = getattr(cfg.app, "resolver", None)
-    candidates = health.resolver_candidates(
-        db,
-        now=time.time(),
-        grace_s=float(getattr(resolver_cfg, "grace_s", TIER3_GRACE_S)),
-        stuck_s=float(getattr(resolver_cfg, "stuck_s", STUCK_S)),
-        repeat_n=int(getattr(resolver_cfg, "repeat_n", REPEAT_N)),
-    )
-    key = str(case.get("key") or "")
-    family = str(case.get("family") or "")
-    clear = not any(
-        str(c.get("key")) == key or (family and str(c.get("family")) == family)
-        for c in candidates
-    )
+    clear = _anomaly_clear(db, cfg, case)
     deployed = _epoch(case.get("deployed_at"))
     affected = {str(x) for x in case.get("affected") or []}
     completed = any(
@@ -2872,13 +2859,8 @@ def _advance_case(
             saved = apply_case(db, cfg, db.get_item(item.id) or item, actor=actor)
             report["applied"].append(item.id)
             return saved, case_spec(saved)
-        if (
-            gate is None
-            and state == "approved"
-            and autonomy.auto_approved_decision(db, item.id, GateType.FAILURE_TRIAGE)
-            is not None
-        ):
-            # A bypassed structural_change gate: apply the reviewed changeset.
+        if gate is None and state == "approved":
+            # A reviewed changeset applies inside the case budget; no owner ask.
             saved = apply_case(db, cfg, item, actor=actor)
             report["applied"].append(item.id)
             return saved, case_spec(saved)

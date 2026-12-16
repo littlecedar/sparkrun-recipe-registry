@@ -52,6 +52,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm (retired 2026-12-08: NVFP4 expert loader mismatch)](#zz-deepseek-v41-flash-1017-nvfp4-tp4-1m-vllm-retired-2026-12-08-nvfp4-expert-loader-mismatch)
 - [deepseek-v4.1-flash-1017-aneda-tp4-1m (shipped production arm)](#deepseek-v41-flash-1017-aneda-tp4-1m-shipped-production-arm)
   - [Aneda, Weightless and the Picom ds41f runtime](ANEDA-WEIGHTLESS-PICOM.md)
+  - [Install the Aneda runtime plugin](ANEDA-PLUGIN-INSTALL.md)
 - [deepseek-v4.1-flash-1214-aneda-tp4-1m](#deepseek-v41-flash-1214-aneda-tp4-1m)
 - [picom vs knapcio: one model, two engines on four GB10s](#picom-vs-knapcio-one-model-two-engines-on-four-gb10s)
 - [External stack: spark-ds41f (survey, 2026-11-08)](#external-stack-spark-ds41f-survey-2026-11-08)
@@ -3032,15 +3033,22 @@ lease was released as it ended.
 | Recipe | `recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml` |
 | Engine | the picom (`dsgb10`) TP=4 engine + its Rust front-end `dsfront`, **with this registry's GLP steering patch series** (`recipes/ds4/aneda-weightless-steering.patch`, after PR #7 and before the structured-logging and PR #40 patches) |
 | Runtime | `aneda` — `plugins/aneda_runtime.py`: native distribution, no rendezvous gate, GB10 only |
+| Plugin | Out-of-tree; [install and enable it](ANEDA-PLUGIN-INSTALL.md) on the host that runs sparkrun before the first boot |
 | Model | [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) at `1bae0e10` — the revision the steering vector was derived against |
 | Second name | `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless`, the same weights with the GLP vector projected out of the residual stream **per request** |
 | Artifact | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5` at `b16335ab`, one 556,672-byte GGUF, sha256 `24e97d41…442e`, 27 directions over layers 11–37, spec 3 `hc_fold_pre_engram`, α 3.5 file default (served at 2.0), MIT, access-gated; staged by `mods/glp-vector-stage` |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
 | Context | 1,048,576 tokens served (`--max-ctx 1048576`, 16 slots: 4 big at the full window, 12 at `--small-ctx 262144`) |
-| Image | `ghcr.io/littlecedar/aneda@sha256:ef715918…` — public and digest-pinned, version `2.2.0` (built 2026-12-15 from `Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`, branch `aneda-v2.0` tip `ef5a3a3`, which renamed the engine tree to `src/`, carrying PR #7, the steering series with GLP spec v1 + v3, structured logging, `--small-ctx` and the 1214 encoding port and strict GLP reader conformance, plus PR #40 applied over it; both vision scripts ship; 2.2.0 rebuilds the stats and inflight-test source on CUDA 13.5.0 with tokio 1.53.3) |
+| Image | `ghcr.io/littlecedar/aneda@sha256:ef715918…` — public and digest-pinned, version `2.2.0` (built 2026-12-15 from `Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`, branch `aneda-v2.0` tip `ef5a3a3`, which carries the 1214 encoding port and strict GLP reader conformance) |
 | Status | **Shipped production arm.** The Aneda runtime, weightless-ablit variant alongside the full weight model. |
 
-**Relaunch preflight restores the runtime's plugin.** `tools/ensure-sparkrun-plugins.py`
+**1214 comparison.** The DeepSeek-V4.1-Flash-1214 suite remains an experiment (draft PR #547);
+its measured speed and quality comparison against this pair is in
+[`comparison-1017-1214.md`](comparison-1017-1214.md). No measurable win was found, so this
+1017 pair remains the shipped production pair.
+
+**Relaunch preflight restores the runtime's plugin.** For a first install, follow
+[Install the Aneda runtime plugin](ANEDA-PLUGIN-INSTALL.md). `tools/ensure-sparkrun-plugins.py`
 reinstalls the editable `sparkrun-recipe-registry-plugins` distribution when a channel-moving
 `sparkrun update` recreated the tool venv and dropped it, and the head's relaunch scripts run
 it before stopping the serve — a failed repair aborts the relaunch with the serve still up,
@@ -3079,7 +3087,7 @@ is not a vLLM server. This arm does not borrow it: a steered arm must refuse a h
 GB10 (the vector is sm_121-bound), must not wait out a native rendezvous gate nothing binds (the
 launcher meets its peers on 19110 itself), and carries its own image — declarations, not recipe
 text, which is why the runtime exists. The image is built on an idle GB10 node from
-`Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`'s `aneda-v2.0` tip (`9c474a0`, the tree
+`Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`'s `aneda-v2.0` tip (`ef5a3a3`, the tree
 renamed to `src/`) with PR #40 applied over it, pushed to `ghcr.io/littlecedar/aneda` and pinned
 by digest, so `container:` is
 public and `sparkrun` pulls it like any other arm. The two compile defects the first build found

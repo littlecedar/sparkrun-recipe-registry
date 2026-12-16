@@ -327,49 +327,97 @@ class RepairBoundTests(unittest.TestCase):
             )
         )
 
-    def test_repair_bound_opens_an_owner_escalation_with_the_conflict_signature(self) -> None:
+    def test_repair_bound_closes_pr_with_conflict_verdict(self) -> None:
         owner, job, fix, record = self._blocked(retries=MAX_AUTO_MERGE_RETRIES)
         view = _view(41, owner.pr_branch)
-        report = auto_retry_blocked_merges(self.db, views=[view], actor="policy")
+        closed: list[tuple[int, str]] = []
+        with mock.patch(
+            "autofactory.scheduler._close_pull_request",
+            side_effect=lambda number, comment, **_: closed.append((number, comment)),
+        ):
+            report = auto_retry_blocked_merges(self.db, views=[view], actor="policy")
         self.assertEqual(
             [entry["conditions"] for entry in report["escalated"]],
             [["C3_retry_bound_head_unchanged"]],
         )
+        self.assertEqual([number for number, _ in closed], [41])
+        self.assertIn(SIGNATURE[:12], closed[0][1])
+        self.assertIn("recipes/x.yaml", closed[0][1])
         gates = self.db.list_gates(item_id=owner.id, gate_type=GateType.FAILURE_TRIAGE)
-        self.assertEqual(len(gates), 1)
-        gate = gates[0]
-        self.assertIs(gate.status, GateStatus.PENDING)
-        self.assertEqual(gate.details["boundary"], "structural_change")
-        self.assertEqual(gate.details["decision_kind"], "structural_change")
-        self.assertEqual(list(gate.details["agent_options"]), list(PR_ESCALATION_OPTIONS))
-        conflict = gate.details["conflict"]
-        self.assertEqual(conflict["signature"], SIGNATURE)
-        self.assertEqual(conflict["pr_number"], 41)
-        self.assertEqual(conflict["blocked_reason"], CONFLICT)
-        escalated = self.db.get_item(job.id)
-        self.assertTrue(escalated.spec["merge"]["escalated"])
-        self.assertEqual(escalated.spec["merge"]["escalation_gate_id"], gate.id)
-        self.assertEqual(self.db.pull_request(REPO, 41)["escalation_gate_id"], gate.id)
-
-    def test_escalated_pr_is_never_requeued(self) -> None:
-        owner, job, fix, record = self._blocked(retries=MAX_AUTO_MERGE_RETRIES)
-        auto_retry_blocked_merges(self.db, views=[_view(41, owner.pr_branch)], actor="policy")
-        again = auto_retry_blocked_merges(
-            self.db, views=[_view(41, owner.pr_branch)], actor="policy"
+        self.assertEqual(gates, [])
+        events = [
+            event
+            for event in self.db.list_events(entity_type="pr", entity_id="41")
+            if event.event_type == "pr.conflict_verdict"
+        ]
+        self.assertEqual(len(events), 1)
+        payload = events[0].payload
+        self.assertEqual(payload["signature"], SIGNATURE)
+        self.assertEqual(payload["pr_number"], 41)
+        self.assertEqual(payload["blocked_reason"], CONFLICT)
+        self.assertEqual(payload["fix_item_id"], fix.id)
+        self.assertEqual(payload["conditions"], ["C3_retry_bound_head_unchanged"])
+        self.assertIs(self.db.get_item(fix.id).stage, Stage.RETIRED)
+        self.assertEqual(
+            (record_state := self.db.pull_request(REPO, 41))["state"], "closed"
         )
+        self.assertEqual(record_state["closed_reason"], "conflict_verdict")
+        escalated = self.db.get_item(job.id)
+        self.assertTrue(escalated.spec["merge"]["conflict_verdict"])
+
+    def test_conflict_verdict_pr_is_never_requeued(self) -> None:
+        owner, job, fix, record = self._blocked(retries=MAX_AUTO_MERGE_RETRIES)
+        with mock.patch("autofactory.scheduler._close_pull_request"):
+            auto_retry_blocked_merges(
+                self.db, views=[_view(41, owner.pr_branch)], actor="policy"
+            )
+            again = auto_retry_blocked_merges(
+                self.db, views=[_view(41, owner.pr_branch)], actor="policy"
+            )
         self.assertEqual(again["retried"], [])
         self.assertEqual(again["escalated"], [])
-        self.assertIn("retry_escalated", [row["reason"] for row in again["skipped"]])
+        self.assertIn("pr_conflict_verdict", [row["reason"] for row in again["skipped"]])
         plan = classify_open_pull_requests(
             self.db, views=[_view(41, owner.pr_branch)], lane_cap=1
         )
-        self.assertEqual(plan["rows"][0]["reason"], "escalated_to_owner")
+        self.assertEqual(plan["rows"][0]["reason"], "conflict_verdict")
         self.assertEqual(plan["rows"][0]["action"], "wait")
 
     def _escalated_gate(self, pr: int = 41):
         owner, job, fix, record = self._blocked(pr, retries=MAX_AUTO_MERGE_RETRIES)
-        auto_retry_blocked_merges(self.db, views=[_view(pr, owner.pr_branch)], actor="policy")
-        gate = self.db.list_gates(item_id=owner.id, gate_type=GateType.FAILURE_TRIAGE)[0]
+        evidence = _pr_repair_exhausted(
+            self.db, job, job.spec["merge"], record, _view(pr, owner.pr_branch), fix
+        )
+        gate = self.db.open_gate(
+            owner.id,
+            GateType.FAILURE_TRIAGE,
+            f"PR #{pr} is stuck: the repair loop cannot clear its conflict",
+            details={
+                "boundary": "structural_change",
+                "decision_kind": "structural_change",
+                "support_class": "owner",
+                "agent_options": list(PR_ESCALATION_OPTIONS),
+                "conflict": dict(evidence or {}),
+                "pr_escalation": {"pr_number": pr, "repo": REPO},
+                "question": "Approve one more repair, close, or leave open?",
+            },
+            pause_item=False,
+            actor="test",
+        )
+        spec = job.spec
+        self.db.update_item(
+            job.id,
+            actor="test",
+            spec={
+                **spec,
+                "merge": {
+                    **spec["merge"],
+                    "escalated": True,
+                    "escalation_gate_id": gate.id,
+                    "escalation_decision": "",
+                },
+            },
+        )
         return owner, job, gate
 
     def test_approve_option_rearms_once_with_the_instruction(self) -> None:

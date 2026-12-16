@@ -1494,11 +1494,7 @@ def _loop_gate(
     actor: str,
     limit_usd: float,
 ) -> Gate | None:
-    """Park the item on the episode cost bound, naming the spend and stage mix.
-
-    The text carries ``loop_bound``'s own pattern, so the item's stored
-    ``support.failure_class`` records the class with no extra write.
-    """
+    """Retire the item on the episode cost bound with its class and verdict."""
     spent = sum(float(run.cost_usd) for run in runs)
     stages = ", ".join(sorted({run.stage.value for run in runs})) or "none"
     summary = (
@@ -1509,13 +1505,18 @@ def _loop_gate(
         "The support episode hit its cost bound without finishing. "
         "Retry with a narrower plan, park it, or retire it."
     )
-    gates.self_repair_item(
+    gates.retire_budget_exhausted(
         db,
         item,
-        f"{summary} {question}",
+        code_class="loop_bound",
+        reason=f"{summary} {question}",
         actor=actor,
-        instruction=question,
-        park=True,
+        evidence={
+            "spent_usd": round(spent, 6),
+            "limit_usd": float(limit_usd),
+            "runs": len(runs),
+            "stages": stages,
+        },
     )
     rows = db.list_gates(item_id=item.id)
     return rows[-1] if rows else None
@@ -1573,7 +1574,7 @@ def _gate_for_escalation(
     is_owner = gates.escalation_is_owner(requirements, requested_kind=kind)
     carried = (extra or {}).get("escalation")
     carried = carried if isinstance(carried, Mapping) else None
-    if kind in {"lic" "ence", "license"}:
+    if kind in {"license", "licence"}:
         summary_kind = "License"
     elif is_owner:
         summary_kind = "Owner"
@@ -1605,7 +1606,7 @@ def _gate_for_escalation(
             if decision is not None
             else (
                 GateType.LICENSE_UNLOCK
-                if kind in {"lic" "ence", "license"}
+                if kind in {"license", "licence"}
                 else GateType.FAILURE_TRIAGE
             )
         )
@@ -2425,7 +2426,27 @@ def _apply_authoring(
     if payload["requires"]:
         requirements = list(payload["requires"])
         deploy = [req for req in requirements if _is_deploy_requirement(req)]
-        spend = [req for req in requirements if req not in deploy]
+        rest = [req for req in requirements if req not in deploy]
+        boundary_reqs: list[dict[str, Any]] = []
+        asset_reqs: list[dict[str, Any]] = []
+        failure_reqs: list[dict[str, Any]] = []
+        for req in rest:
+            req_kind = str(req.get("kind") or "").strip().lower()
+            req_decision = gates.requirement_decision([req], requested_kind=req_kind)
+            if req_decision is None:
+                raise SupportStageError(
+                    "requires entries must name an actionable kind "
+                    "(download, build, verify, retry or spend)"
+                )
+            if (
+                req_decision.gate_type is GateType.ASSET_ACQUISITION
+                and not req_decision.boundary
+            ):
+                asset_reqs.append(req)
+            elif req_decision.boundary in gates.OWNER_DECISION_KINDS:
+                boundary_reqs.append(req)
+            else:
+                failure_reqs.append(req)
         if deploy:
             support_updates["deploy_required"] = {
                 "summary": "; ".join(str(req.get("summary") or "") for req in deploy)[
@@ -2436,9 +2457,36 @@ def _apply_authoring(
                 "requested_at": utc_now_iso(),
                 "deploy_head": code_identity(),
             }
-            spec = _spec_with(item, support_updates, tier=_delegation_tier(item))
-        if spend:
-            decision = gates.requirement_decision(spend)
+        if asset_reqs:
+            acquisitions = list(support_updates.get("asset_acquisitions") or [])
+            asset_id = f"asset-{item.id}-{len(acquisitions) + 1}"
+            acquisitions.append(
+                {
+                    "id": asset_id,
+                    "at": utc_now_iso(),
+                    "requirements": asset_reqs[:10],
+                    "cost_usd": payload.get("cost_usd"),
+                    "duration_h": payload.get("duration_h"),
+                    "stage": item.stage.value,
+                }
+            )
+            support_updates["asset_acquisitions"] = acquisitions
+            db.append_event(
+                "item",
+                item.id,
+                "asset.acquired",
+                actor=actor,
+                payload={
+                    "id": asset_id,
+                    "requirements": asset_reqs[:10],
+                    "cost_usd": payload.get("cost_usd"),
+                    "duration_h": payload.get("duration_h"),
+                    "stage": item.stage.value,
+                },
+            )
+        spec = _spec_with(item, support_updates, tier=_delegation_tier(item))
+        if boundary_reqs:
+            decision = gates.requirement_decision(boundary_reqs)
             if decision is None:
                 raise SupportStageError(
                     "requires entries must name an actionable kind "
@@ -2446,16 +2494,16 @@ def _apply_authoring(
                 )
             question = gates.owner_question(
                 kind=decision.decision_kind,
-                requirements=spend,
+                requirements=boundary_reqs,
                 cost_usd=payload.get("cost_usd"),
                 duration_h=payload.get("duration_h"),
             )
             on_approval = "Run: " + "; ".join(
-                str(req.get("summary") or "") for req in spend
+                str(req.get("summary") or "") for req in boundary_reqs
             )[:1500]
             why = (
-                "The factory does not download weights, build images or spend "
-                "fleet time on its own; the gate names the exact steps."
+                "This work needs an authority boundary only you can authorize; "
+                "the gate names the exact step."
             )
             db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
             item = db.get_item(item.id) or item
@@ -2466,8 +2514,10 @@ def _apply_authoring(
                     {
                         "kind": decision.decision_kind,
                         "question": question,
-                        "options": [str(req.get("summary") or "") for req in spend],
-                        "requirements": spend[:10],
+                        "options": [
+                            str(req.get("summary") or "") for req in boundary_reqs
+                        ],
+                        "requirements": boundary_reqs[:10],
                         "why": why,
                         "on_approval": on_approval,
                         "cost_usd": payload.get("cost_usd"),
@@ -2477,13 +2527,15 @@ def _apply_authoring(
                     actor=actor,
                     cfg=cfg,
                 )
-                return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+                return SupportStageResult(
+                    ok=True, item=db.get_item(item.id) or item, gate=gate
+                )
             details: dict[str, Any] = {
                 "stage": item.stage.value,
                 "origin": "support_agent",
                 "decision_kind": decision.decision_kind,
                 "support_class": "owner",
-                "requirements": spend[:10],
+                "requirements": boundary_reqs[:10],
                 "commit_sha": commit_sha,
                 "paths": list(payload["paths"]),
                 "question": question,
@@ -2501,13 +2553,44 @@ def _apply_authoring(
                 item,
                 decision.gate_type,
                 summary=(
-                    f"Approve support asset work for {item.title}: "
-                    + "; ".join(str(req.get("summary") or "") for req in spend)
+                    f"Approve support boundary work for {item.title}: "
+                    + "; ".join(str(req.get("summary") or "") for req in boundary_reqs)
                 )[:300],
                 details=details,
                 actor=actor,
             )
-            return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+            return SupportStageResult(
+                ok=True, item=db.get_item(item.id) or item, gate=gate
+            )
+        if failure_reqs:
+            decision = gates.requirement_decision(failure_reqs)
+            if decision is None:
+                raise SupportStageError(
+                    "requires entries must name an actionable kind "
+                    "(download, build, verify, retry or spend)"
+                )
+            item = db.update_item(
+                item.id, expected_version=item.version, spec=spec, actor=actor
+            )
+            db.append_event(
+                "item",
+                item.id,
+                "support.retry_required",
+                actor=actor,
+                payload={
+                    "decision_kind": decision.decision_kind,
+                    "requirements": failure_reqs[:10],
+                },
+            )
+            updated = db.transition_item(
+                item.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                expected_version=item.version,
+                actor=actor,
+                reason="support retry requirement recorded in budget"[:300],
+            )
+            return SupportStageResult(ok=True, item=updated, gate=None)
         if deploy:
             updates = {
                 "retry_count": 0,
@@ -2542,6 +2625,33 @@ def _apply_authoring(
                     actor=actor,
                 )
             return SupportStageResult(ok=True, item=updated)
+        live_gates = [
+            gate
+            for gate in db.list_gates(item_id=item.id)
+            if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
+        ]
+        if live_gates:
+            updated = db.update_item(
+                item.id, expected_version=item.version, spec=spec, actor=actor
+            )
+            if updated.status is ItemStatus.RUNNING:
+                target = (
+                    ItemStatus.AWAITING_APPROVAL
+                    if any(gates.classify_gate(gate) == "owner" for gate in live_gates)
+                    else ItemStatus.BLOCKED
+                )
+                try:
+                    updated = db.transition_item(
+                        updated.id,
+                        to_status=target,
+                        expected_status=ItemStatus.RUNNING,
+                        expected_version=updated.version,
+                        actor=actor,
+                        reason=f"existing gate still holds the item; asset acquired in budget"[:300],
+                    )
+                except (ConflictError, InvalidTransitionError):
+                    updated = db.get_item(updated.id) or updated
+            return SupportStageResult(ok=True, item=updated, gate=live_gates[0])
 
     updates: dict[str, Any] = {
         "retry_count": 0,
@@ -3595,6 +3705,22 @@ def _build_requirement_pairs(
                         requirements.append(dict(entry))
         if requirements:
             pending.append((gate.id, requirements))
+    support = _support_state(item)
+    for acquired in support.get("asset_acquisitions") or []:
+        if not isinstance(acquired, dict):
+            continue
+        asset_id = str(acquired.get("id") or "").strip()
+        if not asset_id or asset_id in recorded:
+            continue
+        requirements = [
+            dict(entry)
+            for entry in list(acquired.get("requirements") or [])
+            if isinstance(entry, dict)
+            and str(entry.get("kind") or "").strip().lower() == "build"
+            and _executable_build(entry)
+        ]
+        if requirements:
+            pending.append((asset_id, requirements))
     return pending
 
 

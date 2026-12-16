@@ -26,8 +26,10 @@ after it is ordinary dispatch.
 A card the factory cannot execute is refused here, on the card, with a stable
 code — never silently skipped and never parked at the ship gate later. The
 updates ingest never creates a card without a resolved pin (it retires such a
-finding at ingest), so `needs_agent` on a live card is legacy work the operator
-resolves; every refusal is recorded on the card each pass until it clears:
+finding at ingest), so `needs_agent` on a live card is legacy work: reconcile
+routes it once to the support backlog as kept work and retires it with a verdict
+if it spends its declared budget. Every other refusal is recorded on the card
+each pass until it clears:
 
 - `needs_agent` — no resolved old → new pin, and no dispatcher resolves one;
 - `validation_failed` — the tracked file fails the Pre-Production screen now
@@ -719,10 +721,64 @@ def reconcile_untriaged(
                                spec=updated, actor=actor)
 
         if repin.pin_of(item) is None:
-            # A legacy card with no resolved pin is real work for an operator
-            # turn; the ingest no longer creates one, so it is reported, not deleted.
-            disposition(item, "needs_pin", code="needs_agent",
-                        detail="no resolved old -> new pin")
+            # Legacy cards with no resolved pin are kept as support backlog work;
+            # once moved they retire with a verdict when their budget is spent.
+            spec_now = _spec(item)
+            intake = (
+                spec_now.get("intake")
+                if isinstance(spec_now.get("intake"), dict)
+                else {}
+            )
+            already_kept = (
+                item.track is Track.SUPPORT
+                or str(intake.get("decision") or "") == "routed"
+            )
+            if already_kept:
+                overrun = estimates.item_budget_overrun(db, item)
+                if overrun is None:
+                    continue
+                detail = (
+                    "kept card spent its declared budget: "
+                    f"${overrun['measured_usd']:.2f} of ${overrun['allowed_usd']:.2f} "
+                    f"and {overrun['measured_h']:.2f} h of {overrun['allowed_h']:.2f} h"
+                )
+                disposition(
+                    item,
+                    "retired",
+                    code="budget_exceeded",
+                    detail=detail,
+                    note=detail,
+                )
+                if apply:
+                    retire_repin_card(
+                        db,
+                        item,
+                        code="budget_exceeded",
+                        detail=detail,
+                        note=f"{detail}; kept work retired",
+                        trigger=trigger,
+                        actor=actor,
+                        stamp=stamp,
+                    )
+                continue
+            detail = (
+                "legacy re-pin card has no resolved old -> new pin; "
+                "kept as support/backlog work"
+            )
+            disposition(
+                item,
+                "routed",
+                code="needs_agent",
+                detail=detail,
+                note=detail,
+            )
+            if apply:
+                from . import intake as intake_mod
+
+                current = db.get_item(item.id) or item
+                intake_mod._route_to_support(
+                    db, current, detail=detail, reason="needs_agent"
+                )
             continue
 
         block = {**repin.evidence(db, item),
@@ -789,7 +845,7 @@ def reconcile_untriaged(
         elif outcome.verdict == "authorize":
             needed = repin.authorization_needed(db, item)
             gate = (
-                repin.open_security_authorization_gate(db, item, needed[0], needed[1], actor=actor)
+                repin.route_security_to_resolver(db, item, needed[0], needed[1], actor=actor)
                 if needed is not None and apply
                 else None
             )

@@ -363,9 +363,141 @@ class DailyReportTests(DailyFixture):
         self.assertEqual(report["failures"]["findings"], [])
         self.assertEqual(report["gates"]["decisions"], [])
         self.assertEqual(report["gates"]["waiting"], 0)
+        self.assertEqual(report["outcomes"]["rows"], [])
         self.assertEqual(report["boots"]["rows"], [])
         self.assertEqual(report["date"], DAY.isoformat())
         self.assertFalse(report["in_progress"])
+
+    def test_mission_leads_report_and_empty_queue_holds_the_ratchet(self) -> None:
+        report = self._report()
+        self.assertEqual(list(report.keys())[0], "mission")
+        mission = report["mission"]
+        self.assertEqual(mission["advanced"], [])
+        self.assertEqual(
+            mission["counts"],
+            {"fitted": 0, "booted": 0, "benchmarked": 0},
+        )
+        self.assertTrue(mission["held"])
+        self.assertEqual(
+            mission["sentence"],
+            "No candidate cleared the bar today; the ratchet held.",
+        )
+        self.assertEqual(mission["top_defect"], "")
+
+    def test_shipped_recipe_with_comparative_evidence_is_an_advance(self) -> None:
+        item = self._item(
+            title="improved arm",
+            recipe_path="recipes/3d/arm.yaml",
+            spec={
+                "supersedes": {
+                    "recipe_path": "recipes/3d/old-arm.yaml",
+                    "served_model_name": "old-arm",
+                    "why": "faster checkpoint",
+                }
+            },
+        )
+        self._run(item, stage="fit_assessment", status="ok")
+        self._run(item, stage="pre_production", status="ok")
+        self._run(item, stage="performance_assessment", status="ok")
+        self._receipt(
+            item,
+            throughput={"cells": [{"cell": "tg128", "tps": 120.5}]},
+            quality={"axes": {"math": {"band": 0.01, "score": 0.9}}},
+        )
+        self._merge_job(item)
+
+        mission = self._report()["mission"]
+        self.assertFalse(mission["held"])
+        self.assertEqual(mission["sentence"], "")
+        self.assertEqual(len(mission["advanced"]), 1)
+        row = mission["advanced"][0]
+        self.assertEqual(row["item_id"], item.id)
+        self.assertEqual(row["title"], "improved arm")
+        self.assertEqual(row["lane"], "3d")
+        self.assertEqual(row["recipe_path"], "recipes/3d/arm.yaml")
+        self.assertEqual(row["replaced"], "recipes/3d/old-arm.yaml")
+        self.assertEqual(row["evidence"]["ship"]["pr_number"], 399)
+        self.assertEqual(row["evidence"]["receipt_id"], "rcpt-daily")
+        self.assertEqual(
+            row["evidence"]["throughput"], {"cells": [{"cell": "tg128", "tps": 120.5}]}
+        )
+        self.assertEqual(
+            row["evidence"]["quality"], {"axes": {"math": {"band": 0.01, "score": 0.9}}}
+        )
+        self.assertEqual(
+            mission["counts"], {"fitted": 1, "booted": 1, "benchmarked": 1}
+        )
+        self.assertEqual(mission["top_defect"], "")
+
+    def test_improved_repin_advance_carries_the_pin_and_receipt_pair(self) -> None:
+        item = self._repin_item(title="faster pin")
+        baseline = self._receipt(
+            item,
+            receipt_id="rcpt-base",
+            throughput={"cells": [{"cell": "tg128", "tps": 100.0}]},
+        )
+        candidate = self._receipt(
+            item,
+            receipt_id="rcpt-cand",
+            throughput={
+                "cells": [{"cell": "tg128", "tps": 115.0}],
+                "paired_baseline": {"receipt_id": baseline.id, "cell": "tg128"},
+            },
+            quality={"axes": {"math": {"band": 0.01, "score": 0.9}}},
+        )
+        self._merge_job(item)
+        mission = self._report()["mission"]
+        row = mission["advanced"][0]
+        self.assertIn("container:", row["replaced"])
+        self.assertIn(OLD_REF, row["replaced"])
+        self.assertEqual(row["evidence"]["receipt_id"], candidate.id)
+        self.assertEqual(row["evidence"]["baseline"]["id"], baseline.id)
+        self.assertFalse(mission["held"])
+
+    def test_failed_run_becomes_top_defect_in_operator_words(self) -> None:
+        item = self._item(title="broken arm")
+        self._run(
+            item,
+            stage="fit_assessment",
+            status="failed",
+            error_class="timeout",
+            error_detail="first line\nsecond line",
+        )
+        mission = self._report()["mission"]
+        self.assertTrue(mission["held"])
+        self.assertEqual(
+            mission["sentence"],
+            "No candidate cleared the bar today; the ratchet held.",
+        )
+        self.assertIn("fit check", mission["top_defect"])
+        self.assertIn("failed", mission["top_defect"])
+        self.assertIn("timeout", mission["top_defect"])
+        self.assertIn("broken arm", mission["top_defect"])
+
+    def test_shipped_security_regression_becomes_top_defect(self) -> None:
+        item = self._security_item(
+            security={
+                "cves": ["CVE-2026-1111"],
+                "max_cvss": 9.8,
+                "kev": False,
+                "evidence": [],
+                "regression": {
+                    "pin": {"field": "container", "from": OLD_REF, "to": NEW_REF},
+                    "metric": "decode",
+                    "cell": "tg128",
+                    "measured": 100.0,
+                    "baseline": 110.0,
+                    "delta_pct": -9.09,
+                    "tolerated_pct": 12.0,
+                    "receipt_id": "rcpt-sec",
+                    "pr_number": 402,
+                },
+            }
+        )
+        self._merge_job(item, number=402)
+        mission = self._report()["mission"]
+        self.assertIn("Regression", mission["top_defect"])
+        self.assertIn("decode", mission["top_defect"])
 
     def test_day_before_the_ledger_names_the_ledger_start(self) -> None:
         item = self._item()
@@ -590,7 +722,17 @@ class DailyReportTests(DailyFixture):
     def test_resolved_gate_and_pending_owner_count(self) -> None:
         item = self._item()
         gate = self.db.open_gate(
-            item.id, GateType.POST_FIT, "Fit verdict", gate_id="gate-daily", actor="operator"
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "Ship verdict",
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "question": "Ship?",
+            },
+            gate_id="gate-daily",
+            actor="operator",
         )
         self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator", note="ok")
         self._stamp("gates", gate.id, resolved_at=f"{DAY.isoformat()}T11:00:00.000000Z")
@@ -599,10 +741,54 @@ class DailyReportTests(DailyFixture):
             other.id, GateType.SHIP_OR_RETIRE, "Ship or retire?", gate_id="gate-pending", actor="operator"
         )
         report = self._report()
-        self.assertEqual(report["gates"]["decisions"], [{"class": "owner", "gate_type": "post_fit", "count": 1}])
+        self.assertEqual(report["gates"]["decisions"], [{"class": "owner", "gate_type": "ship_or_retire", "count": 1}])
         self.assertEqual(len(report["gates"]["owner_gates"]), 1)
         self.assertEqual(report["gates"]["owner_gates"][0]["resolved_by"], "operator")
         self.assertEqual(report["gates"]["waiting"], 1)
+
+    def test_wait_outcomes_use_plain_result_words_and_reasons(self) -> None:
+        item = self._item(title="stale owner question")
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO events (ts, entity_type, entity_id, event_type, actor, payload_json)"
+                " VALUES (?, 'item', ?, 'wait.resolved', 'startup', ?)",
+                (
+                    f"{DAY.isoformat()}T12:10:00.000000Z",
+                    item.id,
+                    json.dumps(
+                        {
+                            "state": "owner_question",
+                            "outcome": "retire",
+                            "reason": "owner_no_answer:Accept the license",
+                            "deadline": f"{DAY.isoformat()}T12:00:00.000000Z",
+                        }
+                    ),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO events (ts, entity_type, entity_id, event_type, actor, payload_json)"
+                " VALUES (?, 'item', ?, 'wait.resolved', 'startup', ?)",
+                (
+                    f"{DAY.isoformat()}T13:10:00.000000Z",
+                    item.id,
+                    json.dumps(
+                        {
+                            "state": "blocked",
+                            "outcome": "proceed",
+                            "reason": "blockers_cleared",
+                            "deadline": f"{DAY.isoformat()}T13:00:00.000000Z",
+                        }
+                    ),
+                ),
+            )
+        report = self._report()
+        rows = report["outcomes"]["rows"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["title"], "stale owner question")
+        self.assertEqual(rows[0]["result"], "retired")
+        self.assertEqual(rows[0]["reason"], "owner_no_answer:Accept the license")
+        self.assertEqual(rows[1]["result"], "moved on")
+        self.assertEqual(report["outcomes"]["total"], 2)
 
     def test_receipt_on_the_day(self) -> None:
         item = self._item()
@@ -793,6 +979,41 @@ class DailyPageTests(DailyFixture):
         self.assertNotIn("Measured spend</span>", html)
         self.assertIn("All times UTC.", html)
 
+    def test_ratchet_section_leads_the_page_with_held_sentence(self) -> None:
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("The ratchet", html)
+        self.assertIn("No candidate cleared the bar today; the ratchet held.", html)
+        self.assertIn("Moved today (evidence)", html)
+        self.assertLess(html.index("The ratchet"), html.index("System notices"))
+
+    def test_ratchet_page_shows_advanced_row_evidence(self) -> None:
+        item = self._item(
+            title="shipped faster arm",
+            recipe_path="recipes/3d/arm.yaml",
+            spec={
+                "supersedes": {
+                    "recipe_path": "recipes/3d/old-arm.yaml",
+                    "served_model_name": "old-arm",
+                    "why": "faster checkpoint",
+                }
+            },
+        )
+        self._receipt(
+            item,
+            receipt_id="rcpt-advanced",
+            throughput={"cells": [{"cell": "tg128", "tps": 120.5}]},
+            quality={"axes": {"math": {"band": 0.01, "score": 0.9}}},
+        )
+        self._merge_job(item)
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("The ratchet", html)
+        self.assertIn("shipped faster arm", html)
+        self.assertIn("recipes/3d/old-arm.yaml", html)
+        self.assertIn("PR #399", html)
+        self.assertIn("rcpt-advanced", html)
+        self.assertIn("Moved today (evidence)", html)
+        self.assertNotIn("No candidate cleared the bar today; the ratchet held.", html)
+
     def test_resolver_notice_renders_with_its_links(self) -> None:
         case_item, affected, _gate = self._resolver_stop()
         html = self._page(f"?date={DAY.isoformat()}")
@@ -817,6 +1038,33 @@ class DailyPageTests(DailyFixture):
         self.assertIn(f"/board/items/{item.id}/detail/", html)
         self.assertIn("budget exhausted at inclusion_assessment", html)
         self.assertIn("5.50 h ceiling", html)
+
+    def test_wait_outcomes_render_plain_columns(self) -> None:
+        item = self._item(title="expired technical wait")
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO events (ts, entity_type, entity_id, event_type, actor, payload_json)"
+                " VALUES (?, 'item', ?, 'wait.resolved', 'startup', ?)",
+                (
+                    f"{DAY.isoformat()}T12:10:00.000000Z",
+                    item.id,
+                    json.dumps(
+                        {
+                            "state": "technical_wait",
+                            "outcome": "retire",
+                            "reason": "technical_unresolved:boom",
+                            "deadline": f"{DAY.isoformat()}T12:00:00.000000Z",
+                        }
+                    ),
+                ),
+            )
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("Wait outcomes", html)
+        for column in ("<th>Card</th>", "<th>Result</th>", "<th>Reason</th>", "<th>When</th>"):
+            self.assertIn(column, html)
+        self.assertIn("expired technical wait", html)
+        self.assertIn("retired", html)
+        self.assertIn("technical_unresolved:boom", html)
 
     def test_day_before_the_ledger_names_it(self) -> None:
         item = self._item()
@@ -953,7 +1201,17 @@ class DailyPageTests(DailyFixture):
         self._run(item, status="failed", error_class="timeout", error_detail="boom")
         self._finding("k1", "stall", "warn", first_seen=f"{DAY.isoformat()}T09:00:00.000000Z")
         gate = self.db.open_gate(
-            item.id, GateType.POST_FIT, "Fit verdict", gate_id="gate-render", actor="operator"
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "Ship verdict",
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "question": "Ship?",
+            },
+            gate_id="gate-render",
+            actor="operator",
         )
         self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator")
         self._stamp("gates", gate.id, resolved_at=f"{DAY.isoformat()}T11:00:00.000000Z")
@@ -962,7 +1220,7 @@ class DailyPageTests(DailyFixture):
         self.assertIn("timeout", html)
         self.assertIn("boom", html)
         self.assertIn("stall", html)
-        self.assertIn("Fit verdict", html)
+        self.assertIn("Ship verdict", html)
         self.assertIn("recipes/3d/arm.yaml", html)
         self.assertIn(f"/board/items/{item.id}/detail/", html)
         self.assertIn("123 s", html)

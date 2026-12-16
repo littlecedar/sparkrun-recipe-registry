@@ -1,11 +1,11 @@
 recipe_version: "2"
-model: RadixArk/Qwen4-35B-A3B-NVFP4
-model_revision: b5e5f103d0413640b83981af5b9cb932fd0e6d53
+model: nvidia/Qwen4-35B-A3B-NVFP4
+model_revision: 8e5a3e908c39c939720386f56dccabdcc4da79d1
 runtime: sglang
 container: lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
 min_nodes: 2
 
-# The b5e5f103 snapshot prepared on the nodes carries the weights but not the
+# The pinned snapshot prepared on the nodes carries the weights but not the
 # processor files, so SGLang's multimodal load path cannot start. Complete them
 # from upstream at the same pinned revision (non-weight files only), then hand
 # the repo cache back to the serve uid: this hook runs as root, and a root-owned
@@ -16,22 +16,22 @@ pre_exec:
   - >-
     set -e;
     H=/cache/huggingface/hub;
-    S=$H/models--RadixArk--Qwen4-35B-A3B-NVFP4/snapshots/{model_revision};
+    S=$H/models--nvidia--Qwen4-35B-A3B-NVFP4/snapshots/{model_revision};
     test -d "$S" || { echo "snapshot missing: $S" >&2; exit 1; };
     for f in preprocessor_config.json processor_config.json video_preprocessor_config.json processing_qwen4.py; do
-      test -s "$S/$f" || { env -u HF_HUB_OFFLINE -u TRANSFORMERS_OFFLINE python -c "from huggingface_hub import snapshot_download as d; d('RadixArk/Qwen4-35B-A3B-NVFP4', revision='{model_revision}', ignore_patterns=['*.safetensors'], cache_dir='$H')"; break; };
+      test -s "$S/$f" || { env -u HF_HUB_OFFLINE -u TRANSFORMERS_OFFLINE python -c "from huggingface_hub import snapshot_download as d; d('nvidia/Qwen4-35B-A3B-NVFP4', revision='{model_revision}', ignore_patterns=['*.safetensors'], cache_dir='$H')"; break; };
     done;
     for f in preprocessor_config.json processor_config.json video_preprocessor_config.json processing_qwen4.py; do test -s "$S/$f"; done;
-    chown -R "$(stat -c '%u:%g' /cache/runtime)" "$H/models--RadixArk--Qwen4-35B-A3B-NVFP4"
+    chown -R "$(stat -c '%u:%g' /cache/runtime)" "$H/models--nvidia--Qwen4-35B-A3B-NVFP4"
 
 description: >-
-  Qwen4-35B-A3B NVFP4 on two DGX Sparks (TP=2), served unmodified by the day-0
+  NVIDIA ModelOpt Qwen4-35B-A3B NVFP4 on two DGX Sparks (TP=2), served unmodified by the day-0
   lmsysorg/sglang:qwen4 image, whose Qwen4Moe config and modeling code this
   checkpoint requires. MTP stays on as SGLang NEXTN (3 steps / topk 1 / 4 draft
   tokens), the PLE n-gram table stays on the device, and a 0.65 static memory
   fraction leaves headroom for the per-rank weights plus KV on GB10.
 metadata:
-  model_url: https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4
+  model_url: https://huggingface.co/nvidia/Qwen4-35B-A3B-NVFP4
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
   model_params: "35B"
   model_dtype: nvfp4
@@ -43,7 +43,7 @@ defaults:
   tensor_parallel: 2
   # Never {model}: sparkrun rebinds it to the prepared snapshot path, so the
   # served id would be the cache path. This literal is the matchable identity token.
-  served_model_name: RadixArk/Qwen4-35B-A3B-NVFP4
+  served_model_name: nvidia/Qwen4-35B-A3B-NVFP4
   # Per-rank static fraction of the unified pool: NVFP4 weights + resident PLE
   # table + KV, with headroom left for the host and the peer rank.
   gpu_memory_utilization: 0.65

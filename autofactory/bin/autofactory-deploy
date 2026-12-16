@@ -339,8 +339,10 @@ do_sync() {
   ( cd "$DEPLOY_DIR/autofactory" && uv sync --frozen --extra web --extra tui )
 }
 
-# Record the activated head and clear the pending marker. The marker is the
-# only state the daemon reads, so a scheduler tick never shells out to git.
+# Record the activated head and clear the pending marker and cached remote
+# head. The marker is the only state the daemon reads, so a scheduler tick
+# never shells out to git; the cleared cache also stops a pre-deploy pair from
+# reappearing as an update banner.
 record_deploy_state() {
   if [ "$SELF" -eq 1 ]; then ACTIONS+=(record-state); return 0; fi
   python3 - "$DEPLOY_STATE_PATH" "$DEPLOY_PENDING_PATH" "$1" \
@@ -367,10 +369,14 @@ with open(tmp, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, indent=2, sort_keys=True)
     handle.write("\n")
 os.replace(tmp, state_path)
-try:
-    os.unlink(pending_path)
-except FileNotFoundError:
-    pass
+for stale in (
+    pending_path,
+    os.path.join(os.path.dirname(state_path) or ".", "deploy-remote-main.json"),
+):
+    try:
+        os.unlink(stale)
+    except FileNotFoundError:
+        pass
 PY
 }
 

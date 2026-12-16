@@ -47,7 +47,8 @@ The Aneda runtime plugin (`plugins/aneda_runtime.py`) is a runtime, not a recipe
 declares three things the Picom arm borrows from vLLM instead: the engine needs a GB10
 (`requires_capability = frozenset({"gb10"})`), the distribution is native with
 `tensor_parallel: 1`, and there is no rendezvous gate (`native_rendezvous_port` returns
-`None`). The launcher's own meeting on port 19110 is the gate.
+`None`). The launcher's own meeting on port 19110 is the gate. For installation and enabling,
+see [Install the Aneda runtime plugin](ANEDA-PLUGIN-INSTALL.md).
 
 ### 1.2 Served shape
 
@@ -844,6 +845,15 @@ tolerance instead of renormalizing it. `dsfront --encoding 1214` uses the 1214
 `tokenize_prompt` control-token spans and plain-BPE text, with grounding markers special
 only in assistant fields. The launcher's `ANEDA_ENCODING` default remains 1017 until the 1017
 pair is retired; the 1214 recipes override it explicitly.
+`glp-vector-stage` reads `GLP_REPO`, `GLP_REVISION`, `GLP_FILE` and `GLP_SHA256` from the
+recipe env (defaults are the 1017 pins above), so another checkpoint's vector can use the
+same mod without changing the script. Sparkrun keys the runtime cache leaf by
+model@revision, and the mod verifies the digest before copying to
+`/cache/runtime/glp/vector.gguf`.
+
+The DeepSeek-V4.1-Flash-1214 measurement is in
+[`comparison-1017-1214.md`](comparison-1017-1214.md): the 1214 recipes remain an experiment
+and this 1017 pair stays the shipped production arm.
 
 ## 7. Provenance
 

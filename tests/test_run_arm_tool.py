@@ -287,7 +287,7 @@ class RunArmContract(unittest.TestCase):
     def test_pooling_arms_use_the_pooling_ladder(self):
         """An encoder has no /chat/completions; llama-benchy fails its first task."""
         text = read_tool()
-        self.assertIn('*/embed/*|*/rerank/*)', text, "no pooling branch")
+        self.assertIn('*/rag/*)', text, "no pooling branch")
         self.assertIn('benchmark pooling', text, "the pooling subcommand is not used")
         self.assertIn('pooling-ladder-$kind.yaml', text, "the profile is not chosen per lane")
         # The profile hardcodes the 8B encoder's 4096; a 2B arm fails every reply otherwise.
@@ -1045,7 +1045,7 @@ echo "probes=$(wc -l < {probes})"
 
 # The arm body, not its `)` label: slices are executed, so what is under test is the
 # file's own control flow rather than a restatement of it in Python.
-POOLING_ARM_AT = 'kind=embed; case "$RECIPE" in */rerank/*) kind=rerank ;; esac'
+POOLING_ARM_AT = 'kind=embed; case "$RECIPE" in *rerank*) kind=rerank ;; esac'
 CASE_ARM_END = "\n      ;;\n"
 POOLING_REASON = "the chat suite cannot address /v1/embeddings or /v1/rerank"
 # A stub, not a server: it writes `--output` the way sparkrun's exporter does (primary yaml
@@ -1203,7 +1203,7 @@ def run_case_arm(
         script.write_text(
             "#!/usr/bin/env bash\nset -uo pipefail\n"
             f"L={receipt}\n"
-            "RECIPE=recipes/embed/qwen3-vl-embedding-8b-awq-4bit-vllm-b12x.yaml\n"
+            "RECIPE=recipes/rag/qwen3-vl-embedding-8b-awq-4bit-vllm-b12x.yaml\n"
             "NAME=qwen3-vl-embedding-8b-awq-4bit-vllm-b12x\n"
             "HOSTS=127.0.0.1\n"
             "BENCH_VERBOSE=\n"

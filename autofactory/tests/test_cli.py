@@ -500,7 +500,7 @@ class CLIParityTests(unittest.TestCase):
 
     def test_queue_promote_advances_discovery_item(self) -> None:
         item = self.db.create_item(
-            kind="model", title="Discovery candidate", track="discovery"
+            kind="model", title="Discovery candidate", track="discovery", source="discovery"
         )
         self.assertEqual(item.stage.value, "intake_new")
 

@@ -50,6 +50,7 @@ def _merge_job(db: FactoryDB, number: int):
         # Held on the discovery track: the source card is a stand-in, not work
         # this test wants the scheduler to dispatch.
         track=Track.DISCOVERY,
+        source="discovery",
         pr_url=f"https://github.com/example/repo/pull/{number}",
         pr_branch=f"autofactory/item-src-{number}",
         actor="test",
@@ -692,6 +693,37 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         self.assertIn(
             "max_parallel_runs", global_scheduler.limits_report()["zero_caps"]
         )
+
+    def test_zero_cap_reports_source_actor_timestamp_on_health_and_wait(self) -> None:
+        item = _production_item(self.db, "P0")
+        store = _view(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"stages": {"fit_assessment": 0}}, actor="tui")
+        scheduler = self._scheduler(store)
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(report.skipped_reasons[item.id], "at_stage_limit:fit_assessment")
+        limits = scheduler.limits_report()
+        disabled = limits["disabled_caps"]
+        self.assertEqual(len(disabled), 1)
+        row = disabled[0]
+        self.assertEqual(row["key"], "stage.fit_assessment")
+        self.assertEqual(row["stage"], "fit_assessment")
+        self.assertEqual(row["value"], 0)
+        self.assertEqual(row["source"], "budget")
+        self.assertEqual(row["actor"], "tui")
+        self.assertTrue(row["updated_at"])
+        self.assertEqual(limits["cap_provenance"]["actor"], "tui")
+
+        snap = health.snapshot(self.db, scheduler_limits=limits)
+        self.assertIn("fit_assessment=0 source=budget actor=tui", snap["banner"])
+        waits = {
+            wait.item_id: wait
+            for wait in health.queue_waits(
+                self.db, skip_reasons=scheduler.skip_reasons, scheduler_limits=limits
+            )
+        }
+        self.assertIn("fit_assessment stage disabled", waits[item.id].reason)
+        self.assertIn("source budget, by tui", waits[item.id].reason)
+        self.assertIn("at 20", waits[item.id].reason)
 
     def test_report_counts_match_live_db_state(self) -> None:
         _production_item(self.db, "P0")

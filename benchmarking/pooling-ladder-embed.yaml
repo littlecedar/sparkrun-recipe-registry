@@ -1,7 +1,7 @@
 framework: pooling-bench
 metadata:
   description: >
-    The embed lane's pooling ladder: the c = 1/2/5/10 points the registry's ladder
+    The RAG lane's pooling ladder: the c = 1/2/5/10 points the registry's ladder
     columns are named for, on the lane's instructed request shape
     (embed-v1-chat, 100 requests, ~256-token inputs, 5 warmups, salted payloads).
     dimension_check 4096 is the shipped 8B AWQ encoder; the 2B arm needs

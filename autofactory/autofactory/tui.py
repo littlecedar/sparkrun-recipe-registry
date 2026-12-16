@@ -1076,7 +1076,20 @@ class QueueScreen(Screen[None]):
         status = app.status or {}
         counts = status.get("by_status") or {}
         paused = bool(status.get("scheduler_paused", (app.health or {}).get("scheduler_paused")))
-        text = Text(f"autofactoryd {app.client.base_url}")
+        update = status.get("update_pending") or {}
+        line = ""
+        if update.get("pending"):
+            line = (
+                f"update pending: {str(update.get('deployed') or '')[:12]}"
+                f" → {str(update.get('target') or '')[:12]}"
+            )
+        # The header is one clipped line: lead with the update so a long health
+        # banner cannot push it off screen. The banner may carry a stale copy.
+        text = Text()
+        if line:
+            text.append(line, style="bold yellow")
+            text.append(" · ")
+        text.append(f"autofactoryd {app.client.base_url}")
         if not status:
             text.append(" · connecting…", style="dim")
         else:
@@ -1092,17 +1105,17 @@ class QueueScreen(Screen[None]):
         stale = time.monotonic() - app._items_ok_at
         if stale > QUEUE_STALE_SECONDS:
             text.append(f" · queue stale {int(stale)}s", style="yellow")
-        banner = clean((app.health or {}).get("banner") or "", 200)
+        raw_banner = str((app.health or {}).get("banner") or "")
+        banner = clean(
+            "; ".join(
+                part
+                for part in raw_banner.split("; ")
+                if not part.startswith("update pending:")
+            ),
+            200,
+        )
         if banner:
             text.append(f" · {banner}", style="yellow")
-        update = status.get("update_pending") or {}
-        if update.get("pending"):
-            line = (
-                f"update pending: {str(update.get('deployed') or '')[:12]}"
-                f" → {str(update.get('target') or '')[:12]}"
-            )
-            if line not in banner:
-                text.append(f" · {line}", style="yellow")
         if self.note:
             text.append(f" · {self.note}", style="yellow")
         return text
@@ -1845,16 +1858,25 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         if section == "discovery":
             return "discovery screen (d)"
         if section == "top":
-            return "file" if key in self.doc else "config default"
-        if section == "tracks":
+            base = "file" if key in self.doc else "config default"
+        elif section == "tracks":
             if key in (self.doc.get("tracks") or {}):
-                return "file"
-            return (
-                "follows overall"
-                if key in ("production", "discovery")
-                else "config default"
-            )
-        return "file" if key in (self.doc.get("stages") or {}) else "no cap"
+                base = "file"
+            else:
+                base = (
+                    "follows overall"
+                    if key in ("production", "discovery")
+                    else "config default"
+                )
+        else:
+            base = "file" if key in (self.doc.get("stages") or {}) else "no cap"
+        if base == "file" and self._value(section, key) == 0:
+            prov = self.report.get("cap_provenance") or {}
+            actor = str(prov.get("actor") or "")
+            stamp = str(prov.get("updated_at") or "")
+            if actor or stamp:
+                return f"file by {actor} {stamp}".strip()
+        return base
 
     def _in_flight(self, section: str, key: str) -> int:
         counts = self.report.get("counts") or {}
@@ -1874,7 +1896,10 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
     def _value_cell(self, section: str, key: str) -> Text:
         if section == "discovery":
             return Text(clean(self._discovery_text(key), 34), justify="right")
-        text = cap_text(self._value(section, key), key)
+        value = self._value(section, key)
+        text = cap_text(value, key)
+        if value == 0:
+            text = f"disabled ({text})"
         if section == "tracks" and key == "discovery":
             text += " (inert)"
         return Text(text, justify="right")
@@ -2568,7 +2593,8 @@ class BudgetsScreen(ModalScreen[None]):
 
     # ---- actions ----
     def action_edit(self) -> None:
-        if self.row_at_cursor() is None:
+        row = self.row_at_cursor()
+        if row is None or not row.get("field"):
             return
         field = self.query_one(Input)
         field.value = ""
@@ -2579,7 +2605,7 @@ class BudgetsScreen(ModalScreen[None]):
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         row = self.row_at_cursor()
-        if row is None:
+        if row is None or not row.get("field"):
             return
         self.query_one(DataTable).focus()
         if self.report.get("file_error"):

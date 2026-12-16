@@ -2,12 +2,13 @@
 
 The census is deterministic (``tools/recipe-updates.py``): it measures pins, quant
 children, upstream ids, recipe lint and receipt ages. The agent turn only ranks the
-top findings and may decline one with a reason. Only a finding a lane consumes lands
-as a queued card: a triggered pin lands a re-pin card at ``intake_repin``, and every
-other finding lands already retired with its verdict on the card (``no_lane``, or
-``needs_agent`` for a pin no dispatcher resolves) — the key still counts as open, so
-the census never re-reviews it, and nothing queues where no pass would promote it.
-Nothing here edits a recipe or boots a node.
+top findings and may decline one with a reason. A triggered pin lands a queued re-pin
+card at ``intake_repin``; a maintenance-source finding (quant, lint, route) is kept
+work and lands queued at ``support/backlog`` (``spec.updates.routed``), where the
+support dispatcher works it. A pin finding with no resolved old -> new diff has no
+dispatcher to resolve it, so it lands already retired with ``spec.updates.verdict``
+(``needs_agent``) and its key closed for dedupe. Nothing here edits a recipe or boots
+a node.
 """
 
 from __future__ import annotations
@@ -30,16 +31,17 @@ from autofactory.models import (
     ItemStatus,
     Stage,
     Track,
-    holding_stage_for,
+    holding_route_for,
     utc_now_iso,
 )
 from autofactory.omp_runner import OmpRunner
 
 TOP_FINDINGS = 15
-# Why a finding is retired at ingest instead of carded: nothing consumes it.
-NO_LANE_AT_INGEST = (
-    "the updates ingest files re-pin work only and no lane consumes this finding, "
-    "so it retires with its evidence instead of queueing where nothing promotes it"
+# Why a maintenance-source finding is routed to support at ingest: it maintains a
+# shipped card's health, so it is kept work rather than retired.
+ROUTED_TO_SUPPORT_AT_INGEST = (
+    "the finding maintains a shipped card's health; it is kept work for the support "
+    "backlog instead of retired"
 )
 NO_PIN_AT_INGEST = (
     "the finding carries no resolved old -> new pin and no dispatcher resolves one, "
@@ -62,6 +64,7 @@ _TOOL_MODULES: dict[str, Any] = {}
 @dataclass(frozen=True)
 class LandResult:
     landed: tuple[str, ...] = ()
+    routed: tuple[str, ...] = ()
     retired: tuple[str, ...] = ()
     skipped: tuple[dict[str, str], ...] = ()
 
@@ -77,6 +80,7 @@ class UpdatesSweepResult:
     ok: bool
     findings: int = 0
     landed: int = 0
+    routed: int = 0
     retired: int = 0
     skipped: int = 0
     suppressed: int = 0
@@ -92,7 +96,8 @@ class UpdatesSweepResult:
     def detail(self) -> str:
         """The task row's ``last_detail``: every count the operator needs."""
         parts = [f"findings {self.findings}", f"landed {self.landed}",
-                 f"retired {self.retired}", f"skipped {self.skipped}",
+                 f"routed {self.routed}", f"retired {self.retired}",
+                 f"skipped {self.skipped}",
                  f"suppressed {self.suppressed}",
                  f"unreviewed {self.unreviewed}", f"cost ${self.cost_usd:.2f}"]
         if self.agent_error:
@@ -268,6 +273,7 @@ def land_findings(
     tracked.update(str(item.model_repo or "").lower()
                    for item in db.list_items(include_dismissed=True) if item.model_repo)
     landed: list[str] = []
+    routed: list[str] = []
     retired: list[str] = []
     skipped: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -313,8 +319,8 @@ def land_findings(
             else None
         )
         # A re-pin card needs a resolved old -> new pin to be executable, and no
-        # dispatcher in this build resolves one; a card without it retires at once
-        # with that verdict instead of queueing for a turn that never runs.
+        # dispatcher in this build resolves one; a pin card without it retires at
+        # once with that verdict instead of queueing for a turn that never runs.
         proposed = spec_updates.get("proposed_change")
         pin = (
             {
@@ -337,6 +343,7 @@ def land_findings(
         )
         kind = CARD_KIND.get(update_kind, ItemKind.MAINTENANCE)
         verdict: dict[str, str] | None = None
+        routed_to: dict[str, str] | None = None
         if kind is ItemKind.REPIN:
             trigger = _repin_trigger(finding, pin)
             if trigger is None:
@@ -345,13 +352,25 @@ def land_findings(
             spec_repin["trigger"] = trigger
             if pin is None:
                 verdict = {"code": "needs_agent", "reason": NO_PIN_AT_INGEST}
+            track, stage = holding_route_for(kind, ItemSource.MAINTENANCE)
+            status = ItemStatus.QUEUED
         else:
-            verdict = {"code": "no_lane", "reason": f"{update_kind}: {NO_LANE_AT_INGEST}"}
+            # A maintenance-source finding maintains a shipped card's health: it
+            # is kept work for the support backlog, never retired at ingest.
+            routed_to = {
+                "to_track": Track.SUPPORT.value,
+                "to_stage": Stage.BACKLOG.value,
+                "reason": f"{update_kind}: {ROUTED_TO_SUPPORT_AT_INGEST}",
+            }
+            track, stage, status = Track.SUPPORT, Stage.BACKLOG, ItemStatus.QUEUED
         if verdict is not None:
-            # A card no lane consumes is born retired, with the verdict on it: the
-            # key stays open (so the census never re-reviews it) and the evidence
+            # A card no lane can execute is born retired, with the verdict on it:
+            # the key stays open (so the census never re-reviews it) and the evidence
             # stays readable instead of queueing forever where nothing promotes it.
             spec_updates["verdict"] = {**verdict, "at": utc_now_iso(), "by": actor}
+            track, stage, status = Track.DISCOVERY, Stage.RETIRED, ItemStatus.RETIRED
+        if routed_to is not None:
+            spec_updates["routed"] = {**routed_to, "at": utc_now_iso(), "by": actor}
         card = db.create_item(
             kind=kind,
             title=(f"{finding['check']}: {finding['recipe_path']} — "
@@ -360,9 +379,9 @@ def land_findings(
             recipe_path=str(finding["recipe_path"]),
             priority_tier=30 if declined else 10,
             estimate_h=ESTIMATE_H.get(severity, 2.0),
-            track=Track.DISCOVERY,
-            stage=Stage.RETIRED if verdict else holding_stage_for(kind),
-            status=ItemStatus.RETIRED if verdict else ItemStatus.QUEUED,
+            track=track,
+            stage=stage,
+            status=status,
             source=ItemSource.MAINTENANCE,
             spec={
                 "source": "updates",
@@ -375,7 +394,12 @@ def land_findings(
         landed.append(card.id)
         if verdict:
             retired.append(card.id)
-    return LandResult(landed=tuple(landed), retired=tuple(retired), skipped=tuple(skipped))
+        elif routed_to:
+            routed.append(card.id)
+    return LandResult(
+        landed=tuple(landed), routed=tuple(routed), retired=tuple(retired),
+        skipped=tuple(skipped),
+    )
 
 
 def run_updates_sweep(
@@ -422,8 +446,8 @@ def run_updates_sweep(
     if not findings or not agent or omp is None:
         land = land_findings(db, findings, report_run_id=run_id, repo_dir=repo)
         return UpdatesSweepResult(
-            ok=True, landed=len(land.landed), retired=len(land.retired),
-            skipped=len(land.skipped),
+            ok=True, landed=len(land.landed), routed=len(land.routed),
+            retired=len(land.retired), skipped=len(land.skipped),
             unreviewed=len(findings), **result,
         )
 
@@ -457,8 +481,8 @@ def run_updates_sweep(
     land = land_findings(db, findings, recommendations=recos, report_run_id=run_id,
                          repo_dir=repo)
     return UpdatesSweepResult(
-        ok=True, landed=len(land.landed), retired=len(land.retired),
-        skipped=len(land.skipped),
+        ok=True, landed=len(land.landed), routed=len(land.routed),
+        retired=len(land.retired), skipped=len(land.skipped),
         unreviewed=sum(1 for f in findings if f["finding_id"] not in recos),
         cost_usd=res.cost_usd, transcript_path=res.transcript_path,
         agent_error=agent_error, warnings=tuple(warnings), **result,

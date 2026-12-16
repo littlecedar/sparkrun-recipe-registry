@@ -1,0 +1,59 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 6f54f81cd9eb for
+# SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated. See
+# recipes/inkling/README.md (Declined updates): the pack needs an Inkling-aware
+# EXL3 runtime that is not included and has no in-tree path on SGLang or vLLM,
+# and it is an abliterated derivative on base revision ed40e7da rather than the
+# lane's boot-verified thinkingmachines/Inkling-2-Mini pin c9d02830, which
+# would break the DFlash2 drafter pairing. The finding carries no resolved
+# 40-character model_revision, so none is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 6f54f81cd9eb:
+  SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated. A weight-only EXL3
+  pack with no bundled Inkling-aware runtime; stock Transformers and
+  ExLlamaV3 do not load it, and there is no CUDA/SGLang Inkling EXL3 path in
+  tree. It is also an abliterated derivative of base revision ed40e7da rather
+  than the lane's boot-verified thinkingmachines/Inkling-2-Mini pin, so adopting
+  it would invalidate the incoai/Inkling-2-Mini-DFlash2 drafter pairing and the
+  2026-12-12 boot and measurement receipt. Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: exl3
+  kv_dtype: bf16
+  tags: declined, exl3, inkling, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}

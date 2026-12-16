@@ -6,7 +6,7 @@
 
 No serving engine ships this checkpoint: `mistral_contrastive` is custom
 Transformers code, and vLLM, SGLang and TEI carry no architecture for it. So
-this script is the server, in the embed lane's pooling shape.
+this script is the server, in the RAG lane's pooling shape.
 
 Card loading shape (README "Using Transformers"):
 

@@ -55,6 +55,8 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [zz-pyannote-community-1-diarization-cpu](#zz-pyannote-community-1-diarization-cpu)
 - [zz-inworld-voice-isolator-gpu-script](#zz-inworld-voice-isolator-gpu-script)
 - [phonon-31m-tts-cpu](#phonon-31m-tts-cpu)
+- [unlimited-svg-3.3b-mxfp4-image-to-svg-vllm](#unlimited-svg-33b-mxfp4-image-to-svg-vllm)
+- [unlimited-svg-3.3b-bf16-image-to-svg-vllm (BF16 quality control)](#unlimited-svg-33b-bf16-image-to-svg-vllm-bf16-quality-control)
 - [Mods](#mods)
 - [Lane notes](#lane-notes)
 
@@ -1080,6 +1082,44 @@ curl -s -XPOST localhost:8000/generate -H 'content-type: application/json' -d '{
   "task": "swap", "source": "swap-source.mp4",
   "refs": ["ref1.png", "ref2.png"], "seed": 0 }'
 ```
+
+## [unlimited-svg-3.3b-mxfp4-image-to-svg-vllm](unlimited-svg-3.3b-mxfp4-image-to-svg-vllm.yaml)
+
+vLLM 0.33.0 · **1 node (TP=1)** · **authored, NOT booted**.
+
+- **Model:** [`IteraCompute/Unlimited-SVG-MXFP4`](https://huggingface.co/IteraCompute/Unlimited-SVG-MXFP4)
+  (pinned `fa34fe78c487d6942a163c4dd22919ca7240447b`) — the 2.87 GiB OCP MXFP4
+  (compressed-tensors w4a16) requantisation of `baidu/Unlimited-SVG@b639846504cd82058351bd2db65da17c4a848b6c`,
+  MIT. It is the lane's 4-bit image-to-SVG arm; the `--quantization` flag is
+  omitted so vLLM reads the checkpoint's own compressed-tensors config.
+- **Same launch surface as the BF16 arm:** `vllm/vllm-openai:v0.33.0` arm64
+  digest `d825baf9…`, the lane-local `mods/unlimited-svg-deepseek-ocr-patch`
+  processor patch, `VLLM_USE_V2_MODEL_RUNNER=0` /
+  `TRITON_ALLOW_NON_CONSTEXPR_GLOBALS=1`, the 2048 × 2048 single-view patch,
+  `gpu_memory_utilization 0.75`, `max_num_seqs 10`, `max_model_len 32768`,
+  served id `Unlimited-SVG` on `/v1/chat/completions`.
+- **Unverified:** vLLM 0.33.0 compressed-tensors MXFP4 on GB10/sm_121 has not
+  been booted. Boot proof must show `/health` 200, `/v1/models`, weights loaded
+  as MXFP4 (~2.87 GiB) without BF16 fallback, and one 2048 × 2048 image-to-SVG
+  request with wall time and peak memory; if the engine refuses MXFP4 on
+  sm_121, record the exact engine error instead of claiming a passing arm.
+
+## [unlimited-svg-3.3b-bf16-image-to-svg-vllm (BF16 quality control)](unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml)
+
+vLLM 0.33.0 · **1 node (TP=1)** · **booted 2026-12-08**.
+
+- **Explicit BF16 quality control sibling** beside the 4-bit MXFP4 arm
+  (`unlimited-svg-3.3b-mxfp4-image-to-svg-vllm`), per AGENTS.md §Recipes.
+- **Model:** [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG)
+  (pinned `b639846504cd82058351bd2db65da17c4a848b6c`), MIT, served as one
+  2048 × 2048 global view with no tiling via the lane-local DeepSeek-OCR
+  processor patch.
+- **Measured 2026-12-08 on one DGX Spark (receipt `rcpt-e26637b82800`):**
+  image-to-SVG route answered 1/1 task with a format-valid 1,196 B SVG in
+  18.54 s (0.0539 img/s), TTR 146.5 s, OOM clean. Two earlier runs on the
+  text-to-SVG route were format-rejected (SVG fragments with no `<svg>` root)
+  and are unmeasured. Quality is format validity only; no fidelity score is
+  recorded.
 
 ## Mods
 

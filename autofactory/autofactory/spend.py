@@ -93,6 +93,7 @@ _TOP_KEYS = frozenset(
         # measurement paths read the brake and ignore the rest.
         "caps",
         "levels",
+        "waits",
     }
 )
 

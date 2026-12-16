@@ -149,6 +149,48 @@ class BudgetCapTests(IntakeTestCase):
         self.assertEqual(report.refused[items[1].id], "in_flight_cap")
         self.assertEqual(report.refused[items[2].id], "in_flight_cap")
 
+    def test_parked_and_gate_held_promoted_items_do_not_fill_in_flight(self) -> None:
+        from autofactory.models import GateType
+
+        promoted = {"intake": {"promoted_at": "2026-12-01T00:00:00Z"}}
+        self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="parked",
+            track=Track.PRODUCTION,
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.PARKED,
+            spec=promoted,
+            actor="test",
+        )
+        gated = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="gate held",
+            track=Track.PRODUCTION,
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            spec=promoted,
+            actor="test",
+        )
+        self.db.open_gate(
+            gated.id,
+            GateType.FAILURE_TRIAGE,
+            "technical failure",
+            details={"support_class": "technical"},
+            pause_item=False,
+        )
+        candidate = self.candidate("next", model_repo="org/next")
+        report = self.run_pass(self.policy(per_tick=1, per_day=12, max_in_flight=1))
+        self.assertEqual(report.promoted, [candidate.id])
+        self.assertEqual(report.in_flight, 1)
+
+    def test_queue_waits_surface_the_stored_intake_refusal(self) -> None:
+        from autofactory import health
+
+        items = [self.candidate(f"w{i}", model_repo=f"org/w{i}") for i in range(2)]
+        self.run_pass(self.policy(per_tick=1, per_day=10))
+        waits = {wait.item_id: wait for wait in health.queue_waits(self.db)}
+        self.assertEqual(waits[items[1].id].reason, "per_tick")
+
     def test_identical_refusal_is_not_rewritten(self) -> None:
         items = [self.candidate(f"r{i}", model_repo=f"org/r{i}") for i in range(3)]
         policy = self.policy(per_tick=1, per_day=1)

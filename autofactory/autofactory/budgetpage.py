@@ -37,13 +37,16 @@ from typing import Any, Mapping
 from autofactory.budgets import TRACKS
 from autofactory.config import OMP_STAGE_DEFAULTS
 from autofactory.rolepage import TRACK_LABELS, step_label
+from autofactory import waits as waits_mod
 
 SECTION_LABELS: dict[str, str] = {
     "every-card": "Every card",
     "per-stream": "Per stream",
     "per-step": "Per step",
     "per-task": "Per task",
+    "deadlines": "Wait deadlines",
     "this-window": "This window",
+    "disabled-caps": "Disabled caps",
 }
 THRESHOLD_KEYS: tuple[str, ...] = ("warn_pct", "pause_pct", "stop_pct")
 
@@ -91,6 +94,51 @@ def _resolved(
 ) -> Mapping[str, Any]:
     rows = (report.get("resolved") or {}).get(scope) or {}
     return (rows.get(name) or {}).get(key) or {}
+
+
+def _disabled_cap_rows(report: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Zero caps in the budget document with actor and timestamp provenance."""
+    document = report.get("document") or {}
+    caps = document.get("caps") or {}
+    if not isinstance(caps, Mapping):
+        return []
+    actor = str(document.get("updated_by") or "")
+    stamp = str(document.get("updated_at") or "")
+    source = f"budget:{actor}@{stamp}" if actor and stamp else "budget"
+
+    def cap_row(key: str, label: str, scope: str) -> dict[str, str]:
+        return _row(
+            "",
+            label,
+            "0",
+            "disabled",
+            source,
+            "count",
+            note=f"Disabled: {scope} cap is 0 (source {source}).",
+        )
+
+    rows: list[dict[str, str]] = []
+    if caps.get("max_parallel_runs") == 0:
+        rows.append(cap_row("max_parallel_runs", "Overall stage cap", "overall"))
+    if caps.get("merge_repair") == 0:
+        rows.append(cap_row("merge_repair", "Merge repair cap", "merge repair"))
+    tracks = caps.get("tracks") or {}
+    if isinstance(tracks, Mapping):
+        for track, value in sorted(tracks.items()):
+            if value == 0:
+                rows.append(cap_row(f"track.{track}", f"Track {track} cap", f"{track} track"))
+    stages = caps.get("stages") or {}
+    if isinstance(stages, Mapping):
+        for stage, value in sorted(stages.items()):
+            if value == 0:
+                rows.append(
+                    cap_row(
+                        f"stage.{stage}",
+                        f"Stage {step_label(stage)} cap",
+                        f"{step_label(stage)} stage",
+                    )
+                )
+    return rows
 
 
 def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -205,6 +253,38 @@ def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
             )
         )
 
+    waits_doc = (
+        document.get("waits") if isinstance(document.get("waits"), Mapping) else {}
+    )
+    stored_waits = (
+        waits_doc.get("durations")
+        if isinstance(waits_doc.get("durations"), Mapping)
+        else {}
+    )
+    explicit_waits = {str(state) for state in (waits_doc.get("explicit") or [])}
+    resolved_waits = (report.get("resolved") or {}).get("waits") or {}
+    deadlines: list[dict[str, str]] = []
+    for state, label in waits_mod.WAIT_LABELS.items():
+        resolved = resolved_waits.get(state) or {}
+        effective = resolved.get(
+            "value", stored_waits.get(state, waits_mod.DEFAULT_DURATIONS[state])
+        )
+        stored_value = stored_waits.get(state)
+        has_override = state in explicit_waits or (
+            stored_value is not None
+            and float(stored_value) != float(waits_mod.DEFAULT_DURATIONS[state])
+        )
+        deadlines.append(
+            _row(
+                f"waits.durations.{state}",
+                label,
+                stored_value if has_override else "",
+                effective,
+                str(resolved.get("source") or ("override" if has_override else "default")),
+                "seconds",
+            )
+        )
+
     this_window = [
         _row(
             "window",
@@ -272,10 +352,22 @@ def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         {"key": "per-stream", "label": SECTION_LABELS["per-stream"], "rows": per_stream},
         {"key": "per-step", "label": SECTION_LABELS["per-step"], "rows": per_step},
     ]
+    disabled_caps = _disabled_cap_rows(report)
+    if disabled_caps:
+        sections.append(
+            {
+                "key": "disabled-caps",
+                "label": SECTION_LABELS["disabled-caps"],
+                "rows": disabled_caps,
+            }
+        )
     if per_task:
         sections.append(
             {"key": "per-task", "label": SECTION_LABELS["per-task"], "rows": per_task}
         )
+    sections.append(
+        {"key": "deadlines", "label": SECTION_LABELS["deadlines"], "rows": deadlines}
+    )
     sections.append(
         {"key": "this-window", "label": SECTION_LABELS["this-window"], "rows": this_window}
     )
@@ -292,6 +384,7 @@ def document(fields: Mapping[str, Any]) -> dict[str, Any]:
     watch: dict[str, Any] = {}
     thresholds: dict[str, Any] = {}
     limits: dict[str, Any] = {}
+    wait_durations: dict[str, Any] = {}
     saw_limits = False
     saw_streams = False
 
@@ -305,6 +398,18 @@ def document(fields: Mapping[str, Any]) -> dict[str, Any]:
             retest["per_item"] = int(float(value))
         elif field == "watch.task_timeout_s" and value:
             watch["task_timeout_s"] = int(float(value))
+        elif field.startswith("waits.durations."):
+            state = field.split(".", 2)[2]
+            if state not in waits_mod.DEFAULT_DURATIONS:
+                raise ValueError(f"unknown wait state: {state!r}")
+            if value:
+                try:
+                    seconds = float(value)
+                except ValueError as exc:
+                    raise ValueError(f"{field} must be numeric") from exc
+                if seconds < 0:
+                    raise ValueError(f"{field} must be >= 0")
+                wait_durations[state] = seconds
         elif field.startswith("step."):
             _, stage, key = field.split(".", 2)
             if key in {"max_cost_usd", "max_time_s"} and value:
@@ -354,6 +459,8 @@ def document(fields: Mapping[str, Any]) -> dict[str, Any]:
         }
     if levels:
         out["levels"] = levels
+    if wait_durations:
+        out["waits"] = {"durations": wait_durations}
     if thresholds:
         out["thresholds"] = thresholds
     if saw_limits:

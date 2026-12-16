@@ -309,7 +309,17 @@ class SchedulerPassTests(unittest.TestCase):
             actor="test",
         )
         gate = self.db.open_gate(
-            gate_item.id, GateType.POST_FIT, "fit ok", pause_item=True
+            gate_item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship ok",
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "recommendation": "ship",
+                "question": "Ship?",
+            },
+            pause_item=True,
         )
         _owner(self.db, 2)
         self.views = [_view(2, "autofactory/owner-2")]

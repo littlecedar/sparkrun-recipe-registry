@@ -273,7 +273,8 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         self._item("Gamma queued")
         self._item("Delta parked", status=ItemStatus.PARKED)
         self.db.create_item(
-            kind=ItemKind.MODEL, title="Epsilon discovery", track=Track.DISCOVERY
+            kind=ItemKind.MODEL, title="Epsilon discovery", track=Track.DISCOVERY,
+            source="discovery",
         )
         self.db.create_item(
             kind=ItemKind.MODEL, title="Zeta done", stage=Stage.DONE, status=ItemStatus.DONE
@@ -317,13 +318,57 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         )
         self._item("Work")
         line = f"update pending: {deployed[:12]} → {target[:12]}"
-        async with self._running() as (app, pilot):
-            await self.wait_for(
-                pilot, lambda: line in app.screen.query_one("#health").content.plain
+        async with self._running(size=(80, 24)) as (app, pilot):
+            health = app.screen.query_one("#health")
+            await self.wait_for(pilot, lambda: line in health.content.plain)
+            self.assertEqual(health.content.plain.count(line), 1)
+            # The header is one clipped row; the indicator must be visible in
+            # the drawn cells, not merely present in the widget's content.
+            self.assertIn(line, health.render_line(0).text)
+
+    async def test_update_pending_clears_after_deploy_and_ignores_a_stale_banner(self) -> None:
+        deployed, target = "a" * 40, "b" * 40
+        state = self.root / "deploy-state.json"
+        remote = self.root / "deploy-remote-main.json"
+        state.write_text(
+            json.dumps({"deployed_head": deployed, "recorded_at": "2026-12-11T00:00:00Z"}),
+            encoding="utf-8",
+        )
+        remote.write_text(
+            json.dumps(
+                {
+                    "main_head": target,
+                    "checked_at": "2026-12-11T00:00:00Z",
+                    "deployed_head": deployed,
+                    "pending": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        self._item("Work")
+        line = f"update pending: {deployed[:12]} → {target[:12]}"
+        async with self._running(size=(80, 24)) as (app, pilot):
+            health = app.screen.query_one("#health")
+            await self.wait_for(pilot, lambda: line in health.render_line(0).text)
+            # The deploy script records the activated head and removes the
+            # pending marker and cached remote head.
+            state.write_text(
+                json.dumps(
+                    {"deployed_head": target, "recorded_at": "2026-12-11T00:00:00Z"}
+                ),
+                encoding="utf-8",
             )
-            self.assertEqual(
-                app.screen.query_one("#health").content.plain.count(line), 1
+            remote.unlink()
+            (self.root / "deploy-pending.json").unlink(missing_ok=True)
+            app.refresh_status()
+            app.refresh_health()
+            await self.wait_for(pilot, lambda: line not in health.content.plain)
+            app._apply_health(
+                {"banner": f"{line}; 3 item(s) parked at the attempt bound"}
             )
+            await pilot.pause()
+            self.assertNotIn("update pending", health.render_line(0).text)
+            self.assertIn("3 item(s) parked at the attempt bound", health.content.plain)
 
     async def test_navigation_moves_the_cursor_and_enter_opens_detail(self) -> None:
         self._item("First item")

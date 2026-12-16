@@ -1760,6 +1760,9 @@ def _run_storage(args: Any) -> int:
                 item_id=args.item_id,
                 note=args.note,
                 actor=args.actor,
+                transport=transport,
+                cfg=cfg,
+                repo_dir=repo_dir,
             )
             _emit(entry.to_dict(), as_json=getattr(args, "as_json", False))
             return 0
@@ -2032,6 +2035,23 @@ def main(argv: list[str] | None = None) -> int:
                 },
             )
             db.initialize()
+            orphaned = db.assert_stage_consumers()
+            if orphaned:
+                from autofactory.models import StageConsumerError
+
+                for row in orphaned:
+                    logger.error(
+                        "item %s sits at %s/%s (%s %s-source) with no stage consumer",
+                        row["item_id"],
+                        row["track"],
+                        row["stage"],
+                        row["kind"],
+                        row["source"],
+                    )
+                raise StageConsumerError(
+                    f"{len(orphaned)} item(s) sit in a stage with no consumer",
+                    rows=orphaned,
+                )
             db.sync_nodes_from_fleet(cfg.fleet)
             runtime = FactoryRuntime.from_config(cfg, db)
             recovered = runtime.startup_recovery()
@@ -2039,6 +2059,13 @@ def main(argv: list[str] | None = None) -> int:
                 logger.info(
                     "recovered %d interrupted item(s) after launch reconcile", len(recovered)
                 )
+            wait_report = runtime.startup_wait_sweep() if hasattr(runtime, "startup_wait_sweep") else {}
+            wait_resolved = (
+                len(wait_report.get("resolved") or [])
+                if isinstance(wait_report, dict)
+                else 0
+            )
+            logger.info("startup wait sweep: resolved=%d", wait_resolved)
             try:
                 from autofactory.gates import selfresolve_technical_gates
 
