@@ -1,26 +1,21 @@
 recipe_version: "2"
-# IncoAI's DFlash2 drafter on the vendor's day-0 Inkling image: the drafter
-# repo ships the Inkling compatibility patch the image needs, applied at
-# pre_exec before sglang imports. Boot-verified and measured 2026-12-12.
 model: thinkingmachines/Inkling-2-Mini
-# The lane's boot-verified pin (c9d02830), not RightNow's fcd43a42: the A/B
-# against the vLLM arm must serve the same target revision.
 model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
-# The vendor's prebuilt day-0 image (Inkling support is on SGLang main only,
-# sgl-project/sglang#51926), resolved here to the newer efac853 digest. The
-# previous bc811ac7 digest was booted on 2026-11-29; efac853b was booted and
-# measured in the 2026-12-12 A/B (see the lane README).
+# Vendor day-0 image (SGLang main only); the drafter repo's patch is applied at pre_exec.
 container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
 runtime: sglang
 min_nodes: 1
 max_nodes: 1
 
 description: >-
-  IncoAI's Inkling-2-Mini-DFlash2 drafter (495M bf16, 989,975,616 B, block 8,
-  selector rank 256, target taps 5/23/41/48) on the vendor's day-0 SGLang image
-  with the drafter repo's own sglang_inkling_dflash2.py applied at pre_exec:
-  DFLASH at 8 draft tokens, FA4 for target and draft. Boot-verified and
-  measured 2026-12-12.
+  thinkingmachines/Inkling-2-Mini at TP1/EP1 with IncoAI's
+  Inkling-2-Mini-DFlash2 drafter (495M bf16, 989,975,616 B, block 8, selector
+  rank 256, target taps 5/23/41/48) on the vendor's day-0 SGLang image. DFLASH
+  at 8 draft tokens with FA4 for target and draft; the drafter repo's
+  sglang_inkling_dflash2.py is applied at pre_exec. 26.4B total / 3.4B active
+  looped sparse MoE, NVFP4+MXFP8, Apache-2.0, 131,072 served context.
+  Booted and measured 2026-12-13: C1 54.4, C2 80.6, C5 132.6, C10 191.7 t/s;
+  quality 12/12.
 metadata:
   model_url: https://huggingface.co/thinkingmachines/Inkling-2-Mini
   draft_model: incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea
@@ -29,7 +24,11 @@ metadata:
   model_dtype: nvfp4+mxfp8
   kv_dtype: bf16
   model_draft_dtype: bf16
-  tags: inkling, moe, looped, speculative-decoding, apache-2.0
+  tags: inkling, moe, looped, reasoning, fast, speculative-decoding, apache-2.0
+  caveats: >-
+    The `pre_exec` step seeds the drafter's cached `refs/main` and applies the
+    drafter repo's patch in place; it fails closed if the snapshot is missing.
+    Drafting changes exact text versus no drafting. Vision is not wired.
 
 env:
   # Keeps the draft's Triton/JIT builds inside the node's unified memory.
@@ -37,11 +36,7 @@ env:
   PYTHONUNBUFFERED: '1'
 
 pre_exec:
-  # Two jobs, both required. (1) sparkrun's SHA-keyed fetch writes no refs
-  # entry and SGLang's offline draft lookup resolves only refs/main, so the
-  # pin alone never boots. (2) the patch rewrites the image's srt/models and
-  # srt/speculative files in place; it is idempotent and fails closed on a
-  # missing snapshot.
+  # Seed refs/main (SGLang's offline draft lookup needs it) and apply the drafter patch.
   - >-
     set -e; R=/cache/huggingface/hub/models--incoai--Inkling-2-Mini-DFlash2;
     S=$R/snapshots/{speculative_draft_model_revision};
@@ -53,21 +48,16 @@ defaults:
   port: 8040
   host: 0.0.0.0
   tensor_parallel: 1
-  # Never {model}: a real launch rebinds it to the prepared snapshot path, so
-  # the served id would be the cache path (-n does not show this).
+  # Never {model}: a launch rebinds it to the prepared snapshot path.
   served_model_name: thinkingmachines/Inkling-2-Mini
   gpu_memory_utilization: 0.45
   max_model_len: 131072
   attention_backend: fa4
-  # The card's own pair: FlashAttention 4 on both the target and the draft.
   draft_attention_backend: fa4
   speculative_algorithm: DFLASH
   speculative_draft_model: incoai/Inkling-2-Mini-DFlash2
-  # Distribution-only: a command: template suppresses flag-map emission for
-  # keys it references, and this one is not referenced, so the pin reaches
-  # distribution and the refs/main seed above, not the serve line.
+  # Distribution-only: not referenced in command, but seeds the refs/main above.
   speculative_draft_model_revision: 4f9088ea66c21f2b99ed657d1941c306b03e84d2
-  # The card's quick start: block size 8, passed as 8 draft tokens.
   speculative_num_draft_tokens: 8
 command: >
   sglang serve

@@ -297,26 +297,19 @@ Lane doc: [`recipes/inkling/README.md`](recipes/inkling/README.md).
 
 | Recipe                               | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size | Mem% | TP | Model Cards                                    |
 |:-------------------------------------|:------|-------:|-------:|-------:|--------:|---------------------:|-----:|---:|:-----------------------------------------------|
-| inkling-2-mini-nvfp4-dspark-sglang   | ✨     |     94 |    139 |    224 |     317 | 19.5GB + 0.6GB draft |  45% |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
-| inkling-2-mini-q4km-llamacpp         | —     |     43 |      — |      — |       — |              16.61GB |   — |  1 | [Model][unsloth/Inkling-2-Mini-GGUF]           |
-| inkling-2-mini-nvfp4-dflash2-vllm    | 🧠     |      — |      — |      — |       — | 19.5GB + 0.99GB draft |   — |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
-| inkling-2-mini-nvfp4-dflash2-sglang  | 🚀🧠   |     53 |     79 |    136 |     191 | 19.5GB + 0.99GB draft |   — |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
-| inkling-2-mini-pi-adapted-lora       | 🧠     |      — |      — |      — |       — |              27.82GB |   — |  1 | [Adapter][harness-hub/Inkling-2-Mini-pi-adapted] |
-| inkling-2-mini-rightnow-dflash2-vllm | 🧠     |     99 |      — |      — |       — | 19.5GB + 1.9GB draft | 65% |  1 | [Model][thinkingmachines/Inkling-2-Mini] [Engine][RightNowAI/RightNow-Mini] |
+| inkling-2-mini-nvfp4-dflash2-sglang  | 🚀🧠   |     54 |     81 |    133 |     192 | 19.5GB + 0.99GB draft |  45% |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
+| inkling-2-mini-pi-adapted-lora       | 🧠🔧🦾 |      — |      — |      — |       — |              27.82GB |   — |  1 | [Adapter][harness-hub/Inkling-2-Mini-pi-adapted] |
 | zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm | 🧠 |  — |     — |      — |       — |             366.47GB |   — |  4 | [Model][thinkingmachines/Inkling-2-Small]      |
-| inkling-2-mini-q4km-llamacpp | — | 40 | 55 | 65 | 43 | 16.61GB | — | 1 | [Model][unsloth/Inkling-2-Mini-GGUF] |
 
-* _Both Mini base arms booted 2026-11-29. The SGLang dspark row is a flushed-cache ladder measured on a quiet `.30`_
-  _(medians of seven runs per cell, 1,006-token prompt, 256-token outputs; decode rates exclude_
-  _prefill). The llama.cpp C1 is still a contended sample from the shared pool write — a floor, not_
-  _an A/B. Third-party single-GB10 SGLang figures (~66 t/s) are third-party, not reproduced here; see_
-  _[`recipes/inkling/README.md`](recipes/inkling/README.md)._
-* _The PI adapter booted 2026-12-01 on `.34` (a chat turn from the cached merged Q8_0) with no quality cell._
-  _The RightNow engine arm booted 2026-12-02 on `.34` at C1 99.3 t/s and also served the PI adapter as a LoRA_
-  _in the same process; the DFlash2 SGLang arm was measured 2026-12-12 (row above), while the vLLM sibling_
-  _and the `zz-` 594B TP4 arm are authored and unmeasured._
-  _`zz-` marks a trial probe. No flag is a measured capability claim beyond the boot: 🧠 says the arm serves_
-  _a thinking channel, not that a tool-calling battery passed._
+* _The DFlash2 SGLang row is the 2026-12-13 receipt `rcpt-04d307726cb6` (2048-token prompt / 128-token
+  decode, two legs, ten samples per rung; quality 12/12). The 2026-12-12 pinned-image A/B is in
+  [`recipes/inkling/README.md`](recipes/inkling/README.md)._
+* _The PI adapter booted 2026-12-01 on `.34` and was measured 2026-12-02 on `.33` (pp2048/tg128 ladder
+  and tool-eval-bench 30/30); its Terminal-Bench delta is unmeasured. The `zz-` 594B TP4 arm is authored
+  and unmeasured._
+* _Third-party single-GB10 SGLang figures (~66 t/s) are context, not reproduced here. `zz-` marks a trial
+  probe. No flag is a measured capability claim beyond the boot: 🧠 says the arm serves a thinking
+  channel, not that a tool-calling battery passed._
 
 ## Ling
 
@@ -425,8 +418,6 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [Viggle/Viggle-Remake]: https://huggingface.co/Viggle/Viggle-Remake
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small
-[unsloth/Inkling-2-Mini-GGUF]: https://huggingface.co/unsloth/Inkling-2-Mini-GGUF
 [harness-hub/Inkling-2-Mini-pi-adapted]: https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted
-[RightNowAI/RightNow-Mini]: https://huggingface.co/RightNowAI/RightNow-Mini
 [tencent/Hy-MT3-30B-A3B-GGUF]: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF
 [PaddlePaddle/PaddleOCR-VL-1.8]: https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8

@@ -43,7 +43,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MOD_DIR = REPO_ROOT / "recipes" / "inkling" / "mods" / "rightnow-drafter-prep"
+MOD_DIR = REPO_ROOT / "attic" / "inkling" / "mods" / "rightnow-drafter-prep"
 MOD_SCRIPT = MOD_DIR / "run.sh"
 
 # The pure vocab-width helpers are stdlib-only on purpose: importing the module
