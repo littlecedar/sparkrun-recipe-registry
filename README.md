@@ -325,8 +325,9 @@ Lane doc: [`recipes/ling/README.md`](recipes/ling/README.md).
 | Recipe                                        | Flags |      C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size |  Mem% |                  API | TP | Model Cards                                                                                                                                                                                                                                                              |
 |:----------------------------------------------|:------|------------:|-------:|-------:|--------:|---------------------:|------:|---------------------:|---:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | ling-3.0-flash-int4-dspark-sglang             | 🧠     |        45.5 |   66.2 |  100.2 |    85.9 |   77GB + 2.7GB draft |   80% | /v1/chat/completions |  1 | [Model][inclusionAI/Ling-3.0-flash-int4] [Draft][inclusionAI/Ling-3.0-flash-dspark]                                                                                                                                                                                      |
+| lingsante-3.1-flash-mxfp4-tp4-sglang-nograph  | —      |          — |      — |      — |      — |           291.72 GiB |   85% | /v1/chat/completions |  4 | [Model][inclusionAI/LingSante-3.1-flash-MXFP4]                                                                                                                                                                                                                            |
 
-* _The Ling-3.0 row is the 2026-10-19 Explore accuracy leader; the three LingSante-3.1-flash-MXFP4 variants are authored and unmeasured._
+* _The Ling-3.0 row is the 2026-10-19 Explore accuracy leader. The LingSante-3.1-flash-MXFP4 arm is boot-verified to READY (2026-12-02) but its first request dies on the Humming row-buffer check (`32 != 48`), so no rate is claimed; the retired nospec and w4a16 variants live in [`attic/ling/`](attic/ling/ARMS-MANIFEST.md) and the primary in [`attic/explore/`](attic/explore/lingsante-3.1-flash-mxfp4-tp4-sglang.yaml) — see [`recipes/ling/README.md`](recipes/ling/README.md)._
 
 ## Hy
 
@@ -385,6 +386,7 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [Cloudflare/clef-flash]: https://huggingface.co/Cloudflare/clef-flash
 [inclusionAI/Ling-3.0-flash-int4]: https://huggingface.co/inclusionAI/Ling-3.0-flash-int4
 [inclusionAI/Ling-3.0-flash-dspark]: https://huggingface.co/inclusionAI/Ling-3.0-flash-dspark
+[inclusionAI/LingSante-3.1-flash-MXFP4]: https://huggingface.co/inclusionAI/LingSante-3.1-flash-MXFP4
 [vllm-sr/Decision-2.0-Sol-2B-GGUF]: https://huggingface.co/vllm-sr/Decision-2.0-Sol-2B-GGUF
 [Myric/Kolibri-1-APEX-GGUF]: https://huggingface.co/Myric/Kolibri-1-APEX-GGUF
 [deepseek-ai/DeepSeek-V4.1-Flash-1017]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017

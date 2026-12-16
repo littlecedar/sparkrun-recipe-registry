@@ -2,7 +2,7 @@
 
 Recipes for the **Ling** family from inclusionAI on NVIDIA DGX Spark (GB10, sm_121): the
 one-node **Ling-3.0-flash-int4** accuracy leader and the four-node **LingSante-3.1-flash-MXFP4**
-variants. The lane was split out of [`recipes/explore/`](../explore/) on 2026-12-15; the
+arm. The lane was split out of [`recipes/explore/`](../explore/) on 2026-12-15; the
 checkpoint survey is [`mad-science/MODEL-CENSUS-20261201.md`](../../mad-science/MODEL-CENSUS-20261201.md)
 §5.
 
@@ -10,7 +10,7 @@ checkpoint survey is [`mad-science/MODEL-CENSUS-20261201.md`](../../mad-science/
 
 - [Arms](#arms)
 - [Ling-3.0-flash-int4-dspark-sglang](#ling-30-flash-int4-dspark-sglang)
-- [LingSante-3.1-flash-MXFP4 variants](#lingsante-31-flash-mxfp4-variants)
+- [LingSante-3.1-flash-MXFP4](#lingsante-31-flash-mxfp4)
 - [Footnotes from root README](#footnotes-from-root-readme)
 
 ## Arms
@@ -18,14 +18,13 @@ checkpoint survey is [`mad-science/MODEL-CENSUS-20261201.md`](../../mad-science/
 | Recipe | Engine | Nodes | Status | Size / memory | Flags | Model Cards |
 |---|---|---|---|---|---|---|
 | `ling-3.0-flash-int4-dspark-sglang.yaml` | SGLang | 1 (TP=1) | measured 2026-10-18, kept — accuracy leader (2026-10-19) | ~77 GB INT4 + 2.7 GB draft; util 0.80; 154 GB distributed | 🧠 | [Model][inclusionAI/Ling-3.0-flash-int4] [Draft][inclusionAI/Ling-3.0-flash-dspark] |
-| `lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml` | SGLang | 4 (TP4/EP4) | variant, authored; boot reached READY, first request died on the Humming row check | 291.72 GiB MXFP4/FP8; ~73 GiB/rank | — | [Model][inclusionAI/LingSante-3.1-flash-MXFP4] |
-| `lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml` | SGLang | 4 (TP4/EP4) | variant, authored, not booted as this variant | 291.72 GiB MXFP4/FP8; ~73 GiB/rank | — | [Model][inclusionAI/LingSante-3.1-flash-MXFP4] |
-| `lingsante-3.1-flash-mxfp4-tp4-w4a16-sglang.yaml` | SGLang | 4 (TP4/EP4) | authored, not booted | 291.72 GiB MXFP4/FP8; ~73 GiB/rank | — | [Model][inclusionAI/LingSante-3.1-flash-MXFP4] |
+| `lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml` | SGLang | 4 (TP4/EP4) | boot-verified READY 2026-12-02; first request dies on the Humming row-buffer check | 291.72 GiB MXFP4/FP8; ~73 GiB/rank; util 0.85 | — | [Model][inclusionAI/LingSante-3.1-flash-MXFP4] |
 
 Flags are defined in [Recipe Flags](../../README.md#recipe-flags); 🧠 marks a thinking channel,
-not a capability battery that passed. The LingSante variants are diagnostic siblings of the
-primary `lingsante-3.1-flash-mxfp4-tp4-sglang.yaml` recipe, which is archived in
-[`attic/explore/`](../../attic/explore/lingsante-3.1-flash-mxfp4-tp4-sglang.yaml) (frozen
+not a capability battery that passed. The shipped LingSante arm is the eager-decode fallback;
+the primary `lingsante-3.1-flash-mxfp4-tp4-sglang.yaml` recipe is archived in
+[`attic/explore/`](../../attic/explore/lingsante-3.1-flash-mxfp4-tp4-sglang.yaml) and the two
+retired diagnostic variants in [`attic/ling/`](../../attic/ling/ARMS-MANIFEST.md) (frozen
 provenance). Build inputs for the lane are [`Dockerfile.lingsante-sglang`](Dockerfile.lingsante-sglang)
 and [`Dockerfile.ling3-torchcodec`](Dockerfile.ling3-torchcodec).
 
@@ -67,37 +66,42 @@ SGLang · **1 node (TP=1)** · **kept — accuracy leader (2026-10-19)**.
   `~/benchmarks/tp12-20261103/ling-3.0-flash-int4-dspark-sglang/` (`ladder.json`, `house.json`).
 - **License:** MIT.
 
-## LingSante-3.1-flash-MXFP4 variants
+## LingSante-3.1-flash-MXFP4
 
 The checkpoint is ~560B total / ~25B active, a KDA-linear plus MLA MoE hybrid (72 layers, hidden
 4,096, 512 experts top-8, 262,144 context, one retained MTP layer) in MXFP4/FP8 (291.72 GiB),
-served TP4/EP4 across four DGX Sparks (MIT). The primary recipe and its image are pinned to
+served TP4/EP4 across four DGX Sparks (MIT). The recipe and image are pinned to
 `inclusionAI/LingSante-3.1-flash-MXFP4` revision `fc5a626c…`; the image
 [`Dockerfile.lingsante-sglang`](Dockerfile.lingsante-sglang) republishes the day-0
 `lmsysorg/sglang:dev-Ling-3.0-flash-VL` build (`inclusionAI` `ling3flash-vl-code` `20753cb4e`) and
 asserts `bailing_hybrid`, the Humming runner and the `ling3` parsers at build time.
 
-Both 2026-12-02 boots load the weights (72.22 GB/rank, 668 s) and die on the Humming row-buffer
-check: `32 != 448` in decode graph capture and `32 != 48` in eager on a 6-token prefill — both
-shapes are 8 × 4 rows, the speculative draft width. Receipt
-`~/benchmarks/lingsante-graph-20261202/`. The three variants in this lane isolate that failure:
+The card's launch line fails on Humming's row-buffer shape check: `32 != 448` in decode graph
+capture and `32 != 48` in eager on a 6-token prompt — both shapes are 8 × 4 rows. Receipt
+`~/benchmarks/lingsante-graph-20261202/`. The shipped arm,
+[`lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml`](lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml),
+keeps NEXTN and runs decode eager (`--cuda-graph-backend-decode disabled`); it reaches READY in
+927 s and answers `/v1/models` 200, but the first chat request dies in eager on the same
+`32 != 48` check. Engine support, the Humming kernels on sm121 and every rate remain unverified.
 
-- [`lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml`](lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml)
-  keeps NEXTN and runs decode eager (`--cuda-graph-backend-decode disabled`); it reaches READY in
-  927 s but the first chat request dies in eager on the same `32 != 48` check.
-- [`lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml`](lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml)
-  omits `--speculative-algorithm` and keeps decode graphs on, testing whether spec decode pins the
-  row buffer.
-- [`lingsante-3.1-flash-mxfp4-tp4-w4a16-sglang.yaml`](lingsante-3.1-flash-mxfp4-tp4-w4a16-sglang.yaml)
+Two diagnostic siblings are retired in [`attic/ling/`](../../attic/ling/ARMS-MANIFEST.md):
+
+- [`lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml`](../../attic/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml)
+  omitted `--speculative-algorithm` and kept decode graphs on. Booted 2026-12-16 on `.31`–`.34`
+  (task `0333ef808ddac471_c53dcafc7f95`): weights loaded in 645 s, then decode graph capture
+  failed `32 != 232` (`num_tokens_per_req=1`, bs up to 29) — the same 8 × 4 row buffer, so
+  speculative decode is not the cause. Receipt `~/benchmarks/lingsante-graph-20261202/nospec/`.
+- [`lingsante-3.1-flash-mxfp4-tp4-w4a16-sglang.yaml`](../../attic/ling/lingsante-3.1-flash-mxfp4-tp4-w4a16-sglang.yaml)
   leaves `SGLANG_HUMMING_INPUT_QUANT_CONFIG` unset so the Humming expert path takes BF16 (W4A16)
-  activations, avoiding the FP8 group-32 input-scale check.
+  activations. It is authored and unmeasured — no boot receipt.
 
-None of the three variants is the arm; they are authored, and none has a boot receipt as this
-variant. Engine support, the Humming kernels on sm121 and every rate remain unverified.
+The primary recipe remains frozen in
+[`attic/explore/lingsante-3.1-flash-mxfp4-tp4-sglang.yaml`](../../attic/explore/lingsante-3.1-flash-mxfp4-tp4-sglang.yaml).
 
 ## Footnotes from root README
 
 * _The **ling** row's C2/C5/C10 are the 2026-10-18 ladder @ d0 pp2048 tg128 n=5, decode rows only (`bench_7c46291e9bbb`, `~/benchmarks/ladders-solo-20261018/`), whose same-boot C1 is 49.7 ± 6.0 — inside the C1 σ the row quotes. Ling's 262k needle cell is 2/3: two instrument artifacts (the suite's 900 s per-request cap, needle-haystack's 64-token default) plus one genuine depth-90 miss, so it supersedes the earlier 262k PASS._
+* _The **LingSante-3.1-flash-MXFP4** arm is boot-verified to READY (2026-12-02) but its first request dies on the Humming row-buffer check (`32 != 48`), so no rate is claimed; the retired nospec and w4a16 variants live in [`attic/ling/`](../../attic/ling/ARMS-MANIFEST.md) and the primary in [`attic/explore/`](../../attic/explore/lingsante-3.1-flash-mxfp4-tp4-sglang.yaml)._
 
 <!-- Links -->
 [inclusionAI/Ling-3.0-flash-int4]: https://huggingface.co/inclusionAI/Ling-3.0-flash-int4

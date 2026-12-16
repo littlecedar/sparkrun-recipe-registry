@@ -38,8 +38,8 @@
     "shipped": 7
    },
    "ling": {
-    "attic": 0,
-    "shipped": 4
+    "attic": 2,
+    "shipped": 2
    },
    "liquidai": {
     "attic": 0,
@@ -67,8 +67,8 @@
    }
   },
   "by_status": {
-   "attic": 133,
-   "shipped": 127
+   "attic": 135,
+   "shipped": 125
   }
  },
  "counts": {
@@ -1036,7 +1036,7 @@
    ]
   },
   {
-   "attic": 1,
+   "attic": 3,
    "family": "lingsante-3.1-flash",
    "quants": [
     "mxfp4"
@@ -1044,7 +1044,7 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 3,
+   "shipped": 1,
    "shipped_path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml",
    "sizes": [
     "560B total / 25B active"
@@ -3857,58 +3857,9 @@
    "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
    "status": "shipped",
    "tags": [
-    "explore",
     "ling",
     "moe"
    ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lingsante-3.1-flash",
-   "kv_dtype": "bf16",
-   "lane": "ling",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "model_dtype": "mxfp4",
-   "model_params": "560B total / 25B active",
-   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
-   "path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
-   "quant": "mxfp4",
-   "runtime": "sglang",
-   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "ling",
-    "moe"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lingsante-3.1-flash",
-   "kv_dtype": "bf16",
-   "lane": "ling",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "model_dtype": "mxfp4",
-   "model_params": "",
-   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
-   "path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-w4a16-sglang.yaml",
-   "quant": "mxfp4",
-   "runtime": "sglang",
-   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "status": "shipped",
-   "tags": []
   },
   {
    "base_model": "",
@@ -7388,6 +7339,54 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lingsante-3.1-flash",
+   "kv_dtype": "bf16",
+   "lane": "ling",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "model_dtype": "mxfp4",
+   "model_params": "560B total / 25B active",
+   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
+   "path": "attic/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "ling",
+    "moe"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lingsante-3.1-flash",
+   "kv_dtype": "bf16",
+   "lane": "ling",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "model_dtype": "mxfp4",
+   "model_params": "",
+   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
+   "path": "attic/ling/lingsante-3.1-flash-mxfp4-tp4-w4a16-sglang.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "status": "attic",
+   "tags": []
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:v0.5.22-cu130@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae",
    "draft_model": "",
    "eval_only": false,
@@ -8740,6 +8739,6 @@
    "tags": []
   }
  ],
- "source_commit": "39b97bcf9e0eee98ddac9d1c9f1c0b4b109378dd",
+ "source_commit": "4628ed4afc52a6f2b0c6b133c52a6b5a0a6d96d1",
  "version": 1
 }
