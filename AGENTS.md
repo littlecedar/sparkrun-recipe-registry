@@ -361,7 +361,6 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `media/zz-inworld-voice-isolator-gpu-script.yaml` | `restated-managed-path` |
   | `media/zz-minimax-h3-fl2va-t2va-sglang.yaml` | 3× `restated-managed-path` |
   | `media/zz-pyannote-community-1-diarization-cpu.yaml` | `unpinned-model-revision`, `inline-script`, `restated-managed-path` |
-  | `media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml` | `restated-managed-path` |
   | `ornith/littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml` | `unpinned-model-revision` |
   | `ornith/ornith-1.5-35b-a3b-nvfp4-dflash2-sglang.yaml` | 2× `restated-managed-path` |
   | `ornith/ornith-1.5-35b-a3b-nvfp4-yarn-1m-sglang.yaml` | `restated-managed-path` |

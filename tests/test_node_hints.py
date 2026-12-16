@@ -43,7 +43,6 @@ EXEMPT = {
     "recipes/media/qwen-image-2.1-turbo-7b-bf16-diffusers-script.yaml": "diffusers script",
     "recipes/media/viggle-remake-h3-lora-v2v-comfyui-script.yaml": "ComfyUI script",
     "recipes/media/zz-inworld-voice-isolator-gpu-script.yaml": "single-GPU script",
-    "recipes/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml": "diffusers script",
     "recipes/embed/mistral-multimodal-embed-1b-transformers.yaml": "transformers script",
     # Internal-parallelism serving engines: stages/replicas live inside one
     # launch, so a rank hint would misdescribe it.

@@ -46,7 +46,7 @@
     "shipped": 5
    },
    "media": {
-    "attic": 1,
+    "attic": 2,
     "shipped": 20
    },
    "ornith": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 118,
+   "attic": 119,
    "shipped": 139
   }
  },
  "counts": {
   "families": 118,
-  "recipes": 257
+  "recipes": 258
  },
  "families": [
   {
@@ -1373,7 +1373,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "qwen-image-2.1-turbo",
    "quants": [
     "bf16"
@@ -1381,7 +1381,7 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 3,
+   "shipped": 2,
    "shipped_path": "recipes/media/qwen-image-2.1-turbo-7b-bf16-diffusers-script.yaml",
    "sizes": [
     "7B"
@@ -1788,12 +1788,13 @@
    "attic": 0,
    "family": "unlimited-svg",
    "quants": [
-    "bf16"
+    "bf16",
+    "compressed-tensors"
    ],
    "runtimes": [
     "vllm"
    ],
-   "shipped": 2,
+   "shipped": 3,
    "shipped_path": "recipes/media/unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml",
    "sizes": [
     "3.3B"
@@ -4831,6 +4832,33 @@
    "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
    "draft_model": "",
    "eval_only": false,
+   "family": "unlimited-svg",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "zaltahir/Unlimited-SVG-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "3.3B",
+   "model_revision": "d9ca53bd00084217bfd6b623a5ac437f735b1e36",
+   "path": "recipes/media/unlimited-svg-3.3b-nvfp4-image-to-svg-vllm.yaml",
+   "quant": "compressed-tensors",
+   "runtime": "vllm",
+   "served": "Unlimited-SVG",
+   "status": "shipped",
+   "tags": [
+    "media",
+    "image",
+    "svg",
+    "single_user"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
    "family": "viggle-remake",
    "kv_dtype": "",
    "lane": "media",
@@ -4966,33 +4994,6 @@
     "audio",
     "cpu",
     "draft"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "qwen-image-2.1-turbo",
-   "kv_dtype": "",
-   "lane": "media",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "Qwen/Qwen-Image-2.1-Turbo",
-   "model_dtype": "bf16",
-   "model_params": "7B",
-   "model_revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
-   "path": "recipes/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "Qwen/Qwen-Image-2.1-Turbo",
-   "status": "shipped",
-   "tags": [
-    "media",
-    "image",
-    "single_user",
-    "experimental"
    ]
   },
   {
@@ -7410,6 +7411,33 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen-image-2.1-turbo",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Qwen/Qwen-Image-2.1-Turbo",
+   "model_dtype": "bf16",
+   "model_params": "7B",
+   "model_revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
+   "path": "attic/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "Qwen/Qwen-Image-2.1-Turbo",
+   "status": "attic",
+   "tags": [
+    "media",
+    "image",
+    "single_user",
+    "experimental"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x:latest",
    "draft_model": "",
    "eval_only": false,
@@ -8625,6 +8653,6 @@
    "tags": []
   }
  ],
- "source_commit": "949b490867c7df0c1c0b486e698249fb1ff0d76d",
+ "source_commit": "7135d12d7e97e062de2cf8ad0a3439c308b58cf9",
  "version": 1
 }
