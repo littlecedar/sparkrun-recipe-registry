@@ -553,6 +553,13 @@ def duplicate_pending_gates(db: Any) -> list[dict[str, Any]]:
     ]
 
 
+def stage_without_consumer(db: Any) -> list[dict[str, str]]:
+    """Non-terminal cards sitting in a stage no pass consumes."""
+    if not hasattr(db, "assert_stage_consumers"):
+        return []
+    return list(db.assert_stage_consumers())
+
+
 def waiting_on_deploy(db: Any, *, deployed_head: str | None = None) -> list[dict[str, Any]]:
     """Support items waiting on a code deploy, and whether this build satisfies it."""
     from autofactory.identity import code_identity
@@ -970,6 +977,7 @@ def snapshot(
     failing_tasks = [t for t in tasks if t.last_outcome in {"failed", "timed_out"}]
     awaiting_violations = awaiting_without_owner_gate(db)
     gate_duplicates = duplicate_pending_gates(db)
+    stage_orphans = stage_without_consumer(db)
     deploy_waits = waiting_on_deploy(db)
     production_delegated = production_waiting_on_delegation(db)
     reservations = reservation_states(db, now=ts)
@@ -994,6 +1002,7 @@ def snapshot(
         or parked
         or awaiting_violations
         or gate_duplicates
+        or stage_orphans
         or idle_reservations
         or dag_unreachable
         or dead_ends
@@ -1019,6 +1028,11 @@ def snapshot(
         banner = (
             f"{len(gate_duplicates)} item/stage pair(s) carry duplicate pending gates; "
             "repair them (see duplicate_pending_gates)"
+        )
+    elif stage_orphans:
+        banner = (
+            f"{len(stage_orphans)} item(s) sit in a stage with no consumer; "
+            "route or retire them (see stage_without_consumer)"
         )
     elif idle_reservations:
         banner = (
@@ -1094,6 +1108,7 @@ def snapshot(
         "parked_items": parked,
         "awaiting_without_owner_gate": awaiting_violations,
         "duplicate_pending_gates": gate_duplicates,
+        "stage_without_consumer": stage_orphans,
         "waiting_on_deploy": deploy_waits,
         "production_waiting_on_delegation": production_delegated,
         "reservations": reservations,

@@ -485,6 +485,7 @@ class APIServerTests(unittest.TestCase):
             track=Track.DISCOVERY,
             stage=Stage.INTAKE_NEW,
             status=ItemStatus.QUEUED,
+            source="discovery",
         )
         code, raw = self._req("POST", f"/api/items/{disc.id}/promote", {"actor": "op", "reason": "operator pick"})
         self.assertEqual(code, 200)
@@ -3056,6 +3057,7 @@ class DiscoveryTrackAPITests(unittest.TestCase):
             title="Waiting candidate",
             track=Track.DISCOVERY,
             stage=Stage.INTAKE_NEW,
+            source="discovery",
         )
         self.db.upsert_stage_state(
             Stage.INTAKE_NEW,

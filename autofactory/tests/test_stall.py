@@ -400,6 +400,7 @@ class SupervisorTests(unittest.TestCase):
             track=Track.DISCOVERY,
             stage=Stage.INTAKE_NEW,
             status=ItemStatus.QUEUED,
+            source="discovery",
         )
         self.db.create_stage_run(
             item_id=card.id,
@@ -499,6 +500,7 @@ class SupervisorTests(unittest.TestCase):
                 title="discovery hold",
                 track=Track.DISCOVERY,
                 stage=Stage.INTAKE_NEW,
+                source="discovery",
             )
             db._conn().execute(
                 "UPDATE items SET updated_at = ? WHERE id = ?",
@@ -545,6 +547,7 @@ class SupervisorTests(unittest.TestCase):
             title="discovery hold",
             track=Track.DISCOVERY,
             stage=Stage.INTAKE_NEW,
+            source="discovery",
         )
         self.db._conn().execute(
             "UPDATE items SET updated_at = ? WHERE id = ?",

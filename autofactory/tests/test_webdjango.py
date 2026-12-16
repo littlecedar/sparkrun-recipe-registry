@@ -6354,6 +6354,7 @@ def _seed_rows(db: FactoryDB, *, log_path: Path, dependency: bool) -> None:
         track="discovery",
         stage="intake_new",
         status="queued",
+        source="discovery",
     )
     db.create_item(
         kind="model",

@@ -50,6 +50,7 @@ def _merge_job(db: FactoryDB, number: int):
         # Held on the discovery track: the source card is a stand-in, not work
         # this test wants the scheduler to dispatch.
         track=Track.DISCOVERY,
+        source="discovery",
         pr_url=f"https://github.com/example/repo/pull/{number}",
         pr_branch=f"autofactory/item-src-{number}",
         actor="test",

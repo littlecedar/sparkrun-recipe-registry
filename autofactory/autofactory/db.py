@@ -60,6 +60,7 @@ from .models import (
     GateType,
     GateViolationError,
     InvalidTransitionError,
+    StageConsumerError,
     Item,
     ItemDeferral,
     ItemKind,
@@ -86,15 +87,17 @@ from .models import (
     WATCH_SEVERITIES,
     WATCH_STATES,
     fold_support_title,
+    holding_route_for,
     holding_stage_for,
     http_urls,
+    stage_consumer_for,
     normalize_item_budget,
     model_card_url,
     pr_slug,
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 # A pull request's record state: the reconcile pass's last observation of it.
 # ``merged``/``closed`` are terminal and never regress to a live state.
 PR_STATES: frozenset[str] = frozenset({"open", "conflicted", "green", "merged", "closed"})
@@ -275,11 +278,17 @@ CREATE TABLE IF NOT EXISTS {table} (
 # this mapping, or a legacy row at stage 'discovery' violates the new CHECK.
 _LEGACY_DISCOVERY_STAGE_SQL = (
     "CASE WHEN stage = 'discovery' THEN "
-    "CASE kind WHEN 'repin' THEN 'intake_repin' ELSE 'intake_new' END "
+    "CASE WHEN kind = 'repin' THEN 'intake_repin' "
+    "WHEN source = 'discovery' AND kind IN ('model','runtime','combo') THEN 'intake_new' "
+    "ELSE 'backlog' END "
     "ELSE stage END"
 )
 _LEGACY_DISCOVERY_TRACK_SQL = (
-    "CASE WHEN stage = 'discovery' THEN 'discovery' ELSE track END"
+    "CASE WHEN stage = 'discovery' THEN "
+    "CASE WHEN kind = 'repin' THEN 'discovery' "
+    "WHEN source = 'discovery' AND kind IN ('model','runtime','combo') THEN 'discovery' "
+    "ELSE 'support' END "
+    "ELSE track END"
 )
 
 
@@ -293,10 +302,16 @@ def _items_copy_sql(
     """
     new_set = set(new_columns)
     shared = [col for col in old_columns if col in new_set]
+    stage_sql = _LEGACY_DISCOVERY_STAGE_SQL
+    track_sql = _LEGACY_DISCOVERY_TRACK_SQL
+    if "source" not in shared:
+        # Pre-v5 tables have no source column; the added default is 'operator'.
+        stage_sql = stage_sql.replace("source = 'discovery'", "0 = 1")
+        track_sql = track_sql.replace("source = 'discovery'", "0 = 1")
     select = [
-        _LEGACY_DISCOVERY_STAGE_SQL
+        stage_sql
         if col == "stage"
-        else _LEGACY_DISCOVERY_TRACK_SQL
+        else track_sql
         if col == "track"
         else col
         for col in shared
@@ -1716,6 +1731,100 @@ class FactoryDB:
         finally:
             conn.execute("PRAGMA foreign_keys = ON")
 
+    def _migrate_orphaned_intake_cards(self, conn: sqlite3.Connection) -> int:
+        """Route every non-terminal card with no stage consumer (migration 36)."""
+        rows = conn.execute(
+            """
+            SELECT id, track, stage, kind, source, status, spec_json
+            FROM items
+            WHERE stage NOT IN ('done','retired')
+            ORDER BY created_at, id
+            """
+        ).fetchall()
+        migrated = 0
+        for row in rows:
+            item_id = str(row["id"])
+            track = str(row["track"])
+            stage = str(row["stage"])
+            kind = str(row["kind"])
+            source = str(row["source"])
+            status = str(row["status"])
+            if status in {"done", "retired"}:
+                continue
+            spec = json.loads(str(row["spec_json"] or "{}") or "{}")
+            if kind == "repin":
+                code = repin.trigger_error(spec)
+                if code in {repin.NO_TRIGGER, repin.INVALID_TRIGGER}:
+                    current = self.get_item(item_id)
+                    if current is not None:
+                        from . import repin_ingest
+
+                        repin_ingest.retire_repin_card(
+                            self,
+                            current,
+                            code=code,
+                            detail=repin.trigger_detail(code),
+                            note=f"migration 36: {repin.trigger_detail(code)}",
+                            trigger=repin.trigger_of(spec),
+                            actor="migration36",
+                        )
+                    self._insert_event(
+                        conn,
+                        "item",
+                        item_id,
+                        "item.migrated",
+                        "migration36",
+                        {
+                            "old_track": track,
+                            "old_stage": stage,
+                            "to_track": "discovery",
+                            "to_stage": "retired",
+                            "reason": code,
+                        },
+                    )
+                    migrated += 1
+                    continue
+            if stage_consumer_for(track, stage, kind, source):
+                continue
+            if kind == "repin":
+                to_track, to_stage, reason = "discovery", "intake_repin", "repin_route"
+            elif source == "discovery" and kind in {"model", "runtime", "combo"}:
+                to_track, to_stage, reason = "discovery", "intake_new", "holding_route"
+            else:
+                to_track, to_stage = "support", "backlog"
+                if source != "discovery":
+                    reason = "source_not_selected"
+                elif kind == "merge_pr":
+                    reason = "merge_lane"
+                else:
+                    reason = "kind_not_supported"
+            now = utc_now_iso()
+            conn.execute(
+                """
+                UPDATE items
+                SET track = ?, stage = ?, status = 'queued',
+                    next_retry_at = 0, updated_at = ?, version = version + 1
+                WHERE id = ?
+                """,
+                (to_track, to_stage, now, item_id),
+            )
+            self._insert_event(
+                conn,
+                "item",
+                item_id,
+                "item.migrated",
+                "migration36",
+                {
+                    "old_track": track,
+                    "old_stage": stage,
+                    "to_track": to_track,
+                    "to_stage": to_stage,
+                    "reason": reason,
+                },
+            )
+            migrated += 1
+        return migrated
+
     def _migrate_stage_runs_support_stages(self, conn: sqlite3.Connection) -> None:
         """Rebuild a stage_runs table whose CHECK omits support, watch or intake stages."""
         row = conn.execute(
@@ -1812,6 +1921,30 @@ class FactoryDB:
                     )
         finally:
             conn.execute("PRAGMA foreign_keys = ON")
+
+    def assert_stage_consumers(self) -> list[dict[str, str]]:
+        """Return every non-terminal card whose stage has no accepted consumer."""
+        rows = self._conn().execute(
+            """
+            SELECT id, track, stage, kind, source
+            FROM items
+            WHERE stage NOT IN ('done','retired')
+            ORDER BY created_at, id
+            """
+        ).fetchall()
+        return [
+            {
+                "item_id": str(row["id"]),
+                "track": str(row["track"]),
+                "stage": str(row["stage"]),
+                "kind": str(row["kind"]),
+                "source": str(row["source"]),
+            }
+            for row in rows
+            if not stage_consumer_for(
+                row["track"], row["stage"], row["kind"], row["source"]
+            )
+        ]
 
     def initialize(self) -> None:
         """Create schema, triggers, and migration record idempotently."""
@@ -2266,6 +2399,21 @@ class FactoryDB:
                     now_iso,
                     "add receipt_history and retirement_choices "
                     "for retirement selection",
+                ),
+            )
+            if c.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 36"
+            ).fetchone() is None:
+                self._migrate_orphaned_intake_cards(c)
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    36,
+                    now_iso,
+                    "route orphaned intake cards to their stage consumer",
                 ),
             )
 
@@ -2786,10 +2934,10 @@ class FactoryDB:
             if stage is not None
             else Stage.BACKLOG
             if track_enum is Track.SUPPORT
-            else holding_stage_for(kind_enum)
-            if track_enum is Track.DISCOVERY
             else Stage.FIT_ASSESSMENT
         )
+        if stage is None and track_enum is Track.DISCOVERY:
+            track_enum, stage_enum = holding_route_for(kind_enum, source_enum)
         status_enum = ItemStatus(status)
         _validate_track_stage(track_enum, stage_enum)
         _validate_stage_status_pair(stage_enum, status_enum)
