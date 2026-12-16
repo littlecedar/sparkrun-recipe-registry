@@ -317,9 +317,9 @@ class OmpRunnerTests(unittest.TestCase):
                     {
                         "kind": "build",
                         "summary": "build the fork image",
-                        "package": "dgx-spark-vllm-kolibri11",
+                        "package": "littlecedar-vllm",
                         "dockerfile": "recipes/explore/Dockerfile.kolibri-1.1-vllm",
-                        "tag": "0.33.0-aa2.0.0-sm121",
+                        "tag": "kolibri11-0.33.0-aa2.0.0-sm121",
                         "recipe_path": "recipes/explore/kolibri-1.1-fp8-vllm.yaml",
                         "build_args": {"KOLIBRI_REF": "bfc3315"},
                     }
@@ -327,7 +327,7 @@ class OmpRunnerTests(unittest.TestCase):
             },
         )
         self.assertTrue(authoring["request_boot"])
-        self.assertEqual(authoring["requires"][0]["package"], "dgx-spark-vllm-kolibri11")
+        self.assertEqual(authoring["requires"][0]["package"], "littlecedar-vllm")
         self.assertEqual(authoring["requires"][0]["build_args"], {"KOLIBRI_REF": "bfc3315"})
         for rejected in (
             [{"kind": "download", "summary": "weights", "package": "x"}],

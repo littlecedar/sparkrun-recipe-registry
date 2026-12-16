@@ -40,7 +40,7 @@
 # Build and publish on an arm64 host, context = repo root:
 #   docker buildx build --platform linux/arm64 \
 #     -f recipes/explore/Dockerfile.kolibri-1.1-vllm \
-#     -t ghcr.io/littlecedar/dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0-sm121 --push .
+#     -t ghcr.io/littlecedar/littlecedar-vllm:kolibri11-0.33.0-aa2.0.0-sm121 --push .
 # The printed manifest digest is what the recipe's `container:` line pins.
 #
 # The build gate proves the plugin loads through vLLM's entry-point machinery,

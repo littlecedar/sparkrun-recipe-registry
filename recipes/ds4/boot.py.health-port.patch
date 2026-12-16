@@ -29,7 +29,7 @@
 # Apply (from the clone root):
 #   git apply boot.py.health-port.patch      # labels a/boot.py b/boot.py
 #
-# Canonical result: littlecedar/dgx-spark-dsv41:canary-roce
+# Canonical result (pre-consolidation image, retired):
 #   @sha256:4e5002ab58b5cca670e2624c6a0d0799642914f04487ea130c71e7f525fa9c05
 #   (image id sha256:18e36391…, patched boot.py sha256 6d2b4898…, 33.5 GB, arm64).
 #

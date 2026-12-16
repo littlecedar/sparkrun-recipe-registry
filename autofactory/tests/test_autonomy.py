@@ -370,9 +370,9 @@ class ResolverTests(unittest.TestCase):
                 "requirements": [
                     {
                         "kind": "build",
-                        "package": "dgx-spark-vllm-kolibri11",
+                        "package": "littlecedar-vllm",
                         "dockerfile": "recipes/explore/Dockerfile.kolibri-1.1-vllm",
-                        "tag": "0.33.0-aa2.0.0-sm121",
+                        "tag": "kolibri11-0.33.0-aa2.0.0-sm121",
                     }
                 ],
                 "question": "build?",
