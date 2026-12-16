@@ -2,7 +2,7 @@
   "engine": {
     "repo": "littlecedar/aneda",
     "ref": "ef5a3a3e2c8b0331a2893e5ce4bed2b385893d68",
-    "image": "ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd",
+    "image": "ghcr.io/littlecedar/littlecedar-aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd",
     "version": "2.2.0"
   },
   "options": [

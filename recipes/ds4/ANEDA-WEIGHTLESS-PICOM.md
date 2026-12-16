@@ -11,7 +11,7 @@ document was taken for it.
 |:--|:--|
 | Recipes | `recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml` (lossless reference) and `...-aneda-tp4-1m-oea.yaml` (lossy throughput twin) |
 | Engine | `littlecedar/aneda` at `ef5a3a3e2c8b0331a2893e5ce4bed2b385893d68`, branch `aneda-v2.0`: Picom `22a39ac2` plus this registry's steering series, structured logging, `--small-ctx`, the 1214 encoding port and strict GLP reader conformance |
-| Image | `ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd`, version `2.2.0` (2026-12-15) |
+| Image | `ghcr.io/littlecedar/littlecedar-aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd`, version `2.2.0` (2026-12-15) |
 | Model | `deepseek-ai/DeepSeek-V4.1-Flash-1017` at `1bae0e1088993b9b82de08f59de5be5a34e42170`, the revision the steering vector was derived against |
 | Vector | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5` at `b16335ab9c6de1ebc7da4a78cc72b4631a3624ce`, sha256 `24e97d41a9a4f77adad78ff4cb888cb4e339eb62151dbf37a7fcd3ea30eb442e`, 556,672 bytes |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
@@ -745,7 +745,7 @@ from what one side adds.
 | image | source | patches over the source | toolchain | digest |
 |:--|:--|:--|:--|:--|
 | `ghcr.io/littlecedar/littlecedar-picom:ds41f-22a39ac` | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) | PR #7, PR #40, PR #38, tokio 1.53.3 lock move | CUDA 13.5.0, Rust 1.90.0 | `sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4` |
-| `ghcr.io/littlecedar/aneda` version 2.1.3 | littlecedar/aneda `9c474a0` (`aneda-v2.0`) | PR #40 only; the fork carries PR #7, steering, logging and `--small-ctx` | CUDA 13.5.0, Rust 1.90.0, tokio 1.53.3 | `sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6` |
+| `ghcr.io/littlecedar/littlecedar-aneda` version 2.1.3 | littlecedar/aneda `9c474a0` (`aneda-v2.0`) | PR #40 only; the fork carries PR #7, steering, logging and `--small-ctx` | CUDA 13.5.0, Rust 1.90.0, tokio 1.53.3 | `sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6` |
 
 Both builds compile `sm_121a` only, gate the four executed binaries on `AArch64`, and gate
 the RDMA user space with `ibv_devinfo -l` and the mlx5 provider (`Dockerfile.aneda-ds41f:135-144`,

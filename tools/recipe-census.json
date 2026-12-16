@@ -2321,7 +2321,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd",
+   "container": "ghcr.io/littlecedar/littlecedar-aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -2351,7 +2351,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd",
+   "container": "ghcr.io/littlecedar/littlecedar-aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",

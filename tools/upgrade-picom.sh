@@ -64,7 +64,7 @@ case "$IMAGE" in
     )
     ;;
   aneda)
-    PKG=aneda
+    PKG=littlecedar-aneda
     DOCKERFILE=Dockerfile.aneda-ds41f
     REF_VAR=ANEDA_REF
     UPSTREAM_REPO=littlecedar/aneda

@@ -2,7 +2,7 @@
 
 Measured 2026-12-16 UTC on four GB10 nodes (TP=4, rank tails 31-34) with the pinned
 Aneda 2.2.0 image
-(`ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd`,
+(`ghcr.io/littlecedar/littlecedar-aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd`,
 fork `littlecedar/aneda` at `ef5a3a3`, `aneda.version` 2.2.0).
 
 - 1017 model: `deepseek-ai/DeepSeek-V4.1-Flash-1017`, recipe revision `1bae0e10`.
