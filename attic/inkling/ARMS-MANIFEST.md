@@ -26,3 +26,4 @@ The kept non-pi arm is `inkling-2-mini-nvfp4-dflash2-sglang.yaml`: on the shared
 
 - `attic/inkling/zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml` — archival tombstone for update finding `6f54f81cd9eb` (`SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated`), declined 2026-12-16; not a runnable arm.
 - `attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml` — archival tombstone for update finding `9373c1ba0328` (`Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ`), declined 2026-12-16; not a runnable arm.
+- `attic/inkling/zz-declined-inkling-2-mini-mlx.yaml` — archival tombstone for update finding `6a4d30a1471b` (`Xylolabs/Inkling-2-Mini-MLX`), declined 2026-12-16; not a runnable arm.

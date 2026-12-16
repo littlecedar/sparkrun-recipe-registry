@@ -199,6 +199,25 @@ tombstone at [`attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml`](../..
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `6a4d30a1471b` — `Xylolabs/Inkling-2-Mini-MLX` (declined 2026-12-16)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for the Apple MLX build
+`Xylolabs/Inkling-2-Mini-MLX`. It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| runtime | the Hugging Face card is an Apple MLX build (`library_name: mlx`) with only `native/` and `q8/` MLX safetensors; its README requires an unmerged `mlx-lm` branch (PR 2086) and `mlx_lm.generate`. This lane serves a CUDA/NVFP4 target on `lmsysorg/sglang:inkling-2-mini` with FA4 and the `incoai/Inkling-2-Mini-DFlash2` drafter, and there is no MLX runtime path in tree. |
+| format | the repo is explicitly built "without the MTP drafter" and has no DFlash2 speculative-decoding support, so it cannot serve this `nvfp4` SGLang arm with speculative decoding. |
+| base revision | it is a quantized derivative of `thinkingmachines/Inkling-2-Mini`, not the lane's boot-verified pin `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`, so adopting it would invalidate the drafter pairing and the 2026-12-13 boot and measurement receipt for this arm. |
+| revision pin | the finding carries no resolved 40-character `model_revision` (the repo sha `9ce35501…` is not adopted). |
+| license | Apache-2.0 with the Thinking Machines Acceptable Use Policy cited on the source — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-inkling-2-mini-mlx.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-mlx.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -236,6 +255,7 @@ harnesses, prompts and sampling.
 - [`mods/rightnow-drafter-prep/`](../../attic/inkling/mods/rightnow-drafter-prep/README.md) — archived lane-local drafter-prep mod (README.md, build_drafter.py, clamp_drafter_vocab.py, run.sh) for the retired RightNow arm.
 - [`zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml) — declined update tombstone for the EXL3 pack, not a runnable arm.
 - [`zz-declined-inkling-2-mini-8q-rco-gptq.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml) — declined update tombstone for the LexiSuite Q8_0 GGUF pack, not a runnable arm.
+- [`zz-declined-inkling-2-mini-mlx.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-mlx.yaml) — declined update tombstone for the Apple MLX build, not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small
