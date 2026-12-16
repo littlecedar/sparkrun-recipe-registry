@@ -24,12 +24,6 @@ RECIPES = REPO_ROOT / "recipes"
 #: guard so this list cannot rot.
 EXEMPT = {
     # CPU lanes: no GPU rank is placed.
-    "recipes/decision/d3-edge-decision-vllm-srun.yaml": "CPU vllm-srun lane",
-    "recipes/decision/kai-0.6b-decision-vllm-srun.yaml": "CPU vllm-srun lane",
-    "recipes/decision/kev-0.8b-decision-serve.yaml": "CPU pip-serve lane",
-    "recipes/decision/laya-decision-serve.yaml": "CPU pip-serve lane",
-    "recipes/decision/nox-4b-decision-vllm-srun.yaml": "CPU vllm-srun lane",
-    "recipes/decision/sol-2b-decision-vllm-srun.yaml": "CPU vllm-srun lane",
     "recipes/decision/timestral-209m-forecast-cpu.yaml": "CPU forecast lane",
     "recipes/media/kokoro-82m-tts-cpu.yaml": "CPU TTS lane",
     "recipes/media/phonon-31m-tts-cpu.yaml": "CPU TTS lane",

@@ -10,8 +10,8 @@
     "shipped": 11
    },
    "decision": {
-    "attic": 0,
-    "shipped": 12
+    "attic": 8,
+    "shipped": 4
    },
    "ds4": {
     "attic": 25,
@@ -67,8 +67,8 @@
    }
   },
   "by_status": {
-   "attic": 125,
-   "shipped": 135
+   "attic": 133,
+   "shipped": 127
   }
  },
  "counts": {
@@ -152,7 +152,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "d3-edge",
    "quants": [
     "bf16"
@@ -160,8 +160,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/decision/d3-edge-decision-vllm-srun.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "0.6B"
    ]
@@ -182,7 +182,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "decision-2.0-kai",
    "quants": [
     "bf16"
@@ -190,14 +190,14 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/decision/kai-0.6b-decision-vllm-srun.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "0.6B"
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "decision-2.0-nox",
    "quants": [
     "bf16"
@@ -205,14 +205,14 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/decision/nox-4b-decision-vllm-srun.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "4.2B"
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "decision-2.0-sol",
    "quants": [
     "bf16"
@@ -220,8 +220,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/decision/sol-2b-decision-vllm-srun.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "2B"
    ]
@@ -625,7 +625,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 2,
    "family": "jev",
    "quants": [
     "bf16"
@@ -633,7 +633,7 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 3,
+   "shipped": 1,
    "shipped_path": "recipes/decision/jev-27b-decision-vllm.yaml",
    "sizes": [
     "27B",
@@ -675,7 +675,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "kev",
    "quants": [
     "bf16"
@@ -683,8 +683,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/decision/kev-0.8b-decision-serve.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "0.8B"
    ]
@@ -901,7 +901,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "laya",
    "quants": [
     "fp32"
@@ -909,8 +909,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/decision/laya-decision-serve.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "421M"
    ]
@@ -2243,33 +2243,6 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/vllm-project/semantic-router/vllm-sr@sha256:2c30eeb36dca047929930770d276042584e3618fd62f67923403387e0dc2e9a1",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "d3-edge",
-   "kv_dtype": "",
-   "lane": "decision",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "vllm-sr/d3-edge",
-   "model_dtype": "bf16",
-   "model_params": "0.6B",
-   "model_revision": "18d61df78684675463af9ae732872478845c5a79",
-   "path": "recipes/decision/d3-edge-decision-vllm-srun.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "vllm-sr/d3-edge",
-   "status": "shipped",
-   "tags": [
-    "decision",
-    "smol",
-    "cpu",
-    "classifier"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374",
    "draft_model": "",
    "eval_only": false,
@@ -2290,167 +2263,6 @@
    "status": "shipped",
    "tags": [
     "decision",
-    "classifier"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "jev",
-   "kv_dtype": "",
-   "lane": "decision",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "autotrust/JEV-9B",
-   "model_dtype": "bf16",
-   "model_params": "9B",
-   "model_revision": "7ac669b8fb476ba926491e3d1c39f9330d68dbed",
-   "path": "recipes/decision/jev-9b-decision-vllm.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "autotrust/JEV-9B",
-   "status": "shipped",
-   "tags": [
-    "decision",
-    "smol",
-    "classifier"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/vllm-project/semantic-router/vllm-sr@sha256:2c30eeb36dca047929930770d276042584e3618fd62f67923403387e0dc2e9a1",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "decision-2.0-kai",
-   "kv_dtype": "",
-   "lane": "decision",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "vllm-sr/Decision-2.0-Kai-0.6B",
-   "model_dtype": "bf16",
-   "model_params": "0.6B",
-   "model_revision": "cc7f30cda9e7c7b28c5f71ef33f01e09385f1c4b",
-   "path": "recipes/decision/kai-0.6b-decision-vllm-srun.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "vllm-sr/Decision-2.0-Kai-0.6B",
-   "status": "shipped",
-   "tags": [
-    "decision",
-    "smol",
-    "cpu",
-    "classifier"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "kev",
-   "kv_dtype": "",
-   "lane": "decision",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "jaredpalmer/kev-0.8b",
-   "model_dtype": "bf16",
-   "model_params": "0.8B",
-   "model_revision": "bf75a6a8848ea6960ff2ed108d9ed44c2941174f",
-   "path": "recipes/decision/kev-0.8b-decision-serve.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "",
-   "status": "shipped",
-   "tags": [
-    "decision",
-    "smol",
-    "cpu",
-    "classifier"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "laya",
-   "kv_dtype": "",
-   "lane": "decision",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "convaiinnovations/laya",
-   "model_dtype": "fp32",
-   "model_params": "421M",
-   "model_revision": "7b928d828b7b0e022f929d9bd2e44165aa270148",
-   "path": "recipes/decision/laya-decision-serve.yaml",
-   "quant": "fp32",
-   "runtime": "vllm",
-   "served": "",
-   "status": "shipped",
-   "tags": [
-    "decision",
-    "smol",
-    "cpu",
-    "classifier"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/vllm-project/semantic-router/vllm-sr@sha256:2c30eeb36dca047929930770d276042584e3618fd62f67923403387e0dc2e9a1",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "decision-2.0-nox",
-   "kv_dtype": "",
-   "lane": "decision",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "vllm-sr/Decision-2.0-Nox-4B",
-   "model_dtype": "bf16",
-   "model_params": "4.2B",
-   "model_revision": "25e8f67d1b486c647222df3aac640d2d5d736bbe",
-   "path": "recipes/decision/nox-4b-decision-vllm-srun.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "vllm-sr/Decision-2.0-Nox-4B",
-   "status": "shipped",
-   "tags": [
-    "decision",
-    "smol",
-    "cpu",
-    "classifier"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/vllm-project/semantic-router/vllm-sr@sha256:2c30eeb36dca047929930770d276042584e3618fd62f67923403387e0dc2e9a1",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "decision-2.0-sol",
-   "kv_dtype": "",
-   "lane": "decision",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "vllm-sr/Decision-2.0-Sol-2B",
-   "model_dtype": "bf16",
-   "model_params": "2B",
-   "model_revision": "df30237f9c1ced5765fdbb499dd1f2c7dca478ad",
-   "path": "recipes/decision/sol-2b-decision-vllm-srun.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "vllm-sr/Decision-2.0-Sol-2B",
-   "status": "shipped",
-   "tags": [
-    "decision",
-    "smol",
-    "cpu",
     "classifier"
    ]
   },
@@ -2505,32 +2317,6 @@
     "forecasting",
     "cpu",
     "modified-mit"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "jev",
-   "kv_dtype": "",
-   "lane": "decision",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "autotrust/JEV-9B",
-   "model_dtype": "bf16",
-   "model_params": "9B",
-   "model_revision": "7ac669b8fb476ba926491e3d1c39f9330d68dbed",
-   "path": "recipes/decision/zz-jev-9b-decision-coloc-vllm.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "autotrust/JEV-9B",
-   "status": "shipped",
-   "tags": [
-    "decision",
-    "smol",
-    "classifier"
    ]
   },
   {
@@ -5562,6 +5348,220 @@
     "reasoning",
     "agent",
     "tools"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/vllm-project/semantic-router/vllm-sr@sha256:2c30eeb36dca047929930770d276042584e3618fd62f67923403387e0dc2e9a1",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "d3-edge",
+   "kv_dtype": "",
+   "lane": "decision",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "vllm-sr/d3-edge",
+   "model_dtype": "bf16",
+   "model_params": "0.6B",
+   "model_revision": "18d61df78684675463af9ae732872478845c5a79",
+   "path": "attic/decision/d3-edge-decision-vllm-srun.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "vllm-sr/d3-edge",
+   "status": "attic",
+   "tags": [
+    "decision",
+    "smol",
+    "cpu",
+    "classifier"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "jev",
+   "kv_dtype": "",
+   "lane": "decision",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "autotrust/JEV-9B",
+   "model_dtype": "bf16",
+   "model_params": "9B",
+   "model_revision": "7ac669b8fb476ba926491e3d1c39f9330d68dbed",
+   "path": "attic/decision/jev-9b-decision-vllm.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "autotrust/JEV-9B",
+   "status": "attic",
+   "tags": [
+    "decision",
+    "smol",
+    "classifier"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/vllm-project/semantic-router/vllm-sr@sha256:2c30eeb36dca047929930770d276042584e3618fd62f67923403387e0dc2e9a1",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "decision-2.0-kai",
+   "kv_dtype": "",
+   "lane": "decision",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "vllm-sr/Decision-2.0-Kai-0.6B",
+   "model_dtype": "bf16",
+   "model_params": "0.6B",
+   "model_revision": "cc7f30cda9e7c7b28c5f71ef33f01e09385f1c4b",
+   "path": "attic/decision/kai-0.6b-decision-vllm-srun.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "vllm-sr/Decision-2.0-Kai-0.6B",
+   "status": "attic",
+   "tags": [
+    "decision",
+    "smol",
+    "cpu",
+    "classifier"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "kev",
+   "kv_dtype": "",
+   "lane": "decision",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "jaredpalmer/kev-0.8b",
+   "model_dtype": "bf16",
+   "model_params": "0.8B",
+   "model_revision": "bf75a6a8848ea6960ff2ed108d9ed44c2941174f",
+   "path": "attic/decision/kev-0.8b-decision-serve.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "",
+   "status": "attic",
+   "tags": [
+    "decision",
+    "smol",
+    "cpu",
+    "classifier"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "laya",
+   "kv_dtype": "",
+   "lane": "decision",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "convaiinnovations/laya",
+   "model_dtype": "fp32",
+   "model_params": "421M",
+   "model_revision": "7b928d828b7b0e022f929d9bd2e44165aa270148",
+   "path": "attic/decision/laya-decision-serve.yaml",
+   "quant": "fp32",
+   "runtime": "vllm",
+   "served": "",
+   "status": "attic",
+   "tags": [
+    "decision",
+    "smol",
+    "cpu",
+    "classifier"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/vllm-project/semantic-router/vllm-sr@sha256:2c30eeb36dca047929930770d276042584e3618fd62f67923403387e0dc2e9a1",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "decision-2.0-nox",
+   "kv_dtype": "",
+   "lane": "decision",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "vllm-sr/Decision-2.0-Nox-4B",
+   "model_dtype": "bf16",
+   "model_params": "4.2B",
+   "model_revision": "25e8f67d1b486c647222df3aac640d2d5d736bbe",
+   "path": "attic/decision/nox-4b-decision-vllm-srun.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "vllm-sr/Decision-2.0-Nox-4B",
+   "status": "attic",
+   "tags": [
+    "decision",
+    "smol",
+    "cpu",
+    "classifier"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/vllm-project/semantic-router/vllm-sr@sha256:2c30eeb36dca047929930770d276042584e3618fd62f67923403387e0dc2e9a1",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "decision-2.0-sol",
+   "kv_dtype": "",
+   "lane": "decision",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "vllm-sr/Decision-2.0-Sol-2B",
+   "model_dtype": "bf16",
+   "model_params": "2B",
+   "model_revision": "df30237f9c1ced5765fdbb499dd1f2c7dca478ad",
+   "path": "attic/decision/sol-2b-decision-vllm-srun.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "vllm-sr/Decision-2.0-Sol-2B",
+   "status": "attic",
+   "tags": [
+    "decision",
+    "smol",
+    "cpu",
+    "classifier"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "jev",
+   "kv_dtype": "",
+   "lane": "decision",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "autotrust/JEV-9B",
+   "model_dtype": "bf16",
+   "model_params": "9B",
+   "model_revision": "7ac669b8fb476ba926491e3d1c39f9330d68dbed",
+   "path": "attic/decision/zz-jev-9b-decision-coloc-vllm.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "autotrust/JEV-9B",
+   "status": "attic",
+   "tags": [
+    "decision",
+    "smol",
+    "classifier"
    ]
   },
   {
@@ -8740,6 +8740,6 @@
    "tags": []
   }
  ],
- "source_commit": "47c059a881443d1133078c2d234ddbe605fa7265",
+ "source_commit": "39b97bcf9e0eee98ddac9d1c9f1c0b4b109378dd",
  "version": 1
 }

@@ -1,34 +1,25 @@
 # Decision lane
 
-Small models that make classification / routing / judgment calls — **prefill-only scorers, not
+Decision models that make classification / routing / judgment calls — **prefill-only scorers, not
 chat models** — co-located with the shipped embed + rerank pair on **one** DGX Spark (the lane's
-core constraint: nodes are at a premium). This README covers the seven shipped recipes plus the two
-candidate CPU arms measured 2026-10-18 — `kev-0.8b` serves and scores but cannot pass sparkrun's
-launch gate, and `d3-edge` cannot load on a staged offline node. The LiquidAI `d1` arms moved to
-[`recipes/liquidai/`](../liquidai/README.md) on 2026-12-16; this lane's `/v1/systemone` instrument
-still measures them.
-The
-candidate research, verified surfaces, official scores, the CPU+GPU tandem probe and the
-revision-drift determination are archived under [`attic/decision/`](../../attic/decision/)
-(indexed at the end).
+core constraint: nodes are at a premium). The lane keeps one model per size tier — small
+(`sol-2b-decision2-gguf-llamacpp`), medium (`clef-flash-decision-sglang`) and large
+(`jev-27b-decision-vllm`) — plus the unique `timestral-209m-forecast-cpu` forecaster. The
+LiquidAI `d1` arms moved to [`recipes/liquidai/`](../liquidai/README.md) on 2026-12-16; this
+lane's `/v1/systemone` instrument still measures them. Retired arms and their verdicts are
+preserved under [`attic/decision/`](../../attic/decision/) (indexed at the end).
 
 **Instrumented numbers are not comparable with uninstrumented ones:** a metrics-enabled boot may be
 compared only with another instrumented boot of the identical recipe, never with a pre-2026-11-08
-baseline — see [benchmarking/README.md §Instrumentation and comparability](../benchmarking/README.md#instrumentation-and-comparability).
+baseline — see [benchmarking/README.md §Instrumentation and comparability](../../benchmarking/README.md#instrumentation-and-comparability).
 
 ## Contents
 
-  - [jev-9b-decision-vllm](#jev-9b-decision-vllm)
+  - [jev-27b-decision-vllm](#jev-27b-decision-vllm)
   - [clef-flash-decision-sglang](#clef-flash-decision-sglang)
-  - [kai-0.6b-decision-vllm-srun](#kai-06b-decision-vllm-srun)
-  - [sol-2b-decision-vllm-srun](#sol-2b-decision-vllm-srun)
   - [sol-2b-decision2-gguf-llamacpp](#sol-2b-decision2-gguf-llamacpp)
-  - [nox-4b-decision-vllm-srun](#nox-4b-decision-vllm-srun)
-  - [kev-0.8b-decision-serve](#kev-08b-decision-serve)
-  - [d3-edge-decision-vllm-srun](#d3-edge-decision-vllm-srun)
   - [timestral-209m-forecast-cpu](#timestral-209m-forecast-cpu)
 - [Operating constraints](#operating-constraints)
-  - [The vllm-srun runtime (Kai + Sol)](#the-vllm-srun-runtime-kai--sol)
   - [Served-id caveat](#served-id-caveat)
   - [Co-location budget](#co-location-budget)
 - [The clef + Kai ensemble](#the-clef--kai-ensemble)
@@ -37,20 +28,18 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
   - [Concurrency ladder](#concurrency-ladder)
 - [Attic index](#attic-index)
 
-### jev-9b-decision-vllm
+### jev-27b-decision-vllm
 
 | field | value |
 |---|---|
-| repo id | [`autotrust/JEV-9B`][jev] (pinned `7ac669b8`), + the `jev-decision` LoRA (rank 32); Apache-2.0 |
-| accuracy | **67.0%** (1340/2000), ★★ |
-| size | 18 GB (bf16 9B + 173 MB LoRA); ~17 GiB weights |
-| API | `/v1/completions` — the card's native SystemOne scoring shape (`logprobs` + top-level `allowed_token_ids`); the server runs `--logprobs-mode processed_logprobs --enable-lora`. The chat-template surface shifts the distribution and can flip argmaxes, so score on completions, not chat. |
+| repo id | [`autotrust/JEV-27B`][jev27] (pinned `14b42526`), + the `jev-decision` LoRA (rank 16); Apache-2.0 |
+| recipe | [`jev-27b-decision-vllm.yaml`](jev-27b-decision-vllm.yaml) — vLLM, TP=1, solo node |
+| accuracy | `—` — no receipt yet; the same Typed Decisions instrument over `/v1/completions` applies |
+| size | 52 GB (bf16 27B student + LoRA); solo only (no room beside the embed + rerank caps) |
+| API | `/v1/completions` — SystemOne-shaped scoring (`logprobs` + top-level `allowed_token_ids`, `--logprobs-mode processed_logprobs --enable-lora`), one request per question |
 | TP | 1 |
-| flags | 🤏 smol · 🚮 classifier |
-| status | **BOOT-VERIFIED 2026-10-11** (`.34`) |
-
-`max_model_len` ships at 4096 (card-sized for decisions); raise it to 16384 only if System 2 thinking
-at length is needed (the card's own note).
+| flags | 🚮 classifier |
+| status | **NOT YET MEASURED** — the earlier boot failed before `gpu_memory_utilization: 0.85` fixed the device-memory bound; no receipt yet |
 
 ### clef-flash-decision-sglang
 
@@ -63,30 +52,6 @@ at length is needed (the card's own note).
 | TP | 1 |
 | flags | 🤏 smol · 🚮 classifier |
 | status | **BOOT-VERIFIED 2026-10-11** |
-
-### kai-0.6b-decision-vllm-srun
-
-| field | value |
-|---|---|
-| repo id | [`vllm-sr/Decision-2.0-Kai-0.6B`][kai] (0.60B Qwen3-0.6B-Base fine-tune, 8192 ctx; pinned `cd49ea38`) |
-| accuracy | **47.5%** (949/2000), ★★ |
-| size | 2 GB (1.503 GB + head) |
-| API | `/v1/systemone` (and the `/v1/decisions` superset), **CPU** |
-| TP | 1 |
-| flags | 🤏 smol · 🖥 cpu · 🚮 classifier |
-| status | **BOOT-VERIFIED 2026-10-13** |
-
-### sol-2b-decision-vllm-srun
-
-| field | value |
-|---|---|
-| repo id | [`vllm-sr/Decision-2.0-Sol-2B`][sol] (1.88B, 16384 ctx; pinned `64235bef`) |
-| accuracy | **55.0%** (1100/2000), ★★ |
-| size | 5 GB (3.02 + 1.76 GB + head) |
-| API | `/v1/systemone`, **CPU** |
-| TP | 1 |
-| flags | 🤏 smol · 🖥 cpu · 🚮 classifier |
-| status | **BOOT-VERIFIED 2026-10-13** |
 
 ### sol-2b-decision2-gguf-llamacpp
 
@@ -140,140 +105,6 @@ c10 5.552 req/s** — the three-boot spread across 2026-10-20 (`.34`-era, `--run
 (`.35`) and this `.30` pass is ≤ 2.9 % on every cell, and the flat queues-does-not-batch shape
 reproduces on a second node. Receipt `~/benchmarks/spares-20261026/sol2b-b3/RECEIPT.md`.
 
-### nox-4b-decision-vllm-srun
-
-| field | value |
-|---|---|
-| repo id | [`vllm-sr/Decision-2.0-Nox-4B`][nox] (4.21B, Qwen3.5-4B-Base backbone, 16384 ctx; pinned `25e8f67d`) |
-| accuracy | **67.8 % (1356/2000), ★★** — KL(gold‖pred) 0.219, Brier 0.114, ECE 0.063, **0 decision errors** |
-| size | 9.7 GB (five backbone shards + a 10.5 MB decision head); 9.03 GiB on disk |
-| API | `/v1/systemone` (+ `/v1/decisions`), **CPU**; `/health` is the vendor golden gate |
-| TP | 1 |
-| flags | 🤏 smol · 🖥 cpu · 🚮 classifier |
-| status | **BOOT-VERIFIED 2026-10-21** (`.34`) — golden gate passes, `67.8 %` on the lane instrument |
-
-**The best CPU route the lane has, and the offline-staging class it inherits.** One request per case,
-one forward pass, no generated tokens: **67.8 % (1356/2000)** on
-`uvx tool-eval-bench@2.8.0 --decision-bench-only` (run
-`2026-10-21T19-02-40.908377Z_a3a115d0`, Typed Decisions test split `e039ebffcc28`, 400 cases) — 12.8
-points over Sol-2B's 55.0 %, second in the lane behind clef-flash's 70.3 %. By type: `noul` 74.2 %
-(445/600), `choice` 66.0 % (396/600), `score` 64.4 % (515/800); by workflow the weak cell is
-`agent_trace_observability` at 59.4 %, the others 68.0–72.6 %.
-
-**`/health` is the vendor's CPU golden comparison, not liveness** (tolerance 1e-3, goldens recorded on
-x86), so a 503 with `GoldenResult(status='failed')` means the pack diverges, not that the boot broke.
-On this aarch64 node it returned **200 `{"status":"ready","reason":null}`** — the d3-edge golden
-divergence did not reproduce for this manifest (`49771ea3…` at the pin).
-
-**The launch needs `HF_HUB_OFFLINE=0`, and the recipe now carries it.** As sparkrun stages a model
-(`HF_HUB_OFFLINE=1`), this loader still calls the Hub tree API and `/health` answers 503 `status:
-loading` with `OfflineModeIsEnabled` retries while never reading the staged snapshot — the d3-edge
-failure, reproduced. The recipe's `env: HF_HUB_OFFLINE: '0'` is the documented mitigation and it
-boots clean in ~30 s; launching without it stalls at the gate.
-
-**Cost, measured.** The full pass took **14,066 s (3.91 h)**, 35.2 s per case, 652,665 input tokens —
-1.6× the price a three-case probe predicted (21.9 s/case), because the first cases are cheaper than
-the mean. Grading a candidate on this route is a 4-hour window, not a 2.4-hour one.
-
-**Ladder: flat, as the CPU shape predicts.** `tools/decision-ladder.py --api systemone --limit 100
---runs 1` (the same limited-slice form Kai's ladder uses — 400 cases × 5 runs × 4 cells prices at
-~30 h at this per-case cost): **C1 0.044 / C2 0.044 / C5 0.044 req/s** (0.22 decisions/s), p50
-**22,763 → 45,480 → 113,797 ms**, 500/500 decisions clean at every level. Throughput does not move
-while latency scales with offered concurrency — one forward pass at a time, no batching, a pure
-queue. **C10 was not run** — the serve was stopped to free the pair for the queued flash-next TP=2
-boot.
-
-Receipt `~/benchmarks/nox4b-20261021/` (`teb-decision.log`, `runs/2026/10/<run-id>.md`, `probe.json`,
-`ladder.log`, `serve.log`, `REPORT.md`).
-
-### kev-0.8b-decision-serve
-
-| field | value |
-|---|---|
-| repo id | [`jaredpalmer/kev-0.8b`][kev] (pinned `bf75a6a8`), rank-16 LoRA adapter + pointer head on `Qwen3.5-0.8B-Base`; Apache-2.0 |
-| accuracy | **46.0%** (919/2000), ★ — KL(gold‖pred) 0.349, Brier 0.196, ECE 0.046 |
-| size | 0.06 GiB staged (adapter + head); the ~1.6 GB backbone is fetched from the Hub at first load (a recipe stages one repo) |
-| API | `/v1/systemone` (+ `/v1/systemone/permute`, `/v1/systemone/separate`), **CPU**; `/v1/models` is not OpenAI-shaped (no `data[].id`); **no `/health`** |
-| TP | 1 |
-| flags | 🤏 smol · 🖥 cpu · 🚮 classifier |
-| status | **MEASURED 2026-10-18** (`.34`) — serve healthy, **sparkrun launch gate cannot pass** |
-
-**Blocker — the gate, not the serve.** sparkrun's in-node startup probe requires HTTP 200 on
-`/health` and polls until it sees one (`sparkrun/scripts/startup_probe.py:246-274`); `kev.serve` has
-no such route, so it 404s (≈2 polls/s for the ~20 min before the launch was cancelled) and the probe
-would raise `TimeoutError("health")` at `health_timeout_s: 1800`. `readiness.inference: false` skips
-only the inference stage, and `health_path` is runtime-owned (`sparkrun/runtimes/_vllm_common.py:41`
-→ `readiness_health_path = "/health"`), so no recipe key redirects it. The detached container keeps
-serving while the launch waits, which is how this arm was measured; TTR is bounded at ≤ ~3.5 min
-(the cold boot is `pip install torch==2.8.0` + `kev[serve]@1f04cfa2` plus the backbone fetch).
-
-**Measured 2026-10-18 on `.34`** (`runbooks/kev-smoke.py`, then `tool-eval-bench` v2.8.0
-`--decision-bench-only --model kev-latest` over the full 400-case / 2000-decision split, serial):
-p50 **5403.4 ms** / p95 6671.5 ms per case, 2126.8 s total, 202,638 input tokens, 0 decision
-errors. Per type: noul **52.5%** (315/600, KL 0.266, Brier 0.220), choice **50.5%** (303/600,
-0.359, 0.174), score **37.6%** (301/800, 0.405, 0.194). Per workflow: customer_service 55.0%,
-security_incidents 50.4%, invoice_processing 43.8%, agent_trace_observability 34.6%. Against laya on
-the same split (**36.1%**, 723/2000, p50 4290.0 ms): **+9.9 points at 26% more latency**.
-
-Ladder (`tools/decision-ladder.py --runs 1 --limit 30`): c1 **0.234 req/s / 1.17 decisions/s**
-(p50 4290.8 ms), c2 **0.235 / 1.18** (p50 8527.0 ms) — flat aggregate throughput at doubled
-per-request latency, because `Server._work` runs one request at a time without CUDA graphs; laya's
-c1 is 0.449 / 2.25, so kev is **1.9× slower per case at c1**. The case cost is the shared state prefill,
-not the question rows: `/v1/systemone/separate` costs 4360 ms against 4133 ms packed (742 vs 370
-input tokens).
-
-Receipt: `~/benchmarks/decision-arms2-20261018/` — `REPORT.md`, `logs/kev-launch.log` +
-`logs/kev-teb.log` + `logs/kev-smoke.log` + `logs/kev-ladder.log`, `runbooks/kev-smoke.py`,
-`ladder-kev-c1c2.json`, `kev-evidence/startup_probe-health-gate.py`.
-
-### d3-edge-decision-vllm-srun
-
-| field | value |
-|---|---|
-| repo id | [`vllm-sr/d3-edge`][d3] (pinned `18d61df7` — the runtime's built-in, golden-checked revision; the head `c454ee39` was probed 2026-10-22 and reverted, see below) |
-| accuracy | **unmeasured** — the runtime will not serve it |
-| size | 594,582,720 params (1.19 GB weights + readout) |
-| API | `/v1/systemone` over text, image and video states, **CPU**; `/health` is the golden gate, not plain liveness |
-| TP | 1 |
-| flags | 🤏 smol · 🖥 cpu · 🚮 classifier |
-| status | **NOT BOOTED 2026-10-18** (`.34`) — two blockers, both image-side. **Re-probed 2026-10-22** on the head revision (`.31` as shipped, `.35` with the Hub reachable): both blockers reproduce unchanged, pin reverted |
-
-**Blocker 1 — offline staging.** As shipped, `/health` returns 503 `OfflineModeIsEnabled: Cannot
-reach https://huggingface.co/api/models/vllm-sr/d3-edge/tree/18d61df7…`: sparkrun stages the model
-with `HF_HUB_OFFLINE=1`, while the decision3 loader resolves the package through the Hub tree API
-even with `--cache-dir` pointing at the staged snapshot. Kai/Sol on `vllm-srun` do not hit this, and
-the node itself reaches the Hub.
-
-**Blocker 2 — the golden gate.** With `-e HF_HUB_OFFLINE=0` (launch-time env only) the package
-resolves and the model loads (594,582,720 = the manifest's `parameters.loaded`), then the runtime
-refuses it: `GoldenResult(status='failed', checked=3, matched=1, reference='cpu')`. The aarch64
-answers differ from the image's x86-recorded CPU goldens by **2-4e-3 in probability** — 2-4×
-`CPU_TOLERANCE = 1e-3` (`supervision/readiness.py:12-14`) and deterministic across 5 attempts:
-`difficulty` confidence 3.70e-3, P(0) 2.15e-3, P(1) 2.22e-3, score 2.09e-3; `reasoning` noul 3.83e-3;
-`domain` matches at 8.8e-5. `/health` stays 503 and `/v1/systemone` 503 `not_ready`, so this arm has
-**no score and no ladder**. Making it bootable is image-side on either count — an aarch64-recorded
-CPU reference (or a per-ISA tolerance), or a decision3 loader that accepts a staged local snapshot
-offline. Neither is a recipe edit.
-
-Receipt: `~/benchmarks/decision-arms2-20261018/` — `REPORT.md`, `logs/d3-launch.log` +
-`logs/d3-launch-hfonline.log`, `d3-evidence/golden-probe.log`, `golden-reference-d3-edge.json`,
-`readiness-golden_check.py`, `compare_answers.py`, `container-inspect.json`.
-
-**Re-pin probed 2026-10-22, and it changes nothing — the pin stays at `18d61df7`.** The repo's head
-moved 10 commits past the pin (2026-10-11…17): `d3_format.py`, `d3_runtime.py`, `d3_server.py`,
-`requirements.txt`, `MODEL_MANIFEST.json` and card / assets / `.eval_results` only, with both
-`*.safetensors` blobs byte-identical, so the delta is vendor code, not weights. `18d61df7` is itself
-the `d3-edge v3.1.0` release commit and the head is a post-release card/eval commit — not a newer
-release. Booted at the head: `/v1/models` 200 with `ready:false`, and `/health` 503
-`status:"loading"` → `OfflineModeIsEnabled: Cannot reach …/tree/c454ee39…`, i.e. blocker 1 verbatim at
-the new revision; with `-e HF_HUB_OFFLINE=0` the loader resolves and the runtime then answers
-`/health` 503 `"failed"` / `VerificationError: golden answers differ from the reference`, golden
-`{status: failed, checked: 3, matched: 1, reference: "cpu"}` — the **same 3-checked / 1-matched
-result as the pin**, so the divergence is the image's x86 reference on aarch64, not the revision.
-Both sites (`model_revision:` and the literal `--revision=`) were reverted. Receipt:
-`~/benchmarks/decision-d3-repin-20261022/` — `bootA.log` + `bootA-{models,health,systemone}.txt`
-(as shipped), `bootB.log` + `bootB-{models,health,systemone}.json` (Hub online), `REPORT.md`.
-
 ### timestral-209m-forecast-cpu
 
 | field | value |
@@ -293,53 +124,35 @@ version, per-cell JSON, coverage table). The mod lives at
 
 ## Operating constraints
 
-### The `vllm-srun` runtime (Kai + Sol)
-
-The Decision 2.0 models run on the vendor's own runtime, **`vllm-srun`** — a standalone
-single-process server (`vllm_srun.cli:main`, `src/model-runtime` in the vendor's
-`semantic-router` repo) shipped inside the `vllm-sr` router image (not on PyPI, no image of its
-own; `vllm-srun models` lists every built-in model at its golden-checked pinned revision). Both
-recipes declare `runtime: vllm` (the family whose distribution + launcher contract the command
-satisfies) and clear the image's default router/gateway ENTRYPOINT
-(`executor_config.entrypoint: ""`) so the serve line runs. They serve on **CPU**, pinned to the
-unclaimed A725 cores (`taskset -c 0-4,10-14`, mirroring clef-flash), because the vendor marks
-DGX-Spark arm64 CUDA "experimental, not qualified" — so the lane's slot for these is a decision
-model at no GPU cost. `--revision=` uses the runtime's own pinned revisions (Kai `cd49ea38…`,
-Sol `64235bef…`), the ones its golden readiness check is built against; `/health` gates on that
-check (not plain liveness), hence the long readiness timeouts. The image is built on
-`python:*-slim` and ships no standalone `kill` binary, which breaks sparkrun's detached-launch
-liveness check (`docker exec <c> kill -0` exits 127 and is misread as "serve process exited");
-both recipes prepend a bash-builtin `kill` shim and run as root so the shim can be written.
-(vLLM / SGLang images ship procps and are unaffected.)
-
 ### Served-id caveat
 
 sparkrun rebinds every `{model}` occurrence to the prepared snapshot path on a real launch (`-n`
 still prints the repo id), so an arm that shipped `--served-model-name {model}` advertised the
 cache path as its model id. clef-flash declares `served_model_name: Cloudflare/clef-flash` and
-passes `--served-model-name {served_model_name}` (fixed 2026-10-13); the vllm-srun recipes pass
-the repo id literally. Clients use the repo id.
+passes `--served-model-name {served_model_name}` (fixed 2026-10-13); the llama.cpp arms name
+their served id explicitly. Clients use the repo id.
 
 ### Co-location budget
 
 Co-location with the shipped embed + rerank 2B pair (and, measured 2026-10-19, the media lane's
-CPU TTS arm) on ONE GB10 node is the
-lane's core constraint. The caps are absolute device caps that must SUM, and the pair's measured
-hold is 74 GiB — 66.93 GiB of caps plus ~7 GiB of CUDA/b12x kernel memory — so a third engine
-starts with **~42 GiB free (0.345)**, not the 54.76 GiB the cap arithmetic suggests (measured
-2026-10-19 on `.34`: idle 3 GiB used; pair up 77 used / 42 free; the nominal computation in
-`attic/decision/DECISION-MODELS-RESEARCH.md` §3 is a floor, not the runtime figure). JEV-9B ships
-`gpu_memory_utilization: 0.20` + `max_num_seqs: 32`: 0.20 leaves 5.08 GiB of KV cache and a 0.75
-cap sum, 0.16 profiles a *negative* cache (−1.66 GiB), and 0.35 is refused outright (free 40.86
-vs the 42.59 GiB request, warm). `max_num_seqs` stays low because the Mamba cache blocks the
-engine grants scale with the cap (57 at 0.16 vs the default 256), so the default cannot capture
-graphs. clef-flash at the vendor's 41 GB still needs the embed/rerank caps lowered to
-~0.15/0.18 first, a cap-bookkeeping decision rather than a memory wall; the media lane's Kokoro-82M costs **1.55 GiB**
-of the residual (measured 2026-10-19 — the 0.305 GiB figure is weights only, not the process). Cores: embed pins 5-9 and rerank 15-19 (the X925 cluster), so clef-flash (and
-the CPU Decision 2.0 arms) pin 0-4,10-14 (A725) to keep the tenants from contending; JEV-9B runs
-unpinned.
+CPU TTS arm) on ONE GB10 node is the lane's core constraint. The caps are absolute device caps
+that must SUM, and the pair's measured hold is 74 GiB — 66.93 GiB of caps plus ~7 GiB of
+CUDA/b12x kernel memory — so a third engine starts with **~42 GiB free (0.345)**, not the
+54.76 GiB the cap arithmetic suggests (measured 2026-10-19 on `.34`: idle 3 GiB used; pair up
+77 used / 42 free; the nominal computation in
+`attic/decision/DECISION-MODELS-RESEARCH.md` §3 is a floor, not the runtime figure).
+clef-flash at the vendor's 41 GB still needs the embed/rerank caps lowered to ~0.15/0.18
+first, a cap-bookkeeping decision rather than a memory wall; `jev-27b-decision-vllm` is solo
+only (52 GB of bf16 weights leave no room beside the pair); the kept `sol-2b-decision2-gguf`
+and `timestral-209m-forecast-cpu` arms are CPU serves. The media lane's Kokoro-82M costs
+**1.55 GiB** of the residual (measured 2026-10-19 — the 0.305 GiB figure is weights only, not
+the process). Cores: embed pins 5-9 and rerank 15-19 (the X925 cluster), so clef-flash and the
+CPU arms pin 0-4,10-14 (A725) to keep the tenants from contending.
 
 ## The clef + Kai ensemble
+
+**Historical (Kai-0.6B retired to `attic/decision/` 2026-12-16).** The measurements below were
+taken against the retired Kai arm; the pooling tools remain in `tools/`.
 
 Co-serving the lane's accuracy leader with its smallest CPU arm and **pooling their answers**
 lifts accuracy a little, and the gain is reproducible across sessions, not a one-off analysis.
@@ -378,7 +191,7 @@ Two boots, two instrument passes, one pooling command — nothing hidden:
 
 ```bash
 sparkrun run recipes/decision/clef-flash-decision-sglang.yaml -H <node>        # GPU arm, :8020
-sparkrun run recipes/decision/kai-0.6b-decision-vllm-srun.yaml -H <node>       # CPU arm, :8000
+sparkrun run attic/decision/kai-0.6b-decision-vllm-srun.yaml -H <node>         # CPU arm, :8000 (retired)
 uvx tool-eval-bench@2.8.0 --base-url http://<node>:8020 --decision-bench-only  # -> report A (82 s on a GB10)
 uvx tool-eval-bench@2.8.0 --base-url http://<node>:8000 --decision-bench-only  # -> report B (~35 min, CPU)
 python3 tools/decision-tandem.py <report A> <report B> --a-name clef --b-name kai
@@ -445,13 +258,16 @@ report, pairing study and co-serve contention finding are archived in
 
 ## A `req/s` ladder, not a `t/s` ladder
 
+**Historical note:** tables below include cells for arms since retired to `attic/decision/` (Kai, Sol,
+JEV-9B, Nox); kept-arm cells are in the root README and arm sections.
+
 The registry index's C1/C2/C5/C10 columns are decode `t/s`. **No arm in this lane has a decode
 rate to report** — a decision model answers a prefill-only `/v1/systemone` (or
 `/v1/completions`) request and emits no tokens — which is why the index's decision table heads
 those columns `req/s`. Read that unit against the arm's own request shape: a "req" is one
-`/v1/systemone` **case** (all five questions in one forward pass) for clef/Kai/Sol, and one
-`/v1/completions` **question** for JEV-9B. The granularities are not interchangeable: clef's
-C1 of 4.9 req/s is 24.5 decisions/s, while JEV's 7.6 req/s is 7.6 decisions/s.
+`/v1/systemone` **case** (all five questions in one forward pass) for clef/Sol, and one
+`/v1/completions` **question** for JEV-9B (retired). The granularities are not interchangeable:
+clef's C1 of 4.9 req/s is 24.5 decisions/s, while JEV's 7.6 req/s is 7.6 decisions/s.
 
 The instrument's own concurrency knob (`--decision-bench-only --parallel N`: the same 400-case
 pass with N requests in flight) and this repo's `tools/decision-ladder.py` (replaying the
@@ -597,14 +413,18 @@ Files under [`attic/decision/`](../../attic/decision/):
 |---|---|
 | [`DECISION-MODELS-RESEARCH.md`](../../attic/decision/DECISION-MODELS-RESEARCH.md) | The 2026-10-11 read-only candidate research: both owner leads resolved, the 8-model shortlist, the one-node co-location budget math, the recommended first recipes, and the cross-cutting facts the recipes must handle. |
 | [`AGENTS.md`](../../attic/decision/AGENTS.md) | Archived lane notes moved out of this README (2026-10-14): the verified surfaces, the JEV-9B and clef-flash official scores, the Kai/Sol `vllm-srun` arms record, the CPU+GPU tandem probe, "what these models are", and the archive of `#` comments removed from the recipes. Extended 2026-10-15 with §"Ensemble productized, and the req/s ladder": the fresh-boot reproduction, the served-ensemble proxy, the ladder numbers, the profile-refusal mechanism and the re-pull cost. Extended 2026-10-18 with §"kev-0.8b and d3-edge (2026-10-18)": the `/health`-gate and golden-tolerance mechanisms, cited to source. |
+| [`ARMS-MANIFEST.md`](../../attic/decision/ARMS-MANIFEST.md) | Operator-selection retirements (2026-12-16): the eight recipes axed and their measured verdicts/receipts, kept alongside the `attic/decision/` recipe copies. |
+| [`jev-9b-decision-vllm.yaml`](../../attic/decision/jev-9b-decision-vllm.yaml) | Archived arm (retired 2026-12-16) — 9B medium, **67.0% (1340/2000)**, 18.4 GB; receipt `~/benchmarks/jev-decision-20261012/`. |
+| [`zz-jev-9b-decision-coloc-vllm.yaml`](../../attic/decision/zz-jev-9b-decision-coloc-vllm.yaml) | Archived probe (retired 2026-12-16) — non-shippable co-location probe of JEV-9B at `gpu_memory_utilization: 0.20`; receipt `~/benchmarks/embed-colocation-20261018/REPORT.md`. |
+| [`kai-0.6b-decision-vllm-srun.yaml`](../../attic/decision/kai-0.6b-decision-vllm-srun.yaml) | Archived arm (retired 2026-12-16) — 0.6B small CPU, **47.5% (949/2000)**, p50 5.70 s/request; receipt `~/benchmarks/kai-sol-20261012/`. |
+| [`kev-0.8b-decision-serve.yaml`](../../attic/decision/kev-0.8b-decision-serve.yaml) | Archived arm (retired 2026-12-16) — 0.8B small CPU, **46.0% (919/2000)**, launch gate blocked (no `/health`); receipt `~/benchmarks/decision-arms2-20261018/`. |
+| [`laya-decision-serve.yaml`](../../attic/decision/laya-decision-serve.yaml) | Archived arm (retired 2026-12-16) — 421M small CPU, **36.1% (723/2000)**, p50 4,290 ms/request; receipt `~/benchmarks/decision-arms2-20261018/`. |
+| [`d3-edge-decision-vllm-srun.yaml`](../../attic/decision/d3-edge-decision-vllm-srun.yaml) | Archived arm (retired 2026-12-16) — 594M CPU, **unmeasured, never booted** (offline loader + aarch64 golden divergence); receipt `~/benchmarks/decision-arms2-20261018/`. |
+| [`nox-4b-decision-vllm-srun.yaml`](../../attic/decision/nox-4b-decision-vllm-srun.yaml) | Archived arm (retired 2026-12-16) — 4.2B medium CPU, **67.8% (1356/2000)** at 0.044 req/s (3.91 h pass); receipt `~/benchmarks/nox4b-20261021/`. |
+| [`sol-2b-decision-vllm-srun.yaml`](../../attic/decision/sol-2b-decision-vllm-srun.yaml) | Archived arm (retired 2026-12-16) — 1.88B small CPU sibling of the kept Sol-2B Q8_0 GGUF arm, **55.0% (1100/2000)** at p50 15 s; receipt `~/benchmarks/kai-sol-20261012/`. |
 
-[jev]: https://huggingface.co/autotrust/JEV-9B
+[jev27]: https://huggingface.co/autotrust/JEV-27B
 [clef]: https://huggingface.co/Cloudflare/clef-flash
-[kai]: https://huggingface.co/vllm-sr/Decision-2.0-Kai-0.6B
-[sol]: https://huggingface.co/vllm-sr/Decision-2.0-Sol-2B
-[nox]: https://huggingface.co/vllm-sr/Decision-2.0-Nox-4B
-[kev]: https://huggingface.co/jaredpalmer/kev-0.8b
-[d3]: https://huggingface.co/vllm-sr/d3-edge
 [timestral]: https://huggingface.co/mistralai/Timestral-209M
 
 
@@ -614,11 +434,7 @@ Files under [`attic/decision/`](../../attic/decision/):
 
 _These footnotes were moved here from the root [README.md](../../README.md) to keep the main index concise. They document arm-specific measurement provenance._
 
-* _The two `srun` arms are CPU-only (`--device cpu`), so no device cap applies._
-* _The **kev** and **laya** rows are CPU Python serves (`kev.serve`, `laya-serve`) whose rates are the lane's `tools/decision-ladder.py` cells: `kev` **0.234 / 0.235 req/s** at c1/c2 (flat throughput at doubled per-request latency, instrument p50 5,403 ms), `laya` **0.449 req/s** at c1 (instrument 36.1 % = 723/2000 at p50 4,290 ms). `kev`'s open item is sparkrun's launch gate, not the serve. Receipts `~/benchmarks/decision-arms2-20261018/`; lane sections [`recipes/decision/README.md`](recipes/decision/README.md#kev-08b-decision-serve)._
-
 **Pin moved 2026-12-11.** The `decision2-3c64a58-cu135` tag resolved to `sha256:495eac68…` — adopt it; the previous pin was `sha256:8a7da419…` under the same tag and the same `vllm-sr/Decision-2.0-Sol-2B-GGUF` revision `88e2937`. One instrumented ABBA digest pair (`rcpt-c2884396a5b5` baseline vs `rcpt-b5c8f713389e` candidate), four healthy legs, OOM `clean`, 5% tolerance: **13.44 vs 13.64 req/s at C1 (−1.5%)** and **18.95 vs 18.77 req/s at C4 (+0.9%)**, 12.2 s TTR, every request correct. Those cells are instrumented smoke and are not the ladder, so the measured rows above stay the 2026-10-20 pre-instrumentation run on the c9f5974 build — a floor for the new digest, never substituted into the table. This is a re-pin only: no new row, acccuracy and flags are unchanged.
 
 **Pin moved 2026-12-11.** The `fb4417d3` → `22b7550798…` delta is non-weight only (`.eval_results/safeagents-judge-bench.yaml`); the weights are byte-identical, so the 70.3% (1406/2000) decision score carries. One instrumented ABBA pair, four healthy legs, OOM `clean`, 5% tolerance: c1 **7.61 vs 7.55 req/s** (+0.8%), c4 **10.40 vs 10.58 req/s** (−1.7%), probe cells 2/2 and 8/8 correct; ttr 232 s.
 
-**Pin moved 2026-12-12.** The `vllm-sr/Decision-2.0-Kai-0.6B` revision `cd49ea38…` → `cc7f30cd…` delta is non-weight only (`MODEL_MANIFEST.json`, `README.md`, `assets/banner.png`; no weight blob changed), so the 47.5% (949/2000) decision score carries. One instrumented ABBA pair (`rcpt-4a1cf445fc89` baseline vs `rcpt-8f3ee22c7346` candidate), four healthy legs on one DGX Spark, OOM `clean`, 5% tolerance, on single-request smoke cells (2 requests per leg at C1, 8 per leg at C4): c1 **1.325 vs 1.328 req/s** (+0.3%), c4 **1.341 vs 1.337 req/s** (−0.3%), probe cells 2/2 and 8/8 correct, TTR 12.2 s. Every cell sits inside the 5% tolerance, so this is a re-pin only: the repo-id pin above moves to `cc7f30cd`, no new row. Those cells are instrumented smoke, not the lane's decision ladder — the published Kai ladder record stays the 2026-10-15 stride-4 pass (0.187 / 0.186 / 0.156 / 0.128 req/s at c1/2/5/10) — so the row's C1–C10 cells stay `—` and are never substituted from the smoke run.
