@@ -2567,6 +2567,19 @@ what kills the boot. That is also why the recipe picker rejected the row before
 The three `zz-ds4-1017-picom-*` arms below are the experiment record that selected
 this configuration; the production pair supersedes them for serving.
 
+The two 2026-12-16 PR test arms are `recipes/ds4/zz-ds4-1017-picom-engram-prefault.yaml`
+(PR #55) and `recipes/ds4/zz-ds4-1017-picom-weight-map.yaml` (PR #58), both on the
+updated `dgx-picom-ds41f` digest. PR #55 booted on tails 31-34: TTR 27.8 s, all four
+ranks logged `engram: row cache 4095 MiB committed at start`, `/v1/models` answered
+with the 1017 name and chat returned `OK`; receipt
+`head:~/benchmarks/picom-pr55-boot-20261216/`. PR #58 was tested without a sweep by
+converting a synthetic 1017 overlay on node 31: the overlay shard carried a modified
+`layers.0.attn.q_norm.weight` and `model.safetensors.index.json` mapped that tensor to
+it. `dsw_convert --rank 0` wrote 72.38 GiB in 47 s, `dsw_verify --ckpt overlay`
+passed 1609 tensors / 0 bad, and `dsw_verify` against the base checkpoint failed
+1 tensor; receipt `head:~/benchmarks/picom-pr58-overlay-20261216/result.json`. Neither
+is iterated into the 1214 Aneda pair yet.
+
 **Thinking is an operator knob, off by default.** Per request:
 `chat_template_kwargs: {thinking: true}` (with `reasoning_effort`); or default the
 whole serve on with `PICOM_FRONT_ARGS=--thinking`, which the launcher word-splits and
@@ -3501,6 +3514,19 @@ sparkrun launch recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml \
 Expected healthy boot: `front.listen`, `glp.load` with spec 3, 30 directions, layers 1-30,
 alpha 1.0; OEA `event=moe.oea keep_top=4 prefer_top=12 min_rows=9` on every rank; `/v1/models`
 lists both 1214 names; `/health` 200; stock and steered answers differ in the same batch.
+
+**Booted 2026-12-16 on tails 31-34.** Receipt:
+`head:~/benchmarks/aneda-boot-1214-20261216/`. The fresh first boot wrote 77,719,715,840 B
+(72.38 GiB) per-rank weight files and 50,689,516,160 B Engram shards per rank, then became
+ready in 3 m 10 s. Every rank loaded `/cache/runtime/glp/vector.gguf` and logged
+`event=moe.oea keep_top=4 prefer_top=12 min_rows=9`; rank 0 logged
+`event=glp.load directions=30 layers=40 alpha=1.000` (30 steered layers of 40 model layers).
+`/v1/models` listed both 1214 names at `max_model_len` 1,048,576, `/health` answered 200, a
+request for an unknown name answered 400 naming both, three same-batch stock/steered prompt
+pairs returned different text with `reqs_stock`/`reqs_steered` both incremented, and a tool
+call returned valid JSON arguments. The full 60-prompt polarity and BFCL gate remains for the
+benchmark window.
+
 The 1017 pair remains the shipped production arm until the 1214 arm passes the same benchmark
 gate and is stable; then it moves to `attic/ds4/`.
 
