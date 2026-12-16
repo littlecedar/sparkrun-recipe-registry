@@ -2568,18 +2568,29 @@ class DiscoveryTrackSchemaTests(FactoryDBTestBase):
 
 
 class CrossTrackTransitionTests(FactoryDBTestBase):
-    """Only the two declared promotion edges may change an item's track."""
+    """Only the declared edges (two promotions, one support route) may change a track."""
 
-    def test_undeclared_edges_are_refused_and_the_promotion_edge_works(self) -> None:
+    def test_undeclared_edges_are_refused_and_the_declared_edges_work(self) -> None:
         card = self.db.create_item(
             kind=ItemKind.MODEL, title="Candidate", track=Track.DISCOVERY
         )
         self.assertEqual((card.track, card.stage), (Track.DISCOVERY, Stage.INTAKE_NEW))
+        routed = self.db.create_item(
+            kind=ItemKind.MODEL, title="Maintenance card", track=Track.DISCOVERY,
+            source="maintenance",
+        )
+        support = self.db.transition_item(
+            routed.id,
+            to_track=Track.SUPPORT,
+            to_stage=Stage.BACKLOG,
+            to_status=ItemStatus.QUEUED,
+        )
+        self.assertEqual((support.track, support.stage), (Track.SUPPORT, Stage.BACKLOG))
         with self.assertRaises(InvalidTransitionError):
             self.db.transition_item(
                 card.id,
                 to_track=Track.SUPPORT,
-                to_stage=Stage.BACKLOG,
+                to_stage=Stage.RESEARCHING,
                 to_status=ItemStatus.QUEUED,
             )
         with self.assertRaises(InvalidTransitionError):

@@ -204,7 +204,11 @@ model/runtime/combo; it ships disabled. Before admitting a card it scans the arm
 screens it (`discovery_screen.screen_candidate`, an accepted `supersedes` link re-validated);
 a refusal is terminal — logged in `discovery_refusals` under the sweep's subject key, audited
 `discovery.screened_out`, then deleted, and the sweep/census known set returns the key as
-`previously_refused` so the identical card is never offered again. `intake_repin` ships enabled,
+`previously_refused` so the identical card is never offered again. Two cards are not refusals:
+a non-discovery-source card (`source_not_selected`) moves to the support backlog as kept work
+(`spec.intake` decision `routed`, event `item.intake_routed`), and a discovery card of a kind
+no holding lane consumes (`kind_not_supported`) is retired (`spec.intake` decision `retired`,
+event `item.intake_retired`); neither is refused forever. `intake_repin` ships enabled,
 runs every tick, and carries the re-pin ceilings (`0` = unbounded). The autonomy class seeds
 `intake_repin.enabled` once, when the store is first created, and is audit-only afterwards.
 `GET /api/discovery/track` returns the three stages (scout from its scheduled row; intake from

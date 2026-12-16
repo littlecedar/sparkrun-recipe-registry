@@ -3699,6 +3699,7 @@ class FactoryScheduler:
         self._last_intake = report.to_dict()
         detail = (
             f"promoted {len(report.promoted)}, "
+            f"routed {len(report.routed)}, "
             f"retired {len(report.retired)}, "
             f"refused {sum(report.counts.values())}, "
             f"screened out {len(report.screened_out)}"
@@ -3712,10 +3713,11 @@ class FactoryScheduler:
             detail=detail,
             actor="scheduler:intake",
         )
-        if report.promoted or report.screened_out:
+        if report.promoted or report.screened_out or report.routed:
             LOGGER.info(
-                "intake_new: promoted %d, screened out %d: %s",
+                "intake_new: promoted %d, routed %d, screened out %d: %s",
                 len(report.promoted),
+                len(report.routed),
                 len(report.screened_out),
                 ", ".join(report.promoted[:8]),
             )
