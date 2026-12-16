@@ -44,7 +44,6 @@ same family as the lane's Mini arms, so the whole Inkling set now lives together
 - [nemotron-3.5-lightning-30b-a3b-nvfp4-vllm](#nemotron-35-lightning-30b-a3b-nvfp4-vllm)
 - [Kolibri-1 1M constant-state (eval-only, not a recipe)](#kolibri-1-1m-constant-state-eval-only-not-a-recipe)
 - [spark-x2.6-4b-bf16-sglang](#spark-x26-4b-bf16-sglang)
-- [spark-x2.6-4b-fp8-sglang](#spark-x26-4b-fp8-sglang)
 - [ternary-bonsai-2-9b-q2_0-llamacpp](#ternary-bonsai-2-9b-q2_0-llamacpp)
 - [zz-beam-1.0-501b-a23b-nvfp4-tp4-vllm](#zz-beam-10-501b-a23b-nvfp4-tp4-vllm)
 - [zz-ernie-5.5-flash-base-tp4-sglang](#zz-ernie-55-flash-base-tp4-sglang)
@@ -141,7 +140,6 @@ one is set.
 | `mellum2.1-12b-a2.5b-bf16-thinking-vllm` | 42.3 ± 0.1 | 42.3 / 67.2 / 99.9 / 135.6 | util 0.55 (66.6 GiB budget); 131,072; KV grant not captured | 36/37 · — · — · — · — · — | 24.3 GB · util 0.55 | `~/benchmarks/mellum-20261015/perf-ladder.json`, `house.json` | **retire** — dominated by its own Q4_K_M sibling |
 | `mellum2.1-12b-a2.5b-q4km-thinking-llamacpp` | **111.9 ± 0.3** | 111.9 / 151.1 / **208.0** / 146.4 (8 slots, peak c5); **ten slots 2026-10-22: 110.5 / 154.3 / 208.3 / 186.0** (peak still c5) | 131,072 × `parallel: 8` shipped; `parallel: 10` probe logs `n_slots = 10, n_ctx_slot = 131,072`, `kv_unified` | 37/37 · **36/37 battery @4096** (`needle-1` empty reply in 1 of 3) · 3/3 @131k (32k 3/3 by union) · 77.0% · 93.5% · **88.3%** · **97** | **8.07 GB** · no util (llama.cpp sizes its own pool) | `~/benchmarks/mellum-gguf-20261017/perf-ladder.json`, `summary.md`; ten-slot `~/benchmarks/mellum-c10-20261022/REPORT.md`; `~/benchmarks/mellum-gguf-tools4096-20261017/bfcl.json` | **KEEP — fastest decode + best aggregate peak + smallest**; **[§Easy-traffic selection](#easy-traffic-selection-2026-10-22): the SELECTED single-node easy-traffic arm (2026-10-22)** |
 | `spark-x2.6-4b-bf16-sglang` | **20.38 ± 0.09** | 20.38 / 46.38 / 99.27 / **156.20** (still rising at c10) | KV 723,730 tok = **5.52×** at 131,072 (hybrid: 9 full + 27 sliding layers → 24.84 GB + 59.64 GB pools); `max_num_seqs: 32` | **37/37** thinking-on @4096 · **30/37** thinking-off · — · — · tool-call PASS · — | 8.22 GB bf16 loaded as 9.27 GB · util 0.85 (84.48 GB KV, 14.80 GB spare) · TTR 167.4 s port / 252.5 s HTTP | `~/benchmarks/spark-x26-20261022/` (`boot.log`, `serve.log`, `ladder.json`, `battery-thinking-{on,off}.json`) | **accuracy control — 37/37 at C1 20.38; the FP8 tier doubles C1 and ties it** |
-| `spark-x2.6-4b-fp8-sglang` | **40.80 ± 0.09** | 40.80 / 77.06 / 146.63 / **217.58** (still rising at c10) | KV 779,390 tok = **5.95×** at 131,072 (hybrid: 26.76 GB + 64.22 GB pools); `max_num_seqs: 32` | **37/37** thinking-on @4096 on the rerun (111/111, no flaky) · — · — · tool-call not probed on this tier · — | 5.52 GB resident (4.47 GB checkpoint) · util 0.85 (90.98 GB KV, 11.38 GB spare) · TTR 129.5 s port / 136.4 s HTTP | `~/benchmarks/spark-x26-20261022/` (`boot-fp8*.log`, `serve-fp8*.log`, `ladder-fp8.json`, `battery-fp8-thinking-on.json`, `battery-fp8-rerun-4096.json`) | **KEEP — the fast tier: 2× the control's C1 at every rung, quality tied on the rerun** |
 | `zz-spark-x2.6-4b-int8-sglang` | — (never served) | — (never served) | — | — | 5.47 GB resident (4.47 GB checkpoint) · loaded in 28.08 s, died 57 s in | `~/benchmarks/spark-x26-20261022/` (`boot-int8.log`, `serve-int8.log`) | **measured-rejected at the kernel level — `int8_scaled_mm` unimplemented for sm_121**; [retired to `attic/explore/`](../../attic/explore/zz-spark-x2.6-4b-int8-sglang.yaml) 2026-11-20 |
 | `zz-ripple-65b-preview-nvfp4-tp1-vllm` | **4.0** | 4.0 / 7.7 / 17.2 / 25.3 (still rising at c10) | — (KV grant not captured on the 2026-11-20 boot; `max_model_len` 524288 configured) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB weights (~53.3 GiB) · util 0.90 · TTR 375 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the TP=1 reference: 4.0 t/s decode at c1, 25.3 at c10** |
 | `zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm` | **9.9** | 9.9 / 16.5 / 24.2 / 34.5 (still rising at c10) | — (KV grant not captured; same 524288 window, draft capped 131072) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB + 8.07 GB draft · util 0.90 · TTR 520 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the drafter roughly doubles c1 decode and adds ~36 % at c10 against the plain TP=1 cell** |
@@ -835,75 +833,6 @@ no fresh node can pull it. The measurements, both windows and the disposition ar
 
 The arm itself — `spark-x2.6-4b-bf16-sglang` — is untouched, and the gate section above stays as the
 record of how the probe was run.
-
-## [spark-x2.6-4b-fp8-sglang](spark-x2.6-4b-fp8-sglang.yaml)
-
-SGLang · **1 node (TP=1)** · **shipped 2026-10-22 as the fast tier — 2× the control's C1 at equal house quality**.
-
-The tier A/B the bf16 control was booted for: `XHToken/Spark-X2.6-4B-FP8` (4.47 GB, W8A8
-compressed-tensors — weights per-channel symmetric, activations dynamic per-token, on
-`q_k_v_proj` / `out_proj` / the MLP regexes; `self_attn.g_proj` stays bf16 per its `ignore` list),
-same container, same knobs, **no `--quantization` flag** — the engine auto-detects it.
-
-- **Boot:** quant=compressed-tensors on a hybrid-SWA stack is not a given, and here it works: weights
-  **5.52 GB in 24.8 s**, TTR **130.8 s port / 145.6 s HTTP** counting the 4.47 GB distribution, and the
-  pools grow to **779,390 full + 623,512 sliding tokens (5.95×)** with 11.38 GB spare.
-- **Speed:** ladder **40.80 ± 0.09 / 77.06 ± 2.04 / 146.63 ± 0.15 / 217.58 ± 2.72** at c1/2/5/10 —
-  **+100 / +66 / +48 / +39 %** on the bf16 control, i.e. exactly the halved weight traffic, with prefill
-  +71 % (8,986 t/s) and TTFR 232 → 1,664 ms.
-- **This is the lane's default arm** — boot this file for Spark-X2.6 and keep
-  `spark-x2.6-4b-bf16-sglang.yaml` as the accuracy control to compare against. `max_num_seqs: 32` stays:
-  the pool holds **779,390 tokens**, so 32 full-window (131,072-token) streams are arithmetically
-  impossible — 32 streams of ≈24.4k tokens each is the real ceiling, the ladder was still rising at c10,
-  and a clamp cell would have to sweep c 32/48/64/96 to justify anything higher.
-- **Quality — and its one rated risk:** the `.33` boot scored house **109/111 = 98.2 %** (easy 19/19
-  clean, hard 17/18 stable) with `trick-2` — the 5-machines/5-widgets item — empty on 2 of 3 reps,
-  `finish_reason=length` at the 4,096 cap with `content: ''`. The answer is *there*: at
-  `--max-tokens 8192` it returns **`5` 3/3**, `finish=stop`, after **159 / 177 / 177** reasoning
-  tokens — **not a capability loss**. But it is **not a one-off**: at served defaults and a 4096 cap
-  the item came back empty on **4 of 6** reps (.35) plus 2 of 3 (.33) and 0 of 3 (an earlier .35
-  pass) — **6 of 12 empty** — against **0 of 3** at 8192, while the **full 37-item battery at 4096
-  still scores 37/37 stable** (111/111, no flaky). No other item shows it.
-- **Temperature 0 does not remove the runaway** (n=5, `temperature: 0`, 4096 cap, .35): **1 of 5
-  empty** at the cap after 4,096 reasoning tokens, the other four answered `5` after **84**
-  reasoning tokens each. Greedy *does* remove the wrong-answer mode — **0 of 5 wrong** against
-  **2 of 5** at served defaults, which returned `0.25` twice (`finish=stop`, **3,482** and **394**
-  reasoning tokens); the default run scored right/wrong/empty = **1 / 2 / 2** of 5. So the trigger
-  is **not sampling alone** — the runaway survives greedy decoding (per-request nondeterminism in
-  the engine/batch path), and default sampling additionally degrades this item's answer.
-- **Retry guidance (ship this with the arm):** serve **`temperature: 0`** for math/single-answer
-  prompts (4/5 right, 1/5 empty here); on `finish_reason=length` with empty content **retry once**;
-  the stronger mitigation is `max_tokens >= 8192`, where 3 of 3 measured attempts answered and none
-  were empty. One empty reply on a reasoning arm is a re-boot, not a verdict.
-- **TTFT on its own instrument:** a trivial-prompt streaming TTFT on this tier is **96 ms cold,
-  then 35–37 ms warm** (median **35.7 ms**, n=5). The 232 → 1,664 ms pair in the ladder is a
-  **2,048-token-prefill first token**, so it is a prefill-inclusive figure — never quote it as a 7×
-  per-request regression, and never quote it as measured TTFT.
-- **Closed 2026-10-25 (tplt4, `.30`, both cells pre-registered):** the **tool-call contract passes** —
-  3/3 reps return `finish_reason: tool_calls` with populated arguments
-  (`get_weather({"city":"Lisbon"})`, `spark25` parser, `temperature: 0`, n=3), so the tier's
-  agentic surface is proven, not just the bf16 control's. The **clamp cell closes negative**: the
-  `--max-running-requests 96` sweep reads **c32 294.5 / c48 272.2 / c64 291.9 / c96 294.7** tg t/s
-  (n=5, pp 2048 / tg 128, decode rows) — flat within ±4 % across the whole sweep, c96 +0.07 % on
-  c32 — so the shipped `max_num_seqs: 32` stays; the pool arithmetic (779,390 ÷ 96 ≈ 8.1k tokens
-  per sequence) never became the constraint because decode is compute-limited well below it.
-  Node note: measured on `.30` as a normal worker node (it is a full cluster member; the
-  paired-in-window plain control reproduced the 2026-10-22 `.33` numbers within 1.3 %, so the
-  controller's mgmtd duties were not a factor at these rates).
-- **Receipt:** `head:~/benchmarks/tplt4-20261024/sparkx26/` (`ladder-clamp30.yaml`,
-  `tool-call-contract.json`, `ladder-ngram.yaml`, `ladder-plain-ctl30.yaml`, launch logs), 0
-  containers after.
-
-- **Not measured:** needle/ARC/GSM8K/BFCL/TEB, INT4. INT8 is answered: kernel-rejected, see the
-  `zz-` row below. The tool-call contract and the clamp cell were the FP8 tier's last open cells
-  (both closed 2026-10-25, above).
-- **Receipt:** `head:~/benchmarks/spark-x26-20261022/` (`boot-fp8*.log`, `serve-fp8*.log`,
-  `ladder-fp8.{json,yaml,csv}`, `battery-fp8-thinking-on.json`, `battery-fp8-rerun-4096.json`,
-  `flaky-fp8-4096.json`, `flaky-fp8-8192.json`, `temp0-4096.json`,
-  `temp-default-4096.json`, `ttft-fp8-repeats.json`, `probe_flaky.py`). Tasks
-  `sparkrun_9c8e0fffc3be638_80fa71eb085e` on `.33` (ladder + first battery) and
-  `sparkrun_9c8e0fffc3be638_64af2f7668b6` on `.35` (8192 re-ask, rerun, and the n=10 flakiness boot),
-  0 containers after each.
 
 ## [zz-spark-x2.6-4b-fp8-ngram-sglang](../../attic/explore/zz-spark-x2.6-4b-fp8-ngram-sglang.yaml)
 
