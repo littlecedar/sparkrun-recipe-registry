@@ -52,6 +52,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm (retired 2026-12-08: NVFP4 expert loader mismatch)](#zz-deepseek-v41-flash-1017-nvfp4-tp4-1m-vllm-retired-2026-12-08-nvfp4-expert-loader-mismatch)
 - [deepseek-v4.1-flash-1017-aneda-tp4-1m (shipped production arm)](#deepseek-v41-flash-1017-aneda-tp4-1m-shipped-production-arm)
   - [Aneda, Weightless and the Picom ds41f runtime](ANEDA-WEIGHTLESS-PICOM.md)
+- [deepseek-v4.1-flash-1214-aneda-tp4-1m](#deepseek-v41-flash-1214-aneda-tp4-1m)
 - [picom vs knapcio: one model, two engines on four GB10s](#picom-vs-knapcio-one-model-two-engines-on-four-gb10s)
 - [External stack: spark-ds41f (survey, 2026-11-08)](#external-stack-spark-ds41f-survey-2026-11-08)
 - [Upgrade candidates (measured elsewhere, not queued)](#upgrade-candidates-measured-elsewhere-not-queued)
@@ -3464,6 +3465,44 @@ src=engine event=stats t=10 rank=0 tok_out=400 tok_in=18 kv_util=0.000 kv_hit=0.
 requests' own overlap, with two finished and one still decoding at the tick,
 so it is neither the peak of 3 nor the served total of 2. The next tick's
 `0.01` is the partial interval after the last request finished.
+
+## deepseek-v4.1-flash-1214-aneda-tp4-1m
+
+The DeepSeek-V4.1-Flash-1214 suite in the `ds4` lane, via Aneda. The checkpoint is
+`deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522`
+(MIT, ungated): the 1017 config and tensor map with a 399-line `encoding.py` delta.
+
+| | |
+|:--|:--|
+| Production twin | `recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml` (`ANEDA_OEA=4,12,9`, no `--prediction`) |
+| Lossless sibling | `recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml` (no OEA, full ratchet stack, `--prediction`) |
+| Model | `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522` |
+| Served names | `deepseek-ai/DeepSeek-V4.1-Flash-1214` (stock) and `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` (steered) |
+| Vector | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` at `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`; file `glp.dsv41-flash-1214-GLP-40-L1-30.gguf`, sha256 `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633`, content_sha256 `59a8ced8ef231d81544de76559a407c48258a1aadd9efb60bb035c0c1836f4cf`; spec 3, layers 1-30, alpha 1.0 |
+| Image | `ghcr.io/littlecedar/aneda@sha256:DIGEST_PLACEHOLDER`, version 2.2.0, fork tip `ef5a3a3e2c8b0331a2893e5ce4bed2b385893d68` |
+| Encoding | `ANEDA_ENCODING: "1214"` both recipes; the launcher default stays 1017 until retirement |
+| Runtime cache | `WEIGHTLESS_STEER_PATH: /cache/runtime/glp/vector.gguf`; the GLP pins are recipe env (`GLP_REPO`, `GLP_REVISION`, `GLP_FILE`, `GLP_SHA256`), and sparkrun keys the cache leaf by model@revision |
+| Readiness | first boot converts the 72.38 GiB rank weight file and packs 50.7 GB Engram shards; `port_timeout_s: 10800` |
+
+The vector files are staged by `mods/glp-vector-stage` from the hub cache on every rank
+(the recipe's second `distribution_config` entry), verified against `GLP_SHA256`, then read by
+`engine/model/glp.h`, which refuses a non-unit direction and verifies `glp.content_sha256`.
+`dsfront --encoding 1214` keeps template control tokens special while plain-BPE-encoding
+same-spelled text in user input and tool results, and marks grounding tokens only in
+assistant fields.
+
+Launch the OEA twin on tails 31-34; `ANEDA_RANK_TAILS` is required:
+
+```
+sparkrun launch recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml \
+  -o env.ANEDA_RANK_TAILS=31,32,33,34
+```
+
+Expected healthy boot: `front.listen`, `glp.load` with spec 3, 30 directions, layers 1-30,
+alpha 1.0; OEA `event=moe.oea keep_top=4 prefer_top=12 min_rows=9` on every rank; `/v1/models`
+lists both 1214 names; `/health` 200; stock and steered answers differ in the same batch.
+The 1017 pair remains the shipped production arm until the 1214 arm passes the same benchmark
+gate and is stable; then it moves to `attic/ds4/`.
 
 ## External stack: spark-ds41f (survey, 2026-11-08)
 

@@ -523,14 +523,14 @@
       "name": "--listen",
       "kind": "front",
       "default": "127.0.0.1:18890",
-      "source": "src/frontend/src/main.rs:106",
+      "source": "src/frontend/src/main.rs:107",
       "scope": "lane"
     },
     {
       "name": "--engine-socket",
       "kind": "front",
       "default": "DEFAULT_SOCKET (/tmp/dsgb10-engine.sock)",
-      "source": "src/frontend/src/main.rs:166",
+      "source": "src/frontend/src/main.rs:167",
       "scope": "lane"
     },
     {
