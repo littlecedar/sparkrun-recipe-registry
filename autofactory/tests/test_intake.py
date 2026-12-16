@@ -11,6 +11,8 @@ from autofactory.db import FactoryDB
 from autofactory.intake import (
     INTAKE_ACTOR,
     PROMOTION_EVENT,
+    RETIREMENT_EVENT,
+    ROUTING_EVENT,
     IntakePolicy,
     run_intake,
 )
@@ -198,7 +200,9 @@ class RefusalTests(IntakeTestCase):
         self.assertEqual(report.promoted, [runtime.id])
         self.assertEqual(report.refused[model.id], "kind_not_selected")
 
-    def test_repin_cards_are_refused_by_source(self) -> None:
+    def test_a_discovery_card_of_a_kind_with_no_lane_is_retired(self) -> None:
+        # A re-pin card waits at intake_repin; one found at intake_new has no
+        # holding lane, so the pass closes it with the reason instead of refusing it.
         missing = self.candidate(
             "repin missing", kind=ItemKind.REPIN, recipe_path="recipes/x/gone.yaml"
         )
@@ -211,8 +215,60 @@ class RefusalTests(IntakeTestCase):
         report = self.run_pass(self.policy(per_tick=5))
 
         self.assertEqual(report.promoted, [])
-        self.assertEqual(report.refused[missing.id], "source_not_selected")
-        self.assertEqual(report.refused[present.id], "source_not_selected")
+        self.assertNotIn(missing.id, report.refused)
+        self.assertNotIn(present.id, report.refused)
+        self.assertEqual(sorted(report.retired), sorted([missing.id, present.id]))
+        for item_id in (missing.id, present.id):
+            stored = self.db.get_item(item_id)
+            self.assertEqual(stored.stage, Stage.RETIRED)
+            self.assertEqual(stored.status, ItemStatus.RETIRED)
+            self.assertEqual(stored.spec["intake"]["decision"], "retired")
+            self.assertEqual(stored.spec["intake"]["reason"], "kind_not_supported")
+            self.assertIn("has no holding lane", stored.spec["intake"]["detail"])
+        events = self.db.list_recent_events(event_type=RETIREMENT_EVENT)
+        self.assertEqual(sorted(event.entity_id for event in events), sorted([missing.id, present.id]))
+        self.assertEqual(events[0].payload["reason"], "kind_not_supported")
+
+    def test_a_maintenance_source_card_moves_to_support_backlog(self) -> None:
+        # A non-discovery source can never promote out of intake_new; its work is
+        # kept, so the card moves to the support backlog instead of being retired.
+        card = self.candidate("quant child", model_repo="org/child", source="maintenance")
+
+        report = self.run_pass(self.policy(per_tick=5))
+
+        self.assertEqual(report.promoted, [])
+        self.assertEqual(report.routed, [card.id])
+        self.assertEqual(report.retired, [])
+        self.assertNotIn(card.id, report.refused)
+        stored = self.db.get_item(card.id)
+        self.assertEqual(stored.track, Track.SUPPORT)
+        self.assertEqual(stored.stage, Stage.BACKLOG)
+        self.assertEqual(stored.status, ItemStatus.QUEUED)
+        self.assertEqual(stored.spec["intake"]["decision"], "routed")
+        self.assertEqual(stored.spec["intake"]["reason"], "source_not_selected")
+        self.assertEqual(stored.spec["intake"]["target_stage"], Stage.BACKLOG.value)
+        events = self.db.list_recent_events(event_type=ROUTING_EVENT)
+        self.assertEqual([event.entity_id for event in events], [card.id])
+        self.assertEqual(events[0].payload["reason"], "source_not_selected")
+        self.assertEqual(events[0].payload["to_stage"], Stage.BACKLOG.value)
+
+    def test_no_maintenance_source_card_is_left_at_intake_new(self) -> None:
+        cards = [
+            self.candidate(f"quant child {index}", model_repo=f"org/child-{index}",
+                           source="maintenance")
+            for index in range(3)
+        ]
+
+        self.run_pass(self.policy(per_tick=5))
+
+        left = [
+            item for item in self.db.list_items()
+            if item.stage is Stage.INTAKE_NEW and item.source.value != "discovery"
+        ]
+        self.assertEqual(left, [])
+        for card in cards:
+            stored = self.db.get_item(card.id)
+            self.assertEqual((stored.track, stored.stage), (Track.SUPPORT, Stage.BACKLOG))
 
     def test_node_capacity_refuses_a_shape_the_fleet_cannot_hold(self) -> None:
         too_big = self.candidate("six nodes", model_repo="org/big", node_cost=6)
@@ -271,9 +327,14 @@ class RefusalTests(IntakeTestCase):
 
         self.assertEqual(report.promoted, [])
         # Intake admits only model, runtime and combo discovery proposals, even
-        # when the config's kinds names maintenance.
-        self.assertEqual(report.refused[repair.id], "source_not_selected")
-        self.assertEqual(report.refused[support_card.id], "source_not_selected")
+        # when the config's kinds names maintenance: the rest retire with the reason.
+        self.assertEqual(sorted(report.retired), sorted([repair.id, support_card.id]))
+        self.assertNotIn(repair.id, report.refused)
+        self.assertNotIn(support_card.id, report.refused)
+        for item_id in (repair.id, support_card.id):
+            stored = self.db.get_item(item_id)
+            self.assertEqual(stored.stage, Stage.RETIRED)
+            self.assertEqual(stored.spec["intake"]["reason"], "kind_not_supported")
 
     def test_too_young_waits_for_min_age(self) -> None:
         item = self.candidate("fresh", model_repo="org/fresh")

@@ -11,6 +11,13 @@ Every decision is recorded on the item itself under ``spec.intake`` (actor
 ``scheduler:intake``) so the board can explain a queue, and each promotion also appends
 ``item.intake_promoted`` (the per-day budget counts those events).  A refusal is recorded
 only when the item's decision changes, so a stable wait costs no writes.
+
+Two refusals are not waits.  ``source_not_selected`` means the card came from a source
+that can never promote out of ``intake_new`` (only a discovery-sourced model, runtime or
+combo card has a lane): it is moved to the support backlog as kept work, with the move
+on the card and in ``item.intake_routed``.  ``kind_not_supported`` is a discovery card
+whose kind no holding lane consumes: it is retired with its reason on the card and in
+``item.intake_retired``; ``queue reassess`` reopens one an operator wants back.
 """
 
 from __future__ import annotations
@@ -45,6 +52,8 @@ LOGGER = logging.getLogger(__name__)
 INTAKE_ACTOR = "scheduler:intake"
 PROMOTION_EVENT = "item.intake_promoted"
 REFUSAL_EVENT = "item.intake_refused"
+RETIREMENT_EVENT = "item.intake_retired"
+ROUTING_EVENT = "item.intake_routed"
 HISTORY_DEPTH = 5
 DEFAULT_KINDS: tuple[str, ...] = (
     ItemKind.MODEL.value,
@@ -56,12 +65,12 @@ DEFAULT_KINDS: tuple[str, ...] = (
 DISCOVERY_KINDS = frozenset(DEFAULT_KINDS)
 TERMINAL_STATUSES = frozenset({ItemStatus.DONE, ItemStatus.RETIRED})
 
-# A discovery card has exactly one legal cross-track exit — production
-# ``fit_assessment`` (``CROSS_TRACK_TRANSITIONS``, enforced by
-# ``db.transition_item``); the fit turn re-confirms the license/size/node shape.
-# Support work has no discovery holding stage, so a maintenance card found there
-# is refused instead of moved across tracks.
+# A discovery card's legal cross-track exits (``CROSS_TRACK_TRANSITIONS``, enforced
+# by ``db.transition_item``): production ``fit_assessment`` for a promotable card
+# (the fit turn re-confirms the license/size/node shape), and the support backlog
+# for a non-discovery source whose work is kept rather than dropped.
 PROMOTION_TARGET: tuple[Track, Stage] = (Track.PRODUCTION, Stage.FIT_ASSESSMENT)
+SUPPORT_TARGET: tuple[Track, Stage] = (Track.SUPPORT, Stage.BACKLOG)
 
 
 @dataclass(frozen=True)
@@ -151,6 +160,10 @@ class IntakeReport:
     promoted: list[str] = field(default_factory=list)
     # Screening refusals: the card was logged, then deleted from the queue.
     screened_out: list[str] = field(default_factory=list)
+    # Non-discovery source: kept, moved to the support backlog.
+    routed: list[str] = field(default_factory=list)
+    # Discovery cards of a kind no holding lane consumes: closed with the reason.
+    retired: list[str] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
     counts: dict[str, int] = field(default_factory=dict)
     promoted_today: int = 0
@@ -162,6 +175,8 @@ class IntakeReport:
             "enabled": self.enabled,
             "promoted": list(self.promoted),
             "screened_out": list(self.screened_out),
+            "routed": list(self.routed),
+            "retired": list(self.retired),
             "refused": dict(self.counts),
             "promoted_today": self.promoted_today,
             "in_flight": self.in_flight,
@@ -237,7 +252,7 @@ def _blocked_reason(
     if item.source is not ItemSource.DISCOVERY:
         return "source_not_selected"
     if item.kind not in DISCOVERY_KINDS:
-        return "source_not_selected"
+        return "kind_not_supported"
     if not policy.selects(item.kind):
         return "kind_not_selected"
     spec = _spec(item)
@@ -394,6 +409,97 @@ def _write_decision(
     return True
 
 
+def _route_to_support(db: "FactoryDB", item: Item, *, detail: str) -> bool:
+    """Keep a non-discovery source's work: move it to the support backlog."""
+    intake = _intake_entry(item)
+    now = utc_now_iso()
+    history = list(intake.get("history") or [])
+    history.append({"at": now, "decision": "routed", "reason": "source_not_selected"})
+    intake.update(
+        {
+            "decision": "routed",
+            "reason": "source_not_selected",
+            "detail": detail,
+            "at": now,
+            "actor": INTAKE_ACTOR,
+            "target_stage": SUPPORT_TARGET[1].value,
+            "history": history[-HISTORY_DEPTH:],
+        }
+    )
+    spec = _spec(item)
+    spec["intake"] = intake
+    try:
+        db.transition_item(
+            item.id,
+            to_track=SUPPORT_TARGET[0],
+            to_stage=SUPPORT_TARGET[1],
+            to_status=ItemStatus.QUEUED,
+            expected_version=item.version,
+            updates={"spec": spec},
+            actor=INTAKE_ACTOR,
+            reason=detail[:200],
+            allow_pending_gates=True,
+        )
+    except Exception:  # noqa: BLE001 - a gate or CAS race routes on a later pass
+        return False
+    db.append_event(
+        "item",
+        item.id,
+        ROUTING_EVENT,
+        actor=INTAKE_ACTOR,
+        payload={
+            "reason": "source_not_selected",
+            "detail": detail,
+            "from_stage": item.stage.value,
+            "to_track": SUPPORT_TARGET[0].value,
+            "to_stage": SUPPORT_TARGET[1].value,
+        },
+    )
+    return True
+
+
+def _retire(db: "FactoryDB", item: Item, *, reason: str, detail: str) -> bool:
+    """Close a card no pass can promote, with the reason on the card and in an event."""
+    intake = _intake_entry(item)
+    now = utc_now_iso()
+    history = list(intake.get("history") or [])
+    history.append({"at": now, "decision": "retired", "reason": reason})
+    intake.update(
+        {
+            "decision": "retired",
+            "reason": reason,
+            "detail": detail,
+            "at": now,
+            "actor": INTAKE_ACTOR,
+            "target_stage": "",
+            "history": history[-HISTORY_DEPTH:],
+        }
+    )
+    spec = _spec(item)
+    spec["intake"] = intake
+    try:
+        db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_version=item.version,
+            updates={"spec": spec},
+            actor=INTAKE_ACTOR,
+            reason=detail[:200],
+            allow_pending_gates=True,
+        )
+    except Exception:  # noqa: BLE001 - a gate or CAS race retires on a later pass
+        return False
+    db.append_event(
+        "item",
+        item.id,
+        RETIREMENT_EVENT,
+        actor=INTAKE_ACTOR,
+        payload={"reason": reason, "detail": detail, "stage": item.stage.value},
+    )
+    return True
+
+
 def _promote(db: "FactoryDB", item: Item, target_track: Track, target_stage: Stage) -> bool:
     spec = _spec(item)
     intake = _intake_entry(item)
@@ -452,7 +558,9 @@ def run_intake(
 
     Only cards waiting at exactly ``stage`` are read; the re-pin queue has its own
     pass. Screening runs after every cheap check and only with headroom: it scans
-    the tree once per pass, and a refusal is terminal (logged, then deleted).
+    the tree once per pass, and a refusal is terminal (logged, then deleted). A card
+    whose source can never promote here moves to the support backlog; a discovery
+    card of a kind with no holding lane is retired, never refused forever.
     """
     if not policy.enabled:
         return IntakeReport(enabled=False)
@@ -512,6 +620,29 @@ def run_intake(
             repo_dir=repo_dir,
             gated=gated,
         )
+        if reason == "source_not_selected":
+            # A non-discovery source can never promote out of this holding stage;
+            # its work is kept, so the card moves to the support backlog.
+            detail = (
+                f"a {item.source.value}-source {item.kind.value} card cannot promote out "
+                f"of {item.stage.value}: only a discovery-sourced model, runtime or combo "
+                f"card has a lane; kept as support/backlog work"
+            )
+            if _route_to_support(db, item, detail=detail):
+                report.routed.append(item.id)
+                LOGGER.info("intake: routed %s to support/backlog", item.id)
+            continue
+        if reason == "kind_not_supported":
+            # A discovery card of a kind no holding lane consumes has no lane at all.
+            detail = (
+                f"a discovery-source {item.kind.value} card has no holding lane: only a "
+                "model, runtime or combo card can promote out of intake_new; `queue "
+                "reassess` reopens it"
+            )
+            if _retire(db, item, reason=reason, detail=detail):
+                report.retired.append(item.id)
+                LOGGER.info("intake: retired %s (%s)", item.id, detail)
+            continue
         if not reason and headroom <= 0:
             reason = _cap_reason(policy, report)
         key = subject_key(item)

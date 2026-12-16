@@ -2,9 +2,12 @@
 
 The census is deterministic (``tools/recipe-updates.py``): it measures pins, quant
 children, upstream ids, recipe lint and receipt ages. The agent turn only ranks the
-top findings and may decline one with a reason. Every finding lands as a Discovery
-card, so the existing promote/reject flow is unchanged; nothing here edits a recipe
-or boots a node.
+top findings and may decline one with a reason. Only a finding a lane consumes lands
+as a queued card: a triggered pin lands a re-pin card at ``intake_repin``, and every
+other finding lands already retired with its verdict on the card (``no_lane``, or
+``needs_agent`` for a pin no dispatcher resolves) — the key still counts as open, so
+the census never re-reviews it, and nothing queues where no pass would promote it.
+Nothing here edits a recipe or boots a node.
 """
 
 from __future__ import annotations
@@ -25,12 +28,23 @@ from autofactory.models import (
     ItemKind,
     ItemSource,
     ItemStatus,
+    Stage,
     Track,
     holding_stage_for,
+    utc_now_iso,
 )
 from autofactory.omp_runner import OmpRunner
 
 TOP_FINDINGS = 15
+# Why a finding is retired at ingest instead of carded: nothing consumes it.
+NO_LANE_AT_INGEST = (
+    "the updates ingest files re-pin work only and no lane consumes this finding, "
+    "so it retires with its evidence instead of queueing where nothing promotes it"
+)
+NO_PIN_AT_INGEST = (
+    "the finding carries no resolved old -> new pin and no dispatcher resolves one, "
+    "so the card retires with its evidence"
+)
 #: update_kind -> card kind. `route` is reserved for a runtime finding.
 CARD_KIND = {
     "pin": ItemKind.REPIN,
@@ -48,6 +62,7 @@ _TOOL_MODULES: dict[str, Any] = {}
 @dataclass(frozen=True)
 class LandResult:
     landed: tuple[str, ...] = ()
+    retired: tuple[str, ...] = ()
     skipped: tuple[dict[str, str], ...] = ()
 
     def skip_reasons(self) -> dict[str, int]:
@@ -62,6 +77,7 @@ class UpdatesSweepResult:
     ok: bool
     findings: int = 0
     landed: int = 0
+    retired: int = 0
     skipped: int = 0
     suppressed: int = 0
     unreviewed: int = 0
@@ -76,7 +92,8 @@ class UpdatesSweepResult:
     def detail(self) -> str:
         """The task row's ``last_detail``: every count the operator needs."""
         parts = [f"findings {self.findings}", f"landed {self.landed}",
-                 f"skipped {self.skipped}", f"suppressed {self.suppressed}",
+                 f"retired {self.retired}", f"skipped {self.skipped}",
+                 f"suppressed {self.suppressed}",
                  f"unreviewed {self.unreviewed}", f"cost ${self.cost_usd:.2f}"]
         if self.agent_error:
             parts.append(f"agent {self.agent_error}")
@@ -126,10 +143,13 @@ def collect_attic_models(repo_dir: Path) -> dict[str, set[str]]:
 
 
 def open_update_keys(db: FactoryDB) -> set[str]:
-    """Every key an item carries, terminal or not, so a measured pin never re-lands.
+    """Every key a live item carries, so a measured pin never re-lands.
 
-    One exception: a re-pin retired with ``missing_security_evidence`` is an
-    evidence outage, not a measurement, so the next census may retry that pin.
+    Two exceptions, both cases where the key must not block a later run: a re-pin
+    retired with ``missing_security_evidence`` is an evidence outage rather than a
+    measurement, so the next census may retry that pin; and a card born retired at
+    ingest (``spec.updates.verdict``) is the finding's only record, so its key stays
+    closed instead of re-landing the same finding every sweep.
     """
     retryable = {
         gate.item_id
@@ -143,13 +163,19 @@ def open_update_keys(db: FactoryDB) -> set[str]:
     }
     keys: set[str] = set()
     for item in db.list_items(include_dismissed=True):
-        if item.status.value in TERMINAL_STATUSES and item.id not in retryable:
-            continue
         spec = getattr(item, "spec", None) or {}
         updates = spec.get("updates") if isinstance(spec, dict) else None
         key = str((updates or {}).get("key") or "").strip() if isinstance(updates, dict) else ""
-        if key:
-            keys.add(key)
+        if not key:
+            continue
+        born_retired = isinstance(updates, dict) and isinstance(updates.get("verdict"), dict)
+        if (
+            item.status.value in TERMINAL_STATUSES
+            and item.id not in retryable
+            and not born_retired
+        ):
+            continue
+        keys.add(key)
     return keys
 
 
@@ -242,6 +268,7 @@ def land_findings(
     tracked.update(str(item.model_repo or "").lower()
                    for item in db.list_items(include_dismissed=True) if item.model_repo)
     landed: list[str] = []
+    retired: list[str] = []
     skipped: list[dict[str, str]] = []
     seen: set[str] = set()
     for finding in findings:
@@ -268,7 +295,7 @@ def land_findings(
                                else "recommend" if rec else "unreviewed"),
             "decline_reason": str(rec.get("decline_reason") or ""),
             "evidence": [finding["evidence"]],
-            "proposed_change": rec.get("proposed_change") or finding["proposed_change"],
+            "proposed_change": rec.get("proposed_change") or finding.get("proposed_change") or {},
             "expected_delta": _expected_delta(receipts, finding["recipe_path"]),
             "report_run_id": report_run_id,
             "deterministic": finding,
@@ -285,10 +312,9 @@ def land_findings(
             if isinstance(security, dict) and security.get("cves")
             else None
         )
-        # A re-pin card states, at creation, whether the factory can apply its
-        # pin by itself. A card without a resolved old → new pin needs an agent
-        # (or the operator) to resolve it; saying so here keeps that cost out of
-        # the ship gate, where it would only ever read as a refusal.
+        # A re-pin card needs a resolved old -> new pin to be executable, and no
+        # dispatcher in this build resolves one; a card without it retires at once
+        # with that verdict instead of queueing for a turn that never runs.
         proposed = spec_updates.get("proposed_change")
         pin = (
             {
@@ -309,14 +335,25 @@ def land_findings(
                 "why": "the census finding carries no resolved old -> new pin",
             }
         )
-        if CARD_KIND.get(update_kind) is ItemKind.REPIN:
+        kind = CARD_KIND.get(update_kind, ItemKind.MAINTENANCE)
+        verdict: dict[str, str] | None = None
+        if kind is ItemKind.REPIN:
             trigger = _repin_trigger(finding, pin)
             if trigger is None:
                 skipped.append({"key": key, "reason": "no trigger"})
                 continue
             spec_repin["trigger"] = trigger
+            if pin is None:
+                verdict = {"code": "needs_agent", "reason": NO_PIN_AT_INGEST}
+        else:
+            verdict = {"code": "no_lane", "reason": f"{update_kind}: {NO_LANE_AT_INGEST}"}
+        if verdict is not None:
+            # A card no lane consumes is born retired, with the verdict on it: the
+            # key stays open (so the census never re-reviews it) and the evidence
+            # stays readable instead of queueing forever where nothing promotes it.
+            spec_updates["verdict"] = {**verdict, "at": utc_now_iso(), "by": actor}
         card = db.create_item(
-            kind=CARD_KIND.get(update_kind, ItemKind.MAINTENANCE),
+            kind=kind,
             title=(f"{finding['check']}: {finding['recipe_path']} — "
                    f"{finding.get('reason') or update_kind}")[:200],
             model_repo=model_repo,
@@ -324,8 +361,8 @@ def land_findings(
             priority_tier=30 if declined else 10,
             estimate_h=ESTIMATE_H.get(severity, 2.0),
             track=Track.DISCOVERY,
-            stage=holding_stage_for(CARD_KIND.get(update_kind, ItemKind.MAINTENANCE)),
-            status=ItemStatus.QUEUED,
+            stage=Stage.RETIRED if verdict else holding_stage_for(kind),
+            status=ItemStatus.RETIRED if verdict else ItemStatus.QUEUED,
             source=ItemSource.MAINTENANCE,
             spec={
                 "source": "updates",
@@ -336,7 +373,9 @@ def land_findings(
             actor=actor,
         )
         landed.append(card.id)
-    return LandResult(landed=tuple(landed), skipped=tuple(skipped))
+        if verdict:
+            retired.append(card.id)
+    return LandResult(landed=tuple(landed), retired=tuple(retired), skipped=tuple(skipped))
 
 
 def run_updates_sweep(
@@ -383,7 +422,8 @@ def run_updates_sweep(
     if not findings or not agent or omp is None:
         land = land_findings(db, findings, report_run_id=run_id, repo_dir=repo)
         return UpdatesSweepResult(
-            ok=True, landed=len(land.landed), skipped=len(land.skipped),
+            ok=True, landed=len(land.landed), retired=len(land.retired),
+            skipped=len(land.skipped),
             unreviewed=len(findings), **result,
         )
 
@@ -417,7 +457,8 @@ def run_updates_sweep(
     land = land_findings(db, findings, recommendations=recos, report_run_id=run_id,
                          repo_dir=repo)
     return UpdatesSweepResult(
-        ok=True, landed=len(land.landed), skipped=len(land.skipped),
+        ok=True, landed=len(land.landed), retired=len(land.retired),
+        skipped=len(land.skipped),
         unreviewed=sum(1 for f in findings if f["finding_id"] not in recos),
         cost_usd=res.cost_usd, transcript_path=res.transcript_path,
         agent_error=agent_error, warnings=tuple(warnings), **result,

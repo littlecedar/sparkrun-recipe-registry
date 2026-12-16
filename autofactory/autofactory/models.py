@@ -504,11 +504,14 @@ TRACK_TRANSITIONS: dict[Track, dict[Stage, frozenset[Stage]]] = {
 }
 
 # The only moves that change an item's track: a holding-stage promotion lands on
-# production ``fit_assessment``. Every other cross-track move is refused.
+# production ``fit_assessment``, and a non-discovery source that can never promote
+# out of ``intake_new`` moves to the support backlog as kept work. Every other
+# cross-track move is refused.
 CROSS_TRACK_TRANSITIONS: frozenset[tuple[Track, Stage, Track, Stage]] = frozenset(
     {
         (Track.DISCOVERY, Stage.INTAKE_NEW, Track.PRODUCTION, Stage.FIT_ASSESSMENT),
         (Track.DISCOVERY, Stage.INTAKE_REPIN, Track.PRODUCTION, Stage.FIT_ASSESSMENT),
+        (Track.DISCOVERY, Stage.INTAKE_NEW, Track.SUPPORT, Stage.BACKLOG),
     }
 )
 
