@@ -3483,6 +3483,8 @@ so it is neither the peak of 3 nor the served total of 2. The next tick's
 
 ## deepseek-v4.1-flash-1214-aneda-tp4-1m
 
+Measured comparison against the 1017 pair: [`comparison-1017-1214.md`](comparison-1017-1214.md).
+
 The DeepSeek-V4.1-Flash-1214 suite in the `ds4` lane, via Aneda. The checkpoint is
 `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522`
 (MIT, ungated): the 1017 config and tensor map with a 399-line `encoding.py` delta.
