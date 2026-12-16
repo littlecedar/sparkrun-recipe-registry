@@ -12,7 +12,7 @@ cluster_config:
   remote_cache_dir: /mnt/beegfs/huggingface
 # Built from Dockerfile.aneda-ds41f at the Aneda fork's pinned tip; the tool
 # tools/upgrade-picom.sh rewrites this digest, do not hand-edit.
-container: ghcr.io/littlecedar/aneda@sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6
+container: ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd
 distribution_config:
   models:
     entries:
