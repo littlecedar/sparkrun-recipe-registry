@@ -3308,7 +3308,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-sglang:tensorfold-glm53-0.6.0-ddfad35@sha256:dea761150d491f2fb3560ef6d2960698f87ebfbc5d473e2e9e11d5d47796e079",
+   "container": "ghcr.io/littlecedar/littlecedar-sglang:tensorfold-glm53-0.6.0-ddfad35@sha256:366c2d4e0d0a066f909650c4aa8df49c4a467b47a082a3cd177bef59d2b7f076",
    "draft_model": "",
    "eval_only": false,
    "family": "glm-5.3-3.0bpw",
@@ -8741,6 +8741,6 @@
    "tags": []
   }
  ],
- "source_commit": "1c38d3b84e07d223f5365ccccb6a7d100d8c1cf2",
+ "source_commit": "b29341fa043595f2973fc5b84c7d931a813da3d4",
  "version": 1
 }
