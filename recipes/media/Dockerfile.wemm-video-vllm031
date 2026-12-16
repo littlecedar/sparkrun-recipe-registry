@@ -40,7 +40,7 @@
 # rebuilt, which would ship the crashing manifest again.
 #   docker buildx build --platform linux/arm64 \
 #     -f recipes/media/Dockerfile.wemm-video-vllm031 \
-#     -t ghcr.io/littlecedar/dgx-spark-vllm-wemm-video:0.31.0-sm121-tf5130 --push .
+#     -t ghcr.io/littlecedar/littlecedar-vllm:wemm-video-0.31.0-sm121-tf5130 --push .
 # The printed manifest digest is what the recipe's `container:` line pins.
 #
 # The build gate proves the overlay applied, both WeMM architectures are

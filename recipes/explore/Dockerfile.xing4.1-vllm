@@ -24,7 +24,7 @@
 # on any arm64 host:
 #   docker buildx build --platform linux/arm64 \
 #     -f recipes/explore/Dockerfile.xing4.1-vllm \
-#     -t ghcr.io/littlecedar/dgx-spark-vllm-xing4.1:0.33.0-xing41 --push .
+#     -t ghcr.io/littlecedar/littlecedar-vllm:xing4.1-0.33.0-xing41 --push .
 # The manifest digest the build prints is what the recipe's `container:` line
 # pins before the verification boot.
 #

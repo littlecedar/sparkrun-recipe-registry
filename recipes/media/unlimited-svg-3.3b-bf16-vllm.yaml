@@ -40,7 +40,7 @@
 # ===========================================================================
 model: baidu/Unlimited-SVG
 model_revision: b639846504cd82058351bd2db65da17c4a848b6c
-container: ghcr.io/littlecedar/dgx-spark-vllm-unlimited-svg:0.33.0-ocr2048@sha256:bb5f0a8335b8ec4bb65b80a4db648cb0d71f5946d65f98f0fcabfe92c033444c
+container: ghcr.io/littlecedar/littlecedar-vllm:unlimited-svg-0.33.0-ocr2048@sha256:bb5f0a8335b8ec4bb65b80a4db648cb0d71f5946d65f98f0fcabfe92c033444c
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
