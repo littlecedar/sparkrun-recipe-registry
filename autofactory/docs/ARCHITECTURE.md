@@ -751,18 +751,20 @@ while exit 1 (findings) proceeds, so a partial census is never claimed as clean 
 one is not a failure. Findings are deduped by `sha1(check_class|recipe_path|observed_identity)`
 and landed as `source=maintenance` cards carrying `spec.updates` (key, update kind, severity,
 recommendation/decline reason, evidence, proposed change, expected delta, run id, the
-deterministic finding). Only a finding a lane consumes lands queued: a triggered pin with a
-resolved old -> new diff lands at `stage=intake_repin`, where the re-pin pass promotes it.
-Every other finding lands already `stage=retired, status=retired` with
-`spec.updates.verdict = {code, reason, at, by}` (`no_lane` for a quant, lint or route
-finding; `needs_agent` for a pin with no resolved diff, since no dispatcher resolves one),
-and its key stays closed for dedupe so the next census never re-cards it. Landing skips a
-key an open item or a retired-at-ingest card already carries, an arm whose filename is in
-`attic/`, a recipe that already carries the observed pin (a peer repin between report and
-landing) and a quant child the tree or an item already tracks. The top fifteen findings go to one `updates` stage turn ($0.50/600 s,
+deterministic finding). A triggered pin with a resolved old -> new diff lands queued at
+`stage=intake_repin`, where the re-pin pass promotes it. A maintenance-source finding
+(quant, lint or route) maintains a shipped card's health and is kept work: it lands
+queued at `support/backlog` with `spec.updates.routed = {to_track, to_stage, reason, at,
+by}` for the support dispatcher. A pin finding with no resolved diff has no dispatcher
+to resolve it, so it lands already `stage=retired, status=retired` with
+`spec.updates.verdict = {code: needs_agent, reason, at, by}` and its key stays closed for
+dedupe so the next census never re-cards it. Landing skips a key an open item or a
+retired-at-ingest card already carries, an arm whose filename is in `attic/`, a recipe
+that already carries the observed pin (a peer repin between report and landing) and a
+quant child the tree or an item already tracks. The top fifteen findings go to one `updates` stage turn ($0.50/600 s,
 `read` + `web_search`, at most ten nominated fetches); a failed turn lands every finding
 unreviewed with the error on the task row, never dropped. `last_detail` carries `findings`,
-`landed`, `retired`, `skipped`, `suppressed`, `unreviewed` and the agent cost.
+`landed`, `routed`, `retired`, `skipped`, `suppressed`, `unreviewed` and the agent cost.
 
 #### Spend budget (`spend.py`)
 
