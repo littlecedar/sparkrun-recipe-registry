@@ -3,21 +3,21 @@
 Serving recipes for **Ornith 1.5**, the self-improving agentic-coding model family from the
 [Ornith Team](https://ornith.ai/ornith_1_5.html), on NVIDIA DGX Spark (GB10, SM121, 128 GB
 unified LPDDR5X per node, 200 GbE ConnectX-7 RoCE). This directory is the `ornith` lane; it
-ships **three** recipes, one per model scale:
+ships **four** recipes, one per model scale:
 
 | Recipe                                            | Scale | Runtime | Nodes (TP) | C1 t/s |  Size |  Mem | Flags  | Model Cards                                                                                 |
 |:--------------------------------------------------|:------|:--------|:-----------|-------:|------:|-----:|:-------|:--------------------------------------------------------------------------------------------|
 | `littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm.yaml` | 397B | vLLM | 4 (TP=4) |  41.86 | 235GB | 0.80 | 🌲👀🧠🦾🔧     | [Model][model-397b-graft]                                                                   |
 | `ornith-1.5-35b-a3b-nvfp4-dflash2-sglang.yaml`    | 35B-A3B | SGLang | 1 (TP=1) |    100 |  45GB | 0.85 | ✨🚀🌲👀🧠🦾🔧 | [Model][model-35b] · [Draft][draft-dflash2]                                                 |
-| `zz-ornith-1.5-122b-nvfp4-dflash2-sglang.yaml`       | 122B-A9B | SGLang | 1 (TP=1) |   —   |  75GB | 0.80 | 🚀🧠🦾🔧       | [drafter](https://huggingface.co/incoai/Ornith-1.5-122B-DFlash2) |
+| `ornith-1.5-122b-nvfp4-mtp-vllm.yaml`             | 122B-A9B | vLLM | 1 (TP=1) |  37.4 | 77.6GB | 0.85 | ✨🐢👀🧠🦾🔧     | [Model][model-122b]                                                                         |
 | `ornith-1.5-9b-nvfp4-dflash-sglang.yaml`          | 9B | SGLang | 1 (TP=1) |     55 |  11GB | 0.85 | ✨🚀🤏👀🧠🦾🔧     | [Model][model-9b] · [Draft][draft-9b]                                                       |
 
 `C1 t/s` is single-stream decode as recorded in the parent [`README.md`](../../README.md);
 `Size` is the per-node footprint the registry records and `Mem` is the recipe's
 `gpu_memory_utilization`. Flags are defined in [Recipe Flags](../../README.md#recipe-flags). A dash is
-an **unmeasured** arm, not a zero. All three recipes are `sparkrun recipe validate`-clean.
+an **unmeasured** arm, not a zero. Every shipped recipe is `sparkrun recipe validate`-clean.
 
-A **fourth** arm, [`ornith-1.5-35b-a3b-nvfp4-yarn-1m-sglang`](#the-yarn-1m-arm), serves the same 35B
+A **fifth** arm, [`ornith-1.5-35b-a3b-nvfp4-yarn-1m-sglang`](#the-yarn-1m-arm), serves the same 35B
 checkpoint at the model card's **YaRN long-context route** (~1M-token window, no draft). It **boots**
 and serves (`max_model_len` 1,000,000, KV pool 1,202,898 tokens), and its pre-registered needle gate is
 **5 of 6 rungs PASS — through 768k and at 1M depths 10 % and 50 %; the 1M depth-90 % rung failed twice
@@ -27,11 +27,11 @@ depth 90 failure caps the documented depth, not the arm. The gate table, the mem
 what the two crashes do and do not establish are in its own section below.
 
 Ornith 1.5 is a **reasoning model** — assistant turns open with a ` thinking … </think>` block and
-tool calls are Qwen-style XML — so all three recipes wire the `qwen3` reasoning parser and a Qwen
+tool calls are Qwen-style XML — so all shipped recipes wire the `qwen3` reasoning parser and a Qwen
 tool-call parser (`qwen3_coder` on SGLang, `qwen3_xml` on vLLM), surfacing the chain-of-thought as
 `reasoning_content` and tool calls as OpenAI `tool_calls`. Recommended sampling (model card):
 `temperature=0.6`, `top_p=0.95`, `top_k=20` for general use, `temperature=1.0` to reproduce the
-reported benchmark numbers. The three shipped recipes serve the 262,144-token native context as-is;
+reported benchmark numbers. The shipped recipes serve the 262,144-token native context as-is;
 the card's YaRN long-context override is served **only** by the ≤768k-capped 1M arm (see
 [Lane caveats](#lane-caveats)).
 
@@ -40,17 +40,18 @@ archived arms live in [`../../attic/ornith/`](../../attic/ornith/) — see [Atti
 
 **Instrumented numbers are not comparable with uninstrumented ones:** a metrics-enabled boot may be
 compared only with another instrumented boot of the identical recipe, never with a pre-2026-11-08
-baseline — see [benchmarking/README.md §Instrumentation and comparability](../benchmarking/README.md#instrumentation-and-comparability).
+baseline — see [benchmarking/README.md §Instrumentation and comparability](../../benchmarking/README.md#instrumentation-and-comparability).
 
 ## Contents
 
   - [littlecedar-ornith-1.5-397b-nvfp4-mtp-graft-vllm](#littlecedar-ornith-15-397b-nvfp4-mtp-graft-vllm)
   - [ornith-1.5-35b-a3b-nvfp4-dflash2-sglang](#ornith-15-35b-a3b-nvfp4-dflash2-sglang)
   - [ornith-1.5-9b-nvfp4-dflash-sglang](#ornith-15-9b-nvfp4-dflash-sglang)
+  - [ornith-1.5-122b-nvfp4-mtp-vllm](#ornith-15-122b-nvfp4-mtp-vllm)
 - [The YaRN 1M arm](#the-yarn-1m-arm)
 - [Engine bump to SGLang 0.5.21 (executed 2026-10-21 — all three arms validated)](#engine-bump-to-sglang-0521-executed-2026-10-21--all-three-arms-validated)
 - [Engine bump to SGLang 0.5.22 (executed 2026-10-22 — all three arms validated)](#engine-bump-to-sglang-0522-executed-2026-10-22--all-three-arms-validated)
-- [The 122B one-node probe (measured, not shipped)](#the-122b-one-node-probe-measured-not-shipped)
+- [The 122B one-node arms (one shipped, the rest retired)](#the-122b-one-node-arms-one-shipped-the-rest-retired)
 - [122B quantisations and finetunes — drafter compatibility survey (2026-11-03)](#122b-quantisations-and-finetunes--drafter-compatibility-survey-2026-11-03)
 - [DFlash2 draft-token sweep — matched-window result (2026-11-03)](#dflash2-draft-token-sweep--matched-window-result-2026-11-03)
 - [Lane caveats](#lane-caveats)
@@ -280,6 +281,40 @@ safe to spell: the checkpoint's `hf_quant_config` ships `kv_cache_quant_algo: FP
 the checkpoint agree (an `auto` resolves silently). `moe_runner_backend` is meaningless here (dense
 MLP, no experts), and the `mamba_*` trio would apply (the checkpoint *is* a hybrid GDN model) but is
 deliberately left to engine defaults.
+
+### ornith-1.5-122b-nvfp4-mtp-vllm
+
+| | |
+|---|---|
+| recipe | `ornith-1.5-122b-nvfp4-mtp-vllm.yaml` |
+| runtime / container | vLLM — `ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98` (digest-pinned) |
+| model | [ornith-ai/Ornith-1.5-122B-NVFP4] — vendor modelopt NVFP4 export of the 122B-A9B MoE (77.6 GB of shards, `qwen3_5_moe`, 48 layers, 256 experts top-8, 36 GDN + 12 full-attention, 262,144 window); `model_revision: f049036f794622db10bb69855bf9819207334626` |
+| spec decode | MTP — the checkpoint's own unquantized head (`ignore: ["mtp*"]`), `{"method":"mtp","num_speculative_tokens":3}` as a declared default consumed by `{speculative_config}` |
+| nodes / TP | 1 node, `tensor_parallel: 1` |
+| size / mem | 77.6 GB of weights at `gpu_memory_utilization: 0.85`; `max_model_len: 262144`; `max_num_seqs: 32`; `max_num_batched_tokens: 8192`; `kv_cache_dtype: fp8`; `moe_backend: marlin`; `attention_backend: flashinfer` |
+| flags | ✨🐢👀🧠🦾🔧 |
+| decode C1 | **38.8 t/s** paired (2026-10-25, control 26.9); **37.40 ± 2.29 t/s** re-measure (2026-11-03), accept len 2.43–2.60 |
+| decode C2 · C5 · C10 | **51.05 · 70.86 · 83.05 t/s** @ d0, pp2048/tg128, n=5 (2026-11-03; paired 48.9 · 71.8 · 81.2 on 2026-10-25) |
+| quality | house **36/37** @4096 thinking-on (easy 18/19, one miss against the plain arm's 37/37); standard suite **97/100** (TEB 2.6.0, 15 scenarios), deployability 81, responsiveness 45 |
+| license | MIT |
+
+**Capability arm, not an easy-traffic replacement.** The arm fails the single-node easy-traffic gate
+(C1 ≥ 69.28, C10 ≥ 116.27 t/s) on both speed bars even with MTP engaged, so it does not replace a
+TP=4 quartet. It is the best measured 122B decoder: at 37.7 C1 the SGLang DFlash2 arm tied it but
+fell to C2 55.3 / C5 54.2 / C10 48.9, and the DFlash2 route failed its own C1 ≥ 45 promotion bar;
+plain vLLM reads 27.11 / 73.91 at C1/C10 and the SGLang no-drafter baseline 28.95 / 48.97. The other
+four 122B arms are retired to [`attic/ornith/`](../../attic/ornith/) (2026-12-16).
+
+**The speculative config is a declared default, not inline JSON.** `defaults.speculative_config`
+holds the JSON and `command:` renders `--speculative-config '{speculative_config}'`; a bare
+`-o speculative_config=…` is consumed nowhere by an explicit command template, and the single quotes
+keep the JSON intact. The MTP head is in the target checkpoint, so there is no second draft repo to
+distribute.
+
+**Boot health.** Booted ready under the pinned nightly on 2026-12-02 (933 s, MTP config active; see
+`mad-science/PIN-CVE-C-VLLM-MAINTENANCE-20261206.md`). Receipts:
+`~/benchmarks/tplt4-20261024/ornith122b/` (paired 2026-10-25 ladder and house) and
+`~/benchmarks/tp12-20261103/zz-ornith-1.5-122b-nvfp4-mtp-vllm/` (campaign re-measure).
 
 ## The YaRN 1M arm
 
@@ -610,11 +645,16 @@ meaning.
 **Cost.** Six sequential arms on one node, ~2 h wall: three boots (~4 min each) + the 35B suite
 (~11 min needle) + two 35B ladders + three sub-2-minute house batteries on the small arms.
 
-## The 122B one-node probe (measured, not shipped)
+## The 122B one-node arms (one shipped, the rest retired)
 
-Two **draft** arms, [`zz-ornith-1.5-122b-nvfp4-vllm.yaml`](zz-ornith-1.5-122b-nvfp4-vllm.yaml) and
+The shipped 122B arm is [`ornith-1.5-122b-nvfp4-mtp-vllm.yaml`](ornith-1.5-122b-nvfp4-mtp-vllm.yaml)
+(above). The earlier probes — plain vLLM, SGLang no-drafter, SGLang DFlash2 and the GGUF tier — are
+retired to [`attic/ornith/`](../../attic/ornith/) (2026-12-16); this section keeps their measurements
+as provenance.
+
+The first two **draft** arms, [`zz-ornith-1.5-122b-nvfp4-vllm.yaml`](../../attic/ornith/zz-ornith-1.5-122b-nvfp4-vllm.yaml) and
 [`zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml`](../../attic/ornith/zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml), answer a
-question the three shipped recipes cannot: can **one** DGX Spark absorb *simple* DeepSeek-V4.1-Flash
+question the recipes shipped at the time could not: can **one** DGX Spark absorb *simple* DeepSeek-V4.1-Flash
 traffic with the 125.09B / **8.85B-active** MoE? The owner's easy-traffic gate is one boot that clears
 **C1 ≥ 69.28**, **C10 ≥ 116.27 t/s** (both from the TP=4 DSv4 baseline, `bench_21011c740763`),
 non-decreasing C5→C10, ≥ 10 streams, and house **≥ 36/37 at `--max-tokens 4096` thinking-on.
@@ -665,7 +705,7 @@ attention KV and the 8.93× figure is the engine's own estimate, not a slot coun
 **Cell 4 — MTP spec decode, the completion cell (tplt4, 2026-10-25, `.35`).** The NVFP4 export keeps
 the checkpoint's own MTP head unquantised (`ignore: ["mtp*"]`, vLLM `Qwen3_5MoeMTP`), so the
 pre-registered spec-decode cell could run without a second model:
-[`zz-ornith-1.5-122b-nvfp4-mtp-vllm.yaml`](zz-ornith-1.5-122b-nvfp4-mtp-vllm.yaml)
+[`ornith-1.5-122b-nvfp4-mtp-vllm.yaml`](ornith-1.5-122b-nvfp4-mtp-vllm.yaml)
 (`--speculative-config '{"method":"mtp","num_speculative_tokens":3}'`). Paired, same window,
 same node (n=5, `--fresh`):
 
@@ -705,7 +745,7 @@ inter-boot band, so against the 2026-10-30 no-drafter control (C1 26.84) the dra
   describe extending the native 262,144-token window with **YaRN RoPE scaling** (factor 4.0 →
   roughly 1M tokens) via `config.json` or a launch-time override (`--hf-overrides` on vLLM,
   `--json-model-override-args` on SGLang, each gated by the engine's "allow longer context" env
-  var). The three native-window recipes serve 262,144 as-is; [the 1M arm](#the-yarn-1m-arm) is the
+  var). The native-window recipes serve 262,144 as-is; [the 1M arm](#the-yarn-1m-arm) is the
   only recipe that turns it on. It is **booted and measured** (2026-10-18) and **ships for ≤768k
   workloads, with 1M supported to depth 50 %** — every rung through 768k passes 3/3, 1M passes at
   depths 10 % and 50 %, and **1M depth 90 % failed twice** with the serve process exiting mid-prefill,
@@ -740,11 +780,17 @@ arms. Cite it rather than this README for anything historical.
 | [`zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-nospec-noparsers-sglang.yaml`](../../attic/ornith/zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-nospec-noparsers-sglang.yaml) | Archived arm (retired 2026-11-22) — probe B: **token salad 4/4** on `/v1/chat/completions` with no parsers. Receipt `~/benchmarks/campaign-20261122/ornith-122b-nospec-noparsers-boot/run.md`. |
 | [`zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml`](../../attic/ornith/zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml) | Archived arm (retired 2026-12-15 under the 20 TB pool cap, frozen ranked list `retire-949b4908.json`) — the AWQ INT4 quant-family control, ranked #1 (score 70.3, 85.4 GB); boot FAILED on the `384 vs 32` loader mismatch (see the survey tables above). |
 | [`zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml`](../../attic/ornith/zz-ornith-1.5-122b-ud-q3k-xl-llamacpp.yaml) | Archived arm (retired 2026-12-15 under the 20 TB pool cap, frozen ranked list `retire-949b4908.json`) — the 122B GGUF (UD-Q3_K_XL) route, ranked #4 (score 59.4, 908.8 GB). |
+| [`zz-ornith-1.5-122b-nvfp4-vllm.yaml`](../../attic/ornith/zz-ornith-1.5-122b-nvfp4-vllm.yaml) | Archived arm (retired 2026-12-16; the MTP arm is the shipped 122B) — plain vLLM NVFP4: C1 27.11 / C10 73.91 t/s, house 37/37, receipt `~/benchmarks/ornith-nvfp4-20261022/`; superseded by MTP on every ladder rung. |
+| [`zz-ornith-1.5-122b-nvfp4-sglang.yaml`](../../attic/ornith/zz-ornith-1.5-122b-nvfp4-sglang.yaml) | Archived arm (retired 2026-12-16) — SGLang no-drafter baseline: C1 28.95 / C10 48.97 t/s (2026-10-30); control for the DFlash2 route. |
+| [`zz-ornith-1.5-122b-nvfp4-nospec-sglang.yaml`](../../attic/ornith/zz-ornith-1.5-122b-nvfp4-nospec-sglang.yaml) | Archived arm (retired 2026-12-16) — matched-window no-drafter control for the draft-token sweep: C1 29.27 / C10 49.10 t/s (2026-11-03); same config as `zz-ornith-1.5-122b-nvfp4-sglang`. |
+| [`zz-ornith-1.5-122b-nvfp4-dflash2-sglang.yaml`](../../attic/ornith/zz-ornith-1.5-122b-nvfp4-dflash2-sglang.yaml) | Archived arm (retired 2026-12-16) — DFlash2 d4: C1 37.7 / C2 55.3 / C5 54.2 / C10 48.9 t/s, accept len > 1; route verdict falsified at C1 < 45. Receipt `~/benchmarks/tp12-20261030/zz-ornith-1.5-122b-nvfp4-dflash2-sglang-d4/REPORT.md`. |
 
 The three archived recipes were moved to `attic/ornith/` (commit `9942a40`) and are **not** part of
 the shipped surface. The three 122B survey arms joined them on 2026-11-22, measured-rejected; their
 verdicts stay in [Measured 2026-11-22](#measured-2026-11-22-the-export-is-the-defect), not in the
-frozen YAML.
+frozen YAML. Four more 122B arms joined them on 2026-12-16 when the MTP vLLM arm was promoted to the
+shipped 122B slot; their evidence remains in this README and
+[`attic/ornith/ARMS-MANIFEST.md`](../../attic/ornith/ARMS-MANIFEST.md).
 
 ## References
 
@@ -755,15 +801,17 @@ frozen YAML.
 [model-35b]: https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-NVFP4
 [model-397b-graft]: https://huggingface.co/littlecedar/Ornith-1.5-397B-NVFP4-MTP-Graft
 [model-9b]: https://huggingface.co/ornith-ai/Ornith-1.5-9B-NVFP4
+[model-122b]: https://huggingface.co/ornith-ai/Ornith-1.5-122B-NVFP4
 [draft-dflash2]: https://huggingface.co/jzinno/Ornith-1.5-35B-A3B-DFlash2
 [draft-9b]: https://huggingface.co/ornith-ai/Ornith-1.5-9B-DFlash
 
-## `zz-ornith-1.5-122b-nvfp4-dflash2-sglang` — 122B with the DFlash2 block-diffusion drafter
+## `zz-ornith-1.5-122b-nvfp4-dflash2-sglang` — 122B with the DFlash2 block-diffusion drafter (retired)
 
-Owner-requested arm (2026-10-30). The NVFP4 122B target with `incoai/Ornith-1.5-122B-DFlash2`
-as the speculative draft, pinned `9baefc1b…`, **4 draft tokens** — the card's block size is 16, but
-the 2026-11-03 same-window sweep (below) measures 15 below the no-drafter control at every rung past
-C2 and 4 above it at all four, so the arm ships the measured value and 15 is now an `-o` override.
+Retired arm (2026-12-16; the 2026-10-30 owner-requested probe). The NVFP4 122B target with
+`incoai/Ornith-1.5-122B-DFlash2` as the speculative draft, pinned `9baefc1b…`, **4 draft tokens** —
+the card's block size is 16, but the 2026-11-03 same-window sweep (below) measures 15 below the
+no-drafter control at every rung past C2 and 4 above it at all four, so the arm carried the measured
+value and 15 is now an `-o` override.
 
 **Layer geometry verified before the boot, not assumed.** The NVFP4 export's `config.json` carries
 no `num_hidden_layers`, so the drafter's `target_layer_ids: [1, 7, 14, 20, 26, 32, 39, 45]` were
@@ -792,7 +840,8 @@ The draft snapshot must be seeded into `refs/main` (the recipe's `pre_exec` does
 resolves the draft through `refs/main`, and sparkrun's SHA-keyed fetch writes no refs entry.
 
 **Gate:** serve-log acceptance length > 1 and a C1 cell at or above the plain 122B arm
-(`zz-ornith-1.5-122b-nvfp4-vllm`, C1 17.9 tg t/s). **Falsifier:** no C1 gain over that arm.
+([`attic/ornith/zz-ornith-1.5-122b-nvfp4-vllm.yaml`](../../attic/ornith/zz-ornith-1.5-122b-nvfp4-vllm.yaml),
+C1 17.9 tg t/s). **Falsifier:** no C1 gain over that arm.
 
 **Result (2026-10-30, `.35`): the gate passes and the draft block is the finding.** C1 37.7 tg t/s,
 C10 48.9 total, prefill 1614/1798 t/s at c1/c2 — against the no-drafter control's 28.95/48.97, i.e.
@@ -804,13 +853,25 @@ That extends a closed negative rather than reopening one: [`attic/ornith/AGENTS.
 §4 already rejected `speculative_draft_tokens` 4 → 10 on quality (86.5/85.5 against a 99.3/99.2
 control, ~19 % loss), and this arm's 15 is the same direction with a throughput penalty on top.
 **Do not spend a boot re-deriving it upward** — d8 and d20 are the rejected direction, and the
-corroboration is the result. The open leg is the *matched-window* control: baseline and d4 in the
-same window, since the cross-table comparison above carries boot variance. Receipt:
+corroboration is the result. The matched-window control ran on 2026-11-03 (below): d4 beat the true
+no-drafter control on all four rungs. Receipt of the original d4 leg:
 `~/benchmarks/tp12-20261030/zz-ornith-1.5-122b-nvfp4-dflash2-sglang-d4/REPORT.md`.
 
 **Route verdict (2026-11-07): falsified.** The decoders-route item's pre-registered falsifier was
 C1 < 45 t/s, and this arm's 37.7 is below it, so the SGLang-DFLASH-on-122B route is a recorded
-negative for promotion even though it clears the arm-level gate above.
+negative for promotion even though it clears the arm-level gate above. The arm retired to
+`attic/ornith/` on 2026-12-16; the MTP vLLM arm ships as the 122B slot.
+
+## DFlash2 draft-token sweep — matched-window result (2026-11-03)
+
+Four back-to-back legs on `.30` in one window — d4, d8, d15 and a true no-drafter control (the new
+`zz-ornith-1.5-122b-nvfp4-nospec-sglang`, now retired with the other 122B probes). Against that
+control, d4 measured **+31.1 % C1, +51.5 % C2, +16.3 % C5, +4.1 % C10**; the control's endpoints read
+29.27 / 49.10 t/s. d8 took the best single-stream 44.59 t/s but fell 18.4 % below the control by
+C10; d15 — the card's block default — fell −18.7 / −40.2 / −45.4 % past C2 at 0.76× effective
+streams. The control is a separate recipe because `--speculative-algorithm NONE` beside the
+draft-path and draft-token flags leaves a dead serve child behind a live container (readiness never
+reached, rc=4). Receipts: `~/benchmarks/tp12-20261103/`. Both arms are in `attic/ornith/`.
 
 ## 122B quantisations and finetunes — drafter compatibility survey (2026-11-03)
 
@@ -974,13 +1035,13 @@ read the card. Both carry the banner in `description:` and `metadata.eval_only`;
 
 | rank | arm | recipe | why it ranks here | falsifier (declared before the boot) |
 |---|---|---|---|---|
-| 1 | `dealignai/Ornith-1.5-122B-UNCENSORED-NVFP4` + DFlash2 | `zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-dflash2-sglang.yaml` | answers both halves of the question in one boot: the smallest fitting target in the set (75.65 GB) **and** the uncensored build; its `dflash2/` copy means the same arm can also be run with no second repo staged | serve-log mean acceptance ≤ 1.05, or C1 below the shipped NVFP4 arm's 37.7 t/s → the abliteration costs acceptance; re-run against the bundled draft copy to separate "draft path wrong" from "weights changed" |
+| 1 | `dealignai/Ornith-1.5-122B-UNCENSORED-NVFP4` + DFlash2 | `zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-dflash2-sglang.yaml` | answers both halves of the question in one boot: the smallest fitting target in the set (75.65 GB) **and** the uncensored build; its `dflash2/` copy means the same arm can also be run with no second repo staged | serve-log mean acceptance ≤ 1.05, or C1 below the retired DFlash2 arm's 37.7 t/s → the abliteration costs acceptance; re-run against the bundled draft copy to separate "draft path wrong" from "weights changed" |
 | 2 | ablated devsecllm NVFP4 + DFlash2 (retired) | [`attic/cybersec/zz-devsecllm-ornith-1.5-122b-nvfp4-ablated-dflash2-sglang.yaml`](../../attic/cybersec/zz-devsecllm-ornith-1.5-122b-nvfp4-ablated-dflash2-sglang.yaml) | the only 122B build published for cybersecurity work, and the highest prior of acceptance in the set: the export is byte-identical to the vendor NVFP4 apart from 24 tensors (index total equal to the byte) | same acceptance gate; plus a house battery at `--max-tokens 4096` thinking-on — this family's uncensored replies run 2-3× longer, so a short `max_tokens` reads as a capability miss |
 | 3 | cyankiwi AWQ-INT4 + DFlash2 (retired) | [`attic/ornith/zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml`](../../attic/ornith/zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml) | the quant-family control: every other arm here is modelopt NVFP4, so this is the only row that can answer whether the drafter tolerates a *different* 4-bit family (compressed-tensors int4 g32 asymmetric) at the same geometry | boot fails to resolve the mixed-precision layout on `qwen3_5_moe`/SM121, or acceptance < 1.5 → the pairing is quant-family-specific, and the "any 4-bit target works" reading is dead |
 
 Ranked 4 and **not** drafted: `Sherlock-Comms/…-NVFP4-DFlash2-RTX-Spark`. Its whole change is a bf16
 `lm_head`, which fixes the **vLLM** gate where the official NVFP4 head makes vLLM refuse the draft.
-SGLang already runs the quantized head (the shipped arm's 37.7 t/s), so this arm cannot answer a
+SGLang already runs the quantized head (the retired DFlash2 arm's 37.7 t/s), so this arm cannot answer a
 question the baseline leaves open — it becomes interesting only if a matched-window comparison
 shows the bf16 head lifting acceptance on SGLang too.
 
@@ -993,7 +1054,7 @@ sparkrun benchmark performance recipes/ornith/<arm>.yaml -H .35 --fresh \
   --profile benchmarking/decode-triage.yaml \
   --output ~/benchmarks/ornith122b-survey-20261103/<arm>.json
 # acceptance: "Mean acceptance length" on the decode-batch lines (> 1 means engaged)
-# cross-check: C1 against the shipped NVFP4 arm's 37.7 t/s and its no-drafter control at 28.95
+# cross-check: C1 against the DFlash2 arm's 37.7 t/s and its no-drafter control at 28.95
 ```
 
 ### Recipes added by this survey
@@ -1004,15 +1065,14 @@ sparkrun benchmark performance recipes/ornith/<arm>.yaml -H .35 --fresh \
 | `recipes/cybersec/zz-devsecllm-ornith-1.5-122b-nvfp4-ablated-dflash2-sglang.yaml` | `e80d38d7…` | same | 77.61 GB | **moved to `recipes/cybersec/` 2026-11-04** — booted and measured, **eval-only** |
 | `zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml` | `f37c82fd…` | same | 85.29 GB | **boot FAILED** 2026-11-03, 11-07 and 2026-12-02 — `384 vs 32` in `_load_w2` (see §cyankiwi below); DRAFT, no cell |
 
-All three copy the shipped `zz-ornith-1.5-122b-nvfp4-dflash2-sglang` structure — same `pre_exec`
+All three copy the then-live `zz-ornith-1.5-122b-nvfp4-dflash2-sglang` structure — same `pre_exec`
 `refs/main` seed for the pinned draft, same `mamba_radix_cache_strategy: extra_buffer` — and set
 `speculative_draft_tokens: 4` rather than the card's 15, because this lane measured 15 degrading
 C2–C10 with a prefill collapse and 4 winning C1 (`…-dflash2-sglang-d4` receipt). The two live arms —
 the cybersec devsecllm sibling and this lane's cyankiwi draft — pin `lmsysorg/sglang:v1.0.0`; the
 retired dealignai survey arm keeps the `v0.5.22` digest it was surveyed on. They are `zz-` drafts:
-not in the root README index, not claimed to serve, and `sparkrun recipe validate`-clean. The shipped 122B DFlash2 arm keeps its 15 until the
-registered matched-window control boot moves it — that knob should change with a measurement, not
-with this survey.
+not in the root README index, not claimed to serve, and `sparkrun recipe validate`-clean. The
+matched-window sweep settled the DFlash2 arm at 4; both it and this round are retired now.
 
 ### 122B finetunes: incoherence triage (2026-11-03)
 
@@ -1024,7 +1084,7 @@ booted when this triage was written; devsecllm booted and measured the same even
 cyankiwi export booted three times, failing in the weight loader every time (§cyankiwi). Nothing here
 is a throughput result: **no decode rate is recordable on any 122B finetune
 arm until one serves coherently**, and a boot that emits salad has no C1 to compare against the
-shipped arm's 37.7 t/s.
+retired DFlash2 arm's 37.7 t/s.
 
 The same `Expected 'Paris'. Got: ...` print also arises from a harness limit rather than a model
 fault: llama-benchy v0.4.0's coherence probe asks for **100 tokens** and grades
@@ -1343,12 +1403,12 @@ wall — with "DFlash2 acceptance: accept len 1.00, accept rate 0.00 on every de
 is the engine's own decode-batch log (`decode-batches.txt`, 10.29–10.37 t/s) plus wall clock, **not**
 a llama-benchy cell: the profile's coherence gate refuses the arm (`Coherence test FAILED: Expected
 'Paris'. Got: ...`), which is the instrument declining to publish a throughput number for an
-incoherent model. Against the shipped NVFP4 DFlash2 arm's 37.7 t/s with acceptance above 1, this arm
+incoherent model. Against the retired NVFP4 DFlash2 arm's 37.7 t/s with acceptance above 1, this arm
 is ~3.7× slower with the drafter contributing nothing.
 
 **The open knob for any future re-export** is the draft-token count, not the drafter: the engine
 printed `DFLASH block size mismatch: using speculative_num_draft_tokens=4 but draft config
-block_size=16.` The lane chose 4 from the shipped arm's own sweep, so the mismatch is between this
+block_size=16.` The lane chose 4 from the DFlash2 arm's own sweep, so the mismatch is between this
 drafter's config and the knob; `-o speculative_draft_tokens=15` is the first leg to run — after a
 re-export, never instead of one.
 
