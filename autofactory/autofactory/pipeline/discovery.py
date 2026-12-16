@@ -34,7 +34,7 @@ from autofactory.models import (
     RunnerKind,
     Stage,
     Track,
-    holding_stage_for,
+    holding_route_for,
     http_urls,
     utc_now_iso,
 )
@@ -432,14 +432,15 @@ def run_discovery_sweep(
             skipped.append(key)
             continue
         kind = ItemKind.REPIN if repin else ItemKind(cand["kind"])
+        route_track, route_stage = holding_route_for(kind, ItemSource.DISCOVERY)
         item = db.create_item(
             kind=kind,
             title=title,
             model_repo=model_repo,
             model_revision=str(cand.get("model_revision") or "").strip(),
             runtime_name=str(cand.get("runtime_name") or "").strip(),
-            track=Track.DISCOVERY,
-            stage=holding_stage_for(kind),
+            track=route_track,
+            stage=route_stage,
             status=ItemStatus.QUEUED,
             source=ItemSource.DISCOVERY,
             spec={

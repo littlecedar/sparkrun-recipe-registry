@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
 import sqlite3
 import stat
 import tempfile
@@ -2345,12 +2346,52 @@ class DiscoveryTrackMigrationTests(unittest.TestCase):
             raw.execute(_V32_ITEMS_DDL)
             raw.execute(_V32_STAGE_RUNS_DDL)
             raw.executemany(
-                "INSERT INTO items (id, kind, title, stage, status, created_at, updated_at) "
-                "VALUES (?, ?, ?, 'discovery', 'queued', "
+                "INSERT INTO items (id, kind, title, source, stage, status, spec_json, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, 'discovery', 'queued', ?, "
                 "'2026-12-13T00:00:00.000000Z', '2026-12-13T00:00:00.000000Z')",
                 [
-                    ("disc-model", "model", "Model candidate"),
-                    ("disc-repin", "repin", "Re-pin candidate"),
+                    ("disc-model", "model", "Model candidate", "discovery", "{}"),
+                    (
+                        "disc-repin",
+                        "repin",
+                        "Re-pin candidate",
+                        "operator",
+                        json.dumps(
+                            {
+                                "repin": {
+                                    "trigger": {
+                                        "kind": "improvement",
+                                        "ref": "receipt-1",
+                                        "reason": "measured win",
+                                    }
+                                }
+                            }
+                        ),
+                    ),
+                    ("disc-runtime", "runtime", "Runtime candidate", "discovery", "{}"),
+                    ("disc-combo", "combo", "Combo candidate", "discovery", "{}"),
+                    (
+                        "disc-no-trigger-repin",
+                        "repin",
+                        "Triggerless re-pin",
+                        "operator",
+                        "{}",
+                    ),
+                    (
+                        "maint-model",
+                        "model",
+                        "Maintenance model",
+                        "maintenance",
+                        "{}",
+                    ),
+                    ("op-model", "model", "Operator model", "operator", "{}"),
+                    (
+                        "merge-pr",
+                        "merge_pr",
+                        "Merge job",
+                        "maintenance",
+                        "{}",
+                    ),
                 ],
             )
             raw.execute(
@@ -2378,15 +2419,33 @@ class DiscoveryTrackMigrationTests(unittest.TestCase):
             model = db.get_item("disc-model")
             repin = db.get_item("disc-repin")
             fit = db.get_item("prod-fit")
+            runtime = db.get_item("disc-runtime")
+            combo = db.get_item("disc-combo")
             self.assertEqual((model.track, model.stage), (Track.DISCOVERY, Stage.INTAKE_NEW))
+            self.assertEqual((runtime.track, runtime.stage), (Track.DISCOVERY, Stage.INTAKE_NEW))
+            self.assertEqual((combo.track, combo.stage), (Track.DISCOVERY, Stage.INTAKE_NEW))
             self.assertEqual(
                 (repin.track, repin.stage), (Track.DISCOVERY, Stage.INTAKE_REPIN)
             )
             self.assertEqual((fit.track, fit.stage), (Track.PRODUCTION, Stage.FIT_ASSESSMENT))
+            for item_id in ("maint-model", "op-model", "merge-pr"):
+                routed = db.get_item(item_id)
+                self.assertEqual(
+                    (routed.track, routed.stage, routed.status),
+                    (Track.SUPPORT, Stage.BACKLOG, ItemStatus.QUEUED),
+                    item_id,
+                )
+            retired = db.get_item("disc-no-trigger-repin")
+            self.assertEqual((retired.stage, retired.status), (Stage.RETIRED, ItemStatus.RETIRED))
+            self.assertEqual(db.assert_stage_consumers(), [])
             rows = db._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 33"
             ).fetchall()
             self.assertEqual(len(rows), 1)
+            v36 = db._conn().execute(
+                "SELECT description FROM schema_migrations WHERE version = 36"
+            ).fetchall()
+            self.assertEqual(len(v36), 1)
         finally:
             db.close()
 
@@ -2418,6 +2477,85 @@ class DiscoveryTrackMigrationTests(unittest.TestCase):
                 )
         finally:
             db.close()
+
+
+    def test_removing_a_stage_consumer_makes_startup_refuse(self) -> None:
+        from unittest import mock
+
+        from autofactory.models import STAGE_CONSUMERS
+
+        db = FactoryDB(self.path)
+        db.initialize()
+        try:
+            with mock.patch.dict(STAGE_CONSUMERS, {}, clear=False):
+                del STAGE_CONSUMERS[(Track.PRODUCTION, Stage.FIT_ASSESSMENT)]
+                rows = db.assert_stage_consumers()
+                self.assertEqual(
+                    [(r["item_id"], r["stage"], r["kind"], r["source"]) for r in rows],
+                    [("prod-fit", "fit_assessment", "model", "operator")],
+                )
+        finally:
+            db.close()
+
+
+    def test_v36_routes_live_orphans_and_records_old_stage_and_reason(self) -> None:
+        db = FactoryDB(self.path)
+        db.initialize()
+        db.close()
+        raw = sqlite3.connect(str(self.path))
+        try:
+            raw.execute(
+                "DELETE FROM schema_migrations WHERE version = 36"
+            )
+            raw.executemany(
+                "INSERT INTO items (id, kind, title, track, source, stage, status, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', "
+                "'2026-12-14T00:00:00.000000Z', '2026-12-14T00:00:00.000000Z')",
+                [
+                    (
+                        "live-maint-model",
+                        "model",
+                        "Live orphan",
+                        "discovery",
+                        "maintenance",
+                        "intake_new",
+                    ),
+                    (
+                        "live-triggerless-repin",
+                        "repin",
+                        "Live triggerless repin",
+                        "discovery",
+                        "operator",
+                        "intake_repin",
+                    ),
+                ],
+            )
+            raw.commit()
+        finally:
+            raw.close()
+        migrated = FactoryDB(self.path)
+        migrated.initialize()
+        try:
+            moved = migrated.get_item("live-maint-model")
+            self.assertEqual(
+                (moved.track, moved.stage, moved.status),
+                (Track.SUPPORT, Stage.BACKLOG, ItemStatus.QUEUED),
+            )
+            events = [
+                event
+                for event in migrated.list_recent_events(entity_id="live-maint-model")
+                if event.event_type == "item.migrated"
+            ]
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].payload["old_stage"], "intake_new")
+            self.assertEqual(events[0].payload["reason"], "source_not_selected")
+            retired = migrated.get_item("live-triggerless-repin")
+            self.assertEqual(
+                (retired.stage, retired.status), (Stage.RETIRED, ItemStatus.RETIRED)
+            )
+            self.assertEqual(migrated.assert_stage_consumers(), [])
+        finally:
+            migrated.close()
 
 
 class PullRequestsMigrationTests(unittest.TestCase):
@@ -2456,7 +2594,7 @@ class PullRequestsMigrationTests(unittest.TestCase):
         db.initialize()
         try:
             self.assertEqual(db.pragma_info()["schema_version"], SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 35)
+            self.assertEqual(SCHEMA_VERSION, 36)
             row = db._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 34"
             ).fetchone()
@@ -2592,12 +2730,13 @@ class CrossTrackTransitionTests(FactoryDBTestBase):
 
     def test_undeclared_edges_are_refused_and_the_declared_edges_work(self) -> None:
         card = self.db.create_item(
-            kind=ItemKind.MODEL, title="Candidate", track=Track.DISCOVERY
+            kind=ItemKind.MODEL, title="Candidate", track=Track.DISCOVERY,
+            source=ItemSource.DISCOVERY,
         )
         self.assertEqual((card.track, card.stage), (Track.DISCOVERY, Stage.INTAKE_NEW))
         routed = self.db.create_item(
             kind=ItemKind.MODEL, title="Maintenance card", track=Track.DISCOVERY,
-            source="maintenance",
+            stage=Stage.INTAKE_NEW, source="maintenance",
         )
         support = self.db.transition_item(
             routed.id,
@@ -2697,7 +2836,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 35)
+            self.assertEqual(SCHEMA_VERSION, 36)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -3059,7 +3198,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 35)
+        self.assertEqual(SCHEMA_VERSION, 36)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -3154,7 +3293,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 35)
+            self.assertEqual(SCHEMA_VERSION, 36)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
@@ -3233,7 +3372,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 35)
+            self.assertEqual(SCHEMA_VERSION, 36)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
@@ -3311,7 +3450,7 @@ class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 35)
+        self.assertEqual(SCHEMA_VERSION, 36)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -3366,7 +3505,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 35)
+            self.assertEqual(SCHEMA_VERSION, 36)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"

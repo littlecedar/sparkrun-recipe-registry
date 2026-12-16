@@ -91,6 +91,14 @@ class DatabaseError(AutofactoryError):
     """Base exception for SQLite state-store errors."""
 
 
+class StageConsumerError(DatabaseError):
+    """Raised when startup finds an item in a stage with no consumer."""
+
+    def __init__(self, message: str, *, rows: list[dict[str, str]] | None = None) -> None:
+        super().__init__(message)
+        self.rows = list(rows or [])
+
+
 class NotFoundError(DatabaseError):
     """Raised when a referenced entity does not exist."""
 
@@ -463,6 +471,65 @@ TRACK_STAGES: dict[Track, tuple[Stage, ...]] = {
     ),
 }
 
+_ALL_ITEM_KINDS = frozenset(kind.value for kind in ItemKind)
+_ALL_ITEM_SOURCES = frozenset(source.value for source in ItemSource)
+
+# Every item-holding stage names the pass that consumes it and the card
+# kinds/sources that pass accepts. Terminal stages have no consumer by design;
+# an item in any other stage with no matching entry is an orphaned card.
+STAGE_CONSUMERS: dict[tuple[Track, Stage], tuple[str, frozenset[str], frozenset[str]]] = {
+    (Track.DISCOVERY, Stage.SCOUT): (
+        "discovery_scout",
+        frozenset({"model", "runtime", "combo"}),
+        frozenset({"discovery"}),
+    ),
+    (Track.DISCOVERY, Stage.INTAKE_NEW): (
+        "intake",
+        frozenset({"model", "runtime", "combo"}),
+        frozenset({"discovery"}),
+    ),
+    (Track.DISCOVERY, Stage.INTAKE_REPIN): (
+        "intake",
+        frozenset({"repin"}),
+        _ALL_ITEM_SOURCES,
+    ),
+    (Track.PRODUCTION, Stage.FIT_ASSESSMENT): ("runtime", _ALL_ITEM_KINDS, _ALL_ITEM_SOURCES),
+    (Track.PRODUCTION, Stage.PRE_PRODUCTION): ("runtime", _ALL_ITEM_KINDS, _ALL_ITEM_SOURCES),
+    (Track.PRODUCTION, Stage.PERFORMANCE_ASSESSMENT): (
+        "runtime",
+        _ALL_ITEM_KINDS,
+        _ALL_ITEM_SOURCES,
+    ),
+    (Track.PRODUCTION, Stage.INCLUSION_ASSESSMENT): (
+        "runtime",
+        _ALL_ITEM_KINDS,
+        _ALL_ITEM_SOURCES,
+    ),
+    (Track.SUPPORT, Stage.BACKLOG): ("handle_support", _ALL_ITEM_KINDS, _ALL_ITEM_SOURCES),
+    (Track.SUPPORT, Stage.RESEARCHING): ("handle_support", _ALL_ITEM_KINDS, _ALL_ITEM_SOURCES),
+    (Track.SUPPORT, Stage.AUTHORING): ("handle_support", _ALL_ITEM_KINDS, _ALL_ITEM_SOURCES),
+    (Track.SUPPORT, Stage.VERIFYING): ("handle_support", _ALL_ITEM_KINDS, _ALL_ITEM_SOURCES),
+}
+
+
+def stage_consumer_for(
+    track: Track | str,
+    stage: Stage | str,
+    kind: ItemKind | str,
+    source: ItemSource | str,
+) -> str:
+    """The pass consuming a card at ``(track, stage)``, or ``""`` when none does."""
+    try:
+        entry = STAGE_CONSUMERS.get((Track(track), Stage(stage)))
+    except ValueError:
+        return ""
+    if entry is None:
+        return ""
+    consumer, kinds, sources = entry
+    if str(ItemKind(kind).value) in kinds and str(ItemSource(source).value) in sources:
+        return consumer
+    return ""
+
 TRACK_TRANSITIONS: dict[Track, dict[Stage, frozenset[Stage]]] = {
     Track.PRODUCTION: {
         Stage.FIT_ASSESSMENT: frozenset({Stage.PRE_PRODUCTION, Stage.RETIRED}),
@@ -516,9 +583,29 @@ CROSS_TRACK_TRANSITIONS: frozenset[tuple[Track, Stage, Track, Stage]] = frozense
 )
 
 
-def holding_stage_for(kind: ItemKind | str) -> Stage:
-    """The discovery-track stage a new card of ``kind`` waits at."""
-    return Stage.INTAKE_REPIN if ItemKind(kind) is ItemKind.REPIN else Stage.INTAKE_NEW
+def holding_route_for(
+    kind: ItemKind | str, source: ItemSource | str = ItemSource.DISCOVERY
+) -> tuple[Track, Stage]:
+    """The holding lane a new card of ``kind`` from ``source`` lands in."""
+    kind_enum = ItemKind(kind)
+    source_enum = ItemSource(source)
+    if kind_enum is ItemKind.REPIN:
+        return Track.DISCOVERY, Stage.INTAKE_REPIN
+    if source_enum is ItemSource.DISCOVERY and kind_enum in {
+        ItemKind.MODEL,
+        ItemKind.RUNTIME,
+        ItemKind.COMBO,
+    }:
+        return Track.DISCOVERY, Stage.INTAKE_NEW
+    return Track.SUPPORT, Stage.BACKLOG
+
+
+def holding_stage_for(
+    kind: ItemKind | str, source: ItemSource | str = ItemSource.DISCOVERY
+) -> Stage:
+    """The holding stage a new card of ``kind`` from ``source`` waits at."""
+    return holding_route_for(kind, source)[1]
+
 
 RESOLVED_GATE_STATUSES: frozenset[GateStatus] = frozenset(
     {GateStatus.APPROVED, GateStatus.REJECTED}

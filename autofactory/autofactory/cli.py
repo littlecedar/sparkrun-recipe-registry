@@ -2032,6 +2032,23 @@ def main(argv: list[str] | None = None) -> int:
                 },
             )
             db.initialize()
+            orphaned = db.assert_stage_consumers()
+            if orphaned:
+                from autofactory.models import StageConsumerError
+
+                for row in orphaned:
+                    logger.error(
+                        "item %s sits at %s/%s (%s %s-source) with no stage consumer",
+                        row["item_id"],
+                        row["track"],
+                        row["stage"],
+                        row["kind"],
+                        row["source"],
+                    )
+                raise StageConsumerError(
+                    f"{len(orphaned)} item(s) sit in a stage with no consumer",
+                    rows=orphaned,
+                )
             db.sync_nodes_from_fleet(cfg.fleet)
             runtime = FactoryRuntime.from_config(cfg, db)
             recovered = runtime.startup_recovery()

@@ -633,6 +633,7 @@ def empty_health_snapshot() -> dict[str, Any]:
         "parked_items": [],
         "awaiting_without_owner_gate": [],
         "duplicate_pending_gates": [],
+        "stage_without_consumer": [],
         "waiting_on_deploy": [],
         "production_waiting_on_delegation": [],
         "reservations": [],

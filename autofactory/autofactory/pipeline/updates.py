@@ -31,7 +31,7 @@ from autofactory.models import (
     ItemStatus,
     Stage,
     Track,
-    holding_stage_for,
+    holding_route_for,
     utc_now_iso,
 )
 from autofactory.omp_runner import OmpRunner
@@ -352,7 +352,8 @@ def land_findings(
             spec_repin["trigger"] = trigger
             if pin is None:
                 verdict = {"code": "needs_agent", "reason": NO_PIN_AT_INGEST}
-            track, stage, status = Track.DISCOVERY, holding_stage_for(kind), ItemStatus.QUEUED
+            track, stage = holding_route_for(kind, ItemSource.MAINTENANCE)
+            status = ItemStatus.QUEUED
         else:
             # A maintenance-source finding maintains a shipped card's health: it
             # is kept work for the support backlog, never retired at ingest.

@@ -499,6 +499,7 @@ class SupervisorTests(unittest.TestCase):
                 title="discovery hold",
                 track=Track.DISCOVERY,
                 stage=Stage.INTAKE_NEW,
+                source="discovery",
             )
             db._conn().execute(
                 "UPDATE items SET updated_at = ? WHERE id = ?",

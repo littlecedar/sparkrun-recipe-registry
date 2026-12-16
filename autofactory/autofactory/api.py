@@ -50,6 +50,7 @@ from autofactory.models import (
     Stage,
     Track,
     fold_support_title,
+    holding_route_for,
     holding_stage_for,
     http_urls,
     utc_now_iso,
@@ -1415,19 +1416,20 @@ class FactoryAPI:
         if method == "POST" and path == "/api/items":
             track = Track(data.get("track", Track.PRODUCTION.value))
             kind = ItemKind(data.get("kind", "model"))
-            default_stage = (
-                Stage.BACKLOG
-                if track is Track.SUPPORT
-                else holding_stage_for(kind)
-                if track is Track.DISCOVERY
-                else Stage.FIT_ASSESSMENT
-            )
+            source_choice = ItemSource(data.get("source", ItemSource.OPERATOR.value))
+            if data.get("stage"):
+                stage_choice = Stage(data["stage"])
+            elif track is Track.DISCOVERY:
+                track, stage_choice = holding_route_for(kind, source_choice)
+            elif track is Track.SUPPORT:
+                stage_choice = Stage.BACKLOG
+            else:
+                stage_choice = Stage.FIT_ASSESSMENT
             status_choice = ItemStatus(data.get("status", "queued"))
             if status_choice is ItemStatus.TROUBLESHOOTING:
                 raise ValueError(
                     "troubleshooting status is daemon-owned; use the stop-troubleshooting action"
                 )
-            stage_choice = Stage(data["stage"]) if data.get("stage") else default_stage
             spec_payload = data.get("spec") if isinstance(data.get("spec"), dict) else {}
             # An item admitted straight into `verifying` has no authoring turn to
             # write its boot request, so the request must be here and complete.
@@ -1470,7 +1472,7 @@ class FactoryAPI:
                 track=track,
                 stage=stage_choice,
                 status=status_choice,
-                source=ItemSource(data.get("source", ItemSource.OPERATOR.value)),
+                source=source_choice,
                 spec=spec_payload,
                 actor=str(data.get("actor", "operator")),
             )
@@ -3393,6 +3395,7 @@ class FactoryAPI:
                     stage.value for stage in REQUIRED_PIPELINE_STAGES
                 ]
             ),
+            "stage_without_consumer": health.stage_without_consumer(self.db),
             "support_dispatch": bool(
                 self.scheduler.support_dispatch if self.scheduler is not None else False
             ),
