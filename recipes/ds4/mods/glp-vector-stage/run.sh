@@ -38,13 +38,14 @@ export GLP_ROOT="${GLP_ROOT:-/cache/runtime/glp}"
 export VECTOR_DEST="${GLP_ROOT}/vector.gguf"
 
 # The published vector, pinned by revision and digest (upstream
-# config/cluster.json `glp`; docs/setup.md §"GLP steering file").
-export GLP_REPO="msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5"
-export GLP_REVISION="b16335ab9c6de1ebc7da4a78cc72b4631a3624ce"
-export GLP_FILE="glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf"
-export GLP_SHA256="24e97d41a9a4f77adad78ff4cb888cb4e339eb62151dbf37a7fcd3ea30eb442e"
+# config/cluster.json `glp`; docs/setup.md §"GLP steering file"). Defaults are
+# the shipped 1017 arm; a recipe overrides them through its env block.
+export GLP_REPO="${GLP_REPO:-msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5}"
+export GLP_REVISION="${GLP_REVISION:-b16335ab9c6de1ebc7da4a78cc72b4631a3624ce}"
+export GLP_FILE="${GLP_FILE:-glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf}"
+export GLP_SHA256="${GLP_SHA256:-24e97d41a9a4f77adad78ff4cb888cb4e339eb62151dbf37a7fcd3ea30eb442e}"
 # Hugging Face names a repo directory after its id, with "/" -> "--".
-export GLP_REPO_DIR="models--msuiche--DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5"
+export GLP_REPO_DIR="models--${GLP_REPO//\//--}"
 
 #####################################################################
 # Helpers (per mods/mod-template harness)
@@ -128,6 +129,8 @@ HUB_ROOT="${HF_HOME:-/cache/huggingface}/hub"
 log_var HUB_ROOT
 log_var GLP_REPO
 log_var GLP_REVISION
+log_var GLP_FILE
+log_var GLP_SHA256
 
 SOURCE=""
 for candidate in \
