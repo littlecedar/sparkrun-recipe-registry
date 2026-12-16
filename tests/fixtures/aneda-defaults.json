@@ -544,7 +544,6 @@
       "name": "--model-name",
       "kind": "front",
       "default": "deepseek-v4.1-flash-uncensored",
-      "source": "src/frontend/src/main.rs:134",
       "source": "src/frontend/src/main.rs:135",
       "scope": "lane"
     },
@@ -559,7 +558,6 @@
       "name": "--max-tokens",
       "kind": "front",
       "default": "32768",
-      "source": "src/frontend/src/main.rs:144",
       "source": "src/frontend/src/main.rs:145",
       "scope": "lane"
     },
@@ -567,7 +565,6 @@
       "name": "--effort",
       "kind": "front",
       "default": "75",
-      "source": "src/frontend/src/main.rs:147",
       "source": "src/frontend/src/main.rs:148",
       "scope": "lane"
     },
@@ -603,7 +600,6 @@
       "name": "--prediction-max",
       "kind": "front",
       "default": "65536",
-      "source": "src/frontend/src/main.rs:146",
       "source": "src/frontend/src/main.rs:147",
       "scope": "lane"
     },
@@ -611,7 +607,6 @@
       "name": "--temperature",
       "kind": "front",
       "default": "1.0",
-      "source": "src/frontend/src/main.rs:150",
       "source": "src/frontend/src/main.rs:151",
       "scope": "lane"
     },
@@ -619,7 +614,6 @@
       "name": "--top-p",
       "kind": "front",
       "default": "0.95",
-      "source": "src/frontend/src/main.rs:151",
       "source": "src/frontend/src/main.rs:152",
       "scope": "lane"
     },
@@ -648,7 +642,6 @@
       "name": "--hold-s",
       "kind": "front",
       "default": "600",
-      "source": "src/frontend/src/main.rs:155",
       "source": "src/frontend/src/main.rs:156",
       "scope": "lane"
     },
@@ -670,7 +663,6 @@
       "name": "--table-days",
       "kind": "front",
       "default": "7",
-      "source": "src/frontend/src/main.rs:164",
       "source": "src/frontend/src/main.rs:165",
       "scope": "lane"
     },
@@ -685,7 +677,7 @@
       "name": "--max-body-mb",
       "kind": "front",
       "default": "DEFAULT_MAX_BODY_BYTES >> 20 (64 MiB)",
-      "source": "src/frontend/src/main.rs:300",
+      "source": "src/frontend/src/main.rs:301",
       "scope": "lane"
     },
     {
@@ -699,14 +691,13 @@
       "name": "--max-image-rows-in-flight",
       "kind": "front",
       "default": "DEFAULT_MAX_IMAGE_ROWS_IN_FLIGHT (80000)",
-      "source": "src/frontend/src/main.rs:327",
+      "source": "src/frontend/src/main.rs:328",
       "scope": "lane"
     },
     {
       "name": "--stats-interval-s",
       "kind": "front",
       "default": "60",
-      "source": "src/frontend/src/main.rs:141",
       "source": "src/frontend/src/main.rs:142",
       "scope": "lane"
     },
@@ -714,7 +705,6 @@
       "name": "--tokenize-threads",
       "kind": "front",
       "default": "8",
-      "source": "src/frontend/src/main.rs:153",
       "source": "src/frontend/src/main.rs:154",
       "scope": "lane"
     },
