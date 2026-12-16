@@ -47,7 +47,7 @@
    },
    "media": {
     "attic": 1,
-    "shipped": 21
+    "shipped": 22
    },
    "ornith": {
     "attic": 13,
@@ -68,12 +68,12 @@
   },
   "by_status": {
    "attic": 152,
-   "shipped": 121
+   "shipped": 122
   }
  },
  "counts": {
   "families": 129,
-  "recipes": 273
+  "recipes": 274
  },
  "families": [
   {
@@ -1956,12 +1956,13 @@
    "family": "unlimited-svg",
    "quants": [
     "bf16",
-    "mxfp4"
+    "mxfp4",
+    "nvfp4"
    ],
    "runtimes": [
     "vllm"
    ],
-   "shipped": 3,
+   "shipped": 4,
    "shipped_path": "recipes/media/unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml",
    "sizes": [
     "3.3B"
@@ -4494,6 +4495,33 @@
     "image",
     "svg",
     "mxfp4",
+    "single_user"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "unlimited-svg",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "IteraCompute/Unlimited-SVG-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "3.3B",
+   "model_revision": "69fc282da9174151427b13a2dd80a28cdc8551c8",
+   "path": "recipes/media/unlimited-svg-3.3b-nvfp4-image-to-svg-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "Unlimited-SVG",
+   "status": "shipped",
+   "tags": [
+    "media",
+    "image",
+    "svg",
     "single_user"
    ]
   },
@@ -9244,6 +9272,6 @@
    ]
   }
  ],
- "source_commit": "6c9c3f25cb3f82dca80125d190d99b91a90cf458",
+ "source_commit": "4932d8205ad6b793aac4fad9867e18d7506daf63",
  "version": 1
 }
