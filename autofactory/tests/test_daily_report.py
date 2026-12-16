@@ -321,6 +321,32 @@ class DailyFixture(unittest.TestCase):
         self.assertTrue(cursor.lastrowid)
         return case_item, affected, gate
 
+    def _budget_verdict(self, title: str = "Over-budget arm"):
+        item = self._item(title=title)
+        payload = {
+            "stage": "inclusion_assessment",
+            "measured_usd": 0.4,
+            "allowed_usd": 3.0,
+            "ceiling_usd": 7.25,
+            "measured_h": 4.1,
+            "allowed_h": 4.0,
+            "ceiling_h": 5.5,
+            "extension_usd": 0.0,
+            "extension_h": 0.0,
+            "reason": "budget exhausted: 4.10 h of the 5.50 h ceiling",
+        }
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO events (ts, entity_type, entity_id, event_type, actor, payload_json)"
+                " VALUES (?, 'item', ?, 'item.budget_exhausted', 'runtime', ?)",
+                (
+                    f"{DAY.isoformat()}T12:00:00.000000Z",
+                    item.id,
+                    json.dumps(payload, sort_keys=True),
+                ),
+            )
+        return item, payload
+
     def _report(self, day: date = DAY, *, now: datetime = NOW) -> dict:
         return daily.report(self.db, self.store, day, now=now)
 
@@ -654,6 +680,19 @@ class DailyReportTests(DailyFixture):
         report = self._report()
         self.assertEqual(report["notices"]["failures"], [])
 
+    def test_budget_exhausted_verdict_is_a_notice(self) -> None:
+        item, payload = self._budget_verdict()
+        report = self._report()
+        rows = report["notices"]["budget"]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["item_id"], item.id)
+        self.assertEqual(row["title"], item.title)
+        self.assertEqual(row["stage"], "inclusion_assessment")
+        self.assertEqual(row["measured_h"], payload["measured_h"])
+        self.assertEqual(row["ceiling_h"], payload["ceiling_h"])
+        self.assertIn("budget exhausted", row["reason"])
+
 
 @unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
 class DiscoveryReportTests(DailyFixture):
@@ -770,6 +809,14 @@ class DailyPageTests(DailyFixture):
         self.assertIn("System notices", html)
         self.assertIn("None: no total failure was recorded on this UTC day.", html)
         self.assertNotIn("/conversation/", html)
+
+    def test_budget_verdict_renders_in_system_notices(self) -> None:
+        item, _payload = self._budget_verdict()
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("System notices", html)
+        self.assertIn(f"/board/items/{item.id}/detail/", html)
+        self.assertIn("budget exhausted at inclusion_assessment", html)
+        self.assertIn("5.50 h ceiling", html)
 
     def test_day_before_the_ledger_names_it(self) -> None:
         item = self._item()

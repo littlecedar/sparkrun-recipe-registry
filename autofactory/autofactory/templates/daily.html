@@ -31,6 +31,13 @@
   <p class="meta">None: no total failure was recorded on this UTC day.</p>
   {% endfor %}
   {% if report.notices.more %}<p class="meta">and {{ report.notices.more }} more total failure{{ report.notices.more|pluralize }}.</p>{% endif %}
+  {% for verdict in report.notices.budget %}
+  <div class="field">
+    <span class="field-label"><a href="/board/items/{{ verdict.item_id }}/detail/">{{ verdict.title }}</a></span>
+    <span class="field-value">budget exhausted at {{ verdict.stage }} · ${{ verdict.measured_usd|floatformat:2 }} of ${{ verdict.ceiling_usd|floatformat:2 }} ceiling · {{ verdict.measured_h|floatformat:2 }} h of {{ verdict.ceiling_h|floatformat:2 }} h ceiling</span>
+  </div>
+  {% if verdict.reason %}<p class="meta">{{ verdict.reason }}</p>{% endif %}
+  {% endfor %}
 </section>
 
 <section>

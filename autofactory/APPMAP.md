@@ -54,6 +54,7 @@ table, page, screen, tool or config key drifts. Prose outside the markers is han
 | `gates approve` | `gate_id` `--note NOTE` `--option OPTION` `--actor ACTOR` | write |
 | `gates defer` | `gate_id` `--note NOTE` `--option OPTION` `--actor ACTOR` | write |
 | `gates list` | `--status STATUS` `--type GATE_TYPE` | read |
+| `gates reconcile` | `--dry-run` `--apply` `--actor ACTOR` | write |
 | `gates reject` | `gate_id` `--note NOTE` `--option OPTION` `--actor ACTOR` | write |
 | `gates selfresolve` | `--dry-run` `--apply` `--actor ACTOR` | write |
 | `gates show` | `gate_id` | read |
@@ -178,6 +179,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | POST | `/api/fleet/probe` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/gaps` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/gates/autonomy` | autofactory/api.py::_dispatch | yes |
+| POST | `/api/gates/reconcile` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/gates/selfresolve` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/gates/{id}/support/{action}` | autofactory/api.py::_dispatch[gates] | yes |
 | POST | `/api/gates/{id}/{action}` | autofactory/api.py::_dispatch[gates] | yes |

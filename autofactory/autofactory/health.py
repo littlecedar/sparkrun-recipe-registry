@@ -460,20 +460,20 @@ def recent_actions(db: Any, *, limit: int = 40) -> list[dict[str, Any]]:
 
 
 def awaiting_without_owner_gate(db: Any) -> list[dict[str, Any]]:
-    """Support items parked awaiting approval with no actionable pending owner gate.
+    """Items parked awaiting approval with no actionable pending owner gate.
 
-    Production work carried by a delegated support item is a normal wait, not a
-    violation; ``production_waiting_on_delegation`` reports those instead.
+    Awaiting approval is the owner's queue, so an item in it with no pending
+    owner gate is an invisible approval on any track.  Production work carried
+    by a delegated support item waits queued (or blocked for a technical gate);
+    ``production_waiting_on_delegation`` reports the delegated waits instead.
     """
     # One scan feeds every item: a per-item gate read turned the health snapshot
-    # into one query per parked support item.
+    # into one query per parked item.
     gates_by_item: dict[str, list[Any]] = {}
     for gate in db.list_gates():
         gates_by_item.setdefault(gate.item_id, []).append(gate)
     violations: list[dict[str, Any]] = []
     for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL):
-        if item.track is not Track.SUPPORT:
-            continue
         item_gates = gates_by_item.get(item.id, [])
         if any(
             gate.status is GateStatus.PENDING and classify_gate(gate) == "owner"

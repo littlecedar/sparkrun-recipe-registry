@@ -496,20 +496,20 @@ with `item.budget_set` (before/after, actor, note); `POST /api/items/{id}/budget
 idempotent one-off that writes the default on pre-existing cards, recording the prior pair and the
 extensions it replaced in `spec.budget.history`.
 
-**Item-budget overage (`estimates.budget_overage`, opened from `runtime._settle`).** A stage
+**Item-budget overage (`estimates.budget_overage`, settled from `runtime._settle`).** A stage
 transition is the only trigger — nothing polls. When measured money (every recorded
 `stage_runs.cost_usd`) or real elapsed time (`estimates.run_seconds`; interrupted runs excluded,
-never capped per stage) exceeds the card's allowance plus granted extensions, the runtime opens one
-owner `failure_triage` gate (`origin=item_budget`, `boundary=spend`, `decision_kind=spend`). Its
-details carry measured vs allowed money and time, the overage, the waiting turn, and the bounded
-extension approving grants (the waiting stage's declared budget, stated in USD and hours and what it
-buys). Only a queued item is checked, so a pending gate cannot double-ask; `spec.budget.answered`
-records the measured basis of every answer, so the same overage is never re-raised — a later turn
-that spends or runs further raises the next one. The autonomy resolver never touches an
-`origin=item_budget` gate (it records one stable skip). Approving adds the extension to the explicit
-ceiling and appends `item.budget_extended` in the resolution transaction, then the gate's default
-transition requeues the item; rejecting appends `item.budget_declined` and uses the normal rejection
-transition (retire when the gate is the item's last blocker, otherwise stay parked).
+never capped per stage) exceeds the card's allowance plus granted extensions, the runtime calls
+`gates.settle_budget_overage` — never an owner gate. `estimates.item_ceiling` bounds it: the card's
+allowance plus one pass of its track's declared step rows (the levels document). Inside the ceiling
+the allowance is extended by measured + the waiting step − allowed (`db.extend_item_budget`,
+`item.budget_extended` with `automatic: true` and a `spec.budget.history` entry); past the ceiling
+the card retires with a recorded verdict (`item.budget_exhausted`, shown in the daily report's
+System notices). Only a queued item is checked; the scheduler's spend fence bounds actual spend,
+so the path stops asking rather than spending past the operator's budget. `autofactory gates
+reconcile [--apply]` settles any legacy `origin=item_budget` card to its verdict and voids the
+card, re-homes technical escalations to the failure pipeline, and returns gate-less
+`awaiting_approval` rows to their queues.
 
 The same file carries a top-level `pr_merge` boolean (default `true`): the scheduler pass beside
 the gate resolver reconciles every open factory PR through `FactoryDB.request_pr_merge`, the board

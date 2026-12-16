@@ -307,9 +307,17 @@ class TierLifecycleTests(unittest.TestCase):
         )
         self.assertTrue(res.ok, res.error)
         escalated = self.db.get_gate(gate.id)
-        self.assertEqual(escalated.status, GateStatus.PENDING)
+        self.assertEqual(escalated.status, GateStatus.DEFERRED)
         self.assertEqual(gates.classify_gate(escalated), "technical")
-        self.assertEqual(escalated.details["agent_handling"]["tier"], 3)
+        cases = [
+            row
+            for row in self.db.list_items(track=Track.SUPPORT)
+            if isinstance(row.spec, dict) and row.spec.get("resolver_case")
+        ]
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(
+            escalated.details["agent_handling"]["support_item_id"], cases[0].id
+        )
         self.assertEqual(self.db.get_item(item.id).stage, Stage.RETIRED)
 
     def test_bounds_exhaustion_escalates_instead_of_looping(self) -> None:
@@ -336,8 +344,8 @@ class TierLifecycleTests(unittest.TestCase):
         omp.run_stage.assert_not_called()
         self.assertTrue(res.ok)
         escalated = self.db.get_gate(gate.id)
-        self.assertEqual(escalated.status, GateStatus.PENDING)
-        self.assertEqual(escalated.details["agent_handling"]["tier"], 3)
+        self.assertEqual(escalated.status, GateStatus.DEFERRED)
+        self.assertEqual(gates.classify_gate(escalated), "technical")
         self.assertEqual(self.db.get_item(item.id).stage, Stage.RETIRED)
 
     def test_tier_three_backlog_must_escalate(self) -> None:
@@ -365,13 +373,14 @@ class TierLifecycleTests(unittest.TestCase):
             },
         )
         # The guard still fires, three times in a row; the exact failure reaches
-        # the tier-3 technical card instead of being retried forever.
+        # the failure pipeline instead of being retried forever.
         self.assertTrue(res.ok, res.error)
         escalated = self.db.get_gate(gate.id)
-        self.assertEqual(escalated.status, GateStatus.PENDING)
-        self.assertEqual(escalated.details["agent_handling"]["tier"], 3)
+        self.assertEqual(escalated.status, GateStatus.DEFERRED)
+        self.assertEqual(gates.classify_gate(escalated), "technical")
         self.assertEqual(escalated.details["decision_kind"], "capability")
         self.assertIn("a tier-3 delegated gate must escalate", escalated.details["error"])
+        self.assertEqual(escalated.details["tier_history"][-1]["tier"], 3)
         self.assertEqual(res.error_class, "support_stage_error")
         self.assertEqual(self.db.get_item(delegated.id).stage, Stage.RETIRED)
 
@@ -645,9 +654,9 @@ class TierLifecycleTests(unittest.TestCase):
         self.assertTrue(res.ok, res.error)
         self.assertEqual((self.tmp / "incapable" / "count").read_text(), "3")
         escalated = self.db.get_gate(gate.id)
-        self.assertEqual(escalated.status, GateStatus.PENDING)
+        self.assertEqual(escalated.status, GateStatus.DEFERRED)
         self.assertEqual(gates.classify_gate(escalated), "technical")
-        self.assertEqual(escalated.details["agent_handling"]["tier"], 3)
+        self.assertEqual(escalated.details["tier_history"][-1]["tier"], 3)
         self.assertEqual(escalated.details["decision_kind"], "capability")
         self.assertEqual(escalated.details["support_class"], "technical")
         self.assertEqual(escalated.details["error_class"], "schema_error")

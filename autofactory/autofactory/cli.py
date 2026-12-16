@@ -610,6 +610,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_gr.add_argument("--actor", default="operator")
     p_gr.set_defaults(dry_run=True)
+    p_grc = g_sub.add_parser(
+        "reconcile",
+        help="Repair gate-less awaiting rows, re-home technical escalations and settle budget overage cards",
+    )
+    p_grc.add_argument(
+        "--dry-run", action="store_true", dest="dry_run", help="Report only (default)"
+    )
+    p_grc.add_argument(
+        "--apply", action="store_false", dest="dry_run", help="Apply the reconciliation"
+    )
+    p_grc.add_argument("--actor", default="operator")
+    p_grc.set_defaults(dry_run=True)
     for gact in ("approve", "reject", "defer"):
         p_ga = g_sub.add_parser(gact, help=f"{gact.capitalize()} a gate")
         p_ga.add_argument("gate_id")
@@ -2564,6 +2576,12 @@ def main(argv: list[str] | None = None) -> int:
                 data = client.request(
                     "POST",
                     "/api/gates/selfresolve",
+                    body={"dry_run": bool(args.dry_run), "actor": args.actor},
+                )
+            elif args.g_cmd == "reconcile":
+                data = client.request(
+                    "POST",
+                    "/api/gates/reconcile",
                     body={"dry_run": bool(args.dry_run), "actor": args.actor},
                 )
             else:

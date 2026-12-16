@@ -8,6 +8,7 @@ import stat
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from autofactory.config import load_fleet_config
@@ -1020,10 +1021,11 @@ class NegativeControls(FactoryDBTestBase):
             stage=Stage.FIT_ASSESSMENT,
             status=ItemStatus.QUEUED,
         )
-        allowed = self.db.transition_item(
-            ungated.id, to_status=ItemStatus.AWAITING_APPROVAL, actor="test"
-        )
-        self.assertEqual(allowed.status, ItemStatus.AWAITING_APPROVAL)
+        with self.assertRaises(GateViolationError):
+            self.db.transition_item(
+                ungated.id, to_status=ItemStatus.AWAITING_APPROVAL, actor="test"
+            )
+        self.assertIs(self.db.get_item(ungated.id).status, ItemStatus.QUEUED)
 
     def test_approving_a_reservation_never_leaves_an_ownerless_approval_wait(self) -> None:
         """A second unresolved gate must not skip the invariant after the decision."""
@@ -1070,14 +1072,14 @@ class NegativeControls(FactoryDBTestBase):
         )
 
         fresh = self.db.require_item(item.id)
-        self.assertEqual((fresh.stage, fresh.status), (Stage.BACKLOG, ItemStatus.BLOCKED))
+        self.assertEqual((fresh.stage, fresh.status), (Stage.BACKLOG, ItemStatus.QUEUED))
         repaired = [
             event
             for event in self.db.list_events(entity_type="item", entity_id=item.id)
             if event.event_type == "item.awaiting_approval_repaired"
         ]
         self.assertEqual(len(repaired), 1)
-        self.assertIn("no owner decision pending", repaired[0].payload["reason"])
+        self.assertIn("no pending owner gate", repaired[0].payload["reason"])
         self.assertEqual(health.awaiting_without_owner_gate(self.db), [])
 
     def test_resolving_a_reservation_keeps_a_genuinely_pending_owner_wait(self) -> None:
@@ -1134,7 +1136,7 @@ class NegativeControls(FactoryDBTestBase):
         self.assertIs(fresh.status, ItemStatus.AWAITING_APPROVAL)
         self.assertIs(self.db.get_gate(licence.id).status, GateStatus.PENDING)
 
-    def test_startup_repair_is_idempotent_and_leaves_production_alone(self) -> None:
+    def test_startup_repair_is_idempotent_and_leaves_owner_gates_alone(self) -> None:
         from autofactory import gates as gates_mod
 
         stranded = self.db.create_item(
@@ -1167,13 +1169,19 @@ class NegativeControls(FactoryDBTestBase):
         )
 
         repaired = self.db.repair_awaiting_without_owner_gate(actor="director")
-        self.assertEqual([row["item_id"] for row in repaired], [stranded.id])
+        self.assertEqual(
+            sorted(row["item_id"] for row in repaired),
+            sorted([str(stranded.id), str(production.id)]),
+        )
         self.assertEqual(
             (self.db.require_item(stranded.id).stage, self.db.require_item(stranded.id).status),
-            (Stage.AUTHORING, ItemStatus.BLOCKED),
+            (Stage.AUTHORING, ItemStatus.QUEUED),
+        )
+        self.assertEqual(
+            (self.db.require_item(production.id).stage, self.db.require_item(production.id).status),
+            (Stage.FIT_ASSESSMENT, ItemStatus.QUEUED),
         )
         self.assertIs(self.db.require_item(genuine.id).status, ItemStatus.AWAITING_APPROVAL)
-        self.assertIs(self.db.require_item(production.id).status, ItemStatus.AWAITING_APPROVAL)
 
         self.assertEqual(self.db.repair_awaiting_without_owner_gate(actor="director"), [])
         events = [
@@ -1397,11 +1405,18 @@ class NegativeControls(FactoryDBTestBase):
             stage=Stage.FIT_ASSESSMENT,
         )
         gate = self.db.open_gate(
-            item.id, GateType.FAILURE_TRIAGE, "Triaging repeated failure", gate_id="gate-1"
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Triaging repeated failure",
+            gate_id="gate-1",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "question": "Approve the paid retry?",
+            },
         )
         self.assertEqual(gate.status, GateStatus.PENDING)
-        # Production escalations pause in awaiting_approval; only support cards
-        # are held to the owner-queue invariant.
+        # A pending owner gate is the owner's queue on every track.
         self.assertEqual(self.db.require_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
 
         # Cannot open a gate targeting another gate (prevents ask-permit-park-ask-*).
@@ -1458,7 +1473,7 @@ class NegativeControls(FactoryDBTestBase):
         )
         self.assertEqual(gate.status, GateStatus.DEFERRED)
         self.assertEqual(gate.details["question"], "why?")
-        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.BLOCKED)
 
         other = self.db.create_item(
             kind=ItemKind.MODEL,
@@ -1518,8 +1533,22 @@ class NegativeControls(FactoryDBTestBase):
         self.assertEqual(resolved.details["agent_handling"]["state"], "resolved")
         self.assertEqual(self.db.require_item(item.id).status, ItemStatus.QUEUED)
 
-    def test_escalation_requirements_derive_the_asset_gate(self) -> None:
-        """Download/build requirements re-enter as asset acquisition, not spend."""
+    def test_download_build_escalation_is_technical_not_an_owner_gate(self) -> None:
+        """Requirement kinds still derive asset acquisition; a download/build is technical."""
+        from autofactory import gates as gates_mod
+
+        requirements = [
+            {"kind": "download", "summary": "hf download Org/Model@abc123"},
+            {"kind": "build", "summary": "build and push ghcr.io/org/image:tag"},
+        ]
+        # The requirement-driven derivation keeps its intent: not a spend boundary.
+        decision = gates_mod.requirement_decision(requirements, requested_kind="spend")
+        self.assertIs(decision.gate_type, GateType.ASSET_ACQUISITION)
+        self.assertEqual(decision.decision_kind, "build")
+        self.assertEqual(decision.boundary, "")
+        self.assertFalse(
+            gates_mod.escalation_is_owner(requirements, requested_kind="spend")
+        )
         item = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Asset escalation",
@@ -1536,38 +1565,33 @@ class NegativeControls(FactoryDBTestBase):
         self.db.annotate_gate(
             gate.id, "agent_handling", {"state": "active", "tier": 2}, actor="agent"
         )
-        escalated = self.db.escalate_gate(
-            gate.id,
-            kind="spend",
-            question="Approve the asset steps",
-            options=["approve"],
-            reason="a download and a build are required",
-            tiers_tried=[1, 2],
-            actor="agent",
-            extra={
-                "requirements": [
-                    {"kind": "download", "summary": "hf download Org/Model@abc123"},
-                    {"kind": "build", "summary": "build and push ghcr.io/org/image:tag"},
-                ]
-            },
-        )
-        self.assertIs(escalated.gate_type, GateType.ASSET_ACQUISITION)
-        self.assertEqual(escalated.details["decision_kind"], "build")
-        self.assertNotIn("boundary", escalated.details)
-        self.assertNotIn("requires_owner_authority", escalated.details)
-        self.assertEqual(escalated.details["support_class"], "owner")
-        self.assertEqual(
-            [req["kind"] for req in escalated.details["requirements"]],
-            ["download", "build"],
-        )
-        event = [
-            item_event
-            for item_event in self.db.list_events(limit=1000)
-            if item_event.event_type == "gate.escalated"
-        ][-1]
-        self.assertEqual(event.payload["gate_type"], "asset_acquisition")
-        self.assertEqual(event.payload["from_gate_type"], "failure_triage")
+        with self.assertRaises(ValueError):
+            self.db.escalate_gate(
+                gate.id,
+                kind="spend",
+                question="Approve the asset steps",
+                options=["approve"],
+                reason="a download and a build are required",
+                tiers_tried=[1, 2],
+                actor="agent",
+                extra={"requirements": requirements},
+            )
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.DEFERRED)
+        # Mutation control: with the classifier forced open, the same escalation
+        # writes an owner-pending row, proving the classifier is the guard.
+        with mock.patch.object(gates_mod, "escalation_is_owner", return_value=True):
+            escalated = self.db.escalate_gate(
+                gate.id,
+                kind="spend",
+                question="Approve the asset steps",
+                options=["approve"],
+                reason="a download and a build are required",
+                actor="agent",
+                extra={"requirements": requirements},
+            )
+        self.assertIs(escalated.status, GateStatus.PENDING)
 
+    def test_defer_gate_is_one_way_and_marks_the_gate_technical(self) -> None:
         pending = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Backfill target",
@@ -1604,7 +1628,7 @@ class NegativeControls(FactoryDBTestBase):
             details={"origin": "runtime", "support_class": "technical"},
             initial_status=GateStatus.DEFERRED,
         )
-        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.BLOCKED)
         resolved = self.db.resolve_from_agent(
             gate.id, GateStatus.APPROVED, actor="support", note="re-author and verify"
         )

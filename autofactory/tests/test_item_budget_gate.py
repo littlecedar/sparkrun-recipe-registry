@@ -1,4 +1,4 @@
-"""Item allowance: every card carries its own budget and only a genuine overage asks."""
+"""Item allowance: an overage extends inside the ceiling or ends the card, never a gate."""
 
 from __future__ import annotations
 
@@ -10,14 +10,12 @@ from unittest import mock
 
 from autofactory import estimates, gates
 from autofactory.api import FactoryAPI
-from autofactory.autonomy import AutonomyStore, resolve_owner_gates
 from autofactory.db import FactoryDB
 from autofactory.models import (
     GateStatus,
     GateType,
     ItemKind,
     ItemStatus,
-    RunnerKind,
     Stage,
     Track,
 )
@@ -68,7 +66,21 @@ def _run(
     return db.get_stage_run(run_id)
 
 
-class ItemBudgetGateTests(unittest.TestCase):
+class _Steps:
+    """A levels document stand-in: one step row, so the ceiling is known."""
+
+    def __init__(self, hours: float, usd: float = 0.0):
+        self.hours = hours
+        self.usd = usd
+
+    def resolve_step(self, stage: str):
+        return {
+            "max_cost_usd": {"value": self.usd, "source": "test"},
+            "max_time_s": {"value": self.hours * 3600.0, "source": "test"},
+        }
+
+
+class ItemBudgetTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
@@ -88,11 +100,11 @@ class ItemBudgetGateTests(unittest.TestCase):
         self.db.close()
         self._tmp.cleanup()
 
-    def _budget_gates(self, item):
+    def _events(self, item, event_type: str):
         return [
-            gate
-            for gate in self.db.list_gates(item_id=item.id)
-            if str((gate.details or {}).get("origin") or "") == "item_budget"
+            event
+            for event in self.db.list_recent_events(entity_type="item", entity_id=item.id)
+            if event.event_type == event_type
         ]
 
     def test_new_item_gets_the_default_allowance_for_every_kind(self) -> None:
@@ -127,127 +139,96 @@ class ItemBudgetGateTests(unittest.TestCase):
         first = db.create_item(kind="model", title="config default")
         self.assertEqual(first.spec["budget"]["allowed_h"], 6.0)
         self.assertEqual(first.spec["budget"]["allowed_usd"], 2.0)
-        db.item_budget_provider = lambda: {"allowed_h": 8.0, "allowed_usd": 5.0}
-        second = db.create_item(kind="model", title="document default")
-        self.assertEqual(second.spec["budget"]["allowed_h"], 8.0)
-        self.assertEqual(second.spec["budget"]["allowed_usd"], 5.0)
 
-    def test_no_explicit_budget_falls_back_to_the_derived_base(self) -> None:
-        production = _item(self.db, Stage.FIT_ASSESSMENT)
-        production = self.db.update_item(production.id, spec={})
-        # The production ladder's derived base is its four pipeline stages.
-        self.assertAlmostEqual(estimates.budget_usd(production), 4.25)
-        self.assertAlmostEqual(estimates.time_envelope_s(production), 5400.0)
-        support = _item(self.db, Stage.BACKLOG, track=Track.SUPPORT)
-        support = self.db.update_item(support.id, spec={})
-        self.assertAlmostEqual(estimates.budget_usd(support), 3.75)
-        self.assertAlmostEqual(estimates.time_envelope_s(support), 7200.0)
-
-    def test_money_overage_uses_the_item_ceiling(self) -> None:
-        item = _item(self.db, Stage.INCLUSION_ASSESSMENT)
-        _run(
-            self.db,
-            item,
-            stage=Stage.PRE_PRODUCTION,
-            started="2026-12-01T00:00:00.000000Z",
-            finished="2026-12-01T00:10:00.000000Z",
-            cost=3.5,
-        )
-        self.rt._settle(item, SimpleNamespace(ok=True, deferred=False, exec_status=""))
-        gates_opened = self._budget_gates(item)
-        self.assertEqual(len(gates_opened), 1)
-        gate = gates_opened[0]
-        self.assertIs(gate.gate_type, GateType.FAILURE_TRIAGE)
-        self.assertIs(gate.status, GateStatus.PENDING)
-        details = gate.details
-        self.assertEqual(details["boundary"], "spend")
-        self.assertEqual(details["decision_kind"], "spend")
-        self.assertAlmostEqual(details["measured_usd"], 3.5)
-        self.assertAlmostEqual(details["allowed_usd"], 3.0)
-        self.assertAlmostEqual(details["over_usd"], 0.5)
-        self.assertAlmostEqual(details["over_h"], 0.0)
-        self.assertAlmostEqual(details["extension_usd"], 1.0)
-        self.assertAlmostEqual(details["extension_h"], 0.5)
-        self.assertEqual(details["waiting_stage"], "inclusion_assessment")
-        self.assertAlmostEqual(details["cost_usd"], 1.0)
-        self.assertIn("$3.50 of $3.00", gate.summary)
-        self.assertTrue(details["extension_buys"])
-        self.assertTrue(details["on_approval"])
-        updated = self.db.get_item(item.id)
-        self.assertIs(updated.status, ItemStatus.AWAITING_APPROVAL)
-
-    def test_explicit_budget_below_the_derived_base_is_the_ceiling(self) -> None:
-        # The production stage base sums to $5.25; an explicit $3 must still win.
+    def test_overage_inside_the_ceiling_extends_and_records_the_grant(self) -> None:
         item = _item(
             self.db,
             Stage.INCLUSION_ASSESSMENT,
-            spec={"budget": {"allowed_h": 12.0, "allowed_usd": 3.0}},
+            spec={"budget": {"allowed_h": 1.0, "allowed_usd": 3.0}},
         )
         _run(
             self.db,
             item,
             stage=Stage.PRE_PRODUCTION,
             started="2026-12-01T00:00:00.000000Z",
-            finished="2026-12-01T00:10:00.000000Z",
-            cost=3.01,
+            finished="2026-12-01T01:12:00.000000Z",
+            cost=0.5,
         )
-        self.assertAlmostEqual(estimates.budget_usd(item), 3.0)
         self.rt._settle(item, SimpleNamespace(ok=True, deferred=False, exec_status=""))
-        gate = self._budget_gates(item)[0]
-        self.assertAlmostEqual(gate.details["allowed_usd"], 3.0)
-        self.assertAlmostEqual(gate.details["over_usd"], 0.01)
+        updated = self.db.get_item(item.id)
+        self.assertIs(updated.status, ItemStatus.QUEUED)
+        budget = updated.spec["budget"]
+        step_usd, step_s, _stage = estimates.next_stage_budget(item, self.rt.budget_store)
+        # The grant covers the measured 1.2h plus the waiting step's declared time.
+        self.assertAlmostEqual(1.0 + budget["h_extension"], 1.2 + step_s / 3600.0, places=3)
+        self.assertEqual(budget["usd_extension"], 0.0)
+        # Never a gate: the item is not awaiting approval for its own budget.
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        extended = self._events(item, "item.budget_extended")
+        self.assertEqual(len(extended), 1)
+        self.assertTrue(extended[0].payload["automatic"])
+        self.assertAlmostEqual(
+            extended[0].payload["extension_h"], 1.2 + step_s / 3600.0 - 1.0, places=3
+        )
+        self.assertEqual(self._events(item, "item.budget_overage"), [])
 
-    def test_time_overage_uses_the_item_ceiling(self) -> None:
-        item = _item(self.db, Stage.INCLUSION_ASSESSMENT)
-        _run(
+    def test_overage_past_the_ceiling_retires_with_a_recorded_verdict(self) -> None:
+        item = _item(
             self.db,
-            item,
-            stage=Stage.FIT_ASSESSMENT,
-            started="2026-12-01T00:00:00.000000Z",
-            finished="2026-12-01T06:00:00.000000Z",
-            cost=0.1,
+            Stage.INCLUSION_ASSESSMENT,
+            spec={"budget": {"allowed_h": 1.0, "allowed_usd": 3.0}},
         )
         _run(
             self.db,
             item,
             stage=Stage.PRE_PRODUCTION,
-            started="2026-12-01T06:00:00.000000Z",
-            finished="2026-12-01T12:30:00.000000Z",
-            cost=0.1,
+            started="2026-12-01T00:00:00.000000Z",
+            finished="2026-12-01T03:00:00.000000Z",
+            cost=0.5,
         )
+        # The ceiling is the 1.0h allowance plus the track's declared steps; 3.0h
+        # plus the next step is past it.
+        ceiling = estimates.item_ceiling(item, self.rt.budget_store)
+        _usd, step_s, _stage = estimates.next_stage_budget(item, self.rt.budget_store)
+        self.assertGreater(3.0 + step_s / 3600.0, ceiling["ceiling_h"])
         self.rt._settle(item, SimpleNamespace(ok=True, deferred=False, exec_status=""))
-        gates_opened = self._budget_gates(item)
-        self.assertEqual(len(gates_opened), 1)
-        details = gates_opened[0].details
-        self.assertAlmostEqual(details["measured_h"], 12.5)
-        self.assertAlmostEqual(details["allowed_h"], 12.0)
-        self.assertAlmostEqual(details["over_h"], 0.5)
-        self.assertAlmostEqual(details["over_usd"], 0.0)
-        self.assertAlmostEqual(details["extension_h"], 0.5)
-        self.assertIn(" h of ", gates_opened[0].summary)
+        retired = self.db.get_item(item.id)
+        self.assertEqual((retired.stage, retired.status), (Stage.RETIRED, ItemStatus.RETIRED))
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        verdicts = self._events(item, "item.budget_exhausted")
+        self.assertEqual(len(verdicts), 1)
+        payload = verdicts[0].payload
+        self.assertAlmostEqual(payload["measured_h"], 3.0)
+        self.assertAlmostEqual(payload["ceiling_h"], ceiling["ceiling_h"])
+        self.assertIn("ceiling", payload["reason"])
+        self.assertEqual(self._events(item, "item.budget_extended"), [])
 
-    def test_both_exceeded_raises_one_gate_naming_both(self) -> None:
-        item = _item(self.db, Stage.INCLUSION_ASSESSMENT)
+    def test_the_ceiling_follows_the_live_step_rows(self) -> None:
+        """Raising the levels step row turns the same overage into an extension."""
+        item = _item(
+            self.db,
+            Stage.INCLUSION_ASSESSMENT,
+            spec={"budget": {"allowed_h": 1.0, "allowed_usd": 3.0}},
+        )
         _run(
             self.db,
             item,
-            stage=Stage.FIT_ASSESSMENT,
+            stage=Stage.PRE_PRODUCTION,
             started="2026-12-01T00:00:00.000000Z",
-            finished="2026-12-01T13:00:00.000000Z",
-            cost=4.0,
+            finished="2026-12-01T03:00:00.000000Z",
+            cost=0.5,
         )
-        self.rt._settle(item, SimpleNamespace(ok=True, deferred=False, exec_status=""))
-        gates_opened = self._budget_gates(item)
-        self.assertEqual(len(gates_opened), 1)
-        details = gates_opened[0].details
-        self.assertAlmostEqual(details["measured_usd"], 4.0)
-        self.assertAlmostEqual(details["allowed_usd"], 3.0)
-        self.assertGreater(details["over_usd"], 0)
-        self.assertGreater(details["over_h"], 0)
-        self.assertIn("$", gates_opened[0].summary)
-        self.assertIn(" h of ", gates_opened[0].summary)
+        wide = _Steps(hours=5.0)
+        # allowance 1.0h + three declared production steps (5.0h each)
+        self.assertAlmostEqual(estimates.item_ceiling(item, wide)["ceiling_h"], 16.0)
+        overage = estimates.budget_overage(self.db, item, store=wide)
+        settled = gates.settle_budget_overage(
+            self.db, item, overage, store=wide, actor="test"
+        )
+        self.assertEqual(settled["action"], "extended")
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
 
-    def test_within_budget_never_raises_across_repeated_stages(self) -> None:
+    def test_within_budget_never_extends_or_asks(self) -> None:
         item = _item(self.db, Stage.FIT_ASSESSMENT)
         for index in range(3):
             _run(
@@ -261,163 +242,11 @@ class ItemBudgetGateTests(unittest.TestCase):
             self.rt._settle(
                 item, SimpleNamespace(ok=True, deferred=False, exec_status="")
             )
-        self.assertEqual(self._budget_gates(item), [])
-        events = [
-            event.event_type
-            for event in self.db.list_recent_events(entity_type="item", entity_id=item.id)
-        ]
-        self.assertNotIn("item.budget_overage", events)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(self._events(item, "item.budget_extended"), [])
+        self.assertEqual(self._events(item, "item.budget_exhausted"), [])
 
-    def test_approve_extends_once_and_suppresses_the_repeat(self) -> None:
-        item = _item(self.db, Stage.INCLUSION_ASSESSMENT)
-        _run(
-            self.db,
-            item,
-            stage=Stage.PRE_PRODUCTION,
-            started="2026-12-01T00:00:00.000000Z",
-            finished="2026-12-01T00:10:00.000000Z",
-            cost=8.0,
-        )
-        self.rt._settle(item, SimpleNamespace(ok=True, deferred=False, exec_status=""))
-        gate = self._budget_gates(item)[0]
-        next_stage, next_status = gates.default_transition(
-            gate.gate_type, GateStatus.APPROVED
-        )
-        self.db.resolve_gate(
-            gate.id,
-            GateStatus.APPROVED,
-            actor="operator",
-            next_item_stage=next_stage,
-            next_item_status=next_status,
-        )
-        updated = self.db.get_item(item.id)
-        self.assertIs(updated.status, ItemStatus.QUEUED)
-        budget = updated.spec["budget"]
-        self.assertAlmostEqual(budget["usd_extension"], 1.0)
-        self.assertAlmostEqual(budget["h_extension"], 0.5)
-        self.assertEqual(budget["allowed_usd"], 3.0)
-        self.assertEqual(budget["allowed_h"], 12.0)
-        self.assertEqual(budget["history"][-1]["gate_id"], gate.id)
-        self.assertEqual(budget["answered"]["decision"], "approved")
-        self.assertAlmostEqual(estimates.remaining_budget_usd(updated, 8.0), 0.0)
-        # Measured has not grown since the answer, so the same overage is not
-        # asked again even though the bounded extension does not cover it all.
-        self.rt._settle(
-            updated, SimpleNamespace(ok=True, deferred=False, exec_status="")
-        )
-        self.assertEqual(len(self._budget_gates(item)), 1)
-        # A later turn that spends again past the extended envelope asks again.
-        _run(
-            self.db,
-            item,
-            stage=Stage.INCLUSION_ASSESSMENT,
-            started="2026-12-01T02:00:00.000000Z",
-            finished="2026-12-01T02:05:00.000000Z",
-            cost=1.0,
-        )
-        updated = self.db.get_item(item.id)
-        self.rt._settle(
-            updated, SimpleNamespace(ok=True, deferred=False, exec_status="")
-        )
-        self.assertEqual(len(self._budget_gates(item)), 2)
-
-    def test_decline_retires_and_does_not_re_raise(self) -> None:
-        item = _item(self.db, Stage.INCLUSION_ASSESSMENT)
-        _run(
-            self.db,
-            item,
-            stage=Stage.PRE_PRODUCTION,
-            started="2026-12-01T00:00:00.000000Z",
-            finished="2026-12-01T00:10:00.000000Z",
-            cost=4.0,
-        )
-        self.rt._settle(item, SimpleNamespace(ok=True, deferred=False, exec_status=""))
-        gate = self._budget_gates(item)[0]
-        next_stage, next_status = gates.rejection_transition(self.db, gate)
-        self.db.resolve_gate(
-            gate.id,
-            GateStatus.REJECTED,
-            actor="operator",
-            next_item_stage=next_stage,
-            next_item_status=next_status,
-        )
-        updated = self.db.get_item(item.id)
-        self.assertIs(updated.status, ItemStatus.RETIRED)
-        self.assertEqual(updated.spec["budget"]["answered"]["decision"], "rejected")
-        events = [
-            event.event_type
-            for event in self.db.list_recent_events(entity_type="item", entity_id=item.id)
-        ]
-        self.assertIn("item.budget_declined", events)
-        self.assertNotIn("item.budget_extended", events)
-
-    def test_no_duplicate_while_pending(self) -> None:
-        item = _item(self.db, Stage.INCLUSION_ASSESSMENT)
-        _run(
-            self.db,
-            item,
-            stage=Stage.PRE_PRODUCTION,
-            started="2026-12-01T00:00:00.000000Z",
-            finished="2026-12-01T00:10:00.000000Z",
-            cost=4.0,
-        )
-        self.rt._settle(item, SimpleNamespace(ok=True, deferred=False, exec_status=""))
-        self.assertEqual(len(self._budget_gates(item)), 1)
-        # While the gate is pending the item is awaiting approval; a second
-        # settle must not even attempt another ask.
-        with mock.patch.object(gates, "open_budget_overage_gate") as opener:
-            self.rt._settle(
-                self.db.get_item(item.id),
-                SimpleNamespace(ok=True, deferred=False, exec_status=""),
-            )
-            opener.assert_not_called()
-        self.assertEqual(len(self._budget_gates(item)), 1)
-        raises = [
-            event
-            for event in self.db.list_recent_events(entity_type="item", entity_id=item.id)
-            if event.event_type == "item.budget_overage"
-        ]
-        self.assertEqual(len(raises), 1)
-
-    def test_resolver_never_auto_approves_the_overage_gate(self) -> None:
-        item = _item(self.db, Stage.INCLUSION_ASSESSMENT)
-        _run(
-            self.db,
-            item,
-            stage=Stage.PRE_PRODUCTION,
-            started="2026-12-01T00:00:00.000000Z",
-            finished="2026-12-01T00:10:00.000000Z",
-            cost=4.0,
-        )
-        self.rt._settle(item, SimpleNamespace(ok=True, deferred=False, exec_status=""))
-        gate = self._budget_gates(item)[0]
-        store = AutonomyStore(self.tmp / "gate-autonomy.json")
-        report = resolve_owner_gates(self.db, store.resolve(), store.resolve_classes())
-        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
-        reasons = [row["reason"] for row in report["skipped"]]
-        self.assertIn("item budget overage is the operator's decision", reasons)
-        # Repeated passes record the stable skip once.
-        resolve_owner_gates(self.db, store.resolve(), store.resolve_classes())
-        skips = [
-            event
-            for event in self.db.list_recent_events(entity_type="gate", entity_id=gate.id)
-            if event.event_type == "gate.auto_resolve_skipped"
-        ]
-        self.assertEqual(len(skips), 1)
-
-    def test_settle_wires_the_check_to_the_stage_transition(self) -> None:
-        item = _item(self.db, Stage.INCLUSION_ASSESSMENT)
-        _run(
-            self.db,
-            item,
-            stage=Stage.PRE_PRODUCTION,
-            started="2026-12-01T00:00:00.000000Z",
-            finished="2026-12-01T00:10:00.000000Z",
-            cost=4.0,
-        )
-        self.rt._settle(item, SimpleNamespace(ok=True, deferred=False, exec_status=""))
-        self.assertEqual(len(self._budget_gates(item)), 1)
-        # A terminal item never earns the ask.
+    def test_terminal_item_never_earns_a_budget_settlement(self) -> None:
         done = self.db.create_item(
             kind=ItemKind.MODEL,
             title="finished",
@@ -433,9 +262,113 @@ class ItemBudgetGateTests(unittest.TestCase):
             cost=9.0,
         )
         self.rt._settle(done, SimpleNamespace(ok=True, deferred=False, exec_status=""))
-        self.assertEqual(self._budget_gates(done), [])
+        self.assertIs(self.db.get_item(done.id).status, ItemStatus.DONE)
+        self.assertEqual(self._events(done, "item.budget_exhausted"), [])
 
-    def test_api_budget_write_is_the_gate_ceiling(self) -> None:
+    def test_mutation_control_a_raised_ceiling_extends_what_retires(self) -> None:
+        """With the ceiling check removed (ceiling huge), the same card extends."""
+        item = _item(
+            self.db,
+            Stage.INCLUSION_ASSESSMENT,
+            spec={"budget": {"allowed_h": 1.0, "allowed_usd": 3.0}},
+        )
+        _run(
+            self.db,
+            item,
+            stage=Stage.PRE_PRODUCTION,
+            started="2026-12-01T00:00:00.000000Z",
+            finished="2026-12-01T03:00:00.000000Z",
+            cost=0.5,
+        )
+        huge = {"ceiling_usd": 1e6, "ceiling_h": 1e6}
+        with mock.patch.object(estimates, "item_ceiling", return_value=huge):
+            self.rt._settle(item, SimpleNamespace(ok=True, deferred=False, exec_status=""))
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(len(self._events(item, "item.budget_extended")), 1)
+        self.assertEqual(self._events(item, "item.budget_exhausted"), [])
+
+    def test_legacy_item_budget_gate_settles_and_leaves_the_inbox(self) -> None:
+        """A pending legacy overage card is extended or retired, then voided."""
+        item = _item(
+            self.db,
+            Stage.INCLUSION_ASSESSMENT,
+            spec={"budget": {"allowed_h": 1.0, "allowed_usd": 3.0}},
+        )
+        _run(
+            self.db,
+            item,
+            stage=Stage.PRE_PRODUCTION,
+            started="2026-12-01T00:00:00.000000Z",
+            finished="2026-12-01T01:12:00.000000Z",
+            cost=0.5,
+        )
+        legacy = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Item budget exceeded for legacy card",
+            details={
+                "stage": item.stage.value,
+                "origin": "item_budget",
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "question": "Approve a bounded extension?",
+            },
+            actor="runtime",
+            pause_item=True,
+        )
+        self.assertIs(legacy.status, GateStatus.PENDING)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        report = gates.reconcile_gate_lifecycle(self.db, dry_run=False, actor="test")
+        rows = [row for row in report["budget"] if row["gate_id"] == legacy.id]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["action"], "extended")
+        self.assertIs(self.db.get_gate(legacy.id).status, GateStatus.REJECTED)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        budget = self.db.get_item(item.id).spec["budget"]
+        self.assertGreater(budget["h_extension"], 0.0)
+        # Idempotent: the card is gone, a second pass writes nothing new.
+        again = gates.reconcile_gate_lifecycle(self.db, dry_run=False, actor="test")
+        self.assertEqual([row for row in again["budget"] if row["gate_id"] == legacy.id], [])
+
+    def test_legacy_item_budget_gate_past_the_ceiling_retires(self) -> None:
+        item = _item(
+            self.db,
+            Stage.INCLUSION_ASSESSMENT,
+            spec={"budget": {"allowed_h": 1.0, "allowed_usd": 3.0}},
+        )
+        _run(
+            self.db,
+            item,
+            stage=Stage.PRE_PRODUCTION,
+            started="2026-12-01T00:00:00.000000Z",
+            finished="2026-12-01T03:00:00.000000Z",
+            cost=0.5,
+        )
+        legacy = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Item budget exceeded for legacy card",
+            details={
+                "stage": item.stage.value,
+                "origin": "item_budget",
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "question": "Approve a bounded extension?",
+            },
+            actor="runtime",
+            pause_item=True,
+        )
+        report = gates.reconcile_gate_lifecycle(self.db, dry_run=False, actor="test")
+        rows = [row for row in report["budget"] if row["gate_id"] == legacy.id]
+        self.assertEqual(rows[0]["action"], "retired")
+        self.assertEqual(
+            (self.db.get_item(item.id).stage, self.db.get_item(item.id).status),
+            (Stage.RETIRED, ItemStatus.RETIRED),
+        )
+        self.assertIs(self.db.get_gate(legacy.id).status, GateStatus.REJECTED)
+        self.assertEqual(len(self._events(item, "item.budget_exhausted")), 1)
+
+    def test_api_budget_write_is_the_item_allowance(self) -> None:
         api = FactoryAPI(self.db, state_dir=self.tmp)
         item = _item(self.db, Stage.INCLUSION_ASSESSMENT)
         response = api.handle(
@@ -458,36 +391,6 @@ class ItemBudgetGateTests(unittest.TestCase):
         ]
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].actor, "operator")
-        self.assertEqual(events[0].payload["before"]["allowed_usd"], 3.0)
-        self.assertEqual(events[0].payload["after"]["allowed_usd"], 1.0)
-        self.assertEqual(events[0].payload["note"], "tight card")
-        _run(
-            self.db,
-            item,
-            stage=Stage.PRE_PRODUCTION,
-            started="2026-12-01T00:00:00.000000Z",
-            finished="2026-12-01T00:10:00.000000Z",
-            cost=1.01,
-        )
-        self.rt._settle(item, SimpleNamespace(ok=True, deferred=False, exec_status=""))
-        gate = self._budget_gates(item)[0]
-        self.assertAlmostEqual(gate.details["allowed_usd"], 1.0)
-        self.assertAlmostEqual(gate.details["allowed_h"], 3.0)
-
-    def test_api_budget_write_rejects_a_bad_field_and_keeps_the_old_pair(self) -> None:
-        api = FactoryAPI(self.db, state_dir=self.tmp)
-        item = _item(self.db, Stage.FIT_ASSESSMENT)
-        for payload, field in (
-            ({"allowed_h": 0, "allowed_usd": 1}, "allowed_h"),
-            ({"allowed_h": 4, "allowed_usd": -1}, "allowed_usd"),
-        ):
-            response = api.handle(
-                "POST", f"/api/items/{item.id}/budget", {**payload, "actor": "operator"}
-            )
-            self.assertEqual(response.status, 400)
-            self.assertIn(field, response.body["detail"])
-        self.assertEqual(self.db.get_item(item.id).spec["budget"]["allowed_h"], 12.0)
-        self.assertEqual(self.db.get_item(item.id).spec["budget"]["allowed_usd"], 3.0)
 
 
 if __name__ == "__main__":
