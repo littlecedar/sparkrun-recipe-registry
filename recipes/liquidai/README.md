@@ -186,33 +186,22 @@ reproduces the cells below. Recipe [`zz-liquidai-lfm3-1.7b-base-f16-llamacpp.yam
 
 **Why an F16 GGUF and not a vendor mirror.** No first-party base GGUF exists —
 `LiquidAI/LFM3-1.7B-GGUF` carries the *instruct* weights only (BF16/F16/NVFP4/Q4_K_M/Q5_K_M/Q6_K/Q8_0/
-QAD-Q4_0), so the instruct mirror is exactly what a base control must not use. The base weights were
-therefore converted here: llama.cpp `6023692`'s own `conversion/lfm3.py` registers
-`Lfm3ForCausalLM` and even names `LiquidAI/LFM3-1.7B-Base` as its example. The conversion runs
-**outside** the runtime image, because that image ships no Python (only `llama-server` and
-`llama-cli`):
+QAD-Q4_0), so the instruct mirror is exactly what a base control must not use. The recipe therefore
+pins the public LFM Open License mirror `mradermacher/LFM3-1.7B-Base-GGUF` at revision
+`d38a4ad4d8c96fe96100848c5bc0cc058c4f298b`, file `LFM3-1.7B-Base.f16.gguf` (3,466,626,464 B), via the
+`:f16` selector. It is a conversion of `LiquidAI/LFM3-1.7B-Base`, distinct from the earlier
+3,466,613,856 B local conversion that llama.cpp `6023692`'s own `conversion/lfm3.py` produced and
+that was booted on 2026-11-07.
 
-```bash
-# one-shot, CPU only, no GPU and no cluster: ~3.5 min once torch is in the env
-curl -sL https://codeload.github.com/ggml-org/llama.cpp/tar.gz/6023692 | tar xz
-cd llama.cpp-6023692
-uv run --no-project --with torch --with numpy --with transformers --with huggingface_hub \
-       --with requests python convert_hf_to_gguf.py --outtype f16 --remote LiquidAI/LFM3-1.7B-Base \
-       --outfile LFM3-1.7B-Base-F16.gguf
-```
+**Mirror template and raw completions.** The mirror artifact may embed a chat template, but the recipe
+deliberately omits `--jinja` and serves raw `/v1/completions` only. A chat battery or tool suite would
+measure the absence of a template endpoint, not the model.
 
-The result is 3,466,613,856 B / 287 tensors, `general.architecture = lfm3`,
-`general.finetune = 7bca5038…`, 24 blocks, native context 262,144, sliding window 256, gpt2 BPE
-tokenizer, **no embedded chat template** — and it is the same byte size as the vendor's instruct F16,
-which is the shape check that the conversion is faithful. sha256
-`86bfa3eb5f6cf0c297e4b84b26049db064ce829d64ec39d20dbdb90884626eef`.
-
-**Where the file lives.** The shared pool, as a hand-placed cache entry:
-`/mnt/beegfs/huggingface/hub/models--littlecedar--LFM3-1.7B-Base-GGUF/` with `blobs/86bfa3eb…`,
-`snapshots/7bca5038…/LFM3-1.7B-Base-F16.gguf`, `refs/main` and `trees/7bca5038….json`. The recipe's
-`model:` names that repo id, so **publish `littlecedar/LFM3-1.7B-Base-GGUF` with this file before any
-host that is not pool-mounted boots the arm** — sparkrun's offline probe resolves the pool copy, its
-download path cannot.
+**Where the file lives.** The public Hub repo `mradermacher/LFM3-1.7B-Base-GGUF` at revision
+`d38a4ad4d8c96fe96100848c5bc0cc058c4f298b`. The runtime image's `llama-server` has no HTTPS support,
+so on a host that is not pool-mounted prefill that revision into the shared pool
+(`/mnt/beegfs/huggingface`) before launching; sparkrun's offline probe resolves the prefetched copy.
+The recipe's `model:` names the mirror repo with the `:f16` selector.
 
 **The cells this arm can honestly produce.** A base model has no chat template and no instruction
 following, so the lane's house battery and tool suite would measure their own 400. The arm serves raw
@@ -251,7 +240,9 @@ absence of a template, not the model. `tools/run-arm.sh` should not drive this a
 branch runs the chat ladder and the standard suite, both of which address `/v1/chat/completions`.
 
 **Measurement (2026-11-07, `.30`, task `sparkrun_8570e971ede06a8c_1bf4b73daabb`).** First boot,
-`raw-ladder.py` against the live serve, medians of five runs per cell, `cache_prompt: false`:
+`raw-ladder.py` against the live serve, medians of five runs per cell, `cache_prompt: false`. These
+cells were taken on the earlier local conversion; the pinned public mirror artifact is distinct and
+needs a fresh boot-proof before the cells are claimed for it:
 
 | cell | pp t/s | tg t/s |
 |---|---:|---:|
