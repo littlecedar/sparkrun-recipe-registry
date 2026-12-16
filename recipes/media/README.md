@@ -55,6 +55,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [zz-pyannote-community-1-diarization-cpu](#zz-pyannote-community-1-diarization-cpu)
 - [zz-inworld-voice-isolator-gpu-script](#zz-inworld-voice-isolator-gpu-script)
 - [phonon-31m-tts-cpu](#phonon-31m-tts-cpu)
+- [WeMM-Video 9B NVFP4 staging (no recipe yet)](#wemm-video-9b-nvfp4-staging-no-recipe-yet)
 - [Mods](#mods)
 - [Lane notes](#lane-notes)
 
@@ -1080,6 +1081,22 @@ curl -s -XPOST localhost:8000/generate -H 'content-type: application/json' -d '{
   "task": "swap", "source": "swap-source.mp4",
   "refs": ["ref1.png", "ref2.png"], "seed": 0 }'
 ```
+
+## WeMM-Video 9B NVFP4 staging (no recipe yet)
+
+`tencent/WeMM-Video-9B-NVFP4` · pinned `527aeeb6e0f22e5e0353c40df2e869f703c10cb3` · Apache-2.0.
+
+- **Status (2026-12-16):** the pinned snapshot is not yet in the shared HF cache; the pre-production
+  probe failed on the missing
+  `models--tencent--WeMM-Video-9B-NVFP4/snapshots/527aeeb6e0f22e5e0353c40df2e869f703c10cb3`
+  directory, so no recipe is authored until the bytes are staged.
+- **Staging (head node):**
+  `HF_HUB_CACHE=/mnt/beegfs/huggingface/hub HF_HUB_OFFLINE=0 hf download tencent/WeMM-Video-9B-NVFP4 --revision 527aeeb6e0f22e5e0353c40df2e869f703c10cb3`
+  — no `--local-dir` and no include/exclude lists, so the normal `blobs/` plus
+  `snapshots/<revision>/` symlink layout is preserved and a sha-pinned fetch needs no `refs/` entry.
+- **Acceptance:** `huggingface_hub.try_to_load_from_cache` resolves `config.json` and every weight
+  shard listed in the revision's model index, LFS byte sizes match the Hub metadata, and no
+  `.incomplete` blobs remain.
 
 ## Mods
 
