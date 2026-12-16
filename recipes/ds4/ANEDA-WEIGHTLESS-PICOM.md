@@ -728,7 +728,7 @@ from what one side adds.
 | area | what | evidence |
 |:--|:--|:--|
 | Environment names | `PICOM_*` rather than `ANEDA_*` | `recipes/ds4/mods/picom-launcher/README.md:105-126` |
-| Image | `ghcr.io/littlecedar/dgx-picom-ds41f@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4`, tag `ds41f-22a39ac` | `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:34` |
+| Image | `ghcr.io/littlecedar/littlecedar-picom@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4`, tag `ds41f-22a39ac` | `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:34` |
 | Source | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) plus PR #7, #40 and #38 | `Dockerfile.picom-ds41f:40-87` |
 | No GLP | no steering reader, no second name; one served name | `Dockerfile.picom-ds41f:76-78` |
 | No `--small-ctx` | small slots are `max_ctx / 8` = 131,072 | `recipes/ds4/README.md:2751-2754` |
@@ -744,7 +744,7 @@ from what one side adds.
 
 | image | source | patches over the source | toolchain | digest |
 |:--|:--|:--|:--|:--|
-| `ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-22a39ac` | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) | PR #7, PR #40, PR #38, tokio 1.53.3 lock move | CUDA 13.5.0, Rust 1.90.0 | `sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4` |
+| `ghcr.io/littlecedar/littlecedar-picom:ds41f-22a39ac` | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) | PR #7, PR #40, PR #38, tokio 1.53.3 lock move | CUDA 13.5.0, Rust 1.90.0 | `sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4` |
 | `ghcr.io/littlecedar/aneda` version 2.1.3 | littlecedar/aneda `9c474a0` (`aneda-v2.0`) | PR #40 only; the fork carries PR #7, steering, logging and `--small-ctx` | CUDA 13.5.0, Rust 1.90.0, tokio 1.53.3 | `sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6` |
 
 Both builds compile `sm_121a` only, gate the four executed binaries on `AArch64`, and gate

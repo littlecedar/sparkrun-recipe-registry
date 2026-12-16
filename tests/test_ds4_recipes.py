@@ -2912,7 +2912,7 @@ class PicomLaneContract(unittest.TestCase):
     def test_image_is_digest_pinned_and_carries_the_v2_series(self):
         self.assertRegex(
             self.r.container,
-            r"^ghcr\.io/littlecedar/dgx-picom-ds41f@sha256:[0-9a-f]{64}$")
+            r"^ghcr\.io/littlecedar/littlecedar-picom@sha256:[0-9a-f]{64}$")
         for patch in PICOM_PATCHES:
             self.assertTrue((RECIPE_DIR / patch).is_file(), patch)
             self.assertIn(patch, self.dockerfile)
@@ -3221,7 +3221,7 @@ class PicomLaneNegativeControls(unittest.TestCase):
         r = self._mutated("@sha256:", ":latest#")
         with self.assertRaises(AssertionError):
             self.assertRegex(r.container,
-                             r"^ghcr\.io/littlecedar/dgx-picom-ds41f@sha256:[0-9a-f]{64}$")
+                             r"^ghcr\.io/littlecedar/littlecedar-picom@sha256:[0-9a-f]{64}$")
 
     def test_control_inverted_fingerprint_check(self):
         """A build stage that accepts a mismatched series must fail the guard."""

@@ -11,7 +11,7 @@
 # Build (on a GB10 node; the context is recipes/ds4/ because the tracked
 # patch series is COPYed from it):
 #   docker build -f recipes/ds4/Dockerfile.picom-ds41f \
-#     -t ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-22a39ac recipes/ds4
+#     -t ghcr.io/littlecedar/littlecedar-picom:ds41f-22a39ac recipes/ds4
 # The two base images are digest-pinned for linux/arm64; both are CUDA 13.5.0
 # images (moved from 13.0.1 on 2026-12-01: CVE-2025-33228..31 are Nsight,
 # devel stage only; CVE-2026-65160 is nvJPEG, fixed in 13.5.0). The build needs

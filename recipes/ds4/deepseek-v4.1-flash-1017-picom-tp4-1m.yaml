@@ -27,11 +27,11 @@ cluster_config:
 # `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless` name is answered by the
 # stock model silently, never with an error; the steered name is meaningful
 # only on the Aneda arm (deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml).
-# The digest below is the ds41f-pr38 build: PICOM_REF 22a39ac2 with the three
+# The digest below is the ds41f-22a39ac build: PICOM_REF 22a39ac2 with the three
 # patches above on CUDA 13.5.0 and the tokio 1.53.3 front-end lock
 # (RUSTSEC-2026-0386), published 2026-12-09. It supersedes the two-patch
 # b5b597ec rebuild and serves the same line.
-container: ghcr.io/littlecedar/dgx-picom-ds41f@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4
+container: ghcr.io/littlecedar/littlecedar-picom@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4
 min_nodes: 4
 max_nodes: 4
 description: >-
