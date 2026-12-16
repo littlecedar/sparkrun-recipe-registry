@@ -1,0 +1,55 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding e3720b866dd5 for
+# naiss-se/hemma-inkling-2-mini-v0.5. See recipes/inkling/README.md (Declined
+# updates): the repo is not a newer NVFP4 quantization of the lane's target but
+# a Swedish GRPO post-trained derivative that merges/retrains the 162 attention
+# projections (q/k/v/o) while preserving the NVFP4/MXFP8 experts, so it changes
+# model behavior and serving language. It carries no pinned base revision (a
+# base_model tag only), serves via vLLM with --trust-remote-code and a native
+# 7-token DSpark mtp.safetensors drafter in a single-shard layout, and is thus
+# incompatible with the lane's boot-verified pin thinkingmachines/Inkling-2-Mini
+# @ c9d02830, the incoai/Inkling-2-Mini-DFlash2 drafter pairing, the SGLang
+# day-0 image, and the 2026-12-13 measurement/quality receipts. The finding
+# carries no resolved 40-character model_revision, so none is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: naiss-se/hemma-inkling-2-mini-v0.5
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding e3720b866dd5:
+  naiss-se/hemma-inkling-2-mini-v0.5. A Swedish GRPO post-trained derivative
+  that merges/retrains the 162 attention projections (q/k/v/o) of
+  thinkingmachines/Inkling-2-Mini while preserving its NVFP4/MXFP8 experts, so
+  it changes model behavior rather than quantizing the same model. It carries
+  no pinned base revision (a base_model tag only) and serves via vLLM with
+  --trust-remote-code and a native 7-token DSpark mtp.safetensors drafter in a
+  single-shard layout, incompatible with this lane's boot-verified
+  thinkingmachines/Inkling-2-Mini@c9d02830 pin, the
+  incoai/Inkling-2-Mini-DFlash2 drafter pairing, the SGLang day-0 image and the
+  2026-12-13 receipts. License Apache-2.0 recorded. Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/naiss-se/hemma-inkling-2-mini-v0.5
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: nvfp4
+  kv_dtype: bf16
+  tags: declined, nvfp4, inkling, dspark, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: naiss-se/hemma-inkling-2-mini-v0.5
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768

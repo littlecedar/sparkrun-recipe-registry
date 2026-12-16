@@ -257,6 +257,25 @@ tombstone at [`attic/inkling/zz-declined-hemma-inkling-2-mini-v0.6.yaml`](../../
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `e3720b866dd5` — `naiss-se/hemma-inkling-2-mini-v0.5` (declined 2026-12-16)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `naiss-se/hemma-inkling-2-mini-v0.5`. It is **not
+adopted**:
+
+| item | evidence |
+|---|---|
+| behavior change | the repo is not a newer quantization of the lane's target but a Swedish post-trained GRPO derivative that merges/retrains the 162 attention projections (q/k/v/o) of `thinkingmachines/Inkling-2-Mini` while preserving its NVFP4/MXFP8 experts, so it changes model behavior and serving language rather than refreshing bytes for the same model. |
+| base revision | the card carries no pinned base revision (a `base_model` tag only), so it cannot be tied to the lane's boot-verified pin `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195` and would invalidate the `incoai/Inkling-2-Mini-DFlash2` drafter pairing (`4f9088ea66c21f2b99ed657d1941c306b03e84d2`) and the 2026-12-13 measurement and quality receipts. |
+| runtime | it serves via vLLM with `--trust-remote-code` and a native 7-token DSpark `mtp.safetensors` drafter (single-shard weights layout), incompatible with this lane's SGLang day-0 image and DFlash2 pairing. |
+| revision pin | the finding carries no resolved 40-character `model_revision`. |
+| license | Apache-2.0, recorded (not a blocker); observed repo sha `e68f894f41ce8938abd32f0170cb22a9b5fffef7` of 2026-12-16. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-hemma-inkling-2-mini-v0.5.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.5.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -293,6 +312,7 @@ harnesses, prompts and sampling.
 - [`inkling-2-mini-rightnow-dflash2-vllm.yaml`](../../attic/inkling/inkling-2-mini-rightnow-dflash2-vllm.yaml) — retired 2026-12-16: RightNow config wrapper with a prepared DFlash2 drafter on vLLM.
 - [`mods/rightnow-drafter-prep/`](../../attic/inkling/mods/rightnow-drafter-prep/README.md) — archived lane-local drafter-prep mod (README.md, build_drafter.py, clamp_drafter_vocab.py, run.sh) for the retired RightNow arm.
 - [`zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml) — declined update tombstone for the EXL3 pack, not a runnable arm.
+- [`zz-declined-hemma-inkling-2-mini-v0.5.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.5.yaml) — declined update tombstone for the Swedish GRPO derivative, not a runnable arm.
 - [`zz-declined-inkling-2-mini-8q-rco-gptq.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml) — declined update tombstone for the LexiSuite Q8_0 GGUF pack, not a runnable arm.
 - [`zz-declined-inkling-2-mini-mlx.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-mlx.yaml) — declined update tombstone for the Apple MLX build, not a runnable arm.
 - [`zz-declined-inkling-2-mini-lexisuite-aio-image.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-lexisuite-aio-image.yaml) — declined update tombstone for the LexiSuite USB OS image, not a model checkpoint and not a runnable arm.
