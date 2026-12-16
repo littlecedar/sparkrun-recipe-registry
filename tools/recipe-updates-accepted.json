@@ -11,6 +11,12 @@
    "class": "quant",
    "reason": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed is an MLX/mtplx Apple-Silicon pack (mlx_affine_with_mtp, verified on macOS arm64), not loadable by this NVIDIA CUDA SGLang lane; the official thinkingmachines/Inkling-2-Mini NVFP4/MXFP8 modelopt release is already pinned at c9d02830.",
    "since": "2026-12-16"
+  },
+  {
+   "class": "quant",
+   "ref": "^Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed-FP16$",
+   "reason": "MLX/MTPLX Apple-Silicon pack (library_name mtplx; mlx/mac/apple-silicon tags; MLX-packed safetensors), not serveable by sglang on DGX Spark GB10; targets base revision 5703cc20 while the arm pins c9d02830 for A/B parity with the vLLM arm",
+   "since": "2026-12-16"
   }
  ],
  "lint_baseline": {
