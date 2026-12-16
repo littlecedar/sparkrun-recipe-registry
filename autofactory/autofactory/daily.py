@@ -13,7 +13,7 @@ import re
 from typing import Any, Callable, Iterable
 
 from autofactory import autonomy, gates as gate_rules, repin, spend
-from autofactory.models import GateStatus, GateType, ItemKind
+from autofactory.models import GateStatus, GateType, ItemKind, Stage
 
 GROUP_CAP = 10
 BOOT_CAP = 10
@@ -25,6 +25,24 @@ RESOLVER_STOP_EVENT = "resolver.stopped"
 # The events table has no timestamp index; one event type at a bounded limit is
 # the only cheap read. Upgrade trigger: a day holding more than 500 bypasses.
 BYPASS_LIMIT = 500
+RATCHET_HELD_SENTENCE = "No candidate cleared the bar today; the ratchet held."
+STAGE_LABELS: dict[str, str] = {
+    Stage.FIT_ASSESSMENT.value: "fit check",
+    Stage.PRE_PRODUCTION.value: "boot",
+    Stage.PERFORMANCE_ASSESSMENT.value: "benchmark",
+}
+LABELS: dict[str, str] = {
+    "fit": "fit check",
+    "pre-production": "boot",
+    "performance": "benchmark",
+    "waiting_on_owner": "waiting on you",
+    "waiting": "waiting on you",
+    "converted_gates": "handled automatically",
+    "converted": "handled automatically",
+    "automatic": "handled automatically",
+    **STAGE_LABELS,
+}
+_SUCCESS_RUN_STATUSES = frozenset({"ok", "succeeded", "done", "completed", "passed"})
 
 
 def _utc(now: datetime | None) -> datetime:
@@ -83,6 +101,7 @@ def report(
     items = db.list_items(include_dismissed=True)
     ships = _ships(items, day_start, day_end)
     return {
+        "mission": _mission(db, items, runs, day_start, day_end, anchor),
         "date": day.isoformat(),
         "day_start": day_start,
         "day_end": day_end,
@@ -99,6 +118,267 @@ def report(
         "outcomes": _outcomes(db, day_start, day_end),
         "boots": _boots(db, day_start, day_end),
         "discoveries": _discoveries(db, day_start, day_end),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Mission / ratchet
+# ---------------------------------------------------------------------------
+
+
+def _lane_for(item: Any, recipe_path: str) -> str:
+    lane = str(getattr(item, "target_lane", "") or "").strip()
+    if lane:
+        return lane
+    parts = [part for part in str(recipe_path or "").split("/") if part]
+    if len(parts) >= 3 and parts[0] in {"recipes", "attic"}:
+        return parts[1]
+    return parts[-2] if len(parts) >= 2 else ""
+
+
+def _replacement(db: Any, item: Any) -> tuple[str, dict[str, Any]]:
+    spec = item.spec if isinstance(getattr(item, "spec", None), dict) else {}
+    link = spec.get("supersedes")
+    if isinstance(link, dict) and str(link.get("recipe_path") or "").strip():
+        path = str(link["recipe_path"]).strip()
+        return path, {"recipe_path": path, "supersedes": dict(link)}
+    pin = repin.pin_of(item)
+    if pin:
+        field = str(pin.get("field") or "pin")
+        return f"{field}: {pin['from']} -> {pin['to']}", {"pin": pin}
+    retest = repin.retest_of(item)
+    if retest and str(retest.get("original") or "").strip():
+        original = str(retest["original"]).strip()
+        return original, {"recipe_path": original, "pin": retest.get("pin") or {}}
+    try:
+        reclaims = [row for row in db.list_reclaims() if row.item_id == item.id]
+    except Exception:  # noqa: BLE001 - a partial store still renders the rest
+        reclaims = []
+    if reclaims:
+        row = reclaims[-1]
+        text = f"{row.kind}: {row.old_value} -> {row.new_value}"
+        return text, {
+            "recipe_path": row.recipe_path,
+            "kind": row.kind,
+            "old_value": row.old_value,
+            "new_value": row.new_value,
+        }
+    for gate in db.list_gates(item_id=item.id):
+        details = gate.details if isinstance(getattr(gate, "details", None), dict) else {}
+        supersede = details.get("supersede")
+        if isinstance(supersede, dict) and str(supersede.get("existing_recipe") or "").strip():
+            path = str(supersede["existing_recipe"]).strip()
+            return path, {"recipe_path": path, "supersede": dict(supersede)}
+    return "", {}
+
+
+def _evidence_receipt(receipts: list[Any]) -> Any | None:
+    candidates = [
+        receipt
+        for receipt in receipts
+        if (isinstance(receipt.throughput, dict) and receipt.throughput)
+        or (isinstance(receipt.quality, dict) and receipt.quality)
+    ]
+    if not candidates:
+        return None
+    measured = [receipt for receipt in candidates if receipt.measured]
+    pool = measured or candidates
+    return max(pool, key=lambda receipt: (receipt.created_at, receipt.id))
+
+
+def _baseline_receipt(db: Any, item: Any, receipt: Any, by_id: dict[str, Any]) -> Any | None:
+    baseline_id = ""
+    if isinstance(receipt.throughput, dict):
+        paired = receipt.throughput.get("paired_baseline")
+        if isinstance(paired, dict):
+            baseline_id = str(paired.get("receipt_id") or "")
+    if not baseline_id:
+        spec = item.spec if isinstance(getattr(item, "spec", None), dict) else {}
+        performance = spec.get("performance") if isinstance(spec.get("performance"), dict) else {}
+        baseline_id = str(performance.get("baseline_receipt") or "")
+    return by_id.get(baseline_id) if baseline_id else None
+
+
+def _ship_evidence(ship: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "job_id": ship.get("job_id", ""),
+        "pr_number": ship.get("pr_number", 0),
+        "pr_url": ship.get("pr_url", ""),
+        "merge_commit": ship.get("merge_commit", ""),
+        "shipped_at": ship.get("shipped_at", ""),
+        "cached": bool(ship.get("cached")),
+    }
+
+
+def _receipt_evidence(receipt: Any) -> dict[str, Any]:
+    return {
+        "id": receipt.id,
+        "recipe_path": receipt.recipe_path,
+        "boot_verdict": receipt.boot_verdict,
+        "oom_verdict": receipt.oom_verdict,
+        "measured": bool(receipt.measured),
+        "ttr_s": receipt.ttr_s,
+        "throughput": dict(receipt.throughput or {}),
+        "quality": dict(receipt.quality or {}),
+        "created_at": receipt.created_at,
+    }
+
+
+def _stage_label(stage: str) -> str:
+    return LABELS.get(stage, stage.replace("_", " "))
+
+
+def _top_defect(
+    db: Any,
+    items: list[Any],
+    runs: list[Any],
+    ships: list[dict[str, Any]],
+    start: str,
+    end: str,
+) -> str:
+    by_id = {item.id: item for item in items}
+    failed = [run for run in runs if str(run.status or "") == "failed"]
+    if failed:
+        run = max(failed, key=lambda row: (str(row.finished_at or row.started_at or ""), row.id))
+        item = by_id.get(run.item_id)
+        title = item.title if item is not None else run.item_id
+        stage = _stage_label(str(run.stage.value if hasattr(run.stage, "value") else run.stage))
+        detail = _first_line(run.error_detail)
+        error_class = str(run.error_class or "error")
+        return f"{stage} failed for {title}: {error_class}" + (
+            f" — {detail}" if detail else ""
+        )
+    shipped_ids = {str(ship.get("item_id") or "") for ship in ships}
+    for item in items:
+        if item.id not in shipped_ids:
+            continue
+        spec = item.spec if isinstance(getattr(item, "spec", None), dict) else {}
+        security = spec.get("security") if isinstance(spec.get("security"), dict) else {}
+        regression = security.get("regression")
+        if isinstance(regression, dict):
+            metric = str(regression.get("metric") or "performance")
+            delta = regression.get("delta_pct")
+            suffix = f" ({delta}%)" if delta is not None else ""
+            return f"Regression shipped on {item.title}: {metric}{suffix}"
+    try:
+        events = db.list_recent_events(limit=BYPASS_LIMIT)
+    except Exception:  # noqa: BLE001 - a partial event log still renders the rest
+        events = []
+    for event in events:
+        if event.event_type != "item.repin_not_required" or not _in_window(event.ts, start, end):
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        code = str(payload.get("code") or "")
+        if "regression" not in code.lower():
+            continue
+        item = by_id.get(event.entity_id)
+        title = item.title if item is not None else str(event.entity_id)
+        return f"Re-pin rejected for {code.replace('_', ' ')} on {title}"
+    try:
+        findings = db.list_watch_findings()
+    except Exception:  # noqa: BLE001 - a partial finding table still renders the rest
+        findings = []
+    for finding in findings:
+        if not (
+            _in_window(finding.first_seen, start, end)
+            or _in_window(finding.last_seen, start, end)
+        ):
+            continue
+        severity = str(finding.severity or "")
+        if severity not in {"warn", "warning", "error", "critical"}:
+            continue
+        return f"Watch finding: {finding.detector} {severity} on {finding.subject}"
+    for gate in db.list_gates():
+        if not _in_window(gate.resolved_at, start, end):
+            continue
+        if gate.status is not GateStatus.REJECTED:
+            continue
+        return f"Gate failed: {gate.gate_type.value} — {gate.summary}"
+    return ""
+
+
+def _mission(
+    db: Any,
+    items: list[Any],
+    runs: list[Any],
+    start: str,
+    end: str,
+    anchor: datetime,
+) -> dict[str, Any]:
+    """The day's ratchet: evidence-backed advances, motion counts, held verdict."""
+    by_id = {item.id: item for item in items}
+    ships = _ships(items, start, end)
+    all_receipts = db.list_receipts()
+    receipts_by_item: dict[str, list[Any]] = {}
+    receipts_by_id: dict[str, Any] = {}
+    for receipt in all_receipts:
+        receipts_by_item.setdefault(receipt.item_id, []).append(receipt)
+        receipts_by_id[receipt.id] = receipt
+
+    advanced: list[dict[str, Any]] = []
+    for ship in ships:
+        item = by_id.get(str(ship.get("item_id") or ""))
+        if item is None:
+            continue
+        receipt = _evidence_receipt(receipts_by_item.get(item.id, []))
+        if receipt is None:
+            continue
+        replaced_text, replaced_detail = _replacement(db, item)
+        baseline = _baseline_receipt(db, item, receipt, receipts_by_id)
+        evidence: dict[str, Any] = {
+            "ship": _ship_evidence(ship),
+            "receipt_id": receipt.id,
+            "receipt": _receipt_evidence(receipt),
+            "throughput": dict(receipt.throughput or {}),
+            "quality": dict(receipt.quality or {}),
+            "replaced": replaced_detail,
+        }
+        if baseline is not None:
+            evidence["baseline"] = _receipt_evidence(baseline)
+        advanced.append(
+            {
+                "item_id": item.id,
+                "title": item.title,
+                "lane": _lane_for(item, str(item.recipe_path or ship.get("recipe_path") or "")),
+                "recipe_path": item.recipe_path or str(ship.get("recipe_path") or ""),
+                "replaced": replaced_text,
+                "evidence": evidence,
+            }
+        )
+
+    fitted: set[str] = {str(row["item_id"]) for row in advanced}
+    booted: set[str] = set()
+    benchmarked: set[str] = set()
+    for run in runs:
+        status = str(getattr(run.status, "value", run.status) or "")
+        if status not in _SUCCESS_RUN_STATUSES:
+            continue
+        stage = str(getattr(run.stage, "value", run.stage) or "")
+        if stage == Stage.FIT_ASSESSMENT.value:
+            fitted.add(run.item_id)
+        elif stage == Stage.PRE_PRODUCTION.value:
+            booted.add(run.item_id)
+        elif stage == Stage.PERFORMANCE_ASSESSMENT.value:
+            benchmarked.add(run.item_id)
+    for receipt in all_receipts:
+        if not _in_window(receipt.created_at, start, end):
+            continue
+        if str(receipt.boot_verdict or "").strip():
+            booted.add(receipt.item_id)
+        if receipt.throughput or receipt.quality:
+            benchmarked.add(receipt.item_id)
+    top_defect = _top_defect(db, items, runs, ships, start, end)
+    held = not advanced
+    return {
+        "advanced": advanced,
+        "counts": {
+            "fitted": len(fitted),
+            "booted": len(booted),
+            "benchmarked": len(benchmarked),
+        },
+        "held": held,
+        "sentence": RATCHET_HELD_SENTENCE if held else "",
+        "top_defect": top_defect,
     }
 
 

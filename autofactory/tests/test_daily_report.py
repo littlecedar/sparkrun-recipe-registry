@@ -368,6 +368,137 @@ class DailyReportTests(DailyFixture):
         self.assertEqual(report["date"], DAY.isoformat())
         self.assertFalse(report["in_progress"])
 
+    def test_mission_leads_report_and_empty_queue_holds_the_ratchet(self) -> None:
+        report = self._report()
+        self.assertEqual(list(report.keys())[0], "mission")
+        mission = report["mission"]
+        self.assertEqual(mission["advanced"], [])
+        self.assertEqual(
+            mission["counts"],
+            {"fitted": 0, "booted": 0, "benchmarked": 0},
+        )
+        self.assertTrue(mission["held"])
+        self.assertEqual(
+            mission["sentence"],
+            "No candidate cleared the bar today; the ratchet held.",
+        )
+        self.assertEqual(mission["top_defect"], "")
+
+    def test_shipped_recipe_with_comparative_evidence_is_an_advance(self) -> None:
+        item = self._item(
+            title="improved arm",
+            recipe_path="recipes/3d/arm.yaml",
+            spec={
+                "supersedes": {
+                    "recipe_path": "recipes/3d/old-arm.yaml",
+                    "served_model_name": "old-arm",
+                    "why": "faster checkpoint",
+                }
+            },
+        )
+        self._run(item, stage="fit_assessment", status="ok")
+        self._run(item, stage="pre_production", status="ok")
+        self._run(item, stage="performance_assessment", status="ok")
+        self._receipt(
+            item,
+            throughput={"cells": [{"cell": "tg128", "tps": 120.5}]},
+            quality={"axes": {"math": {"band": 0.01, "score": 0.9}}},
+        )
+        self._merge_job(item)
+
+        mission = self._report()["mission"]
+        self.assertFalse(mission["held"])
+        self.assertEqual(mission["sentence"], "")
+        self.assertEqual(len(mission["advanced"]), 1)
+        row = mission["advanced"][0]
+        self.assertEqual(row["item_id"], item.id)
+        self.assertEqual(row["title"], "improved arm")
+        self.assertEqual(row["lane"], "3d")
+        self.assertEqual(row["recipe_path"], "recipes/3d/arm.yaml")
+        self.assertEqual(row["replaced"], "recipes/3d/old-arm.yaml")
+        self.assertEqual(row["evidence"]["ship"]["pr_number"], 399)
+        self.assertEqual(row["evidence"]["receipt_id"], "rcpt-daily")
+        self.assertEqual(
+            row["evidence"]["throughput"], {"cells": [{"cell": "tg128", "tps": 120.5}]}
+        )
+        self.assertEqual(
+            row["evidence"]["quality"], {"axes": {"math": {"band": 0.01, "score": 0.9}}}
+        )
+        self.assertEqual(
+            mission["counts"], {"fitted": 1, "booted": 1, "benchmarked": 1}
+        )
+        self.assertEqual(mission["top_defect"], "")
+
+    def test_improved_repin_advance_carries_the_pin_and_receipt_pair(self) -> None:
+        item = self._repin_item(title="faster pin")
+        baseline = self._receipt(
+            item,
+            receipt_id="rcpt-base",
+            throughput={"cells": [{"cell": "tg128", "tps": 100.0}]},
+        )
+        candidate = self._receipt(
+            item,
+            receipt_id="rcpt-cand",
+            throughput={
+                "cells": [{"cell": "tg128", "tps": 115.0}],
+                "paired_baseline": {"receipt_id": baseline.id, "cell": "tg128"},
+            },
+            quality={"axes": {"math": {"band": 0.01, "score": 0.9}}},
+        )
+        self._merge_job(item)
+        mission = self._report()["mission"]
+        row = mission["advanced"][0]
+        self.assertIn("container:", row["replaced"])
+        self.assertIn(OLD_REF, row["replaced"])
+        self.assertEqual(row["evidence"]["receipt_id"], candidate.id)
+        self.assertEqual(row["evidence"]["baseline"]["id"], baseline.id)
+        self.assertFalse(mission["held"])
+
+    def test_failed_run_becomes_top_defect_in_operator_words(self) -> None:
+        item = self._item(title="broken arm")
+        self._run(
+            item,
+            stage="fit_assessment",
+            status="failed",
+            error_class="timeout",
+            error_detail="first line\nsecond line",
+        )
+        mission = self._report()["mission"]
+        self.assertTrue(mission["held"])
+        self.assertEqual(
+            mission["sentence"],
+            "No candidate cleared the bar today; the ratchet held.",
+        )
+        self.assertIn("fit check", mission["top_defect"])
+        self.assertIn("failed", mission["top_defect"])
+        self.assertIn("timeout", mission["top_defect"])
+        self.assertIn("broken arm", mission["top_defect"])
+
+    def test_shipped_security_regression_becomes_top_defect(self) -> None:
+        item = self._security_item(
+            security={
+                "cves": ["CVE-2026-1111"],
+                "max_cvss": 9.8,
+                "kev": False,
+                "evidence": [],
+                "regression": {
+                    "pin": {"field": "container", "from": OLD_REF, "to": NEW_REF},
+                    "metric": "decode",
+                    "cell": "tg128",
+                    "measured": 100.0,
+                    "baseline": 110.0,
+                    "delta_pct": -9.09,
+                    "tolerated_pct": 12.0,
+                    "receipt_id": "rcpt-sec",
+                    "pr_number": 402,
+                },
+            }
+        )
+        self._merge_job(item, number=402)
+        mission = self._report()["mission"]
+        self.assertIn("Regression", mission["top_defect"])
+        self.assertIn("decode", mission["top_defect"])
+
     def test_day_before_the_ledger_names_the_ledger_start(self) -> None:
         item = self._item()
         self._run(item)
@@ -847,6 +978,41 @@ class DailyPageTests(DailyFixture):
             self.assertIn(sentence, html)
         self.assertNotIn("Measured spend</span>", html)
         self.assertIn("All times UTC.", html)
+
+    def test_ratchet_section_leads_the_page_with_held_sentence(self) -> None:
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("The ratchet", html)
+        self.assertIn("No candidate cleared the bar today; the ratchet held.", html)
+        self.assertIn("Moved today (evidence)", html)
+        self.assertLess(html.index("The ratchet"), html.index("System notices"))
+
+    def test_ratchet_page_shows_advanced_row_evidence(self) -> None:
+        item = self._item(
+            title="shipped faster arm",
+            recipe_path="recipes/3d/arm.yaml",
+            spec={
+                "supersedes": {
+                    "recipe_path": "recipes/3d/old-arm.yaml",
+                    "served_model_name": "old-arm",
+                    "why": "faster checkpoint",
+                }
+            },
+        )
+        self._receipt(
+            item,
+            receipt_id="rcpt-advanced",
+            throughput={"cells": [{"cell": "tg128", "tps": 120.5}]},
+            quality={"axes": {"math": {"band": 0.01, "score": 0.9}}},
+        )
+        self._merge_job(item)
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("The ratchet", html)
+        self.assertIn("shipped faster arm", html)
+        self.assertIn("recipes/3d/old-arm.yaml", html)
+        self.assertIn("PR #399", html)
+        self.assertIn("rcpt-advanced", html)
+        self.assertIn("Moved today (evidence)", html)
+        self.assertNotIn("No candidate cleared the bar today; the ratchet held.", html)
 
     def test_resolver_notice_renders_with_its_links(self) -> None:
         case_item, affected, _gate = self._resolver_stop()
