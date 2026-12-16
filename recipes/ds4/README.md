@@ -3023,7 +3023,7 @@ lease was released as it ended.
 | Artifact | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5` at `b16335ab`, one 556,672-byte GGUF, sha256 `24e97d41…442e`, 27 directions over layers 11–37, spec 3 `hc_fold_pre_engram`, α 3.5 file default (served at 2.0), MIT, access-gated; staged by `mods/glp-vector-stage` |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
 | Context | 1,048,576 tokens served (`--max-ctx 1048576`, 16 slots: 4 big at the full window, 12 at `--small-ctx 262144`) |
-| Image | `ghcr.io/littlecedar/aneda@sha256:ef715918…` — public and digest-pinned, version `2.2.0` (built 2026-12-15 from `Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`, branch `aneda-v2.0` tip `ef5a3a3`, which carries the 1214 encoding port and strict GLP reader conformance) |
+| Image | `ghcr.io/littlecedar/littlecedar-aneda@sha256:ef715918…` — digest-pinned, version `2.2.0` (built 2026-12-15 from `Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`, branch `aneda-v2.0` tip `ef5a3a3`, which carries the 1214 encoding port and strict GLP reader conformance) |
 | Status | **Shipped production arm.** The Aneda runtime, weightless-ablit variant alongside the full weight model. |
 
 **1214 comparison.** The DeepSeek-V4.1-Flash-1214 suite remains an experiment (draft PR #547);
@@ -3072,9 +3072,8 @@ GB10 (the vector is sm_121-bound), must not wait out a native rendezvous gate no
 launcher meets its peers on 19110 itself), and carries its own image — declarations, not recipe
 text, which is why the runtime exists. The image is built on an idle GB10 node from
 `Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`'s `aneda-v2.0` tip (`ef5a3a3`, the tree
-renamed to `src/`) with PR #40 applied over it, pushed to `ghcr.io/littlecedar/aneda` and pinned
-by digest, so `container:` is
-public and `sparkrun` pulls it like any other arm. The two compile defects the first build found
+renamed to `src/`) with PR #40 applied over it, pushed to `ghcr.io/littlecedar/littlecedar-aneda` and pinned
+by digest, so `sparkrun` pulls it like any other arm. The two compile defects the first build found
 are fixed in the fork (`read_kind` is `inline`; the `glp_dev` destination is not `const`).
 
 **The fork's checkout is `~/src/aneda`; the code inside it is `src/`, a permanent divergence from upstream.**

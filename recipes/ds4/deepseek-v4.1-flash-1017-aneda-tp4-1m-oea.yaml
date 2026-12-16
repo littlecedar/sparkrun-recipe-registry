@@ -40,7 +40,7 @@ cluster_config:
 # spec path. The digest below is the 2.2.0 build (2026-12-15): rebuilt on
 # CUDA 13.5.0 with tokio 1.53.3, adding the 1214 encoding port and strict GLP
 # reader conformance.
-container: ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd
+container: ghcr.io/littlecedar/littlecedar-aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd
 distribution_config:
   models:
     entries:

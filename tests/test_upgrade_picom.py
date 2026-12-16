@@ -595,7 +595,7 @@ class AnedaVersion(unittest.TestCase):
             self._stubs(bindir)
             proc = self._run(root, bindir, persist)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn(f"tag ghcr.io/littlecedar/aneda:{self.VERSION}", proc.stdout)
+        self.assertIn(f"tag ghcr.io/littlecedar/littlecedar-aneda:{self.VERSION}", proc.stdout)
         self.assertIn("classification build", proc.stdout)
 
     def test_a_version_bump_flips_already_at_target_to_build(self):
@@ -614,7 +614,7 @@ class AnedaVersion(unittest.TestCase):
             self._commit_all(root)
             after = self._run(root, bindir, persist, labels=labels)
         self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
-        self.assertIn("classification build (tag ghcr.io/littlecedar/aneda:2.0.2)",
+        self.assertIn("classification build (tag ghcr.io/littlecedar/littlecedar-aneda:2.0.2)",
                       after.stdout)
 
 

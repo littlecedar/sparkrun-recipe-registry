@@ -3545,7 +3545,7 @@ def _assert_aneda_arm_contract(tc, r: "Recipe", text: str) -> None:
     tc.assertEqual(r.model_revision, "1bae0e1088993b9b82de08f59de5be5a34e42170")
     # The image is this registry's own build, published and pinned by digest: a
     # tag here could name an image that does not contain the patch.
-    tc.assertRegex(r.container, r"^ghcr\.io/littlecedar/aneda@sha256:[0-9a-f]{64}$")
+    tc.assertRegex(r.container, r"^ghcr\.io/littlecedar/littlecedar-aneda@sha256:[0-9a-f]{64}$")
     tc.assertNotIn("NOT PUBLISHED", text)
     # The engine's argv is the launcher's own four flags.
     tc.assertIn("--served-model-name {served_model_name}", r.command_template)
