@@ -763,6 +763,49 @@ class LlamaCpp(unittest.TestCase):
         self.assertEqual(section["images"][0]["publisher_latest_tag"], "b10549")
 
 
+class ModPins(unittest.TestCase):
+    def test_revision_pairs_with_model_partner(self):
+        text = (
+            'export MODEL_REVISION="' + "c" * 40 + '"\n'
+            'export BASE_MODEL="Comfy-Org/MiniMax-H3"\n'
+            'export BASE_REVISION="e5eb578a89295337b8ff433a035929ce0279e0b6"\n'
+        )
+        pins = sweep_tool.find_mod_pins(text)
+        self.assertIn(("Comfy-Org/MiniMax-H3",
+                       "e5eb578a89295337b8ff433a035929ce0279e0b6",
+                       "BASE_REVISION"), pins)
+
+    def test_repo_and_model_partner_pairings_preserved(self):
+        text = (
+            'MODEL="Org/BaseModel"\n'
+            'MODEL_REVISION="' + "a" * 40 + '"\n'
+            'BASE_REPO="Org/RepoModel"\n'
+            'BASE_REVISION="' + "b" * 40 + '"\n'
+            'DEFAULT_REPO="Org/Def"\n'
+            'DEFAULT_REVISION="' + "d" * 40 + '"\n'
+            'hf download Org/HFRepo --revision ' + "e" * 40 + '\n'
+        )
+        pins = sweep_tool.find_mod_pins(text)
+        self.assertIn(("Org/BaseModel", "a" * 40, "MODEL_REVISION"), pins)
+        self.assertIn(("Org/RepoModel", "b" * 40, "BASE_REVISION"), pins)
+        self.assertIn(("Org/Def", "d" * 40, "DEFAULT_REVISION"), pins)
+        self.assertIn(("Org/HFRepo", "e" * 40, "hf download --revision"), pins)
+
+    def test_model_partner_pin_is_not_unresolvable(self):
+        repo = "Comfy-Org/MiniMax-H3"
+        pin = "e5eb578a89295337b8ff433a035929ce0279e0b6"
+        head = "1" * 40
+        diff = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n"
+        fetcher = sweep_tool.Fetcher(fetch=FakeFetch(hf_rules(repo, head, diff)))
+        row = sweep_tool.classify_model(repo, pin, "mod", "run.sh", "BASE_REVISION",
+                                        fetcher)
+        self.assertFalse(
+            row["class"] == sweep_tool.MODEL_UNRESOLVABLE
+            and row["reason"] == "model value is not a resolvable repo id",
+            row,
+        )
+
+
 class Cache(unittest.TestCase):
     def test_cache_hit_skips_fetch_and_records_time(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -844,7 +844,8 @@ def find_mod_pins(text):
             continue
         name, sha = match.group("name"), match.group("sha")
         prefix = name[: -len("_REVISION")] if name.endswith("_REVISION") else "DEFAULT"
-        repo = (env.get(f"{prefix}_REPO") or env.get(prefix)
+        repo = (env.get(f"{prefix}_REPO") or env.get(f"{prefix}_MODEL")
+                or env.get(prefix)
                 or (default_repo.group("value") if prefix == "DEFAULT" and default_repo else "")
                 or "")
         pins.append((repo, sha, name))
