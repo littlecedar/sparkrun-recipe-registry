@@ -1981,20 +1981,30 @@ frame latency, no real-time factor, no transcript quality.
 
 ## [flung-8b-bf16-language-flow-transformers](flung-8b-bf16-language-flow-transformers.yaml)
 
-**Booted 2026-12-08 on `.34` (TP=1): watchdog healthy at t=173 s, `/v1/models` 200; receipt
-`rcpt-5226856c9749` (`run-71ffe9ae0b02`, serve logs under
+**Re-pinned 2026-12-16 to the OCP MXFP4 quantisation `IteraCompute/flung-8b-MXFP4` @
+`62d98b133b7cc47304e36813eaa4270be5c0548d`** (6.05 GiB / 6.50 GB over two shards, compressed-tensors
+`mxfp4-pack-quantized` 4-bit weights with ~2.15 GiB BF16-preserved flow/time/embed/output heads;
+IteraCompute quantiser, Black Forest Labs upstream, quantisation inherits CC BY-NC 4.0 eval-only).
+The carrier is unchanged: vLLM 0.33.0 pins compressed-tensors 0.17.0 and the image pins transformers
+5.13.0. Note the MXFP4 export's `quantization-run.json` records transformers 5.24.1 / safetensors
+0.8.0 (config.json's `transformers_version: 5.13.0` is inherited from the source checkpoint), so the
+boot-proof is the 5.13.0-compatibility check; no receipt exists for the MXFP4 pin yet. The
+measurements below are the **BF16** checkpoint's 2026-12-08 boot.
+
+**BF16 checkpoint booted 2026-12-08 on `.34` (TP=1): watchdog healthy at t=173 s, `/v1/models` 200;
+receipt `rcpt-5226856c9749` (`run-71ffe9ae0b02`, serve logs under
 `~/.local/share/autofactory/receipts/item-323a6ad379e6/`). Prefill only: pp 200.61 / 204.67 tok/s at
 c2 / c5. Decode is unmeasurable by construction on this harness — a 128-token reply is one 128-token
 sampler block, every content delta of that block shares one arrival time, and llama-benchy times
 decode from last-minus-first content-chunk timestamps, so a single block leaves no inter-token gaps
 to time.**
 
-The arm is Black Forest Labs' FLUNG-8B, a non-autoregressive language-flow model whose text comes
-from 128-token blocks of a flow-matching sampler in the checkpoint's own `modeling_flung.py`
-(`auto_map`, `trust_remote_code`). No pinned engine loads it (vLLM/SGLang have no `FlungModel`
-architecture, upstream llama.cpp has no `flung` arch), so the arm ships a reference FastAPI serve
-(`mods/flung-8b-ref-launcher`) that streams one content delta per token as each sampler block lands.
-Every number here is a correctness probe, not a serving rate.
+The arm is IteraCompute's MXFP4 quantisation of Black Forest Labs' FLUNG-8B, a non-autoregressive
+language-flow model whose text comes from 128-token blocks of a flow-matching sampler in the
+checkpoint's own `modeling_flung.py` (`auto_map`, `trust_remote_code`). No pinned engine loads it
+(vLLM/SGLang have no `FlungModel` architecture, upstream llama.cpp has no `flung` arch), so the arm
+ships a reference FastAPI serve (`mods/flung-8b-ref-launcher`) that streams one content delta per
+token as each sampler block lands. Every number here is a correctness probe, not a serving rate.
 
 **Measured, VERIFIED (receipt `rcpt-5226856c9749`, re-parsed under the throughput evidence guards,
 PR #71 `autofactory/benchmarks/throughput.py`).** Prefill survives only where the first-content-token

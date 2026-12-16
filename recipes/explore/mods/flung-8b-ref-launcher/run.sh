@@ -17,6 +17,19 @@ python3 -c "import transformers, fastapi, uvicorn, torch" 2>/dev/null || {
   exit 2
 }
 
+# The MXFP4 checkpoint declares `quantization_config.quant_method:
+# compressed-tensors` with format `mxfp4-pack-quantized`. transformers 5.13.0
+# requires compressed-tensors>=0.15.0 for that loader, and the vLLM 0.33.0
+# carrier pins 0.17.0. Fail closed here rather than deep inside
+# AutoModel.from_pretrained if a future carrier drops it.
+python3 -c "
+from compressed_tensors.compressors import ModelCompressor
+from compressed_tensors.quantization import apply_quantization_config
+" 2>/dev/null || {
+  echo "[flung-8b-ref] the pinned image must carry compressed-tensors>=0.15.0 for mxfp4-pack-quantized" >&2
+  exit 2
+}
+
 # `FlungModel` and `FlungConfig` are resolved from the checkpoint's own
 # `auto_map` (`modeling_flung.py` / `configuration_flung.py`), and the flow
 # sampler decodes 128-token blocks inside `generate_chat()`. Both entry points
