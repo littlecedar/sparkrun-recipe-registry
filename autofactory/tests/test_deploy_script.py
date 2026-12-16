@@ -58,13 +58,16 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/api/health":
             self._send({"ok": True})
         elif self.path == "/api/status":
+            worktree = state.get("worktree") or {
+                "head": state["head"], "state": "clean",
+            }
             self._send({
                 "scheduler_paused": state["paused"],
                 "scheduler": {
                     "paused": state["paused"],
                     "last_change": state["last_change"],
                 },
-                "worktree": {"head": state["head"], "state": "clean"},
+                "worktree": worktree,
             })
         elif self.path == "/api/scheduled-tasks":
             self._send({"tasks": state["tasks"], "deploy": None})
@@ -118,7 +121,7 @@ class StubAPI:
             "paused": False, "head": head, "pauses": 0, "resumes": 0,
             "pause_event": threading.Event(),
             "last_change": None, "actors": [], "reasons": [],
-            "state_dir": None, "marker_at_pause": None,
+            "state_dir": None, "marker_at_pause": None, "worktree": None,
             "tasks": [{
                 "name": "deploy-check", "enabled": True,
                 "next_run_at": time.time() + 3600,
@@ -271,6 +274,91 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertIn("dirty", proc.stderr)
         self.assertEqual(self.fx.head(), before)
+
+    def test_untracked_files_are_reported_not_refused(self) -> None:
+        before = self.fx.head()
+        self.fx.advance(lock=None)
+        (self.fx.dest / "scratch").mkdir()
+        (self.fx.dest / "scratch" / "note.txt").write_text("keep\n", encoding="utf-8")
+        proc = self.fx.run()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("untracked files: 1", proc.stdout)
+        self.assertIn("dry-run: would pause", proc.stdout)
+        self.assertEqual(self.fx.head(), before)
+
+    def test_apply_with_prior_pause_and_untracked_collision_updates_and_stays_paused(
+        self,
+    ) -> None:
+        self.fx.init_state()
+        (self.fx.seed / "recipes" / "ling").mkdir(parents=True)
+        (self.fx.seed / "recipes" / "ling" / "README.md").write_text(
+            "tracked lane\n", encoding="utf-8"
+        )
+        git(self.fx.seed, "add", "-A")
+        git(self.fx.seed, "commit", "--quiet", "-m", "add ling lane")
+        git(self.fx.seed, "push", "--quiet", "origin", "main")
+        new = git(self.fx.seed, "rev-parse", "HEAD")
+        (self.fx.dest / "recipes" / "ling").mkdir(parents=True)
+        (self.fx.dest / "recipes" / "ling" / "README.md").write_text(
+            "stub\n", encoding="utf-8"
+        )
+        (self.fx.dest / "recipes" / "mellum").mkdir(parents=True)
+        (self.fx.dest / "recipes" / "mellum" / "README.md").write_text(
+            "keep me\n", encoding="utf-8"
+        )
+        state_file = self.fx.state / "scheduler-state.json"
+        state_file.write_text(json.dumps({
+            "actor": "tui", "reason": "queue viewer", "paused": True,
+            "at": "2026-12-09T00:02:42.442932Z", "source": "tui",
+        }), encoding="utf-8")
+        before_state = state_file.read_bytes()
+        api = self._paused_api(new, "tui", "queue viewer",
+                               "2026-12-09T00:02:42.442932Z")
+        api.state["worktree"] = {
+            "head": new[:7], "state": "dirty", "tracked_dirty": False,
+            "untracked_count": 1,
+        }
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("already paused by tui (queue viewer); left untouched", proc.stdout)
+        self.assertIn("untracked collisions: 1", proc.stdout)
+        self.assertIn("untracked: moved recipes/ling/README.md ->", proc.stdout)
+        self.assertIn("PASS:", proc.stdout)
+        self.assertEqual(self.fx.head(), new)
+        self.assertEqual((self.fx.dest / "recipes" / "ling" / "README.md").read_text(
+            encoding="utf-8"), "tracked lane\n")
+        self.assertEqual((self.fx.dest / "recipes" / "mellum" / "README.md").read_text(
+            encoding="utf-8"), "keep me\n")
+        moved = list((self.fx.state / "deploy-untracked").glob(
+            "*/recipes/ling/README.md"))
+        self.assertEqual(len(moved), 1)
+        self.assertEqual(moved[0].read_text(encoding="utf-8"), "stub\n")
+        self.assertEqual(api.state["pauses"], 0)
+        self.assertEqual(api.state["resumes"], 0)
+        self.assertEqual(api.state["actors"], [])
+        self.assertTrue(api.state["paused"])
+        self.assertEqual(state_file.read_bytes(), before_state)
+        record = json.loads((self.fx.state / "deploy-state.json").read_text(
+            encoding="utf-8"))
+        self.assertEqual(record["deployed_head"], new)
+        self.assertEqual(record["drain"]["prior_paused"], "true")
+        self.assertEqual(record["drain"]["prior_actor"], "tui")
+        self.assertEqual(record["drain"]["prior_reason"], "queue viewer")
+
+    def test_verify_refuses_tracked_dirt_after_restart(self) -> None:
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        api.state["worktree"] = {
+            "head": new[:7], "state": "dirty", "tracked_dirty": True,
+            "tracked_count": 1,
+        }
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("worktree has tracked modifications", proc.stderr)
 
     def test_refuses_off_main_checkout(self) -> None:
         git(self.fx.dest, "checkout", "--quiet", "-b", "side")

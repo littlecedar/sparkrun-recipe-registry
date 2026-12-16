@@ -544,6 +544,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- The auto-update completes while the scheduler is paused: untracked files in the served checkout
+  (such as a fit run's scratch lane directory) no longer make `deploy-check` raise
+  `worktree_dirty` or make `autofactory-deploy` refuse before pausing. Tracked edits still refuse;
+  untracked files are reported and left in place unless the incoming tree tracks the same path, in
+  which case the deploy moves them to `<state_dir>/deploy-untracked/` before the fast-forward. The
+  operator's pause actor and reason survive the restart untouched, and no work dispatches while
+  paused.
 - The web badge and the TUI queue header now show one truthful update-pending state. The TUI
   header is one clipped row and appended the indicator after the health banner, where a long
   banner pushed it off screen; it now leads with the indicator and strips a stale copy from the
