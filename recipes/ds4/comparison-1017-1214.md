@@ -52,8 +52,8 @@ one warm boot per side.
   context, `/health` 200, both stock and `Weightless` names served, GLP layers
   1..30 active with per-request alpha armed, vector sha256 `8361f1d1…`; receipts
   `head:~/benchmarks/aneda-1214-quality-20261216/sglang-reference/`. The
-  measured ladder ran the same engine under the earlier
-  `littlecedar/dgx-spark-dsv41-weightless:8639160` tag; the consolidated pin
+  measured ladder ran the same engine under the pre-consolidation weightless
+  image (`8639160`); the consolidated pin
   `sha256:381b969b…` was re-booted on `.31`–`.34` on 2026-12-16 (HTTP-ready
   729 s from container start, all four ranks GLP layers 1..30 with per-request
   alpha armed, scheduler `7b83d0a5` with no shadowed `get_serving` import, both

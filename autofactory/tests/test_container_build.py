@@ -39,8 +39,8 @@ from tests.support import FakeSSHTransport, make_test_fleet_config
 
 DIGEST = "sha256:" + "a" * 64
 OLD_DIGEST = "sha256:" + "b" * 64
-PACKAGE = "dgx-spark-vllm-kolibri11"
-TAG = "0.33.0-aa2.0.0-sm121"
+PACKAGE = "littlecedar-vllm"
+TAG = "kolibri11-0.33.0-aa2.0.0-sm121"
 DOCKERFILE = "recipes/explore/Dockerfile.kolibri-1.1-vllm"
 RECIPE = "recipes/explore/kolibri-1.1-fp8-vllm.yaml"
 

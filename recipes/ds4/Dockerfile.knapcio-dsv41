@@ -41,8 +41,9 @@
 # arm64-only. Built 2026-10-17 on .30 from the 27616bec clone + the patch, with
 # BASE_IMAGE pinned to lmsysorg/sglang:dev-dsv41@sha256:4a5d132a… (the tag's
 # layers are identical to the 2026-10-03 base). Receipt:
-# ~/benchmarks/ds4-knapcio-v24-20261017/ on the head. Registry digest:
-#   littlecedar/dgx-spark-dsv41:canary-roce@sha256:acfc331a959b247a1ce356a864d167a7bf2bffd91694d9caa1102e334ff4ee93
+# ~/benchmarks/ds4-knapcio-v24-20261017/ on the head. Pre-consolidation
+# registry digest (v2.4 build, retired):
+#   @sha256:acfc331a959b247a1ce356a864d167a7bf2bffd91694d9caa1102e334ff4ee93
 # (image id sha256:1db2155fa206b2f58e83fab0d5c587058f22676ec4c7a513f3469ac008ee438b,
 # patched boot.py sha256 f5a70c09…, 33.5 GB).
 # CANARY 2026-09-16: same base image, but the SGLang python tree replaced by the upstream
