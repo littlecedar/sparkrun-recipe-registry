@@ -45,7 +45,8 @@ The Aneda runtime plugin (`plugins/aneda_runtime.py`) is a runtime, not a recipe
 declares three things the Picom arm borrows from vLLM instead: the engine needs a GB10
 (`requires_capability = frozenset({"gb10"})`), the distribution is native with
 `tensor_parallel: 1`, and there is no rendezvous gate (`native_rendezvous_port` returns
-`None`). The launcher's own meeting on port 19110 is the gate.
+`None`). The launcher's own meeting on port 19110 is the gate. For installation and enabling,
+see [Install the Aneda runtime plugin](ANEDA-PLUGIN-INSTALL.md).
 
 ### 1.2 Served shape
 
