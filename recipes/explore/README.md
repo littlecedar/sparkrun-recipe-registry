@@ -10,10 +10,9 @@ measured headroom, the best 262k aggregate at c10, the fastest/smallest GGUF arm
 Nemotron-3.5-Lightning 30B-A3B NVFP4 arm booted 2026-10-21 (highest C1 of any single-node chat arm
 here), and the Spark-X2.6 pair (FP8 fast tier + bf16 accuracy control, booted 2026-10-22) — plus one
 authored, eval-only arm (`twil-8b-bf16-reasoning-sglang`, authored 2026-11-16, booted 2026-12-01 on
-`v1.0.0-cu130`) and the **three 2026-11-20 probes** — `zz-edge0-145b-nvfp4-latentmoe-strata`
+`v1.0.0-cu130`) and the **two 2026-11-20 probes** — `zz-edge0-145b-nvfp4-latentmoe-strata`
 (booted 2026-11-22 on `.35`) and `zz-sensenova-loop-9b-bf16-thinking-ref-vllm` (boot-verified
-2026-11-20 on `.30`), both still unmeasured beyond one cell, plus the authored-not-booted
-`zz-hy4-flash-220b-bf16-thinking-tools-vllm` — plus the
+2026-11-20 on `.30`), both still unmeasured beyond one cell — plus the
 other **ten** measured arms from the 2026-10-14…18 expansions are
 archived with their receipts in [`attic/explore/`](../../attic/explore/) (manifest:
 [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md)). The three Ripple-65B Preview cells were
@@ -37,6 +36,10 @@ and the three `lingsante-3.1-flash-mxfp4` variants now live in their own lane.
 `zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml` is the `dgx-spark-llama-cpp` rebuild boot vehicle
 over the LiquidAI LFM3 family, so its digest re-resolution footnote now lives in the liquidai lane
 README.
+
+**The Hy arms moved to [`recipes/hy/`](../hy/)** on 2026-12-16: `hy-mt3-30b-a3b-bf16-translation-vllm`,
+the two `zz-hy4-flash-220b` arms and the `zz-llamacpp-cuda135-engine-bump` vehicle now live in the Hy
+lane.
 
 ## Contents
 
@@ -62,10 +65,8 @@ README.
 - [Kimi-K3.1-Pro spinoffs: REAPs, drafters and the EXL3 2-bit](#kimi-k31-pro-spinoffs-reaps-drafters-and-the-exl3-2-bit)
 - [Ripple-65B Preview (2026-11-08 trial)](#ripple-65b-preview-2026-11-08-trial)
 - [zz-edge0-145b-nvfp4-latentmoe-strata](#zz-edge0-145b-nvfp4-latentmoe-strata)
-- [zz-hy4-flash-220b-bf16-thinking-tools-vllm](#zz-hy4-flash-220b-bf16-thinking-tools-vllm)
 - [zz-sensenova-loop-9b-bf16-thinking-ref-vllm](#zz-sensenova-loop-9b-bf16-thinking-ref-vllm)
 - [twil-8b-bf16-reasoning-sglang](#twil-8b-bf16-reasoning-sglang)
-- [zz-hy4-flash-220b-nvfp4-tp2-vllm](#zz-hy4-flash-220b-nvfp4-tp2-vllm)
 - [muse-glimmer-30b-q4km-thinking-tools-llamacpp](#muse-glimmer-30b-q4km-thinking-tools-llamacpp)
 - [zz-haru-4b-bf16-duplex-s2s-vllm-omni](#zz-haru-4b-bf16-duplex-s2s-vllm-omni)
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
@@ -1592,43 +1593,6 @@ owner ruled on 2026-11-20 that the license terms do not apply to our use case, s
 blocks; the `zz-` prefix is now a promotion question — the arm booted 2026-11-22 and one C1 cell is
 its only measurement.
 
-## [zz-hy4-flash-220b-bf16-thinking-tools-vllm](zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml)
-
-**Authored 2026-11-20, never booted.** Tencent Hunyuan Hy4 Flash, the 2026-11-20 open-weight release:
-220B total / 12B active multimodal MoE — 42 layers (1 dense + 41 LatentMoE, 512 routed experts of which
-16 fire, 1 shared), hybrid attention (12 sparse IndexPool + 30 sliding-window-512 layers, MLA with
-`kv_lora_rank` 512), 63.4B parameters of Engram n-gram tables in layers 1/11/21/31, SigLIP2-So400m
-vision tower (0.43B), a 5-layer DFly draft head (0.85B), 120,832 vocab, 1,048,576 positions,
-`hy_v4_flash` / `HYV4FlashForConditionalGeneration`, bf16, `gated: false`, revision `b2498eba…`.
-
-**Fit — four nodes, and only just.** 148 shards measure **440,521,065,214 B = 410.29 GiB**. At TP=4
-that is 102.57 GiB of weights per rank against a 109.52 GiB budget (0.90 × 121.69 GiB measured
-device); after ~3.05 GiB activation/CUDA-graph overhead and ~1.58 GiB of draft head, **~2.32 GiB
-remains for KV ≈ 51k tokens**. TP=2/TP=1 do not fit; TP=8 is past the six-node fleet and TP must divide
-32 heads, so 4 is the only shape. The card's 1M context (45.09 GiB of KV) is unreachable here. Engram
-host-offload is a null lever on GB10's unified pool. The FP8 sibling (`tencent/Hy4-flash-FP8`,
-267.36 GiB) is the cell that would breathe — not authored.
-
-**Engine — model-specific image.** Upstream vLLM main carries `vllm/models/hy_v4_flash/` and
-`recipes/models/tencent/Hy4-flash.yaml`; SGLang and transformers have no support. The fleet's pinned
-vLLM build is three months too old, so the arm pins `vllm/vllm-openai:hy4-flash@sha256:6b645bfb…`
-(arm64 child `sha256:5e2c1bad…`) with the vendor's shape: `--attention-backend FLASHMLA_SPARSE`,
-`--speculative-config {"num_speculative_tokens":5,"method":"dfly"}`, `--tool-call-parser hy_v4
---reasoning-parser hy_v4`, 8192 context / 4 sequences / one image per prompt. Engine support is
-inferred from upstream main plus the vendor recipe, not read out of the image filesystem — the first
-boot is also the engine test. `instrumented: false`.
-
-**Boot gate.** A quartet means `.31`–`.34`, which carry the production ds4 serve; this arm waits for
-an owner-declared TP4 window with the ring free. Then stage 410.29 GiB in the pool, carry the image to
-all four ranks with the same arm64 child id, and boot. `readiness.inference: false`.
-
-**License — settled (`#86`): the terms do not apply to our use, not a lane decision.** Tencent Hy
-License 1.0: Apache-2.0 plus §10 MaaS terms (§10.2 revenue > US$50M or > 100M MAU → separate written
-license; §10.3 internal-use exemption; §6 trademarks; §4(c) attribution; derivatives include
-quantized/pruned/merged weights). The owner ruled on 2026-11-20 that the license terms do not apply to
-our use case, so the license no longer blocks; the `zz-` prefix stands until a measured boot, not for
-license reasons.
-
 ## [zz-sensenova-loop-9b-bf16-thinking-ref-vllm](zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml)
 
 **Boot-verified 2026-11-20 (reference route, TP=1 on `.30`); receipt
@@ -1714,82 +1678,6 @@ serving path is checkpoint-agnostic.
 measurement — the card's own benchmark claims and `arxiv:2607.02770` are the only quality evidence.
 The 2026-11-10 survey read produced the class and the file sizes, and the 2026-12-01 boot on
 `v1.0.0-cu130` (above) reached readiness and answered a chat, but no throughput or quality cell exists.
-
-## [zz-hy4-flash-220b-nvfp4-tp2-vllm](zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml)
-
-**Boot-verified 2026-11-20 on `.30`+`.35`; receipt `~/benchmarks/hy4-nvfp4-tp2-20261120/`.** Tencent Hunyuan Hy4 Flash in the house 4-bit class:
-`atakans/Hy4-flash-NVFP4` @ `30f201ac` is a ModelOpt build — routed experts NVFP4 (0.66 % mean weight
-error on every quantized tensor, 1.7× less than the vendor's SPARK-4Bit GGUF), attention projections
-and Engram n-gram tables FP8, everything else BF16 — at **164,691,130,443 B = 153.36 GiB**, against
-410.29 GiB for the BF16 sibling.
-
-**Fit — two nodes, not four.** TP=2 puts **76.68 GiB of weights per rank** against a 103.44 GiB
-budget (0.85 × 121.69 GiB), leaving room for the 6G KV pool (upstream counts ~578k tokens, so four
-262k sessions do not co-reside) plus engine overhead. `--enable-expert-parallel` is required: without
-it each rank holds all 41 MoE layers' experts and the boot OOMs. `max_model_len` 262,144, 4 sequences,
-8192 batched tokens, DFly k=5, `hy_v4` reasoning/tool parsers.
-
-**Image — the vendor image plus a six-file patch mod.** No atakann container is published (`ghcr.io`
-answers 404 for the package and the Docker Hub user has no repositories), so the recipe pins the same
-`vllm/vllm-openai:hy4-flash@sha256:6b645bfb…` manifest the BF16 arm uses (arm64 child
-`sha256:5e2c1bad…`) and `mods/hy4-sm121-patch` stages six MIT-licensed files from
-`atakann/dgx-spark-recipes` @ `e764efa3` into the vLLM tree at pre-exec: the SM120 sparse-MLA sink
-path for the sparse layers, the sliding-window layers and the DFly drafter, `fp8_ds_mla` KV on
-sliding-window MLA, and ModelOpt NVFP4 expert loading. The mod checks every engine anchor and the
-vendored digests before writing, then compiles each staged file in-process; `CUTE_DSL_ARCH=sm_121a`
-and the spawn worker method live in the recipe's `env:`.
-
-**The upstream author measured it on the same hardware, 2026-11-18:** ready **~9.7 min** after a
-2.5 min setup with the model in cache, **12.8 GiB lowest free**, JSON 38.3 / code 36.5 / rewrite 36.1
-/ explain 25.0 / story 17.3 t/s, prefill 1,110 t/s at 4K and 1,461 at 32K, 15 t/s without the drafter.
-Quality cells were unmeasured when that note was written; the 2026-11-20 house battery below reads
-37/37. License is Tencent Hy License 1.0, the same class as the
-BF16 arm and covered by the `#86` ruling; boot-verified 2026-11-20 (two passes); the `zz-` prefix now
-stands until a promotion decision, not for lack of evidence. This shape is
-why the BF16 quartet arm does not need a window for throughput.
-
-**Launch — two facts a bare `sparkrun run` does not carry.** The vendor image declares
-`ENTRYPOINT ["vllm","serve"]`, which would consume sparkrun's launcher rather than run it, so the
-recipe sets `executor_config: entrypoint: ""`. The head's `~/.cache/huggingface` is a symlink to
-`/mnt/beegfs/huggingface`, so the prepared model path resolved to the pool realpath, which sits
-outside the mounted cache and the launch refused with "prepared model is not visible through the
-workload mounts"; the WOPR profile now carries `cache_dir: /mnt/beegfs/huggingface`
-(`sparkrun cluster update WOPR --cache-dir /mnt/beegfs/huggingface`, previous file kept as
-`WOPR.yaml.bak-hy4-poolcache-20261120`), and that field only reaches a launch that names the
-cluster. Launch as `sparkrun run <recipe> --cluster WOPR -H .30,.35`: a bare `-H`
-builds an anonymous cluster with the node-local default and refuses the same way. Measured boot
-(2026-11-20, task `261430353ba2889a_9e41b9e252af`): ready **17 m 36 s** after container start
-(engine init 491.66 s — fp4_gemm autotune plus flashinfer JIT on a cold tuning cache),
-`GPU KV cache size: 578,345 tokens` = 2.21× at 262,144, expert parallel 256/512 experts per rank,
-`fp8_ds_mla` KV on the SM120 sparse-MLA backend.
-
-**Smoke, thinking on (2026-11-20, raw responses beside the receipt).** `/v1/chat/completions` answered
-200 — 439 completion tokens with **387 of them reasoning** (`message.reasoning` 1,735 chars,
-`content` 243 chars, `finish=stop`) — and the tool request came back `finish_reason=tool_calls` with
-`get_weather` arguments `{"city": "Berlin", "unit": "c"}`. One 128-token generation took **4.72 s
-end-to-end = 27.1 t/s** (streamed: TTFT 0.26 s, 128 tokens in 5.41 s); it spent the whole budget in
-reasoning (`finish=length`), so that is the thinking-mode decode rate, not a content-only one.
-
-**Second pass, 2026-11-20 (task `261430353ba2889a_ca3e8230d061`): the ladder, the 37-case battery and
-the recipe fix proven.** Launched with `--cluster WOPR -H .30,.35` and **no** `-o entrypoint` — the
-recipe's own `executor_config` carried the fix and the launch was accepted first time. Ready ~9.5 min
-after start (the flashinfer autotune cache from the first boot was warm, against 17 m 36 s cold).
-Ladder (5 runs/cell, depth 0, pp 2048 / tg 128): c1 **1232.7 / 22.6**, c2 **1292.1 / 35.4**, c5
-**691.8 / 32.7**, c10 **704.5 / 38.6** t/s, ttfr 1680 / 3006 / 6831 / 14353 ms. House battery
-**37/37** (EASY 19/19, HARD 18/18) in 1 m 45 s — the only perfect battery of the seven — and a tool
-round trip returned `get_weather {"city":"Berlin"}` with 57 completion tokens (41 reasoning) in 2.14 s.
-Lease `session:t34-hy4-pair:zz-hy4-flash-220b-nvfp4-tp2-vllm:1795203993` was taken for the pair and
-released after teardown; 0 containers on both nodes after.
-
-**Third pass, 2026-11-20 (thread t1) — the needle at the served window.** Receipt
-`head:~/benchmarks/tp2-depth-20261120/hy4-nvfp4-tp2/`. Task `261430353ba2889a_267940f87e81` (node_0 `.30`,
-node_1 `.35`), ready 7 m 24 s after launch on warm autotune caches, `tencent/Hy4-flash` at
-`max_model_len` 262,144; the pair lease `session:t1-depth:…:1795221101` was held across the boot and released
-after teardown. `tools/needle-haystack.py --context-length 262144 --depths 10,50,100 --max-tokens 1024` reads
-**3/3 PASS** — depth 10 % at 256,659 prompt tokens in 246.2 s, 50 % at 256,577 in 221.1 s, 100 % at 257,002 in
-302.0 s, 14 m 30 s wall. The 1024-token completion budget is 16× the tool's 64-token default, which is what
-keeps a thinking arm from spending the budget inside the think block; the watchdog held `unprobeable=0` with
-`mem_avail` 13.3–13.8 % against earlyoom's 4 % line throughout. This is the last unmeasured cell on the arm.
 
 ## [muse-glimmer-30b-q4km-thinking-tools-llamacpp](muse-glimmer-30b-q4km-thinking-tools-llamacpp.yaml)
 
@@ -2029,8 +1917,6 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 **Ripple-65B Preview NVFP4 TP=1 pin bump (2026-12-11).** The model repo revision moved `99eea447` → `b4b4e36` with only non-weight files changed (`README.md`, `generation_config.json`, `inference/local/model.py`), so this is a parity check, not a new arm. ABBA pair on one image digest (`sha256:390a656b…`; a1/b1/b2/a2, two legs per side, 10 samples per rung, d0 pp2048/tg128): the candidate DFlash2 cell measured C1 **9.41** / C2 **16.83** / C5 **24.55** / C10 **35.38** t/s against the baseline's 9.56 / 16.28 / 24.11 / 34.56 — every rung inside the 5% tolerance band (worst 3.4% at C2, 1.5% below baseline at C1) — and identical quality at **12/12** on the paired instrument (contract 2/2, house 4/4, hard 2/2, needle 2/2, BFCL 2/2), with both boots healthy and `oom_verdict: clean`. Candidate TTR **578 s** at `gpu_memory_utilization: 0.75`; the earlier full battery on the same weights (house 36/37, GSM8K 94.0%, ARC 94.0%, BFCL 91.2% reduced shape, TEB 100) stands unchanged. The bump is behavior-neutral; the new pin is adopted and covers the plain NVFP4 TP=1 sibling as well. Receipts `rcpt-9409154e8e63` (candidate) and `rcpt-67fd764a5e09` (baseline), run `run-2195a560c1f3`.
 
 **Ripple-65B Preview DFlash2 container pin bump (2026-12-12).** `vllm/vllm-openai:nightly` resolved to a newer digest (`sha256:390a656b…` → `sha256:61491ab1…`), so this is a parity check, not a new arm. ABBA pair on one Spark node (a1/b1/b2/a2, two legs per side, 10 samples per cell, d0 pp2048/tg128): decode parity inside the 5 % band at C1–C5 and **+18 % at C10** — 9.82 / 16.47 / 25.18 / **36.21** t/s against the baseline's 9.92 / 16.46 / 25.41 / **30.59** t/s; prefill 999 / 897 / 974 / 982 t/s; TTR **541 s**; `oom_verdict: clean` on both sides. Quality is identical and perfect on both sides — contract 2/2, BFCL 2/2, hard 2/2, house 4/4, needle 2/2 (2,048 and 8,192 depths), all axes 1.0. The recipe now pins the newer digest; receipt `rcpt-f3b51e44e59f` (pair baseline `rcpt-af10a05e620a`).
-
-**llama.cpp CUDA 13.5 engine digest re-resolution (2026-12-12).** `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40` re-resolved `sha256:54a20333…` → `sha256:c6eddf71…` with the same tag, upstream build and model revision (`36707287…`), so this is an engine digest re-pin, not a new arm. The `zz-llamacpp-cuda135-engine-bump` recipe is the standing boot vehicle and mirrors the shipped `hy-mt3-30b-a3b-q4km-llamacpp` arm's launch shape; the hy-mt3 row's cells are unchanged. ABBA pair on one node (a1/b1/b2/a2, two legs per side; 2 requests at c1 and 8 at c4, decision-lane d1-Omni-2B instrument): the candidate measured **C1 39.13 / C4 50.93 req/s** against the baseline's **36.71 / 51.55** — C1 **+6.6%** (outside the 5% band, favorable), C4 **−1.2%** (inside), per-cell accuracy **1.0** with 0 failed requests, both boots healthy and `oom_verdict: clean`, candidate TTR **13.3 s** (baseline TTR not captured). A separate candidate leg on another node read 43.72 / 52.51 req/s, consistent in direction but not part of the pair. No eval quality axes apply on this instrument. Receipts `rcpt-dce570310900` (baseline), `rcpt-ebb6af895eed` (paired candidate), `rcpt-7c4c4ce828bc` (second-node leg).
 
 **Ripple-65B Preview DFlash2 container pin bump (2026-12-12, follow-up re-resolution).** `vllm/vllm-openai:nightly` re-resolved after the shipped `sha256:61491ab1…` pin (receipt `rcpt-f3b51e44e59f`) to `sha256:a1773c22…`, so this is a parity check, not a new arm. The ABBA pair (a1/b1/b2/a2, two legs per side, 10 samples per cell, d0 pp2048/tg128) compared the new digest against the prior stable `sha256:390a656b…` baseline on the same weights revision (`99eea447`; the later `b4b4e36` revision changed only non-weight files): C1 9.47 / C2 17.13 / C5 24.15 / C10 34.98 t/s versus 9.49 / 15.82 / 24.27 / 29.45 — parity at C1 and C5, faster at C2 (+8%) and C10 (+19%); prefill 1,014 / 873 / 960 / 972 t/s; TTR **465 s**; `oom_verdict: clean` on both sides. Quality is identical and perfect on both sides — contract 2/2, BFCL 2/2, hard 2/2, house 4/4, needle 2/2 (2,048 and 8,192 depths), all axes 1.0. Against the shipped `61491ab1` measurement (9.82 / 16.47 / 25.18 / 36.21) every rung stays inside 5% (worst 4.1% at C5), so the re-resolution is behavior-neutral and the newer digest was adopted on 2026-12-12, superseded on 2026-12-13 by the `201cdf35…` re-resolution above; receipt `rcpt-6a4d0a05c84f` (pair baseline `rcpt-fb321abfd67a`).
 

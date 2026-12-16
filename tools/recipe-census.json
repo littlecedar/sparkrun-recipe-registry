@@ -19,7 +19,7 @@
    },
    "explore": {
     "attic": 32,
-    "shipped": 30
+    "shipped": 26
    },
    "glm": {
     "attic": 4,
@@ -27,7 +27,7 @@
    },
    "hy": {
     "attic": 0,
-    "shipped": 1
+    "shipped": 5
    },
    "ifm": {
     "attic": 7,
@@ -495,7 +495,7 @@
     "vllm"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/explore/hy-mt3-30b-a3b-bf16-translation-vllm.yaml",
+   "shipped_path": "recipes/hy/hy-mt3-30b-a3b-bf16-translation-vllm.yaml",
    "sizes": [
     "30B"
    ]
@@ -510,7 +510,7 @@
     "llama-cpp"
    ],
    "shipped": 2,
-   "shipped_path": "recipes/explore/zz-llamacpp-cuda135-engine-bump.yaml",
+   "shipped_path": "recipes/hy/hy-mt3-30b-a3b-q4km-llamacpp.yaml",
    "sizes": [
     "30.1B total / 3B active"
    ]
@@ -526,7 +526,7 @@
     "vllm"
    ],
    "shipped": 2,
-   "shipped_path": "recipes/explore/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml",
+   "shipped_path": "recipes/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml",
    "sizes": [
     "220B"
    ]
@@ -2881,33 +2881,6 @@
   },
   {
    "base_model": "",
-   "container": "vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "hy-mt3",
-   "kv_dtype": "fp16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "tencent/Hy-MT3-30B-A3B",
-   "model_dtype": "bf16",
-   "model_params": "30B",
-   "model_revision": "e49cfa2853de9219845c81d3e96cb1010cacf133",
-   "path": "recipes/explore/hy-mt3-30b-a3b-bf16-translation-vllm.yaml",
-   "quant": "bf16",
-   "runtime": "vllm",
-   "served": "tencent/Hy-MT3-30B-A3B",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "translation",
-    "moe",
-    "apache-2.0"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:72ff107bbf6315494d20b012eec082dec4bfd42639e033d8f2b149f5b9130213",
    "draft_model": "",
    "eval_only": false,
@@ -3270,62 +3243,6 @@
   },
   {
    "base_model": "",
-   "container": "vllm/vllm-openai:hy4-flash@sha256:6b645bfbf4b89602d38f6e93c1c418516ec0bfbf54b64cd661b8075bfec01da1",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "hy4-flash",
-   "kv_dtype": "bfloat16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "tencent/Hy4-flash",
-   "model_dtype": "bfloat16",
-   "model_params": "220B",
-   "model_revision": "b2498eba6a1a3f9bbcab4190bc1313a3c7010c2f",
-   "path": "recipes/explore/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml",
-   "quant": "bfloat16",
-   "runtime": "vllm",
-   "served": "tencent/Hy4-flash",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "tools",
-    "multimodal",
-    "large_context"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:hy4-flash@sha256:6b645bfbf4b89602d38f6e93c1c418516ec0bfbf54b64cd661b8075bfec01da1",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "hy4-flash",
-   "kv_dtype": "fp8",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 2,
-   "min_nodes": 2,
-   "model": "atakans/Hy4-flash-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "220B",
-   "model_revision": "30f201acf0b4f9ba178817bcbc04ccfa3ec473f9",
-   "path": "recipes/explore/zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "tencent/Hy4-flash",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "tools",
-    "multimodal",
-    "large_context"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
    "draft_model": "",
    "eval_only": false,
@@ -3347,32 +3264,6 @@
    "tags": [
     "trial",
     "probe"
-   ]
-  },
-  {
-   "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "hy-mt3-k-m",
-   "kv_dtype": "fp16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M",
-   "model_dtype": "q4_k_m",
-   "model_params": "30.1B total / 3B active",
-   "model_revision": "f42e8581c94e4d1b2259d6171fa199a7fae56edd",
-   "path": "recipes/explore/zz-llamacpp-cuda135-engine-bump.yaml",
-   "quant": "q4_k_m",
-   "runtime": "llama-cpp",
-   "served": "tencent/Hy-MT3-30B-A3B",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "mt",
-    "translation"
    ]
   },
   {
@@ -3710,6 +3601,33 @@
    ]
   },
   {
+   "base_model": "",
+   "container": "vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "hy-mt3",
+   "kv_dtype": "fp16",
+   "lane": "hy",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "tencent/Hy-MT3-30B-A3B",
+   "model_dtype": "bf16",
+   "model_params": "30B",
+   "model_revision": "e49cfa2853de9219845c81d3e96cb1010cacf133",
+   "path": "recipes/hy/hy-mt3-30b-a3b-bf16-translation-vllm.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "tencent/Hy-MT3-30B-A3B",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "translation",
+    "moe",
+    "apache-2.0"
+   ]
+  },
+  {
    "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
    "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
    "draft_model": "",
@@ -3735,6 +3653,88 @@
     "translation",
     "official",
     "fast"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:hy4-flash@sha256:6b645bfbf4b89602d38f6e93c1c418516ec0bfbf54b64cd661b8075bfec01da1",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "hy4-flash",
+   "kv_dtype": "bfloat16",
+   "lane": "hy",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "tencent/Hy4-flash",
+   "model_dtype": "bfloat16",
+   "model_params": "220B",
+   "model_revision": "b2498eba6a1a3f9bbcab4190bc1313a3c7010c2f",
+   "path": "recipes/hy/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml",
+   "quant": "bfloat16",
+   "runtime": "vllm",
+   "served": "tencent/Hy4-flash",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "reasoning",
+    "tools",
+    "multimodal",
+    "large_context"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:hy4-flash@sha256:6b645bfbf4b89602d38f6e93c1c418516ec0bfbf54b64cd661b8075bfec01da1",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "hy4-flash",
+   "kv_dtype": "fp8",
+   "lane": "hy",
+   "license": "unstated",
+   "max_nodes": 2,
+   "min_nodes": 2,
+   "model": "atakans/Hy4-flash-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "220B",
+   "model_revision": "30f201acf0b4f9ba178817bcbc04ccfa3ec473f9",
+   "path": "recipes/hy/zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "tencent/Hy4-flash",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "reasoning",
+    "tools",
+    "multimodal",
+    "large_context"
+   ]
+  },
+  {
+   "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
+   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "hy-mt3-k-m",
+   "kv_dtype": "fp16",
+   "lane": "hy",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "30.1B total / 3B active",
+   "model_revision": "f42e8581c94e4d1b2259d6171fa199a7fae56edd",
+   "path": "recipes/hy/zz-llamacpp-cuda135-engine-bump.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "tencent/Hy-MT3-30B-A3B",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "mt",
+    "translation"
    ]
   },
   {
@@ -8713,6 +8713,6 @@
    "tags": []
   }
  ],
- "source_commit": "5e55d89098ea9e8b52eec52e8be3d759bb7803dc",
+ "source_commit": "10ec5ecf089054a79e693f5a86946aecfff9305c",
  "version": 1
 }
