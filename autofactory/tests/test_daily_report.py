@@ -429,6 +429,107 @@ class DailyReportTests(DailyFixture):
         )
         self.assertEqual(mission["top_defect"], "")
 
+    def test_advance_evidence_summaries_are_human_words(self) -> None:
+        item = self._item(
+            title="improved arm",
+            recipe_path="recipes/3d/arm.yaml",
+            spec={"supersedes": {"recipe_path": "recipes/3d/old-arm.yaml"}},
+        )
+        self._receipt(
+            item,
+            receipt_id="rcpt-sum",
+            throughput={
+                "aggregate": "mean",
+                "legs": 2,
+                "ok": True,
+                "cells": [
+                    {"concurrency": 1, "tg_ts_mean": 112.9956, "aggregated_legs": 2},
+                    {"concurrency": 2, "tg_ts_mean": 152.0043, "aggregated_legs": 2},
+                    {"concurrency": 5, "tg_ts_mean": 207.07705, "aggregated_legs": 2},
+                    {"concurrency": 10, "tg_ts_mean": 185.95925, "aggregated_legs": 2},
+                ],
+                "paired_baseline": {"receipt_id": "rcpt-base", "cell": 1},
+            },
+            quality={
+                "axes": {
+                    "bfcl": {
+                        "axis": "bfcl",
+                        "passed": 2,
+                        "total": 2,
+                        "score": 1.0,
+                        "metadata": {"max_tokens": 4096},
+                    },
+                    "house": {
+                        "axis": "house",
+                        "passed": 3,
+                        "total": 4,
+                        "score": 0.75,
+                        "error_count": 1,
+                        "metadata": {"max_tokens": 4096},
+                    },
+                }
+            },
+        )
+        self._merge_job(item)
+        row = self._report()["mission"]["advanced"][0]
+        self.assertEqual(
+            row["evidence"]["throughput_summary"],
+            "C1 113 / C2 152 / C5 207 / C10 186 tg t/s "
+            "(2 legs, paired baseline rcpt-base)",
+        )
+        self.assertEqual(
+            row["evidence"]["quality_summary"],
+            "BFCL 2/2, house 3/4 [1 error] (max_tokens 4096)",
+        )
+        self.assertIn("cells", row["evidence"]["throughput"])
+        self.assertIn("axes", row["evidence"]["quality"])
+
+    def test_partial_evidence_summaries_omit_unreadable_parts(self) -> None:
+        self.assertEqual(
+            daily._throughput_summary(
+                {"cells": [{"concurrency": 2, "tg_ts_mean": 152.4}]}
+            ),
+            "C2 152 tg t/s",
+        )
+        self.assertEqual(daily._throughput_summary({"cells": [{"concurrency": 1}]}), "")
+        self.assertEqual(daily._throughput_summary({"cells": "bad"}), "")
+        self.assertEqual(daily._throughput_summary(None), "")
+        self.assertEqual(
+            daily._quality_summary({"axes": {"math": {"band": 0.01, "score": 0.9}}}),
+            "math score 0.9",
+        )
+        self.assertEqual(
+            daily._quality_summary({"axes": {"needle": {"ok": False}}}),
+            "needle failed",
+        )
+        self.assertEqual(daily._quality_summary({"axes": "bad"}), "")
+        self.assertEqual(daily._quality_summary(None), "")
+
+    def test_operator_text_sanitizes_raw_payloads(self) -> None:
+        payload = (
+            'omp exited 143: ss\\", \\"decision\\", \\"recommendation\\": ...'
+            ', "usage": {"totalTokens": 0}, "errorMessage": "Previous OMP process"'
+        )
+        self.assertEqual(daily._operator_text(payload), "omp exited 143: SIGTERM")
+        self.assertEqual(
+            daily._operator_text('{"error": {"message": "boom"}}'), "boom"
+        )
+        self.assertEqual(
+            daily._operator_text("{'aggregate': 'mean', 'cells': []}"),
+            "structured error",
+        )
+        self.assertEqual(
+            daily._operator_text("must be one of ['a', 'b'], got 'c'"),
+            "must be one of a, b, got 'c'",
+        )
+        self.assertEqual(
+            daily._operator_text("fit payload invalid 'estimate_h': 0.0"),
+            "fit payload invalid 'estimate_h': 0.0",
+        )
+        long_text = daily._operator_text("word " * 200)
+        self.assertLessEqual(len(long_text), daily._OPERATOR_TEXT_MAX)
+        self.assertTrue(long_text.endswith("…"))
+
     def test_improved_repin_advance_carries_the_pin_and_receipt_pair(self) -> None:
         item = self._repin_item(title="faster pin")
         baseline = self._receipt(
@@ -1015,6 +1116,123 @@ class DailyPageTests(DailyFixture):
         self.assertIn("rcpt-advanced", html)
         self.assertIn("Moved today (evidence)", html)
         self.assertNotIn("No candidate cleared the bar today; the ratchet held.", html)
+
+    def test_ratchet_evidence_renders_human_summaries_not_dicts(self) -> None:
+        item = self._item(
+            title="shipped faster arm",
+            recipe_path="recipes/3d/arm.yaml",
+            spec={"supersedes": {"recipe_path": "recipes/3d/old-arm.yaml"}},
+        )
+        self._receipt(
+            item,
+            receipt_id="rcpt-readable",
+            throughput={
+                "aggregate": "mean",
+                "legs": 2,
+                "ok": True,
+                "cells": [
+                    {"concurrency": 1, "tg_ts_mean": 112.9956, "aggregated_legs": 2},
+                    {"concurrency": 2, "tg_ts_mean": 152.0043, "aggregated_legs": 2},
+                ],
+                "paired_baseline": {"receipt_id": "rcpt-base", "cell": 1},
+            },
+            quality={
+                "axes": {
+                    "bfcl": {
+                        "axis": "bfcl",
+                        "passed": 2,
+                        "total": 2,
+                        "score": 1.0,
+                        "metadata": {"max_tokens": 4096},
+                    },
+                    "house": {
+                        "axis": "house",
+                        "passed": 3,
+                        "total": 4,
+                        "score": 0.75,
+                    },
+                }
+            },
+        )
+        self._merge_job(item)
+        html = self._page(f"?date={DAY.isoformat()}")
+        for text in (
+            "PR #399",
+            "rcpt-readable",
+            "throughput C1 113 / C2 152 tg t/s",
+            "2 legs",
+            "paired baseline rcpt-base",
+            "quality BFCL 2/2, house 3/4",
+            "max_tokens 4096",
+        ):
+            self.assertIn(text, html)
+        for blob in (
+            "{&#x27;",
+            "&#x27;aggregate&#x27;",
+            "&#x27;cells&#x27;",
+            "&#x27;axes&#x27;",
+        ):
+            self.assertNotIn(blob, html)
+
+    def test_partial_evidence_payload_renders_cleanly(self) -> None:
+        item = self._item(title="partial arm", recipe_path="recipes/3d/arm.yaml")
+        self._receipt(
+            item,
+            receipt_id="rcpt-partial",
+            throughput={"cells": [{"concurrency": 2, "tg_ts_mean": 152.4}]},
+            quality={"axes": {"house": {"ok": True}}},
+        )
+        self._merge_job(item)
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("throughput C2 152 tg t/s", html)
+        self.assertNotIn("{&#x27;", html)
+        self.assertNotIn("&#x27;cells&#x27;", html)
+        self.assertNotIn("&#x27;axes&#x27;", html)
+
+    def test_failures_humanize_omp_and_json_error_details(self) -> None:
+        item = self._item(title="failing card")
+        self._run(
+            item,
+            stage="watch",
+            status="failed",
+            error_class="nonzero_exit",
+            error_detail=(
+                'omp exited 143: ss\\", \\"decision\\", \\"recommendation\\": ...'
+                ', "usage": {"totalTokens": 0}, "errorMessage": "Previous OMP process"'
+            ),
+            started_at=f"{DAY.isoformat()}T09:00:00.000000Z",
+        )
+        self._run(
+            item,
+            stage="fit_assessment",
+            status="failed",
+            error_class="schema_error",
+            error_detail='{"error": {"message": "bad payload"}}',
+            started_at=f"{DAY.isoformat()}T10:00:00.000000Z",
+        )
+        self._run(
+            item,
+            stage="pre_production",
+            status="failed",
+            error_class="config",
+            error_detail="must be one of ['authoring', 'backlog'], got 'x'",
+            started_at=f"{DAY.isoformat()}T11:00:00.000000Z",
+        )
+        rows = {
+            row["error_class"]: row["detail"]
+            for row in self._report()["failures"]["runs"]
+        }
+        self.assertEqual(rows["nonzero_exit"], "omp exited 143: SIGTERM")
+        self.assertEqual(rows["schema_error"], "bad payload")
+        self.assertEqual(
+            rows["config"], "must be one of authoring, backlog, got 'x'"
+        )
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("omp exited 143: SIGTERM", html)
+        self.assertIn("bad payload", html)
+        self.assertIn("must be one of authoring, backlog, got", html)
+        for raw in ("&#x27;decision&#x27;", "&quot;usage&quot;", "errorMessage"):
+            self.assertNotIn(raw, html)
 
     def test_resolver_notice_renders_with_its_links(self) -> None:
         case_item, affected, _gate = self._resolver_stop()

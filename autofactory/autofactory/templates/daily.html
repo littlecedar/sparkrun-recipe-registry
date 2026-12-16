@@ -26,7 +26,7 @@
         <td>{{ row.lane }}</td>
         <td>{{ row.recipe_path }}</td>
         <td>{{ row.replaced }}</td>
-        <td>{% if row.evidence.ship.pr_number %}PR #{{ row.evidence.ship.pr_number }}{% endif %}{% if row.evidence.receipt_id %} · receipt {{ row.evidence.receipt_id }}{% endif %}{% if row.evidence.throughput %} · throughput {{ row.evidence.throughput }}{% endif %}{% if row.evidence.quality %} · quality {{ row.evidence.quality }}{% endif %}</td>
+        <td>{% if row.evidence.ship.pr_number %}PR #{{ row.evidence.ship.pr_number }}{% endif %}{% if row.evidence.receipt_id %} · receipt {{ row.evidence.receipt_id }}{% endif %}{% if row.evidence.throughput_summary %} · throughput {{ row.evidence.throughput_summary }}{% endif %}{% if row.evidence.quality_summary %} · quality {{ row.evidence.quality_summary }}{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>

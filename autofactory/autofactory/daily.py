@@ -9,6 +9,7 @@ or a write path. Absence is a sentence the caller renders, never a zero.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+import json
 import re
 from typing import Any, Callable, Iterable
 
@@ -84,6 +85,267 @@ def _in_window(value: Any, start: str, end: str) -> bool:
 def _first_line(value: Any) -> str:
     text = str(value or "").strip()
     return text.splitlines()[0] if text else ""
+
+
+_SIGNALS = {
+    1: "SIGHUP",
+    2: "SIGINT",
+    6: "SIGABRT",
+    9: "SIGKILL",
+    11: "SIGSEGV",
+    13: "SIGPIPE",
+    15: "SIGTERM",
+}
+_OPERATOR_TEXT_MAX = 300
+_EXIT_RE = re.compile(
+    r"^([A-Za-z][\w.-]*)\s+exited\s+(?:with\s+)?(?:rc=|code\s+)?(\d+)\b\s*:?\s*(.*)$"
+)
+_EMBEDDED_RE = re.compile(
+    r'\\?"(?:errorMessage|error_message|message|error|detail|reason|summary)\\?"\s*:\s*\\?"((?:[^"\\]|\\.)*)\\?"'
+)
+_LIST_REPR_RE = re.compile(
+    r"\[((?:'[^']*'|\"[^\"]*\")(?:\s*,\s*(?:'[^']*'|\"[^\"]*\"))+)\]"
+)
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _throughput_summary(throughput: Any) -> str:
+    """Plain words for one receipt's throughput block; never a dict repr."""
+    if not isinstance(throughput, dict):
+        return ""
+    cells = throughput.get("cells")
+    readings: list[str] = []
+    legs_values: list[float] = []
+    if isinstance(cells, list):
+        for cell in cells:
+            if not isinstance(cell, dict):
+                continue
+            rate = _number(cell.get("tg_ts_mean"))
+            if rate is None:
+                rate = _number(cell.get("tps"))
+            if rate is None:
+                continue
+            concurrency = cell.get("concurrency")
+            if concurrency is not None and not isinstance(concurrency, bool):
+                label = f"C{concurrency}"
+            else:
+                label = str(cell.get("cell") or cell.get("name") or "").strip()
+            if not label:
+                continue
+            readings.append(f"{label} {rate:.0f}")
+            cell_legs = _number(cell.get("aggregated_legs"))
+            if cell_legs is not None:
+                legs_values.append(cell_legs)
+    if not readings:
+        return ""
+    legs = _number(throughput.get("legs"))
+    if legs is None and legs_values:
+        legs = max(legs_values)
+    notes: list[str] = []
+    if legs is not None and legs > 0:
+        notes.append(f"{legs:.0f} leg{'s' if legs != 1 else ''}")
+    paired = throughput.get("paired_baseline")
+    if isinstance(paired, dict):
+        receipt_id = str(paired.get("receipt_id") or "").strip()
+        if receipt_id:
+            notes.append(f"paired baseline {receipt_id}")
+    suffix = f" ({', '.join(notes)})" if notes else ""
+    return f"{' / '.join(readings)} tg t/s{suffix}"
+
+
+def _quality_summary(quality: Any) -> str:
+    """Plain words for one receipt's quality block; never a dict repr."""
+    if not isinstance(quality, dict):
+        return ""
+    axes = quality.get("axes")
+    parts: list[str] = []
+    notes: list[str] = []
+    if isinstance(axes, dict):
+        for key, axis in axes.items():
+            if not isinstance(axis, dict):
+                continue
+            name = str(axis.get("axis") or key or "").strip().replace("_", " ")
+            if not name:
+                continue
+            label = "BFCL" if name.lower() == "bfcl" else name
+            passed = _number(axis.get("passed"))
+            total = _number(axis.get("total"))
+            score = _number(axis.get("score"))
+            if passed is not None and total is not None:
+                text = f"{label} {passed:.0f}/{total:.0f}"
+                if (
+                    score is not None
+                    and total > 0
+                    and abs(score - passed / total) > 0.005
+                ):
+                    text = f"{text} (score {score:g})"
+            elif score is not None:
+                text = f"{label} score {score:g}"
+            elif axis.get("ok") is False:
+                text = f"{label} failed"
+            else:
+                continue
+            counts: list[str] = []
+            for field, singular, plural in (
+                ("error_count", "error", "errors"),
+                ("empty_count", "empty reply", "empty replies"),
+                ("truncated_count", "truncated", "truncated"),
+            ):
+                count = _number(axis.get(field))
+                if count is not None and count > 0:
+                    word = singular if count == 1 else plural
+                    counts.append(f"{count:.0f} {word}")
+            if counts:
+                text = f"{text} [{', '.join(counts)}]"
+            parts.append(text)
+            metadata = axis.get("metadata")
+            if isinstance(metadata, dict):
+                for meta_key, meta_value in metadata.items():
+                    if isinstance(meta_value, bool):
+                        rendered = "yes" if meta_value else "no"
+                    elif isinstance(meta_value, (str, int, float)):
+                        rendered = str(meta_value).strip()
+                        if not rendered or len(rendered) > 40:
+                            continue
+                    else:
+                        continue
+                    note = f"{meta_key} {rendered}"
+                    if note not in notes and len(notes) < 3:
+                        notes.append(note)
+    if not parts:
+        passed = _number(quality.get("passed"))
+        total = _number(quality.get("total"))
+        score = _number(quality.get("score"))
+        if passed is not None and total is not None:
+            parts.append(f"passed {passed:.0f}/{total:.0f}")
+        if score is not None:
+            parts.append(f"score {score:g}")
+    if not parts:
+        return ""
+    rendered = ", ".join(parts)
+    if notes:
+        rendered += f" ({', '.join(notes)})"
+    return rendered
+
+
+def _json_message(value: Any, depth: int = 0) -> str:
+    if not isinstance(value, dict) or depth > 3:
+        return ""
+    for key in ("errorMessage", "error_message", "message", "error", "detail", "reason", "summary"):
+        item = value.get(key)
+        if isinstance(item, str):
+            text = _operator_text(item)
+            if text and text != "structured error":
+                return text
+        elif isinstance(item, dict):
+            nested = _json_message(item, depth + 1)
+            if nested:
+                return nested
+    return ""
+
+
+def _structured_summary(value: Any) -> str:
+    if isinstance(value, dict):
+        message = _json_message(value)
+        if message:
+            return message
+        keys = ", ".join(str(key) for key in list(value)[:4])
+        return f"structured error ({keys})" if keys else "structured error"
+    return f"structured error ({len(value)} entries)"
+
+
+def _embedded_message(text: str) -> str:
+    for match in _EMBEDDED_RE.finditer(text):
+        raw = (
+            match.group(1)
+            .replace('\\"', '"')
+            .replace("\\n", " ")
+            .replace("\\t", " ")
+        )
+        cleaned = _operator_text(raw)
+        if cleaned and cleaned != "structured error":
+            return cleaned
+    return ""
+
+
+def _looks_like_payload(text: str) -> bool:
+    if not text:
+        return False
+    if text.startswith(("{", "[")) or "\\\"" in text or "{'" in text or '{"' in text:
+        return True
+    return bool(re.search(r'[{,]\s*"[^"]+"\s*:', text))
+
+
+def _blob_start(text: str) -> int:
+    positions = [
+        index
+        for marker in ("{'", '{"', '\\"', "[{")
+        if (index := text.find(marker)) > 0
+    ]
+    match = re.search(r'[{,]\s*"[^"]+"\s*:', text)
+    if match and match.start() > 0:
+        positions.append(match.start())
+    return min(positions) if positions else -1
+
+
+def _unquote_list(match: re.Match[str]) -> str:
+    return ", ".join(
+        left or right
+        for left, right in re.findall(r"'([^']*)'|\"([^\"]*)\"", match.group(1))
+    )
+
+
+def _clean_operator_text(text: str) -> str:
+    text = _LIST_REPR_RE.sub(_unquote_list, text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > _OPERATOR_TEXT_MAX:
+        cut = text[: _OPERATOR_TEXT_MAX - 1]
+        if " " in cut:
+            cut = cut.rsplit(" ", 1)[0]
+        text = cut.rstrip(" :,;.-") + "…"
+    return text
+
+
+def _operator_text(value: Any) -> str:
+    """First readable operator line; raw JSON/dict payloads become words."""
+    if isinstance(value, (dict, list)):
+        return _structured_summary(value)
+    text = _first_line(value)
+    if not text:
+        return ""
+    if text[0] in "{[":
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            return _structured_summary(parsed)
+        return _embedded_message(text) or "structured error"
+    match = _EXIT_RE.match(text)
+    if match:
+        who, code_text, rest = match.groups()
+        code = int(code_text)
+        if code >= 128 and code - 128 in _SIGNALS:
+            return f"{who} exited {code}: {_SIGNALS[code - 128]}"
+        rest = rest.strip()
+        if rest and not _looks_like_payload(rest):
+            return _clean_operator_text(f"{who} exited {code}: {rest}")
+        return f"{who} exited {code}"
+    if _looks_like_payload(text):
+        embedded = _embedded_message(text)
+        if embedded:
+            return embedded
+        cut = _blob_start(text)
+        if cut > 0:
+            text = text[:cut].rstrip(" :,;.-")
+        else:
+            return "structured error"
+    return _clean_operator_text(text)
 
 
 def report(
@@ -243,7 +505,7 @@ def _top_defect(
         item = by_id.get(run.item_id)
         title = item.title if item is not None else run.item_id
         stage = _stage_label(str(run.stage.value if hasattr(run.stage, "value") else run.stage))
-        detail = _first_line(run.error_detail)
+        detail = _operator_text(run.error_detail)
         error_class = str(run.error_class or "error")
         return f"{stage} failed for {title}: {error_class}" + (
             f" — {detail}" if detail else ""
@@ -325,12 +587,16 @@ def _mission(
             continue
         replaced_text, replaced_detail = _replacement(db, item)
         baseline = _baseline_receipt(db, item, receipt, receipts_by_id)
+        throughput = dict(receipt.throughput or {})
+        quality = dict(receipt.quality or {})
         evidence: dict[str, Any] = {
             "ship": _ship_evidence(ship),
             "receipt_id": receipt.id,
             "receipt": _receipt_evidence(receipt),
-            "throughput": dict(receipt.throughput or {}),
-            "quality": dict(receipt.quality or {}),
+            "throughput": throughput,
+            "quality": quality,
+            "throughput_summary": _throughput_summary(throughput),
+            "quality_summary": _quality_summary(quality),
             "replaced": replaced_detail,
         }
         if baseline is not None:
@@ -417,7 +683,7 @@ def _notices(db: Any, start: str, end: str) -> dict[str, Any]:
                 "affected": affected,
                 "state": state,
                 "which": str(payload.get("which") or ""),
-                "reason": _first_line(payload.get("reason")),
+                "reason": _operator_text(payload.get("reason")),
                 "attempts": int(payload.get("attempts") or 0),
                 "measured_usd": float(payload.get("measured_usd") or 0.0),
                 "allowed_usd": float(payload.get("allowed_usd") or 0.0),
@@ -458,7 +724,7 @@ def _budget_verdicts(db: Any, start: str, end: str) -> list[dict[str, Any]]:
                 "measured_h": float(payload.get("measured_h") or 0.0),
                 "allowed_h": float(payload.get("allowed_h") or 0.0),
                 "ceiling_h": float(payload.get("ceiling_h") or 0.0),
-                "reason": _first_line(payload.get("reason")),
+                "reason": _operator_text(payload.get("reason")),
                 "at": event.ts,
             }
         )
@@ -772,7 +1038,7 @@ def _failures(
         if run.item_id not in entry["items"]:
             entry["items"].append(run.item_id)
         if not entry["detail"]:
-            entry["detail"] = _first_line(run.error_detail)
+            entry["detail"] = _operator_text(run.error_detail)
     rows = sorted(groups.values(), key=lambda row: (-row["count"], row["stage"], row["error_class"]))
 
     finding_groups: dict[tuple[str, str], dict[str, Any]] = {}
