@@ -49,6 +49,7 @@ from typing import Any, Callable, Mapping
 
 from . import limits as limits_mod
 from . import spend as spend_mod
+from . import waits as waits_mod
 from .config import OMP_STAGE_DEFAULTS
 from .models import (
     DEFAULT_ITEM_BUDGET_H,
@@ -86,6 +87,7 @@ _TOP_KEYS = _BRAKE_KEYS | {
     "updated_by",
     "caps",
     "levels",
+    "waits",
     "item_default_budget",
 }
 _FACTORY_KEYS = frozenset({"allowed_h", "allowed_usd", "turn_usd", "turn_time_s"})
@@ -268,6 +270,43 @@ def _watch_row(raw: Any) -> dict[str, Any]:
     return row
 
 
+def _waits_row(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, Mapping):
+        raise BudgetsError("waits must be a JSON object")
+    _keys(raw, frozenset({"durations", "explicit"}), "waits")
+    durations = {
+        state: min(float(seconds), float(waits_mod.CEILING_S))
+        for state, seconds in waits_mod.DEFAULT_DURATIONS.items()
+    }
+    raw_durations = raw.get("durations", {})
+    if not isinstance(raw_durations, Mapping):
+        raise BudgetsError("waits.durations must be a JSON object")
+    raw_explicit = raw.get("explicit", [])
+    if not isinstance(raw_explicit, (list, tuple)):
+        raise BudgetsError("waits.explicit must be a list")
+    explicit: set[str] = set()
+    for state in raw_explicit:
+        name = str(state)
+        if name not in waits_mod.DEFAULT_DURATIONS:
+            raise BudgetsError(f"unknown wait state: {name!r}")
+        explicit.add(name)
+    for state, value in raw_durations.items():
+        name = str(state)
+        if name not in waits_mod.DEFAULT_DURATIONS:
+            raise BudgetsError(f"unknown wait state: {name!r}")
+        seconds = _number(
+            value, f"waits.durations.{name}", strictly_positive=False
+        )
+        if seconds > waits_mod.CEILING_S and name not in explicit:
+            # A file/default value over the ceiling is clamped; only an explicit
+            # operator override (marked through the config page/API) may exceed it.
+            seconds = float(waits_mod.CEILING_S)
+        durations[name] = seconds
+    return {"durations": durations, "explicit": sorted(explicit)}
+
+
 def parse_budgets(payload: Any, *, max_cap: int = limits_mod.MAX_LIMIT) -> dict[str, Any]:
     """Validate a full document (as stored) and return its normalized form."""
     if not isinstance(payload, Mapping):
@@ -323,6 +362,7 @@ def parse_budgets(payload: Any, *, max_cap: int = limits_mod.MAX_LIMIT) -> dict[
         "updated_by": str(payload.get("updated_by", "")),
         **brake,
         "caps": caps,
+        "waits": _waits_row(payload.get("waits", {})),
         "levels": {
             "factory": factory,
             "stream": _stream_rows(raw_levels.get("stream", {})),
@@ -489,6 +529,25 @@ def _retest_resolved(document: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     return {"per_item": _value(row["per_item"], "levels.retest.per_item")}
 
 
+def _waits_resolved(
+    document: Mapping[str, Any],
+) -> dict[str, dict[str, Any]]:
+    raw = document.get("waits") if isinstance(document.get("waits"), Mapping) else {}
+    stored = raw.get("durations") if isinstance(raw.get("durations"), Mapping) else {}
+    explicit = {str(state) for state in (raw.get("explicit") or [])}
+    out: dict[str, dict[str, Any]] = {}
+    for state, default in waits_mod.DEFAULT_DURATIONS.items():
+        default_value = min(float(default), float(waits_mod.CEILING_S))
+        if state in explicit:
+            value = stored.get(state, default_value)
+            source = "override"
+        else:
+            value = stored.get(state, default_value)
+            source = "override" if float(value) != default_value else "default"
+        out[state] = _value(value, source)
+    return out
+
+
 def _resolved(document: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "factory": _factory_resolved(document),
@@ -498,6 +557,7 @@ def _resolved(document: Mapping[str, Any]) -> dict[str, Any]:
         },
         "watch": _watch_resolved(document),
         "retest": _retest_resolved(document),
+        "waits": _waits_resolved(document),
     }
 
 
@@ -629,6 +689,10 @@ class BudgetStore:
         """``{value, source}`` for ``levels.retest.per_item``: the only read of it."""
         return _retest_resolved(self.document())["per_item"]
 
+    def wait_durations(self) -> dict[str, float]:
+        """The live per-state wait deadlines resolved from this document."""
+        return waits_mod.durations_from_document(self.document())
+
     def resolved(self) -> dict[str, Any]:
         return _resolved(self.document())
 
@@ -712,6 +776,28 @@ class BudgetStore:
                 merged[key] = payload[key]
         if "caps" in payload:
             merged["caps"] = payload["caps"]
+        if "waits" in payload:
+            raw_waits = payload["waits"]
+            if not isinstance(raw_waits, Mapping):
+                raise BudgetsError("waits must be a JSON object")
+            current = merged.get("waits") if isinstance(merged.get("waits"), Mapping) else {}
+            durations = dict(current.get("durations") or {})
+            explicit = {str(state) for state in (current.get("explicit") or [])}
+            raw_durations = raw_waits.get("durations") or {}
+            if not isinstance(raw_durations, Mapping):
+                raise BudgetsError("waits.durations must be a JSON object")
+            for state, value in raw_durations.items():
+                name = str(state)
+                durations[name] = value
+                # Every value written through the API/config page is an
+                # explicit operator override, so a >72 h value is honored.
+                explicit.add(name)
+            for state in raw_waits.get("explicit") or []:
+                explicit.add(str(state))
+            merged["waits"] = {
+                "durations": durations,
+                "explicit": sorted(explicit),
+            }
         if "item_default_budget" in payload:
             merged["item_default_budget"] = payload["item_default_budget"]
         levels = payload.get("levels") or {}

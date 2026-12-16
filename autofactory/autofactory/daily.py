@@ -96,6 +96,7 @@ def report(
         "security": _security(items, ships),
         "failures": _failures(runs, db.list_watch_findings(), day_start, day_end),
         "gates": _gates(db, day_start, day_end),
+        "outcomes": _outcomes(db, day_start, day_end),
         "boots": _boots(db, day_start, day_end),
         "discoveries": _discoveries(db, day_start, day_end),
     }
@@ -576,6 +577,48 @@ def _gates(db: Any, start: str, end: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Discovery
 # ---------------------------------------------------------------------------
+
+
+_OUTCOME_WORDS = {
+    "proceed": "moved on",
+    "proceeded": "moved on",
+    "moved_on": "moved on",
+    "retire": "retired",
+    "retired": "retired",
+    "ask_once": "asked once",
+    "asked_once": "asked once",
+    "asked": "asked once",
+    "parked_review": "parked for review",
+}
+
+
+def _outcomes(db: Any, start: str, end: str) -> dict[str, Any]:
+    """Expired waits resolved in this window, in plain words."""
+    events = db.list_recent_events(event_type="wait.resolved", limit=BYPASS_LIMIT)
+    rows: list[dict[str, Any]] = []
+    for event in events:
+        if not _in_window(event.ts, start, end):
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        item_id = str(event.entity_id or payload.get("item_id") or "")
+        item = db.get_item(item_id) if item_id else None
+        outcome = str(payload.get("outcome") or "")
+        rows.append(
+            {
+                "item_id": item_id,
+                "title": item.title if item is not None else item_id,
+                "state": str(payload.get("state") or ""),
+                "outcome": outcome,
+                "result": _OUTCOME_WORDS.get(outcome, outcome or "resolved"),
+                "reason": str(payload.get("reason") or ""),
+                "at": event.ts,
+            }
+        )
+    return {
+        "rows": rows[:GROUP_CAP],
+        "total": len(rows),
+        "more": max(0, len(rows) - GROUP_CAP),
+    }
 
 
 def _discoveries(db: Any, start: str, end: str) -> dict[str, Any]:

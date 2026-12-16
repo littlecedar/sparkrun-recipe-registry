@@ -37,12 +37,14 @@ from typing import Any, Mapping
 from autofactory.budgets import TRACKS
 from autofactory.config import OMP_STAGE_DEFAULTS
 from autofactory.rolepage import TRACK_LABELS, step_label
+from autofactory import waits as waits_mod
 
 SECTION_LABELS: dict[str, str] = {
     "every-card": "Every card",
     "per-stream": "Per stream",
     "per-step": "Per step",
     "per-task": "Per task",
+    "deadlines": "Wait deadlines",
     "this-window": "This window",
 }
 THRESHOLD_KEYS: tuple[str, ...] = ("warn_pct", "pause_pct", "stop_pct")
@@ -205,6 +207,38 @@ def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
             )
         )
 
+    waits_doc = (
+        document.get("waits") if isinstance(document.get("waits"), Mapping) else {}
+    )
+    stored_waits = (
+        waits_doc.get("durations")
+        if isinstance(waits_doc.get("durations"), Mapping)
+        else {}
+    )
+    explicit_waits = {str(state) for state in (waits_doc.get("explicit") or [])}
+    resolved_waits = (report.get("resolved") or {}).get("waits") or {}
+    deadlines: list[dict[str, str]] = []
+    for state, label in waits_mod.WAIT_LABELS.items():
+        resolved = resolved_waits.get(state) or {}
+        effective = resolved.get(
+            "value", stored_waits.get(state, waits_mod.DEFAULT_DURATIONS[state])
+        )
+        stored_value = stored_waits.get(state)
+        has_override = state in explicit_waits or (
+            stored_value is not None
+            and float(stored_value) != float(waits_mod.DEFAULT_DURATIONS[state])
+        )
+        deadlines.append(
+            _row(
+                f"waits.durations.{state}",
+                label,
+                stored_value if has_override else "",
+                effective,
+                str(resolved.get("source") or ("override" if has_override else "default")),
+                "seconds",
+            )
+        )
+
     this_window = [
         _row(
             "window",
@@ -277,6 +311,9 @@ def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
             {"key": "per-task", "label": SECTION_LABELS["per-task"], "rows": per_task}
         )
     sections.append(
+        {"key": "deadlines", "label": SECTION_LABELS["deadlines"], "rows": deadlines}
+    )
+    sections.append(
         {"key": "this-window", "label": SECTION_LABELS["this-window"], "rows": this_window}
     )
     return sections
@@ -292,6 +329,7 @@ def document(fields: Mapping[str, Any]) -> dict[str, Any]:
     watch: dict[str, Any] = {}
     thresholds: dict[str, Any] = {}
     limits: dict[str, Any] = {}
+    wait_durations: dict[str, Any] = {}
     saw_limits = False
     saw_streams = False
 
@@ -305,6 +343,18 @@ def document(fields: Mapping[str, Any]) -> dict[str, Any]:
             retest["per_item"] = int(float(value))
         elif field == "watch.task_timeout_s" and value:
             watch["task_timeout_s"] = int(float(value))
+        elif field.startswith("waits.durations."):
+            state = field.split(".", 2)[2]
+            if state not in waits_mod.DEFAULT_DURATIONS:
+                raise ValueError(f"unknown wait state: {state!r}")
+            if value:
+                try:
+                    seconds = float(value)
+                except ValueError as exc:
+                    raise ValueError(f"{field} must be numeric") from exc
+                if seconds < 0:
+                    raise ValueError(f"{field} must be >= 0")
+                wait_durations[state] = seconds
         elif field.startswith("step."):
             _, stage, key = field.split(".", 2)
             if key in {"max_cost_usd", "max_time_s"} and value:
@@ -354,6 +404,8 @@ def document(fields: Mapping[str, Any]) -> dict[str, Any]:
         }
     if levels:
         out["levels"] = levels
+    if wait_durations:
+        out["waits"] = {"durations": wait_durations}
     if thresholds:
         out["thresholds"] = thresholds
     if saw_limits:

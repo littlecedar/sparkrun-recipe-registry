@@ -363,6 +363,7 @@ class DailyReportTests(DailyFixture):
         self.assertEqual(report["failures"]["findings"], [])
         self.assertEqual(report["gates"]["decisions"], [])
         self.assertEqual(report["gates"]["waiting"], 0)
+        self.assertEqual(report["outcomes"]["rows"], [])
         self.assertEqual(report["boots"]["rows"], [])
         self.assertEqual(report["date"], DAY.isoformat())
         self.assertFalse(report["in_progress"])
@@ -614,6 +615,50 @@ class DailyReportTests(DailyFixture):
         self.assertEqual(report["gates"]["owner_gates"][0]["resolved_by"], "operator")
         self.assertEqual(report["gates"]["waiting"], 1)
 
+    def test_wait_outcomes_use_plain_result_words_and_reasons(self) -> None:
+        item = self._item(title="stale owner question")
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO events (ts, entity_type, entity_id, event_type, actor, payload_json)"
+                " VALUES (?, 'item', ?, 'wait.resolved', 'startup', ?)",
+                (
+                    f"{DAY.isoformat()}T12:10:00.000000Z",
+                    item.id,
+                    json.dumps(
+                        {
+                            "state": "owner_question",
+                            "outcome": "retire",
+                            "reason": "owner_no_answer:Accept the license",
+                            "deadline": f"{DAY.isoformat()}T12:00:00.000000Z",
+                        }
+                    ),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO events (ts, entity_type, entity_id, event_type, actor, payload_json)"
+                " VALUES (?, 'item', ?, 'wait.resolved', 'startup', ?)",
+                (
+                    f"{DAY.isoformat()}T13:10:00.000000Z",
+                    item.id,
+                    json.dumps(
+                        {
+                            "state": "blocked",
+                            "outcome": "proceed",
+                            "reason": "blockers_cleared",
+                            "deadline": f"{DAY.isoformat()}T13:00:00.000000Z",
+                        }
+                    ),
+                ),
+            )
+        report = self._report()
+        rows = report["outcomes"]["rows"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["title"], "stale owner question")
+        self.assertEqual(rows[0]["result"], "retired")
+        self.assertEqual(rows[0]["reason"], "owner_no_answer:Accept the license")
+        self.assertEqual(rows[1]["result"], "moved on")
+        self.assertEqual(report["outcomes"]["total"], 2)
+
     def test_receipt_on_the_day(self) -> None:
         item = self._item()
         self._receipt(item)
@@ -827,6 +872,33 @@ class DailyPageTests(DailyFixture):
         self.assertIn(f"/board/items/{item.id}/detail/", html)
         self.assertIn("budget exhausted at inclusion_assessment", html)
         self.assertIn("5.50 h ceiling", html)
+
+    def test_wait_outcomes_render_plain_columns(self) -> None:
+        item = self._item(title="expired technical wait")
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO events (ts, entity_type, entity_id, event_type, actor, payload_json)"
+                " VALUES (?, 'item', ?, 'wait.resolved', 'startup', ?)",
+                (
+                    f"{DAY.isoformat()}T12:10:00.000000Z",
+                    item.id,
+                    json.dumps(
+                        {
+                            "state": "technical_wait",
+                            "outcome": "retire",
+                            "reason": "technical_unresolved:boom",
+                            "deadline": f"{DAY.isoformat()}T12:00:00.000000Z",
+                        }
+                    ),
+                ),
+            )
+        html = self._page(f"?date={DAY.isoformat()}")
+        self.assertIn("Wait outcomes", html)
+        for column in ("<th>Card</th>", "<th>Result</th>", "<th>Reason</th>", "<th>When</th>"):
+            self.assertIn(column, html)
+        self.assertIn("expired technical wait", html)
+        self.assertIn("retired", html)
+        self.assertIn("technical_unresolved:boom", html)
 
     def test_day_before_the_ledger_names_it(self) -> None:
         item = self._item()
