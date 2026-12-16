@@ -271,7 +271,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/support/<str:gate_id>/<str:action>/` | `board_support_action` | `support_action` autofactory/webdjango/views.py::support_action | required | write |
 | `/board/support/` | `board_support` | `technical_page` autofactory/webdjango/views.py::technical_page | — | read |
 | `/board/support/items/<str:item_id>/<str:action>/` | `board_support_item_action` | `support_item_action` autofactory/webdjango/views.py::support_item_action | required | write |
-| `/board/watch/<str:key>/escalate/` | `board_watch_escalate` | `watch_escalate` autofactory/webdjango/views.py::watch_escalate | required | write |
+| `/board/watch/<path:key>/escalate/` | `board_watch_escalate` | `watch_escalate` autofactory/webdjango/views.py::watch_escalate | required | write |
 | `/board/watch/` | `board_watch` | `watch_page` autofactory/webdjango/views.py::watch_page | — | read |
 | `/board/watch/run/` | `board_watch_run` | `watch_run` autofactory/webdjango/views.py::watch_run | required | write |
 | `/healthz` | `healthz` | `healthz` autofactory/webdjango/views.py::healthz | — | read |
