@@ -753,11 +753,14 @@ one is not a failure. Findings are deduped by `sha1(check_class|recipe_path|obse
 and landed as `source=maintenance` cards carrying `spec.updates` (key, update kind, severity,
 recommendation/decline reason, evidence, proposed change, expected delta, run id, the
 deterministic finding). A triggered pin with a resolved old -> new diff lands queued at
-`stage=intake_repin`, where the re-pin pass promotes it. A maintenance-source finding
-(quant, lint or route) maintains a shipped card's health and is kept work: it lands
-queued at `support/backlog` with `spec.updates.routed = {to_track, to_stage, reason, at,
-by}` for the support dispatcher. A pin finding with no resolved diff has no dispatcher
-to resolve it, so it lands already `stage=retired, status=retired` with
+`stage=intake_repin`, where the re-pin pass promotes it when its target is a recipe YAML.
+A maintenance-source finding (quant, lint, route, or a pin whose target is a mod script or
+other non-recipe file the re-pin lane cannot validate) maintains a shipped card's health
+and is kept work: it lands queued at `support/backlog` with
+`spec.updates.routed = {to_track, to_stage, reason, at, by}` for the support dispatcher;
+reconcile routes any legacy re-pin card with a non-recipe target there once
+(`not_a_recipe`). A pin finding with no resolved diff has no dispatcher to resolve it,
+so it lands already `stage=retired, status=retired` with
 `spec.updates.verdict = {code: needs_agent, reason, at, by}` and its key stays closed for
 dedupe so the next census never re-cards it. Landing skips a key an open item or a
 retired-at-ingest card already carries, an arm whose filename is in `attic/`, a recipe

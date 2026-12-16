@@ -392,9 +392,10 @@ def queue_waits(
         blocker_item = ""
         blocker_run = ""
         reason = ""
-        if paused:
+        holding = item.stage in HOLDING_STAGES
+        if paused and not holding:
             reason = "scheduler_paused"
-        elif deploy_pending:
+        elif deploy_pending and not holding:
             # A deploy gap fences dispatch but is not a starvation: the item is
             # waiting on the operator's deploy, not on fleet capacity.
             reason = "deploy_pending"
@@ -418,9 +419,9 @@ def queue_waits(
                 skip_reasons.get(item.id, ""),
                 limits_report=scheduler_limits,
             )
-        if not reason and item.stage in HOLDING_STAGES:
-            # The holding stage is never dispatched, so this is not a capacity
-            # wait: name the stored refusal when intake recorded one.
+        if not reason and holding:
+            # Holding stages admit independently of dispatch pause; name the
+            # stored refusal when intake recorded one.
             spec = item.spec if isinstance(item.spec, dict) else {}
             intake = spec.get("intake") if isinstance(spec.get("intake"), dict) else {}
             stored = str(intake.get("reason") or "").strip()
@@ -440,7 +441,7 @@ def queue_waits(
         # Only the generic waiting reasons starve, and only for admitted items;
         # a capacity or cap hold is a deliberate wait, and holding-stage work
         # was never dispatched, so neither counts as starvation.
-        admitted = item.stage not in HOLDING_STAGES
+        admitted = not holding
         starved = admitted and reason.startswith("waiting_") and wait_s >= starve_s
         waits.append(
             QueueWait(

@@ -720,9 +720,11 @@ def reconcile_untriaged(
                 db.update_item(item.id, expected_version=current.version,
                                spec=updated, actor=actor)
 
-        if repin.pin_of(item) is None:
-            # Legacy cards with no resolved pin are kept as support backlog work;
-            # once moved they retire with a verdict when their budget is spent.
+        pin = repin.pin_of(item)
+        if pin is None or not repin.is_recipe_path(item.recipe_path):
+            # Cards the re-pin lane cannot validate (pinless legacy, or a target
+            # that is not a recipe YAML such as a mod script) are kept as support
+            # backlog work; once moved they retire when their budget is spent.
             spec_now = _spec(item)
             intake = (
                 spec_now.get("intake")
@@ -761,14 +763,22 @@ def reconcile_untriaged(
                         stamp=stamp,
                     )
                 continue
-            detail = (
-                "legacy re-pin card has no resolved old -> new pin; "
-                "kept as support/backlog work"
-            )
+            if pin is None:
+                code = "needs_agent"
+                detail = (
+                    "legacy re-pin card has no resolved old -> new pin; "
+                    "kept as support/backlog work"
+                )
+            else:
+                code = "not_a_recipe"
+                detail = (
+                    f"re-pin card targets {item.recipe_path}, which is not a recipe YAML "
+                    "the re-pin lane can validate; kept as support/backlog work"
+                )
             disposition(
                 item,
                 "routed",
-                code="needs_agent",
+                code=code,
                 detail=detail,
                 note=detail,
             )
@@ -777,7 +787,7 @@ def reconcile_untriaged(
 
                 current = db.get_item(item.id) or item
                 intake_mod._route_to_support(
-                    db, current, detail=detail, reason="needs_agent"
+                    db, current, detail=detail, reason=code
                 )
             continue
 

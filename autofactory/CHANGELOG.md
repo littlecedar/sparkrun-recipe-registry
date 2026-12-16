@@ -9,6 +9,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Re-pin cards whose target is not a recipe YAML (a mod script from the census) land at
+  `support/backlog` as kept work, and legacy cards route there once with `not_a_recipe`
+  instead of looping on `validation_failed`; `/api/report/daily` keeps `mission` first
+  over HTTP; the health banner warns only on tracked worktree edits, never untracked lane
+  stubs; and paused health still reports a holding card's stored intake refusal.
 - The shared clone is guarded at the write and reported when the dirt lingers: a tracked
   `.githooks/pre-commit` refuses a commit whose worktree root is the operator's shared clone
   (concurrent sessions share that tree and index, so the commit sweeps their staged work),

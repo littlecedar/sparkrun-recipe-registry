@@ -413,7 +413,9 @@ class APIResponse:
             return self.body
         if isinstance(self.body, str):
             return self.body.encode("utf-8")
-        return (json.dumps(self.body, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        # Preserve insertion order: the daily report builds ``mission`` first
+        # and the HTTP representation must keep that lead.
+        return (json.dumps(self.body, indent=2) + "\n").encode("utf-8")
 
 
 class FactoryAPI:
@@ -3509,9 +3511,13 @@ class FactoryAPI:
             )
         worktree = self.worktree
         snap["worktree"] = worktree
-        if worktree["state"] == "dirty":
+        tracked_dirty = worktree.get("tracked_dirty")
+        if tracked_dirty is None:
+            tracked_dirty = worktree.get("state") == "dirty"
+        if tracked_dirty:
+            count = worktree.get("tracked_count", worktree.get("count", 0))
             warning = (
-                f"running from a worktree with {worktree['count']} uncommitted file(s) "
+                f"running from a worktree with {count} tracked uncommitted file(s) "
                 f"(HEAD {worktree['head'] or 'unknown'}); "
                 "a restart may load half-landed code"
             )
