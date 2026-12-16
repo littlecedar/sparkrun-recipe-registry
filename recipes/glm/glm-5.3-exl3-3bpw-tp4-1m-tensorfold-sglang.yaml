@@ -5,7 +5,7 @@ model_revision: 7f0573836c44803030912ffe5d051ca7587edfd6
 # per-node rendezvous flags (--dist-init-addr/--nnodes/--node-rank), and the
 # launcher mod maps them onto `tensorfold serve`. See the mod's README.
 runtime: sglang
-container: littlecedar/dgx-spark-tensorfold-glm53-exl3-3bpw:0.6.0-ddfad35@sha256:366c2d4e0d0a066f909650c4aa8df49c4a467b47a082a3cd177bef59d2b7f076
+container: ghcr.io/littlecedar/littlecedar-sglang:tensorfold-glm53-0.6.0-ddfad35@sha256:dea761150d491f2fb3560ef6d2960698f87ebfbc5d473e2e9e11d5d47796e079
 min_nodes: 4
 max_nodes: 4
 

@@ -72,7 +72,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 | Context | 1,048,576 tokens served |
 | Spec decode | DSpark k=5, verify-all |
 | Transport | RoCEnante RDMA (shipped on) |
-| Image | `littlecedar/dgx-spark-dsv41:canary-roce-aff52fa5@sha256:3f4480818acb…` — **production overlay since 2026-10-26 (adoption)**: vendored from upstream knapcio `aff52fa5` (v2.5+, 79 commits past the v2.4 pin; quarantined v2.4 lineage retired, carries the SGLang #41303 SWA-safety backport and ~26 zero-fuzz dsv41 backports on the same `f80c91a4b` tree) with the local health-port patch, base digest-pinned (`Dockerfile.knapcio-dsv41-aff52fa5`; full in-image gate green). Healthcheck note: a first same-tag build `21d1bf34…` shipped the unpatched boot.py (its healthcheck probes 8888 and reads unhealthy while serving — patch only implements the health branch, serving unaffected); the corrected `3f4480818acb…` is the shipped image and recipe `container:` target. The v2.4 line it replaces: `canary-roce@sha256:acfc331a…` (rebuilt 2026-10-22 digest-pinned as `canary-roce-20261022` `sha256:0cbe228a…`, drop-in — `~/benchmarks/ds4-expin-20261022/image-compare.txt`) — vendored header kept at `Dockerfile.knapcio-dsv41` for provenance. |
+| Image | `ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5@sha256:7c3cb3947005…` — **production overlay since 2026-10-26 (adoption)**: vendored from upstream knapcio `aff52fa5` (v2.5+, 79 commits past the v2.4 pin; quarantined v2.4 lineage retired, carries the SGLang #41303 SWA-safety backport and ~26 zero-fuzz dsv41 backports on the same `f80c91a4b` tree) with the local health-port patch, base digest-pinned (`Dockerfile.knapcio-dsv41-aff52fa5`; full in-image gate green). Healthcheck note: a first same-tag build `21d1bf34…` shipped the unpatched boot.py (its healthcheck probes 8888 and reads unhealthy while serving — patch only implements the health branch, serving unaffected); the corrected `3f4480818acb…` is the shipped image and recipe `container:` target. The v2.4 line it replaces: `canary-roce@sha256:acfc331a…` (rebuilt 2026-10-22 digest-pinned as `canary-roce-20261022` `sha256:0cbe228a…`, drop-in — `~/benchmarks/ds4-expin-20261022/image-compare.txt`) — vendored header kept at `Dockerfile.knapcio-dsv41` for provenance. |
 | Tags | `official`, `fast`, `large_context`, `lcg_favorite`, `vision` |
 | Measured | **TP=4 ladder, first C2/C5/C10 row for this lane (2026-10-18)** — C1 **67.18 ± 6.97** (pooled n=25, CV 10.4 %) / C2 89.9 / C5 113.4 / C10 115.4 t/s, two **v2.3-serve-line** boots, 5 runs/cell (`benchmarking/concurrency-ladder.yaml`; `~/benchmarks/tp4-20261018/`, see [Measured](#measured-tp4-ladder-and-suite)); the shipped v2.4 line's own takes — interleave flag off — are in [the v2.4 section](#measured-the-v24-serve-line). Depth-0 C4/C8/C16 118.9 / 107.5 / 115.9 (3 runs/cell, `benchmarking/ds4-sglang-depth0-ladder.yaml`, `--fresh`) at parity with the V4.1 base inside the two arms' spreads; KV pool 9,277,952 (the 9.4M pin clamps), prefill 119k 29.5 s / 231k 64.8 s (`~/benchmarks/ds4-knapcio-1017-20261018/arm-1017/`). The earlier single-boot **81.0** is one draw from that C1 pool (2.0 σ above its mean), not an attributable gain |
 | Boot-verified | 2026-10-18, warm relaunch **545.9 s** (weight load 300.6 s + DSpark draft 66.8 s, packed Engram on all four ranks), `/v1/models` = the 1017 id, chat answers, vision **3/3** + text control (`~/benchmarks/ds4-knapcio-1017-20261018/`). Standard suite on a later boot, one serve: house **36/37**, needle **3/3 at 32k / 131k / 983k**, tool-eval-bench **90** (`~/benchmarks/tp4-20261018/knapcio-suite/`) |
@@ -994,7 +994,7 @@ the survey wants a newer base.
 | Topology | TP=2 — two GB10 nodes, one rank per node |
 | Context | 1,048,576 tokens served (the model's full trained window, which is also the KV pool) |
 | Spec decode | DSpark k=5 (in-checkpoint draft blocks) |
-| Image | `littlecedar/dgx-spark-dsv41@sha256:d6e4c10d…` (vendored, digest-pinned; built 2026-10-21 from `Dockerfile.tensorfold-dsv41` with `--build-arg TENSORFOLD_REF=3825f62` — the arg is mandatory, see Rebuild below) |
+| Image | `ghcr.io/littlecedar/littlecedar-sglang:dsv41-tensorfold-v06@sha256:1e7a0165…` (vendored, digest-pinned; built 2026-10-21 from `Dockerfile.tensorfold-dsv41` with `--build-arg TENSORFOLD_REF=3825f62` — the arg is mandatory, see Rebuild below) |
 | Tags | `fast`, `large_context`, `single_user`, `vision` |
 | Measured | **v0.6 (shipped since 2026-10-21):** c1 **64.5** / c4 51.2 / c8 **52.5** / c16 **53.2** t/s (n=9: 3 boots × 3 runs) and cold prefill **2,077** t/s @ 32k / **2,073** @ 131k — `~/benchmarks/ds4-v06-ab-20261021/REPORT.md`. The control (0.6.3, `fabbe861…`) on the same interleaved run: 64.7 / 46.1 / 41.5 / 42.3 t/s, prefill 1,667 / 1,486 — the treatment's worst boot beats the control's best at c8 and c16. Upstream reports 101 code / 62 prose / 142 structured, 4 streams 112. The older 5-run `ds4-1017` 66.4 / 47.8 / 44.8 / 48.4 cells were the 0.6.3 engine (`~/benchmarks/ds4-1017-ab-interleaved-20261018/`). |
 | Boot-verified | 2026-10-21, v0.6 arm: six boots, `/v1/models` = the 1017 id and `tensorfold --version` = 0.6.6 on every treatment boot; launch 80.3–80.9 s after the one-time JIT (the first v0.6 start costs 264 s building three CUDA extensions). Earlier 0.6.3 ship: TTR 62 s, vision 3/3 (`~/benchmarks/ds4-1017-ship-20261017/`). **Re-verified on the `0be63c33…` pin 2026-10-22:** TTR **590 s** — a new pin keys a new per-tree rank cache, so the boot re-converts the weights (318 s) and rebuilds the three CUDA extensions — then `/v1/models` = the 1017 id at `max_model_len` 1,048,576, `loaded in 556.8s`, DSpark accepting 13/31 drafts (17×23 → 391, thinking **and** `enable_thinking:false` both answered), overlay symlinks resolving into the new snapshot (`~/benchmarks/ds4-expin-20261022/`) |
@@ -1009,12 +1009,12 @@ want is supposed to carry:
 # ds4 arm (`tensorfold-v06`, sha256:d6e4c10d…) — TensorFold 0.6.6, v0.6 release commit 2026-10-18
 docker build -f Dockerfile.tensorfold-dsv41 \
   --build-arg TENSORFOLD_REF=3825f62022f25e3e5cf01fa5ea708d4a93b0a9e3 \
-  -t littlecedar/dgx-spark-dsv41:tensorfold-v06 .
+  -t ghcr.io/littlecedar/littlecedar-sglang:dsv41-tensorfold-v06 .
 
 # cybersec arm (`tensorfold-tp2`, sha256:fabbe861…) — TensorFold 0.6.3
 docker build -f Dockerfile.tensorfold-dsv41 \
   --build-arg TENSORFOLD_REF=d5d7bb389ddf4325c1edf4a15dd1c23727040ea1 \
-  -t littlecedar/dgx-spark-dsv41:tensorfold-tp2 .
+  -t ghcr.io/littlecedar/littlecedar-sglang:dsv41-pin-fabbe8615bb9 .
 ```
 
 The build fails closed on a missing ref (`RUN test -n "${TENSORFOLD_REF}"`) and on a ref that is not
@@ -2003,7 +2003,7 @@ Two open ds4 items; the first is now measured, the second scoped from the tree:
 - **Serving now (from 2026-11-10T10:15:20Z): production knapcio on `.31`-`.34`, shipped line, pin
   `08c8657f`.** Task `sparkrun_b020d2dd178343a5_8ca88141f99d`, no override; proved from the boot: served
   snapshot `…/snapshots/08c8657f…` (launcher resolve line **and** `server_args['model_path']`), served
-  template `95b7033a…`, image `ghcr.io/littlecedar/dgx-spark-dsv41@sha256:7c3cb394…` resolving to container
+  template `95b7033a…`, image `ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5@sha256:7c3cb394…` resolving to container
   image `sha256:3f448081…`, `[moe_b12x_next]` armed, zero divide-128 `ValueError`, the `Ready: API on port
   8000` line, `/v1/models` 200 with `max_model_len 1048576`, `max_total_num_tokens=2,572,800`, chat 200
   "OK" and image 200 "Red" (`image_tokens 184`), floor 10.69-16.01 GiB. Stop it with

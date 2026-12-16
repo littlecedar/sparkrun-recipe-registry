@@ -6,8 +6,8 @@
 #
 # Build from the repo root:
 #   docker build -f recipes/ds4/Dockerfile.knapcio-dsv41-weightless \
-#     -t dgx-spark-dsv41-weightless:local .
-FROM ghcr.io/littlecedar/dgx-spark-dsv41@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c
+#     -t littlecedar-sglang:dsv41-weightless-local .
+FROM ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c
 
 ARG WEIGHTLESS_REPO=https://github.com/msuiche/weightless
 ARG WEIGHTLESS_COMMIT=8639160180e6dc3a758c27f8262ddf23822af378

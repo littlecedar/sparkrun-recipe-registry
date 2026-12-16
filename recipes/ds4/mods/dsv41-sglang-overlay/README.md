@@ -1,7 +1,7 @@
 # dsv41-sglang-overlay
 
 Compatibility gate and launcher shim for the **knapcio DSV41 SGLang image**
-(vendored as `littlecedar/dgx-spark-dsv41:canary-roce`, natively
+(vendored as `ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5`, natively
 `dsv41-4x-spark:canary-roce`), used by
 `recipes/ds4/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml`.
 
@@ -11,7 +11,7 @@ Compatibility gate and launcher shim for the **knapcio DSV41 SGLang image**
 | License | AGPL-3.0-or-later (this repo). |
 | Verified | Booted live on 4 Sparks (`.32`–`.35`) 2026-10-02; ~12 healthy boots. Those boots ran the fast loader, which was then turned **off** in the launcher and is **on again as of 2026-10-22** (`DSV41_FAST_LOAD=1`, below; the boot time won over the larger KV pool). The gated boot is otherwise unchanged. Portability rewrite (no host mounts; `/cache/runtime` Engram) booted 2026-10-02. See `attic/ds4/AGENTS.md`. |
 
-The image is **vendored**: `littlecedar/dgx-spark-dsv41:canary-roce` on Docker Hub
+The image is **vendored**: `ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5`
 (digest-pinned), so sparkrun pulls it and no node builds it. sparkrun distributes
 the image by default (its `distribution_config` default is `containers.enabled:
 true`), so the recipe carries no `distribution_config:` block.
@@ -324,7 +324,7 @@ plus a negative control that nothing runs when the adapter path is absent).
 
 ## Not in this mod (and why)
 
-- The image itself is **vendored** (`littlecedar/dgx-spark-dsv41:canary-roce`,
+- The image itself is **vendored** (`ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5`,
   digest-pinned) and pulled by sparkrun under its default distribution config
   (`containers.enabled: true`). To build locally instead, retag the result
   `dsv41-4x-spark:canary-roce` and add

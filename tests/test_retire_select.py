@@ -229,7 +229,7 @@ class FamilyAndImageTests(unittest.TestCase):
     def test_local_image_is_the_owner_build_or_an_undigested_carry(self) -> None:
         owner = "littlecedar"
         self.assertFalse(retire.is_local_image("lmsysorg/sglang:v1@sha256:aaa", owner))
-        self.assertTrue(retire.is_local_image("ghcr.io/littlecedar/dgx-spark-dsv41@sha256:aaa", owner))
+        self.assertTrue(retire.is_local_image("ghcr.io/littlecedar/littlecedar-sglang@sha256:aaa", owner))
         self.assertTrue(retire.is_local_image("littlecedar/littlecedar-llamacpp:tag@sha256:aaa", owner))
         self.assertTrue(retire.is_local_image("oci-relay/pinned:4856ba8c", owner))
         self.assertFalse(retire.is_local_image("lmsysorg/sglang:v1@sha256:aaa", ""))

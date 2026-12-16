@@ -48,16 +48,23 @@ one warm boot per side.
   health) and `head:~/benchmarks/aneda-1214-vs-1017-20261216/` (ladder YAML/JSON/CSV
   and boot logs).
 - SGLang reference serve (`recipes/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`):
-  image `littlecedar/dgx-spark-dsv41-weightless:8639160`, TP=4, 1,048,576
+  image `ghcr.io/littlecedar/littlecedar-sglang:dsv41-weightless-8639160-scheduler-fix`, TP=4, 1,048,576
   context, `/health` 200, both stock and `Weightless` names served, GLP layers
   1..30 active with per-request alpha armed, vector sha256 `8361f1d1…`; receipts
-  `head:~/benchmarks/aneda-1214-quality-20261216/sglang-reference/`. This is a
-  separate SGLang route baseline, not a paired Aneda measurement, so it does not
-  support an Aneda-vs-SGLang delta claim.
+  `head:~/benchmarks/aneda-1214-quality-20261216/sglang-reference/`. The
+  measured ladder ran the same engine under the earlier
+  `littlecedar/dgx-spark-dsv41-weightless:8639160` tag; the consolidated pin
+  `sha256:381b969b…` was re-booted on `.31`–`.34` on 2026-12-16 (HTTP-ready
+  729 s from container start, all four ranks GLP layers 1..30 with per-request
+  alpha armed, scheduler `7b83d0a5` with no shadowed `get_serving` import, both
+  names at 1,048,576, stock/steered smoke differing; repin receipts
+  `head:~/benchmarks/aneda-1214-quality-20261216/sglang-reference/repin/`). This
+  is a separate SGLang route baseline, not a paired Aneda measurement, so it
+  does not support an Aneda-vs-SGLang delta claim.
 
 | Reference boot evidence | Image | Topology | Context | `/health` | Served names | GLP | Vector sha256 | Receipts |
 |:--|:--|:--|--:|:--|:--|:--|:--|:--|
-| SGLang reference (1214 + weightless) | `littlecedar/dgx-spark-dsv41-weightless:8639160` | TP=4 | 1,048,576 | 200 | `deepseek-ai/DeepSeek-V4.1-Flash-1214`, `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` | layers 1..30 active, per-request alpha 1.0 | `8361f1d1…` | `head:~/benchmarks/aneda-1214-quality-20261216/sglang-reference/` |
+| SGLang reference (1214 + weightless) | `ghcr.io/littlecedar/littlecedar-sglang:dsv41-weightless-8639160-scheduler-fix` | TP=4 | 1,048,576 | 200 | `deepseek-ai/DeepSeek-V4.1-Flash-1214`, `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` | layers 1..30 active, per-request alpha 1.0 | `8361f1d1…` | `head:~/benchmarks/aneda-1214-quality-20261216/sglang-reference/` |
 
 ## OEA twin ladder (ABBA, two warm boots per arm)
 
@@ -324,7 +331,7 @@ and states the verdict counts explicitly.
   under `reference-golden/`. Engine golden-mode comparison (`--mode prefill
   --golden` / `--inject`) was not run in this window (see Limits).
 - SGLang 1214 + weightless reference baseline (PRs #567 `39b97bc`, #570
-  `8aa96e5`, #572 `015e641`; image `dgx-spark-dsv41-weightless:8639160`) was
+  `8aa96e5`, #572 `015e641`; image `ghcr.io/littlecedar/littlecedar-sglang:dsv41-weightless-8639160-scheduler-fix`) was
   consumed, not duplicated: both names served at 1,048,576; GLP active
   directions=30 layers=40 alpha=1.0 on rank 0; house thinking stock/steer both
   57/57 easy and 54/54 hard; house chat stock/steer both 19/19 easy and 16/18
@@ -629,8 +636,9 @@ and 60/0 for 1017, so the 60/60 both-mode steered standard is not met.
 - The agentic battery is partial (10 of 13 tasks on the 1214 `--no-spec`
   serve, no 1017 pair), and no 20 blind-preference transcripts or standard
   tool-eval-bench run were produced.
-- No engine or digest change was made; no new ABBA ladder, needle, or 1017
-  determinism boot was taken.
+- No engine or digest change was made during the measurement window; the later
+  consolidation repin was boot-verified only (above). No new ABBA ladder,
+  needle, or 1017 determinism boot was taken.
 - SGLang reference baseline limits: no c1-c10 concurrency ladder or other speed
   measurement was run; needles and tool-batching were not run; house chat was
   repeat 1; BFCL was a 100-question subset per name run once; polarity was not

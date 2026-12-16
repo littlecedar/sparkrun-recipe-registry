@@ -1009,7 +1009,7 @@ class SglangLaneContract(unittest.TestCase):
         # this the production line; a bar failure reverts the pin to acfc331a….
         self.assertEqual(
             self.r.container,
-            "ghcr.io/littlecedar/dgx-spark-dsv41@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c",
+            "ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c",
         )
         self.assertEqual(self.r.model, "deepseek-ai/DeepSeek-V4.1-Flash-1017")
         self.assertEqual(self.r.min_nodes, 4)
@@ -1212,7 +1212,7 @@ class SglangLaneContract(unittest.TestCase):
         # spelling still fails (control: test_control_image_unpinned).
         self.assertRegex(
             self.r.container,
-            r"^ghcr\.io/littlecedar/dgx-spark-dsv41@sha256:[0-9a-f]{64}$",
+            r"^ghcr\.io/littlecedar/littlecedar-sglang:[^@]+@sha256:[0-9a-f]{64}$",
         )
 
     def test_distribution_config_omitted(self):
@@ -1471,7 +1471,9 @@ class SglangLaneContract(unittest.TestCase):
         self.assertEqual(env_steered["DSV41_PREFILL_SP_FP8"], "0")
         self.assertEqual(env_steered["DSV41_PREFILL_SP_DEBUG"], "")
         run_sh = (SGLANG_MOD_DIR / "run.sh").read_text()
-        self.assertIn("from sglang\\.srt\\.runtime_context import get_serving$", run_sh)
+        # The rebuilt weightless image bakes the scheduler fix; the mod must
+        # not carry the old pre_exec sed workaround.
+        self.assertNotIn("from sglang\\.srt\\.runtime_context import get_serving$", run_sh)
 
         # Default assembly: the prefix tails only. The prefill-decode interval
         # ships OFF - measured cost on this fleet's ladder was 17-28 % of
@@ -1678,12 +1680,12 @@ class SglangLaneNegativeControls(unittest.TestCase):
         raw = _strip_comment_lines(SGLANG_RECIPE.read_text())
         r = self._mutated(
             "container: " + _scalar(raw, "container"),
-            "container: ghcr.io/littlecedar/dgx-spark-dsv41:latest",
+            "container: ghcr.io/littlecedar/littlecedar-sglang:latest",
         )
         with self.assertRaises(AssertionError):
             self.assertRegex(
                 r.container,
-                r"^ghcr\.io/littlecedar/dgx-spark-dsv41@sha256:[0-9a-f]{64}$",
+                r"^ghcr\.io/littlecedar/littlecedar-sglang:[^@]+@sha256:[0-9a-f]{64}$",
             )
 
     def test_control_sps_table_set(self):
@@ -1844,7 +1846,7 @@ class MarlinVariantRidesEnv(unittest.TestCase):
 
 TF_RECIPE = RECIPE_DIR / "deepseek-v4.1-flash-tensorfold-tp2-1m-sglang.yaml"
 TF_MOD_DIR = REPO_ROOT / "mods" / "tensorfold-dsv41-launcher"
-TF_IMAGE = ("ghcr.io/littlecedar/dgx-spark-dsv41@sha256:1e7a01659f10dcc6"
+TF_IMAGE = ("ghcr.io/littlecedar/littlecedar-sglang:dsv41-tensorfold-v06@sha256:1e7a01659f10dcc6"
             "c4e002161585dfa5728b169bce4c39871e819b1f4554315a")
 TF_MOD_REF = "@littlecedar/mods/tensorfold-dsv41-launcher"
 # The two TensorFold flags the shim MUST emit, and where their values come from.
@@ -1952,7 +1954,7 @@ class TensorfoldLaneContract(unittest.TestCase):
         # resolves against Docker Hub, where this image does not exist.
         self.assertRegex(
             self.r.container,
-            r"^ghcr\.io/littlecedar/dgx-spark-dsv41@sha256:[0-9a-f]{64}$",
+            r"^ghcr\.io/littlecedar/littlecedar-sglang:[^@]+@sha256:[0-9a-f]{64}$",
         )
 
     def test_builder_is_docker_pull(self):
@@ -2426,9 +2428,9 @@ class TensorfoldLaneNegativeControls(unittest.TestCase):
 
     def test_control_image_unpinned(self):
         raw = _strip_comment_lines(TF_RECIPE.read_text())
-        r = self._mutated(_scalar(raw, "container"), "ghcr.io/littlecedar/dgx-spark-dsv41:tensorfold-tp2")
+        r = self._mutated(_scalar(raw, "container"), "ghcr.io/littlecedar/littlecedar-sglang:tensorfold-tp2")
         with self.assertRaises(AssertionError):
-            self.assertRegex(r.container, r"^ghcr\.io/littlecedar/dgx-spark-dsv41@sha256:[0-9a-f]{64}$")
+            self.assertRegex(r.container, r"^ghcr\.io/littlecedar/littlecedar-sglang:[^@]+@sha256:[0-9a-f]{64}$")
 
     def test_control_official_mxfp4_checkpoint(self):
         # Swapping in the official (MXFP4) checkpoint must fail the model guard:

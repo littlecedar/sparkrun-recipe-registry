@@ -22,7 +22,7 @@ model_revision: 08c8657f02291e11b6f6b63e0e16014f8e748518
 cluster_config:
   remote_cache_dir: /mnt/beegfs/huggingface
 runtime: sglang
-container: ghcr.io/littlecedar/dgx-spark-dsv41@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c
+container: ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c
 min_nodes: 4
 
 description: >-

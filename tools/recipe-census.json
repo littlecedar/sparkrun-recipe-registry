@@ -1939,7 +1939,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-dsv41@sha256:19977a033c24964080e4796c1f88c5e97f19c0a95506dadda0301919c65a250b",
+   "container": "ghcr.io/littlecedar/littlecedar-sglang:dsv41-pin-fabbe8615bb9@sha256:19977a033c24964080e4796c1f88c5e97f19c0a95506dadda0301919c65a250b",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash-2.9bpw-engram",
@@ -2452,7 +2452,7 @@
   },
   {
    "base_model": "",
-   "container": "littlecedar/dgx-spark-dsv41-weightless@sha256:d4a9516ba05dd476a06ecf25367aa69e96e3689df84481a698be52ba1be18773",
+   "container": "ghcr.io/littlecedar/littlecedar-sglang:dsv41-weightless-8639160-scheduler-fix@sha256:381b969b31a72f4f788aa6b5d349118e5c52e9682e836a12f012d30651a11e46",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -2481,7 +2481,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-dsv41@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c",
+   "container": "ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -2509,7 +2509,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-dsv41@sha256:1e7a01659f10dcc6c4e002161585dfa5728b169bce4c39871e819b1f4554315a",
+   "container": "ghcr.io/littlecedar/littlecedar-sglang:dsv41-tensorfold-v06@sha256:1e7a01659f10dcc6c4e002161585dfa5728b169bce4c39871e819b1f4554315a",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash-2.9bpw",
@@ -3308,7 +3308,7 @@
   },
   {
    "base_model": "",
-   "container": "littlecedar/dgx-spark-tensorfold-glm53-exl3-3bpw:0.6.0-ddfad35@sha256:366c2d4e0d0a066f909650c4aa8df49c4a467b47a082a3cd177bef59d2b7f076",
+   "container": "ghcr.io/littlecedar/littlecedar-sglang:tensorfold-glm53-0.6.0-ddfad35@sha256:dea761150d491f2fb3560ef6d2960698f87ebfbc5d473e2e9e11d5d47796e079",
    "draft_model": "",
    "eval_only": false,
    "family": "glm-5.3-3.0bpw",
@@ -3725,7 +3725,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
+   "container": "ghcr.io/littlecedar/littlecedar-sglang:lingsante-ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
    "draft_model": "",
    "eval_only": false,
    "family": "lingsante-3.1-flash",
