@@ -176,7 +176,8 @@ RUN set -eux; \
     test -e /etc/libibverbs.d/mlx5.driver; \
     ls /usr/lib/aarch64-linux-gnu/libibverbs/libmlx5-rdmav*.so >/dev/null
 RUN python3 -m pip install --break-system-packages --no-cache-dir \
-      --index-url https://download.pytorch.org/whl/cu130 'torch==2.11.0+cu130' \
+      --index-url https://download.pytorch.org/whl/cu130 \
+      --extra-index-url https://pypi.org/simple 'torch==2.11.0+cu130' \
  && python3 -m pip install --break-system-packages --no-cache-dir \
       pillow numpy safetensors av
 # Import-only gate: catches a wheel that resolves but cannot load. List every
