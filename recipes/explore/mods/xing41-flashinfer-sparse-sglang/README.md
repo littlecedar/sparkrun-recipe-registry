@@ -90,8 +90,8 @@ DSA config), `kv_lora_rank` 512 + `qk_rope_head_dim` 64 => d_qk 576.
   clean boot is not a logits verdict.
 - That the non-GLM admission is accepted by the decode dispatcher. If the
   launch is refused after this patch, capture the exact refusal line and fall
-  back to the vLLM TP2/131k carrier (`Dockerfile.xing4.1-vllm`,
-  `zz-xing4.1-preview-nvfp4-vllm-tp2.yaml`) rather than booting blind again.
+  fall back to the vLLM TP2/131k carrier (`Dockerfile.xing4.1-vllm`,
+  `attic/explore/zz-xing4.1-preview-nvfp4-vllm-tp2.yaml`) rather than booting blind again.
 - Anything about a different image. Do not bump the container pin: the upstream
   `backend="auto"` change is still unmerged, and the ds4 trtllm image records
   the same SM121 refusal.

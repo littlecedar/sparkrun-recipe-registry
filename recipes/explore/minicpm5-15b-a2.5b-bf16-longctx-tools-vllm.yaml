@@ -11,8 +11,10 @@ min_nodes: 1
 max_nodes: 1
 
 description: >-
-  openbmb/MiniCPM5-15B-A2.5B — a 15B-parameter MoE with 2.5B active, 28 layers
-  and gated attention, served in BF16 on one DGX Spark at TP=1. The 27.94 GiB
+  openbmb/MiniCPM5-15B-A2.5B — the BF16 quality-control arm beside the 4-bit
+  Xylolabs/MiniCPM5-15B-A2.5B-NVFP4 sibling: a 15B-parameter MoE with 2.5B
+  active, 28 layers and gated attention, served in BF16 on one DGX Spark at
+  TP=1. The 27.94 GiB
   body leaves ~60 GiB of the 121.7 GiB pool for KV at 0.78, which at ~28 KiB
   per token is ~2.1M tokens: four full 524,288-token sequences.
   Apache-2.0, ungated, no remote code. The minicpm5 MoE arch and tool parser

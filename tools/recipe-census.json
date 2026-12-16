@@ -18,7 +18,7 @@
     "shipped": 11
    },
    "explore": {
-    "attic": 33,
+    "attic": 34,
     "shipped": 25
    },
    "glm": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 139,
+   "attic": 140,
    "shipped": 121
   }
  },
  "counts": {
   "families": 120,
-  "recipes": 260
+  "recipes": 261
  },
  "families": [
   {
@@ -1114,12 +1114,13 @@
    "attic": 0,
    "family": "minicpm5",
    "quants": [
-    "bf16"
+    "bf16",
+    "nvfp4"
    ],
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
+   "shipped": 2,
    "shipped_path": "recipes/explore/minicpm5-15b-a2.5b-bf16-longctx-tools-vllm.yaml",
    "sizes": [
     "15B"
@@ -1893,7 +1894,7 @@
    ]
   },
   {
-   "attic": 1,
+   "attic": 2,
    "family": "xing4.1-preview",
    "quants": [
     "nvfp4"
@@ -1902,8 +1903,8 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/zz-xing4.1-preview-nvfp4-vllm-tp2.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "285B"
    ]
@@ -2807,6 +2808,34 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:nightly@sha256:f86e00066e83e22f318f9a423fb12c26bc7e6fa56c4a3ba4f026092eed9c20e5",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "minicpm5",
+   "kv_dtype": "",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Xylolabs/MiniCPM5-15B-A2.5B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "15B",
+   "model_revision": "a6e287a290555b8922c4b6931d16a6fd18b9a013",
+   "path": "recipes/explore/minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "Xylolabs/MiniCPM5-15B-A2.5B-NVFP4",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "moe",
+    "long-context",
+    "tools",
+    "apache-2.0"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
    "draft_model": "",
    "eval_only": false,
@@ -3276,34 +3305,6 @@
     "reasoning",
     "tools",
     "multimodal"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-vllm:xing4.1-0.33.0-xing41",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "xing4.1-preview",
-   "kv_dtype": "bfloat16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 2,
-   "min_nodes": 2,
-   "model": "XingChen-AGI/Xing4.1-Preview-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "285B",
-   "model_revision": "52f06b0edae6819327cbb34c409afe4ccf9b9a81",
-   "path": "recipes/explore/zz-xing4.1-preview-nvfp4-vllm-tp2.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "Xing4.1-Preview",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "agent",
-    "reasoning",
-    "tools",
-    "large_context"
    ]
   },
   {
@@ -6910,6 +6911,34 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-vllm:xing4.1-0.33.0-xing41",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "xing4.1-preview",
+   "kv_dtype": "bfloat16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 2,
+   "min_nodes": 2,
+   "model": "XingChen-AGI/Xing4.1-Preview-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "285B",
+   "model_revision": "52f06b0edae6819327cbb34c409afe4ccf9b9a81",
+   "path": "attic/explore/zz-xing4.1-preview-nvfp4-vllm-tp2.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "Xing4.1-Preview",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "agent",
+    "reasoning",
+    "tools",
+    "large_context"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374",
    "draft_model": "incoai/GLM-5.3-Flash-DFlash2",
    "eval_only": false,
@@ -8741,6 +8770,6 @@
    "tags": []
   }
  ],
- "source_commit": "b29341fa043595f2973fc5b84c7d931a813da3d4",
+ "source_commit": "55b2ad81383296645a421eba505e4532b778a756",
  "version": 1
 }

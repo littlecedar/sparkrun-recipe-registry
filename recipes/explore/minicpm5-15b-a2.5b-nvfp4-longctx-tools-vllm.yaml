@@ -1,0 +1,68 @@
+recipe_version: "2"
+model: Xylolabs/MiniCPM5-15B-A2.5B-NVFP4
+model_revision: a6e287a290555b8922c4b6931d16a6fd18b9a013
+# minicpm5_moe and the minicpm5 tool parser landed in vLLM main after v0.34.0
+# (#69127 on 2026-11-29, #69128 on 2026-11-30); no stock lane image carries
+# them. This is the arm64 child of vllm/vllm-openai:nightly the shipped arms
+# use.
+container: vllm/vllm-openai:nightly@sha256:f86e00066e83e22f318f9a423fb12c26bc7e6fa56c4a3ba4f026092eed9c20e5
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Xylolabs/MiniCPM5-15B-A2.5B-NVFP4 — the 4-bit NVFP4 arm of the
+  MiniCPM5-15B-A2.5B MoE (15B parameters, 2.5B active) in compressed-tensors
+  nvfp4-pack-quantized format, served on one DGX Spark at TP=1. Smaller weight
+  footprint than the BF16 sibling, which ships beside it as the explicit
+  quality control, with the same 524,288-token served window and the minicpm5
+  tool parser. Apache-2.0, ungated, no remote code. The minicpm5 MoE arch and
+  tool parser are post-v0.34.0 vLLM main, hence the nightly pin. The served
+  window is the Hub config's own max_position_embeddings, so the deep-context
+  needle ladder (32k through 524,288 tokens) needs no recipe override and the
+  harness self-clamps to the window it finds.
+
+metadata:
+  model_url: https://huggingface.co/Xylolabs/MiniCPM5-15B-A2.5B-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "15B"
+  model_dtype: nvfp4
+  model_type: minicpm5_moe
+  tags: explore, moe, long-context, tools, apache-2.0
+
+executor_config:
+  # The upstream image's ENTRYPOINT is already `vllm serve`; clearing it keeps
+  # the folded command below the whole invocation.
+  entrypoint: ""
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: a live launch rebinds it to the prepared snapshot path.
+  served_model_name: Xylolabs/MiniCPM5-15B-A2.5B-NVFP4
+  max_model_len: 524288
+  gpu_memory_utilization: 0.78
+  # C10 ladder floor: sequences at the served window do not all co-reside in
+  # the KV pool, so long requests queue/preempt inside the pool.
+  max_num_seqs: 10
+
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --max-model-len {max_model_len}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --max-num-seqs {max_num_seqs}
+  --enable-prefix-caching
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
+  --enable-auto-tool-choice
+  --tool-call-parser minicpm5

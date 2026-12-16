@@ -71,6 +71,7 @@ lane.
 - [zz-haru-4b-bf16-duplex-s2s-vllm-omni](#zz-haru-4b-bf16-duplex-s2s-vllm-omni)
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
 - [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](#nemotron-35-super-vl-120b-a12b-nvfp4-vllm)
+- [minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm](#minicpm5-15b-a25b-nvfp4-longctx-tools-vllm)
 - [Attic index](#attic-index)
 
 ## Easy-traffic selection (2026-10-22)
@@ -1837,6 +1838,22 @@ vLLM · **2 nodes (TP=2)** · **authored, first boot 2026-12-08 on the staged tw
   quality, and a quotable ladder — the first pass stopped at the c10 pp guard. Allow **>= 1536
   completion tokens** on a thinking harness or a short answer budget reads as a capability miss.
   The LiLiCorr MTP drafter (~4.9 GB) is not wired.
+
+## [minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm](minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm.yaml)
+
+vLLM · **1 node (TP=1)** · **authored 2026-12-16 — the 4-bit arm of MiniCPM5-15B-A2.5B.**
+
+- **Model:** `Xylolabs/MiniCPM5-15B-A2.5B-NVFP4` @ `a6e287a2…` — the public, ungated
+  Apache-2.0 compressed-tensors `nvfp4-pack-quantized` 4-bit checkpoint of
+  `openbmb/MiniCPM5-15B-A2.5B`, same `minicpm5_moe` arch and 524,288-token
+  `max_position_embeddings`. Apache-2.0, no remote code.
+- **Container:** `vllm/vllm-openai:nightly` pinned at digest
+  `sha256:f86e0006…` (post-v0.34.0 `minicpm5_moe` arch and `minicpm5` tool parser).
+- **Sibling:** [`minicpm5-15b-a2.5b-bf16-longctx-tools-vllm`](minicpm5-15b-a2.5b-bf16-longctx-tools-vllm.yaml)
+  stays as the explicit BF16 quality control at revision `7fb38b9e…`; the BF16 arm's
+  receipts are the comparison baseline (`rcpt-1074b4a64fe9`, `rcpt-1ae224e1ffa5`).
+- **Not yet measured:** the NVFP4 arm is authored, not booted; it needs a first
+  boot and concurrency/quality ladder before any throughput number is quoted.
 
 ## Attic index
 
