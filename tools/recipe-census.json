@@ -34,7 +34,7 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 5,
+    "attic": 7,
     "shipped": 3
    },
    "ling": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 140,
+   "attic": 142,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 120,
-  "recipes": 261
+  "families": 122,
+  "recipes": 263
  },
  "families": [
   {
@@ -569,6 +569,36 @@
    "family": "inkling-2-mini-3.03bpw-abliterated",
    "quants": [
     "exl3"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-8q-rco-gptq",
+   "quants": [
+    "q8_0"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-elvez",
+   "quants": [
+    "nvfp4"
    ],
    "runtimes": [
     "sglang"
@@ -7346,6 +7376,62 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "inkling-2-mini-8q-rco-gptq",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ",
+   "model_dtype": "q8_0",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "6da574969048f1e56068c0e9641a3b8275e8146e",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml",
+   "quant": "q8_0",
+   "runtime": "sglang",
+   "served": "Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gguf",
+    "q8_0",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-elvez",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf",
+   "model_dtype": "nvfp4",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-elvez-nvfp4-gguf.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gguf",
+    "nvfp4",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "inkling-2-mini-3.03bpw-abliterated",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -8770,6 +8856,6 @@
    "tags": []
   }
  ],
- "source_commit": "55b2ad81383296645a421eba505e4532b778a756",
+ "source_commit": "cdc41e62279c59d4d25f9c33adef77491f6487ec",
  "version": 1
 }

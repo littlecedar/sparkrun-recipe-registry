@@ -199,6 +199,25 @@ tombstone at [`attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml`](../..
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `4922c83a6afc` — `elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf` (declined 2026-12-16)
+
+The `D:newer-quantization` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for the third-party GGUF pack
+`elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf`. It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| gated access | the Hugging Face repo is gated (`gated: auto`); its raw README returns HTTP 401, and the tree exposes only GGUF files (4 downloads, 0 likes). |
+| format | it is a third-party single-file 18.97 GB GGUF re-quantisation tagged `metal`/`ixv`, not the vendor NVFP4+MXFP8 SGLang checkpoint. The recipe's SGLang command expects the vendor checkpoint; replacing it would also change quantization format and runtime path, matching the failure class already declined for finding `6f54f81cd9eb`. |
+| base_model relation | the GGUF is a quantized re-quantisation derived from `thinkingmachines/Inkling-2-Mini`; its HF API repo sha is `19aec855658d87dc327d1bc10b7697bde0c87565`, but no base-model 40-character revision is resolvable behind gating. |
+| drafter pairing and receipt | swapping it would break the `incoai/Inkling-2-Mini-DFlash2` drafter pairing and the 2026-12-13 boot and measurement receipt (`rcpt-04d307726cb6`) on the boot-verified `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195` pin. |
+| revision pin | the finding carries no resolved base-model 40-character `model_revision`; the HF API repo sha above is recorded only as the declined repo's identity, not adopted. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-inkling-2-mini-elvez-nvfp4-gguf.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-elvez-nvfp4-gguf.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -236,6 +255,7 @@ harnesses, prompts and sampling.
 - [`mods/rightnow-drafter-prep/`](../../attic/inkling/mods/rightnow-drafter-prep/README.md) — archived lane-local drafter-prep mod (README.md, build_drafter.py, clamp_drafter_vocab.py, run.sh) for the retired RightNow arm.
 - [`zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml) — declined update tombstone for the EXL3 pack, not a runnable arm.
 - [`zz-declined-inkling-2-mini-8q-rco-gptq.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml) — declined update tombstone for the LexiSuite Q8_0 GGUF pack, not a runnable arm.
+- [`zz-declined-inkling-2-mini-elvez-nvfp4-gguf.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-elvez-nvfp4-gguf.yaml) — declined update tombstone for finding `4922c83a6afc` (`elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf`), not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small

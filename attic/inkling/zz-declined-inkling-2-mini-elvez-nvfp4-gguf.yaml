@@ -1,0 +1,70 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm, not booted, and never to be booted.
+#
+# Records the decline of update finding 4922c83a6afc for
+# elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf. See
+# recipes/inkling/README.md (Declined updates): the repo is a gated
+# third-party single-file GGUF re-quantisation (HF API: gated auto, one
+# 18.97 GB GGUF, metal/ixv tags, only GGUF files in the tree, raw README
+# returns HTTP 401), not the vendor NVFP4+MXFP8 SGLang checkpoint on the
+# lane's boot-verified thinkingmachines/Inkling-2-Mini pin c9d02830. Adopting
+# it would break the incoai/Inkling-2-Mini-DFlash2 drafter pairing and the
+# 2026-12-13 boot and measurement receipt, the same failure class already
+# declined for finding 6f54f81cd9eb.
+#
+# The declined repo's HF API repo sha is
+# 19aec855658d87dc327d1bc10b7697bde0c87565. It is recorded only as that
+# repo's identity; the finding carries no resolved base-model 40-character
+# model_revision, and none is adopted or pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 4922c83a6afc:
+  elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf. A gated third-party single-file
+  18.97 GB GGUF NVFP4 re-quantisation, not the vendor NVFP4+MXFP8 SGLang
+  checkpoint: the repo is gated (gated: auto), carries metal/ixv tags, has
+  only GGUF files in its tree, and its raw README returns HTTP 401. Swapping
+  it for thinkingmachines/Inkling-2-Mini at pin c9d02830 would break the
+  incoai/Inkling-2-Mini-DFlash2 drafter pairing and the 2026-12-13 boot and
+  measurement receipt. The finding carries no resolved base-model revision
+  behind gating; the HF API repo sha 19aec855 is recorded only as the
+  declined repo's identity. Not adopted; archival only; never booted.
+metadata:
+  model_url: https://huggingface.co/elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: nvfp4
+  kv_dtype: bf16
+  tags: declined, gguf, nvfp4, inkling, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: elvezjp/Inkling-2-Mini-ELVEZ-NVFP4-gguf
+  tokenizer_path: thinkingmachines/Inkling-2-Mini
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tokenizer-path {tokenizer_path}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}
