@@ -2664,7 +2664,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-transformers-flung:5.13.0-flung8b@sha256:db83bc7da1c2f2fe4da6cfe21f0231905f5eb6a7c9ca14b6021f8ed1dc3dc6fa",
+   "container": "ghcr.io/littlecedar/littlecedar-transformers:5.13.0-flung8b@sha256:db83bc7da1c2f2fe4da6cfe21f0231905f5eb6a7c9ca14b6021f8ed1dc3dc6fa",
    "draft_model": "",
    "eval_only": false,
    "family": "flung",
@@ -8741,6 +8741,6 @@
    "tags": []
   }
  ],
- "source_commit": "751a220542205f9c56bb312b6bda6227ecd62abe",
+ "source_commit": "5f523e383f040882b52ab5b0640b23475357f59e",
  "version": 1
 }

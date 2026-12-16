@@ -46,7 +46,7 @@ model_revision: 62d98b133b7cc47304e36813eaa4270be5c0548d
 # the boot fails. No engine loads FLUNG; `runtime: vllm` is the
 # launcher/distribution contract only, and the image supplies
 # torch+transformers+compressed-tensors+fastapi+uvicorn for the reference server.
-container: ghcr.io/littlecedar/dgx-spark-transformers-flung:5.13.0-flung8b@sha256:db83bc7da1c2f2fe4da6cfe21f0231905f5eb6a7c9ca14b6021f8ed1dc3dc6fa
+container: ghcr.io/littlecedar/littlecedar-transformers:5.13.0-flung8b@sha256:db83bc7da1c2f2fe4da6cfe21f0231905f5eb6a7c9ca14b6021f8ed1dc3dc6fa
 runtime: vllm
 min_nodes: 1
 max_nodes: 1

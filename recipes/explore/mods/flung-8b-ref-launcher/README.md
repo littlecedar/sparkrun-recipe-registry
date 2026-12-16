@@ -43,7 +43,7 @@ image supplies torch/CUDA and the HTTP stack, while the reference server
 imports transformers only. 5.13.0 is the version `config.json` records, i.e.
 the only evidence of a tested environment for the remote code this arm
 exercises. The published image and the recipe's `container:` pin are the same
-digest (`ghcr.io/littlecedar/dgx-spark-transformers-flung:5.13.0-flung8b`).
+digest (`ghcr.io/littlecedar/littlecedar-transformers:5.13.0-flung8b`).
 
 ## What a boot would test
 
