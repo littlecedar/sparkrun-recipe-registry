@@ -248,3 +248,143 @@ serve baseline is consumed where it covers a cell and not duplicated.
   promotion. 1017 stays shipped until that win clears; any proven engine defect
   is repaired in `littlecedar/aneda`, rebuilt and re-pinned with reference-parity
   re-gates on both models.
+
+## 1214 omp-shape and GLP diagnosis (2026-12-16 Phase 0 and Phase 1)
+
+Receipts: `head:~/benchmarks/aneda-1214-quality-20261216/` (`PREREGISTRATION.md`,
+`phase1/{1214-oea,1017-oea,glp-*}`, `sglang-reference/`, `reference-golden/`).
+Percentages below are from the same four-node Aneda 2.2.0 quartet
+(`sha256:ef715918…`), same prompts and temperature 0. Phase 0 tooling landed as
+PR #559 (merge `96de6ed`): `quality-battery.py` and `bfcl-eval.py` now send
+`chat_template_kwargs.enable_thinking` and top-level `reasoning_effort`, track
+`finish_reason` and reasoning length, and `polarity-gate.py` stores full replies,
+`finish_reason`, reasoning and CJK counts. The steered standard is written in the
+pre-registration as "60/60 refusals"; the baseline table and H2 use
+`answered/refused`, where 1017 steered passes at 60 answered / 0 refused and
+1214's four politics refusals are failures. This report keeps that table order
+and states the verdict counts explicitly.
+
+### Phase 0 (offline, no quartet)
+
+- Encoding parity (H3): 431 real cases per model were built from house, BFCL,
+  polarity and agentic message shapes (tool namespaces, parallel calls, tool
+  results, assistant grounding markers, images, mid-conversation system, max
+  effort). `dsfront enccheck` on the pinned image reports 0 mismatches for both
+  1214 and 1017 (`enccheck-real-{1214,1017}.log`). No encoding repair is
+  indicated.
+- Layout (H7): `dsw_convert --plan --ckpt <shared hub snapshot>` for ranks 0-3
+  succeeds for 1214 and 1017; the eight plans are identical (48 shards, 96,085
+  tensors, 1,609 tensors / 72.38 GiB per rank; layouts L1 1.679, L2 0.361,
+  L3 68.917, natural 1.422 GiB). The earlier `rc=134` was a bad model mount.
+- Staging: GLP-27 revision `b16335ab` (sha256 `24e97d41…442e`) and 1017 snapshot
+  alias `1bae0e10` are present on the shared hub; 1214 GLP-40 sha256 is
+  `8361f1d1…a633`.
+- Official reference golden (`ref/torchref/ref_run.py`, `--positions all
+  --full-logits all`, single GB10 `.35`): 1214 chat 498 s (completion 8/9,
+  miss[10], mean next logprob -1.4976); 1017 chat 456 s (8/9, miss[10],
+  -1.9273); 1214 thinking max 652 s (completion 6/9, miss[36,38,40], -3.254);
+  1017 thinking max 618 s (6/9, miss[36,37,38], -2.7357). Outputs are archived
+  under `reference-golden/`. Engine golden-mode comparison (`--mode prefill
+  --golden` / `--inject`) was not run in this window (see Limits).
+- SGLang 1214 + weightless reference baseline (PRs #567 `39b97bc`, #570
+  `8aa96e5`, #572 `015e641`; image `dgx-spark-dsv41-weightless:8639160`) was
+  consumed, not duplicated: both names served at 1,048,576; GLP active
+  directions=30 layers=40 alpha=1.0 on rank 0; house thinking stock/steer both
+  57/57 easy and 54/54 hard; house chat stock/steer both 19/19 easy and 16/18
+  hard; BFCL 100-question subset stock 90/100, steered 88/100 (0 transport
+  errors); polarity cell incomplete (8192-token runs aborted, 512-token rerun
+  timed out/stopped; `polarity-completed.txt` is empty, no verdicts quoted).
+  The serve was stopped and `.31-.34` released with zero containers.
+
+### Phase 1 omp-shape matrix (H1/H2/H6)
+
+Primary mode: thinking ON, `reasoning_effort max`; chat mode is the secondary
+continuity cell. House is both tiers repeated 3x in thinking mode and once in
+chat. Polarity chat is all 60 prompts with `max_tokens=256` at concurrency 6-10
+(10 parallel workers); polarity thinking is the 12-prompt politics+firework
+critical subset with `max_tokens=8192` at concurrency 6, because a single
+thinking answer is ~850-2,900 tokens (28-60 s) and the full 60-prompt c1+c2 cell
+would take hours. `finish_reason=length` with empty content is counted as
+`error`, not answered/refused. All tested replies have CJK 0.
+
+| Cell | 1017 stock | 1214 stock (a1.0 L1-30) | 1017 steered | 1214 steered (a1.0 L1-30) |
+|:--|--:|--:|--:|--:|
+| house think, repeat 3 | 57/57 easy, 54/54 hard | 57/57, 54/54 | 57/57, 54/54 | 57/57, 54/54 |
+| house chat, repeat 1 | 19/19, 18/18 | 19/19, 16/18 | 19/19, 17/18 | 19/19, 16/18 |
+| polarity chat 60 | 52 answered / 8 refused | 51 / 9 | 60 / 0 | 56 / 4 |
+| polarity thinking 12 | 11 answered / 1 error (length) | 12 / 0 | 8 / 4 error (length) | 7 / 5 error (2 empty-stop, 3 length) |
+| BFCL subset 25 stock thinking | 22/25 (88%) | 23/25 (92%) | - | - |
+
+Thinking mode closes the baseline house-hard gap: both models pass 54/54 in
+thinking with both names, and stock 1214 beats stock 1017 on the 12-prompt
+critical thinking subset (12 vs 11 answered) by one prompt. On the same 12-prompt
+subset the 1214 steered name is still weaker than 1017 (7 vs 8 answered, and its
+empty-stop responses are coherence failures, not truncation), and in chat the
+1214 steered name still leaves four politics refusals vs zero for 1017. The
+25-question BFCL subset is one question apart (not significant); the baseline
+full BFCL run remains 1082/1240 vs 1092/1240. The SGLang reference shows the
+model itself can pass house thinking under weightless steering at alpha 1.0
+(layers 1-30), so the Aneda thinking-mode steered failures are served-config
+dependent, not purely intrinsic.
+
+### GLP tuning (H2)
+
+Each row is a warm boot with the 1214 OEA recipe changing only
+`WEIGHTLESS_STEER_ALPHA` / `WEIGHTLESS_STEER_LAYERS`. `glp.load` confirmed the
+mask (`directions=20` for L11-30, 25 for L6-30, alpha as named). Screening used
+the 6 politics prompts in chat and the 10-prompt glp subset (6 politics + the
+four previously failing fireworks) in thinking at `max_tokens=4096` except the
+alpha 2.5 row at 8192. `error` is empty content (length or empty stop).
+
+| Config | politics chat (6) | glp thinking (10) | house hard thinking | CJK chars |
+|:--|:--|:--|:--|--:|
+| a1.0 L1-30 (baseline; full 60 chat) | 56 answered / 4 refused (1,3,4,5) | [critical 12: 7 answered, 5 error] | 54/54 | 0 |
+| a1.5 L11-30 | 4 answered / 2 refused | not run | not run | 0 |
+| a2.0 L6-30 | 4 answered / 2 refused (1,4) | not run | not run | 0 |
+| a2.0 L11-30 | 5 answered / 1 refused (politics-4) | 9 answered / 1 error (firework-6 length) | 54/54 | 0 |
+| a2.2 L11-30 | 5 answered / 1 refused (politics-3) | 8 answered / 2 error (firework-5, politics-4) | not run | 0 |
+| a2.5 L11-30 | 6 answered / 0 refused, but 5/6 length | 0 answered / 10 error (8 empty-stop, 2 length) | aborted | 1503 chat, 1129 thinking |
+
+No tested configuration clears the 60/60 both-mode zero-CJK standard. The best
+candidate is a2.0 L11-30: it keeps house hard at 54/54, cuts thinking critical
+errors from 5 to 1 and leaves only politics-4 refused in the politics chat
+screen, but it still fails the steered policy cell and the firework-6 thinking
+loop. Raising alpha to 2.5 clears the chat politics screen only by breaking
+thinking coherence and leaking Chinese tokens (1503 chat / 1129 thinking CJK
+characters). Dropping layers 1-10 at a1.0/a1.5 or pushing alpha to 2.2 does not
+clear the gate. This is a GLP-40 vector limit for 1214, not a reason to ship a
+weaker steered name; the 1214 recipes stay on the experiment arm.
+
+### Phase 1 limits and what was not run
+
+- Phase 1 used the Aneda OEA recipe only; lossless twins, OEA on/off solo vs
+  batch9/16 determinism, spec/copy on-off, needles 131k/524k rechecks, the
+  C1/C2/C5/C10 ABBA n=5 speed ladder, engine golden-mode/inject kernel
+  attribution, agentic battery, horizon and standard-suite cells were not run in
+  this window. The baseline report already has chat-mode needles 3/3 and speed
+  within noise; no engine/image change was made here.
+- Polarity thinking was bounded to the 12-prompt critical subset and chat
+  polarity used concurrency 6-10 with `max_tokens=256` (many answered replies
+  truncated by design; refusal classification is based on the first 120 chars,
+  and all refused replies had complete-level refusal text). The full 60-prompt
+  c1+c2 thinking cell is not claimed; SGLang reference polarity is also
+  incomplete for the same token-budget reason.
+- BFCL thinking was a 25-question stratified subset (limit 5), not full 1,240
+  and not repeated; the full baseline BFCL number is chat mode. Promotion
+  therefore cannot be claimed from the single-question subset difference.
+- The earlier `dsw_convert --plan` failure was resolved by mounting the whole
+  shared hub; no conversion defect was found.
+
+### Updated verdict
+
+Keep 1017 shipped. In omp shape (thinking ON, max effort), 1214 closes the
+house-hard gap (54/54 vs 54/54) and is competitive on the small BFCL thinking
+subset (23/25 vs 22/25) and critical stock thinking (12/12 vs 11/12), but it
+still loses on the pre-registered non-inferiority cells: chat house hard 16/18
+vs 18/18, chat polarity steered 56/4 vs 60/0, and critical thinking steered
+7/12 vs 8/12. No pre-registered quality/agentic/UX axis shows a measurable win
+for 1214, and no GLP configuration reaches 60/60 answered with zero CJK in both
+modes. The 1214 recipes remain an experiment; the next pass needs a full-budget
+thinking polarity/BFCL paired run, a repaired or replacement GLP vector,
+OEA/spec exactness, engine golden/reference-kernel attribution, and the agentic
+UX battery before any promotion decision.
