@@ -209,6 +209,21 @@
 </section>
 
 <section>
+  <h3>Wait outcomes</h3>
+  {% if report.outcomes.rows %}
+  <table class="limits-table">
+    <thead><tr><th>Card</th><th>Result</th><th>Reason</th><th>When</th></tr></thead>
+    <tbody>
+      {% for row in report.outcomes.rows %}<tr><td><a href="/board/items/{{ row.item_id }}/detail/">{{ row.title }}</a></td><td>{{ row.result }}</td><td>{{ row.reason }}</td><td>{{ row.at }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% if report.outcomes.more %}<p class="meta">{{ report.outcomes.more }} more outcome{{ report.outcomes.more|pluralize }} in the activity record.</p>{% endif %}
+  {% else %}
+  <p class="meta">No wait outcome was recorded on this day.</p>
+  {% endif %}
+</section>
+
+<section>
   <h3>Boots</h3>
   {% if report.boots.rows %}
   <table class="limits-table">

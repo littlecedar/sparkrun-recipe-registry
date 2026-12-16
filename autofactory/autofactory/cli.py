@@ -2039,6 +2039,13 @@ def main(argv: list[str] | None = None) -> int:
                 logger.info(
                     "recovered %d interrupted item(s) after launch reconcile", len(recovered)
                 )
+            wait_report = runtime.startup_wait_sweep() if hasattr(runtime, "startup_wait_sweep") else {}
+            wait_resolved = (
+                len(wait_report.get("resolved") or [])
+                if isinstance(wait_report, dict)
+                else 0
+            )
+            logger.info("startup wait sweep: resolved=%d", wait_resolved)
             try:
                 from autofactory.gates import selfresolve_technical_gates
 

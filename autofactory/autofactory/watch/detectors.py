@@ -16,6 +16,7 @@ from typing import Any
 
 from autofactory.models import HOLDING_STAGE_VALUES
 from autofactory.roles import GLOBAL_ONLY, ROLE_TRACKS
+from autofactory.waits import AGED_GATE_S
 
 TERMINAL_STAGES = frozenset({"done", "retired"})
 ACTIVE_STATUSES = frozenset({"queued", "running", "troubleshooting", "blocked"})
@@ -31,7 +32,6 @@ LOOP_DEFECT_STATUSES = frozenset(
 )
 DEPLOY_DRIFT_S = 30 * 60.0
 DEPLOY_DRAIN_BOUND_S = 30 * 60.0
-AGED_GATE_S = 24 * 3600.0
 # A factory PR record the reconcile pass has not observed for this long means
 # the pass stopped seeing it: gh unreachable, pr_merge off, or the daemon down.
 PR_STALE_S = 6 * 3600.0

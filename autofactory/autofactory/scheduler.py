@@ -73,6 +73,7 @@ from autofactory.pipeline.merge import (
     set_repair_member_outcome,
 )
 from autofactory.spend import budget_state as read_budget_state
+from autofactory import waits
 from autofactory.models import (
     ORIGIN_AGENT,
     SUPPORT_DISPATCH_STAGES,
@@ -3272,6 +3273,11 @@ def is_merge_repair(item: Item) -> bool:
     return isinstance(spec.get("merge_fix"), dict)
 
 
+def _force_turn_pending(item: Item) -> bool:
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    return isinstance(spec.get("wait_force_turn"), dict)
+
+
 def _rank_track(
     db: FactoryDB,
     track: Track,
@@ -4784,6 +4790,18 @@ class FactoryScheduler:
         dispatched.append(item.id)
         if kind is Track.SUPPORT:
             support_dispatched.append(item.id)
+        if _force_turn_pending(item):
+            fresh_spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+            fresh_spec.pop("wait_force_turn", None)
+            try:
+                self._db.update_item(
+                    running_item.id,
+                    expected_version=running_item.version,
+                    actor="scheduler",
+                    spec=fresh_spec,
+                )
+            except Exception:  # noqa: BLE001 - the turn is still one turn
+                pass
         try:
             handler(running_item)
         except DispatchPaused:
@@ -4824,6 +4842,8 @@ class FactoryScheduler:
         budget: Mapping[str, Any] | None = None,
     ) -> str:
         """The one recorded skip reason when a live cap blocks this item, else ``""``."""
+        if _force_turn_pending(item):
+            return ""
         if item.kind is ItemKind.MERGE_PR:
             # The merge lane: its own slot, exempt from the support track,
             # stage caps and the global total (a merge is not a stage turn).
@@ -4862,6 +4882,25 @@ class FactoryScheduler:
             return "at_stage_limit:troubleshooting"
         return ""
 
+    def _wait_deadline_pass(self, now: float) -> dict[str, Any]:
+        """Resolve expired waits; state changes, so this runs even while paused."""
+        document = None
+        if self._spend is not None and hasattr(self._spend, "document"):
+            try:
+                document = self._spend.document()
+            except Exception:  # noqa: BLE001 - malformed budget keeps defaults
+                document = None
+        try:
+            return waits.sweep(
+                self._db,
+                now=now,
+                actor="scheduler",
+                document=document,
+            )
+        except Exception:  # noqa: BLE001 - a wait sweep must not stop a tick
+            LOGGER.exception("wait deadline sweep failed")
+            return {"resolved": [], "skipped": [], "rows": []}
+
     def tick(self, *, max_dispatches: int = 4) -> SchedulerTickReport:
         """Pull eligible production/support items in priority-weight order and dispatch them."""
         # The one budget read this tick: the gate pass, the pause check and
@@ -4872,6 +4911,7 @@ class FactoryScheduler:
         # tick would refuse. Dispatch and the merge/repair queueing pass stay
         # fenced below.
         self._resolve_gates_pass(budget)
+        self._wait_deadline_pass(self._clock())
         # The two discovery admission passes are stage transitions, not launches:
         # a promoted card is admitted by this same tick when dispatch is open, and
         # a paused or fenced factory admits nothing it would not dispatch anyway.
@@ -4991,8 +5031,12 @@ class FactoryScheduler:
                 break
             is_merge = entry.item.kind is ItemKind.MERGE_PR
             is_repair = is_merge_repair(entry.item)
-            if not is_merge and total_active >= limits.global_total:
-                break
+            if (
+                not is_merge
+                and total_active >= limits.global_total
+                and not _force_turn_pending(entry.item)
+            ):
+                continue
             reason = self._limit_skip(
                 kind,
                 entry.item,

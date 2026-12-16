@@ -27,6 +27,7 @@ from autofactory import failure_classes
 from autofactory import gates, health
 from autofactory import repin
 from autofactory import storage as storage_mod
+from autofactory import waits
 from autofactory.autonomy import (
     GATE_AUTONOMY_FILE_NAME,
     AutonomyStore,
@@ -674,6 +675,7 @@ class FactoryRuntime:
     _stopping: threading.Event = field(init=False, default_factory=threading.Event)
     _last_discovery: float = field(init=False, default=0.0)
     _last_lease_sweep: float = field(init=False, default=0.0)
+    _startup_wait_sweep: dict[str, Any] = field(init=False, default_factory=dict)
     # Request-path health cache: the last snapshot the background supervisor
     # published; plain reads serve it as-is and ``?fresh=1`` forces a sweep.
     _health_lock: threading.Lock = field(init=False, default_factory=threading.Lock)
@@ -3194,7 +3196,26 @@ class FactoryRuntime:
                     f"{row['item_id']} -> {row['sentence']}" for row in waiting
                 ),
             )
+        try:
+            wait_report = waits.sweep(
+                self.db,
+                now=time.time(),
+                actor="startup",
+                document=self.budget_store.document(),
+            )
+            self._startup_wait_sweep = wait_report
+            if wait_report.get("resolved"):
+                logging.getLogger(__name__).info(
+                    "startup wait sweep: resolved=%d",
+                    len(wait_report["resolved"]),
+                )
+        except Exception:  # noqa: BLE001 - startup must still return recovered work
+            logging.getLogger(__name__).exception("startup wait sweep failed")
         return recovered
+
+    def startup_wait_sweep(self) -> dict[str, Any]:
+        """The wait sweep report from the last startup recovery pass."""
+        return dict(self._startup_wait_sweep)
 
     def resolve_policy_gates(self) -> dict[str, Any]:
         """Auto-resolve switched-on owner gates with the live type, class and budget policy."""

@@ -378,6 +378,33 @@ class SchedulerTests(unittest.TestCase):
         self.assertFalse(report.paused)
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
 
+    def test_paused_tick_sweeps_wait_deadlines_without_dispatching(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="old blocked card",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.BLOCKED,
+        )
+        old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 7 * 3600))
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE items SET updated_at = ? WHERE id = ?", (old, item.id)
+            )
+        sched = self._wired(initially_paused=True)
+        with mock.patch.object(sched, "_resolve_gates_pass"):
+            report = sched.tick()
+        self.assertTrue(report.paused)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        events = [
+            event
+            for event in self.db.list_events(
+                entity_type="item", entity_id=item.id, limit=20
+            )
+            if event.event_type == "wait.resolved"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["outcome"], "proceed")
+
     def test_dispatch_one_refuses_when_the_pause_lands_mid_tick(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
