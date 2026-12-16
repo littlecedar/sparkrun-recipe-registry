@@ -1845,16 +1845,25 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         if section == "discovery":
             return "discovery screen (d)"
         if section == "top":
-            return "file" if key in self.doc else "config default"
-        if section == "tracks":
+            base = "file" if key in self.doc else "config default"
+        elif section == "tracks":
             if key in (self.doc.get("tracks") or {}):
-                return "file"
-            return (
-                "follows overall"
-                if key in ("production", "discovery")
-                else "config default"
-            )
-        return "file" if key in (self.doc.get("stages") or {}) else "no cap"
+                base = "file"
+            else:
+                base = (
+                    "follows overall"
+                    if key in ("production", "discovery")
+                    else "config default"
+                )
+        else:
+            base = "file" if key in (self.doc.get("stages") or {}) else "no cap"
+        if base == "file" and self._value(section, key) == 0:
+            prov = self.report.get("cap_provenance") or {}
+            actor = str(prov.get("actor") or "")
+            stamp = str(prov.get("updated_at") or "")
+            if actor or stamp:
+                return f"file by {actor} {stamp}".strip()
+        return base
 
     def _in_flight(self, section: str, key: str) -> int:
         counts = self.report.get("counts") or {}
@@ -1874,7 +1883,10 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
     def _value_cell(self, section: str, key: str) -> Text:
         if section == "discovery":
             return Text(clean(self._discovery_text(key), 34), justify="right")
-        text = cap_text(self._value(section, key), key)
+        value = self._value(section, key)
+        text = cap_text(value, key)
+        if value == 0:
+            text = f"disabled ({text})"
         if section == "tracks" and key == "discovery":
             text += " (inert)"
         return Text(text, justify="right")
@@ -2568,7 +2580,8 @@ class BudgetsScreen(ModalScreen[None]):
 
     # ---- actions ----
     def action_edit(self) -> None:
-        if self.row_at_cursor() is None:
+        row = self.row_at_cursor()
+        if row is None or not row.get("field"):
             return
         field = self.query_one(Input)
         field.value = ""
@@ -2579,7 +2592,7 @@ class BudgetsScreen(ModalScreen[None]):
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         row = self.row_at_cursor()
-        if row is None:
+        if row is None or not row.get("field"):
             return
         self.query_one(DataTable).focus()
         if self.report.get("file_error"):

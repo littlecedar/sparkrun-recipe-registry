@@ -421,9 +421,15 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(gate_helpers.classify_gate(gates_list[0]), "technical")
         self.assertEqual(gates_list[0].details["error_class"], "schema_error")
         self.assertIn("escalation 'kind' must be one of", gates_list[0].details["error"])
-        # A technical escalation is not an owner decision: an unknown class parks
-        # the item with a reason instead of opening an owner card.
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.PARKED)
+        # A technical escalation is not an owner decision: an unknown class
+        # routes to the resolver instead of opening an owner card or parking.
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertIs(gates_list[0].status, GateStatus.DEFERRED)
+        from autofactory import gates as gate_helpers
+
+        holder = gate_helpers.support_item_id(gates_list[0])
+        self.assertTrue(holder)
+        self.assertIsNotNone(self.db.get_item(holder))
 
     def test_deferred_support_retry_does_not_reset_the_cost_bound(self) -> None:
         cfg = _cfg(self.tmp)
@@ -452,9 +458,17 @@ class SupportPipelineTests(unittest.TestCase):
         )
         omp.run_stage.assert_not_called()
         self.assertTrue(res.ok)
-        parked = self.db.get_item(item.id)
-        self.assertEqual(parked.status, ItemStatus.PARKED)
-        self.assertIn("episode bound", parked.spec["support"]["park_reason"])
+        retired = self.db.get_item(item.id)
+        self.assertEqual(retired.status, ItemStatus.RETIRED)
+        self.assertEqual(retired.stage, Stage.RETIRED)
+        self.assertEqual(
+            retired.spec["support"]["verdict"],
+            "technical_budget_exhausted:loop_bound",
+        )
+        self.assertEqual(
+            retired.spec["support"]["budget_exhausted"]["code"],
+            "technical_budget_exhausted:loop_bound",
+        )
 
     def test_research_licence_escalation_opens_license_gate(self) -> None:
         cfg = _cfg(self.tmp)
@@ -3037,11 +3051,18 @@ class SupportPipelineTests(unittest.TestCase):
         )
         omp.run_stage.assert_not_called()
         self.assertTrue(res.ok)
-        parked = self.db.get_item(item.id)
-        self.assertEqual(parked.status, ItemStatus.PARKED)
-        self.assertIn("episode bound", parked.spec["support"]["park_reason"])
+        retired = self.db.get_item(item.id)
+        self.assertEqual(retired.status, ItemStatus.RETIRED)
+        self.assertEqual(
+            retired.spec["support"]["verdict"],
+            "technical_budget_exhausted:loop_bound",
+        )
         # The bound names the spend and records the class the repair table knows.
-        self.assertEqual(parked.spec["support"]["failure_class"], "loop_bound")
+        self.assertEqual(retired.spec["support"]["failure_class"], "loop_bound")
+        self.assertEqual(
+            retired.spec["support"]["budget_exhausted"]["code"],
+            "technical_budget_exhausted:loop_bound",
+        )
 
     def test_agent_advance_does_not_reset_the_cost_episode(self) -> None:
         cfg = _cfg(self.tmp)
@@ -3066,7 +3087,7 @@ class SupportPipelineTests(unittest.TestCase):
             transcript_dir=self.tmp / "state" / "sessions" / "support",
         )
         omp.run_stage.assert_not_called()
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.PARKED)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RETIRED)
 
     def test_operator_transition_restarts_the_cost_episode(self) -> None:
         cfg = _cfg(self.tmp)
@@ -3228,8 +3249,8 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(omp.run_stage.call_count, 3)
         runs = self.db.list_stage_runs(item_id=item.id)
         self.assertEqual([run.status for run in runs], ["failed"])
-        # Exhaustion parks the item with a reason instead of an owner card.
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.PARKED)
+        # Exhaustion routes to the resolver instead of an owner card or a park.
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
         self.assertEqual(len(self.db.list_gates(item_id=item.id)), 1)
         self.assertTrue(res.ok)
 

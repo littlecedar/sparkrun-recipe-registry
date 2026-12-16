@@ -638,6 +638,57 @@ class WardenTests(StorageCase):
         ]
         self.assertEqual(events[-1].payload["measured_used"], 18_900_000_000_000)
 
+    def test_free_below_target_clears_sentinel_and_finding_immediately(self) -> None:
+        self.transport.used = 20_100_000_000_000
+        self._warden()
+        self.assertTrue(self.transport.sentinel_path().exists())
+        self.assertEqual(self._finding(storage.FINDING_OVER_CAP).state, "open")
+
+        self.transport.used = TARGET
+        storage.free(
+            self.db,
+            subject="org/reclaimed",
+            bytes=1_000_000,
+            receipt="reclaim:test",
+            transport=self.transport,
+            repo_dir=self.root,
+        )
+        self.assertFalse(self.transport.sentinel_path().exists())
+        self.assertEqual(self._finding(storage.FINDING_OVER_CAP).state, "closed")
+        self.assertEqual(storage.read_sentinel(self.transport, storage.load_policy(self.root, db=self.db)), None)
+
+    def test_free_with_unmeasurable_pool_keeps_the_brake_closed(self) -> None:
+        self.transport.used = 20_100_000_000_000
+        self._warden()
+        self.transport.fail = True
+        storage.free(
+            self.db,
+            subject="org/reclaimed",
+            bytes=1_000_000,
+            receipt="reclaim:test",
+            transport=self.transport,
+            repo_dir=self.root,
+        )
+        self.assertTrue(self.transport.sentinel_path().exists())
+        self.assertEqual(self._finding(storage.FINDING_OVER_CAP).state, "open")
+
+    def test_status_exposes_warden_age(self) -> None:
+        self.db.ensure_scheduled_task(
+            storage.WARDEN_TASK,
+            "storage warden",
+            interval_s=3600,
+            timeout_s=600,
+        )
+        self.db._conn().execute(
+            "UPDATE scheduled_tasks SET last_started_at = ?, last_finished_at = ?, "
+            "last_outcome = 'ok' WHERE name = ?",
+            ("2026-12-15T00:00:00Z", "2026-12-15T00:01:00Z", storage.WARDEN_TASK),
+        )
+        self.db._conn().commit()
+        report = storage.status(self.db, repo_dir=self.root, transport=self.transport)
+        self.assertIsNotNone(report["last_warden_age_s"])
+        self.assertGreater(report["last_warden_age_s"], 0)
+
 
 def _cfg(repo_dir: Path):
     from types import SimpleNamespace

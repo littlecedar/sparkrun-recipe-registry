@@ -5641,7 +5641,11 @@ class FactoryDB:
         answered is voided as stale. Either way no unresolved gate keeps pointing
         at a retired host or support item.
         """
-        from .gates import escalated_owner_question, support_item_id
+        from .gates import (
+            classify_gate,
+            escalated_owner_question,
+            support_item_id,
+        )
 
         reconciled: list[dict[str, Any]] = []
         for gate in self.list_gates():
@@ -5671,6 +5675,16 @@ class FactoryDB:
                 continue
             holder_id = support_item_id(gate)
             if not holder_id:
+                handling = gate.details.get("agent_handling")
+                waiting = (
+                    str(handling.get("waiting_reason") or "")
+                    if isinstance(handling, Mapping)
+                    else ""
+                )
+                marker = "delegated support item "
+                if marker in waiting:
+                    holder_id = waiting.split(marker, 1)[1].split()[0].strip(";,.")
+            if not holder_id:
                 continue
             if support_item_ids is not None and holder_id not in support_item_ids:
                 continue
@@ -5685,29 +5699,32 @@ class FactoryDB:
                 )
             else:
                 continue
-            if escalated_owner_question(gate):
+            owner_question = (
+                classify_gate(gate) == "owner" or escalated_owner_question(gate)
+            )
+            if owner_question:
                 reason = (
-                    f"delegated support item {holder_id} {state}; owner question re-derived"
+                    f"delegated support item {holder_id} {state}; owner question promoted pending"
                 )
-                self.annotate_gate(
-                    gate.id,
-                    "agent_handling",
+                details = dict(gate.details)
+                handling = details.get("agent_handling")
+                handling = dict(handling) if isinstance(handling, Mapping) else {}
+                handling.update(
                     {
                         "support_item_id": "",
-                        "waiting_reason": (
-                            f"delegated support item {holder_id} {state}; "
-                            "owner question stands"
-                        ),
+                        "waiting_reason": "",
                         "updated_at": utc_now_iso(),
-                    },
-                    actor=actor,
+                    }
                 )
-                self.append_event(
-                    "gate",
+                details["agent_handling"] = handling
+                if not str(details.get("question") or "").strip():
+                    details["question"] = str(gate.summary or gate.id)[:4000]
+                self.promote_gate_pending(
                     gate.id,
-                    "gate.support_retired",
                     actor=actor,
-                    payload={
+                    details=details,
+                    event_type="gate.support_retired",
+                    event_payload={
                         "item_id": gate.item_id,
                         "gate_type": gate.gate_type.value,
                         "support_item_id": holder_id,
@@ -5726,47 +5743,196 @@ class FactoryDB:
                         "reason": reason,
                     }
                 )
-            else:
-                outcome = (
-                    _repin_retire_outcome(support) if support is not None else None
-                )
-                if outcome is not None:
-                    # The card answered with a terminal verdict: the parent
-                    # ships nothing, so it retires with the card's outcome
-                    # instead of re-queuing to fail the same way again.
-                    reason = (
-                        f"delegated support item {holder_id} retired: re-pin not "
-                        f"required ({outcome.get('code')})"
-                    )
-                    self._close_with_repin_verdict(
-                        gate.item_id, support, outcome, actor=actor
-                    )
-                    reconciled.append(
-                        {
-                            "gate_id": gate.id,
-                            "item_id": gate.item_id,
-                            "support_item_id": holder_id,
-                            "support_state": state,
-                            "action": "closed_with_verdict",
-                            "reason": reason,
-                        }
-                    )
-                    continue
+                continue
+            outcome = _repin_retire_outcome(support) if support is not None else None
+            if outcome is not None:
+                # The card answered with a terminal verdict: the parent
+                # ships nothing, so it retires with the card's outcome
+                # instead of re-queuing to fail the same way again.
                 reason = (
-                    f"delegated support item {holder_id} {state} "
-                    "without answering this gate"
+                    f"delegated support item {holder_id} retired: re-pin not "
+                    f"required ({outcome.get('code')})"
                 )
-                self.void_gate(gate.id, reason=reason, actor=actor)
+                self._close_with_repin_verdict(
+                    gate.item_id, support, outcome, actor=actor
+                )
                 reconciled.append(
                     {
                         "gate_id": gate.id,
                         "item_id": gate.item_id,
                         "support_item_id": holder_id,
                         "support_state": state,
-                        "action": "voided",
+                        "action": "closed_with_verdict",
                         "reason": reason,
                     }
                 )
+                continue
+            holder_case = (
+                support.spec.get("resolver_case")
+                if support is not None and isinstance(support.spec, Mapping)
+                else None
+            )
+            reopening_rejected = (
+                isinstance(holder_case, Mapping)
+                and str(holder_case.get("outcome") or "") == "rejected"
+            )
+            if (
+                gate.status is GateStatus.DEFERRED
+                and classify_gate(gate) == "technical"
+                and not reopening_rejected
+            ):
+                details = dict(gate.details)
+                if not details.get("technical_redelegated_once"):
+                    from . import gates as gates_mod
+
+                    fresh = gates_mod.route_technical_escalation(
+                        self,
+                        gate,
+                        host,
+                        signature=str(
+                            details.get("error")
+                            or details.get("agent_reason")
+                            or gate.summary
+                            or gate.id
+                        )[:2000],
+                        evidence={
+                            "summary": str(gate.summary or "")[:2000],
+                            "gate_id": gate.id,
+                            "previous_holder": holder_id,
+                            "previous_support_state": state,
+                        },
+                        details={
+                            "technical_redelegated_once": True,
+                            "technical_redelegated_from": holder_id,
+                        },
+                        actor=actor,
+                    )
+                    new_holder = support_item_id(fresh)
+                    if new_holder and new_holder != holder_id:
+                        reason = (
+                            f"delegated support item {holder_id} {state}; technical gate "
+                            f"re-delegated once to {new_holder}"
+                        )
+                        self.append_event(
+                            "gate",
+                            gate.id,
+                            "gate.support_retired",
+                            actor=actor,
+                            payload={
+                                "item_id": gate.item_id,
+                                "gate_type": gate.gate_type.value,
+                                "support_item_id": holder_id,
+                                "support_state": state,
+                                "action": "re-delegated",
+                                "new_support_item_id": new_holder,
+                                "reason": reason,
+                            },
+                        )
+                        reconciled.append(
+                            {
+                                "gate_id": gate.id,
+                                "item_id": gate.item_id,
+                                "support_item_id": holder_id,
+                                "support_state": state,
+                                "new_support_item_id": new_holder,
+                                "action": "re-delegated",
+                                "reason": reason,
+                            }
+                        )
+                    else:
+                        code = "technical_budget_exhausted:unknown"
+                        reason = (
+                            f"delegated support item {holder_id} {state}; technical gate "
+                            "re-delegation had no resolver case; retired with verdict"
+                        )
+                        self.annotate_gate(
+                            gate.id,
+                            "technical_verdict",
+                            {
+                                "code": code,
+                                "reason": reason,
+                                "at": utc_now_iso(),
+                            },
+                            actor=actor,
+                        )
+                        self.void_gate(gate.id, reason=reason, actor=actor)
+                        self.append_event(
+                            "gate",
+                            gate.id,
+                            "gate.support_retired",
+                            actor=actor,
+                            payload={
+                                "item_id": gate.item_id,
+                                "gate_type": gate.gate_type.value,
+                                "support_item_id": holder_id,
+                                "support_state": state,
+                                "action": "retired",
+                                "reason": reason,
+                            },
+                        )
+                        reconciled.append(
+                            {
+                                "gate_id": gate.id,
+                                "item_id": gate.item_id,
+                                "support_item_id": holder_id,
+                                "support_state": state,
+                                "action": "retired",
+                                "reason": reason,
+                            }
+                        )
+                    continue
+                code = f"technical_budget_exhausted:{details.get('decision_kind') or 'technical'}"
+                reason = (
+                    f"delegated support item {holder_id} {state} retired again; "
+                    "technical gate retired with verdict"
+                )
+                self.annotate_gate(
+                    gate.id,
+                    "technical_verdict",
+                    {"code": code, "reason": reason, "at": utc_now_iso()},
+                    actor=actor,
+                )
+                self.void_gate(gate.id, reason=reason, actor=actor)
+                self.append_event(
+                    "gate",
+                    gate.id,
+                    "gate.support_retired",
+                    actor=actor,
+                    payload={
+                        "item_id": gate.item_id,
+                        "gate_type": gate.gate_type.value,
+                        "support_item_id": holder_id,
+                        "support_state": state,
+                        "action": "retired",
+                        "reason": reason,
+                    },
+                )
+                reconciled.append(
+                    {
+                        "gate_id": gate.id,
+                        "item_id": gate.item_id,
+                        "support_item_id": holder_id,
+                        "support_state": state,
+                        "action": "retired",
+                        "reason": reason,
+                    }
+                )
+                continue
+            reason = (
+                f"delegated support item {holder_id} {state} "
+                "without answering this gate"
+            )
+            self.void_gate(gate.id, reason=reason, actor=actor)
+            reconciled.append(
+                {
+                    "gate_id": gate.id,
+                    "item_id": gate.item_id,
+                    "support_item_id": holder_id,
+                    "support_state": state,
+                    "action": "voided",
+                    "reason": reason,
+                }
+            )
         return reconciled
 
     def supersede_pending_duplicates(self, *, actor: str = "startup") -> list[dict[str, Any]]:
@@ -6196,9 +6362,13 @@ class FactoryDB:
         actor: str = "system",
         pause_item: bool = True,
         initial_status: GateStatus | str = GateStatus.PENDING,
+        force_pending: bool = False,
+        owner_only: bool = False,
     ) -> Gate | None:
         gtype = GateType(gate_type)
         open_status = GateStatus(initial_status)
+        if force_pending:
+            open_status = GateStatus.PENDING
         if open_status not in (GateStatus.PENDING, GateStatus.DEFERRED):
             raise ValueError(f"invalid initial gate status: {open_status.value!r}")
         clean_summary = summary.strip()
@@ -6209,17 +6379,24 @@ class FactoryDB:
             raise ValueError("gate_id must be non-empty")
 
         payload = dict(details or {})
+        if owner_only:
+            from .gates import classify_gate
+
+            if classify_gate({"gate_type": gtype.value, "details": payload}) != "owner":
+                raise GateViolationError(
+                    f"owner_only gate {gtype.value!r} is not an owner decision"
+                )
         # The producer records a re-pin ship card's evidence here, from what the
         # item spec and its receipts already say; the approver never guesses it.
         if repin.attaches(gtype, payload):
             gate_item = self.get_item(item_id)
             if gate_item is not None and gate_item.kind is ItemKind.REPIN:
                 payload["repin"] = repin.evidence(self, gate_item)
-        # Read the live policy before the write lock: a deferred or technical
-        # gate never consults it.
+        # Read the live policy before the write lock: a deferred, technical or
+        # forced owner gate never consults it.
         policy_snapshot = (
             self._gate_policy_snapshot()
-            if open_status is GateStatus.PENDING
+            if open_status is GateStatus.PENDING and not force_pending and not owner_only
             else None
         )
 
@@ -6267,7 +6444,13 @@ class FactoryDB:
 
                 try:
                     creation = autonomy.creation_decision(
-                        self, gtype, clean_summary, merged_details, policy=policy_snapshot
+                        self,
+                        gtype,
+                        clean_summary,
+                        merged_details,
+                        policy=policy_snapshot,
+                        force_pending=force_pending,
+                        owner_only=owner_only,
                     )
                 except Exception:  # noqa: BLE001 - a bad policy read keeps today's path
                     logging.getLogger(__name__).exception(
@@ -6683,6 +6866,41 @@ class FactoryDB:
                 actor,
                 dict(event_payload or {}),
             )
+            updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            return _row_to_gate(updated)
+
+    def promote_gate_pending(
+        self,
+        gate_id: str,
+        *,
+        actor: str,
+        details: dict[str, Any] | None = None,
+        event_type: str = "gate.promoted",
+        event_payload: dict[str, Any] | None = None,
+    ) -> Gate:
+        """Promote a deferred or pending gate to a pending owner question."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"gate not found: {gate_id!r}")
+            current = _row_to_gate(row)
+            if current.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+                raise ConflictError(
+                    f"gate {gate_id!r} is {current.status.value}; only an unresolved gate can be promoted"
+                )
+            merged = {**current.details, **(details or {})}
+            cur = conn.execute(
+                "UPDATE gates SET status = 'pending', details_json = ?, "
+                "resolved_at = '', resolved_by = '', decision_note = '' "
+                "WHERE id = ? AND status IN ('pending', 'deferred')",
+                (_dump_json(merged), gate_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent change on gate {gate_id!r}")
+            if event_type:
+                self._insert_event(
+                    conn, "gate", gate_id, event_type, actor, dict(event_payload or {})
+                )
             updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
             return _row_to_gate(updated)
 

@@ -198,20 +198,17 @@ class SelfDeployTests(unittest.TestCase):
         self.assertEqual(result.outcome, "ok")
         self.assertIn(f"started {unit}", result.detail)
 
-    def test_pending_and_unpaused_with_a_live_run_refuses_and_names_it(self) -> None:
+    def test_pending_and_unpaused_with_a_live_run_launches_the_deploy(self) -> None:
         self._pending()
-        run_id = self._live_run()
+        self._live_run()
         child = _Launcher()
         result = run_self_deploy(self._ctx(paused=False, child=child))
 
-        self.assertEqual(child.calls, [])
-        self.assertEqual(result.outcome, "refused")
-        self.assertIn(f"1 live stage run(s) ({run_id})", result.detail)
-        self.assertTrue(result.retry, "a live factory is retried on the next tick")
-        self.assertEqual(self._state()["outcome"], "refused")
-        self.assertIn(run_id, self._state()["detail"])
+        self.assertEqual(len(child.calls), 1, "the deploy script owns the drain")
+        self.assertEqual(child.calls[0][0], [str(self.script), "--apply"])
+        self.assertEqual(result.outcome, "ok")
 
-    def test_a_live_run_refusal_replaces_a_stale_attempting_record(self) -> None:
+    def test_a_live_run_does_not_block_a_stale_attempting_retry(self) -> None:
         self._pending()
         (self.root / "self-deploy.json").write_text(
             json.dumps(
@@ -228,24 +225,24 @@ class SelfDeployTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        run_id = self._live_run()
-        result = run_self_deploy(self._ctx(paused=False, child=_Launcher()))
-
-        self.assertEqual(result.outcome, "refused")
-        state = self._state()
-        self.assertEqual(state["outcome"], "refused")
-        self.assertIn(run_id, state["detail"])
-        self.assertEqual(state["attempts"], 1, "a refusal is not an attempt")
-
-    def test_pending_and_unpaused_with_an_unfinished_interrupted_run_refuses(self) -> None:
-        self._pending()
-        run_id = self._live_run(status="interrupted")
+        self._live_run()
         child = _Launcher()
         result = run_self_deploy(self._ctx(paused=False, child=child))
 
-        self.assertEqual(child.calls, [])
-        self.assertEqual(result.outcome, "refused")
-        self.assertIn(run_id, result.detail)
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(result.outcome, "ok")
+        state = self._state()
+        self.assertEqual(state["outcome"], "attempting")
+        self.assertEqual(state["attempts"], 2)
+
+    def test_pending_and_unpaused_with_an_unfinished_interrupted_run_launches(self) -> None:
+        self._pending()
+        self._live_run(status="interrupted")
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(paused=False, child=child))
+
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(result.outcome, "ok")
 
     def test_no_pending_does_not_invoke(self) -> None:
         child = _Launcher()

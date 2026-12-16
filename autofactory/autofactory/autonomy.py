@@ -1026,9 +1026,26 @@ def parse_resolver_switch(payload: Any) -> bool:
     return raw
 
 
-def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
+def gate_decision(
+    gate: Gate,
+    *,
+    force_pending: bool = False,
+    owner_only: bool = False,
+) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
     """The automatic decision for one owner gate, or ``(None, None, reason)``."""
     details = gate.details if isinstance(gate.details, dict) else {}
+    if (
+        force_pending
+        or owner_only
+        or details.get("force_pending")
+        or details.get("owner_only")
+        or details.get("force_owner")
+    ):
+        return (
+            None,
+            None,
+            "owner escalation stays pending for the operator; never auto-approved",
+        )
     if str(details.get("boundary") or "").strip().lower() == "security":
         return (
             None,
@@ -1135,6 +1152,8 @@ def creation_decision(
     details: Mapping[str, Any],
     *,
     policy: GatePolicySnapshot,
+    force_pending: bool = False,
+    owner_only: bool = False,
 ) -> CreationDecision | None:
     """Decide an owner gate before it is written, from the live policy.
 
@@ -1153,6 +1172,18 @@ def creation_decision(
     shape = {"gate_type": gate_type_value, "details": dict(details)}
     if classify_gate(shape) != "owner":
         return None
+    if (
+        force_pending
+        or owner_only
+        or details.get("force_pending")
+        or details.get("owner_only")
+        or details.get("force_owner")
+    ):
+        return CreationDecision(
+            enabled=True,
+            subject=decision_class(shape),
+            reason="owner escalation stays pending for the operator; never auto-approved",
+        )
     if not policy.auto_approve.get(gate_type_value, False):
         return None
     subject = decision_class(shape)

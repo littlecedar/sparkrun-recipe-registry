@@ -843,18 +843,62 @@ class ReconcileTests(unittest.TestCase):
         item = self.db.get_item(landed.landed[0])
         self.assertEqual(item.stage, Stage.INTAKE_REPIN)
 
-    def test_reconcile_reports_a_card_with_no_resolved_pin_without_deleting_it(self) -> None:
+    def test_pinless_legacy_card_routes_once_to_support_backlog(self) -> None:
         self._card("item-pinless", pin=False, trigger={
             "kind": "improvement", "ref": "receipt-baseline",
             "reason": "the paired cell is expected to clear the threshold",
         })
         report = reconcile_untriaged(self.db, apply=True, now=NOW)
         self.assertEqual(
-            [row["disposition"] for row in report["dispositions"]], ["needs_pin"]
+            [(row["disposition"], row.get("code")) for row in report["dispositions"]],
+            [("routed", "needs_agent")],
         )
         item = self.db.get_item("item-pinless")
-        self.assertEqual(item.stage, Stage.INTAKE_REPIN)
+        self.assertEqual((item.track, item.stage), (Track.SUPPORT, Stage.BACKLOG))
+        self.assertIs(item.status, ItemStatus.QUEUED)
+        self.assertEqual(item.spec["intake"]["decision"], "routed")
+        self.assertEqual(item.spec["intake"]["reason"], "needs_agent")
         self.assertNotIn("outcome", item.spec["repin"])
+        events = [
+            event
+            for event in self.db.list_recent_events(
+                entity_type="item", entity_id="item-pinless"
+            )
+            if event.event_type == "item.intake_routed"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["reason"], "needs_agent")
+        second = reconcile_untriaged(self.db, apply=True, now=NOW + 60)
+        self.assertEqual(second["dispositions"], [])
+
+    def test_pinless_legacy_kept_card_retires_on_budget_overrun(self) -> None:
+        self._card("item-pinless-budget", pin=False, trigger={
+            "kind": "improvement", "ref": "receipt-baseline",
+            "reason": "the paired cell is expected to clear the threshold",
+        })
+        reconcile_untriaged(self.db, apply=True, now=NOW)
+        kept = self.db.get_item("item-pinless-budget")
+        spec = dict(kept.spec)
+        spec["budget"] = {"allowed_usd": 1.0, "allowed_h": 24.0}
+        self.db.update_item(
+            kept.id, expected_version=kept.version, spec=spec, actor="test"
+        )
+        run = self.db.create_stage_run(
+            item_id=kept.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind="omp",
+        )
+        self.db.finish_stage_run(run.id, status="succeeded", cost_usd=2.0, actor="test")
+        report = reconcile_untriaged(self.db, apply=True, now=NOW + 60)
+        self.assertEqual(
+            [(row["disposition"], row.get("code")) for row in report["dispositions"]],
+            [("retired", "budget_exceeded")],
+        )
+        retired = self.db.get_item(kept.id)
+        self.assertEqual((retired.track, retired.stage), (Track.SUPPORT, Stage.RETIRED))
+        self.assertEqual(retired.spec["repin"]["outcome"]["verdict"], "retire")
+        self.assertEqual(retired.spec["repin"]["outcome"]["code"], "budget_exceeded")
 
     def test_reconcile_is_idempotent(self) -> None:
         self._card()

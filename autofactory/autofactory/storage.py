@@ -36,6 +36,7 @@ import shlex
 import subprocess
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
@@ -516,6 +517,30 @@ def admit_item(
     )
 
 
+def _reconcile_head_after_free(
+    db: Any,
+    *,
+    transport: Any,
+    cfg: Any = None,
+    repo_dir: Path | str | None = None,
+    policy: Policy | None = None,
+) -> int | None:
+    """Re-measure the head after a recorded free; clear the brake at target."""
+    try:
+        policy = policy or load_policy(
+            repo_dir, factory=factory_overrides(cfg), db=db
+        )
+    except PolicyError:
+        return None
+    used = measure(transport, policy.mount)
+    if used is None or used > policy.target_bytes:
+        return None
+    if clear_sentinel(transport, policy):
+        _close_if_live(db, FINDING_OVER_CAP)
+        return used
+    return None
+
+
 def free(
     db: Any,
     *,
@@ -527,12 +552,22 @@ def free(
     note: str = "",
     actor: str = "storage",
     now: str | None = None,
+    transport: Any = None,
+    cfg: Any = None,
+    repo_dir: Path | str | None = None,
+    policy: Policy | None = None,
 ) -> StorageEntry:
-    """Record one measured free; a row without a receipt is refused."""
+    """Record one measured free; a row without a receipt is refused.
+
+    When a transport is supplied the head pool is measured immediately after
+    the free row lands; at or below the target (and measurable) the sentinel
+    and over-cap finding clear now instead of waiting for the hourly warden.
+    An unmeasurable pool leaves the brake closed.
+    """
     clean_receipt = str(receipt or "").strip()
     if not clean_receipt:
         raise ValueError("a storage free row needs a receipt")
-    return db.append_storage_entry(
+    entry = db.append_storage_entry(
         kind="free",
         bytes=bytes,
         models=models,
@@ -543,6 +578,11 @@ def free(
         actor=actor,
         now_iso=now,
     )
+    if transport is not None:
+        _reconcile_head_after_free(
+            db, transport=transport, cfg=cfg, repo_dir=repo_dir, policy=policy
+        )
+    return entry
 
 
 def _parse_size_gb(text: str) -> float:
@@ -1077,6 +1117,17 @@ def status(
         if finding.key.startswith(FLOOR_FINDING_PREFIX)
     ]
     task = db.get_scheduled_task(WARDEN_TASK)
+    warden_age_s: int | None = None
+    if task is not None:
+        stamp = task.last_finished_at or task.last_started_at
+        if stamp:
+            try:
+                finished = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                warden_age_s = max(
+                    0, int(time.time() - finished.timestamp())
+                )
+            except (TypeError, ValueError):
+                warden_age_s = None
     over = next(
         (
             finding
@@ -1106,4 +1157,5 @@ def status(
             for subject in policy.preauthorized
         ],
         "last_warden": task.to_dict() if task is not None else None,
+        "last_warden_age_s": warden_age_s,
     }

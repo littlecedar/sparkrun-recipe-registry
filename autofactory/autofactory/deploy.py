@@ -317,6 +317,41 @@ def write_remote_main(state_dir: Path, main_head: str, checked_at: str) -> None:
     )
 
 
+def _target_ahead(
+    repo_dir: Path,
+    deployed: str,
+    target: str,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess],
+    timeout_s: float,
+) -> bool | None:
+    """Whether ``deployed`` is an ancestor of ``target``; None when unknown."""
+    try:
+        result = runner(
+            [
+                "git",
+                "-C",
+                str(repo_dir),
+                "merge-base",
+                "--is-ancestor",
+                deployed,
+                target,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    code = getattr(result, "returncode", None)
+    if code == 0:
+        return True
+    if code == 1:
+        return False
+    return None
+
+
 def update_pending(
     state_dir: Path,
     repo_dir: Path | None = None,
@@ -328,10 +363,12 @@ def update_pending(
 ) -> UpdatePending:
     """Is the recorded deployed head behind ``origin/main``? Never raises.
 
-    ``refresh=True`` reads the remote with a bounded ``git ls-remote`` and updates
-    the cache; ``refresh=False`` reads only the cache, so a request path never
-    stalls on the network. With no revision comparison, a readable pending marker
-    is the secondary hint; otherwise ``source="none"`` carries the reason.
+    ``refresh=True`` reads the remote with a bounded ``git ls-remote``, updates
+    the cache, and proves the target is ahead of the deployed head so a rolled
+    back remote cannot become a backwards fence; ``refresh=False`` reads only
+    the cache, so a request path never stalls on the network. With no revision
+    comparison, a readable pending marker is the secondary hint; otherwise
+    ``source="none"`` carries the reason.
     """
     state_dir = Path(state_dir)
     checked_at = clock()
@@ -364,12 +401,24 @@ def update_pending(
             )
 
     if deployed and target:
+        pending = deployed != target
+        if pending and refresh and repo_dir is not None:
+            ahead = _target_ahead(
+                Path(repo_dir), deployed, target, runner=runner, timeout_s=timeout_s
+            )
+            if ahead is False:
+                pending = False
+                reason = _joined(
+                    reason,
+                    "origin/main is behind the deployed head",
+                )
         return UpdatePending(
-            pending=deployed != target,
+            pending=pending,
             deployed=deployed,
             target=target,
             source="revision",
             checked_at=checked_at,
+            reason=reason,
         )
 
     fence = read_deploy_pending(state_dir / DEPLOY_PENDING_FILE_NAME)

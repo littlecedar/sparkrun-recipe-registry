@@ -3181,7 +3181,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         gates_mod.open_technical_gate(self.store, item, "failure_triage", "tone probe")
         body = self.client.get("/board/support/").content.decode("utf-8")
-        start = body.index("tone probe support item")
+        start = body.index('<h3 class="card-title">tone probe support item</h3>')
         article = body[body.rindex("<article", 0, start) : body.index("</article>", start)]
         self.assertRegex(article, r"class=\"badge [^\"]*tone-[a-z]+")
         self.assertRegex(article, r"aria-valuenow=\"75\"")

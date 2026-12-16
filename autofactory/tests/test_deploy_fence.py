@@ -408,6 +408,29 @@ class UpdatePendingTests(unittest.TestCase):
         self.assertEqual(result.source, "revision")
         self.assertEqual(result.checked_at, "2026-12-11T06:00:00Z")
 
+    def test_rolled_back_remote_is_not_a_backwards_update_or_fence(self) -> None:
+        self._state(DEPLOYED)
+
+        def runner(argv, **_kwargs):
+            args = list(argv)
+            if "ls-remote" in args:
+                return SimpleNamespace(
+                    returncode=0, stdout=f"{MAIN}\trefs/heads/main\n", stderr=""
+                )
+            if "merge-base" in args:
+                return SimpleNamespace(returncode=1, stdout="", stderr="")
+            raise AssertionError(f"unexpected git call: {args}")
+
+        result = update_pending(self.state, self.root / "repo", runner=runner)
+        self.assertFalse(result.pending, "a behind origin/main is not an update")
+        self.assertEqual(result.source, "revision")
+        self.assertIn("behind the deployed head", result.reason)
+        pending = self.state / DEPLOY_PENDING_FILE_NAME
+        _write_pending(pending)
+        fence = check_deploy_pending(self.state, self.root / "repo", runner=runner)
+        self.assertFalse(fence.pending)
+        self.assertFalse(pending.exists(), "the stale marker survived a behind check")
+
     def test_fetch_failure_reports_none_with_a_reason(self) -> None:
         self._state(DEPLOYED)
 
