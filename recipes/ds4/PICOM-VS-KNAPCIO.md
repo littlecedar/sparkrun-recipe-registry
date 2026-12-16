@@ -514,7 +514,7 @@ The three-run agentic table is a later window of the same day: one boot per conf
 `…da567c594d37`, OEA `…0b23560656a9` — each torn down to 0 containers, 0 volumes and no `:8000`
 listener before the next. Its SGLang row is its own boot,
 `b020d2dd178343a5` (cluster `sparkrun_b020d2dd178343a5_11628c2281a4`) on
-`ghcr.io/littlecedar/dgx-spark-dsv41@sha256:7c3cb394…`, launch 12:17:33Z and HTTP-ready 12:29:29Z —
+`ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5@sha256:7c3cb394…`, launch 12:17:33Z and HTTP-ready 12:29:29Z —
 **TTR 710 s**, keyless, watchdog `unprobeable=0` throughout, torn down to 0 containers, 0 volumes
 and no `:8000` listener. The superseded old-fixture knapcio rows (`…d143959e5792`) and the rerun
 ladder stay in `rerun-20261118/README.md`, and the new boot's own receipts are

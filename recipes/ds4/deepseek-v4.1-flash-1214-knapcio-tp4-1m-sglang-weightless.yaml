@@ -6,7 +6,7 @@ cluster_config:
   remote_cache_dir: /mnt/beegfs/huggingface
 runtime: sglang
 # Derived knapcio SGLang image + per-request GLP alpha port + weightless plugin.
-container: littlecedar/dgx-spark-dsv41-weightless@sha256:d4a9516ba05dd476a06ecf25367aa69e96e3689df84481a698be52ba1be18773
+container: ghcr.io/littlecedar/littlecedar-sglang:dsv41-weightless-8639160-scheduler-fix@sha256:381b969b31a72f4f788aa6b5d349118e5c52e9682e836a12f012d30651a11e46
 distribution_config:
   models:
     entries:

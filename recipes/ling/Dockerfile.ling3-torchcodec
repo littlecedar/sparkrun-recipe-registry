@@ -20,8 +20,8 @@
 #
 # Build and publish (arm64 node, e.g. .31):
 #   docker build -f recipes/ling/Dockerfile.ling3-torchcodec \
-#     -t ghcr.io/littlecedar/dgx-spark-sglang-ling3:tc0.16.0.dev20260813 .
-#   docker push ghcr.io/littlecedar/dgx-spark-sglang-ling3:tc0.16.0.dev20260813
+#     -t ghcr.io/littlecedar/littlecedar-sglang:ling3-tc0.16.0.dev20260813 .
+#   docker push ghcr.io/littlecedar/littlecedar-sglang:ling3-tc0.16.0.dev20260813
 #
 # The build gate is the import the checkpoint's processor performs.
 FROM lmsysorg/sglang:dev-Ling-3.0-flash-VL@sha256:dae5421ae8d9bf9cceb59268681ef1a2eef8be168bb35c435449b9b728d22ced

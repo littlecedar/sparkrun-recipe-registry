@@ -2,7 +2,7 @@ recipe_version: "2"
 model: littlecedar/DeepSeek-V4.1-Flash-EXL3-2.9bpw-with-engram
 model_revision: 48afcd1c4f2d73594d9d496b9f7bbb4559ddb9e8
 runtime: sglang
-container: ghcr.io/littlecedar/dgx-spark-dsv41@sha256:19977a033c24964080e4796c1f88c5e97f19c0a95506dadda0301919c65a250b
+container: ghcr.io/littlecedar/littlecedar-sglang:dsv41-pin-fabbe8615bb9@sha256:19977a033c24964080e4796c1f88c5e97f19c0a95506dadda0301919c65a250b
 builder: docker-pull
 min_nodes: 2
 max_nodes: 2

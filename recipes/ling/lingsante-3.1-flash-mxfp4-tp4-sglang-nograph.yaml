@@ -3,7 +3,7 @@ model: inclusionAI/LingSante-3.1-flash-MXFP4
 model_revision: fc5a626ccc8181787539e956e087fd9c150d57d1
 # Built (recipes/ling/Dockerfile.lingsante-sglang) from the Ling day-0 image;
 # the derivative asserts bailing_hybrid, the Humming runner and ling3.
-container: ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae
+container: ghcr.io/littlecedar/littlecedar-sglang:lingsante-ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae
 runtime: sglang
 min_nodes: 4
 max_nodes: 4

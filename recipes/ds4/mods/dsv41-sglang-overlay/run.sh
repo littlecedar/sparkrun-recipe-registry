@@ -129,14 +129,6 @@ log_var BOOT
 log_var ADAPTER
 log_var B12X
 log_var ENGINE_PY
-# The pinned derived image has a local runtime_context import inside
-# handle_generate_request that shadows the module-level get_serving. Drop that
-# line before the engine imports; the top-level import is multi-line and stays.
-SCHEDULER_PY="/sgl-workspace/sglang/python/sglang/srt/managers/scheduler.py"
-if [[ -f "${SCHEDULER_PY}" ]] && grep -q '^[[:space:]]*from sglang\.srt\.runtime_context import get_serving$' "${SCHEDULER_PY}"; then
-  sed -i '/^[[:space:]]*from sglang\.srt\.runtime_context import get_serving$/d' "${SCHEDULER_PY}"
-  log "removed shadowed scheduler get_serving import"
-fi
 log "PYTHONPATH=${PYTHONPATH:-<unset>}"
 log "overlay gate OK (no image files modified)"
 log "Done."
