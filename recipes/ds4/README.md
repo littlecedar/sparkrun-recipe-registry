@@ -3023,8 +3023,13 @@ lease was released as it ended.
 | Artifact | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5` at `b16335ab`, one 556,672-byte GGUF, sha256 `24e97d41…442e`, 27 directions over layers 11–37, spec 3 `hc_fold_pre_engram`, α 3.5 file default (served at 2.0), MIT, access-gated; staged by `mods/glp-vector-stage` |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
 | Context | 1,048,576 tokens served (`--max-ctx 1048576`, 16 slots: 4 big at the full window, 12 at `--small-ctx 262144`) |
-| Image | `ghcr.io/littlecedar/aneda@sha256:815fdc15…` — public and digest-pinned, version `2.1.3` (built 2026-12-01 from `Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`, branch `aneda-v2.0` tip `9c474a0`, which renamed the engine tree to `src/`, carrying PR #7, the steering series with GLP spec v1 + v3, structured logging and `--small-ctx`, plus PR #40 applied over it; both vision scripts ship; 2.1.2 extracted the stats line's in-flight gauge to `server/inflight.h` and runs its interval-mean test in the build, and 2.1.3 rebuilds that source on CUDA 13.5.0 with tokio 1.53.3) |
+| Image | `ghcr.io/littlecedar/aneda@sha256:ef715918…` — public and digest-pinned, version `2.2.0` (built 2026-12-15 from `Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`, branch `aneda-v2.0` tip `ef5a3a3`, which carries the 1214 encoding port and strict GLP reader conformance) |
 | Status | **Shipped production arm.** The Aneda runtime, weightless-ablit variant alongside the full weight model. |
+
+**1214 comparison.** The DeepSeek-V4.1-Flash-1214 suite remains an experiment (draft PR #547);
+its measured speed and quality comparison against this pair is in
+[`comparison-1017-1214.md`](comparison-1017-1214.md). No measurable win was found, so this
+1017 pair remains the shipped production pair.
 
 **Relaunch preflight restores the runtime's plugin.** For a first install, follow
 [Install the Aneda runtime plugin](ANEDA-PLUGIN-INSTALL.md). `tools/ensure-sparkrun-plugins.py`
@@ -3066,7 +3071,7 @@ is not a vLLM server. This arm does not borrow it: a steered arm must refuse a h
 GB10 (the vector is sm_121-bound), must not wait out a native rendezvous gate nothing binds (the
 launcher meets its peers on 19110 itself), and carries its own image — declarations, not recipe
 text, which is why the runtime exists. The image is built on an idle GB10 node from
-`Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`'s `aneda-v2.0` tip (`9c474a0`, the tree
+`Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`'s `aneda-v2.0` tip (`ef5a3a3`, the tree
 renamed to `src/`) with PR #40 applied over it, pushed to `ghcr.io/littlecedar/aneda` and pinned
 by digest, so `container:` is
 public and `sparkrun` pulls it like any other arm. The two compile defects the first build found

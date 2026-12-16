@@ -2589,7 +2589,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/aneda@sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6",
+   "container": "ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -2619,7 +2619,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/aneda@sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6",
+   "container": "ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
