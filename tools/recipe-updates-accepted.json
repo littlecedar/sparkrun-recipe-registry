@@ -1,32 +1,38 @@
 {
- "accepted": [
-  {
-   "class": "quant",
-   "ref": "^openmodelkit/LFM3-1\\.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK$",
-   "reason": "Experimental 0xSero Omarchy LoRA kit over the same LiquidAI/LFM3-1.7B-GGUF Q4_K_M revision cd0c74c5; not a newer quantisation, and the recipe is the fixed LiquidAI base-model fleet image smoke vehicle rather than an arm",
-   "since": "2026-12-16"
-  },
-  {
-   "ref": "^Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed$",
-   "class": "quant",
-   "reason": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed is an MLX/mtplx Apple-Silicon pack (mlx_affine_with_mtp, verified on macOS arm64), not loadable by this NVIDIA CUDA SGLang lane; the official thinkingmachines/Inkling-2-Mini NVFP4/MXFP8 modelopt release is already pinned at c9d02830.",
-   "since": "2026-12-16"
-  },
-  {
-   "class": "quant",
-   "ref": "^Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt$",
-   "reason": "Basalt single-file conversion for Stralith/Basalt v0.8.0, not Transformers/SGLang-loadable safetensors: the pinned lmsysorg/sglang:qwen4 recipe serves the upstream nvidia/Qwen4-35B-A3B-NVFP4 snapshot and cannot load it; conversion is lossy and unmeasured",
-   "since": "2026-12-16"
-  },
-  {
-   "class": "quant",
-   "ref": "^prithivMLmods/nvidia-Qwen4-35B-NVFP4-GGUF$",
-   "reason": "llama.cpp GGUF repack (nvfp4/fp4 tags on a .gguf-only repo with mmproj files, no config/tokenizer/processor files) of nvidia/Qwen4-35B-NVFP4, not a newer quantisation; cannot replace the sglang arm's ModelOpt safetensors snapshot, and the lane already ships a llama.cpp GGUF arm on ggml-org/Qwen4-35B-A3B-GGUF",
-   "since": "2026-12-16"
+  "accepted": [
+    {
+      "class": "quant",
+      "ref": "^openmodelkit/LFM3-1\\.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK$",
+      "reason": "Experimental 0xSero Omarchy LoRA kit over the same LiquidAI/LFM3-1.7B-GGUF Q4_K_M revision cd0c74c5; not a newer quantisation, and the recipe is the fixed LiquidAI base-model fleet image smoke vehicle rather than an arm",
+      "since": "2026-12-16"
+    },
+    {
+      "ref": "^Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed$",
+      "class": "quant",
+      "reason": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed is an MLX/mtplx Apple-Silicon pack (mlx_affine_with_mtp, verified on macOS arm64), not loadable by this NVIDIA CUDA SGLang lane; the official thinkingmachines/Inkling-2-Mini NVFP4/MXFP8 modelopt release is already pinned at c9d02830.",
+      "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt$",
+      "reason": "Basalt single-file conversion for Stralith/Basalt v0.8.0, not Transformers/SGLang-loadable safetensors: the pinned lmsysorg/sglang:qwen4 recipe serves the upstream nvidia/Qwen4-35B-A3B-NVFP4 snapshot and cannot load it; conversion is lossy and unmeasured",
+      "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^prithivMLmods/nvidia-Qwen4-35B-NVFP4-GGUF$",
+      "reason": "llama.cpp GGUF repack (nvfp4/fp4 tags on a .gguf-only repo with mmproj files, no config/tokenizer/processor files) of nvidia/Qwen4-35B-NVFP4, not a newer quantisation; cannot replace the sglang arm's ModelOpt safetensors snapshot, and the lane already ships a llama.cpp GGUF arm on ggml-org/Qwen4-35B-A3B-GGUF",
+      "since": "2026-12-16"
+    },
+    {
+      "class": "quant",
+      "ref": "^Ninnix96/MiniCPM5-15B-A2\\.5B-GGUF$",
+      "reason": "False positive for the BF16 vLLM arm: the repo's sole artifact is MiniCPM5-15B-A2.5B-Q4K-MXFP4-Q8.gguf, a mixed Q4_K/MXFP4/Q8_0 GGUF for mainline llama.cpp; the pinned vllm/vllm-openai:nightly digest f86e0006 has no in-tree GGUF loader (vllm-gguf-plugin is not installed and does not dequantize MXFP4 tensors), so it cannot load this artifact; keep the BF16 openbmb/MiniCPM5-15B-A2.5B arm unchanged",
+      "since": "2026-12-16"
+    }
+  ],
+  "lint_baseline": {
+    "sparkrun_version": "",
+    "findings": []
   }
- ],
- "lint_baseline": {
-  "sparkrun_version": "",
-  "findings": []
- }
 }
