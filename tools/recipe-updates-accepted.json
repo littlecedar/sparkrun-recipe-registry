@@ -1,5 +1,12 @@
 {
- "accepted": [],
+ "accepted": [
+  {
+   "class": "quant",
+   "ref": "^openmodelkit/LFM3-1\\.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK$",
+   "reason": "Experimental 0xSero Omarchy LoRA kit over the same LiquidAI/LFM3-1.7B-GGUF Q4_K_M revision cd0c74c5; not a newer quantisation, and the recipe is the fixed LiquidAI base-model fleet image smoke vehicle rather than an arm",
+   "since": "2026-12-16"
+  }
+ ],
  "lint_baseline": {
   "sparkrun_version": "",
   "findings": []
