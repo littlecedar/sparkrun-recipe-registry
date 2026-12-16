@@ -76,6 +76,21 @@ class WorktreeStatusTests(unittest.TestCase):
         finally:
             db.close()
 
+    def test_untracked_only_reports_tracked_clean_and_names_untracked(self) -> None:
+        self._init_repo()
+        (self.root / "scratch").mkdir()
+        (self.root / "scratch" / "note.txt").write_text("keep\n", encoding="utf-8")
+        wt = health.worktree_status(self.root)
+        self.assertTrue(wt["dirty"])
+        self.assertFalse(wt["tracked_dirty"])
+        self.assertEqual(wt["tracked_count"], 0)
+        self.assertEqual(wt["untracked_count"], 1)
+        self.assertIn("scratch/note.txt", wt["untracked_paths"])
+        (self.root / "tracked.txt").write_text("edited\n", encoding="utf-8")
+        wt = health.worktree_status(self.root)
+        self.assertTrue(wt["tracked_dirty"])
+        self.assertEqual(wt["tracked_count"], 1)
+
     def test_non_git_directory_is_unknown_and_banner_silent(self) -> None:
         wt = health.worktree_status(self.root)
         self.assertEqual(wt["state"], "unknown")

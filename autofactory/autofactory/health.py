@@ -62,7 +62,9 @@ def worktree_status(
     """Best-effort read-only description of the serving worktree; never raises.
 
     The daemon runs from this worktree, so a restart loads whatever is on disk:
-    a non-empty ``git status --porcelain`` means half-landed code can go live.
+    tracked modifications mean half-landed code can go live. Untracked files are
+    reported separately (``tracked_dirty``/``untracked_count``) so a scratch
+    directory cannot fence a deploy while tracked edits still refuse one.
     Every git call is bounded so startup cannot hang on a wedged git.
     """
     result: dict[str, Any] = {
@@ -72,6 +74,10 @@ def worktree_status(
         "dirty": False,
         "count": 0,
         "paths": [],
+        "tracked_dirty": False,
+        "tracked_count": 0,
+        "untracked_count": 0,
+        "untracked_paths": [],
         "error": "",
     }
     if repo_dir is None:
@@ -87,7 +93,7 @@ def worktree_status(
             check=False,
         )
         status = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "status", "--porcelain", "--untracked-files=all"],
             cwd=str(repo_dir),
             capture_output=True,
             text=True,
@@ -108,9 +114,17 @@ def worktree_status(
         result["error"] = (status.stderr or "git status failed").strip()[:200]
         return result
     lines = [line for line in status.stdout.splitlines() if line.strip()]
+    tracked = [line for line in lines if not line.startswith("?? ")]
+    untracked = [line for line in lines if line.startswith("?? ")]
     result["dirty"] = bool(lines)
     result["count"] = len(lines)
     result["paths"] = [line[3:] if len(line) > 3 else line for line in lines[:preview]]
+    result["tracked_dirty"] = bool(tracked)
+    result["tracked_count"] = len(tracked)
+    result["untracked_count"] = len(untracked)
+    result["untracked_paths"] = [
+        line[3:] if len(line) > 3 else line for line in untracked[:preview]
+    ]
     result["state"] = "dirty" if lines else "clean"
     return result
 

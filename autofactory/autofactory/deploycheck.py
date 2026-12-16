@@ -7,9 +7,10 @@ One check, six rules:
 2. ``origin`` is the remote's tip, read with ``git ls-remote`` (no fetch).
 3. ``clean`` is the serving worktree state.
 4. Unknown deployed/origin/worktree ⇒ ``unknown``; the fence is untouched.
-5. Dirty worktree or ``deployed != origin`` ⇒ raise the pending marker; outcome
-   ``behind``. Raising the same heads twice is quiet (no second event, the
-   marker's ``detected_at`` is left alone).
+5. Tracked-dirty worktree or ``deployed != origin`` ⇒ raise the pending marker;
+   outcome ``behind``. Untracked files alone are reported, never a refusal.
+   Raising the same heads twice is quiet (no second event, the marker's
+   ``detected_at`` is left alone).
 6. Heads equal, clean, marker pending ⇒ clear it only when the evidence changed
    since the raise (a new process signature, or different heads), and name the
    verdict ``deploy_verified`` or ``target_withdrawn``. Same evidence stays
@@ -136,6 +137,7 @@ def _in_sync(
     fence: DeployFence,
     deployed: str,
     origin: str,
+    note: str = "",
 ) -> HandlerResult:
     short = deployed[:12]
     if not fence.pending:
@@ -143,7 +145,7 @@ def _in_sync(
         # run judged, not read the short head as the present deployment.
         return HandlerResult(
             "in_sync",
-            f"deployed {short} matched origin/{ctx.base_branch} {origin[:12]}",
+            f"deployed {short} matched origin/{ctx.base_branch} {origin[:12]}{note}",
         )
     verdict = _changed_evidence(ctx, fence, deployed, origin)
     if not verdict:
@@ -168,7 +170,7 @@ def _in_sync(
     return HandlerResult(
         "in_sync",
         f"deploy {verdict.replace('_', ' ')}: deployed {short} matched "
-        f"origin/{ctx.base_branch} {origin[:12]}",
+        f"origin/{ctx.base_branch} {origin[:12]}{note}",
     )
 
 
@@ -221,16 +223,23 @@ def _deploy_verdict(ctx: ScheduledContext) -> HandlerResult:
         )
     marker = _marker_path(ctx)
     fence = read_deploy_pending(marker)
-    if state != "clean":
-        count = int((worktree or {}).get("count") or 0)
-        head = str((worktree or {}).get("head") or "unknown")
+    data = worktree or {}
+    tracked_dirty = data.get("tracked_dirty")
+    if tracked_dirty is None:
+        # Legacy dicts (and older fixtures) carry only the combined state.
+        tracked_dirty = state != "clean"
+    untracked = int(data.get("untracked_count") or 0)
+    note = f"; {untracked} untracked file(s) left in place" if untracked else ""
+    if tracked_dirty:
+        count = int(data.get("tracked_count") or data.get("count") or 0)
+        head = str(data.get("head") or "unknown")
         return _raise(
             ctx,
             marker,
             fence,
             deployed,
             origin,
-            f"worktree_dirty: {count} uncommitted file(s) under HEAD {head}",
+            f"worktree_dirty: {count} tracked uncommitted file(s) under HEAD {head}",
         )
     if deployed != origin:
         return _raise(
@@ -240,9 +249,9 @@ def _deploy_verdict(ctx: ScheduledContext) -> HandlerResult:
             deployed,
             origin,
             f"behind: deployed {deployed[:12]} is not "
-            f"origin/{ctx.base_branch} {origin[:12]}",
+            f"origin/{ctx.base_branch} {origin[:12]}{note}",
         )
-    return _in_sync(ctx, marker, fence, deployed, origin)
+    return _in_sync(ctx, marker, fence, deployed, origin, note)
 
 
 HANDLERS = {"deploy-check": run_deploy_check}

@@ -726,6 +726,28 @@ class DeployCheckTests(unittest.TestCase):
         self.assertIn("worktree_dirty", result.detail)
         self.assertTrue(self.marker.exists())
 
+    def test_an_untracked_only_worktree_is_reported_not_worktree_dirty(self) -> None:
+        untracked = {
+            "state": "dirty", "head": "abc1234", "dirty": True, "count": 1,
+            "tracked_dirty": False, "tracked_count": 0, "untracked_count": 1,
+        }
+        result = run_deploy_check(self._ctx(deployed=ORIGIN, worktree=untracked))
+        self.assertEqual(result.outcome, "in_sync")
+        self.assertIn("1 untracked file(s) left in place", result.detail)
+        self.assertFalse(self.marker.exists())
+
+    def test_behind_with_untracked_worktree_raises_behind_not_dirty(self) -> None:
+        untracked = {
+            "state": "dirty", "head": "abc1234", "dirty": True, "count": 1,
+            "tracked_dirty": False, "tracked_count": 0, "untracked_count": 1,
+        }
+        result = run_deploy_check(self._ctx(deployed=DEPLOYED, worktree=untracked))
+        self.assertEqual(result.outcome, "behind")
+        self.assertIn("behind:", result.detail)
+        self.assertNotIn("worktree_dirty", result.detail)
+        self.assertIn("1 untracked file(s) left in place", result.detail)
+        self.assertTrue(self.marker.exists())
+
     def test_an_unreachable_origin_is_unknown_and_changes_nothing(self) -> None:
         self.marker.write_text("sentinel", encoding="utf-8")
         ctx = replace(

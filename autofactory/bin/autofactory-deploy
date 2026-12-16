@@ -23,9 +23,11 @@
 # `origin/main` and raises the pending marker; the daemon refuses new dispatch
 # on it without pausing the scheduler.
 #
-# Dry-run by default; `--apply` performs it.  It never edits the unit files or
-# `config.toml` (their pre-deploy copies are `*.bak-pre-deploy-*`), and it never
-# runs git outside the deployed checkout.
+# Dry-run by default; `--apply` performs it.  Tracked edits refuse the deploy;
+# untracked files are reported and left in place unless the incoming tree tracks
+# the same path, in which case they are moved to `<state_dir>/deploy-untracked/`.
+# It never edits the unit files or `config.toml` (their pre-deploy copies are
+# `*.bak-pre-deploy-*`), and it never runs git outside the deployed checkout.
 #
 # Usage: autofactory-deploy [--apply] [--dry-run] [--no-resume] [--self-check] [--help]
 #
@@ -65,6 +67,10 @@ DRAIN_PRIOR_REASON=""
 # 1 when the pause in force is the deploy's own leftover from an aborted window.
 LEFT_OWN_PAUSE=0
 FENCE=""
+# Untracked files in the served checkout: tolerated, reported, and moved aside
+# (never deleted) only when the incoming tree tracks the same path.
+UNTRACKED_PATHS=()
+UNTRACKED_COLLIDE=()
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'autofactory-deploy: %s\n' "$*" >&2; exit 2; }
@@ -328,6 +334,15 @@ post_restart_audit() {
 
 do_fast_forward() {
   if [ "$SELF" -eq 1 ]; then ACTIONS+=(fast-forward); return 0; fi
+  if [ "${#UNTRACKED_COLLIDE[@]}" -gt 0 ]; then
+    local backup="$STATE_DIR/deploy-untracked/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    for path in "${UNTRACKED_COLLIDE[@]}"; do
+      mkdir -p "$backup/$(dirname "$path")" || return 1
+      mv -- "$DEPLOY_DIR/$path" "$backup/$path" ||
+        { say "FAIL: could not move colliding untracked $path aside"; return 1; }
+      say "untracked: moved $path -> $backup/$path"
+    done
+  fi
   say "apply: fast-forward ${OLD:0:12} -> ${NEW:0:12}"
   git_dep merge --ff-only --quiet "$NEW" || return 1
 }
@@ -438,13 +453,18 @@ PY
 import json, sys, urllib.request
 data = json.load(urllib.request.urlopen(sys.argv[1], timeout=5))
 wt = data.get("worktree") or {}
-print("%s %s" % (wt.get("head", ""), wt.get("state", "")))
+tracked = wt.get("tracked_dirty")
+if tracked is None:
+    tracked = wt.get("state", "") != "clean"
+print("%s %s %s" % (wt.get("head", ""), wt.get("state", ""), "1" if tracked else "0"))
 PY
   ); then
-    state=${head#* }
-    head=${head%% *}
+    tracked_dirty=${head##* }
+    rest=${head% *}
+    state=${rest#* }
+    head=${rest%% *}
     [ -n "$head" ] && [ "${want:0:${#head}}" = "$head" ] || reasons+=("worktree head '${head}' != $want")
-    [ "$state" = clean ] || reasons+=("worktree state $state != clean")
+    [ "$tracked_dirty" = 0 ] || reasons+=("worktree has tracked modifications (state $state)")
   else
     reasons+=("status endpoint ${HEALTH_URL%/health}/status failed")
   fi
@@ -614,10 +634,10 @@ top=$(git_dep rev-parse --show-toplevel 2>/dev/null) || die "not a git worktree:
 branch=$(git_dep symbolic-ref --quiet --short HEAD 2>/dev/null || true)
 [ "$branch" = main ] || die "deployed checkout is not on branch main (got '${branch:-detached}'); item workspaces require it"
 
-dirty=$(git_dep status --porcelain)
+dirty=$(git_dep status --porcelain --untracked-files=no)
 if [ -n "$dirty" ]; then
   printf '%s\n' "$dirty" | sed 's/^/  /' >&2
-  die "deployed checkout is dirty; refusing to deploy over local changes in $DEPLOY_DIR"
+  die "deployed checkout is dirty (tracked changes); refusing to deploy over local changes in $DEPLOY_DIR"
 fi
 
 git_dep fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' ||
@@ -634,6 +654,15 @@ if [ "$OLD" != "$NEW" ] && ! git_dep diff --quiet "$OLD" "$NEW" -- autofactory/u
   LOCK_CHANGED=yes
 fi
 
+while IFS= read -r -d '' path; do
+  UNTRACKED_PATHS+=("$path")
+done < <(git_dep ls-files -z --others --exclude-standard)
+for path in "${UNTRACKED_PATHS[@]}"; do
+  if git_dep cat-file -e "$NEW:$path" 2>/dev/null; then
+    UNTRACKED_COLLIDE+=("$path")
+  fi
+done
+
 LIVE=$(live_runs)
 PRIOR_PAUSED=$(prior_paused)
 
@@ -647,6 +676,13 @@ say "scheduler paused: $PRIOR_PAUSED"
 say "drain bound:    ${DRAIN_BOUND}s"
 say "units:        $UNITS"
 say "ports:        $PORTS"
+if [ "${#UNTRACKED_PATHS[@]}" -gt 0 ]; then
+  say "untracked files: ${#UNTRACKED_PATHS[@]} (left in place unless the fast-forward tracks the same path)"
+fi
+if [ "${#UNTRACKED_COLLIDE[@]}" -gt 0 ]; then
+  say "untracked collisions: ${#UNTRACKED_COLLIDE[@]} (will be moved to $STATE_DIR/deploy-untracked/ before fast-forward)"
+  printf '  %s\n' "${UNTRACKED_COLLIDE[@]}"
+fi
 
 # A pause this deploy left behind when an earlier window aborted (its own actor
 # and drain reason) is the state it found before that attempt, not a person's
@@ -695,7 +731,11 @@ if [ "$OLD" = "$NEW" ]; then
 fi
 
 if [ "$APPLY" -eq 0 ]; then
-  plan="pause, drain $LIVE live stage run(s) to a fence-proven zero (bound ${DRAIN_BOUND}s), fast-forward"
+  plan="pause, drain $LIVE live stage run(s) to a fence-proven zero (bound ${DRAIN_BOUND}s)"
+  if [ "${#UNTRACKED_COLLIDE[@]}" -gt 0 ]; then
+    plan+=", move ${#UNTRACKED_COLLIDE[@]} colliding untracked file(s) to $STATE_DIR/deploy-untracked/"
+  fi
+  plan+=", fast-forward"
   [ "$LOCK_CHANGED" = yes ] && plan+=", uv sync --frozen"
   plan+=", daemon-reload, restart both units, verify, "
   if resume_blocked; then

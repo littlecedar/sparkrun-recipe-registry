@@ -264,6 +264,20 @@ class SchedulerFenceTests(unittest.TestCase):
         self.assertTrue(report.paused)
         merge_pass.assert_not_called()
 
+    def test_a_paused_factory_dispatches_nothing_during_a_deploy_window(self) -> None:
+        (self.pending.parent / DEPLOY_IN_PROGRESS_FILE_NAME).write_text(
+            json.dumps({"pid": 1}), encoding="utf-8"
+        )
+        sched = _scheduler(self.db, self.pending)
+        sched.pause(actor="tui", reason="queue viewer", source="tui")
+        report = sched.tick()
+        self.assertTrue(report.paused)
+        self.assertEqual(report.dispatched, ())
+        self.assertEqual(report.support_dispatched, ())
+        self.assertEqual(self.db.get_item(self.item.id).status, ItemStatus.QUEUED)
+        self.assertTrue(sched.paused)
+        self.assertEqual(sched.pause_identity["actor"], "tui")
+
     def test_malformed_marker_fails_closed_with_the_error_named(self) -> None:
         self.pending.write_text("{broken", encoding="utf-8")
         report = _scheduler(self.db, self.pending).tick()

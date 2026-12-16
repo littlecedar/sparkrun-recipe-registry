@@ -198,6 +198,41 @@ class SelfDeployTests(unittest.TestCase):
         self.assertEqual(result.outcome, "ok")
         self.assertIn(f"started {unit}", result.detail)
 
+    def test_paused_with_a_live_run_still_launches_the_deploy(self) -> None:
+        self._pending()
+        self._live_run()
+        child = _Launcher()
+        result = run_self_deploy(self._ctx(paused=True, child=child))
+
+        self.assertEqual(len(child.calls), 1, "the deploy script owns the drain")
+        self.assertEqual(child.calls[0][0], [str(self.script), "--apply"])
+        self.assertEqual(result.outcome, "ok")
+        self.assertTrue(self.pause["paused"], "the task must never resume a pause itself")
+
+    def test_scheduled_runner_runs_self_deploy_while_paused(self) -> None:
+        from dataclasses import replace as _replace
+
+        db = FactoryDB(str(self.root / "scheduled.db"))
+        db.initialize()
+        self.addCleanup(db.close)
+        self._pending()
+        child = _Launcher()
+        ctx = _replace(self._ctx(paused=True, child=child), db=db)
+        db.ensure_scheduled_task(
+            "self-deploy", "Update while paused", interval_s=300, timeout_s=3600
+        )
+        runner = ScheduledTaskRunner(
+            db, ctx, registry=lambda: {"self-deploy": run_self_deploy}
+        )
+        self.addCleanup(runner.stop)
+        self.assertEqual(runner.pass_due(), ["self-deploy"])
+        deadline = time.time() + 5.0
+        while not child.calls and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(child.calls), 1)
+        self.assertEqual(child.calls[0][0], [str(self.script), "--apply"])
+        self.assertTrue(self.pause["paused"])
+
     def test_pending_and_unpaused_with_a_live_run_launches_the_deploy(self) -> None:
         self._pending()
         self._live_run()

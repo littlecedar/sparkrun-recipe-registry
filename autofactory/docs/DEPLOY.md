@@ -6,8 +6,11 @@
 > scheduler, let in-flight work drain, restart, then resume the state it was in.
 
 The daemon and the logging daemon both start from the pinned checkout, not from the shared
-development tree. That checkout stays clean on `main`, so a deploy is always a fast-forward:
-the factory never sees uncommitted work and never runs half-landed code.
+development tree. That checkout stays on `main` with no tracked edits, so a deploy is always a
+fast-forward and the factory never runs half-landed code. Untracked scratch files are tolerated and
+reported: a non-colliding untracked file stays in place, while an untracked file whose path the
+incoming tree tracks is moved to `<state_dir>/deploy-untracked/<stamp>-<pid>/` before the
+fast-forward, never deleted.
 
 ## The rule
 
@@ -21,7 +24,9 @@ Whenever system code changes are waiting for a restart, the sequence is:
    polls with no running stage run, then a short settle, then one more fence-and-zero check. Any
    stage run that *started after the pause* proves the dispatch fence failed: the command aborts
    before the restart, names that run (id, item, stage, start), and kills nothing.
-3. **Fast-forward** the deployed checkout, syncing the venv when `autofactory/uv.lock` moved.
+3. **Fast-forward** the deployed checkout after moving any untracked file that collides with an
+   incoming tracked path into `<state_dir>/deploy-untracked/`, syncing the venv when
+   `autofactory/uv.lock` moved.
 4. **Restart** both units.
 5. **Verify**, record the deployed head in `<state_dir>/deploy-state.json`, clear any
    `<state_dir>/deploy-pending.json`, then **resume** the scheduler — only when `--no-resume` was
@@ -39,9 +44,10 @@ It prints the deployed commit and `origin/main` with their subjects, how many co
 is, whether the lock moved, the current live stage-run count, whether the scheduler is paused,
 the drain bound, and the plan — for example
 `dry-run: would pause, drain 3 live stage run(s) (bound 2700s), fast-forward, uv sync --frozen,
-daemon-reload, restart both units, verify, resume the scheduler`. It changes nothing and does not
-restart a unit. It exits 2 when the deployed tree is dirty, when it is off `main`, or when it has
-local commits (a fast-forward is impossible).
+daemon-reload, restart both units, verify, resume the scheduler`. Untracked files are counted and
+named; colliding ones are listed with the planned move. It changes nothing and does not restart a
+unit. It exits 2 when the deployed tree has tracked modifications, when it is off `main`, or when it
+has local commits (a fast-forward is impossible).
 
 ## Apply
 
@@ -66,8 +72,9 @@ local commits (a fast-forward is impossible).
 4. `systemctl --user restart` `autofactory-logs.service` and `autofactory.service`.
 5. Audit the fence again: a post-pause run that came back `interrupted` was cut by the stop, so
    the command prints the run and fails with the scheduler paused rather than hiding it.
-6. Verify: `/api/health` returns 200, `/api/status` reports `worktree.state == clean` at the new
-   head, the state database's schema version matches the code's `SCHEMA_VERSION`, ports 8420 and
+6. Verify: `/api/health` returns 200, `/api/status` reports the new head with no tracked
+   modifications (`worktree.tracked_dirty` false; untracked files alone pass), the state
+   database's schema version matches the code's `SCHEMA_VERSION`, ports 8420 and
    8422 listen, and the in-daemon `deploy-check` scheduled task exists, is enabled, and has a
    next run (probed through `/api/scheduled-tasks`, not assumed).
 7. Record the deployed head in `<state_dir>/deploy-state.json`, remove
