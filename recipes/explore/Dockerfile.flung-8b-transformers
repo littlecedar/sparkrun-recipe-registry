@@ -31,12 +31,12 @@
 #   (arm64 child; the same carrier the lane's two other reference arms pin)
 #
 # Published 2026-12-08; the recipe pins it by manifest digest:
-#   ghcr.io/littlecedar/dgx-spark-transformers-flung:5.13.0-flung8b
+#   ghcr.io/littlecedar/littlecedar-transformers:5.13.0-flung8b
 #   @sha256:db83bc7da1c2f2fe4da6cfe21f0231905f5eb6a7c9ca14b6021f8ed1dc3dc6fa
 # Rebuild and republish (arm64 node, e.g. a Spark):
 #   docker build -f recipes/explore/Dockerfile.flung-8b-transformers \
-#     -t ghcr.io/littlecedar/dgx-spark-transformers-flung:5.13.0-flung8b .
-#   docker push ghcr.io/littlecedar/dgx-spark-transformers-flung:5.13.0-flung8b
+#     -t ghcr.io/littlecedar/littlecedar-transformers:5.13.0-flung8b .
+#   docker push ghcr.io/littlecedar/littlecedar-transformers:5.13.0-flung8b
 # Then re-pin `container:` in
 # `recipes/explore/flung-8b-bf16-language-flow-transformers.yaml`.
 FROM vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
