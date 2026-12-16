@@ -273,7 +273,8 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         self._item("Gamma queued")
         self._item("Delta parked", status=ItemStatus.PARKED)
         self.db.create_item(
-            kind=ItemKind.MODEL, title="Epsilon discovery", track=Track.DISCOVERY
+            kind=ItemKind.MODEL, title="Epsilon discovery", track=Track.DISCOVERY,
+            source="discovery",
         )
         self.db.create_item(
             kind=ItemKind.MODEL, title="Zeta done", stage=Stage.DONE, status=ItemStatus.DONE
