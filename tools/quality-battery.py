@@ -187,12 +187,15 @@ def _open(req: urllib.request.Request, timeout: int):
 
 
 def chat(base: str, model: str, prompt: str, max_tokens: int = 384,
-         thinking: str | None = None, api_key: str | None = None) -> tuple[str, dict]:
+         thinking: str | None = None, api_key: str | None = None,
+         reasoning_effort: str | None = None) -> tuple[str, dict]:
     body = {"model": model, "messages": [{"role": "user", "content": prompt}],
             "temperature": 0, "max_tokens": max_tokens}
     # Unset keeps the served template default byte-identical for every lane.
     if thinking is not None:
         body["chat_template_kwargs"] = {"enable_thinking": thinking == "on"}
+    if reasoning_effort is not None:
+        body["reasoning_effort"] = reasoning_effort
     req = urllib.request.Request(_root(base) + "/v1/chat/completions",
                                  data=json.dumps(body).encode(),
                                  headers=_headers(api_key))
@@ -238,14 +241,14 @@ def outcome(ok: bool, reply: str, meta: dict) -> str:
 
 
 def run_tier(name, tasks, base, model, repeat, max_tokens=384, thinking=None,
-             api_key=None):
+             api_key=None, reasoning_effort=None):
     per_task: dict[str, list[bool]] = {}
     replies: dict[str, list[str]] = {}
     outcomes: dict[str, list[dict]] = {}
     for rep in range(repeat):
         for task in tasks:
-            # A sixth tuple element pins this case's own budget or thinking
-            # mode, so one reasoning-heavy prompt need not raise the whole tier.
+            # A sixth tuple element pins this case's own budget, thinking or
+            # effort mode, so one reasoning-heavy prompt need not raise the tier.
             tid, cat, prompt, kind, expect, *opts = task
             case = opts[0] if opts else {}
             if prompt is None:
@@ -253,7 +256,8 @@ def run_tier(name, tasks, base, model, repeat, max_tokens=384, thinking=None,
             try:
                 reply, meta = chat(base, model, prompt,
                                    case.get("max_tokens", max_tokens),
-                                   case.get("thinking", thinking), api_key)
+                                   case.get("thinking", thinking), api_key,
+                                   case.get("reasoning_effort", reasoning_effort))
                 ok = score(kind, expect, reply)
             except CredentialRejected:
                 # A rejected key is not a zero score; stop rather than print one.
@@ -264,7 +268,8 @@ def run_tier(name, tasks, base, model, repeat, max_tokens=384, thinking=None,
             per_task.setdefault(tid, []).append(ok)
             replies.setdefault(tid, []).append(reply.strip()[:500])
             outcomes.setdefault(tid, []).append(
-                {"outcome": kind_of, "finish_reason": meta.get("finish_reason")})
+                {"outcome": kind_of, "finish_reason": meta.get("finish_reason"),
+                 "reasoning_chars": meta.get("reasoning_chars", 0)})
             print(f"[{name}] rep{rep} [{kind_of.upper()}] {tid:14s} ({cat:6s}) "
                   f"{reply.strip().replace(chr(10), ' ')[:80]!r}")
     stable_pass = sum(1 for v in per_task.values() if all(v))
@@ -298,6 +303,9 @@ def main() -> int:
     # Reasoning toggle for templates that key on `enable_thinking`; unset sends
     # no chat_template_kwargs at all, so other lanes' request bytes are unchanged.
     ap.add_argument("--thinking", default=None, choices=["on", "off"])
+    ap.add_argument("--reasoning-effort", default=None,
+                    help="top-level reasoning_effort (e.g. max, high, or 1-100); "
+                         "a server such as dsfront turns thinking on when it is set")
     # The key never enters argv: name the env var, never the value.
     ap.add_argument("--api-key-env", default=None,
                     help="env var holding the bearer key; unset sends no auth header")
@@ -322,15 +330,17 @@ def main() -> int:
                 model = json.load(r)["data"][0]["id"]
         print(f"model: {model}\nbase:  {args.base_url}\ntier: {args.tier} "
               f"repeats: {args.repeat} max_tokens: {args.max_tokens} "
-              f"thinking: {args.thinking or 'served-default'}\n")
+              f"thinking: {args.thinking or 'served-default'} "
+              f"reasoning_effort: {args.reasoning_effort or 'served-default'}\n")
 
         names = ["easy", "hard"] if args.tier == "both" else [args.tier]
         out = {"model": model, "base_url": args.base_url, "thinking": args.thinking,
+               "reasoning_effort": args.reasoning_effort,
                "max_tokens": args.max_tokens, "tiers": {}}
         for n in names:
             out["tiers"][n] = run_tier(n, TIERS[n], args.base_url, model,
                                        args.repeat, args.max_tokens, args.thinking,
-                                       api_key)
+                                       api_key, args.reasoning_effort)
             print()
     except CredentialRejected as e:
         print(f"error: {e}; no score recorded", file=sys.stderr)

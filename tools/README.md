@@ -37,6 +37,7 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `vl-arm-probe.py` | vision arms served by llama-server (`recipes/liquidai/zz-liquidai-lfm3-vl-2b-llamacpp.yaml` and the omni arm are its first users) | measures what an image costs rather than whether the answer is right: the same prompt with and without a picture gives the image's token delta, the engine's own `timings` give image-vs-text prefill and decode, `/props` gives `n_ctx` headroom, and an optional `--serve-log` parses llama.cpp's `model size`/`KV self size`/`model buffer size` for the footprint cell (absent log → `not_provided`, never an estimate); acceptance is a non-blank reply, which a model that ignored the image also passes — stated in the tool and in the lane; fixture from `tools/synthetic_png.py`; `--selftest` covers the token delta, the ratio arithmetic, blank reply, image rejection and a dead endpoint; default `--max-tokens` 512 and a reply whose `content` is empty while `reasoning_content` is not is reported as an **instrument warning** (budget used, reasoning length, finish reason), not a failed arm — the first VL boot lost its answer to a 64-token budget and the probe blamed a healthy serve; empty content with empty reasoning still fails; no `tests/` guard |
 | `decision-ladder.py` | `recipes/decision/` arms (the concurrent ladder; `/v1/systemone` plus JEV's `/v1/completions`) | replays the vendored Typed Decisions split at c 1/2/5/10; reports **req/s** and decisions/s, never t/s; a failed cell exits 1; guarded by `tests/test_decision_ladder.py` |
 | `bfcl-eval.py` | `recipes/explore/` tool-calling models (BFCL v3) | port of BFCL's official AST checker; guarded by `tests/test_bfcl_eval.py` |
+| `polarity-gate.py` | the Aneda polarity gate in chat and thinking modes | classification, thinking/effort flags, CJK audit and full failure replies; guarded by `tests/test_polarity_gate.py` |
 | `agentic-battery.py` | the ds4 engine comparison (any agentic serve) | thirteen multi-step read/patch/verify tasks in two tiers (8 easy, 5 hard: four-module helper extraction with an import-cycle check, a shell-visible rounding bug, an edge-case table, a socket-stub client, a golden-output regression), seeded into `.scratch/agentic/` and graded offline by hidden `unittest`/string/AST/socket/subprocess checks and never a judge; three minimal tools and non-streaming requests, so SGLang's complete `tool_calls` and picom's assembled streamed deltas read as one shape; `--tier`, per-task `wall_s`/tokens/turns/tool-calls, resumable `summary.json`, and a `--selftest` that proves every task red unsolved and green under its reference patch; guarded by `tests/test_agentic_battery.py` |
 | `eval-suite.py` | every lane's standard evaluation pass (the SOP) | drives `quality-battery.py`, `needle-haystack.py`, `bfcl-eval.py` and the ds4 hard tier against one live endpoint, then the horizon probe; `--selftest` |
 | `agentic-horizon-probe.py` | long-horizon agentic arms (ornith lane; any agentic serve) | writes `<out>.jsonl` + `<out>.jsonl.summary.json`; `--selftest` |
@@ -818,7 +819,9 @@ receipts up to 2026-10-21).
 **Mode is part of the number:** `--thinking on|off` sends
 `chat_template_kwargs {"enable_thinking": bool}`, and **unset sends no kwargs at all**, so every
 lane measured before 2026-10-22 sent the identical request bytes and its receipts stay comparable.
-Say which mode a score came from: on `Spark-X2.6-4B` the same battery scores **37/37 thinking-on and
+`--reasoning-effort VALUE` (e.g. `max`, `high`, or `1-100`) adds the top-level `reasoning_effort`
+field; a dsfront server turns thinking on when it is set. A per-case `reasoning_effort` pins that
+case. Say which mode a score came from: on `Spark-X2.6-4B` the same battery scores **37/37 thinking-on and
 30/37 stable thinking-off** (decode rate is not the only thing a caller gives up).
 
 Measured on `deepseek-v4.1-flash-exl3-tp4-vllm` (2026-09-24): easy 19/19, hard
@@ -829,6 +832,15 @@ comparator was run). Full write-up: `attic/ds4/AGENTS.md` §7.6.
 
 Live consumer: `recipes/ds4/benchmarks/run_benchmarks.py` imports this file verbatim for the
 house tier of the deepseek vs deepseek-turbo gateway comparison (`recipes/ds4/benchmarks/README.md`).
+
+## polarity-gate.py
+
+The Aneda polarity gate reads a JSONL prompt set (`id`, `prompt`, optional `params`) and writes
+`polarity.json` with verdicts (`answered`/`refused`/`error`, same refusal rule as the ratchet gate),
+the full content and reasoning channel for every prompt, `finish_reason`, and CJK character counts.
+`--thinking on|off`, `--reasoning-effort` and `--max-tokens` make the request shape explicit (the
+old scratch gate hard-coded the 128-token default and discarded reply text); `--c2` adds the
+two-worker second pass. Guarded by `tests/test_polarity_gate.py`.
 
 ## build-dsv41-engram.py
 
@@ -1590,6 +1602,12 @@ mis-scores it.
 
 A score is not proof of quality: it is one instrument on one endpoint, and a reasoning-capable
 server is not bitwise-stable across batch composition even at `temperature` 0.
+
+**Request mode:** `--thinking on|off` sends `chat_template_kwargs
+{"enable_thinking": bool}`; `--reasoning-effort VALUE` sends the top-level
+`reasoning_effort` field; both unset leave the request body unchanged. The
+artifact records both fields and each record's `reasoning_chars`, and a
+thinking arm needs a larger `--max-tokens` (the default stays 512).
 
 ## cache-audit.py
 

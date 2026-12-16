@@ -485,6 +485,7 @@ repository root unless the docstring says otherwise.
 | `tools/mem-floor-probe.py` | mem-floor-probe.py — record a boot's per-rank memory floor as a machine-readable cell. |
 | `tools/needle-haystack.py` | Needle-in-a-haystack test for the *token context window* of a Sparkrun recipe. |
 | `tools/omni-audio-probe.py` | Audio-input probe for an omni decision arm served at ``/v1/systemone``. |
+| `tools/polarity-gate.py` | Polarity gate with thinking/effort controls and full failure replies. |
 | `tools/pooling-bench.py` | Root-path wrapper for the pooling instrument. |
 | `tools/push-gate.py` | The pre-push gate: the checks that made six pushes land on an already-red gate. |
 | `tools/py-runtime-bench.py` | py-runtime-bench.py — how much of a serving loop is the interpreter? |

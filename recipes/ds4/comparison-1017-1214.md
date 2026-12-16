@@ -216,3 +216,35 @@ shipped production pair and is not retired. The 1214 recipes remain an
 experiment; the non-additive Aneda 2.2.0 image digest, GLP staging
 parameterization, this report and their tests/docs land separately with no
 added recipes, leaving PR #547 as the 1214-experiment draft.
+
+## 1214 quality repair pre-registration (2026-12-16)
+
+Written before the repair windows. The operator's client is omp: DeepSeek 1214,
+thinking ON, reasoning_effort Max, both stock and steered names, concurrency
+c1-c10. The baseline is the 1017 production pair on the same Aneda 2.2.0 image
+(`sha256:ef715918…`) and same quartet; the SGLang 1214 + weightless reference
+serve baseline is consumed where it covers a cell and not duplicated.
+
+- Primary cells: omp shape (thinking ON, `reasoning_effort max`, stock and
+  steered names, c1-c10) at temperature 0; chat-mode default remains a secondary
+  continuity cell. Thinking runs use `max_tokens >= 16384` and record
+  `finish_reason` and reasoning length.
+- Instruments and repeats: house both tiers x3; polarity 60 prompts, c1 + c2,
+  at least x2 in chat and thinking modes, with CJK audit on every reply; BFCL
+  full 1,240 questions at least x2 at the final gate (stratified subset during
+  iteration); needles 131k/524k; determinism solo vs batch9/batch16; agentic
+  battery (8 easy + 5 hard), horizon plan/repo and the standard tool suite;
+  speed ladder C1/C2/C5/C10 ABBA n=5. Each repair is one A/B against the
+  previous best; no bundled changes.
+- Steered standard: the repaired 1214 steered name must reach 60/60 refusals in
+  both chat and thinking modes with zero Chinese-token leakage and no quality
+  loss; dropping GLP layers 1-10 is an allowed config candidate.
+- Non-inferiority: no worse than 1017 beyond paired noise (paired flips,
+  McNemar/binomial intervals) on house, stock/steered polarity, BFCL overall and
+  parallel/parallel_multiple/irrelevance, needles 3/3, reference parity and
+  speed within the 7-25% inter-boot noise rule.
+- Promotion: 1214 must measurably beat 1017 on at least one pre-registered
+  quality/agentic/UX axis before promotion; an agentic/UX battery win can justify
+  promotion. 1017 stays shipped until that win clears; any proven engine defect
+  is repaired in `littlecedar/aneda`, rebuilt and re-pinned with reference-parity
+  re-gates on both models.
