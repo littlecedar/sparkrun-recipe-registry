@@ -16,7 +16,7 @@ from unittest import mock
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult
 from autofactory.models import ItemKind, ItemStatus, Stage
-from autofactory.pipeline.perf import run_perf_stage
+from autofactory.pipeline.perf import infer_lane_kind, run_perf_stage
 from autofactory.ssh import SSHResult
 from tests.support import FakeSSHTransport, make_test_fleet_config
 
@@ -143,6 +143,18 @@ class PerfStorageGateTests(unittest.TestCase):
         self.assertNotEqual(res.exec_status, "storage_refused")
         self.assertEqual(len(self.executor.requests), 1)
         self.lease_manager.acquire_for_shape.assert_called_once()
+
+
+class LaneKindTests(unittest.TestCase):
+    def test_liquidai_d1_arms_use_the_decision_ladder(self) -> None:
+        for name in ("liquidai-d1-2b-q8-systemone-llamacpp.yaml",
+                     "zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    infer_lane_kind("liquidai", f"recipes/liquidai/{name}"), "decision")
+        self.assertEqual(
+            infer_lane_kind("liquidai", "recipes/liquidai/liquidai-lfm3-1.7b-q4km-llamacpp.yaml"),
+            "chat")
 
 
 if __name__ == "__main__":

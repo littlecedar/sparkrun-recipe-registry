@@ -11,7 +11,7 @@
    },
    "decision": {
     "attic": 0,
-    "shipped": 14
+    "shipped": 12
    },
    "ds4": {
     "attic": 25,
@@ -19,7 +19,7 @@
    },
    "explore": {
     "attic": 32,
-    "shipped": 31
+    "shipped": 30
    },
    "glm": {
     "attic": 4,
@@ -43,7 +43,7 @@
    },
    "liquidai": {
     "attic": 0,
-    "shipped": 5
+    "shipped": 8
    },
    "media": {
     "attic": 1,
@@ -131,7 +131,7 @@
     "llama-cpp"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/decision/liquidai-d1-2b-q8-systemone-llamacpp.yaml",
+   "shipped_path": "recipes/liquidai/liquidai-d1-2b-q8-systemone-llamacpp.yaml",
    "sizes": [
     "1.9B"
    ]
@@ -146,7 +146,7 @@
     "llama-cpp"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/decision/zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml",
+   "shipped_path": "recipes/liquidai/zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml",
    "sizes": [
     "2B"
    ]
@@ -970,7 +970,7 @@
     "llama-cpp"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/explore/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml",
+   "shipped_path": "recipes/liquidai/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml",
    "sizes": [
     "1.7B"
    ]
@@ -2402,33 +2402,6 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "d1-0",
-   "kv_dtype": "fp16",
-   "lane": "decision",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 0,
-   "model": "LiquidAI/d1-2B-GGUF:Q8_0",
-   "model_dtype": "q8_0",
-   "model_params": "1.9B",
-   "model_revision": "4a181094d1b6addfaa3a0956f78e7ab2aa406a0c",
-   "path": "recipes/decision/liquidai-d1-2b-q8-systemone-llamacpp.yaml",
-   "quant": "q8_0",
-   "runtime": "llama-cpp",
-   "served": "LiquidAI/d1-2B-Q8_0",
-   "status": "shipped",
-   "tags": [
-    "decision",
-    "smol",
-    "classifier",
-    "license"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "ghcr.io/vllm-project/semantic-router/vllm-sr@sha256:2c30eeb36dca047929930770d276042584e3618fd62f67923403387e0dc2e9a1",
    "draft_model": "",
    "eval_only": false,
@@ -2558,33 +2531,6 @@
     "decision",
     "smol",
     "classifier"
-   ]
-  },
-  {
-   "base_model": "https://huggingface.co/LiquidAI/LFM3-Omni-2B",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "d1-omni-0",
-   "kv_dtype": "fp16",
-   "lane": "decision",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 0,
-   "model": "LiquidAI/d1-Omni-2B-GGUF:Q8_0",
-   "model_dtype": "q8_0",
-   "model_params": "2B",
-   "model_revision": "36707287af55fc9ab03e34bda6a6cc82075499b1",
-   "path": "recipes/decision/zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml",
-   "quant": "q8_0",
-   "runtime": "llama-cpp",
-   "served": "LiquidAI/d1-Omni-2B-Q8_0",
-   "status": "shipped",
-   "tags": [
-    "decision",
-    "smol",
-    "audio",
-    "license"
    ]
   },
   {
@@ -3404,32 +3350,6 @@
    ]
   },
   {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lfm3-omarchy-lora-k-m-omk-k-m",
-   "kv_dtype": "fp16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK:Q4_K_M",
-   "model_dtype": "q4_k_m",
-   "model_params": "1.7B",
-   "model_revision": "081e348961b8e3b8e018d70fff101da909835477",
-   "path": "recipes/explore/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml",
-   "quant": "q4_k_m",
-   "runtime": "llama-cpp",
-   "served": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "smol",
-    "smoke"
-   ]
-  },
-  {
    "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
    "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
@@ -4207,6 +4127,33 @@
    "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
+   "family": "d1-0",
+   "kv_dtype": "fp16",
+   "lane": "liquidai",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 0,
+   "model": "LiquidAI/d1-2B-GGUF:Q8_0",
+   "model_dtype": "q8_0",
+   "model_params": "1.9B",
+   "model_revision": "4a181094d1b6addfaa3a0956f78e7ab2aa406a0c",
+   "path": "recipes/liquidai/liquidai-d1-2b-q8-systemone-llamacpp.yaml",
+   "quant": "q8_0",
+   "runtime": "llama-cpp",
+   "served": "LiquidAI/d1-2B-Q8_0",
+   "status": "shipped",
+   "tags": [
+    "decision",
+    "smol",
+    "classifier",
+    "license"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "draft_model": "",
+   "eval_only": false,
    "family": "lfm3-k-m",
    "kv_dtype": "fp16",
    "lane": "liquidai",
@@ -4225,6 +4172,59 @@
    "tags": [
     "official",
     "smol",
+    "license"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lfm3-omarchy-lora-k-m-omk-k-m",
+   "kv_dtype": "fp16",
+   "lane": "liquidai",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK:Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "1.7B",
+   "model_revision": "081e348961b8e3b8e018d70fff101da909835477",
+   "path": "recipes/liquidai/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "smol",
+    "smoke"
+   ]
+  },
+  {
+   "base_model": "https://huggingface.co/LiquidAI/LFM3-Omni-2B",
+   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "d1-omni-0",
+   "kv_dtype": "fp16",
+   "lane": "liquidai",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 0,
+   "model": "LiquidAI/d1-Omni-2B-GGUF:Q8_0",
+   "model_dtype": "q8_0",
+   "model_params": "2B",
+   "model_revision": "36707287af55fc9ab03e34bda6a6cc82075499b1",
+   "path": "recipes/liquidai/zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml",
+   "quant": "q8_0",
+   "runtime": "llama-cpp",
+   "served": "LiquidAI/d1-Omni-2B-Q8_0",
+   "status": "shipped",
+   "tags": [
+    "decision",
+    "smol",
+    "audio",
     "license"
    ]
   },
@@ -8713,6 +8713,6 @@
    "tags": []
   }
  ],
- "source_commit": "d28b44e126b68cd5982b86f74c32076e9f9dd440",
+ "source_commit": "5e55d89098ea9e8b52eec52e8be3d759bb7803dc",
  "version": 1
 }

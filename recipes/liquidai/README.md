@@ -29,10 +29,10 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 |`LiquidAI/d1-2B`|1918.2M|`lfm3_vl`|image-text-to-text, `AutoModel` — system-one decision|`d1-2B-GGUF`|
 
 `d1-*` are **not chat models**: they are `AutoModel` system-one scorers (tags `decision`,
-`calibration`, `feature-extraction`) fine-tuned from `LFM3-VL-2B` / `LFM3-Omni-2B`. They belong to
-this lane by family and to the **decision lane** by instrument — measure them with the decision
-lane's prefill-only ladder (`tools/jev-decision-bench.py`, `recipes/decision/README.md`), not with
-`llama-benchy`, which will find no chat completion to drive.
+`calibration`, `feature-extraction`) fine-tuned from `LFM3-VL-2B` / `LFM3-Omni-2B`. They live in
+this lane with the rest of the family, but the decision lane's instrument measures them — the
+prefill-only ladder (`tools/decision-ladder.py`), never `llama-benchy`, which will find no chat
+completion to drive.
 
 ## Architecture, from `LFM3-1.7B/config.json` (read 2026-11-02)
 
@@ -145,12 +145,17 @@ tokens at 133.65 t/s). Receipt
 `~/benchmarks/tp12-20261107/liquidai-lfm3-1.7b-q4km-llamacpp/`, campaign journal in the campaign
 root.
 
-**The family's decision members live in the decision lane.** `d1-2B` ships as
-[`recipes/decision/liquidai-d1-2b-q8-systemone-llamacpp.yaml`](../decision/liquidai-d1-2b-q8-systemone-llamacpp.yaml)
-because its instrument does — a prefill-only `/v1/systemone` scorer measured by
-`tools/decision-ladder.py`, never `llama-benchy`. It is a `lfm3_vl` fine-tune of `LFM3-VL-2B`, so
-it also needs the `lfm3vl` projector, which the same pinned llama.cpp build carries; a d1 arm
-alone covers the endpoint and head-semantics question that `d1-Omni-2B` then extends with audio.
+**The family's decision members live in this lane too.** `d1-2B` ships as
+[`liquidai-d1-2b-q8-systemone-llamacpp.yaml`](liquidai-d1-2b-q8-systemone-llamacpp.yaml) — a
+prefill-only `/v1/systemone` scorer measured by `tools/decision-ladder.py`, never `llama-benchy`
+(§[liquidai-d1-2b-q8-systemone-llamacpp](#liquidai-d1-2b-q8-systemone-llamacpp)). It is a `lfm3_vl`
+fine-tune of `LFM3-VL-2B`, so it also needs the `lfm3vl` projector, which the same pinned llama.cpp
+build carries; a d1 arm alone covers the endpoint and head-semantics question that `d1-Omni-2B`
+then extends with audio (§[zz-liquidai-d1-omni-2b-q8-systemone-llamacpp](#zz-liquidai-d1-omni-2b-q8-systemone-llamacpp)).
+
+**The fleet-smoke vehicle** is [`zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml`](zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml):
+a cheap boot check for every `dgx-spark-llama-cpp` rebuild over the Omarchy LoRA kit, not a lane
+arm. Its 2026-12-13 digest re-resolution is recorded in the footnotes below.
 
 **Engine routes (2026-11-07 survey).** llama.cpp is the only LFM3-capable *pinned* engine this
 registry holds: the `upstream-b80ec40` image carries `LLM_ARCH_LFM3` and covers the whole
@@ -501,6 +506,171 @@ about 9.5 s with `HTTPS is not supported` rather than downloading. Prefilled bef
 and was reconciled (`.35`, one container at a time). Same rule as every pool-mounted arm: prefill
 first, then launch.
 
+## liquidai-d1-2b-q8-systemone-llamacpp
+
+| field | value |
+|---|---|
+| repo id | `LiquidAI/d1-2B-GGUF` — `d1-2B-Q8_0.gguf`, 1,846,240,576 B, pinned `4a181094…`; projector `mmproj-d1-2B-Q8_0.gguf`, 203,031,584 B (`clip.vision.projector_type = lfm3vl`) |
+| recipe | [`liquidai-d1-2b-q8-systemone-llamacpp.yaml`](liquidai-d1-2b-q8-systemone-llamacpp.yaml) — llama.cpp, TP=1, one node, port 8020 |
+| image | `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333…` — llama.cpp `b80ec40` (2026-12-08 CUDA 13.5.0 rebuild). Upstream documents d1 from **b11960 / v0.8.0** on; this ref also carries the lfm3-d1 decision path itself (`tools/server/server-decision.cpp`, `is_lfm3_d1`) and the `lfm3vl` projector (both checked at `6023692`, the build this arm measured on) |
+| accuracy | `—` — **no accuracy instrument matches this arm.** `tool-eval-bench --decision-bench-only` replays the Typed Decisions/JEV case set, while d1 answers only the vendor's `noul`/`choice`/`score` contract, so a score from it would measure the instrument. The recipe declares `metadata.decision_accuracy: none` and `tools/run-arm.sh` records `accuracy_status: n/a` with that reason instead of running it |
+| API | `/v1/systemone` — choice / score / noul over a text or JSON state, pictures and video; one forward pass per case, calibrated probabilities, **no generated tokens**, no chat surface |
+| status | **MEASURED 2026-11-07** (`.30`, campaign driver, rc=0, 69 s) — ladder cells and the `/v1/systemone` semantic gate below; accuracy stays `—` because the declaration held, not because a run failed |
+
+**Measurement (2026-11-07).** First boot on `.30` through the campaign driver, rc=0 in 69 s.
+Receipt `~/benchmarks/d1-20261107/receipts/liquidai-d1-2b-q8-systemone-llamacpp.json`, window
+`~/benchmarks/tp12-20261107/liquidai-d1-2b-q8-systemone-llamacpp/`, probe
+`~/benchmarks/d1-20261107/systemone-probe.json`.
+
+| cell | requests / decisions | req/s | decisions/s | ttft p50 / p95 |
+|---|---|---:|---:|---:|
+|c1|100/100 · 500/500|**9.204**|46.02|107.3 / 111.0 ms|
+|c2|100/100 · 500/500|9.609|48.05|208.2 / 212.0 ms|
+|c5|100/100 · 500/500|9.641|48.20|518.4 / 525.5 ms|
+|c10|100/100 · 500/500|9.641|48.20|1036.9 / 1047.3 ms|
+
+Throughput is flat from c2 while ttft scales ~linearly with offered concurrency: **one slot
+queues, it does not batch** — the shape the lane predicts for every decision arm, and here it is
+the `no_batching = is_lfm3_d1()` line doing it. Every rung returned every decision (500/500), so a
+cell is a measurement and not a survivor rate.
+
+**The semantic gate passed on the vendor's own body.** `POST /v1/systemone` with
+`{"state": <first JEV-split case>, "questions": …, "model": "LiquidAI/d1-2B-Q8_0"}` answered
+**HTTP 200 in 0.179 s** with top keys `model` / `answers` / `usage` and **five typed answers**:
+`action` choice `continue` 0.9037, `needs_review` noul 0.0201, `outcome` choice `success` 0.8518,
+`risk` score 1.0 confidence 0.585, `urgency` score 1.0 confidence 0.635. No schema error, no
+generated tokens.
+
+**The declared accuracy gap held in the receipt, not just in the recipe.** `house.yaml` carries
+`accuracy_status: n/a — …`, `teb-decision.log` carries the reason, and no numeric score appears
+anywhere in the window — which is the point: an arm with no matching instrument says so instead of
+borrowing one.
+
+**The semantic contract the first boot had to confirm** (read from the vendor card and llama.cpp
+source, not from a run here):
+
+- Body is the vendor's own `{"state": <text or null>, "questions": {"<id>": {"type":
+  "noul"|"choice"|"score", "instructions": "...", "criteria": {...} or [...]}}}`, with
+  `images` / `files` data-URIs beside `state` when a case carries media; `state` may be `null`
+  when the media is the whole state. That envelope is exactly what `tools/decision-ladder.py
+  --api systemone` forwards, which is why the ladder can address this arm. What is narrower is
+  the question contract: `noul` / `choice` / `score` only — the card lists multiple choice,
+  extraction, estimates and boxes as unsupported, and the Typed Decisions case set exercises
+  the wider one.
+- A 200 body is an `answers` map keyed by question id. `tools/decision-ladder.py --api systemone`
+  counts `body["answers"]` against `len(questions)` per request and prints a cell FAILED when they
+  disagree, so a wrong response shape reads as a failed cell rather than as a rate.
+- The head is a **typed decision, not logits over the vocabulary**: llama.cpp reads it from the
+  GGUF's own decision metadata, renders the model's own `systemone` template, and answers in one
+  forward pass. The pinned file carries `lfm3.decision.type = lfm3-d1` — the key that selects the
+  `is_lfm3_d1()` path in `server-decision.cpp` — plus a calibration temperature per question type
+  (`lfm3.decision.temperature.{noul,choice,score}`, all `1.3373984` in this export). It serves one slot and sets `no_batching = is_lfm3_d1()` — the
+  short convs hold no per-sequence state to separate a batch — so offered concurrency queues.
+- `-b 8192 -ub 8192` is a **correctness** knob: one question is read in a single prefill batch, and
+  a picture may take up to half of `-ub` (4096 tokens). A state that overflows the batch is
+  truncated, not queued.
+- The recipe declares `mmproj:` rather than a literal `--mmproj`, because sparkrun resolves the
+  projector beside the staged GGUF and injects the flag (`runtimes/llama_cpp.py`
+  `_inject_mmproj`). A text-only case does not need it; an image or video case does.
+
+Lane instruments, and the one that does not apply:
+
+```bash
+# cells: the lane's own concurrent ladder, the vendor's schema, one case per request
+python3 tools/decision-ladder.py --api systemone --base-url http://<node>:8020 \
+  --model LiquidAI/d1-2B-Q8_0 --cases <vendored test split>.jsonl \
+  --concurrency 1,2,5,10 --runs 5 --json ladder.json
+# vendor smoke, straight from the card: three question types over one text state
+curl http://<node>:8020/v1/systemone -H 'Content-Type: application/json' -d '{
+  "state": "I was charged twice this month, please refund one of them.",
+  "questions": {
+    "refund": {"type": "noul", "instructions": "Is the customer asking for a refund?"},
+    "team": {"type": "choice", "instructions": "Which team should handle this?",
+             "criteria": {"billing": "Charges, refunds, invoices",
+                          "technical": "App or site faults"}},
+    "urgency": {"type": "score", "instructions": "How urgent is this?",
+                "criteria": ["Can wait", "Today", "Blocking customer now"]}}}'
+```
+
+`uvx tool-eval-bench@2.8.0 --decision-bench-only` is **not** one of them: it speaks
+`/v1/systemone` but replays the Typed Decisions/JEV case shape, so it would score the instrument's
+incompatibility. Until an instrument that speaks d1's body exists, this arm carries cells and no
+accuracy number — an honest gap, marked as one in the receipt.
+
+## zz-liquidai-d1-omni-2b-q8-systemone-llamacpp
+
+| field | value |
+|---|---|
+| repo id | `LiquidAI/d1-Omni-2B-GGUF` — `d1-Omni-2B-Q8_0.gguf`, 1.846 GB, pinned `36707287…`; projector `mmproj-d1-Omni-2B-Q8_0.gguf`, 0.33 GB |
+| recipe | [`zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml`](zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml) — llama.cpp, TP=1, one node, port 8020 |
+| image | `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333…` — the same build the d1 text arm runs |
+| arch | **verified before authoring, and it is not what the name suggests:** the GGUF's `general.architecture` reads `lfm3` (not `lfm3_omni`), with `lfm3.decision.type = lfm3-d1-omni`; the image's `llama-server` carries `lfm3-d1-omni`, `input_audio`, `lfm3a`, `lfm3vl` and `systemone` in its strings, so upstream's decision endpoint and the LFM3 audio encoder are both in this ref |
+| accuracy | `—` — same declaration as the text arm (`metadata.decision_accuracy: none`): the house battery speaks chat, the JEV case set speaks another schema, and `run-arm.sh` records `accuracy_status: n/a` rather than a score over the wrong instrument |
+| API | `/v1/systemone` — typed decisions over a **text, JSON, image, video or spoken** state; the audio path is the surface this arm exists to probe |
+| status | **booted 2026-11-07 (`.35`, task `sparkrun_484956f99d685e0f_38adfbf5198a`)** — text path measured below, audio path **not reachable on this build**; keeps `zz-` |
+
+**Measurement (2026-11-07, `.35`, task `sparkrun_484956f99d685e0f_38adfbf5198a`).** The typed path
+behaves like its text sibling, slightly under it:
+
+| cell | req/s | decisions/s | ttft p50 |
+|---|---:|---:|---:|
+|c1|8.868|44.34|112.8 ms|
+|c2|9.316|46.58|—|
+|c5|9.399|47.00|—|
+|c10|9.458|47.29|1050.8 ms|
+
+500/500 decisions parsed. Every cell sits 0–4 % below
+[`liquidai-d1-2b-q8-systemone-llamacpp`](liquidai-d1-2b-q8-systemone-llamacpp.yaml) — the omni body is
+the same head on a larger checkpoint, so this is a floor, not a regression story.
+
+**The audio cell failed, and the failure is the finding.** Served on this build, `/v1/systemone` did
+take the request and answered a schema-valid decision — but it tokenized the WAV's base64 as **text**,
+364,286 tokens against the recipe's 8192-token window, and returned 500 rather than a decision. The
+endpoint does not decode `input_audio` in this llama.cpp ref even though the projector loads and the
+binary carries `input_audio` and `lfm3a`. So this arm's audio path is **not reachable served**: the
+probe records no audio result, the text cells stand alone, and the arm does not get an audio claim
+until an engine ref feeds the decision endpoint through the mtmd media path. (Text `type:choice`
+answers `{choice: yes, confidence 0.978}`; `type:noul` answers a probability `{noul: 0.9439}` — the
+probe reads both shapes and never invents a label for the second.)
+
+**What the audio cell can and cannot assert**, once some engine does reach it: it proves acceptance and
+consistency — the endpoint takes a spoken state (an `input_audio` content part carrying a base64 WAV)
+through the same media path images use, answers with a schema-valid typed decision inside the served
+window, and gives the **same answer as the same statement typed out**. That last one is the real
+falsifier: a decoder that ignored the audio would answer from the question alone, while a decoder fed
+garbage would disagree with its own text control. It does not prove transcription fidelity, WER,
+robustness to accent or noise, or that an agreeing answer came from the speech rather than a language
+prior on the question. One fixture sentence is not an audio benchmark.
+
+**Probe.** [`tools/omni-audio-probe.py`](../../tools/omni-audio-probe.py) sends both cells and compares
+them: the acceptance cell asks a `type:choice` question (a label, so `--expect` can hold or miss), and
+a second `noul` cell records the probability and its direction — the endpoint answers noul with a
+number, never a label. A non-200 audio cell carries the endpoint's own body into the result and prints
+it, so the token-count 500 above is the recorded output rather than a silent null. `--selftest` covers
+both answer shapes plus agree, disagree, audio-400, audio token-flood and a non-WAV fixture. The
+fixture is the drama-3 render already on the head — it speaks
+
+> "The quarterly report is due on Thursday, so please finish it by noon."
+
+```bash
+python3 tools/omni-audio-probe.py --selftest          # offline, ~1 s
+python3 tools/omni-audio-probe.py \
+  --base-url http://<node>:8020 \
+  --wav ~/benchmarks/omni-repin-20261107/drama-weights/drama.wav \
+  --statement "The quarterly report is due on Thursday, so please finish it by noon." \
+  --question "Is the quarterly report due on Thursday?" --expect yes \
+  --json ~/benchmarks/tp12-$(date +%Y%m%d)/zz-liquidai-d1-omni-2b-q8-systemone-llamacpp/omni-audio.json
+```
+
+The text arm's ladder and its `/v1/systemone` semantic gate apply unchanged to this arm's typed path;
+only the audio cell needs the probe.
+
+**Launch (ready for the operator's next `.30` slot):**
+
+```bash
+sparkrun run recipes/liquidai/zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml -H <node> --cluster WOPR
+```
+
 ## Fine-tuning
 
 `finetuning/` is where the toolkit survey lands — one entry per toolkit that can actually train an
@@ -517,3 +687,11 @@ the first forward, 5.17.0 fails at config load).
 **Repin measured 2026-12-13; instrumented, all four ABBA legs healthy.** Candidate `sha256:e0eb69dc…` matched the prior digest `sha256:54a20333…` at C1 63.19 vs 63.84, C2 116.53 vs 114.67, C5 227.15 vs 218.44, and C10 309.72 vs 301.60 tg t/s (all inside the 5% tolerance), with identical quality axes (bfcl 0.0, contract 1.0, hard 0.5, house 0.5, needle 1.0; base weights, so this is a floor, not a chat claim), OOM clean, and ttr 12.09 s. Each cell aggregates two legs per side, and the Base revision stays pinned at `7bca5038…`. The recipe now serves `parallel: 10` at `ctx_size: 32768`, so this run's C2–C10 are batching cells and the §Control-arm 2026-11-07 text describing a `parallel: 1` arm (c10 37.48 t/s, queue time) is stale. This is the arm's first post-2026-11-08 measurement: compare it only with its ABBA baseline, not the 2026-11-07 uninstrumented cell.
 
 **Repin measured 2026-12-13; instrumented, all four ABBA legs healthy.** The `upstream-b80ec40` tag re-resolved after the 2026-12-08 rebuild, from `sha256:54a20333…` to `sha256:c6eddf71…`, so this arm was retested old digest against new, two legs per side, one Spark. At concurrency 1 the pair is 143.27 vs 143.19 tg t/s (0.05% delta, well inside the 5% tolerance), both legs OOM clean, with identical quality axes (bfcl 1.0, contract 1.0, hard 1.0, house 0.5, needle 1.0; the same two house misses on both sides). The recipe remains `parallel: 1`, so the root index's C2–C10 stay `—`: the retest's `c > 1` cells are 10-slot aggregates from the staged recipe on the separate `sha256:e0eb69dc…` digest, a different image resolution that does not fill this row. The 2026-11-07 ladder and house 93 remain the arm's measurement of record.
+
+**Pin moved 2026-12-10.** The `upstream-b80ec40` tag resolved to `sha256:e0eb69dc7fcd…` (adopt it; the previous pin was `sha256:54a20333…`, same tag, same `LiquidAI/d1-2B-Q8_0` revision `4a181094`). Two instrumented ABBA digest pairs, four healthy legs each, OOM `clean`, 5% tolerance, on single-request smoke cells (1 request per leg at C1, 2 per leg at C4): the paired run measured **46.46 vs 40.52 req/s at C1 (+14.7%)** and **54.21 vs 51.18 req/s at C4 (+5.9%)**, 12.2 s TTR; the earlier pair reproduced the direction (43.01 req/s C1, 53.56 C4, 13.1 s TTR). Those cells are instrumented smoke and are not the ladder, so the d1-2B ladder table above stays the 2026-11-07 pre-instrumentation run on the earlier build — a floor for the new digest, never substituted into the row — and accuracy stays `—` for the same reason as before.
+
+**Pin moved 2026-12-12 (d1-2B recipe).** The `upstream-b80ec40` tag resolved to `sha256:c6eddf71…` — adopt it; the previous pin was `sha256:e0eb69dc…` under the same tag. The instrumented ABBA digest pair (`rcpt-ba061f96a151` baseline vs `rcpt-3da6a785e1c2` candidate) ran four healthy legs on one DGX Spark with OOM `clean` and 5% tolerance, measured on the shared llama.cpp container's chat ladder (the d1-2B surface is prefill-only and carries no decode ladder of its own): c1 **64.78 vs 65.60 t/s** (+1.3%), c2 **122.13 vs 120.15 t/s** (−1.6%), c5 **161.76 vs 157.01 t/s** (−2.9%), c10 **175.47 vs 171.94 t/s** (−2.0%), prefill flat at ~4.1k t/s, TTR **12.1 s**. Every cell sits inside the 5% tolerance, so this is a re-pin only: no new row, and the d1-2B ladder table above stays the 2026-11-07 pre-instrumentation run on the earlier build — a floor for the new digest, never substituted into the table.
+
+**Pin moved 2026-12-12 (Omni recipe).** The `upstream-b80ec40` tag resolved to `sha256:c6eddf71…` from `sha256:54a20333…`, same `LiquidAI/d1-Omni-2B-GGUF` revision `36707287…`. One instrumented ABBA digest pair (`rcpt-dce570310900` baseline vs `rcpt-ebb6af895eed` candidate) ran four healthy legs on one DGX Spark, OOM `clean`, 5% tolerance, on smoke cells (1 request per leg at C1, 4 per leg at C4): C1 **36.71 → 39.13 req/s (+6.6%)**, C4 **51.55 → 50.93 req/s (−1.2%)**, aggregate **+2.0%**, TTR **13.3 s**; a solo C1/C4 run measured **43.72/52.51 req/s** at 12.1 s TTR. These are smoke cells, not the lane's C1/C2/C5/C10 100-request ladder, so the row's ladder cells stay `—`. The digest move is performance-equivalent on the text path; the arm's only differentiator, the audio `input_audio` path, is still unmeasured on `sha256:c6eddf71…` — the 2026-11-07 probe failed on the previous digest (WAV tokenized as text, 364,286 tokens, HTTP 500) — so `tools/omni-audio-probe.py` must run against this ref before ship or retire. The item's license status is unresolved; the row carries 📜 to match the gated d1-2B sibling until confirmed.
+
+**LFM3-1.7B Q4_K_M fleet-smoke engine digest re-resolution (2026-12-13).** `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40` resolved to a newer digest (`sha256:54a20333…` → `sha256:e0eb69dc…`) with the same tag, upstream build and model revision (`cd0c74c5…`), so this is an engine digest re-pin, not a new arm. The `zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp` recipe is the standing boot vehicle and mirrors the shipped `liquidai-lfm3-1.7b-q4km-llamacpp` arm's launch shape; that row's cells are unchanged. ABBA pair on one node (a1/b1/b2/a2, two legs per side, 10 samples per rung, d0 pp2048/tg128): the candidate measured C1 **137.72** / C2 **271.63** / C5 **415.50** / C10 **421.81** t/s against the baseline's 140.07 / 255.99 / 413.23 / 424.92 — C1 −1.7 %, C5 +0.5 % and C10 −0.7 % inside the 5 % band, C2 +6.1 % outside it but favorable — and identical quality on the paired instrument (contract 2/2, BFCL 2/2, hard 2/2, needle 2/2 at 2,048 and 8,192, house 2/4 with the same `house_easy_capital` miss and `house_hard_reverse` truncation on both sides), both boots healthy and `oom_verdict: clean`. Candidate TTR **12.3 s** (baseline TTR not captured). Receipts `rcpt-f5a5f9b1d000` (baseline) and `rcpt-862a1615687c` (paired candidate).

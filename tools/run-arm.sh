@@ -1364,7 +1364,7 @@ SERVED=$(curl -s -m 10 "http://$NODE:$PORT/v1/models" \
 if [ "$ready" = yes ]; then
   guard_lost
   case "$RECIPE" in
-    */decision/*)
+    */decision/*|*/liquidai/*d1*)
       api=${ARM_LADDER_API:-systemone}
       head_opt=()
       [ -n "${ARM_DECISION_HEAD:-}" ] && head_opt=(--decision-head "$ARM_DECISION_HEAD")
