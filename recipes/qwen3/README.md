@@ -8,7 +8,7 @@ non-obvious knobs, and licenses. Everything else — lane state, traps, knob rat
 results, measurement histories, boot receipts, the validation ritual, and the research docs — lives in
 [`attic/qwen3/`](../../attic/qwen3/), including the lane's former `AGENTS.md`, and is indexed at the
 bottom of this file. The four **Qwen3-VL** embedding/reranking recipes moved to their own lanes on
-2026-10-10: [`recipes/embed/`](../embed/README.md) and [`recipes/rerank/`](../rerank/README.md).
+2026-10-10 and merged into [`recipes/rag/`](../rag/README.md) on 2026-12-15.
 
 **Instrumented numbers are not comparable with uninstrumented ones:** a metrics-enabled boot may be
 compared only with another instrumented boot of the identical recipe, never with a pre-2026-11-08

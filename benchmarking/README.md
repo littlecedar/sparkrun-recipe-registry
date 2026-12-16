@@ -28,7 +28,7 @@ receipt dir (`~/benchmarks/<lane>-<date>/`), not from the repo root.
 
 A third framework exists but is **not registered by default**: `framework: pooling-bench` drives
 `tools/pooling-bench.py` against a pooling engine (`/v1/embeddings`, `/v2/embed`, `/v1/score`).
-The embed and rerank lanes have no chat endpoint at all, so no llama-benchy profile can measure
+The RAG lane has no chat endpoint at all, so no llama-benchy profile can measure
 them — pointed at one, llama-benchy fails its first task and the run ends as
 `Error: Benchmark incomplete` (measured 2026-10-15; `tools/README.md` §pooling-bench.py). The
 framework is an out-of-tree `BenchmarkingPlugin`
@@ -194,8 +194,8 @@ nested lookup returns `None` for every row; assert a nonzero before believing a 
 
 | profile | kind | concurrency | requests | use |
 |---|---|---|---|---|
-| `pooling-ladder-embed` | embed | 1, 2, 5, 10 | 100 | The embed lane's registry-ladder points on the instructed shape (`embed-v1-chat`, ~256-token inputs, 5 warmups, salted). `dimension_check` is pinned at 4096 (the 8B AWQ encoder) — the 2B arm needs `-b dimension_check=2048`. |
-| `pooling-ladder-rerank` | rerank | 1, 2, 5, 10 | 100 | The rerank lane's ladder on the cross-encoder `/v1/score` shape (one query × 10 documents). Units are documents scored, so quote `units / wall_seconds` from the receipt's `runs/NNN_{kind}_c{k}.json`. |
+| `pooling-ladder-embed` | embed | 1, 2, 5, 10 | 100 | The RAG lane's registry-ladder points on the instructed shape (`embed-v1-chat`, ~256-token inputs, 5 warmups, salted). `dimension_check` is pinned at 4096 (the 8B AWQ encoder) — the 2B arm needs `-b dimension_check=2048`. |
+| `pooling-ladder-rerank` | rerank | 1, 2, 5, 10 | 100 | The RAG lane's ladder on the cross-encoder `/v1/score` shape (one query × 10 documents). Units are documents scored, so quote `units / wall_seconds` from the receipt's `runs/NNN_{kind}_c{k}.json`. |
 
 Both are `framework: pooling-bench`, so they need the out-of-tree plugin registered
 (`tools/README.md` §plugins/) and the `benchmark pooling` subcommand — run one through

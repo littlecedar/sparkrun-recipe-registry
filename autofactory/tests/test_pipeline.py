@@ -1932,13 +1932,13 @@ class PipelineStagesTests(unittest.TestCase):
             model_repo="org/looper",
             model_revision="a" * 40,
             target_lane="embed",
-            recipe_path="recipes/embed/looper.yaml",
+            recipe_path="recipes/rag/looper.yaml",
             stage=Stage.INCLUSION_ASSESSMENT,
             status=ItemStatus.RUNNING,
         )
         self.db.create_receipt(
             item_id=item.id,
-            recipe_path="recipes/embed/looper.yaml",
+            recipe_path="recipes/rag/looper.yaml",
             hosts=("node-31",),
             boot_verdict="healthy",
             oom_verdict="clean",
@@ -2472,7 +2472,7 @@ class PerfStageTests(unittest.TestCase):
     def test_port_conflict_excludes_node_from_placement(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            recipe_rel = "recipes/embed/embed-arm.yaml"
+            recipe_rel = "recipes/rag/embed-arm.yaml"
             (root / recipe_rel).parent.mkdir(parents=True)
             (root / recipe_rel).write_text(
                 "model: org/embed-arm\ndefaults:\n  port: 8010\n", encoding="utf-8"
@@ -2526,7 +2526,7 @@ class PerfStageTests(unittest.TestCase):
     def test_all_nodes_port_bound_defers_with_reason(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            recipe_rel = "recipes/embed/embed-arm.yaml"
+            recipe_rel = "recipes/rag/embed-arm.yaml"
             (root / recipe_rel).parent.mkdir(parents=True)
             (root / recipe_rel).write_text(
                 "model: org/embed-arm\ndefaults:\n  port: 8010\n", encoding="utf-8"

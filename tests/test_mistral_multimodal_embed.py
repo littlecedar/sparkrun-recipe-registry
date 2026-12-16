@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 SERVER = (Path(__file__).resolve().parent.parent
-          / "recipes/embed/mods/mistral-multimodal-embed-server/server.py")
+          / "recipes/rag/mods/mistral-multimodal-embed-server/server.py")
 PRE_FIX_BRANCH = (
     '    if all(isinstance(item, dict) and "role" in item for item in value):\n'
     '        return ["\\n".join(str(item.get("content", "")) for item in value)]\n'

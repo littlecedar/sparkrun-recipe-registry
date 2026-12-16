@@ -8,7 +8,7 @@ AGENTS.md: tests/ never gains a dependency). The lane's SGLang arms are covered
 elsewhere -- `tests/test_recipe_placeholder_resolution.py` owns the
 `--served-model-name {model}` rebinding trap and the inert-defaults rule for
 every shipped recipe, and `tests/test_qwen3_vl_embeddings.py` owns the
-embed/rerank lanes.
+RAG lane.
 
 Why this one exists. `qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml` declares
 `runtime: sglang` while running a foreign engine: sparkrun renders the `command:`

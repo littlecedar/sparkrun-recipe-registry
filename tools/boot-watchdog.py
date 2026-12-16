@@ -230,8 +230,8 @@ def http_call(
 
 
 # `input` shapes that are one input for a chat surface, a completion, an embedding and a
-# rerank: the embedding and reranking lanes have no chat endpoint at all (`recipes/embed/`,
-# `recipes/rerank/`), so the surface is what decides health, never `/health`.
+# rerank: the RAG lane has no chat endpoint at all (`recipes/rag/`), so the surface is what
+# decides health, never `/health`.
 INFERENCE_SURFACES = (
     ("chat", "/v1/chat/completions",
      {"max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]}),

@@ -285,7 +285,7 @@ class TaskListTest(unittest.TestCase):
         self.assertEqual([t.run_args["concurrency"] for t in tasks], [[1], [2], [5]])
         self.assertEqual([t.label for t in tasks], ["concurrency=1", "concurrency=2", "concurrency=5"])
         self.assertEqual(tasks[1].schedule_entry, {"concurrency": 2})
-        # artifact names carry the kind and the cell, so two lanes cannot collide
+        # artifact names carry the kind and the cell, so two kinds cannot collide
         self.assertEqual([self.fw.result_filename_suffix(t) for t in tasks], ["_embed_c1", "_embed_c2", "_embed_c5"])
 
     def test_estimate_test_count_matches_the_task_list(self):

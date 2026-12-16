@@ -15,7 +15,7 @@ metadata:
   tags: lcg_favorite, vision, embedding, smol
 
 mods:
-  - "@littlecedar/mods/pip-install-orjson"
+  - "mods/pip-install-orjson"
 
 # A pooling engine has no chat endpoint, so the default chat-completion probe can only time
 # out — `sparkrun run` then exits 1 on a healthy server. Port + /health readiness only.
