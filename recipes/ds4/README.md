@@ -2571,14 +2571,16 @@ The two 2026-12-16 PR test arms are `recipes/ds4/zz-ds4-1017-picom-engram-prefau
 (PR #55) and `recipes/ds4/zz-ds4-1017-picom-weight-map.yaml` (PR #58), both on the
 updated `dgx-picom-ds41f` digest. PR #55 booted on tails 31-34: TTR 27.8 s, all four
 ranks logged `engram: row cache 4095 MiB committed at start`, `/v1/models` answered
-with the 1017 name and chat returned `OK`; receipt
-`head:~/benchmarks/picom-pr55-boot-20261216/`. PR #58 was tested without a sweep by
-converting a synthetic 1017 overlay on node 31: the overlay shard carried a modified
-`layers.0.attn.q_norm.weight` and `model.safetensors.index.json` mapped that tensor to
-it. `dsw_convert --rank 0` wrote 72.38 GiB in 47 s, `dsw_verify --ckpt overlay`
-passed 1609 tensors / 0 bad, and `dsw_verify` against the base checkpoint failed
-1 tensor; receipt `head:~/benchmarks/picom-pr58-overlay-20261216/result.json`. Neither
-is iterated into the 1214 Aneda pair yet.
+with the 1017 name, chat returned `OK`, and a 5 s post-boot `MemAvailable` sample
+moved +0.2 GiB; receipt `head:~/benchmarks/picom-pr55-boot-20261216/`. PR #58 was
+tested without a sweep by converting a synthetic 1017 overlay on node 31: the overlay
+shard carried a modified `layers.0.attn.q_norm.weight` and
+`model.safetensors.index.json` mapped that tensor to it. `dsw_convert --rank 0` wrote
+72.38 GiB in 47 s, `dsw_verify --ckpt overlay` passed 1609 tensors / 0 bad, and
+`dsw_verify` against the base checkpoint failed 1 tensor; receipt
+`head:~/benchmarks/picom-pr58-overlay-20261216/result.json`. Both options work; neither
+is folded into the 1214 Aneda recipe in this pass (the fork does not carry PR #55/#58),
+so both zz arms remain in the draft diff.
 
 **Thinking is an operator knob, off by default.** Per request:
 `chat_template_kwargs: {thinking: true}` (with `reasoning_effort`); or default the
@@ -3527,8 +3529,21 @@ pairs returned different text with `reqs_stock`/`reqs_steered` both incremented,
 call returned valid JSON arguments. The full 60-prompt polarity and BFCL gate remains for the
 benchmark window.
 
+**Measured 2026-12-16 against the 1017 OEA twin.** Receipt:
+`head:~/benchmarks/aneda-1214-vs-1017-20261216/`. ABBA order, two warm boots per arm,
+`benchmarking/concurrency-ladder.yaml` at d0/pp2048/tg128 n=5; t/s C1/C2/C5/C10:
+
+- 1214 OEA: boot A 91.7 / 94.3 / 117.7 / 139.1; boot B 72.2 / 95.5 / 112.2 / 131.6; mean
+  81.95 / 94.9 / 114.95 / 135.35.
+- 1017 OEA: boot A 82.8 / 95.1 / 117.6 / 134.7; boot B 87.5 / 91.5 / 123.3 / 134.0; mean
+  85.15 / 93.3 / 120.45 / 134.35.
+- Delta (1214 vs 1017): C1 −3.8 %, C2 +1.7 %, C5 −4.6 %, C10 +0.7 % — inside the profile's
+  7–25 % inter-boot noise band, with no measurable win. The 1017 baseline boot reused the
+  cached 08c8657f 1017 weights (its recipe-pinned 1bae0e10 snapshot was absent from the hub;
+  the recipe comment records that the two differ only in `chat_template.jinja`).
+
 The 1017 pair remains the shipped production arm until the 1214 arm passes the same benchmark
-gate and is stable; then it moves to `attic/ds4/`.
+gate and is stable; then it moves to `attic/ds4/`. This measurement does not clear that gate.
 
 ## External stack: spark-ds41f (survey, 2026-11-08)
 
