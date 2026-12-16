@@ -124,9 +124,9 @@ class RuntimeTests(unittest.TestCase):
         from autofactory.runtime import make_head_asset_checker
 
         block = {
-            "package": "dgx-spark-vllm-wemm-video",
+            "package": "littlecedar-vllm",
             "dockerfile": "recipes/media/Dockerfile.wemm-video-vllm031",
-            "tag": "0.31.0-sm121",
+            "tag": "wemm-video-0.31.0-sm121-tf5130",
             "recipe_path": "recipes/media/wemm-video-35b-a3b-nvfp4-av-vllm.yaml",
             "context": ".",
             "build_args": {"WEMM_COMMIT": "c" * 40},

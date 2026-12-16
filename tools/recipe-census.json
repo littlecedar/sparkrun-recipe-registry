@@ -3280,7 +3280,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-vllm-xing4.1:0.33.0-xing41",
+   "container": "ghcr.io/littlecedar/littlecedar-vllm:xing4.1-0.33.0-xing41",
    "draft_model": "",
    "eval_only": false,
    "family": "xing4.1-preview",
@@ -4307,7 +4307,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-vllm-unlimited-svg:0.33.0-ocr2048@sha256:bb5f0a8335b8ec4bb65b80a4db648cb0d71f5946d65f98f0fcabfe92c033444c",
+   "container": "ghcr.io/littlecedar/littlecedar-vllm:unlimited-svg-0.33.0-ocr2048@sha256:bb5f0a8335b8ec4bb65b80a4db648cb0d71f5946d65f98f0fcabfe92c033444c",
    "draft_model": "",
    "eval_only": false,
    "family": "unlimited-svg",
@@ -4390,7 +4390,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-vllm-wemm-video:0.31.0-sm121-tf5130@sha256:9dba68d5b0ea065db45c9f79a9796025cdba278f54bba881e1fa9bd751e28caa",
+   "container": "ghcr.io/littlecedar/littlecedar-vllm:wemm-video-0.31.0-sm121-tf5130@sha256:9dba68d5b0ea065db45c9f79a9796025cdba278f54bba881e1fa9bd751e28caa",
    "draft_model": "",
    "eval_only": false,
    "family": "wemm-video-35ba3b",
