@@ -478,6 +478,12 @@ def check_horizon(ctx: Ctx):
            "--max-tokens", str(ctx.args.horizon_max_tokens),
            "--turns", str(turns), "--steps-per-turn", "3",
            "--max-calls", str(3 * turns)]
+    if getattr(ctx.args, "horizon_thinking", None) == "off":
+        cmd += ["--no-thinking"]
+    elif getattr(ctx.args, "horizon_thinking", None) == "on":
+        cmd += ["--thinking"]
+    if getattr(ctx.args, "horizon_reasoning_effort", None):
+        cmd += ["--reasoning-effort", ctx.args.horizon_reasoning_effort]
     if ctx.model:
         cmd += ["--model", ctx.model]
     rc, log = run_cmd(ctx, "horizon", cmd, ctx.args.job_timeout)
@@ -757,6 +763,9 @@ def _parse(argv) -> argparse.Namespace:
     ap.add_argument("--horizon-turns", type=int, default=12)
     ap.add_argument("--horizon-max-tokens", type=int, default=16384)
     ap.add_argument("--horizon-temperature", type=float, default=0.6)
+    ap.add_argument("--horizon-thinking", default=None, choices=[None, "on", "off"])
+    ap.add_argument("--horizon-reasoning-effort", default=None,
+                    help="top-level reasoning_effort for horizon (e.g. max)")
     return ap.parse_args(argv)
 
 

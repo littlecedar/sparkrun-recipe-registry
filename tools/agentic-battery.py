@@ -219,7 +219,8 @@ def stop_stub(ws: Path) -> None:
         pass
 
 
-def chat(base_url: str, model: str, api_key: str | None, messages: list, timeout: int) -> dict:
+def chat(base_url: str, model: str, api_key: str | None, messages: list, timeout: int,
+         extra: dict | None = None) -> dict:
     body = {
         "model": model,
         "messages": messages,
@@ -229,6 +230,8 @@ def chat(base_url: str, model: str, api_key: str | None, messages: list, timeout
         "max_tokens": MAX_TOKENS,
         "stream": False,
     }
+    if extra:
+        body.update(extra)
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -276,7 +279,8 @@ def seed_workspace(task: dict, ws: Path) -> None:
 
 
 def run_task(task: dict, base_url: str, model: str, api_key: str | None, root: Path,
-             max_turns: int, wall_s: int, outdir: Path, request_timeout: int) -> dict:
+             max_turns: int, wall_s: int, outdir: Path, request_timeout: int,
+             extra: dict | None = None) -> dict:
     tdir = root / task["id"]
     ws = tdir / "workspace"
     seed_workspace(task, ws)
@@ -301,7 +305,7 @@ def run_task(task: dict, base_url: str, model: str, api_key: str | None, root: P
                 timed_out = True
                 break
             try:
-                out = chat(base_url, model, api_key, messages, request_timeout)
+                out = chat(base_url, model, api_key, messages, request_timeout, extra)
             except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
                 error = f"{type(exc).__name__}: {exc}"
                 break
@@ -387,6 +391,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--wall-clock", type=int, default=None,
                     help="override the per-task wall cap (easy 600 s, hard 900 s)")
     ap.add_argument("--request-timeout", type=int, default=300)
+    ap.add_argument("--thinking", choices=("on", "off"), default=None,
+                    help="send chat_template_kwargs.enable_thinking")
+    ap.add_argument("--reasoning-effort", default=None,
+                    help="top-level reasoning_effort (e.g. max)")
+    ap.add_argument("--max-tokens", type=int, default=MAX_TOKENS,
+                    help="completion budget for every request")
     ap.add_argument("--resume", action="store_true", help="skip tasks that already have a result")
     ap.add_argument("--list", action="store_true", help="print the task set and its tier")
     ap.add_argument("--selftest", action="store_true",
@@ -415,6 +425,13 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.fixture_root)
     root.mkdir(parents=True, exist_ok=True)
     api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
+    extra = {}
+    if args.max_tokens != MAX_TOKENS:
+        extra["max_tokens"] = args.max_tokens
+    if args.thinking is not None:
+        extra["chat_template_kwargs"] = {"enable_thinking": args.thinking == "on"}
+    if args.reasoning_effort:
+        extra["reasoning_effort"] = args.reasoning_effort
 
     results, rc = [], 0
     consecutive_errors = 0
@@ -426,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
         result = run_task(by_id[task_id], args.base_url, args.model, api_key, root,
                           args.max_turns or by_id[task_id].get("max_turns", 16),
                           args.wall_clock or by_id[task_id].get("wall_s", 600),
-                          outdir, args.request_timeout)
+                          outdir, args.request_timeout, extra)
         receipt.write_text(json.dumps(result, indent=1), encoding="utf-8")
         results.append(result)
         tag = ("PASS" if result["pass"] else "FAIL") + ("*" if result["polluted"] else "")
@@ -446,7 +463,8 @@ def main(argv: list[str] | None = None) -> int:
     timeout_counts = [r.get("harness_timeouts", 0) for r in results]
     summary = {
         "base_url": args.base_url, "model": args.model, "tier": args.tier,
-        "label": args.label, "max_tokens": MAX_TOKENS,
+        "label": args.label, "max_tokens": args.max_tokens,
+        "thinking": args.thinking, "reasoning_effort": args.reasoning_effort,
         "when": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "passed": sum(1 for r in results if r["pass"]), "tasks": len(results),
         "wall_median_s": walls[len(walls) // 2] if walls else None,
