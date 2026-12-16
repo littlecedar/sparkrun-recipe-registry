@@ -165,41 +165,47 @@ class LandingTests(unittest.TestCase):
         self.assertEqual(item.status, ItemStatus.QUEUED)
         self.assertEqual(result.retired, ())
 
-    def test_a_lint_finding_retires_at_ingest_with_its_verdict(self):
-        # No lane consumes a lint finding, so it is carded retired, never queued
-        # at intake_new where the source predicate refuses it forever.
+    def test_a_lint_finding_lands_at_support_backlog_as_kept_work(self):
+        # The operator's t131 decision: a maintenance-source finding maintains a
+        # shipped card's health, so it is kept work at support/backlog, never retired.
         lint = finding(key="k4", kind="lint", observed="")
         lint["check"], lint["check_class"] = "F", "F:non-american-spelling"
         result = self._land([lint])
         item = self.db.get_item(result.landed[0])
         self.assertEqual(item.kind.value, "maintenance")
-        self.assertEqual(item.stage, Stage.RETIRED)
-        self.assertEqual(item.status, ItemStatus.RETIRED)
-        verdict = item.spec["updates"]["verdict"]
-        self.assertEqual(verdict["code"], "no_lane")
-        self.assertTrue(verdict["reason"].startswith("lint: "), verdict["reason"])
-        self.assertEqual(verdict["by"], "recipe-updates")
-        self.assertEqual(result.retired, (item.id,))
-        # The key still counts as open: the census never re-reviews it.
+        self.assertEqual(item.track, Track.SUPPORT)
+        self.assertEqual(item.stage, Stage.BACKLOG)
+        self.assertEqual(item.status, ItemStatus.QUEUED)
+        routed = item.spec["updates"]["routed"]
+        self.assertEqual(routed["to_track"], "support")
+        self.assertEqual(routed["to_stage"], "backlog")
+        self.assertTrue(routed["reason"].startswith("lint: "), routed["reason"])
+        self.assertEqual(routed["by"], "recipe-updates")
+        self.assertNotIn("verdict", item.spec["updates"])
+        self.assertEqual(result.routed, (item.id,))
+        self.assertEqual(result.retired, ())
+        # The key counts as open: the census never re-reviews it.
         self.assertIn("k4", open_update_keys(self.db))
 
-    def test_a_quant_finding_retires_at_ingest_with_its_verdict(self):
+    def test_a_quant_finding_lands_at_support_backlog_as_kept_work(self):
         quant = finding(key="k6", kind="quant", observed="acme/thing-NVFP4-b")
         quant["check"], quant["check_class"] = "D", "D:newer-quantisation"
         result = self._land([quant])
         item = self.db.get_item(result.landed[0])
-        self.assertEqual(item.stage, Stage.RETIRED)
-        self.assertEqual(item.spec["updates"]["verdict"]["code"], "no_lane")
+        self.assertEqual((item.track, item.stage, item.status),
+                         (Track.SUPPORT, Stage.BACKLOG, ItemStatus.QUEUED))
+        self.assertEqual(item.spec["updates"]["routed"]["to_stage"], "backlog")
+        self.assertEqual(result.routed, (item.id,))
 
-    def test_two_sweeps_land_one_retired_card_not_two(self):
-        # The retired-at-ingest card is the finding's record: its key stays closed,
-        # so the next census skips it instead of carding the same finding again.
+    def test_two_sweeps_land_one_support_card_not_two(self):
+        # The queued support card carries the key, so the next census skips it
+        # instead of carding the same finding again.
         lint = finding(key="k8", kind="lint", observed="")
         lint["check"], lint["check_class"] = "F", "F:non-american-spelling"
         first = self._land([lint])
         second = self._land([lint])
         self.assertEqual(len(first.landed), 1)
-        self.assertEqual(first.retired, (first.landed[0],))
+        self.assertEqual(first.routed, (first.landed[0],))
         self.assertEqual(second.landed, ())
         self.assertEqual(second.skip_reasons(), {"open item carries this key": 1})
         rows = [item for item in self.db.list_items()

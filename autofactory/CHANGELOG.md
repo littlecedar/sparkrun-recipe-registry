@@ -16,17 +16,18 @@ named in `AGENTS.md`; PATCH releases do not.
   override. The watch pass turns the same `git status` read into `shared_clone_dirty`: one warn
   naming the count and the first three tracked paths once the dirt has outlived 10 min, the
   first sighting kept in `<state_dir>/shared-clone-dirty.json`.
-- The recipe-updates ingest files only findings a lane consumes: a triggered pin with a
-  resolved old -> new diff lands queued at `intake_repin`, and every other finding (quant,
-  lint, route, or a pin with no resolved diff) lands already retired with
-  `spec.updates.verdict = {code, reason, at, by}` (`no_lane` / `needs_agent`) and its key
-  closed for dedupe, so two sweeps land one card. The `intake_new` pass moves a
-  non-discovery-source card (`source_not_selected`) to the support backlog as kept work,
-  with the move on `spec.intake` and event `item.intake_routed`, instead of refusing it
-  forever; a discovery card of a kind no holding lane consumes (`kind_not_supported`) is
-  retired with the reason on `spec.intake` and event `item.intake_retired` (`queue
-  reassess` reopens one). A legacy pin-less re-pin card stays queued with `needs_agent`
-  recorded — the ingest no longer creates one.
+- The recipe-updates ingest routes each finding to the lane that keeps it: a triggered
+  pin with a resolved old -> new diff lands queued at `intake_repin`; a maintenance-source
+  finding (quant, lint, route) maintains a shipped card's health and lands queued at
+  `support/backlog` with `spec.updates.routed = {to_track, to_stage, reason, at, by}`; a
+  pin finding with no resolved diff lands already retired with
+  `spec.updates.verdict = {code: needs_agent, ...}` and its key closed for dedupe, so two
+  sweeps land one card. The `intake_new` pass moves any non-discovery-source card
+  (`source_not_selected`) to the support backlog as kept work, with the move on
+  `spec.intake` and event `item.intake_routed`, instead of refusing it forever; a
+  discovery card of a kind no holding lane consumes (`kind_not_supported`) is retired
+  with the reason on `spec.intake` and event `item.intake_retired` (`queue reassess`
+  reopens one). A legacy pin-less re-pin card stays queued with `needs_agent` recorded.
 - The resolver pair keeps one persisted conversation instead of one fresh exchange:
   every turn appends a row to `<state>/resolver/<case>/conversation.jsonl` (resolver
   proposal, then reviewer verdict), each turn receives a newest-first projection of
