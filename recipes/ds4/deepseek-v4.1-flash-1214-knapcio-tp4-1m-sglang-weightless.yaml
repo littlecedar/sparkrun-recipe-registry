@@ -1,0 +1,83 @@
+recipe_version: "2"
+model: deepseek-ai/DeepSeek-V4.1-Flash-1214
+# The checkpoint revision the GLP-L40 vector was derived against.
+model_revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
+cluster_config:
+  remote_cache_dir: /mnt/beegfs/huggingface
+runtime: sglang
+# Derived knapcio SGLang image + per-request GLP alpha port + weightless plugin.
+container: littlecedar/dgx-spark-dsv41-weightless@sha256:d4a9516ba05dd476a06ecf25367aa69e96e3689df84481a698be52ba1be18773
+distribution_config:
+  models:
+    entries:
+      - name: "{model}"
+        revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
+      - name: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
+        revision: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
+min_nodes: 4
+max_nodes: 4
+description: >-
+  DeepSeek-V4.1-Flash-1214 on 4x DGX Spark (GB10), SGLang, native MXFP4/F8
+  checkpoint with Engram on NVMe, TP=4 EP=1, DSpark k=5, 1M context, RoCEnante
+  RDMA transport, serving stock `deepseek-ai/DeepSeek-V4.1-Flash-1214` and
+  GLP-steered `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` (GLP-L40
+  spec-v3 vector, layers 1-30, alpha 1.0 per request).
+metadata:
+  model_url: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: mxfp4
+  model_mtp_dtype: mxfp4
+  kv_dtype: fp8
+  tags: official, fast, large_context, vision, tools, uncensored
+  caveats: >
+    GLP-L40 is MIT; the vector repository is access-gated and staged in the
+    shared pool at revision `6f87d6a0…` with sha256 `8361f1d1…b633`. The
+    steering plugin is msuiche/weightless at 8639160; the derived image adds
+    the old-layout per-request alpha engine port and legacy dsv41 adapter.
+mods:
+  - "mods/dsv41-sglang-overlay"
+  - "mods/glp-vector-stage"
+executor_config:
+  entrypoint: ""
+  shm_size: 32gb
+env:
+  DSV41_MODEL_REVISION: 1589ebaad349c28fa53ee02584ff0b48c1728522
+  # Launcher owns argv; extra flags append verbatim. Prefill CUDA graphs are
+  # disabled because per-request GLP rows are carried on eager/decode forwards.
+  EXTRA_SGLANG_ARGS: "--enable-metrics --glp-alpha-per-request --cuda-graph-backend-prefill disabled"
+  DSV41_FAST_LOAD: "0"
+  DSV41_MAX_NEW_TOKENS: "262144"
+  # The plugin's per-request contract: scalar alpha 0, request alpha from the
+  # engine, with the steered served name mapped to alpha 1.0 at the API edge.
+  WEIGHTLESS_STEER_PATH: /cache/runtime/glp/vector.gguf
+  WEIGHTLESS_STEER_ALPHA: "0"
+  WEIGHTLESS_STEER_PER_REQUEST: "1"
+  WEIGHTLESS_STEER_MODEL: deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless
+  WEIGHTLESS_STEER_MODEL_ALPHA: "1.0"
+  SGLANG_RAGGED_VERIFY_MODE: static
+  GLP_REPO: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
+  GLP_REVISION: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
+  GLP_FILE: glp.dsv41-flash-1214-GLP-40-L1-30.gguf
+  GLP_SHA256: 8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 4
+  max_model_len: 1048576
+  dspark_block_size: 5
+command: >
+  python3 /workspace/mods/dsv41-sglang-overlay/launcher.py
+  --boot
+  --model {model}
+  --port {port}
+  --tp {tensor_parallel}
+  --served-model-name {model}
+  --context-length {max_model_len}
+  --dspark-block-size {dspark_block_size}
+  --fp8-gemm-backend flashinfer_cutlass
+  --enable-cache-report
+readiness:
+  inference: false
+  port_timeout_s: 7200
+  health_timeout_s: 3600

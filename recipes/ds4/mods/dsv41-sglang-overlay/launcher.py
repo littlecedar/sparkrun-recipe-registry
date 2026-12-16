@@ -430,6 +430,18 @@ def apply_recipe_env(env: dict[str, str]) -> None:
             env.setdefault(key, value)
         else:
             env[key] = value
+    if env.get("WEIGHTLESS_STEER_PER_REQUEST", "").strip().lower() not in (
+        "",
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        # The per-request GLP plugin carries one alpha per token row and wraps
+        # the attention write; row-sharded prefill has neither.
+        env["DSV41_PREFILL_SP"] = "0"
+        env["DSV41_PREFILL_SP_FP8"] = "0"
+        env["DSV41_PREFILL_SP_DEBUG"] = "0"
     # The KV pool pin is PER-MODE (owner 2026-10-24, closing QUESTIONS.md #21:
     # "Any pins should be accurate, even if a wrong pin would be harmless").
     #   FAST_LOAD=0: the stock loader profiles 6,999,040 full tokens at 0.78
