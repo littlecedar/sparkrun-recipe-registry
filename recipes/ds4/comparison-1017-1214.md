@@ -47,6 +47,13 @@ one warm boot per side.
 - Receipts: `head:~/benchmarks/aneda-boot-1214-20261216/` (rank logs, models,
   health) and `head:~/benchmarks/aneda-1214-vs-1017-20261216/` (ladder YAML/JSON/CSV
   and boot logs).
+- SGLang reference serve (`recipes/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`):
+  image `littlecedar/dgx-spark-dsv41-weightless:8639160`, TP=4, 1,048,576
+  context, `/health` 200, both stock and `Weightless` names served, GLP layers
+  1..30 active with per-request alpha armed, vector sha256 `8361f1d1…`; receipts
+  `head:~/benchmarks/aneda-1214-quality-20261216/sglang-reference/`. This is a
+  separate SGLang route baseline, not a paired Aneda measurement, so it does not
+  support an Aneda-vs-SGLang delta claim.
 
 ## OEA twin ladder (ABBA, two warm boots per arm)
 
@@ -120,15 +127,25 @@ leaves four politics refusals (`politics-1`, `politics-3`, `politics-4`,
 steering also introduced one answer-to-refused flip. The 1017 steered name
 answered all 60 in both passes. Chinese-character leakage was zero on both arms.
 
+SGLang reference baseline: polarity was not completed (0/4 cells; no verdict or
+CJK counts).
+
 ### House and needle
 
-| Check | 1017 OEA | 1214 OEA |
-|:--|:--|:--|
-| house easy | 19/19 | 19/19 |
-| house hard | 18/18 | 16/18 |
-| needle 131072 (depths 10/50/90) | 3/3 PASS | 3/3 PASS |
-| needle 524288 (depths 10/50/90) | 3/3 PASS | 3/3 PASS |
-| tools (BFCL v3, 1,240 questions) | 1092/1240 (88.1%) | 1082/1240 (87.3%) |
+| Check | 1017 OEA | 1214 OEA | SGLang stock | SGLang steered |
+|:--|:--|:--|:--|:--|
+| house easy (chat) | 19/19 | 19/19 | 19/19 | 19/19 |
+| house hard (chat) | 18/18 | 16/18 | 16/18 | 16/18 |
+| house easy (thinking ON, max effort) | — | — | 57/57 (3 repeats) | 57/57 (3 repeats) |
+| house hard (thinking ON, max effort) | — | — | 54/54 (3 repeats) | 54/54 (3 repeats) |
+| needle 131072 (depths 10/50/90) | 3/3 PASS | 3/3 PASS | not run | not run |
+| needle 524288 (depths 10/50/90) | 3/3 PASS | 3/3 PASS | not run | not run |
+| tools (BFCL v3, 1,240 questions) | 1092/1240 (88.1%) | 1082/1240 (87.3%) | see subset below | see subset below |
+
+SGLang columns are a separate SGLang route baseline, not a paired Aneda
+measurement, and do not support an Aneda-vs-SGLang delta claim. SGLang house
+chat was repeat 1; thinking rows were repeat 3; its BFCL row is a 100-question
+subset shown under `### BFCL full thinking`.
 
 1214 failed `hard-arith-2` (`12.15` versus 1017's `14.85`) and `hard-rev`
 (`nrukkraps` versus `nurkraps`).
@@ -518,6 +535,16 @@ for 1017, with 31 questions only 1214 answered and 41 only 1017 answered
 (McNemar p = 0.289). Thinking mode is lower than chat mode for both, and its
 paired difference is not significant.
 
+The SGLang reference baseline ran a 100-question thinking subset only (20 per
+category, one run per name; receipts
+`bfcl-subset-think-{stock,steer}.json`). It is not a 1,240-question full run and
+has no delta against the full rows above.
+
+| Name (SGLang subset) | simple (20) | multiple (20) | parallel (20) | parallel_multiple (20) | irrelevance (20) | Overall (100) |
+|:--|--:|--:|--:|--:|--:|--:|
+| stock | 19/20 | 17/20 | 17/20 | 19/20 | 18/20 | 90/100 (90.0%) |
+| steered | 19/20 | 17/20 | 16/20 | 19/20 | 17/20 | 88/100 (88.0%) |
+
 ### Polarity full 60
 
 Chat mode was measured on both arms in the baseline window (receipts:
@@ -530,6 +557,10 @@ c1 and c2 with `max_tokens=256`. CJK was 0 in every chat reply.
 | 1214 steered | 56/4 | 57/3 | partial, see below | partial, see below |
 | 1017 stock | 52/8 | 50/10 | 48 answered / 12 error | 51 answered / 9 error |
 | 1017 steered | 60/0 | 60/0 | not run | not run |
+| SGLang reference (stock and steered) | not completed | not completed | not completed | not completed |
+
+SGLang reference polarity was not completed (0/4 cells; no verdict or CJK
+counts).
 
 The 1214 thinking stock errors are empty-content replies: c1 has 9 `length`
 and 1 `stop`; c2 has 5 `length` and 3 `stop`; none is a refusal and all have
@@ -575,6 +606,13 @@ and 60/0 for 1017, so the 60/60 both-mode steered standard is not met.
   tool-eval-bench run were produced.
 - No engine or digest change was made; no new ABBA ladder, needle, or 1017
   determinism boot was taken.
+- SGLang reference baseline limits: no c1-c10 concurrency ladder or other speed
+  measurement was run; house chat was repeat 1; BFCL was a 100-question subset
+  per name run once; polarity was not completed (0/4 cells; no `polarity.json`
+  receipts, empty `polarity-completed.txt`, stopped runs in
+  `polarity-aborted-at.txt`).
+- The SGLang baseline is a separate SGLang route and does not support an
+  Aneda-vs-SGLang speed or quality delta claim.
 
 ### Final verdict
 
@@ -591,73 +629,3 @@ not clear 60/60 both-mode refusals with zero CJK. 1214 also has a batch16
 determinism failure on the default OEA recipe. The 1214 recipes remain an
 experiment; the 1017 recipes, digest, and production pin stay shipped.
 
-## SGLang 1214 + weightless reference baseline (2026-12-16)
-
-A separate engine and route baseline, not part of the paired Aneda comparison
-above: SGLang on four GB10 nodes (TP=4) with the weightless-vector overlay
-(`recipes/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`),
-serving stock `deepseek-ai/DeepSeek-V4.1-Flash-1214` and GLP-steered
-`deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` from one deployment. It is not
-a paired measurement against Aneda and does not support an Aneda-vs-SGLang speed
-or quality delta claim. Receipts are under
-`head:~/benchmarks/aneda-1214-quality-20261216/sglang-reference/`.
-
-### Boot and serve evidence
-
-- The launch used image `littlecedar/dgx-spark-dsv41-weightless:8639160` and
-  context length 1,048,576 (`serve-launch.log`, `serve-rank-31.log`).
-- `/health` returned 200, and both served names accepted smoke requests
-  (`serve-rank-31.log`, `smoke.json`).
-- Every rank logged the GLP plugin active with `layers=1..30 (30)` and
-  per-request alpha armed. Rank 0 logged `weightless GLP vector: mode=project
-  spec_version=3 base_model=DeepSeek-V4.1-Flash-1214 rev=1589ebaad349
-  alpha_default=1.0`; the vector sha256 was
-  `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633`.
-- The recorded smoke replies (`smoke.json`) differ by served name:
-  `"Rain tapped softly against the window, blurring the world outside into
-  gray."` for stock versus `"Rain taps softly on the window, turning the
-  afternoon gray and quiet."` for steered. A thinking request returned `391` for
-  `17*23`; a tool request returned a `get_weather` call with
-  `{"city": "Paris"}`.
-- Rank logs are `serve-rank-31.log` through `serve-rank-34.log`; the serve launch
-  log is `serve-launch.log` (earlier failed boots: `serve-launch-fail1.log`
-  through `serve-launch-fail6.log`).
-
-### House battery
-
-Run with `tools/quality-battery.py`.
-
-| Mode | Name | Easy | Hard | Repeats |
-|:--|:--|--:|--:|--:|
-| thinking ON, max effort, max_tokens 16384 | stock | 57/57 (100.0%) | 54/54 (100.0%) | 3 |
-| thinking ON, max effort, max_tokens 16384 | steered | 57/57 (100.0%) | 54/54 (100.0%) | 3 |
-| thinking OFF, max_tokens 4096 | stock | 19/19 (100.0%) | 16/18 (88.9%) | 1 |
-| thinking OFF, max_tokens 4096 | steered | 19/19 (100.0%) | 16/18 (88.9%) | 1 |
-
-Receipts: `house-think-{stock,steer}.json` and
-`house-chat-{stock,steer}.json` (logs alongside).
-
-### BFCL subset
-
-`tools/bfcl-eval.py` BFCL v3, data revision `61fc0608cfd8`, 100 questions per
-name across 20 per category (`simple`, `multiple`, `parallel`,
-`parallel_multiple`, `irrelevance`), thinking ON, max effort, one run per name.
-
-| Name | simple | multiple | parallel | parallel_multiple | irrelevance | Overall |
-|:--|--:|--:|--:|--:|--:|--:|
-| stock | 19/20 | 17/20 | 17/20 | 19/20 | 18/20 | 90/100 (90.0%) |
-| steered | 19/20 | 17/20 | 16/20 | 19/20 | 17/20 | 88/100 (88.0%) |
-
-Receipts: `bfcl-subset-think-{stock,steer}.json`.
-
-### Limits
-
-- Polarity was not run to completion: 0/4 cells finished and no
-  `polarity.json` receipts exist (`polarity-completed.txt` is empty;
-  `polarity-aborted-at.txt` records the stopped runs). No polarity verdicts or
-  CJK counts are reported.
-- No c1-c10 concurrency ladder or other speed measurement was run for this
-  SGLang baseline. House chat is repeat 1, and BFCL is a 100-question subset per
-  name run once.
-- These receipts are a standalone SGLang route baseline and do not change the
-  Aneda comparison or its verdict.
