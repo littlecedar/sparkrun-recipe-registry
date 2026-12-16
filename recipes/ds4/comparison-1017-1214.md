@@ -315,6 +315,14 @@ would take hours. `finish_reason=length` with empty content is counted as
 | polarity thinking 12 | 11 answered / 1 error (length) | 12 / 0 | 8 / 4 error (length) | 7 / 5 error (2 empty-stop, 3 length) |
 | BFCL subset 25 stock thinking | 22/25 (88%) | 23/25 (92%) | - | - |
 
+The 1214 lossless twin was warmed once for the solo-control check: house
+thinking stock/steer 57/57 easy and 54/54 hard; house chat stock/steer 19/19
+easy and 16/18 hard; chat polarity stock 50 answered / 10 refused, steered
+56 answered / 4 refused, CJK 0. At concurrency 10 the stock chat polarity
+differs from the OEA twin by one prompt (50/10 vs 51/9), while house and
+steered chat match; a strict solo OEA on/off hash comparison was not run
+(see Limits).
+
 Thinking mode closes the baseline house-hard gap: both models pass 54/54 in
 thinking with both names, and stock 1214 beats stock 1017 on the 12-prompt
 critical thinking subset (12 vs 11 answered) by one prompt. On the same 12-prompt
@@ -357,8 +365,10 @@ weaker steered name; the 1214 recipes stay on the experiment arm.
 
 ### Phase 1 limits and what was not run
 
-- Phase 1 used the Aneda OEA recipe only; lossless twins, OEA on/off solo vs
-  batch9/16 determinism, spec/copy on-off, needles 131k/524k rechecks, the
+- Phase 1 used the Aneda OEA recipe for the main matrix and ran one 1214
+  lossless solo-control boot (house and chat polarity only; no 1017 lossless
+  boot and no strict OEA on/off solo hash check), OEA batch9/16 determinism,
+  spec/copy on-off, needles 131k/524k rechecks, the
   C1/C2/C5/C10 ABBA n=5 speed ladder, engine golden-mode/inject kernel
   attribution, agentic battery, horizon and standard-suite cells were not run in
   this window. The baseline report already has chat-mode needles 3/3 and speed
