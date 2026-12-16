@@ -512,6 +512,7 @@ CROSS_TRACK_TRANSITIONS: frozenset[tuple[Track, Stage, Track, Stage]] = frozense
         (Track.DISCOVERY, Stage.INTAKE_NEW, Track.PRODUCTION, Stage.FIT_ASSESSMENT),
         (Track.DISCOVERY, Stage.INTAKE_REPIN, Track.PRODUCTION, Stage.FIT_ASSESSMENT),
         (Track.DISCOVERY, Stage.INTAKE_NEW, Track.SUPPORT, Stage.BACKLOG),
+        (Track.DISCOVERY, Stage.INTAKE_REPIN, Track.SUPPORT, Stage.BACKLOG),
     }
 )
 

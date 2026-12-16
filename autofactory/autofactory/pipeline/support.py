@@ -1494,11 +1494,7 @@ def _loop_gate(
     actor: str,
     limit_usd: float,
 ) -> Gate | None:
-    """Park the item on the episode cost bound, naming the spend and stage mix.
-
-    The text carries ``loop_bound``'s own pattern, so the item's stored
-    ``support.failure_class`` records the class with no extra write.
-    """
+    """Retire the item on the episode cost bound with its class and verdict."""
     spent = sum(float(run.cost_usd) for run in runs)
     stages = ", ".join(sorted({run.stage.value for run in runs})) or "none"
     summary = (
@@ -1509,13 +1505,18 @@ def _loop_gate(
         "The support episode hit its cost bound without finishing. "
         "Retry with a narrower plan, park it, or retire it."
     )
-    gates.self_repair_item(
+    gates.retire_budget_exhausted(
         db,
         item,
-        f"{summary} {question}",
+        code_class="loop_bound",
+        reason=f"{summary} {question}",
         actor=actor,
-        instruction=question,
-        park=True,
+        evidence={
+            "spent_usd": round(spent, 6),
+            "limit_usd": float(limit_usd),
+            "runs": len(runs),
+            "stages": stages,
+        },
     )
     rows = db.list_gates(item_id=item.id)
     return rows[-1] if rows else None

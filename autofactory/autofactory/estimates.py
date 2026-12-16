@@ -254,6 +254,25 @@ def default_budget_backfill(item: Any, allowed_h: float, allowed_usd: float) -> 
     }
 
 
+def item_budget_overrun(db: Any, item: Any, *, store: Any = None) -> dict[str, float] | None:
+    """The declared allowance overrun (strictly past both granted and own limits)."""
+    budget = item_budget(item, store)
+    grants = item_budget_grants(item)
+    allowed_usd = round(float(budget["allowed_usd"]) + float(grants["usd_extension"]), 6)
+    allowed_h = round(float(budget["allowed_h"]) + float(grants["h_extension"]), 3)
+    totals = item_totals(db, item)
+    measured_usd = float(totals["recorded_usd"])
+    measured_h = float(totals["recorded_h"])
+    if measured_usd <= allowed_usd + 1e-9 and measured_h <= allowed_h + 1e-9:
+        return None
+    return {
+        "measured_usd": round(measured_usd, 6),
+        "allowed_usd": allowed_usd,
+        "measured_h": round(measured_h, 3),
+        "allowed_h": allowed_h,
+    }
+
+
 def item_totals(db: Any, item: Any) -> dict[str, Any]:
     """Planned hours, recorded agent hours/cost and remaining budget for one item."""
     runs = db.list_stage_runs(item_id=item.id)

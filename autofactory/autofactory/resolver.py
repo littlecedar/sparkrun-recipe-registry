@@ -4,8 +4,9 @@ A daemon-computed anomaly key opens one support-track case item.  The daemon
 runs a resolver turn that pre-commits an exact changeset, then a fresh reviewer
 turn on a separately configured model.  A disagreement is never an escalation:
 the pair iterates.  Each turn's money and wall clock are its own step's
-per-turn ceilings (the budget store, else ``[resolver]``); only a turn that
-exhausts one of them opens an owner card, and it is never re-queued first.
+per-turn ceilings (the budget store, else ``[resolver]``); a case that exhausts
+its declared ceiling retires with a recorded verdict, and only an explicit
+owner boundary opens a pending owner card.
 
 Nothing here merges.  An agreed changeset is applied through the normal branch
 -> PR -> merge-job lane, and the case closes only on deploy evidence.
@@ -293,11 +294,17 @@ def _exhaust(
     *,
     actor: str,
     state: str = "turn_ceiling_exhausted",
-    boundary: str = "spend",
+    boundary: str = "",
     reason: str = "",
     numbers: Mapping[str, Any] | None = None,
 ) -> Item:
-    """The only owner escalation: a turn's ceiling or the case's whole allowance ran out."""
+    """Retire a resolver case with a verdict, or escalate a real owner boundary.
+
+    A turn or case ceiling (time or money) is the declared budget of the work
+    and retires the case with a recorded verdict; only an explicit owner
+    boundary (license, spend beyond the factory budget, cutover) opens a
+    pending owner escalation, and it can never be bypassed.
+    """
     case["state"] = state
     case["outcome"] = f"{state}:{which}"
     tb = case.get("turn_budget") if isinstance(case.get("turn_budget"), dict) else {}
@@ -334,45 +341,49 @@ def _exhaust(
             "A resolver turn exhausted its own money or wall-clock ceiling without a "
             "verified fix. Retry with an instruction, park, or retire the affected work."
         )
-    owner_kind = gates_mod.owner_kind_of(boundary) or "spend"
-    details = {
-        "origin": "resolver",
-        "boundary": owner_kind,
-        "decision_kind": owner_kind,
-        "support_class": "owner",
-        "needs_boot": True,
-        "boot": boot,
-        "resolver_case": {
-            "case_item_id": item.id,
-            "key": case.get("key", ""),
-            "family": case.get("family", ""),
-            "state": case.get("state", ""),
-            "iterations": list(case.get("iterations") or []),
-            "turn_budget": {"cost_usd": cost_usd, "time_s": time_s, "which": which},
-            "outcome": case.get("outcome", ""),
-            "conversation_path": conversation_path,
-            "attempts": attempts,
-            "last_exchange": last_exchange,
-            **{
-                key: measured[key]
-                for key in (
-                    "measured_usd",
-                    "allowed_usd",
-                    "measured_h",
-                    "allowed_h",
-                    "projected_usd",
-                    "projected_h",
-                )
-                if key in measured
+    owner_kind = gates_mod.owner_kind_of(boundary)
+    verdict = str(case.get("outcome") or f"{state}:{which}")
+    case["verdict"] = verdict
+    gate: Gate | None = None
+    if owner_kind:
+        details = {
+            "origin": "resolver",
+            "boundary": owner_kind,
+            "decision_kind": owner_kind,
+            "support_class": "owner",
+            "needs_boot": True,
+            "boot": boot,
+            "resolver_case": {
+                "case_item_id": item.id,
+                "key": case.get("key", ""),
+                "family": case.get("family", ""),
+                "state": case.get("state", ""),
+                "iterations": list(case.get("iterations") or []),
+                "turn_budget": {"cost_usd": cost_usd, "time_s": time_s, "which": which},
+                "outcome": case.get("outcome", ""),
+                "verdict": verdict,
+                "conversation_path": conversation_path,
+                "attempts": attempts,
+                "last_exchange": last_exchange,
+                **{
+                    key: measured[key]
+                    for key in (
+                        "measured_usd",
+                        "allowed_usd",
+                        "measured_h",
+                        "allowed_h",
+                        "projected_usd",
+                        "projected_h",
+                    )
+                    if key in measured
+                },
             },
-        },
-        "question": question,
-        "on_approval": "retry the affected work with your instruction",
-        "on_decline": "leave the anomaly in place",
-        "options": ["retry", "park", "retire"],
-        "stage": "backlog",
-    }
-    try:
+            "question": question,
+            "on_approval": "retry the affected work with your instruction",
+            "on_decline": "leave the anomaly in place",
+            "options": ["retry", "park", "retire"],
+            "stage": "backlog",
+        }
         gate = gates_mod.open_owner_escalation(
             db,
             target_id,
@@ -385,8 +396,8 @@ def _exhaust(
             actor=actor,
         )
         case["gate_id"] = gate.id
-    except (ConflictError, ValueError):
-        pass
+    else:
+        case["gate_id"] = ""
     saved = _save(db, item, case, actor=actor)
     _record(
         db,
@@ -395,6 +406,8 @@ def _exhaust(
         {
             "state": state,
             "which": which,
+            "verdict": verdict,
+            "action": "owner_escalated" if gate is not None else "retired_with_verdict",
             "reason": str(reason or summary)[:2000],
             "case_item_id": saved.id,
             "affected": affected,
@@ -404,7 +417,7 @@ def _exhaust(
             "measured_h": float(measured.get("measured_h") or 0.0),
             "allowed_h": float(measured.get("allowed_h") or 0.0),
             "conversation_path": conversation_path,
-            "gate_id": str(case.get("gate_id") or ""),
+            "gate_id": str(gate.id) if gate is not None else "",
         },
         actor=actor,
     )
@@ -415,7 +428,11 @@ def _exhaust(
                 to_stage=Stage.RETIRED,
                 to_status=ItemStatus.RETIRED,
                 actor=actor,
-                reason=f"resolver stopped ({state}); owner card opened"[:300],
+                reason=(
+                    f"resolver stopped ({state}); owner card opened"
+                    if gate is not None
+                    else f"resolver stopped ({state}); verdict recorded"
+                )[:300],
             )
         except (ConflictError, InvalidTransitionError):
             saved = db.get_item(saved.id) or saved
@@ -1552,7 +1569,6 @@ def _review_exchange(
                 "budget",
                 actor=actor,
                 state="case_budget_exhausted",
-                boundary="ambiguity",
                 reason=_budget_reason(stop),
                 numbers=stop,
             ),
@@ -1751,7 +1767,6 @@ def _run_iteration(
                 "budget",
                 actor=actor,
                 state="case_budget_exhausted",
-                boundary="ambiguity",
                 reason=_budget_reason(stop),
                 numbers=stop,
             ),
@@ -2366,6 +2381,20 @@ def _anomaly_clear(db: FactoryDB, cfg: FactoryConfig, case: Mapping[str, Any]) -
     """True when the trigger that opened the case no longer holds."""
     key = str(case.get("key") or "")
     family = str(case.get("family") or "")
+    if key.startswith("technical:"):
+        gate_id = key.split(":", 1)[1].strip()
+        gate = db.get_gate(gate_id) if gate_id else None
+        if gate is None:
+            return True
+        if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+            return True
+        host = db.get_item(gate.item_id)
+        if host is None:
+            return True
+        return host.stage in {Stage.DONE, Stage.RETIRED} or host.status in {
+            ItemStatus.DONE,
+            ItemStatus.RETIRED,
+        }
     if key.startswith(("watch:", "operator:")) or family.startswith("watch:"):
         # The watch and the operator evict inject cases outside the daemon's
         # four triggers, so the candidate list cannot speak for them: the watch
@@ -2636,20 +2665,7 @@ def _clear_tier3(db: FactoryDB, item_id: str, *, actor: str) -> list[str]:
 
 def _verification_pending(db: FactoryDB, cfg: FactoryConfig, case: Mapping[str, Any]) -> tuple[bool, bool]:
     """(anomaly_clear, a stage run completed after deploy)."""
-    resolver_cfg = getattr(cfg.app, "resolver", None)
-    candidates = health.resolver_candidates(
-        db,
-        now=time.time(),
-        grace_s=float(getattr(resolver_cfg, "grace_s", TIER3_GRACE_S)),
-        stuck_s=float(getattr(resolver_cfg, "stuck_s", STUCK_S)),
-        repeat_n=int(getattr(resolver_cfg, "repeat_n", REPEAT_N)),
-    )
-    key = str(case.get("key") or "")
-    family = str(case.get("family") or "")
-    clear = not any(
-        str(c.get("key")) == key or (family and str(c.get("family")) == family)
-        for c in candidates
-    )
+    clear = _anomaly_clear(db, cfg, case)
     deployed = _epoch(case.get("deployed_at"))
     affected = {str(x) for x in case.get("affected") or []}
     completed = any(

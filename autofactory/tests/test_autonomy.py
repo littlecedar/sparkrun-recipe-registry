@@ -690,7 +690,10 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(report["skipped"], [])
         self.assertIs(self.db.get_gate(deferred.id).status, GateStatus.DEFERRED)
         self.assertIs(self.db.get_gate(stamped_gate.id).status, GateStatus.PENDING)
-        self.assertIs(self.db.get_gate(support_gate.id).status, GateStatus.REJECTED)
+        routed = self.db.get_gate(support_gate.id)
+        self.assertIs(routed.status, GateStatus.DEFERRED)
+        self.assertTrue(gates.support_item_id(routed))
+        self.assertIsNotNone(self.db.get_item(gates.support_item_id(routed)))
         self.assertIs(self.db.get_gate(crash_gate.id).status, GateStatus.PENDING)
 
     def test_discovery_candidates_and_deferred_owner_gates_are_untouched(self) -> None:
@@ -1526,6 +1529,29 @@ class CreationTimeBypassTests(unittest.TestCase):
         self.assertEqual(payload["decision"], "approved")
         self.assertEqual(payload["evidence"]["fit"], "yes")
         self.assertTrue(payload["at"])
+
+    def test_owner_escalation_stays_pending_even_with_creation_policy_enabled(self) -> None:
+        item = self._item(Stage.PRE_PRODUCTION)
+        gate = gates.open_owner_escalation(
+            self.db,
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "question": "Approve this spend?",
+            },
+            agent_reason="the work needs an unbudgeted purchase",
+            question="Approve this spend?",
+            actor="test",
+        )
+        self.assertIsNotNone(gate)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertEqual(self.db.list_gates(item_id=item.id, status=GateStatus.PENDING), [gate])
+        self.assertFalse(
+            [e for e in self._events(item.id) if e.event_type == "autonomy.auto_approved"]
+        )
 
     def test_disabled_class_is_the_pending_gate_path_unchanged(self) -> None:
         self.store.update_class("spend", False)

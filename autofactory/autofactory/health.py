@@ -406,8 +406,11 @@ def queue_waits(
             )
         if not reason and item.stage in HOLDING_STAGES:
             # The holding stage is never dispatched, so this is not a capacity
-            # wait: report it as not yet admitted to the queue.
-            reason = f"not_yet_admitted:{item.stage.value}"
+            # wait: name the stored refusal when intake recorded one.
+            spec = item.spec if isinstance(item.spec, dict) else {}
+            intake = spec.get("intake") if isinstance(spec.get("intake"), dict) else {}
+            stored = str(intake.get("reason") or "").strip()
+            reason = stored or f"not_yet_admitted:{item.stage.value}"
         if not reason:
             busy = oldest_running.get(item.track)
             if busy is not None:

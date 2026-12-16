@@ -62,8 +62,6 @@ def owner_kind_of(raw: Any) -> str:
     """The canonical owner decision kind a boundary or decision name maps to."""
     return _OWNER_KIND_ALIASES.get(str(raw or "").strip().lower(), "")
 MAX_TIER = 3
-# The default bound when the database carries no config override.
-MAX_SELF_REPAIRS = 3
 
 # A requirement's kind names the decision it implies; a cost never does.
 # Downloads and builds are asset acquisition, verify/retry of a failed stage or
@@ -236,9 +234,11 @@ def support_item_id(gate: Gate | Mapping[str, Any]) -> str:
 
 
 def escalated_owner_question(gate: Gate | Mapping[str, Any]) -> bool:
-    """True when a delegated support handed this gate's question to the owner."""
+    """True when a delegated support handed an owner-class question to the owner."""
     details = _details(gate)
     if not str(details.get("question") or "").strip():
+        return False
+    if classify_gate(gate) != "owner":
         return False
     history = details.get("tier_history")
     return isinstance(history, list) and any(
@@ -971,6 +971,8 @@ def open_owner_escalation(
         details=merged,
         actor=actor,
         pause_item=True,
+        force_pending=True,
+        owner_only=True,
     )
     if gate is None:  # an owner escalation is never auto-approved
         raise RuntimeError("an owner escalation is never bypassed by gate autonomy")
@@ -1077,13 +1079,6 @@ def _live_technical_gates(db: Any, item_id: str) -> list[Gate]:
     ]
 
 
-def _self_repair_limit(db: Any) -> int:
-    try:
-        return max(1, int(getattr(db, "self_repair_limit", MAX_SELF_REPAIRS)))
-    except (TypeError, ValueError):
-        return MAX_SELF_REPAIRS
-
-
 def _self_repair_text(cls: failure_classes.FailureClass | None, instruction: str) -> str:
     """The turn's instruction: the explicit context, then the class's own repair."""
     text = " ".join(str(instruction or "").split())
@@ -1127,23 +1122,17 @@ def _self_repair_spec(
 
 
 def _resolve_live_technical_gates(
-    db: Any, item_id: str, *, parked: bool, note: str, actor: str
+    db: Any, item_id: str, *, note: str, actor: str
 ) -> None:
-    """Close the item's own technical gates: self-repair approved, exhaustion rejected."""
+    """Close the item's own technical gates: self-repair approved."""
     for gate in _live_technical_gates(db, item_id):
-        details: dict[str, Any] = {
-            "outcome": "parked" if parked else "self_repair",
-        }
-        if parked:
-            details["parked"] = True
-            details["park_reason"] = note[:500]
         try:
             db.resolve_gate(
                 gate.id,
-                GateStatus.REJECTED if parked else GateStatus.APPROVED,
+                GateStatus.APPROVED,
                 actor=actor,
-                note=(note if parked else f"self-repair: {note}")[:300],
-                details=details,
+                note=f"self-repair: {note}"[:300],
+                details={"outcome": "self_repair"},
             )
         except (ConflictError, ValueError):
             continue
@@ -1230,6 +1219,140 @@ def _delegate_self_repair(
     return refreshed
 
 
+def retire_budget_exhausted(
+    db: Any,
+    item: Item,
+    *,
+    code_class: str,
+    reason: str,
+    actor: str,
+    evidence: Mapping[str, Any] | None = None,
+) -> Item:
+    """Retire a repair card that exhausted its declared budget, with a verdict."""
+    code = f"technical_budget_exhausted:{code_class}"
+    verdict = code
+    now = utc_now_iso()
+    item = db.get_item(item.id) or item
+    spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+    support = dict(spec.get("support")) if isinstance(spec.get("support"), dict) else {}
+    support["failure_class"] = support.get("failure_class") or code_class
+    support["verdict"] = verdict
+    support["budget_exhausted"] = {
+        "code": code,
+        "verdict": verdict,
+        "reason": str(reason)[:1000],
+        "at": now,
+        **dict(evidence or {}),
+    }
+    support.pop("park_reason", None)
+    spec["support"] = support
+    for gate in _live_technical_gates(db, item.id):
+        try:
+            db.resolve_gate(
+                gate.id,
+                GateStatus.REJECTED,
+                actor=actor,
+                note=str(reason)[:300],
+                details={
+                    "outcome": code,
+                    "verdict": verdict,
+                    "reason": str(reason)[:500],
+                    **dict(evidence or {}),
+                },
+            )
+        except (ConflictError, ValueError):
+            continue
+    refreshed = db.get_item(item.id) or item
+    updates = {
+        "spec": spec,
+        "retry_count": 0,
+        "last_error_sig": "",
+        "next_retry_at": 0.0,
+    }
+    if refreshed.stage not in {Stage.RETIRED, Stage.DONE} and refreshed.status not in {
+        ItemStatus.RETIRED,
+        ItemStatus.DONE,
+    }:
+        try:
+            refreshed = db.transition_item(
+                refreshed.id,
+                to_stage=Stage.RETIRED,
+                to_status=ItemStatus.RETIRED,
+                expected_version=refreshed.version,
+                updates=updates,
+                actor=actor,
+                reason=f"{code}: {reason}"[:300],
+                allow_pending_gates=True,
+            )
+        except (ConflictError, InvalidTransitionError):
+            refreshed = db.update_item(
+                refreshed.id, expected_version=refreshed.version, **updates
+            )
+    else:
+        refreshed = db.update_item(
+            refreshed.id, expected_version=refreshed.version, **updates
+        )
+    db.append_event(
+        "item",
+        refreshed.id,
+        "item.budget_exhausted",
+        actor=actor,
+        payload={
+            "code": code,
+            "verdict": verdict,
+            "class": code_class,
+            "reason": str(reason)[:500],
+            **dict(evidence or {}),
+        },
+    )
+    return db.get_item(refreshed.id) or refreshed
+
+
+def _route_failure_to_resolver(
+    db: Any, item: Item, failure: Any, *, actor: str
+) -> Item:
+    """Hand a technical failure with no self-repair class to the resolver."""
+    from . import resolver
+
+    now = utc_now_iso()
+    gates_live = _live_technical_gates(db, item.id)
+    if not gates_live:
+        gate = db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            str(failure)[:300] or "technical failure",
+            details={
+                "support_class": "technical",
+                "question": "what next?",
+                "agent_handling": {
+                    "state": "waiting",
+                    "tier": 2,
+                    "started_at": now,
+                    "waiting_reason": "",
+                },
+            },
+            actor=actor,
+            pause_item=False,
+            initial_status=GateStatus.DEFERRED,
+        )
+        if gate is not None:
+            gates_live = [gate]
+    text = str(failure)[:2000]
+    for gate in gates_live:
+        try:
+            resolver.escalate_failure(
+                db,
+                item,
+                gate,
+                signature=text,
+                evidence={"summary": text, "gate_id": gate.id},
+                actor=actor,
+            )
+        except Exception as exc:  # noqa: BLE001 - keep the gate live for sweep retry
+            LOGGER.warning("could not route %s to resolver: %s", gate.id, exc)
+    return db.get_item(item.id) or item
+
+
 def self_repair_item(
     db: Any,
     item: Item,
@@ -1237,68 +1360,41 @@ def self_repair_item(
     *,
     actor: str,
     instruction: str = "",
-    park: bool = False,
 ) -> Item:
-    """Retry, repair stored state, delegate, or park one technical failure.
+    """Retry, repair stored state, delegate, or route one technical failure.
 
     A support item's own failure self-repairs on that item and closes its gate;
     a production item's failure keeps one delegated support child and a deferred
-    gate, and the production item itself is never requeued. Exhaustion or an
-    unknown class parks the item with a reason instead of opening an owner card.
+    gate, and the production item itself is never requeued. A card that spent its
+    declared budget retires with a recorded verdict; an unknown class goes to the
+    resolver instead of opening an owner card or parking the item.
     """
+    from . import estimates
+
     cls = failure_classes.classify(failure, instruction)
     now = utc_now_iso()
     text = _self_repair_text(cls, instruction)
     item = db.get_item(item.id) or item
-    spec = _self_repair_spec(item, cls=cls, text=text, now=now)
-    support = spec["support"]
-    prior = int(support.get("self_repairs") or 1) - 1
-    limit = _self_repair_limit(db)
-    enabled = bool(getattr(db, "technical_self_resolve", True))
-    park_on_exhaustion = bool(getattr(db, "technical_park_on_exhaustion", True))
-    exhausted = prior >= limit and park_on_exhaustion
-    should_park = park or cls is None or not enabled or exhausted
-    if should_park:
-        if park:
-            reason = "the support episode bound is spent; a new turn would repeat it"
-        elif cls is None:
-            reason = "the failure did not match a known class; a person must name the cause"
-        elif not enabled:
-            reason = "technical self-resolution is disabled"
-        else:
-            reason = f"self-repair bound reached ({limit}) for {cls.name}"
-        support["park_reason"] = reason[:500]
-        spec["support"] = support
-        updates: dict[str, Any] = {
-            "spec": spec,
-            "retry_count": 0,
-            "last_error_sig": "",
-            "next_retry_at": 0.0,
-        }
-        refreshed = db.get_item(item.id) or item
-        if refreshed.status is ItemStatus.PARKED:
-            refreshed = db.update_item(
-                refreshed.id, expected_version=refreshed.version, **updates
-            )
-        else:
-            try:
-                refreshed = db.transition_item(
-                    refreshed.id,
-                    to_status=ItemStatus.PARKED,
-                    expected_version=refreshed.version,
-                    updates=updates,
-                    actor=actor,
-                    reason=reason[:300],
-                    allow_pending_gates=True,
-                )
-            except (ConflictError, InvalidTransitionError):
-                refreshed = db.update_item(
-                    refreshed.id, expected_version=refreshed.version, **updates
-                )
-        _resolve_live_technical_gates(
-            db, refreshed.id, parked=True, note=reason, actor=actor
+    overrun = estimates.item_budget_overrun(db, item)
+    if overrun is not None:
+        code_class = cls.name if cls is not None else "unknown"
+        reason = (
+            f"the card's declared time or money allowance is spent: "
+            f"${overrun['measured_usd']:.2f} of ${overrun['allowed_usd']:.2f} and "
+            f"{overrun['measured_h']:.2f} h of {overrun['allowed_h']:.2f} h"
         )
-        return db.get_item(refreshed.id) or refreshed
+        return retire_budget_exhausted(
+            db,
+            item,
+            code_class=code_class,
+            reason=reason,
+            actor=actor,
+            evidence=overrun,
+        )
+    enabled = bool(getattr(db, "technical_self_resolve", True))
+    if cls is None or not enabled:
+        return _route_failure_to_resolver(db, item, failure, actor=actor)
+    spec = _self_repair_spec(item, cls=cls, text=text, now=now)
 
     refreshed = db.get_item(item.id) or item
     if refreshed.track is Track.SUPPORT:
@@ -1334,7 +1430,6 @@ def self_repair_item(
         _resolve_live_technical_gates(
             db,
             refreshed.id,
-            parked=False,
             note=text or (cls.name if cls is not None else "technical failure"),
             actor=actor,
         )
@@ -1368,9 +1463,8 @@ def selfresolve_gate(
     details = _details(gate)
     instruction = str(details.get("agent_reason") or details.get("question") or "")
     cls = failure_classes.classify(failure, instruction)
-    support = item.spec.get("support") if isinstance(item.spec, dict) else None
-    prior = int(support.get("self_repairs") or 0) if isinstance(support, Mapping) else 0
-    if cls is None or prior >= _self_repair_limit(db):
+    enabled = bool(getattr(db, "technical_self_resolve", True))
+    if cls is None or not enabled:
         from . import resolver
 
         attempts = details.get("attempts")
@@ -2026,9 +2120,7 @@ def _planned_selfresolve(db: Any, gate: Gate, item: Item) -> str:
     details = _details(gate)
     instruction = str(details.get("agent_reason") or details.get("question") or "")
     cls = failure_classes.classify(_gate_failure_text(gate), instruction)
-    support = item.spec.get("support") if isinstance(item.spec, dict) else None
-    prior = int(support.get("self_repairs") or 0) if isinstance(support, Mapping) else 0
-    if cls is None or prior >= _self_repair_limit(db):
+    if cls is None or not bool(getattr(db, "technical_self_resolve", True)):
         return "escalate"
     return "self_repair" if item.track is Track.SUPPORT else "delegate"
 
