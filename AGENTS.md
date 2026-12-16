@@ -47,6 +47,7 @@ so `ls recipes/*/*.yaml` overcounts against the tracked tree the tool counts.
   - [Documentation zones (a rule)](#documentation-zones-a-rule)
   - [Recipes](#recipes)
   - [Published artifacts must be public (a rule)](#published-artifacts-must-be-public-a-rule)
+  - [One package per image lineage (a rule)](#one-package-per-image-lineage-a-rule)
   - [Recipe comments](#recipe-comments)
   - [Mods](#mods)
   - [Evidence-grade lane prose (do not "tidy" these)](#evidence-grade-lane-prose-do-not-tidy-these)
@@ -838,6 +839,14 @@ Changing visibility needs `admin:org` (a `write:packages` token gets `404 Not Fo
 or one click at `https://github.com/orgs/<org>/packages/container/<package>/settings`. Push the
 label `org.opencontainers.image.source=https://github.com/littlecedar/sparkrun-recipe-registry` so
 the package links to this repo and is findable from it.
+
+### One package per image lineage (a rule)
+
+**Never ship a new container image package unless it is a distinct lineage from every other
+image.** Every `ghcr.io/littlecedar/<package>` must have its own image graph — a different base,
+engine or build recipe. A variant, rebuild or derived image of an existing lineage gets a new tag
+on that lineage's existing package (the consolidated family package for that engine), never a new
+package name. The package name carries the lineage; the tag carries the build.
 
 ### Recipe comments
 
