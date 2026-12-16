@@ -1146,16 +1146,17 @@ class FactoryRuntime:
                     self._inflight.discard(item.id)
                 self.db.close_thread_connection()
 
-    def _raise_item_budget_gate(self, item: Item) -> None:
-        """Raise the one owner gate a genuine envelope overage earns; never fatal.
+    def _settle_item_budget(self, item: Item) -> None:
+        """Settle one item-budget overage; never fatal, never an owner gate.
 
         Runs from ``_settle`` on the stage transition, so the item's new stage and
         the run ledger it just wrote are the basis. The allowance is the card's
-        own ``spec.budget.allowed_h/allowed_usd`` (or the derived track base when
-        it has none). Only a queued item is checked, so a pending gate (which
-        always leaves the item awaiting approval) cannot be asked twice; the
-        answered measurement in ``spec.budget`` stops a repeat until a later turn
-        spends or runs past the previous answer.
+        own ``spec.budget.allowed_h/allowed_usd`` plus granted extensions; the
+        ceiling adds one pass of the track's declared step budgets (the levels
+        document). Inside the ceiling the allowance is extended automatically;
+        past it the item retires with a recorded verdict. The answered measurement
+        in ``spec.budget`` stops a repeat until a later turn spends or runs past
+        the previous answer.
         """
         if (
             item.status is not ItemStatus.QUEUED
@@ -1169,10 +1170,12 @@ class FactoryRuntime:
             )
             if overage is None:
                 return
-            gates.open_budget_overage_gate(self.db, item, overage, actor="runtime")
+            gates.settle_budget_overage(
+                self.db, item, overage, store=self.budget_store, actor="runtime"
+            )
         except Exception:  # noqa: BLE001 - the budget check must never stop settling
             logging.getLogger(__name__).exception(
-                "could not evaluate the item budget for %s", item.id
+                "could not settle the item budget for %s", item.id
             )
 
     def _turn_origin_run(self, item_id: str, previous: str, current: Item) -> str:
@@ -1332,7 +1335,7 @@ class FactoryRuntime:
             if current is not None:
                 # The stage transition just happened: this is the one place that
                 # sees the new item and the run ledger the envelope is built from.
-                self._raise_item_budget_gate(current)
+                self._settle_item_budget(current)
             return
         if origin_run_id and self.db.latest_stage_run_id(item.id) != origin_run_id:
             # A result produced for a run the item has left (requeued and
@@ -2291,13 +2294,15 @@ class FactoryRuntime:
         except Exception:
             current = self.db.get_item(item.id) or current
             if current.status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
-                self.db.transition_item(
-                    current.id,
-                    to_status=ItemStatus.AWAITING_APPROVAL,
-                    expected_status=current.status,
-                    actor=tc.actor,
-                    reason=summary,
-                )
+                try:
+                    self.db.park_item(
+                        current.id,
+                        expected_version=current.version,
+                        actor=tc.actor,
+                        reason=summary[:300],
+                    )
+                except Exception:  # noqa: BLE001 - a racing settle owns the row
+                    pass
             gate = None
         self.db.append_event(
             "item",
@@ -2336,13 +2341,15 @@ class FactoryRuntime:
             # An unresolved gate of this type already holds the item; never stack gates.
             current = self.db.get_item(item.id)
             if current is not None and current.status is ItemStatus.RUNNING:
-                self.db.transition_item(
-                    item.id,
-                    to_status=ItemStatus.AWAITING_APPROVAL,
-                    expected_status=ItemStatus.RUNNING,
-                    actor="runtime",
-                    reason=summary[:300],
-                )
+                try:
+                    self.db.park_item(
+                        item.id,
+                        expected_version=current.version,
+                        actor="runtime",
+                        reason=summary[:300],
+                    )
+                except Exception:  # noqa: BLE001 - a racing settle owns the row
+                    pass
 
     # ---- stage handlers ----
     def _sessions(self, stage: str):
@@ -3134,20 +3141,10 @@ class FactoryRuntime:
                     for row in orphans
                 ),
             )
-        stranded = self.db.restore_stranded_awaiting_items(actor="startup")
-        if stranded:
-            logging.getLogger(__name__).info(
-                "restored %d item(s) stranded at awaiting_approval with no open gate: %s",
-                len(stranded),
-                "; ".join(
-                    f"{row['item_id']} -> {row['stage']}/{row['status']}"
-                    for row in stranded
-                ),
-            )
         repaired = self.db.repair_awaiting_without_owner_gate(actor="startup")
         if repaired:
             logging.getLogger(__name__).info(
-                "repaired %d support item(s) awaiting approval with no owner decision: %s",
+                "repaired %d item(s) awaiting approval with no pending owner gate: %s",
                 len(repaired),
                 "; ".join(f"{row['item_id']} ({row['reason']})" for row in repaired),
             )

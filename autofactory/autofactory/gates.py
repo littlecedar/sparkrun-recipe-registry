@@ -42,6 +42,7 @@ OWNER_BOUNDARIES: frozenset[str] = frozenset(
         "external_access",
         "credentials",
         "structural_change",
+        "security",
     }
 )
 SUPPORT_CLASSES: frozenset[str] = frozenset({"owner", "technical"})
@@ -137,6 +138,28 @@ def requirement_decision(
     if requested == "spend":
         return RequirementDecision(GateType.FAILURE_TRIAGE, "spend", "spend")
     return None
+
+
+# The one escalation kind an operator raises by hand: it is an owner decision
+# even though it names no authority boundary of its own.
+OPERATOR_REQUEST_KIND = "operator_request"
+
+
+def escalation_is_owner(
+    requirements: Iterable[Mapping[str, Any]], *, requested_kind: str = ""
+) -> bool:
+    """True only when a requested escalation names a real authority boundary.
+
+    A download, build, retry or verify is a class the factory decides, so an
+    escalation carrying one is a technical failure and belongs in the failure
+    pipeline, never the owner inbox.  Licence, credentials, external access and
+    an unpriced spend are boundaries; an operator's own request is theirs.
+    """
+    decision = requirement_decision(requirements, requested_kind=requested_kind)
+    if decision is not None:
+        return bool(decision.boundary)
+    kind = str(requested_kind or "").strip().lower()
+    return kind in OWNER_BOUNDARIES or kind == OPERATOR_REQUEST_KIND
 
 _SUPPORT_STAGE_TIERS: dict[Stage, int] = {
     Stage.BACKLOG: 1,
@@ -286,12 +309,26 @@ def has_pending_owner_gate(db: Any, item_id: str) -> bool:
     )
 
 
+def items_awaiting_without_owner_gate(db: Any) -> list[Item]:
+    """Every item parked in ``awaiting_approval`` with no pending owner gate."""
+    owner_pending: set[str] = {
+        gate.item_id
+        for gate in db.list_gates(status=GateStatus.PENDING)
+        if gate.item_id and classify_gate(gate) == "owner"
+    }
+    return [
+        item
+        for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL)
+        if item.id not in owner_pending
+    ]
+
+
 def support_items_awaiting_without_owner_gate(db: Any) -> list[Item]:
     """Support items parked in ``awaiting_approval`` with no pending owner gate."""
     return [
         item
-        for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL)
-        if item.track is Track.SUPPORT and not has_pending_owner_gate(db, item.id)
+        for item in items_awaiting_without_owner_gate(db)
+        if item.track is Track.SUPPORT
     ]
 
 
@@ -649,110 +686,200 @@ def open_technical_gate(
     return db.get_gate(gate.id) or gate
 
 
-def open_budget_overage_gate(
+def settle_budget_overage(
     db: Any,
     item: Item,
     overage: Mapping[str, Any],
     *,
+    store: Any = None,
     actor: str = "runtime",
-) -> Gate:
-    """Raise the one owner gate a genuine item-budget overage earns.
+) -> dict[str, Any]:
+    """Settle one item-budget overage without an owner gate: extend, or end the card.
 
-    ``details`` carries measured vs allowed money and time, the overage, the
-    work waiting, and the exact bounded extension approving grants. The gate is
-    never auto-approvable: the autonomy resolver keeps any ``origin=item_budget``
-    gate for the operator.
+    Within the item ceiling (the card's own allowance plus one pass of its
+    track's declared step budgets, all from the levels/budget document) the
+    allowance is raised by exactly what the waiting turn needs and the grant is
+    recorded as ``item.budget_extended``.  Past the ceiling the card retires with
+    ``item.budget_exhausted``, the verdict the daily report reads.  Never an
+    owner gate: the scheduler's spend fence, not an approval card, bounds the
+    operator's money, so this path stops asking rather than spending more.
     """
+    from . import estimates
+
     waiting_stage = str(overage.get("waiting_stage") or item.stage.value)
     measured_usd = float(overage.get("measured_usd") or 0.0)
-    allowed_usd = float(overage.get("allowed_usd") or 0.0)
-    over_usd = float(overage.get("over_usd") or 0.0)
     measured_h = float(overage.get("measured_h") or 0.0)
+    allowed_usd = float(overage.get("allowed_usd") or 0.0)
     allowed_h = float(overage.get("allowed_h") or 0.0)
-    over_h = float(overage.get("over_h") or 0.0)
     extension_usd = float(overage.get("extension_usd") or 0.0)
     extension_h = float(overage.get("extension_h") or 0.0)
-    extension_s = float(overage.get("extension_s") or 0.0)
-    spent = []
-    if over_usd > 0:
-        spent.append(f"${measured_usd:.2f} of ${allowed_usd:.2f}")
-    if over_h > 0:
-        spent.append(f"{measured_h:.2f} h of {allowed_h:.2f} h")
-    summary = f"Item budget exceeded for {item.title}: {' and '.join(spent)}"[:300]
-    question = (
-        f"This card has used more than its item budget "
-        f"({allowed_h:.2f} h / ${allowed_usd:.2f}). Approve a bounded extension "
-        f"(+{extension_h:.2f} h, +${extension_usd:.2f}) to run the {waiting_stage} "
-        f"turn, or decline; within budget nothing is asked."
-    )
-    buys = (
-        f"one {waiting_stage} turn at its declared ${extension_usd:.2f} / "
-        f"{extension_s:.0f}s budget"
-    )
-    details: dict[str, Any] = {
-        "stage": item.stage.value,
-        "origin": "item_budget",
-        "boundary": "spend",
-        "decision_kind": "spend",
-        "question": question[:4000],
+    ceiling = estimates.item_ceiling(item, store)
+    ceiling_usd = float(ceiling["ceiling_usd"])
+    ceiling_h = float(ceiling["ceiling_h"])
+    # The grant covers the measured spend plus the queued turn, never more.
+    need_usd = round(max(0.0, measured_usd + extension_usd - allowed_usd), 6)
+    need_h = round(max(0.0, measured_h + extension_h - allowed_h), 3)
+    ahead_usd = measured_usd + extension_usd > ceiling_usd + 1e-9
+    ahead_h = measured_h + extension_h > ceiling_h + 1e-9
+    payload = {
+        "stage": waiting_stage,
         "measured_usd": round(measured_usd, 6),
         "allowed_usd": round(allowed_usd, 6),
-        "over_usd": round(over_usd, 6),
+        "ceiling_usd": ceiling_usd,
         "measured_h": round(measured_h, 3),
         "allowed_h": round(allowed_h, 3),
-        "over_h": round(over_h, 3),
-        "waiting": f"the queued {waiting_stage} turn",
-        "waiting_stage": waiting_stage,
-        "extension_usd": round(extension_usd, 6),
-        "extension_h": round(extension_h, 3),
-        "extension_buys": buys,
-        "on_approval": (
-            f"Extend this item by ${extension_usd:.2f} and {extension_h:.2f} h "
-            f"({buys}), then continue at {item.stage.value}."
-        ),
-        "on_decline": "No further stage turns run for this item.",
-        "cost_usd": round(extension_usd, 6),
-        "duration_h": round(extension_h, 3),
-        "story": failure_classes.owner_story(
-            what=(
-                f"{item.title} used more of its item budget than allowed: "
-                f"{' and '.join(spent) or 'the measured budget'}."
-            ),
-            tried=(
-                f"The {waiting_stage} turn ran to the item budget without finishing."
-            ),
-            decide=question,
-        ),
+        "ceiling_h": ceiling_h,
+        "extension_usd": 0.0 if ahead_usd or ahead_h else need_usd,
+        "extension_h": 0.0 if ahead_usd or ahead_h else need_h,
     }
-    gate = open_gate(
-        db,
+    if ahead_usd or ahead_h:
+        reason = (
+            f"budget exhausted: {measured_h:.2f} h of the {ceiling_h:.2f} h ceiling and "
+            f"${measured_usd:.2f} of ${ceiling_usd:.2f}; the next {waiting_stage} turn "
+            "does not fit"
+        )
+        retired = db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_version=item.version,
+            actor=actor,
+            reason=reason[:300],
+            allow_pending_gates=True,
+        )
+        db.append_event(
+            "item",
+            item.id,
+            "item.budget_exhausted",
+            actor=actor,
+            payload={**payload, "reason": reason[:500]},
+        )
+        return {"action": "retired", "item": retired, "reason": reason, **payload}
+    extended = db.extend_item_budget(
         item.id,
-        GateType.FAILURE_TRIAGE,
-        summary,
-        details=details,
+        usd=need_usd,
+        hours=need_h,
+        measured_usd=measured_usd,
+        measured_h=measured_h,
+        ceiling_usd=ceiling_usd,
+        ceiling_h=ceiling_h,
+        stage=waiting_stage,
         actor=actor,
     )
-    if gate is None:  # origin=item_budget is never auto-approved
-        raise RuntimeError("an item-budget gate is never bypassed by gate autonomy")
-    db.append_event(
-        "item",
-        item.id,
-        "item.budget_overage",
-        actor=actor,
-        payload={
-            "gate_id": gate.id,
-            "measured_usd": details["measured_usd"],
-            "allowed_usd": details["allowed_usd"],
-            "over_usd": details["over_usd"],
-            "measured_h": details["measured_h"],
-            "allowed_h": details["allowed_h"],
-            "over_h": details["over_h"],
-            "extension_usd": details["extension_usd"],
-            "extension_h": details["extension_h"],
-            "waiting_stage": waiting_stage,
-        },
+    return {"action": "extended", "item": extended, **payload}
+
+
+def reconcile_gate_lifecycle(
+    db: Any,
+    *,
+    cfg: Any = None,
+    store: Any = None,
+    dry_run: bool = True,
+    actor: str = "operator",
+) -> dict[str, Any]:
+    """One supported pass over the gate lifecycle: re-home, repair, settle.
+
+    Order matters.  A technical escalation whose delegated holder is gone is
+    re-homed to the failure pipeline first, so its item is held by a factory
+    gate rather than the inbox.  Then every gate-less ``awaiting_approval`` row
+    returns to its queue.  Last, any legacy item-budget overage card is settled
+    to its verdict (extend inside the ceiling, retire past it) and voided, so no
+    budget question survives in the inbox.  Idempotent: a second pass writes
+    nothing.
+    """
+    from . import estimates
+
+    technical = selfresolve_technical_gates(
+        db, cfg=cfg, dry_run=dry_run, actor=actor
     )
-    return gate
+    pending_gate_less = [
+        {"item_id": item.id, "title": item.title, "stage": item.stage.value}
+        for item in items_awaiting_without_owner_gate(db)
+    ]
+    repaired = (
+        pending_gate_less
+        if dry_run
+        else db.repair_awaiting_without_owner_gate(actor=actor)
+    )
+    budget_rows: list[dict[str, Any]] = []
+    for gate in db.list_gates(status=GateStatus.PENDING):
+        details = _details(gate)
+        if str(details.get("origin") or "") != "item_budget":
+            continue
+        item = db.get_item(gate.item_id)
+        if item is None:
+            continue
+        overage = estimates.budget_overage(db, item, store=store)
+        if overage is None:
+            row = {"gate_id": gate.id, "item_id": item.id, "action": "voided"}
+            if not dry_run:
+                db.void_gate(
+                    gate.id,
+                    reason="budget overage no longer applies; settled without a gate",
+                    actor=actor,
+                )
+            budget_rows.append(row)
+            continue
+        if dry_run:
+            ceiling = estimates.item_ceiling(item, store)
+            retired = (
+                float(overage["measured_usd"]) + float(overage["extension_usd"])
+                > float(ceiling["ceiling_usd"]) + 1e-9
+                or float(overage["measured_h"]) + float(overage["extension_h"])
+                > float(ceiling["ceiling_h"]) + 1e-9
+            )
+            budget_rows.append(
+                {
+                    "gate_id": gate.id,
+                    "item_id": item.id,
+                    "action": "retire" if retired else "extend",
+                    "measured_usd": round(float(overage["measured_usd"]), 6),
+                    "measured_h": round(float(overage["measured_h"]), 3),
+                    "allowed_usd": round(float(overage["allowed_usd"]), 6),
+                    "allowed_h": round(float(overage["allowed_h"]), 3),
+                    **{
+                        key: round(float(value), 6)
+                        for key, value in ceiling.items()
+                    },
+                }
+            )
+            continue
+        settled = settle_budget_overage(
+            db, item, overage, store=store, actor=actor
+        )
+        if settled["action"] == "extended":
+            # The extension already landed; the legacy card leaves the inbox as
+            # void (an approval would grant its stale extension a second time).
+            db.void_gate(
+                gate.id,
+                reason=(
+                    f"budget overage settled automatically: extended by "
+                    f"{settled['extension_h']} h / ${settled['extension_usd']} "
+                    f"inside the {settled['ceiling_h']} h / ${settled['ceiling_usd']} ceiling"
+                ),
+                actor=actor,
+            )
+        budget_rows.append(
+            {
+                "gate_id": gate.id,
+                "item_id": item.id,
+                "action": settled["action"],
+                "measured_usd": settled["measured_usd"],
+                "measured_h": settled["measured_h"],
+                "allowed_usd": settled["allowed_usd"],
+                "allowed_h": settled["allowed_h"],
+                "ceiling_usd": settled["ceiling_usd"],
+                "ceiling_h": settled["ceiling_h"],
+                "extension_usd": settled["extension_usd"],
+                "extension_h": settled["extension_h"],
+            }
+        )
+    return {
+        "dry_run": bool(dry_run),
+        "technical": technical,
+        "repaired": repaired,
+        "budget": budget_rows,
+    }
 
 
 def open_owner_escalation(
@@ -831,6 +958,79 @@ def _gate_failure_text(gate: Gate | Mapping[str, Any]) -> str:
         )
         if part
     )
+
+
+def route_technical_escalation(
+    db: Any,
+    gate: Gate,
+    item: Item,
+    *,
+    signature: str,
+    evidence: Mapping[str, Any] | None = None,
+    details: Mapping[str, Any] | None = None,
+    cfg: Any = None,
+    actor: str = "system",
+) -> Gate:
+    """Hand a technical escalation to the failure pipeline; it never enters the inbox.
+
+    A delegated turn that cannot finish for a technical reason (a missing asset,
+    a dead transport, an unclassified error) names a failure, not a decision.
+    The gate stays deferred and its handling points at the resolver case that now
+    owns the diagnosis, so no approval card is written for it.  The escalation's
+    own evidence is merged onto the gate first so the failure record survives.
+    """
+    from . import resolver
+
+    if details:
+        db.merge_gate_details(gate.id, dict(details), actor=actor)
+        gate = db.get_gate(gate.id) or gate
+    created = resolver.escalate_failure(
+        db,
+        item,
+        gate,
+        signature=str(signature)[:2000],
+        evidence=dict(evidence or {}),
+        cfg=cfg,
+        actor=actor,
+    )
+    if created is None:
+        # No case could be opened (a suppressed family): keep the gate deferred
+        # and say why, so the sweep or the operator sees a factory-handled row.
+        db.annotate_gate(
+            gate.id,
+            "agent_handling",
+            {
+                "state": "waiting",
+                "waiting_reason": (
+                    "technical escalation had no resolver case to hand to"
+                )[:2000],
+            },
+            actor=actor,
+        )
+        db.append_event(
+            "gate",
+            gate.id,
+            "gate.technical_escalation",
+            actor=actor,
+            payload={
+                "item_id": item.id,
+                "signature": str(signature)[:2000],
+                "case_item_id": "",
+            },
+        )
+        return db.get_gate(gate.id) or gate
+    db.append_event(
+        "gate",
+        gate.id,
+        "gate.technical_escalation",
+        actor=actor,
+        payload={
+            "item_id": item.id,
+            "signature": str(signature)[:2000],
+            "case_item_id": created.id,
+        },
+    )
+    return db.get_gate(gate.id) or gate
 
 
 def _live_technical_gates(db: Any, item_id: str) -> list[Gate]:
@@ -1170,6 +1370,10 @@ def _needs_retry(gate: Gate) -> bool:
         return True
     if handling.get("support_item_id"):
         return False
+    if str(handling.get("state") or "") == "escalated":
+        # An escalation whose delegated holder is gone waits on nobody: it is a
+        # technical failure with no live turn, so the sweep re-homes it.
+        return True
     return str(handling.get("waiting_reason") or "").startswith("delegation create failed")
 
 
@@ -2106,4 +2310,24 @@ def placement_buckets(
                     }
                 )
                 break
+    # Factory-handled technical gates stay visible on Technical Support even
+    # though their items wait blocked, never in the owner's queue.
+    for item_id, item_gates in by_item.items():
+        if item_id in awaiting_ids:
+            continue
+        for gate in item_gates:
+            if str(gate.get("status") or "") not in {"pending", "deferred"}:
+                continue
+            if _gate_class(gate) != "technical":
+                continue
+            item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
+            buckets["technical"].append(
+                {
+                    "item": item
+                    or {"id": item_id, "title": gate.get("item_title") or item_id},
+                    "gate": gate,
+                    "gates": item_gates,
+                }
+            )
+            break
     return buckets

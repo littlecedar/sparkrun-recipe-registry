@@ -921,9 +921,8 @@ class StrandedAwaitingRestoreTests(unittest.TestCase):
     def test_startup_requeues_a_stranded_production_item(self) -> None:
         item = self._strand()
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
-        report = self.db.restore_stranded_awaiting_items(actor="startup")
+        report = self.db.repair_awaiting_without_owner_gate(actor="startup")
         self.assertEqual([row["item_id"] for row in report], [item.id])
-        self.assertEqual(report[0]["status"], "queued")
         restored = self.db.get_item(item.id)
         self.assertEqual((restored.stage, restored.status), (Stage.FIT_ASSESSMENT, ItemStatus.QUEUED))
         events = [
@@ -933,19 +932,16 @@ class StrandedAwaitingRestoreTests(unittest.TestCase):
         ]
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].payload["gate_ids"], [])
-        self.assertIn("no open gate", events[0].payload["reason"])
+        self.assertIn("no pending owner gate", events[0].payload["reason"])
         # Idempotent: nothing is stranded on a second startup pass.
-        self.assertEqual(self.db.restore_stranded_awaiting_items(actor="startup"), [])
+        self.assertEqual(self.db.repair_awaiting_without_owner_gate(actor="startup"), [])
 
-    def test_startup_blocks_a_stranded_support_item(self) -> None:
+    def test_startup_requeues_a_stranded_support_item(self) -> None:
         item = self._strand(Track.SUPPORT)
-        report = self.db.restore_stranded_awaiting_items(actor="startup")
-        self.assertEqual(report, [])
-        # Support rows are owned by the existing repair pass in the same startup.
         repaired = self.db.repair_awaiting_without_owner_gate(actor="startup")
         self.assertEqual([row["item_id"] for row in repaired], [item.id])
         restored = self.db.get_item(item.id)
-        self.assertEqual((restored.stage, restored.status), (Stage.AUTHORING, ItemStatus.BLOCKED))
+        self.assertEqual((restored.stage, restored.status), (Stage.AUTHORING, ItemStatus.QUEUED))
 
     def test_startup_leaves_an_item_with_an_open_gate_untouched(self) -> None:
         item = self.db.create_item(
@@ -958,7 +954,7 @@ class StrandedAwaitingRestoreTests(unittest.TestCase):
             item.id, GateType.POST_FIT, "approve fit", pause_item=True
         )
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
-        self.assertEqual(self.db.restore_stranded_awaiting_items(actor="startup"), [])
+        self.assertEqual(self.db.repair_awaiting_without_owner_gate(actor="startup"), [])
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
         self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
 
@@ -1088,7 +1084,7 @@ class RepinPolicyPrecheckTests(unittest.TestCase):
         self.assertIsNot(gate.status, GateStatus.REJECTED)
         delegated = self.db.list_items(track=Track.SUPPORT)
         self.assertEqual(len(delegated), 1)
-        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
 
     def test_a_boot_failure_on_a_repin_card_is_not_the_policy_signature(self) -> None:
         item = self._repin()
@@ -1165,7 +1161,7 @@ class TechnicalSelfRepairTests(unittest.TestCase):
         ]
         self.assertEqual(len(children), 1)
         self.assertIn("rebind", children[0].spec["delegation"]["instruction"])
-        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
 
         gates.selfresolve_technical_gates(self.db, dry_run=False, actor="test")
         again = [
@@ -1218,7 +1214,7 @@ class TechnicalSelfRepairTests(unittest.TestCase):
         )
         self.assertTrue(stamped.resolved_at)
         reopened = self.db.escalate_gate(
-            gate.id, kind="verify", question="is the fix in?", actor="test"
+            gate.id, kind="operator_request", question="is the fix in?", actor="test"
         )
         self.assertIs(reopened.status, GateStatus.PENDING)
         self.assertEqual(reopened.resolved_at, "")

@@ -2995,6 +2995,86 @@ class FactoryDB:
         )
         return updated
 
+    def extend_item_budget(
+        self,
+        item_id: str,
+        *,
+        usd: float,
+        hours: float,
+        measured_usd: float = 0.0,
+        measured_h: float = 0.0,
+        ceiling_usd: float = 0.0,
+        ceiling_h: float = 0.0,
+        stage: str = "",
+        actor: str = "runtime",
+    ) -> Item:
+        """Grant an automatic allowance extension in one write, with its event.
+
+        The base pair never moves; the grant lands in ``usd_extension`` /
+        ``h_extension`` with a history entry, exactly as an answered overage
+        card used to, so every budget surface reads it unchanged.
+        """
+        grant_usd = float(usd)
+        grant_h = float(hours)
+        if grant_usd < 0.0 or grant_h < 0.0:
+            raise ValueError("a budget extension cannot be negative")
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"item not found: {item_id!r}")
+            spec = _load_json_dict(row["spec_json"])
+            budget = dict(spec.get("budget")) if isinstance(spec.get("budget"), dict) else {}
+            before = {
+                "usd_extension": float(budget.get("usd_extension") or 0.0),
+                "h_extension": float(budget.get("h_extension") or 0.0),
+            }
+            budget["usd_extension"] = round(before["usd_extension"] + grant_usd, 6)
+            budget["h_extension"] = round(before["h_extension"] + grant_h, 3)
+            history = list(budget.get("history") or [])[-9:]
+            now = utc_now_iso()
+            history.append(
+                {
+                    "at": now,
+                    "actor": actor,
+                    "automatic": True,
+                    "usd": round(grant_usd, 6),
+                    "h": round(grant_h, 3),
+                    "measured_usd": round(float(measured_usd), 6),
+                    "measured_h": round(float(measured_h), 3),
+                    "ceiling_usd": round(float(ceiling_usd), 6),
+                    "ceiling_h": round(float(ceiling_h), 3),
+                    "stage": str(stage or ""),
+                }
+            )
+            budget["history"] = history
+            spec["budget"] = budget
+            cur = conn.execute(
+                "UPDATE items SET spec_json = ?, version = version + 1, updated_at = ? "
+                "WHERE id = ? AND version = ?",
+                (_dump_json(spec), now, item_id, int(row["version"])),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent change on item {item_id!r}")
+            self._insert_event(
+                conn,
+                "item",
+                item_id,
+                "item.budget_extended",
+                actor,
+                {
+                    "automatic": True,
+                    "stage": str(stage or ""),
+                    "extension_usd": round(grant_usd, 6),
+                    "extension_h": round(grant_h, 3),
+                    "measured_usd": round(float(measured_usd), 6),
+                    "measured_h": round(float(measured_h), 3),
+                    "ceiling_usd": round(float(ceiling_usd), 6),
+                    "ceiling_h": round(float(ceiling_h), 3),
+                },
+            )
+            updated = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            return _row_to_item(updated)
+
     # Notes the one-off default writes carry; a card whose history is only these
     # has never been edited by a person and can become an inherited card.
     INHERITED_BUDGET_NOTES = frozenset(
@@ -4998,22 +5078,31 @@ class FactoryDB:
             if target_status is ItemStatus.AWAITING_APPROVAL:
                 from .gates import delegated_owner_gate, has_pending_owner_gate
 
-                if current.track is Track.SUPPORT:
-                    # Support cards wait blocked; only a pending owner gate is
-                    # the owner's queue.
-                    if not has_pending_owner_gate(self, item_id):
+                if not has_pending_owner_gate(self, item_id):
+                    if current.track is Track.SUPPORT:
+                        # Support cards wait blocked; only a pending owner gate is
+                        # the owner's queue.
                         target_status = ItemStatus.BLOCKED
                         note = (
                             "refused awaiting_approval: no actionable pending owner gate; "
                             "waiting blocked"
                         )
                         reason = f"{reason}; {note}" if reason else note
-                elif not has_pending_owner_gate(self, item_id):
-                    # Production work carried by a delegated support item keeps
-                    # its stage and waits queued; it is neither blocked nor the
-                    # owner's decision.
-                    delegation = delegated_owner_gate(self, item_id)
-                    if delegation is not None:
+                    else:
+                        delegation = delegated_owner_gate(self, item_id)
+                        if delegation is None:
+                            # No invisible approvals: awaiting_approval IS the
+                            # owner's queue, so only a pending owner gate may put
+                            # an item in it.  Workers call open_gate(pause_item)
+                            # or park the row blocked.
+                            raise GateViolationError(
+                                f"refused awaiting_approval for {item_id!r}: no pending "
+                                "owner gate; open one with open_gate(pause_item=True) "
+                                "or wait blocked"
+                            )
+                        # Production work carried by a delegated support item keeps
+                        # its stage and waits queued; it is neither blocked nor the
+                        # owner's decision.
                         target_status = ItemStatus.QUEUED
                         waiting_on = delegation["support_item_id"] or delegation["gate_id"]
                         note = (
@@ -5179,6 +5268,37 @@ class FactoryDB:
                     )
             updated_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             return _row_to_item(updated_row)
+
+    def park_item(
+        self,
+        item_id: str,
+        *,
+        actor: str = "system",
+        reason: str = "",
+        expected_version: int | None = None,
+    ) -> Item:
+        """Park a waiting row where a pending owner gate or the factory holds it.
+
+        A pending owner gate means the owner's queue; anything else means the
+        factory is handling it, so the row waits blocked.  This is the one call a
+        worker makes when a gate could not be opened because one already holds
+        the item.
+        """
+        from .gates import has_pending_owner_gate
+
+        target = (
+            ItemStatus.AWAITING_APPROVAL
+            if has_pending_owner_gate(self, item_id)
+            else ItemStatus.BLOCKED
+        )
+        return self.transition_item(
+            item_id,
+            to_status=target,
+            expected_version=expected_version,
+            actor=actor,
+            reason=reason,
+            allow_pending_gates=True,
+        )
 
     def get_deferral(self, item_id: str) -> ItemDeferral | None:
         """The item's last repeated deferral, if it is still waiting on one."""
@@ -5441,51 +5561,6 @@ class FactoryDB:
         )
         return retired
 
-    def restore_stranded_awaiting_items(self, *, actor: str = "startup") -> list[dict[str, Any]]:
-        """Heal an item left at awaiting_approval with no gate to wait on.
-
-        A pre-deploy void could close the last gate without restoring the item;
-        startup runs this so the Inbox never holds a production item with nothing
-        open. Support rows are repaired by ``repair_awaiting_without_owner_gate``
-        in the same pass. Idempotent: a restored item no longer waits, and an
-        item that still has a pending or deferred gate is skipped.
-        """
-        restored: list[dict[str, Any]] = []
-        for item in self.list_items(status=ItemStatus.AWAITING_APPROVAL):
-            if item.track is Track.SUPPORT:
-                # repair_awaiting_without_owner_gate owns support rows in the
-                # same startup pass, so it keeps the single log line and event.
-                continue
-            open_gate = self._conn().execute(
-                "SELECT 1 FROM gates WHERE item_id = ? "
-                "AND status IN ('pending','deferred') LIMIT 1",
-                (item.id,),
-            ).fetchone()
-            if open_gate is not None:
-                continue
-            fresh = self.get_item(item.id)
-            if fresh is None or fresh.status is not ItemStatus.AWAITING_APPROVAL:
-                continue
-            try:
-                healed = self._restore_awaiting_item(
-                    fresh,
-                    reason="awaiting_approval with no open gate; restored at startup",
-                    actor=actor,
-                )
-            except ConflictError:
-                continue
-            if healed is None:
-                continue
-            restored.append(
-                {
-                    "item_id": item.id,
-                    "stage": healed.stage.value,
-                    "status": healed.status.value,
-                    "reason": "awaiting_approval with no open gate; restored at startup",
-                }
-            )
-        return restored
-
     def void_stage_technical_gates(
         self, item_id: str, stage: Stage | str, *, reason: str, actor: str = "system"
     ) -> list[Gate]:
@@ -5718,31 +5793,32 @@ class FactoryDB:
     def repair_awaiting_without_owner_gate(
         self, *, actor: str = "startup", item_ids: set[str] | None = None
     ) -> list[dict[str, Any]]:
-        """Move support rows parked with no owner decision to blocked at their stage.
+        """Return every gate-less ``awaiting_approval`` item to its queue.
 
-        Resolving a gate without transitioning (a second unresolved gate holds
-        the item) can leave ``awaiting_approval`` behind after its owner decision
-        is gone.  Idempotent: a repaired row is blocked, so a second pass is a no-op.
+        Resolving or voiding the last owner gate without restoring the item — or
+        a technical gate parked in the owner's queue — leaves a row awaiting with
+        nothing for the owner to decide.  It goes back to its stage's queue;
+        idempotent because a repaired row is queued.
         """
-        from .gates import support_items_awaiting_without_owner_gate
+        from .gates import items_awaiting_without_owner_gate
 
         repaired: list[dict[str, Any]] = []
-        for item in support_items_awaiting_without_owner_gate(self):
+        for item in items_awaiting_without_owner_gate(self):
             if item_ids is not None and item.id not in item_ids:
                 continue
             item_gates = self.list_gates(item_id=item.id)
             summary = ", ".join(f"{gate.id}:{gate.status.value}" for gate in item_gates) or "none"
-            reason = f"no owner decision pending (gates: {summary})"[:300]
+            reason = f"no pending owner gate (gates: {summary}); returned to its queue"[:300]
             try:
                 self.transition_item(
                     item.id,
-                    to_status=ItemStatus.BLOCKED,
+                    to_status=ItemStatus.QUEUED,
                     expected_version=item.version,
                     actor=actor,
                     reason=reason,
                     allow_pending_gates=True,
                 )
-            except ConflictError:
+            except (ConflictError, InvalidTransitionError, ValueError):
                 continue
             self.append_event(
                 "item",
@@ -6259,9 +6335,24 @@ class FactoryDB:
                     current_item.stage not in (Stage.DONE, Stage.RETIRED)
                     and current_item.status is not ItemStatus.AWAITING_APPROVAL
                 ):
+                    # Only a pending owner gate is the owner's queue; a deferred
+                    # or technical gate parks the card where the factory holds it.
+                    from .gates import classify_gate
+
+                    owner_pending = (
+                        open_status is GateStatus.PENDING
+                        and classify_gate(
+                            {"gate_type": gtype.value, "details": merged_details}
+                        )
+                        == "owner"
+                    )
                     self.transition_item(
                         item_id,
-                        to_status=ItemStatus.AWAITING_APPROVAL,
+                        to_status=(
+                            ItemStatus.AWAITING_APPROVAL
+                            if owner_pending
+                            else ItemStatus.BLOCKED
+                        ),
                         expected_version=current_item.version,
                         actor=actor,
                         reason=f"gate opened: {gtype.value} ({resolved_id})",
@@ -6503,6 +6594,34 @@ class FactoryDB:
                 self._mirror_delegation_tier(gate_id, handling.get("tier"), actor=actor)
         return gate
 
+    def merge_gate_details(
+        self,
+        gate_id: str,
+        values: Mapping[str, Any],
+        *,
+        actor: str = "system",
+    ) -> Gate:
+        """Merge several detail keys into a gate in one write, with one audit event."""
+        clean = {str(key): value for key, value in dict(values or {}).items() if key}
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"gate not found: {gate_id!r}")
+            current = _row_to_gate(row)
+            details = dict(current.details)
+            details.update(clean)
+            cur = conn.execute(
+                "UPDATE gates SET details_json = ? WHERE id = ?",
+                (_dump_json(details), gate_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent change on gate {gate_id!r}")
+            self._insert_event(
+                conn, "gate", gate_id, "gate.updated", actor, {"keys": sorted(clean)}
+            )
+            updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            return _row_to_gate(updated)
+
     def _mirror_delegation_tier(self, gate_id: str, tier: Any, *, actor: str = "system") -> None:
         """Keep the delegated support item's spec tier in step with the gate's handling tier."""
         try:
@@ -6597,16 +6716,24 @@ class FactoryDB:
             for req in list((extra or {}).get("requirements") or [])
             if isinstance(req, Mapping)
         ]
+        from .gates import escalation_is_owner
+
+        owner_class = escalation_is_owner(requirements, requested_kind=clean_kind)
         decision = requirement_decision(requirements, requested_kind=clean_kind)
         if decision is not None:
             clean_kind = decision.decision_kind
             target_type = decision.gate_type
             boundary = decision.boundary
-            owner_class = True
         else:
             target_type = None
             boundary = clean_kind if clean_kind in OWNER_BOUNDARIES else ""
-            owner_class = bool(boundary)
+        if not owner_class:
+            # A download, build, retry or verify is a class the factory decides:
+            # the failure pipeline owns it, so no inbox row is written for it.
+            raise ValueError(
+                "a technical escalation is routed through the failure pipeline, "
+                "not the owner inbox: use gates.route_technical_escalation"
+            )
         with self.transaction() as conn:
             row = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
             if row is None:
@@ -6623,8 +6750,7 @@ class FactoryDB:
                     f"gate {gate_id!r} is not actively delegated; nothing to escalate"
                 )
             if decision is None:
-                owner_class = owner_class or current.gate_type in OWNER_GATE_TYPES
-            target_type = target_type or current.gate_type
+                target_type = target_type or current.gate_type
             now = utc_now_iso()
             history = current.details.get("tier_history")
             history = list(history) if isinstance(history, list) else []

@@ -267,16 +267,19 @@ class QueueFairnessTests(unittest.TestCase):
         self.assertNotIn("waiting on delegated support item", snap["banner"])
         self.assertFalse(snap["unhealthy"])
 
-        # A legacy row still parked in awaiting_approval is reported the same way.
+        # A legacy row still parked in awaiting_approval with only a deferred
+        # owner gate has no pending owner gate: it is an invisible approval now.
         self.db._conn().execute(
             "UPDATE items SET status = 'awaiting_approval', version = version + 1 WHERE id = ?",
             (prod.id,),
         )
         snap = health.snapshot(self.db)
-        self.assertEqual(snap["awaiting_without_owner_gate"], [])
+        self.assertEqual(
+            [row["item_id"] for row in snap["awaiting_without_owner_gate"]], [prod.id]
+        )
         rows = {row["item_id"]: row for row in snap["production_waiting_on_delegation"]}
         self.assertEqual(rows[prod.id]["status"], "awaiting_approval")
-        self.assertFalse(snap["unhealthy"])
+        self.assertTrue(snap["unhealthy"])
 
     def test_health_lists_support_items_waiting_on_a_deploy(self) -> None:
         item = self.db.create_item(

@@ -29,15 +29,22 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   voids that stage's pending factory-handled gates — an owner boundary gate survives, because it
   is what dispatch waits on. Startup supersedes legacy duplicates and
   `health.duplicate_pending_gates` lists any that appear later.
-  `awaiting_approval` is the owner's queue: on the support track the transition requires a
-  pending owner gate and a deferred or technical-only card lands `blocked` with the reason
-  (`health.awaiting_without_owner_gate`). Resolving an owner gate runs the same check, so a
-  decision skipped by another unresolved gate cannot strand the row; daemon startup
-  repairs any leftover `blocked` at its stage with the gate list as the reason and an audit event.
-  Production work is not blocked: a deferred owner gate
-  carried by a support item returns the item to `queued` at its stage with a reason naming that
-  item, and `health.production_waiting_on_delegation` reports it as “waiting on delegated
-  support item X”, never as unhealthy.
+  `awaiting_approval` is the owner's queue on **every** track: the transition requires a pending
+  owner gate, and `db.open_gate(pause_item=True)` writes the gate and parks the row in one
+  transaction (a pending owner gate lands `awaiting_approval`; a deferred or technical gate lands
+  `blocked`). A bare transition into `awaiting_approval` with no pending owner gate raises, a
+  deferred owner gate carried by a support item returns the item to `queued` at its stage with a
+  reason naming that item, and `health.awaiting_without_owner_gate` lists any row parked with no
+  owner gate. Resolving an owner gate runs the same repair, and daemon startup returns every
+  gate-less `awaiting_approval` row to its queue (`item.awaiting_approval_repaired`); the watch
+  pass sights a gate-less awaiting row without the stall age bound and its `requeue_item` repair
+  re-queues it. `health.production_waiting_on_delegation` reports the delegated waits as “waiting
+  on delegated support item X”, never as unhealthy. Only owner boundaries (licence, credentials,
+  external access, spend, production ship/retire, CVSS>7 security, and an operator request) are
+  owner-facing: `gates.escalation_is_owner` is the one escalation classifier — a download, build
+  or retry requirement is a technical failure routed through the failure pipeline
+  (`gates.route_technical_escalation` → resolver case, gate stays deferred), and
+  `db.escalate_gate` refuses a technical kind.
 - Owner-gate autonomy: routine owner gates do not wait for the operator. When the gate type and its
   decision class are both switched on, the decision is taken **at creation**: `FactoryDB.open_gate`
   consults the live policy and, when it can decide, writes no gate row — one
@@ -200,24 +207,24 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `spend-budget.json`'s `item_default_budget` else `[budget] item_allowed_h` /
   `item_allowed_usd` (default 12 h / $3); a stream row wins over the factory row. `spec.budget.origin`
   records the level (`card`, `factory`, `stream:<track>`): inherited cards follow a level change and
-  operator edits do not. An explicit pair IS the ceiling — even below the derived
-  track base ($5.25 production, $3.75 support); the derived step-row sum only fills a card with
-  no explicit pair. `FactoryDB.set_item_budget` validates (> 0 h, >= $0, finite) and writes with
+  operator edits do not. `estimates.item_ceiling` is the most one card may ever hold: its own
+  allowance plus one pass of its track's declared step rows from the same levels document.
+  `FactoryDB.set_item_budget` validates (> 0 h, >= $0, finite) and writes with
   `item.budget_set` (before/after, actor, note); `POST /api/items/<id>/budget
   {allowed_h, allowed_usd, actor, note}` is its route, and `autofactory budget backfill [--apply]`
   is the idempotent one-off that writes the default on existing cards (prior pair and replaced
   extensions recorded in `spec.budget.history`). `estimates.budget_overage` (from
   `runtime._settle`, a stage transition only) compares every `stage_runs.cost_usd` and real
-  `run_seconds` (interrupted excluded, never capped per stage) against the allowance plus grants
-  and, only on a genuine overage, opens one owner `failure_triage` gate (`origin=item_budget`,
-  `boundary`/`decision_kind` `spend`) naming measured vs allowed money and time, the overage, the
-  waiting turn and the bounded extension approving grants (the waiting stage's declared budget, in
-  USD and hours, with what it buys). Pending means awaiting approval, so it cannot double-ask;
-  `spec.budget.answered` suppresses a repeat until a later turn spends or runs past that answer.
-  Approval adds the extension to the explicit ceiling (`item.budget_extended`) and requeues via the
-  default transition; rejection (`item.budget_declined`) retires when it is the last blocker,
-  otherwise stays parked. The autonomy resolver never approves an `item_budget` gate, and within
-  budget this path raises nothing.
+  `run_seconds` (interrupted excluded, never capped per stage) against the allowance plus grants.
+  A genuine overage is settled by `gates.settle_budget_overage` — never an owner gate: inside the
+  ceiling it extends the allowance by measured + the waiting step − allowed
+  (`db.extend_item_budget`, `item.budget_extended` with `automatic: true`), and past the ceiling it
+  retires the card with a recorded verdict (`item.budget_exhausted`, rendered in the daily
+  report's System notices). The scheduler's spend fence bounds actual spend, so this path stops
+  asking rather than spending past the operator's budget; within budget nothing is raised.
+  `autofactory gates reconcile [--apply]` (API `POST /api/gates/reconcile`) settles any legacy
+  `origin=item_budget` card to its verdict and voids it, re-homes technical escalations, and
+  returns gate-less `awaiting_approval` rows to their queues.
 - Spend budget: `spend.py` derives measured spend per half-open UTC window (daily/weekly/monthly)
   from `stage_runs.cost_usd` (started inside the window) plus item-attributed node-hours, which are
   priced only when the operator sets `node_hour_usd`. Schema v13 records each stage turn's omp

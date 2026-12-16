@@ -137,6 +137,22 @@ def time_envelope_s(item: Any, store: Any = None) -> float:
     return item_budget(item, store)["allowed_h"] * 3600.0
 
 
+def item_ceiling(item: Any, store: Any = None) -> dict[str, float]:
+    """The most one card may ever hold: its own allowance plus one pass of its track's steps.
+
+    Both halves are the levels/budget document the operator tunes (the card's own
+    level row and the track's step rows), so a ceiling is a budget edit, never a
+    code change.  An overage inside it is extended automatically; past it the card
+    ends with a recorded verdict.
+    """
+    base = item_budget(item, store)
+    steps = _derived_budget(item, store)
+    return {
+        "ceiling_usd": round(base["allowed_usd"] + steps["allowed_usd"], 6),
+        "ceiling_h": round(base["allowed_h"] + steps["allowed_h"], 3),
+    }
+
+
 def next_stage_budget(item: Any, store: Any = None) -> tuple[float, float, Stage]:
     """The first declared step budget at or after the item's stage: (usd, seconds, stage)."""
     stages = TRACK_STAGES[Track(getattr(item, "track", Track.PRODUCTION))]

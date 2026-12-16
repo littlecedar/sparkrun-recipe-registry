@@ -1866,13 +1866,15 @@ class FactoryAPI:
                         gate = None
                         current = self.db.get_item(item_id)
                         if current is not None and current.status is ItemStatus.TROUBLESHOOTING:
-                            self.db.transition_item(
-                                item_id,
-                                to_status=ItemStatus.AWAITING_APPROVAL,
-                                expected_status=ItemStatus.TROUBLESHOOTING,
-                                actor=actor,
-                                reason=reason,
-                            )
+                            try:
+                                self.db.park_item(
+                                    item_id,
+                                    expected_version=current.version,
+                                    actor=actor,
+                                    reason=reason[:300],
+                                )
+                            except ConflictError:
+                                pass
                     self.db.append_event(
                         "item",
                         item_id,
@@ -2127,6 +2129,16 @@ class FactoryAPI:
                 dry_run=bool(data.get("dry_run", True)),
                 actor=str(data.get("actor", "operator")),
                 max_gates=max(0, min(max_gates, 2000)),
+            )
+            return APIResponse(200, report)
+
+        if method == "POST" and path == "/api/gates/reconcile":
+            report = gates.reconcile_gate_lifecycle(
+                self.db,
+                cfg=self._factory_config,
+                store=self.budget_store,
+                dry_run=bool(data.get("dry_run", True)),
+                actor=str(data.get("actor", "operator")),
             )
             return APIResponse(200, report)
 

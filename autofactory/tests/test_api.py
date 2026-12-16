@@ -2094,7 +2094,7 @@ class APIServerTests(unittest.TestCase):
         code, raw = self._req("POST", f"/api/gates/{gate.id}/approve", {"actor": "operator"})
         self.assertEqual(code, 200, raw)
         fresh = self.db.get_item(item.id)
-        self.assertEqual((fresh.stage, fresh.status), (Stage.BACKLOG, ItemStatus.BLOCKED))
+        self.assertEqual((fresh.stage, fresh.status), (Stage.BACKLOG, ItemStatus.QUEUED))
         self.assertEqual(health.awaiting_without_owner_gate(self.db), [])
 
     def _open_option_gate(self):
@@ -2191,7 +2191,7 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(fake.list_items.call_count, 1)
         self.assertEqual(
             sorted(row["item_id"] for row in rows),
-            ["item-parked-a", "item-parked-b"],
+            ["item-parked-a", "item-parked-b", "item-parked-prod"],
         )
 
     def test_filter_gates_resolves_items_in_one_batch(self) -> None:

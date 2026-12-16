@@ -151,7 +151,37 @@ def _notices(db: Any, start: str, end: str) -> dict[str, Any]:
         "failures": rows[:GROUP_CAP],
         "more": max(0, len(rows) - GROUP_CAP),
         "truncated": truncated,
+        "budget": _budget_verdicts(db, start, end),
     }
+
+
+def _budget_verdicts(db: Any, start: str, end: str) -> list[dict[str, Any]]:
+    """Items stopped at their budget ceiling: the recorded verdict, per item."""
+    events = db.list_recent_events(
+        event_type="item.budget_exhausted", limit=BYPASS_LIMIT
+    )
+    rows: list[dict[str, Any]] = []
+    for event in events:
+        if not _in_window(event.ts, start, end):
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        item = db.get_item(str(event.entity_id or ""))
+        rows.append(
+            {
+                "item_id": str(event.entity_id or ""),
+                "title": item.title if item is not None else str(event.entity_id or ""),
+                "stage": str(payload.get("stage") or ""),
+                "measured_usd": float(payload.get("measured_usd") or 0.0),
+                "allowed_usd": float(payload.get("allowed_usd") or 0.0),
+                "ceiling_usd": float(payload.get("ceiling_usd") or 0.0),
+                "measured_h": float(payload.get("measured_h") or 0.0),
+                "allowed_h": float(payload.get("allowed_h") or 0.0),
+                "ceiling_h": float(payload.get("ceiling_h") or 0.0),
+                "reason": _first_line(payload.get("reason")),
+                "at": event.ts,
+            }
+        )
+    return rows[:GROUP_CAP]
 
 
 # ---------------------------------------------------------------------------

@@ -99,29 +99,37 @@ def _open_run(snapshot: dict[str, Any], item_id: str) -> dict[str, Any] | None:
 
 
 def requeue_item(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairResult:
-    """Reassess a stalled item to queued; refused with an open gate or a live run."""
+    """Return a stalled or gate-less awaiting item to its queue; refuses an open gate or run."""
     item_id = str(finding.evidence.get("item_id") or "")
     item = _item_row(snapshot, item_id)
     if item is None:
         return _refuse("requeue_item", f"item {item_id} is not in the snapshot")
     if str(item.get("stage") or "") in TERMINAL_STAGES:
         return _refuse("requeue_item", f"item {item_id} is terminal")
-    if str(item.get("status")) not in {"queued", "running", "troubleshooting", "blocked"}:
-        return _refuse("requeue_item", f"item {item_id} is {item.get('status')}")
-    if str(item.get("status")) == "queued":
+    status = str(item.get("status"))
+    if status not in {"queued", "running", "troubleshooting", "blocked", "awaiting_approval"}:
+        return _refuse("requeue_item", f"item {item_id} is {status}")
+    if status == "queued":
         return _refuse("requeue_item", f"item {item_id} is already queued")
     gates = _pending_gates(snapshot, item_id)
     if gates:
         return _refuse("requeue_item", f"item {item_id} has an open gate {gates[0].get('id')}")
     if _open_run(snapshot, item_id) is not None:
         return _refuse("requeue_item", f"item {item_id} still owns an open run")
-    db.reassess_item(
-        item_id,
-        status=ItemStatus.QUEUED,
-        actor="watch",
-        reason="watch: stalled item re-queued (no open gate, no open run)",
-    )
-    detail = f"item {item_id} re-queued from {item.get('stage')}/{item.get('status')}"
+    current = db.get_item(item_id)
+    if current is None:
+        return _refuse("requeue_item", f"item {item_id} is not in the store")
+    try:
+        db.transition_item(
+            item_id,
+            to_status=ItemStatus.QUEUED,
+            expected_version=current.version,
+            actor="watch",
+            reason="watch: item re-queued (no open gate, no open run)",
+        )
+    except (ConflictError, InvalidTransitionError, ValueError) as exc:
+        return _refuse("requeue_item", f"item {item_id} could not be re-queued: {exc}")
+    detail = f"item {item_id} re-queued from {item.get('stage')}/{status}"
     _record(db, finding, "requeue_item", detail)
     return RepairResult("requeue_item", True, detail)
 

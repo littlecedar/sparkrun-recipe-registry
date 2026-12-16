@@ -1236,6 +1236,7 @@ def _escalate_delegation(
     reason: str,
     actor: str,
     extra: dict[str, Any] | None = None,
+    cfg: FactoryConfig | None = None,
 ) -> Gate | None:
     gate = _source_gate(db, item)
     if gate is None or gate.status is not GateStatus.DEFERRED:
@@ -1250,6 +1251,46 @@ def _escalate_delegation(
     if decision is not None:
         kind = decision.decision_kind
         extra["requirements"] = requirements[:10]
+    if not gates.escalation_is_owner(requirements, requested_kind=kind):
+        # A download, build or retry is a class the factory decides: the failure
+        # pipeline owns it, so no approval card is written for it.
+        source = db.get_item(gate.item_id) or item
+        now = utc_now_iso()
+        history = gate.details.get("tier_history") if isinstance(gate.details, dict) else None
+        history = list(history) if isinstance(history, list) else []
+        history = (
+            history
+            + [
+                {
+                    "tier": 3,
+                    "state": "escalated",
+                    "kind": kind,
+                    "at": now,
+                    "question": str(question or "")[:2000],
+                }
+            ]
+        )[-10:]
+        return gates.route_technical_escalation(
+            db,
+            gate,
+            source,
+            signature=str(reason or question or gate.summary),
+            evidence={
+                "escalation_kind": kind,
+                "question": question,
+                "evidence": str(reason or "")[:4000],
+            },
+            details={
+                **extra,
+                "decision_kind": kind,
+                "agent_reason": str(reason or "")[:2000],
+                "agent_options": [str(opt)[:500] for opt in list(options or [])[:10]],
+                "question": str(question or "")[:4000],
+                "tier_history": history,
+            },
+            cfg=cfg,
+            actor=actor,
+        )
     if decision is not None or kind in gates.OWNER_BOUNDARIES:
         raw = " ".join(str(question or "").split())
         crisp = gates.owner_question(
@@ -1529,7 +1570,7 @@ def _gate_for_escalation(
         if decision is not None
         else (kind if kind in gates.OWNER_BOUNDARIES else "")
     )
-    is_owner = decision is not None or bool(boundary)
+    is_owner = gates.escalation_is_owner(requirements, requested_kind=kind)
     carried = (extra or {}).get("escalation")
     carried = carried if isinstance(carried, Mapping) else None
     if kind in {"lic" "ence", "license"}:
@@ -1656,6 +1697,7 @@ def _delegation_escalation(
     evidence: str,
     actor: str,
     extra: dict[str, Any] | None = None,
+    cfg: FactoryConfig | None = None,
 ) -> Gate | None:
     """Escalate a delegated item's source gate, or the item's own gate when not delegated."""
     if _is_deploy_escalation(escalation):
@@ -1680,6 +1722,7 @@ def _delegation_escalation(
         reason=evidence,
         actor=actor,
         extra={**_owner_ask_fields(escalation), **(extra or {})},
+        cfg=cfg,
     )
     _retire_delegated(
         db,
@@ -1697,6 +1740,7 @@ def _capability_gate(
     attempts: list[dict[str, Any]],
     actor: str,
     run_id: str = "",
+    cfg: FactoryConfig | None = None,
 ) -> Gate | None:
     """Tier 3 after bounded auto-retries: carry the exact failure, never a paraphrase."""
     last = attempts[-1] if attempts else {}
@@ -1723,6 +1767,7 @@ def _capability_gate(
             "attempts": attempts[-3:],
             "escalation": payload,
         },
+        cfg=cfg,
     )
     return gate
 
@@ -1762,6 +1807,7 @@ def _apply_backlog(
     payload: dict[str, Any],
     *,
     actor: str,
+    cfg: FactoryConfig | None = None,
 ) -> SupportStageResult:
     plan = {
         "text": payload["plan"],
@@ -1777,7 +1823,7 @@ def _apply_backlog(
         db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
         item = db.get_item(item.id) or item
         gate = _delegation_escalation(
-            db, item, escalation, evidence=payload["reason"], actor=actor
+            db, item, escalation, evidence=payload["reason"], actor=actor, cfg=cfg
         )
         return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
 
@@ -1808,7 +1854,7 @@ def _apply_backlog(
             if isinstance(req, Mapping)
         ]
         decision = gates.requirement_decision(requirements, requested_kind=boundary)
-        if boundary not in gates.OWNER_BOUNDARIES and decision is None:
+        if not gates.escalation_is_owner(requirements, requested_kind=boundary):
             raise SupportStageError(
                 f"ask_owner boundary {boundary!r} is not an owner authority boundary"
             )
@@ -1890,6 +1936,7 @@ def _apply_research(
     payload: dict[str, Any],
     *,
     actor: str,
+    cfg: FactoryConfig | None = None,
 ) -> SupportStageResult:
     research = {
         "findings": payload["findings"],
@@ -1908,7 +1955,7 @@ def _apply_research(
         db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
         item = db.get_item(item.id) or item
         gate = _delegation_escalation(
-            db, item, escalation, evidence=payload["findings"], actor=actor
+            db, item, escalation, evidence=payload["findings"], actor=actor, cfg=cfg
         )
         return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
 
@@ -2428,6 +2475,7 @@ def _apply_authoring(
                     },
                     evidence=payload["summary"],
                     actor=actor,
+                    cfg=cfg,
                 )
                 return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
             details: dict[str, Any] = {
@@ -2552,7 +2600,7 @@ def _apply_verifying(
         db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
         item = db.get_item(item.id) or item
         gate = _delegation_escalation(
-            db, item, escalation, evidence=payload["reason"], actor=actor
+            db, item, escalation, evidence=payload["reason"], actor=actor, cfg=cfg
         )
         return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
     if verdict == "inconclusive" and delegation:
@@ -2569,6 +2617,7 @@ def _apply_verifying(
             options=[],
             reason=payload["reason"],
             actor=actor,
+            cfg=cfg,
         )
         retired = _retire_delegated(
             db, item, actor=actor, reason="delegation verification inconclusive"[:300]
@@ -3493,9 +3542,9 @@ def _apply_support_payload(
     pr_state: dict[str, Any] | None = None,
 ) -> SupportStageResult:
     if item.stage is Stage.BACKLOG:
-        return _apply_backlog(db, item, payload, actor=actor)
+        return _apply_backlog(db, item, payload, actor=actor, cfg=cfg)
     if item.stage is Stage.RESEARCHING:
-        return _apply_research(db, item, payload, actor=actor)
+        return _apply_research(db, item, payload, actor=actor, cfg=cfg)
     if item.stage is Stage.AUTHORING:
         return _apply_authoring(db, cfg, item, payload, workspace, actor=actor, run_id=run_id)
     if item.stage is Stage.VERIFYING:
@@ -4131,7 +4180,12 @@ def run_support_stage(
             exec_status="interrupted",
         )
     gate = _capability_gate(
-        db, db.get_item(item.id) or item, attempts=attempts, actor=actor, run_id=run.id
+        db,
+        db.get_item(item.id) or item,
+        attempts=attempts,
+        actor=actor,
+        run_id=run.id,
+        cfg=cfg,
     )
     db.finish_stage_run(
         run.id,

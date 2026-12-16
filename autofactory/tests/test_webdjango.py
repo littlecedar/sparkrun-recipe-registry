@@ -4980,25 +4980,15 @@ class WebdjangoBoardTests(unittest.TestCase):
                     },
                 },
             )
-        # Shape 3: two items awaiting with only rejected gates (stranded).
+        # Shape 3: two rows stranded in awaiting_approval with no gate at all
+        # (the alias repair returns them to their queue; the bucket is the net).
         for n in (1, 2):
-            item_id = f"item-place-stranded-{n}"
             self.store.create_item(
                 kind="model",
                 title=f"stranded decision {n}",
-                item_id=item_id,
+                item_id=f"item-place-stranded-{n}",
                 stage="fit_assessment",
                 status="awaiting_approval",
-            )
-            self.store.open_gate(
-                item_id,
-                "post_fit",
-                f"rejected decision {n}",
-                gate_id=f"gate-place-stranded-{n}",
-                pause_item=False,
-            )
-            self.store.resolve_gate(
-                f"gate-place-stranded-{n}", GateStatus.REJECTED, actor="operator"
             )
         # A plain pending owner gate for the waiting bucket and its control.
         self.store.create_item(
@@ -5104,18 +5094,21 @@ class WebdjangoBoardTests(unittest.TestCase):
             title="signpost technical work",
             item_id="item-signpost-tech",
             stage="fit_assessment",
-            status="awaiting_approval",
+            status="queued",
         )
         self.store.open_gate(
             "item-signpost-tech",
             "failure_triage",
             "signpost technical escalation",
             gate_id="gate-signpost-tech",
-            pause_item=False,
+            initial_status="deferred",
             details={
                 "support_class": "technical",
                 "agent_handling": {"state": "blocked", "tier": 1},
             },
+        )
+        self.assertIs(
+            self.store.get_item("item-signpost-tech").status, ItemStatus.BLOCKED
         )
         self.store.create_item(
             kind="model",
@@ -5123,16 +5116,6 @@ class WebdjangoBoardTests(unittest.TestCase):
             item_id="item-signpost-repair",
             stage="fit_assessment",
             status="awaiting_approval",
-        )
-        self.store.open_gate(
-            "item-signpost-repair",
-            "post_fit",
-            "signpost rejected decision",
-            gate_id="gate-signpost-repair",
-            pause_item=False,
-        )
-        self.store.resolve_gate(
-            "gate-signpost-repair", GateStatus.REJECTED, actor="operator"
         )
 
         buckets = views._awaiting_buckets()
@@ -5145,7 +5128,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         pointers = page[start : page.index("</div>", start)]
         noun = "item" if technical == 1 else "items"
         self.assertIn(
-            f'href="/board/support/">{technical} {noun} awaiting a decision on '
+            f'href="/board/support/">{technical} {noun} factory-handled on '
             "Technical Support</a>",
             pointers,
         )

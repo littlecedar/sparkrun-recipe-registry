@@ -438,6 +438,26 @@ def _placement_buckets(
                     }
                 )
                 break
+    # Factory-handled technical gates stay visible on Technical Support even
+    # though their items wait blocked, never in the owner's queue.
+    for item_id, item_gates in by_item.items():
+        if item_id in awaiting_ids:
+            continue
+        for gate in item_gates:
+            if str(gate.get("status") or "") not in {"pending", "deferred"}:
+                continue
+            if _gate_class(gate) != "technical":
+                continue
+            item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
+            buckets["technical"].append(
+                {
+                    "item": item
+                    or {"id": item_id, "title": gate.get("item_title") or item_id},
+                    "gate": gate,
+                    "gates": item_gates,
+                }
+            )
+            break
     return buckets
 
 
@@ -1521,7 +1541,7 @@ def _inbox_pointers(buckets: dict[str, list[dict[str, Any]]]) -> list[dict[str, 
         noun = "item" if count == 1 else "items"
         pointers.append(
             {
-                "text": f"{count} {noun} awaiting a decision on Technical Support",
+                "text": f"{count} {noun} factory-handled on Technical Support",
                 "href": "/board/support/",
             }
         )

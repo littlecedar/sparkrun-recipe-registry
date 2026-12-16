@@ -137,11 +137,13 @@ def _pending_gate_items(snapshot: dict[str, Any]) -> set[str]:
 def stalled_item(snapshot: dict[str, Any]) -> list[Finding]:
     """An active item with no open run and no state change for 20 minutes.
 
-    A paused scheduler suppresses the whole rule: nothing can be dispatched, so
+    A row parked at ``awaiting_approval`` with no pending or deferred gate is
+    also sighted here, without the age bound: nothing can approve it, so it is
+    an invisible approval until the repair returns it to its queue.  A paused
+    scheduler suppresses the active-stall rule: nothing can be dispatched, so
     the pause itself is the state, not a defect on each item.
     """
-    if _suppress(snapshot) and _scheduler(snapshot).get("paused"):
-        return []
+    paused = _suppress(snapshot) and _scheduler(snapshot).get("paused")
     now = float(snapshot["now"])
     limit = _threshold(snapshot, "stalled_item_s", STALLED_ITEM_S)
     running_items = {str(run.get("item_id")) for run in _open_runs(snapshot)}
@@ -151,17 +153,20 @@ def stalled_item(snapshot: dict[str, Any]) -> list[Finding]:
         item_id = str(item.get("id") or "")
         stage = str(item.get("stage") or "")
         status = str(item.get("status") or "")
+        gateless_await = status == "awaiting_approval" and item_id not in gated
+        if paused and not gateless_await:
+            continue
         if (
             not item_id
             or stage in TERMINAL_STAGES
             or stage in HOLDING_STAGE_VALUES  # the operator's holding queue
-            or status not in ACTIVE_STATUSES
+            or (status not in ACTIVE_STATUSES and not gateless_await)
         ):
             continue
         if item_id in gated or item_id in running_items:
             continue
         age = max(0.0, now - _epoch(item.get("updated_at")))
-        if age <= limit:
+        if age <= limit and not gateless_await:
             continue
         out.append(
             Finding(

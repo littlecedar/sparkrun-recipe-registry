@@ -314,34 +314,36 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(gate.details["agent_options"][0], "download the checkpoint (~$0 incremental)")
         self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
 
-    def test_escalation_requirements_derive_the_gate_type(self) -> None:
+    def test_download_build_escalation_stays_technical_not_an_owner_card(self) -> None:
+        from autofactory import gates as gate_helpers
+
         cfg = _cfg(self.tmp)
         item = self._running(Stage.RESEARCHING)
-        res = self._run(
-            cfg,
-            item,
-            {
-                "findings": "the boot needs a real image and checkpoint",
-                "sources": ["https://example.com/evidence"],
-                "conclusion": "the asset steps are the next turn",
-                "escalation": {
-                    "kind": "spend",
-                    "question": "approve the asset steps?",
-                    "options": ["approve"],
-                    "requirements": [
-                        {"kind": "download", "summary": "hf download Org/Model@abc123"},
-                        {
-                            "kind": "build",
-                            "summary": "build and push ghcr.io/org/image:tag",
-                        },
-                    ],
-                },
-                "reason": "the assets are not in place",
+        payload = {
+            "findings": "the boot needs a real image and checkpoint",
+            "sources": ["https://example.com/evidence"],
+            "conclusion": "the asset steps are the next turn",
+            "escalation": {
+                "kind": "spend",
+                "question": "approve the asset steps?",
+                "options": ["approve"],
+                "requirements": [
+                    {"kind": "download", "summary": "hf download Org/Model@abc123"},
+                    {
+                        "kind": "build",
+                        "summary": "build and push ghcr.io/org/image:tag",
+                    },
+                ],
             },
-        )
+            "reason": "the assets are not in place",
+        }
+        res = self._run(cfg, item, payload)
         self.assertTrue(res.ok, res.error)
         gate = self.db.list_gates(item_id=item.id)[0]
-        self.assertEqual(gate.gate_type, GateType.ASSET_ACQUISITION)
+        # Requirement kinds still decide the question's kind (build, not spend);
+        # an auto-approvable class never becomes an owner inbox row.
+        self.assertIs(gate.gate_type, GateType.FAILURE_TRIAGE)
+        self.assertEqual(gate_helpers.classify_gate(gate), "technical")
         self.assertEqual(gate.details["decision_kind"], "build")
         self.assertNotIn("boundary", gate.details)
         self.assertNotIn("requires_owner_authority", gate.details)
@@ -349,11 +351,15 @@ class SupportPipelineTests(unittest.TestCase):
             [req["kind"] for req in gate.details["requirements"]],
             ["download", "build"],
         )
-        visible = " ".join(
-            [gate.details.get("question") or "", str(gate.details.get("items") or "")]
-        )
-        self.assertIn("hf download Org/Model@abc123", visible)
-        self.assertIn("ghcr.io/org/image:tag", visible)
+        self.assertIsNot(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        # Mutation control: forcing the classifier open turns it into an owner card.
+        other = self._running(Stage.RESEARCHING)
+        with mock.patch.object(gate_helpers, "escalation_is_owner", return_value=True):
+            forced = self._run(cfg, other, json.loads(json.dumps(payload)))
+        self.assertTrue(forced.ok, forced.error)
+        owner_gate = self.db.list_gates(item_id=other.id)[0]
+        self.assertEqual(gate_helpers.classify_gate(owner_gate), "owner")
+        self.assertEqual(owner_gate.details["decision_kind"], "build")
 
     def test_support_escalation_kinds_gate_with_decision_kind(self) -> None:
         cfg = _cfg(self.tmp)

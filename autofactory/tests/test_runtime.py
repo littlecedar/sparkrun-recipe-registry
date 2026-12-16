@@ -309,11 +309,12 @@ class RuntimeTests(unittest.TestCase):
             restarted.startup_recovery()
         self.assertEqual(
             (self.db.get_item(stranded.id).stage, self.db.get_item(stranded.id).status),
-            (Stage.AUTHORING, ItemStatus.BLOCKED),
+            (Stage.AUTHORING, ItemStatus.QUEUED),
         )
         self.assertTrue(
             any(
-                "repaired 1 support item" in line and stranded.id in line
+                "repaired 1 item(s) awaiting approval with no pending owner gate" in line
+                and stranded.id in line
                 for line in captured.output
             )
         )
@@ -1116,7 +1117,7 @@ class RuntimeTests(unittest.TestCase):
                 origin_run_id=run_x.id,
             )
         current = self.db.get_item(item.id)
-        self.assertEqual(current.status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(current.status, ItemStatus.BLOCKED)
         self.assertEqual(
             [g.gate_type for g in self.db.list_gates(item_id=item.id)],
             [GateType.FAILURE_TRIAGE],
@@ -1183,8 +1184,8 @@ class RuntimeTests(unittest.TestCase):
             return_value=SimpleNamespace(ok=True, payload=payload, cost_usd=0.02),
         ):
             self.rt._run_guarded(boom, item)
-        # Production escalations pause in awaiting_approval (support-only invariant).
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        # A technical failure parks blocked for the factory, never in the owner queue.
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
         gates = self.db.list_gates(item_id=item.id)
         self.assertEqual([g.gate_type for g in gates], [GateType.FAILURE_TRIAGE])
         self.assertEqual(gates[0].details["origin"], "agent")
@@ -1730,7 +1731,7 @@ class RuntimeTests(unittest.TestCase):
             prior_actions=[],
             bounds={},
         )
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
         self.assertEqual(
             [g.gate_type for g in self.db.list_gates(item_id=item.id)],
             [GateType.FAILURE_TRIAGE],
@@ -1834,7 +1835,7 @@ class RuntimeTests(unittest.TestCase):
                 item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
             )
         self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
         gate = self.db.list_gates(item_id=item.id)[0]
         self.assertEqual(gate.gate_type, GateType.UNKNOWN_EXCEPTION)
         self.assertEqual(gate.details["restart_count"], RESTART_REQUEUE_LIMIT + 1)
