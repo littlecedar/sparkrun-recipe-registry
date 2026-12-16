@@ -204,7 +204,13 @@ def _deploy_verdict(ctx: ScheduledContext) -> HandlerResult:
         return HandlerResult("unknown", f"origin unreachable: {exc}")
     if not origin:
         return HandlerResult("unknown", "origin unreachable: the branch tip is empty")
-    write_remote_main(ctx.state_dir, origin, utc_now_iso())
+    write_remote_main(
+        ctx.state_dir,
+        origin,
+        utc_now_iso(),
+        deployed_head=deployed,
+        pending=deployed != origin,
+    )
     worktree = ctx.worktree()
     state = str((worktree or {}).get("state") or "unknown")
     if state == "unknown":

@@ -110,7 +110,7 @@ the only writer that clears it.
 |---|---|---|
 | `<state_dir>/deploy-state.json` | `autofactory-deploy --apply` after a proven activation | `deployed_head`, `recorded_at` |
 | `<state_dir>/deploy-pending.json` | the daemon's `deploy-check` task (or the manual command below) | `deployed_head`, `main_head`, `detected_at` |
-| `<state_dir>/deploy-remote-main.json` | `deploy check`/`deploy update`/the `deploy-check` task | `main_head`, `checked_at` |
+| `<state_dir>/deploy-remote-main.json` | `deploy check`/`deploy update`/the `deploy-check` task | `main_head`, `checked_at`, plus the compared `deployed_head`, `pending` and optional `reason` |
 
 **What runs it:** the seeded `deploy-check` scheduled task, in the daemon, every ten minutes
 (`interval_s=600`, `timeout_s=120`, due at startup; a row still at the old 3600 s seed migrates
@@ -166,9 +166,13 @@ checked_at, reason}` where `source` is `revision` (the recorded head against `or
 `marker` (the revision check failed, the marker says pending), or `none` (with a reason).
 
 `refresh=True` runs a bounded `git ls-remote` (`REMOTE_TIMEOUT_S`, 15 s) and updates
-`deploy-remote-main.json`; `refresh=False` reads only that cache, so a request path never shells
-out to git or stalls on the network. The cache is filled by the ten-minute `deploy-check` task and the
-CLI commands; a missing cache is `source: "none"` with a reason, never a crash.
+`deploy-remote-main.json` with the remote tip and the verdict against the recorded deployed head;
+`refresh=False` reads only that cache, so a request path never shells out to git or stalls on the
+network while keeping the same ahead/behind answer (a rolled-back remote stays not-pending, and a
+cache written for another deployed head is stale rather than a pending claim). The cache is filled
+by the ten-minute `deploy-check` task and the CLI commands; a missing cache is `source: "none"` with
+a reason, never a crash. `/api/status` reads the deploy files directly rather than a cached health
+snapshot, so the web badge and queue viewer cannot disagree on update state.
 
 ### Marker schema and importable API (stable)
 
@@ -189,7 +193,8 @@ comparison; `read_deploy_pending(path)` parses for the daemon without raising (a
 `pending=True` with `error`); `clear_deploy_pending(path)` removes the marker; `write_deploy_pending(path,
 deployed_head, main_head, detected_at)` is the single atomic writer; `read_deploy_state(path)`
 returns the recorded head and raises on missing/malformed state; `read_remote_main(state_dir)` and
-`write_remote_main(state_dir, head, checked_at)` own the cached remote tip.
+`write_remote_main(state_dir, head, checked_at, deployed_head=..., pending=..., reason=...)` own the
+cached remote tip.
 
 ## When verification fails
 

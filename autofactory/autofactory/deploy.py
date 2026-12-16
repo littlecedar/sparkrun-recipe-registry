@@ -29,14 +29,21 @@ This module is the stable binding point for any scheduled deploy check:
   was read; empty when the cache is absent or malformed.
 
 The request path must never shell out to git, so ``update_pending`` caches the
-remote tip in ``deploy-remote-main.json``. The CLI commands and the hourly
-deploy-check fill the cache with a bounded ``git ls-remote``
-(``REMOTE_TIMEOUT_S``); ``/api/status`` reads it with ``refresh=False``.
+remote tip in ``deploy-remote-main.json``, together with the deployed head it
+was compared against and the resulting verdict. That keeps a cached read on the
+same ahead/behind answer as the live check instead of guessing from inequality,
+and a cache written for another deployed head is stale, never a pending claim.
+The CLI commands and the scheduled deploy-check fill the cache with a bounded
+``git ls-remote`` (``REMOTE_TIMEOUT_S``); ``/api/status`` reads it with
+``refresh=False``.
 
 Marker schema (JSON object, one per file):
   ``deploy-state.json``:    {"deployed_head": "<git sha>", "recorded_at": "<utc iso>"}
   ``deploy-pending.json``:  {"deployed_head": "<git sha>", "main_head": "<git sha>",
                              "detected_at": "<utc iso>"}
+  ``deploy-remote-main.json``: {"main_head": "<git sha>", "checked_at": "<utc iso>",
+                                "deployed_head": "<git sha>"?, "pending": <bool>?,
+                                "reason": "<text>"?}
   ``deploy-in-progress.json``: {"fence_at": "<utc iso>", "from_sha": "<git sha>",
                                 "to_sha": "<git sha>", "drain_bound_s": <seconds>,
                                 "pid": <deploy script pid>}
@@ -292,29 +299,69 @@ def _joined(reason: str, detail: str) -> str:
     return f"{reason}; {detail}" if reason else detail
 
 
-def read_remote_main(state_dir: Path) -> tuple[str, str]:
-    """The cached ``origin/main`` head and its read time; empty when absent or malformed."""
+def _read_remote_main_record(
+    state_dir: Path,
+) -> tuple[str, str, str, bool | None, str]:
+    """The cached remote tip, its read time, and the relation computed against a head."""
     path = Path(state_dir) / DEPLOY_REMOTE_FILE_NAME
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return "", ""
+        return "", "", "", None, ""
     if not isinstance(payload, dict):
-        return "", ""
+        return "", "", "", None, ""
     try:
-        return _sha(payload.get("main_head"), "main_head"), str(
-            payload.get("checked_at") or ""
-        ).strip()
+        main = _sha(payload.get("main_head"), "main_head")
     except ValueError:
-        return "", ""
-
-
-def write_remote_main(state_dir: Path, main_head: str, checked_at: str) -> None:
-    """Cache the remote tip so a request path can compare without a network call."""
-    _write_json_atomic(
-        Path(state_dir) / DEPLOY_REMOTE_FILE_NAME,
-        {"main_head": _sha(main_head, "main_head"), "checked_at": checked_at},
+        return "", "", "", None, ""
+    checked = str(payload.get("checked_at") or "").strip()
+    deployed = str(payload.get("deployed_head") or "").strip()
+    try:
+        deployed = _sha(deployed, "deployed_head") if deployed else ""
+    except ValueError:
+        return main, checked, "", None, ""
+    pending = payload.get("pending")
+    return (
+        main,
+        checked,
+        deployed,
+        pending if isinstance(pending, bool) else None,
+        str(payload.get("reason") or "").strip(),
     )
+
+
+def read_remote_main(state_dir: Path) -> tuple[str, str]:
+    """The cached ``origin/main`` head and its read time; empty when absent or malformed."""
+    main, checked, _deployed, _pending, _reason = _read_remote_main_record(state_dir)
+    return main, checked
+
+
+def write_remote_main(
+    state_dir: Path,
+    main_head: str,
+    checked_at: str,
+    *,
+    deployed_head: str = "",
+    pending: bool | None = None,
+    reason: str = "",
+) -> None:
+    """Cache the remote tip so a request path can compare without a network call.
+
+    When the caller compared it against a deployed head, store that head and the
+    verdict too, so a cached read keeps the live ahead/behind answer instead of
+    guessing from inequality alone.
+    """
+    payload: dict[str, Any] = {
+        "main_head": _sha(main_head, "main_head"),
+        "checked_at": checked_at,
+    }
+    if deployed_head:
+        payload["deployed_head"] = _sha(deployed_head, "deployed_head")
+    if isinstance(pending, bool):
+        payload["pending"] = pending
+        if reason:
+            payload["reason"] = reason
+    _write_json_atomic(Path(state_dir) / DEPLOY_REMOTE_FILE_NAME, payload)
 
 
 def _target_ahead(
@@ -380,6 +427,9 @@ def update_pending(
         reason = str(exc)
 
     target = ""
+    cached_deployed = ""
+    cached_pending: bool | None = None
+    cached_reason = ""
     if refresh:
         if repo_dir is None:
             reason = _joined(reason, "no repository path to read origin/main from")
@@ -388,11 +438,12 @@ def update_pending(
                 target = remote_main_head(
                     Path(repo_dir), runner=runner, timeout_s=timeout_s
                 )
-                write_remote_main(state_dir, target, checked_at)
             except DeployCheckError as exc:
                 reason = _joined(reason, str(exc))
     else:
-        target, cached_at = read_remote_main(state_dir)
+        target, cached_at, cached_deployed, cached_pending, cached_reason = (
+            _read_remote_main_record(state_dir)
+        )
         if target:
             checked_at = cached_at or checked_at
         else:
@@ -401,25 +452,61 @@ def update_pending(
             )
 
     if deployed and target:
-        pending = deployed != target
-        if pending and refresh and repo_dir is not None:
-            ahead = _target_ahead(
-                Path(repo_dir), deployed, target, runner=runner, timeout_s=timeout_s
-            )
-            if ahead is False:
-                pending = False
-                reason = _joined(
-                    reason,
-                    "origin/main is behind the deployed head",
+        if refresh:
+            pending = deployed != target
+            if pending and repo_dir is not None:
+                ahead = _target_ahead(
+                    Path(repo_dir), deployed, target, runner=runner, timeout_s=timeout_s
                 )
-        return UpdatePending(
-            pending=pending,
-            deployed=deployed,
-            target=target,
-            source="revision",
-            checked_at=checked_at,
-            reason=reason,
-        )
+                if ahead is False:
+                    pending = False
+                    reason = _joined(
+                        reason,
+                        "origin/main is behind the deployed head",
+                    )
+            write_remote_main(
+                state_dir,
+                target,
+                checked_at,
+                deployed_head=deployed,
+                pending=pending,
+                reason=reason,
+            )
+            return UpdatePending(
+                pending=pending,
+                deployed=deployed,
+                target=target,
+                source="revision",
+                checked_at=checked_at,
+                reason=reason,
+            )
+        if cached_pending is not None and cached_deployed:
+            if cached_deployed == deployed:
+                return UpdatePending(
+                    pending=cached_pending,
+                    deployed=deployed,
+                    target=target,
+                    source="revision",
+                    checked_at=checked_at,
+                    reason=cached_reason or reason,
+                )
+            reason = _joined(
+                reason,
+                "cached origin/main was read against deployed "
+                f"{cached_deployed[:12]}, not {deployed[:12]}",
+            )
+            target = ""
+        else:
+            return UpdatePending(
+                pending=deployed != target,
+                deployed=deployed,
+                target=target,
+                source="revision",
+                checked_at=checked_at,
+                reason=reason,
+            )
+    if refresh and target:
+        write_remote_main(state_dir, target, checked_at, deployed_head=deployed)
 
     fence = read_deploy_pending(state_dir / DEPLOY_PENDING_FILE_NAME)
     if fence.deployed_head and fence.main_head:

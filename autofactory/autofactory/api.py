@@ -3391,9 +3391,9 @@ class FactoryAPI:
                 ),
             },
             "deploy": health_snap.get("deploy"),
-            "update_pending": (
-                health_snap.get("update_pending") or self._update_pending().to_dict()
-            ),
+            # Read the files directly: a cached health snapshot can lag the
+            # deploy record or remote-tip cache and disagree with the badge.
+            "update_pending": self._update_pending().to_dict(),
             "pipeline_ready": self.scheduler.pipeline_ready if self.scheduler is not None else False,
             "missing_stage_handlers": (
                 list(self.scheduler.missing_stage_handlers) if self.scheduler is not None else [

@@ -461,6 +461,61 @@ class UpdatePendingTests(unittest.TestCase):
         self.assertEqual(result.source, "none")
         self.assertIn(DEPLOY_STATE_FILE_NAME, result.reason)
 
+    def test_cached_read_keeps_the_live_rolled_back_verdict(self) -> None:
+        self._state(DEPLOYED)
+
+        def runner(argv, **_kwargs):
+            args = list(argv)
+            if "ls-remote" in args:
+                return SimpleNamespace(
+                    returncode=0, stdout=f"{MAIN}\trefs/heads/main\n", stderr=""
+                )
+            if "merge-base" in args:
+                return SimpleNamespace(returncode=1, stdout="", stderr="")
+            raise AssertionError(f"unexpected git call: {args}")
+
+        live = update_pending(self.state, self.root / "repo", runner=runner)
+        self.assertFalse(live.pending)
+        cached = update_pending(self.state, self.root / "repo", refresh=False)
+        self.assertFalse(cached.pending, "the cached read lost the ahead/behind verdict")
+        self.assertEqual(cached.source, "revision")
+        self.assertIn("behind the deployed head", cached.reason)
+
+    def test_stale_cached_head_is_not_claimed_as_a_pending_update(self) -> None:
+        self._state(MAIN)
+        (self.state / DEPLOY_REMOTE_FILE_NAME).write_text(
+            json.dumps(
+                {
+                    "main_head": MAIN,
+                    "checked_at": "2026-12-11T06:00:00Z",
+                    "deployed_head": DEPLOYED,
+                    "pending": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        result = update_pending(self.state, self.root / "repo", refresh=False)
+        self.assertFalse(result.pending)
+        self.assertEqual(result.source, "none")
+        self.assertIn("read against deployed", result.reason)
+
+    def test_deploy_clears_the_pending_pair(self) -> None:
+        self._state(DEPLOYED)
+        self._cache(MAIN)
+        self.assertFalse((self.state / DEPLOY_PENDING_FILE_NAME).exists())
+        _write_pending(self.state / DEPLOY_PENDING_FILE_NAME)
+        pending = update_pending(self.state, self.root / "repo", refresh=False)
+        self.assertTrue(pending.pending)
+        # The deploy script records the activated head and removes the marker
+        # and cached remote head; the request path must agree with the live UI.
+        self._state(MAIN)
+        (self.state / DEPLOY_PENDING_FILE_NAME).unlink()
+        (self.state / DEPLOY_REMOTE_FILE_NAME).unlink()
+        after = update_pending(self.state, self.root / "repo", refresh=False)
+        self.assertFalse(after.pending)
+        self.assertEqual(after.source, "none")
+        self.assertNotIn("update pending", after.reason)
+
 
 class ApiSurfaceTests(unittest.TestCase):
     def test_status_carries_update_pending_heads(self) -> None:
@@ -493,6 +548,73 @@ class ApiSurfaceTests(unittest.TestCase):
                 f"update pending: {DEPLOYED[:12]} → {MAIN[:12]}",
                 health_snap["banner"],
             )
+
+    def test_status_reads_the_deploy_files_not_a_stale_health_snapshot(self) -> None:
+        from autofactory.api import FactoryAPI
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "state"
+            state.mkdir()
+            db = FactoryDB(":memory:")
+            db.initialize()
+            self.addCleanup(db.close)
+            stale = health.snapshot(
+                db,
+                update_pending=UpdatePending(
+                    pending=True,
+                    deployed=DEPLOYED,
+                    target=MAIN,
+                    source="revision",
+                ).to_dict(),
+            )
+
+            def provider(*, fresh: bool = False) -> dict:
+                return dict(stale)
+
+            api = FactoryAPI(
+                db,
+                scheduler=_scheduler(db, state / DEPLOY_PENDING_FILE_NAME),
+                state_dir=state,
+                health_provider=provider,
+            )
+            (state / DEPLOY_STATE_FILE_NAME).write_text(
+                json.dumps({"deployed_head": MAIN, "recorded_at": "now"}),
+                encoding="utf-8",
+            )
+            (state / DEPLOY_REMOTE_FILE_NAME).write_text(
+                json.dumps(
+                    {
+                        "main_head": MAIN,
+                        "checked_at": "now",
+                        "deployed_head": MAIN,
+                        "pending": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertFalse(api.get_status()["update_pending"]["pending"])
+            self.assertTrue(api.get_health()["update_pending"]["pending"])
+
+            stale["update_pending"] = UpdatePending(
+                pending=False, deployed=MAIN, target=MAIN, source="revision"
+            ).to_dict()
+            (state / DEPLOY_STATE_FILE_NAME).write_text(
+                json.dumps({"deployed_head": DEPLOYED, "recorded_at": "now"}),
+                encoding="utf-8",
+            )
+            (state / DEPLOY_REMOTE_FILE_NAME).write_text(
+                json.dumps(
+                    {
+                        "main_head": MAIN,
+                        "checked_at": "now",
+                        "deployed_head": DEPLOYED,
+                        "pending": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(api.get_status()["update_pending"]["pending"])
 
 
 if __name__ == "__main__":

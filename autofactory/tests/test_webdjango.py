@@ -1419,6 +1419,63 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("deploy fence error: deploy-pending.json: broken", error_html)
         self.assertIn("badge err", error_html)
 
+    def test_board_badge_tracks_the_api_update_pending_state(self) -> None:
+        root = Path(self._td.name)
+        deployed, target = "a" * 40, "b" * 40
+        state = root / "deploy-state.json"
+        remote = root / "deploy-remote-main.json"
+        marker = root / "deploy-pending.json"
+
+        def cleanup() -> None:
+            for path in (state, remote, marker):
+                path.unlink(missing_ok=True)
+            self.api.invalidate_board_snapshot()
+
+        cleanup()
+        self.addCleanup(cleanup)
+        line = f"update pending: {deployed[:12]} → {target[:12]}"
+        state.write_text(
+            json.dumps({"deployed_head": deployed, "recorded_at": "2026-12-11T00:00:00Z"}),
+            encoding="utf-8",
+        )
+        remote.write_text(
+            json.dumps(
+                {
+                    "main_head": target,
+                    "checked_at": "2026-12-11T00:00:00Z",
+                    "deployed_head": deployed,
+                    "pending": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        marker.write_text(
+            json.dumps(
+                {
+                    "deployed_head": deployed,
+                    "main_head": target,
+                    "detected_at": "2026-12-11T00:00:00Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.api.invalidate_board_snapshot()
+        page = self.client.get("/board/").content.decode("utf-8")
+        self.assertIn(line, page)
+        self.assertTrue(self.api.get_status()["update_pending"]["pending"])
+
+        # Deploy activation records the remote head and clears marker + cache.
+        state.write_text(
+            json.dumps({"deployed_head": target, "recorded_at": "2026-12-11T01:00:00Z"}),
+            encoding="utf-8",
+        )
+        remote.unlink()
+        marker.unlink()
+        self.api.invalidate_board_snapshot()
+        page = self.client.get("/board/").content.decode("utf-8")
+        self.assertNotIn("update pending", page)
+        self.assertFalse(self.api.get_status()["update_pending"]["pending"])
+
     def test_discovery_page_owns_the_candidates_and_run_control(self) -> None:
         page = self.client.get("/board/discovery/").content.decode("utf-8")
         inbox = self.client.get("/board/gates/").content.decode("utf-8")
