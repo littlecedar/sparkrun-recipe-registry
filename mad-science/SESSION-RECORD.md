@@ -17826,3 +17826,48 @@ verdict read directly.
   minimax-community/non-commercial and needs an owner ruling before eval-only shipping. Step-5 and
   Kimi carry `license:other` terms to review.
 - **Verification.** No recipe or code changed; `tools/doc-census.py` re-run only.
+
+## 2026-12-16 — WOPR node temp-files cleanup (t145)
+
+- **Execution window.** Ran 2026-12-15 23:39–00:08 EST (2026-12-16 04:39–05:08 UTC), after the live
+  TP4 aneda boots ended: `/api/fleet` leases/reservations empty, zero running containers on
+  `.31`–`.34`, no launch in flight; deletions completed before the next boot. Plan:
+  `local://Clean-up-all-the-temp-files-on-the-nodes-plan.md`; receipt on the head:
+  `~/benchmarks/cleanup-20261216/cleanup.md` (inventories, cite-check table, logs, manifests,
+  harvest copies).
+- **Reclaimed.** Fleet `/` free rose by 1.091 TB: `.30` +63.46 GB, `.31` +223.07 GB,
+  `.32` +227.52 GB, `.33` +226.27 GB, `.34` +272.51 GB, `.35` +78.50 GB. Runtime-cache
+  provenance triage against current shipped recipe model+mods removed 111 stale
+  model-unknown/mods-mismatch trees (867.6 GB; every tree touched within 72 h kept, rechecked at
+  deletion with `skipped_changed=0`); ComfyUI removed on `.34`/`.35` (89.8 GB); `.30`
+  `head-worktree-backup-20261203` (24.25 GB, file/hash manifest kept in the receipt),
+  `head-untracked-backup-20261203`, `.sparkrun-home` and 15 trace date dirs older than 72 h
+  (31.01 GB) removed; `.30` 18 and `.35` 25 anonymous volumes plus `.33` stopped
+  `oci-relay-receiver` container removed; unreferenced image tags untagged (2 on `.30`, 2 each on
+  `.31`–`.34`). Docker build-cache `until=72h` prune freed 0 B (`.30` reports 0 B reclaimable;
+  `.35` 233→231 entries).
+- **Flare removed (operator-approved).** Only `.30`/`.35` carried apt `flare-inference`
+  (`0.1.0~git20261205050705.eb6ec6ac-1`), `/usr/bin/flare`, the `flare-agent` user unit,
+  `~/.local/lib/flare-agent`, `~/.config/flare`, `~/.cache/flare`, and `.35` `~/flare` (11 GB);
+  stopped/disabled the unit, purged the package, removed the APT source/keyring, those dirs and
+  shared `/mnt/beegfs/huggingface/flare`; linger stayed on for sparkrun-daemon. All six nodes
+  verified clean (unit not-found/inactive, package absent, no binary/process/path).
+- **HF cache gate and deletion.** Deterministic fleet-wide gate (no matching ps args, no lsof or
+  fuser handles on the shared cache, no hf/audit/restore tmux panes or containers, stable
+  `hf-dead-blobs-20261215.json` size+mtime and `/tmp/hf-*`/`restore-*` older than 5 min) cleared
+  across consecutive scans 04:49:40Z, 04:54:21Z, 04:58:06Z, 04:59:09Z and 05:04:24Z (the last
+  two form the required 5-minute pair). Dry-run then `hf cache rm` removed the two remaining
+  attic-only/unreferenced models (3.9 GB: `msuiche/Inkling-2-Mini-abliterated-cyber-GLP-48-L1-48`
+  and `reflection/Beam-1.0-501B-A23B-DFlash2`); `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40`
+  was kept because commit `75687441` newly cited it in `recipes/ds4/mods/glp-vector-stage/README.md`;
+  136 of 138 models kept, including `Qwen/Qwen3.5-0.8B-Base` named by the shipped kev recipe; 0
+  incomplete blobs afterward. Shared `/mnt/beegfs/huggingface/flare` removed after the gate.
+- **Kept and untouched.** All cited paths and `~/benchmarks/**` receipts preserved
+  (`hf-verify.log`, `tf-tp2-boot.log`, probe scripts, chain logs, `knapcio-aff52fa5` +
+  `knapcio-27616bec`, `ltx25`, `benchmarks-pyannote`, `cybersec-nextn-20261018` verified present);
+  `.rustup`/`.cargo` kept; live `.30` `/tmp` session files, services, tmux and benchmark writer
+  untouched. `.35` `ornith-nvfp4-receipts` and `scratch` were harvested to the receipt before
+  removal.
+- **Verification.** Before/after class counts and exact `df -B1 /` deltas recorded in the receipt;
+  no newly broken citation (the cited `traces/2026/11/21` file was already absent); all six nodes
+  have 0 containers and 0 volumes; `tools/push-gate.py` exits 0 on this commit.
