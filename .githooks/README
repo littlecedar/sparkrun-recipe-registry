@@ -1,8 +1,13 @@
 # Git hooks
 
-Two hooks, both optional to install and both re-run by a mechanism that does not depend on
+Three hooks, all optional to install and all re-run by a mechanism that does not depend on
 the install:
 
+- `pre-commit` — refuses a commit whose worktree root is the operator's shared clone
+  (`/home/siv/src/sparkrun-recipe-registry`): concurrent sessions share that worktree and
+  index, so a commit there sweeps their staged work. The fix is a linked worktree
+  (`python3 tools/agent-worktree.py new <slug>`); `ALLOW_SHARED_CLONE_COMMIT=1` is the
+  operator's deliberate override. Every other checkout, worktrees included, does nothing.
 - `pre-push` — runs `tools/push-gate.py`, the checks CI runs first on the tree you are pushing
   (stated suite totals, entry-point census, tracked address literals, bash-isms, executable
   modes).
@@ -11,7 +16,7 @@ the install:
   Conventional Commits prefix, no WIP/fixup/squash; one blank line; body wrapped at 72
   columns. Merge and revert subjects are allowed.
 
-Install both plus the commit template in your own clone:
+Install all three plus the commit template in your own clone:
 
 ```bash
 git config core.hooksPath .githooks

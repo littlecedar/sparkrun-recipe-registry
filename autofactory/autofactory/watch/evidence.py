@@ -996,6 +996,8 @@ def shared_checkout_state(path: Path | str) -> dict[str, Any] | None:
         "dirty": len(lines),
         "untracked": untracked,
         "first": lines[0][:200] if lines else "",
+        # The first three path names, for the dirt-age finding's message.
+        "paths": [line[3:] for line in lines[:3]],
         # Informational only: a checkout sitting on main while origin advances is
         # the normal state between pulls and never changes a finding's severity.
         "behind_by": behind,

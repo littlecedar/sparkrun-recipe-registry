@@ -39,6 +39,9 @@ PR_RECORD_TERMINAL = frozenset({"merged", "closed"})
 # A teardown that leaves survivors is expected to settle within the normal stop
 # window (sparkrun stop 120 s + bounded reap); past it the node is held blind.
 DIRTY_TEARDOWN_GRACE_S = 300.0
+# Tracked dirt left in the shared clone for this long is the residue a later
+# commit sweeps; the finding is age-gated so a passing edit is not an alarm.
+SHARED_CLONE_DIRTY_S = 10 * 60.0
 # A deploy writes its in-progress marker within this window of the pause it
 # describes; a marker outside it belongs to a different (stale) window.
 DEPLOY_FENCE_MATCH_S = 120.0
@@ -741,6 +744,46 @@ def shared_checkout_off_main(snapshot: dict[str, Any]) -> list[Finding]:
             "shared_checkout",
             f"{branch}|{dirty}",
             evidence,
+        )
+    ]
+
+
+def shared_clone_dirty(snapshot: dict[str, Any]) -> list[Finding]:
+    """The shared clone has carried tracked edits past the commit window.
+
+    ``shared_checkout_off_main`` names the dirt the moment it appears; this
+    age-gated twin is the one that says nobody cleaned it up, which is what
+    makes the next commit there sweep a peer's staged work.  ``dirty_since``
+    is the handler's first-sighting stamp, so one episode of dirt is one row.
+    """
+    state = snapshot.get("shared_checkout")
+    if not isinstance(state, dict):
+        return []
+    try:
+        dirty = int(state.get("dirty") or 0)
+    except (TypeError, ValueError):
+        return []
+    since = _epoch(state.get("dirty_since"))
+    age = float(snapshot.get("now") or 0.0) - since
+    window = _threshold(snapshot, "shared_clone_dirty_s", SHARED_CLONE_DIRTY_S)
+    if dirty <= 0 or since <= 0 or age <= window:
+        return []
+    paths = [str(path) for path in state.get("paths") or []][:3]
+    return [
+        Finding(
+            "shared_clone_dirty",
+            "warn",
+            "shared_clone",
+            "dirty",
+            {
+                "path": str(state.get("path") or ""),
+                "dirty": dirty,
+                "paths": paths,
+                "dirty_since": _iso(since),
+                "age_s": int(age),
+                "reason": f"{dirty} tracked path(s) dirty for {int(age // 60)} min: "
+                + ", ".join(paths),
+            },
         )
     ]
 
@@ -1708,6 +1751,7 @@ DETECTORS = (
     aged_gate,
     capacity,
     shared_checkout_off_main,
+    shared_clone_dirty,
     registry_freshness,
     pr_drain_stalled,
     flaky_gate,

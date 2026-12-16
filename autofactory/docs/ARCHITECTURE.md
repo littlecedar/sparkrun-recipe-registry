@@ -617,7 +617,7 @@ is the command line, and `/api/status` carries `budgets_configured`.
 The `watch` scheduled task (300 s, 300 s timeout, due at startup) runs one deterministic pass; it
 is not gated on the dispatch pause. `watch/handler.py` builds a plain snapshot from the store, the
 state files, the run ladder, the log reader, and the resolved role settings, then
-`watch/detectors.py` evaluates twenty pure rules over it:
+`watch/detectors.py` evaluates twenty-one pure rules over it:
 `stalled_item` (active, no open run, no gate, 20 min), `dead_run` (evidence verdicts only),
 `repeat_failure` (stage + error class + first-line hash, 3 in 6 h), `loop` (one stage 3 times in
 6 h without a terminal state), `orphan_lease` (terminal/missing item, or expired and held empty),
@@ -630,7 +630,10 @@ only), `capacity` (queue depth against online runners, informational) and
 `git -C` calls and never written). Being behind origin is carried as evidence (`behind_by`) and is
 never a trigger: a clean checkout on main is not a finding at any distance behind. Dirt means
 tracked changes only (staged, unstaged, deletions, renames); untracked scratch is counted as
-`untracked` evidence and never changes a severity. `dirty_teardown` reads each boot's recorded
+`untracked` evidence and never changes a severity. The same read feeds `shared_clone_dirty`: one
+warn naming the count and the first three paths once tracked dirt has outlived 10 min, the first
+sighting kept in `<state_dir>/shared-clone-dirty.json` and cleared on a clean clone (a dry run
+reads the stamp and never writes it). `dirty_teardown` reads each boot's recorded
 before/after (`output.teardown`: survivors, port holders, unverified ranks) and the node probes'
 `running_containers`, naming the exact containers and ages: informational inside the 5 min stop
 window, critical past it. The discovery stage is the operator's holding queue and is

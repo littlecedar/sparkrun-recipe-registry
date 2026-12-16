@@ -176,6 +176,43 @@ def _shared_checkout_path(ctx: Any) -> Path:
     return Path(configured) if configured else Path("~/src/sparkrun-recipe-registry").expanduser()
 
 
+SHARED_CLONE_DIRTY_FILE = "shared-clone-dirty.json"
+
+
+def shared_clone_dirty_since(
+    state_dir: Path, checkout: dict[str, Any], now: float, *, write: bool = True
+) -> float:
+    """Epoch where the shared clone's tracked dirt began; 0.0 while it is clean.
+
+    Detectors are pure functions of one snapshot, so the pass carries the first
+    sighting across ticks here: dirt nobody cleaned up is what the next commit
+    sweeps.  A dry run reads the stamp and never writes it.
+    """
+    path = Path(state_dir) / SHARED_CLONE_DIRTY_FILE
+    try:
+        dirty = int(checkout.get("dirty") or 0)
+    except (TypeError, ValueError):
+        dirty = 0
+    if dirty <= 0:
+        if write:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        return 0.0
+    since = epoch(_read_json(path).get("since"))
+    if since <= 0:
+        since = now
+        if write:
+            try:
+                path.write_text(json.dumps({"since": _iso(now)}), encoding="utf-8")
+            except OSError:
+                # An unwritable state dir is no evidence either way; the next
+                # pass retries and the finding simply starts late.
+                pass
+    return since
+
+
 def _head_node_id(ctx: Any) -> str:
     transport = getattr(ctx, "transport", None)
     if transport is None:
@@ -627,6 +664,13 @@ def run_watch(
         deadline = row_deadline
     run_id = "watch-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(started))
     snapshot = build_snapshot(ctx, now=started)
+    # The dirt-age finding needs the first sighting, which no single snapshot
+    # carries; a dry run reads the stamp but never advances it.
+    if isinstance(snapshot.get("shared_checkout"), dict):
+        since = shared_clone_dirty_since(
+            Path(ctx.state_dir), snapshot["shared_checkout"], started, write=not dry_run
+        )
+        snapshot["shared_checkout"]["dirty_since"] = _iso(since) if since > 0 else ""
     if not dry_run:
         # The scan happened on this pass even if the scheduler is paused: record
         # it so the next pass can count a second consecutive absence.

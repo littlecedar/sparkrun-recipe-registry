@@ -50,6 +50,7 @@ from autofactory.watch.detectors import (
     role_default_missing,
     registry_freshness,
     shared_checkout_off_main,
+    shared_clone_dirty,
     flaky_gate,
     stage_budgets_unconfigured,
     stalled_item,
@@ -57,7 +58,7 @@ from autofactory.watch.detectors import (
     stray_pause,
     technical_failure,
 )
-from autofactory.watch import suppressions
+from autofactory.watch import evidence, suppressions
 from autofactory.watch.evidence import (
     ABSENCE_GRACE_S,
     collect_run_evidence,
@@ -73,6 +74,7 @@ from autofactory.watch.handler import (
     prior_container_scan,
     record_container_scans,
     run_watch,
+    shared_clone_dirty_since,
 )
 from tests.support import FakeSSHTransport, make_test_fleet_config
 
@@ -444,6 +446,34 @@ class DetectorFixtures(unittest.TestCase):
         # Mutation line: the same tracked count is critical off-main, warn on it.
         self.assertNotEqual(off_tracked[0].severity, on_main_tracked[0].severity)
 
+    def test_shared_clone_dirty(self):
+        def snap(dirty=2, age_s=660.0, paths=("/a.py", "/b.py", "/c.py")):
+            return snapshot(
+                shared_checkout={
+                    "path": "/tmp/clone",
+                    "branch": "main",
+                    "dirty": dirty,
+                    "untracked": 4,
+                    "first": " M a.py" if dirty else "",
+                    "paths": list(paths) if dirty else [],
+                    "dirty_since": iso(NOW - age_s) if dirty else "",
+                }
+            )
+
+        # Clean: untracked peer scratch is not the finding, only tracked dirt.
+        self.assertEqual(shared_clone_dirty(snap(dirty=0)), [])
+        # Boundary: the window is 10 min; exactly ten is not past it.
+        self.assertEqual(shared_clone_dirty(snap(age_s=600.0)), [])
+        fired = shared_clone_dirty(snap(age_s=601.0))
+        self.assertEqual([f.detector for f in fired], ["shared_clone_dirty"])
+        self.assertEqual(fired[0].severity, "warn")
+        self.assertEqual(fired[0].evidence["dirty"], 2)
+        self.assertEqual(fired[0].evidence["paths"], ["/a.py", "/b.py", "/c.py"])
+        # Mutation: a stamp the pass never recorded cannot age into a finding.
+        unrecorded = snap()
+        unrecorded["shared_checkout"]["dirty_since"] = ""
+        self.assertEqual(shared_clone_dirty(unrecorded), [])
+
     def test_main_and_clean_is_not_a_finding_however_far_behind(self):
         # A checkout on main while origin advances is the normal state between
         # pulls; being 300 commits behind is evidence, never a trigger.
@@ -582,6 +612,51 @@ class DetectorFixtures(unittest.TestCase):
             {"repeat_failure", "loop", "orphan_lease", "stray_pause",
              "capacity", "shared_checkout_off_main"},
         )
+
+
+class SharedCloneAgeTests(unittest.TestCase):
+    """One `git status` read feeds the paths, and the pass remembers since when."""
+
+    def test_status_paths_are_the_first_three_tracked_paths(self):
+        # Stubbed `git status --porcelain`: staged, unstaged, deleted, untracked.
+        status = "M  autofactory/a.py\n M tests/b.py\n D tools/c.py\n"
+
+        class Git:
+            def run(self, argv, **_kwargs):
+                args = argv[2:]
+                if "status" in args:
+                    # `--untracked-files=no` is the tracking call; the plain one
+                    # only counts peer scratch.
+                    lines = status
+                    if "--untracked-files=no" not in args:
+                        lines += "?? .scratch/run.json\n"
+                    return types.SimpleNamespace(returncode=0, stdout=lines)
+                if "@{upstream}" in args:
+                    return types.SimpleNamespace(returncode=0, stdout="origin/main\n")
+                if "rev-list" in args:
+                    return types.SimpleNamespace(returncode=0, stdout="0\n")
+                return types.SimpleNamespace(returncode=0, stdout="main\n")
+
+        with mock.patch.object(evidence, "subprocess", Git()):
+            state = evidence.shared_checkout_state("/tmp/shared")
+        self.assertEqual(state["dirty"], 3)
+        self.assertEqual(state["paths"], ["autofactory/a.py", "tests/b.py", "tools/c.py"])
+        self.assertEqual(state["first"], "M  autofactory/a.py")
+
+    def test_the_first_sighting_survives_passes_and_resets_on_a_clean_clone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dirty = {"dirty": 2}
+            self.assertEqual(shared_clone_dirty_since(tmp, dirty, NOW), NOW)
+            self.assertEqual(shared_clone_dirty_since(tmp, dirty, NOW + 400), NOW)
+            self.assertEqual(shared_clone_dirty_since(tmp, {"dirty": 0}, NOW + 500), 0.0)
+            self.assertEqual(shared_clone_dirty_since(tmp, dirty, NOW + 600), NOW + 600)
+
+    def test_a_dry_run_reads_the_stamp_and_never_writes_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                shared_clone_dirty_since(tmp, {"dirty": 1}, NOW, write=False), NOW
+            )
+            self.assertEqual(os.listdir(tmp), [])
 
 
 class _StubDB:

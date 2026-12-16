@@ -720,10 +720,10 @@ row still records the heal. A whole pass that finished something is outcome `ok`
 restore with nothing to fetch); an already-current clone is `in_sync`. There is no reset, stash,
 clean or delete in this task, and a dirty clone is never fast-forwarded even when the incoming diff
 looks harmless. Refusals record outcome `refused` and run again at the normal interval (no
-backoff): they are the safe outcome, not a failure. Nothing is added to the watch detectors — the
-existing `shared_checkout_off_main` finding already reports a clone left on another branch or
-carrying tracked modifications, and being merely behind is the state this task corrects rather
-than an alarm.
+backoff): they are the safe outcome, not a failure. The watch detectors read the same clone:
+`shared_checkout_off_main` reports it left on another branch or carrying tracked modifications,
+and `shared_clone_dirty` warns once that tracked dirt has sat for 10 min; being merely behind is
+the state this task corrects rather than an alarm.
 
 ## 6e-bis. Keeping the registry clones current (`registry_sync`)
 

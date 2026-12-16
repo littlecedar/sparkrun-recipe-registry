@@ -258,9 +258,12 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   `tools/doc-census.py --fix` when legacy numeric wording is the cause. A non-zero exit is a refusal to
   push, not a warning. It re-executes itself under `.venv/bin/python`, because a bare `python3` cannot import
   every test module (no `jinja2`) and would file a false red against a correct number.
-  `git config core.hooksPath .githooks` also installs `commit-msg` and `pre-push` in a human's clone; the
-  hooks are a convenience, never the mechanism, since parallel sessions do not install hooks — the
-  push gate runs `commit-msg` itself and CI runs the PR-body check.
+  `git config core.hooksPath .githooks` also installs `pre-commit`, `commit-msg` and `pre-push` in a
+  human's clone; the hooks are a convenience, never the mechanism, since parallel sessions do not
+  install hooks — the push gate runs `commit-msg` itself and CI runs the PR-body check.
+  `pre-commit` refuses a commit made in this shared clone outright: a linked worktree
+  (`python3 tools/agent-worktree.py new <slug>`) is where work belongs, and
+  `ALLOW_SHARED_CLONE_COMMIT=1` is the operator's deliberate override.
 - **A green claim must name its command and its machine.** On 2026-10-30 five consecutive commits were
   reported green off a local suite while CI failed every one: the new test ran a tool with no `--manifest`,
   so it read an untracked `.scratch/` file that exists on the workstation and nowhere else. The failure was
@@ -953,9 +956,10 @@ matching.
   over every commit being pushed, autofactory runs it on every message it composes
   (`autofactory/autofactory/workspace.py:commit_and_push`), and a PR body must fill
   `.github/pull_request_template.md` or `pr-body.yml` fails (`tools/check-pr-body.py`). `git config commit.template .gitmessage` and
-  `git config core.hooksPath .githooks` install the template and both hooks in your own clone;
-  the template is the reminder, those checks are the mechanism. `tests/test_commit_msg_hook.py`,
-  `tests/test_check_pr_body.py` and `tests/test_push_gate.py` pin what each one rejects.
+  `git config core.hooksPath .githooks` install the template and all three hooks in your own clone;
+  the template is the reminder, those checks are the mechanism. `tests/test_pre_commit_hook.py`,
+  `tests/test_commit_msg_hook.py`, `tests/test_check_pr_body.py` and `tests/test_push_gate.py` pin
+  what each one rejects.
 - PR bodies follow `.github/pull_request_template.md`: `## What and why`, `## Mechanism`
   (`file.py:line`), `## Verification` (the commands and their results), `## Risk and rollback`,
   `## Not covered`, `## Checklist` with at least one ticked item. An empty Verification or
