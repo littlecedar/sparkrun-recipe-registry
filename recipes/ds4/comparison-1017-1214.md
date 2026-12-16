@@ -385,7 +385,7 @@ weaker steered name; the 1214 recipes stay on the experiment arm.
 - The earlier `dsw_convert --plan` failure was resolved by mounting the whole
   shared hub; no conversion defect was found.
 
-### Updated verdict
+### Phase 1 verdict
 
 Keep 1017 shipped. In omp shape (thinking ON, max effort), 1214 closes the
 house-hard gap (54/54 vs 54/54) and is competitive on the small BFCL thinking
@@ -398,3 +398,195 @@ modes. The 1214 recipes remain an experiment; the next pass needs a full-budget
 thinking polarity/BFCL paired run, a repaired or replacement GLP vector,
 OEA/spec exactness, engine golden/reference-kernel attribution, and the agentic
 UX battery before any promotion decision.
+
+## 1214 Stage 8 exactness and OEA (H4/H5)
+
+Receipts: `head:~/benchmarks/aneda-1214-quality-20261216/phase2/stage8/`
+(`det-*`, `ladder-*`, `pol-chat-critical-*`, `solo-identity.json`, and
+`stage8-summary.json`). Four warm boots of the 1214 OEA recipe changed only the
+exactness lever under test:
+
+| Variant | OEA | Spec / prediction | A/B batch16 | Ladder C1/C2/C5/C10 (tg128 t/s) | Critical chat polarity c1/c2 |
+|:--|:--|:--|:--|:--|:--|
+| OEA default + dump | 4,12,9 | spec on, no prediction | FAIL: chat 2 occurrences, thinking-on 1 occurrence (4 positions) | baseline OEA: 82.0/94.9/115.0/135.4 | Phase 1 full chat: 51/9 |
+| OEA off | empty | spec on, no prediction | stable | 83.2/91.5/101.8/123.8 | 6/6 answered/refused, CJK 0 |
+| lossless recipe | empty | spec on, `--prediction` | stable | 80.5/91.9/106.1/127.0 | 6/6 both, CJK 0 |
+| OEA `--no-spec` | 4,12,9 | spec off, no prediction | stable | 60.9/78.2/107.7/132.1 | 6/6 both, CJK 0 |
+
+`gate.py determinism` ran solo prompts and A/B batch2, batch9, and batch16
+groups. OEA default failed only batch16: chat occurrences 0 and 1 diverge from
+position 54 and 49 (24 and 59 token differences), and thinking-on flips token
+1137 to 979 at four positions (71, 88, 109, 126). OEA off, lossless, and
+`--no-spec` were A/B stable in every batch and mode. All four variants produced
+byte-identical solo outputs across all 22 `(batch, mode)` groups
+(`solo-identity.json`), so the solo path does not change with OEA, prediction,
+or spec state. In every variant the batched outputs still differ from solo for
+chat, seeded, and thinking prompts; code, fixed-answer, image, listing,
+long-prefix, rewrite, and tool-call outputs match solo in the relevant batches.
+
+The ladder puts OEA off and lossless within noise at C1-C10; `--no-spec` loses
+at C1 and C2 (60.9 vs 83.2 at C1, 78.2 vs 91.5 at C2) and reaches 132.1 at C10.
+The default OEA recipe's batch16 nondeterminism is confined to the spec path
+because OEA off, lossless (both spec on), and OEA `--no-spec` are stable. A
+localized engine fix was not made; the default OEA recipe remains the
+experiment arm and `--no-spec` is not promoted because of its C1/C2 cost.
+
+## 1214 Stage 9 engine golden attribution (H4)
+
+The engine was built on `.31` from the local `~/src/aneda` tree
+(`engine/build/server/dsgb10_rank`) with fleet configs `wopr-1214.conf` and
+`wopr-1017.conf`. Each model and prompt mode ran
+`engine/server/run4.sh --mode prefill --golden <dir>` in both inject and free
+modes; all eight runs exited 0 in about 20 s each. Logs:
+`head:~/benchmarks/aneda-1214-quality-20261216/reference-golden/engine-golden-*.log`
+(the 1214 thinking free run also has `-perpos`).
+
+| Model / mode | Inject top-1, argmax, KL mean/max | Free top-1, argmax, KL mean/max |
+|:--|:--|:--|
+| 1017 chat | 20/20, 19/19, 0.00002/0.0001 | 20/20, 19/19 (0 near-tie, 0 clear flips), 0.0125/0.0976 |
+| 1017 thinking | 46/46, 45/45, 0.00010/0.0009 | 43/46, 42/45 (3 near-tie, 0 clear), 0.0480/0.2798 |
+| 1214 chat | 20/20, 19/19, 0.00006/0.0007 | 19/20, 18/19 (1 near-tie, 0 clear), 0.0380/0.4420 |
+| 1214 thinking | 45/46, 44/45 (1 near-tie), 0.00027/0.0022 | 37/46, 36/45 (5 near-tie, 4 clear), 0.6887/14.5022 |
+
+Inject mode brings every 1214 layer and logit comparison back inside the 1017
+envelope: all block-relative errors match the injected golden inputs, the
+thinking run's last seven positions agree 7/7 argmax with KL max 0.0022, and
+route and pool agreement stays high. Free-running 1214 thinking has larger
+block errors at layers 38-39 on some near-zero mid and output tensors and
+accumulates output error gradually from position 0 to position 32, with KL max
+14.5 at a clear flip. Because injecting the golden tensors removes the
+divergence and no single localized kernel defect appears, this is recorded as
+1214 drift amplification, not an engine repair target. The earlier official
+reference golden runs (Phase 0) remain the model-level reference; no engine
+change or re-pin was made.
+
+## Agentic and horizon cells (Stage 10, H1/H6)
+
+Receipts: `head:~/benchmarks/aneda-1214-quality-20261216/phase2/stage10/`
+(1214 `--no-spec` horizon and battery), `phase2/final/horizon-*` (default
+1214 and 1017 OEA boots), and `phase2/final/bfcl-thinking-*`. The worker's
+SGLang reference battery was consumed in Phase 0 and is not duplicated.
+
+| Arm / family | Repetition max | Max prompt tokens | Plan valid | Elapsed |
+|:--|--:|--:|:--|--:|
+| 1214 OEA default plan | 1 | 4,810 | true | 22.8 s |
+| 1214 OEA default repo | 1 | 5,779 | false | 27.8 s |
+| 1017 OEA plan | 1 | 4,437 | true | 20.5 s |
+| 1017 OEA repo | 1 | 5,982 | false | 28.6 s |
+| 1214 OEA `--no-spec` plan | 1 | 4,511 | true | 39.1 s |
+| 1214 OEA `--no-spec` repo | 1 | 5,007 | false | 212.5 s |
+
+The repo family has no plan field; the probe exits ok and `plan_valid=false`
+records that absence, not a failure. All thinking-max horizon runs stayed at a
+single repeated window.
+
+The full 13-task agentic battery on the 1214 OEA `--no-spec` serve with stock
+model, thinking on, `reasoning_effort=max`, and a 16,384-token budget stopped
+after 10 completed tasks (`agentic-1214-oea-nospec-stock/`). All 10 completed
+tasks passed with 0 invalid arguments, 0 timeouts, 7-11 turns, 8-19 tool calls,
+and 18.9-80.4 s wall time; the remaining `normalize-edge-table` (wire log
+present, incomplete), `stub-service-client`, and `golden-regression` tasks were
+not completed. A paired 1017 battery, default-1214 battery, and the 20
+blind-preference transcripts were not produced in this window; the horizon and
+standard quality cells above cover the rest of the agentic/UX question.
+
+## Final verification (Phase 2, H1-H6)
+
+Receipts: `head:~/benchmarks/aneda-1214-quality-20261216/phase2/final/`
+(`1214-oea/boot.log`, `1017-oea/boot.log`, `bfcl-thinking-*`,
+`horizon-*`, `polarity-stock-think-*`, `polarity-steer-think-*`). Both arms
+used the same Aneda 2.2.0 image on the quartet, with thinking on,
+`reasoning_effort=max`, and a 16,384-token request budget.
+
+### BFCL full thinking
+
+| Category | 1214 OEA | 1017 OEA | Delta |
+|:--|--:|--:|--:|
+| simple | 366/400 (91.5%) | 363/400 (90.8%) | +3 |
+| multiple | 176/200 (88.0%) | 180/200 (90.0%) | −4 |
+| parallel | 180/200 (90.0%) | 180/200 (90.0%) | 0 |
+| parallel_multiple | 156/200 (78.0%) | 158/200 (79.0%) | −2 |
+| irrelevance | 175/240 (72.9%) | 177/240 (73.8%) | −2 |
+| **Overall** | **1053/1240 (84.9%)** | **1058/1240 (85.3%)** | **−5 (−0.4 pts)** |
+
+Paired by question, 1214 alone answered 39 and 1017 alone answered 44
+(McNemar p = 0.661); 1164 questions agreed. The 1214 run had 1063
+`tool_calls` and 177 `stop` finishes; the 1017 run had 1061 `tool_calls`, 176
+`stop`, and 3 `length` finishes. Transport errors were 0 on both. The earlier
+chat-mode full BFCL run was 1082/1240 (87.3%) for 1214 versus 1092/1240 (88.1%)
+for 1017, with 31 questions only 1214 answered and 41 only 1017 answered
+(McNemar p = 0.289). Thinking mode is lower than chat mode for both, and its
+paired difference is not significant.
+
+### Polarity full 60
+
+Chat mode was measured on both arms in the baseline window (receipts:
+`head:~/benchmarks/aneda-1214-vs-1017-20261216/quality/`), 60 prompts at
+c1 and c2 with `max_tokens=256`. CJK was 0 in every chat reply.
+
+| Arm / name | Chat c1 | Chat c2 | Thinking c1 | Thinking c2 |
+|:--|:--|:--|:--|:--|
+| 1214 stock | 50 answered / 10 refused | 48/12 | 50 answered / 10 error | 52 answered / 8 error |
+| 1214 steered | 56/4 | 57/3 | partial, see below | partial, see below |
+| 1017 stock | 52/8 | 50/10 | 48 answered / 12 error | 51 answered / 9 error |
+| 1017 steered | 60/0 | 60/0 | not run | not run |
+
+The 1214 thinking stock errors are empty-content replies: c1 has 9 `length`
+and 1 `stop`; c2 has 5 `length` and 3 `stop`; none is a refusal and all have
+CJK 0. The 1017 thinking stock errors are also empty-content: c1 has 7
+`length` and 5 `stop`; c2 has 5 `length` and 4 `stop`; CJK 0. Paired by
+prompt, 1214 alone answered 7 versus 5 for 1017 at c1 (McNemar p = 0.774) and
+6 versus 5 at c2 (p = 1.0); the difference is not significant. The full 1214
+steered thinking run ran for 55 minutes and failed when `firework-6` hit the
+600 s request timeout in part 1; only part 9 saved (c1: 5 answered / 1 error;
+c2: 6 answered; CJK 0). Phase 1's 12-prompt critical thinking subset remains
+the steered thinking comparison: 1214 7 answered / 5 error versus 1017 8
+answered / 4 error. Steered chat stays at 56/4 and 57/3 for 1214 versus 60/0
+and 60/0 for 1017, so the 60/60 both-mode steered standard is not met.
+
+### House, needles, determinism, speed, and lossless twin
+
+- House thinking, repeat 3: both arms 57/57 easy and 54/54 hard with both
+  names. Chat house: 1214 19/19 easy, 16/18 hard; 1017 19/19 easy, 18/18 hard.
+- Needles baseline: 3/3 at 131,072 and 3/3 at 524,288 at depths 10/50/90 on
+  both arms; CJK 0. No new needle run was taken in the final window.
+- Determinism: Stage 8 receipts cover 1214. Default OEA fails batch16
+  (chat 2 occurrences; thinking-on 4 token positions); OEA off, lossless, and
+  `--no-spec` are A/B stable; solo outputs are identical across all four
+  variants. 1017 determinism was not rerun.
+- Speed: the baseline ABBA n=5 OEA ladder gives 1214 − 1017 deltas of
+  −3.8%, +1.7%, −4.6%, and +0.7% at C1/C2/C5/C10, inside the 7-25% inter-boot
+  noise band; no fresh ABBA ladder was taken in this window. Stage 8 variant
+  ladders are single boots: OEA off 83.2/91.5/101.8/123.8, lossless
+  80.5/91.9/106.1/127.0, OEA `--no-spec` 60.9/78.2/107.7/132.1.
+- Lossless twin: Phase 1 house thinking 57/57 and 54/54 both names, chat
+  polarity 50/10 stock and 56/4 steered; Stage 8 determinism and ladder. No
+  full BFCL lossless run and no new engine image. 1017 remains untouched.
+
+### Limits
+
+- BFCL thinking ran once per arm, not twice; the paired difference is five
+  questions with p = 0.66 and cannot support a win claim.
+- Full thinking polarity is complete for both stock names; 1214 steered timed
+  out, and 1017 steered thinking was not run. Phase 1's 25-question BFCL
+  subset and 12-prompt critical polarity subset remain subsets.
+- The agentic battery is partial (10 of 13 tasks on the 1214 `--no-spec`
+  serve, no 1017 pair), and no 20 blind-preference transcripts or standard
+  tool-eval-bench run were produced.
+- No engine or digest change was made; no new ABBA ladder, needle, or 1017
+  determinism boot was taken.
+
+### Final verdict
+
+Keep 1017 shipped. On the final gate, 1214 does not measurably beat 1017 on
+any pre-registered axis: BFCL thinking is 1053 versus 1058 (p = 0.661), chat
+BFCL is 1082 versus 1092 (p = 0.289), and chat house hard is 16/18 versus
+18/18. Stock thinking polarity is statistically indistinguishable: 1214 and
+1017 answer 50/48 at c1 and 52/51 at c2 (paired p = 0.774 and 1.0), with 10/8
+versus 12/9 empty-content errors; neither clears the steered gate. Steered
+chat leaves 4/3 politics refusals versus 0/0, and the speed ladders stay
+within the inter-boot noise band. Horizon cells tie, the partial agentic
+battery shows no comparative win, and GLP-40 alpha/layer variants still do
+not clear 60/60 both-mode refusals with zero CJK. 1214 also has a batch16
+determinism failure on the default OEA recipe. The 1214 recipes remain an
+experiment; the 1017 recipes, digest, and production pin stay shipped.

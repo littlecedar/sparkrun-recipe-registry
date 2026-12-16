@@ -279,6 +279,8 @@ def call(base: str, model: str, messages: list, args, tools: list, timeout: int)
         body["presence_penalty"] = args.presence_penalty
     if args.thinking:
         body["chat_template_kwargs"] = {"enable_thinking": True}
+    if getattr(args, "reasoning_effort", None):
+        body["reasoning_effort"] = args.reasoning_effort
     if args.seed is not None:
         body["seed"] = args.seed
     return post(base.rstrip("/") + "/v1/chat/completions", body, timeout)
@@ -391,6 +393,8 @@ def main() -> int:
     ap.add_argument("--steps-per-turn", type=int, default=3)
     ap.add_argument("--max-calls", type=int, default=60)
     ap.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--reasoning-effort", default=None,
+                    help="top-level reasoning_effort (e.g. max)")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--timeout", type=int, default=1800)
     ap.add_argument("--excerpt-chars", type=int, default=800)
@@ -422,7 +426,8 @@ def main() -> int:
     summary = {"arm": args.out, "family": args.family, "sampling": {
         "temperature": args.temperature, "top_p": args.top_p, "top_k": args.top_k,
         "presence_penalty": args.presence_penalty, "max_tokens": args.max_tokens,
-        "enable_thinking": args.thinking}, "turns": args.turns, "messages": [],
+        "enable_thinking": args.thinking, "reasoning_effort": args.reasoning_effort},
+        "turns": args.turns, "messages": [],
         "max_prompt_tokens": 0, "total_completion_tokens": 0}
     t_start = time.time()
 

@@ -99,6 +99,21 @@ class Protocol(unittest.TestCase):
         self.assertEqual(TOOL.MAX_TOKENS, 4096)
         self.assertIs(seen[0]["stream"], False)
 
+    def test_extra_sets_thinking_effort_and_budget(self):
+        seen: list = []
+        server, base = TOOL._mock_server([{"role": "assistant", "content": "ok"}], seen)
+        try:
+            TOOL.chat(base, "mock", None, [{"role": "user", "content": "hi"}], 10,
+                      extra={"max_tokens": 16384,
+                             "chat_template_kwargs": {"enable_thinking": True},
+                             "reasoning_effort": "max"})
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(seen[0]["max_tokens"], 16384)
+        self.assertEqual(seen[0]["chat_template_kwargs"], {"enable_thinking": True})
+        self.assertEqual(seen[0]["reasoning_effort"], "max")
+
 
 class LabelReceipt(unittest.TestCase):
     """The label is the only serving identity a summary can carry, so its absence must be explicit."""
