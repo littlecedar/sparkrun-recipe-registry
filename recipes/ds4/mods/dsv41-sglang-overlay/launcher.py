@@ -403,6 +403,24 @@ AB_ENV: frozenset[str] = frozenset({
     "EP_SIZE",
 })
 
+SCHEDULER_PY = "/sgl-workspace/sglang/python/sglang/srt/managers/scheduler.py"
+
+def drop_shadowed_get_serving(path: str = SCHEDULER_PY) -> None:
+    """Remove the local scheduler import that shadows the module-level helper."""
+    try:
+        with open(path) as handle:
+            lines = handle.readlines()
+    except OSError:
+        return
+    kept = [line for line in lines
+            if line.strip() != "from sglang.srt.runtime_context import get_serving"]
+    if len(kept) == len(lines):
+        return
+    with open(path, "w") as handle:
+        handle.writelines(kept)
+    print("launcher: removed shadowed scheduler get_serving import", flush=True)
+
+
 def apply_recipe_env(env: dict[str, str]) -> None:
     """Apply the production config, overriding the image's baked ENV.
 
@@ -1121,6 +1139,7 @@ def main(argv: list[str]) -> int:
         f"EXTRA_SGLANG_ARGS={env.get('EXTRA_SGLANG_ARGS')!r}",
         flush=True,
     )
+    drop_shadowed_get_serving()
     os.execve(sys.executable, [sys.executable, "-u", BOOT, "run"], env)
     return 1  # unreachable
 

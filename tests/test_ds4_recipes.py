@@ -1470,6 +1470,24 @@ class SglangLaneContract(unittest.TestCase):
         self.assertEqual(env_steered["DSV41_PREFILL_SP"], "0")
         self.assertEqual(env_steered["DSV41_PREFILL_SP_FP8"], "0")
         self.assertEqual(env_steered["DSV41_PREFILL_SP_DEBUG"], "")
+        import os as _os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            sched = _os.path.join(tmp, "scheduler.py")
+            with open(sched, "w") as handle:
+                handle.write(
+                    "from sglang.srt.runtime_context import (\n"
+                    "    get_serving,\n"
+                    ")\n"
+                    "def handle_generate_request(self):\n"
+                    "    from sglang.srt.runtime_context import get_serving\n"
+                    "    return get_serving()\n"
+                )
+            mod.drop_shadowed_get_serving(sched)
+            fixed = open(sched).read()
+            self.assertIn("    get_serving,\n", fixed)
+            self.assertNotIn("from sglang.srt.runtime_context import get_serving\n", fixed)
+            self.assertIn("return get_serving()", fixed)
 
         # Default assembly: the prefix tails only. The prefill-decode interval
         # ships OFF - measured cost on this fleet's ladder was 17-28 % of
