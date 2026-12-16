@@ -299,7 +299,8 @@ class RunArmContract(unittest.TestCase):
     def test_decision_arms_use_the_decision_instruments(self):
         """llama-benchy and the chat suite cannot read /v1/systemone."""
         text = read_tool()
-        self.assertIn('*/decision/*)', text, "no decision branch")
+        self.assertIn('*/decision/*|*/liquidai/*d1*)', text, "no decision branch")
+        self.assertIn('*/liquidai/*d1*)', text, "liquidai d1 arms miss the decision branch")
         self.assertIn('tools/decision-ladder.py', text, "the ladder is not the lane's")
         self.assertIn('--decision-bench-only', text, "no decision accuracy instrument")
         self.assertIn('DECISION_CASES', text, "the case split is not configurable")

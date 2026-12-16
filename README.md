@@ -186,12 +186,9 @@ Prefill-only scorers, not chat models: the ladder columns are **req/s**, and a `
 | nox-4b-decision-vllm-srun   | 🤏🖥🚮   |    67.8% |    0.044 |    0.044 |    0.044 |         — |  9.7GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/Decision-2.0-Nox-4B]   |
 | d3-edge-decision-vllm-srun  | 🤏🖥🚮   |        — |        — |        — |        — |         — | 1.19GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/d3-edge]               |
 | sol-2b-decision2-gguf-llamacpp | 🤏🚮  |    55.0% |     5.2 |      5.4 |      5.4 |       5.4 |  2.0GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/Decision-2.0-Sol-2B-GGUF] |
-| liquidai-d1-2b-q8-systemone-llamacpp | 🤏🚮📜 |       — |    9.204 |    9.609 |    9.641 |     9.641 | 2.05GB |    — |   /v1/systemone |  1 | [Model][LiquidAI/d1-2B-GGUF] |
 | kev-0.8b-decision-serve     | 🤏🖥🚮   |    46.0% |    0.234 |    0.235 |        — |         — | 0.06GiB |    — |   /v1/systemone |  1 | [Model][jaredpalmer/kev-0.8b]          |
 | laya-decision-serve         | 🤏🖥🚮   |    36.1% |    0.449 |        — |        — |         — |      — |    — |   /v1/systemone |  1 | [Model][convaiinnovations/laya]        |
 | timestral-209m-forecast-cpu | 🤏🖥    |        — |        — |        — |        — |         — | 0.84GB |    — |   POST /forecast |  1 | [Model][mistralai/Timestral-209M]      |
-| liquidai-d1-2b-q8-systemone-llamacpp | 🤏🚮📜 | — | 9.204 | 9.609 | 9.641 | 9.641 | 2.05GB | — | /v1/systemone | 1 | [Model][LiquidAI/d1-2B-GGUF] |
-| liquidai-d1-omni-2b-q8-systemone-llamacpp | 🤏🚮📜 | — | — | — | — | — | 2.18GB | — | /v1/systemone | 1 | [Model](https://huggingface.co/LiquidAI/d1-Omni-2B-GGUF) |
 
 * _Mem% is what the launches served at: vLLM `--gpu-memory-utilization=0.92`, SGLang `mem_fraction_static=0.82`._
 * _jev-27b and d3-edge have no measured cells: the 27B has no receipt yet, and d3-edge has never booted._
@@ -272,6 +269,14 @@ Lane doc: [`recipes/liquidai/README.md`](recipes/liquidai/README.md).
 | zz-liquidai-lfm3-1.7b-base-f16-llamacpp | 🤏📜 | 63.19 | 116.53 | 227.15 | 309.72 | 3.47GB | — | /v1/completions | 1 | [Model](https://huggingface.co/LiquidAI/LFM3-1.7B-Base) |
 
 * _Booted and measured 2026-11-07 at C1 137.51 ± 2.90 t/s on one slot; C2–C10 stay `—` because they time queuing, not concurrency._
+
+**Decision arms** — prefill-only `/v1/systemone` scorers measured by the decision lane's ladder, so
+the cells are **req/s**, not t/s. See [`recipes/liquidai/README.md`](recipes/liquidai/README.md#liquidai-d1-2b-q8-systemone-llamacpp).
+
+| Recipe | Flags | Accuracy | C1 req/s | C2 req/s | C5 req/s | C10 req/s | Size | Mem% | API | TP | Model Cards |
+|:-------|:------|---------:|---------:|---------:|---------:|----------:|-----:|-----:|:----|---:|:------------|
+| liquidai-d1-2b-q8-systemone-llamacpp | 🤏🚮📜 | — | 9.204 | 9.609 | 9.641 | 9.641 | 2.05GB | — | /v1/systemone | 1 | [Model][LiquidAI/d1-2B-GGUF] |
+| zz-liquidai-d1-omni-2b-q8-systemone-llamacpp | 🤏🚮📜 | — | — | — | — | — | 2.18GB | — | /v1/systemone | 1 | [Model](https://huggingface.co/LiquidAI/d1-Omni-2B-GGUF) |
 
 ## Cybersec
 

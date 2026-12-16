@@ -77,8 +77,12 @@ LANE_KIND_MAP: dict[str, str] = {
 }
 
 
-def infer_lane_kind(target_lane: str) -> str:
-    return LANE_KIND_MAP.get(target_lane.strip().lower(), "chat")
+def infer_lane_kind(target_lane: str, recipe_path: str = "") -> str:
+    lane = target_lane.strip().lower()
+    name = Path(recipe_path).name
+    if lane == "liquidai" and name.startswith(("liquidai-d1-", "zz-liquidai-d1-")):
+        return "decision"
+    return LANE_KIND_MAP.get(lane, "chat")
 
 
 def _resolved_pin_text(root: Path, recipe_rel: str) -> dict[str, str]:
@@ -399,7 +403,7 @@ def run_perf_stage(
         actor=actor,
     )
     target_nodes = tuple(fleet_config.node_by_id(nid) for nid in lease.node_ids)
-    lane_kind = infer_lane_kind(item.target_lane)
+    lane_kind = infer_lane_kind(item.target_lane, item.recipe_path)
     measure_kind = measured_lane_kind(lane_kind, runtime_name)
     pin = repin.pin_of(item)
     # The arm's declared CVEs are verified here, once, before any boot: the
