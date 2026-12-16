@@ -50,8 +50,8 @@
     "shipped": 21
    },
    "ornith": {
-    "attic": 9,
-    "shipped": 9
+    "attic": 13,
+    "shipped": 5
    },
    "qwen3": {
     "attic": 6,
@@ -67,8 +67,8 @@
    }
   },
   "by_status": {
-   "attic": 120,
-   "shipped": 139
+   "attic": 124,
+   "shipped": 135
   }
  },
  "counts": {
@@ -1292,7 +1292,7 @@
    ]
   },
   {
-   "attic": 4,
+   "attic": 8,
    "family": "ornith-1.5",
    "quants": [
     "int4",
@@ -1302,8 +1302,8 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 8,
-   "shipped_path": "recipes/ornith/ornith-1.5-35b-a3b-nvfp4-dflash2-sglang.yaml",
+   "shipped": 4,
+   "shipped_path": "recipes/ornith/ornith-1.5-122b-nvfp4-mtp-vllm.yaml",
    "sizes": [
     "122B",
     "122B-A9B",
@@ -4933,6 +4933,35 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "ornith-1.5",
+   "kv_dtype": "fp8",
+   "lane": "ornith",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "ornith-ai/Ornith-1.5-122B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "122B",
+   "model_revision": "f049036f794622db10bb69855bf9819207334626",
+   "path": "recipes/ornith/ornith-1.5-122b-nvfp4-mtp-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "ornith-ai/Ornith-1.5-122B-NVFP4",
+   "status": "shipped",
+   "tags": [
+    "official",
+    "slow",
+    "vision",
+    "reasoning",
+    "agent",
+    "tools"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
    "draft_model": "jzinno/Ornith-1.5-35B-A3B-DFlash2",
    "eval_only": false,
@@ -5018,147 +5047,6 @@
     "reasoning",
     "agent",
     "tools"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
-   "draft_model": "incoai/Ornith-1.5-122B-DFlash2",
-   "eval_only": false,
-   "family": "ornith-1.5",
-   "kv_dtype": "fp8_e4m3",
-   "lane": "ornith",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "ornith-ai/Ornith-1.5-122B-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "122B-A9B",
-   "model_revision": "f049036f794622db10bb69855bf9819207334626",
-   "path": "recipes/ornith/zz-ornith-1.5-122b-nvfp4-dflash2-sglang.yaml",
-   "quant": "nvfp4",
-   "runtime": "sglang",
-   "served": "ornith-ai/Ornith-1.5-122B-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "fast",
-    "reasoning",
-    "agent",
-    "tools"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "ornith-1.5",
-   "kv_dtype": "fp8",
-   "lane": "ornith",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "ornith-ai/Ornith-1.5-122B-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "122B",
-   "model_revision": "f049036f794622db10bb69855bf9819207334626",
-   "path": "recipes/ornith/zz-ornith-1.5-122b-nvfp4-mtp-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "ornith-ai/Ornith-1.5-122B-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "ornith",
-    "official",
-    "reasoning",
-    "agent",
-    "tools",
-    "vision",
-    "probe",
-    "spec-decode"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "ornith-1.5",
-   "kv_dtype": "fp8_e4m3",
-   "lane": "ornith",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "ornith-ai/Ornith-1.5-122B-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "122B-A9B",
-   "model_revision": "f049036f794622db10bb69855bf9819207334626",
-   "path": "recipes/ornith/zz-ornith-1.5-122b-nvfp4-nospec-sglang.yaml",
-   "quant": "nvfp4",
-   "runtime": "sglang",
-   "served": "ornith-ai/Ornith-1.5-122B-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "fast",
-    "reasoning",
-    "agent",
-    "tools"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "ornith-1.5",
-   "kv_dtype": "fp8_e4m3",
-   "lane": "ornith",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "ornith-ai/Ornith-1.5-122B-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "122B-A9B",
-   "model_revision": "f049036f794622db10bb69855bf9819207334626",
-   "path": "recipes/ornith/zz-ornith-1.5-122b-nvfp4-sglang.yaml",
-   "quant": "nvfp4",
-   "runtime": "sglang",
-   "served": "ornith-ai/Ornith-1.5-122B-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "fast",
-    "reasoning",
-    "agent",
-    "tools"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "ornith-1.5",
-   "kv_dtype": "fp8",
-   "lane": "ornith",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "ornith-ai/Ornith-1.5-122B-NVFP4",
-   "model_dtype": "nvfp4",
-   "model_params": "122B",
-   "model_revision": "f049036f794622db10bb69855bf9819207334626",
-   "path": "recipes/ornith/zz-ornith-1.5-122b-nvfp4-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "ornith-ai/Ornith-1.5-122B-NVFP4",
-   "status": "shipped",
-   "tags": [
-    "ornith",
-    "official",
-    "reasoning",
-    "agent",
-    "tools",
-    "vision"
    ]
   },
   {
@@ -7708,6 +7596,116 @@
   },
   {
    "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "incoai/Ornith-1.5-122B-DFlash2",
+   "eval_only": false,
+   "family": "ornith-1.5",
+   "kv_dtype": "fp8_e4m3",
+   "lane": "ornith",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "ornith-ai/Ornith-1.5-122B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "122B-A9B",
+   "model_revision": "f049036f794622db10bb69855bf9819207334626",
+   "path": "attic/ornith/zz-ornith-1.5-122b-nvfp4-dflash2-sglang.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "ornith-ai/Ornith-1.5-122B-NVFP4",
+   "status": "attic",
+   "tags": [
+    "fast",
+    "reasoning",
+    "agent",
+    "tools"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "ornith-1.5",
+   "kv_dtype": "fp8_e4m3",
+   "lane": "ornith",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "ornith-ai/Ornith-1.5-122B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "122B-A9B",
+   "model_revision": "f049036f794622db10bb69855bf9819207334626",
+   "path": "attic/ornith/zz-ornith-1.5-122b-nvfp4-nospec-sglang.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "ornith-ai/Ornith-1.5-122B-NVFP4",
+   "status": "attic",
+   "tags": [
+    "fast",
+    "reasoning",
+    "agent",
+    "tools"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "ornith-1.5",
+   "kv_dtype": "fp8_e4m3",
+   "lane": "ornith",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "ornith-ai/Ornith-1.5-122B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "122B-A9B",
+   "model_revision": "f049036f794622db10bb69855bf9819207334626",
+   "path": "attic/ornith/zz-ornith-1.5-122b-nvfp4-sglang.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "ornith-ai/Ornith-1.5-122B-NVFP4",
+   "status": "attic",
+   "tags": [
+    "fast",
+    "reasoning",
+    "agent",
+    "tools"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:cc47adc1b210066dca421bdcd7ca6f16680b6579533f348c0d8c072da194cf98",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "ornith-1.5",
+   "kv_dtype": "fp8",
+   "lane": "ornith",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "ornith-ai/Ornith-1.5-122B-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "122B",
+   "model_revision": "f049036f794622db10bb69855bf9819207334626",
+   "path": "attic/ornith/zz-ornith-1.5-122b-nvfp4-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "ornith-ai/Ornith-1.5-122B-NVFP4",
+   "status": "attic",
+   "tags": [
+    "ornith",
+    "official",
+    "reasoning",
+    "agent",
+    "tools",
+    "vision"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
    "draft_model": "",
    "eval_only": false,
@@ -8713,6 +8711,6 @@
    "tags": []
   }
  ],
- "source_commit": "5e55d89098ea9e8b52eec52e8be3d759bb7803dc",
+ "source_commit": "10ec5ecf089054a79e693f5a86946aecfff9305c",
  "version": 1
 }

@@ -17871,3 +17871,25 @@ verdict read directly.
 - **Verification.** Before/after class counts and exact `df -B1 /` deltas recorded in the receipt;
   no newly broken citation (the cited `traces/2026/11/21` file was already absent); all six nodes
   have 0 containers and 0 volumes; `tools/push-gate.py` exits 0 on this commit.
+
+## 2026-12-16 — Ornith 122B lane consolidation (ship MTP vLLM, retire four probes)
+
+Operator request (ViBoard t154): ship the best of the five in-flight 122B arms and axe the rest.
+
+- **Shipped.** `recipes/ornith/zz-ornith-1.5-122b-nvfp4-mtp-vllm.yaml` → `recipes/ornith/ornith-1.5-122b-nvfp4-mtp-vllm.yaml`;
+  root README index row added (C1 37.4 / C2 51.1 / C5 70.9 / C10 83.1 t/s, 2026-11-03
+  re-measure; slow flag; capability arm below the easy-traffic gate), lane README section +
+  contents, recipe comments trimmed to the declared-default trap.
+- **Evidence.** MTP vLLM beats every 122B probe: paired 38.8 / 48.9 / 71.8 / 81.2 t/s (control
+  26.9 / 39.3 / 60.9 / 74.4), accept len 2.43–2.60, house 36/37, suite 97/100; campaign re-measure
+  37.40 / 51.05 / 70.86 / 83.05; boot PASS on the pinned nightly 2026-12-02 (933 s). DFlash2 d4
+  tied C1 at 37.7 but fell to 54.2 / 48.9 at C5/C10 and its route failed C1 ≥ 45; plain vLLM
+  27.11 / 73.91, SGLang no-drafter 28.95 / 48.97.
+- **Retired to `attic/ornith/`** (all four on the ranked list at base):
+  `zz-ornith-1.5-122b-nvfp4-vllm.yaml`, `zz-ornith-1.5-122b-nvfp4-sglang.yaml`,
+  `zz-ornith-1.5-122b-nvfp4-nospec-sglang.yaml`, `zz-ornith-1.5-122b-nvfp4-dflash2-sglang.yaml`;
+  manifest in `attic/ornith/ARMS-MANIFEST.md`, attic index and verdicts in `recipes/ornith/README.md`;
+  `AGENTS.md` strict roster rows removed; `tools/recipe-census.json` regenerated.
+- **Gates.** `uv run python -B -m unittest discover -s tests` — 2108 tests OK (6 skipped); plain
+  validate on moved/shipped recipes; `tools/recipe-conservation.py --base origin/main` ok;
+  `tools/doc-census.py --check`; `tools/recipe-census.py --check`; `tools/push-gate.py` exits 0.

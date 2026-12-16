@@ -188,7 +188,8 @@ def render(recipe: dict) -> str:
 
 # ---------------------------------------------------------------------------
 
-LANE_RECIPES = (NINE_B, THIRTY_FIVE_B, FORTY_NINE_SEVEN_B)
+HUNDRED_TWENTY_TWO_B = RECIPE_DIR / "ornith-1.5-122b-nvfp4-mtp-vllm.yaml"
+LANE_RECIPES = (NINE_B, THIRTY_FIVE_B, FORTY_NINE_SEVEN_B, HUNDRED_TWENTY_TWO_B)
 
 
 class LaneRecipes(unittest.TestCase):

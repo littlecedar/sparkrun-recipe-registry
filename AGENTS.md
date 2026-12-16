@@ -365,9 +365,6 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `ornith/ornith-1.5-35b-a3b-nvfp4-dflash2-sglang.yaml` | 2× `restated-managed-path` |
   | `ornith/ornith-1.5-35b-a3b-nvfp4-yarn-1m-sglang.yaml` | `restated-managed-path` |
   | `ornith/zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml` | `restated-managed-path` |
-  | `ornith/zz-ornith-1.5-122b-nvfp4-dflash2-sglang.yaml` | `recipe-metadata`, `restated-managed-path` |
-  | `ornith/zz-ornith-1.5-122b-nvfp4-nospec-sglang.yaml` | `recipe-metadata` |
-  | `ornith/zz-ornith-1.5-122b-nvfp4-sglang.yaml` | `recipe-metadata` |
   | `qwen3/qwen3-coder-next-int4-autoround-vllm.yaml` | `restated-model-arg` |
   | `qwen3/qwen3.8-27b-mlx4bit-tensorfold-sglang.yaml` | `unpinned-model-revision` |
   | `qwen3/qwen3.8-27b-nvfp4-dflash2-sglang.yaml` | `deprecated-topology`, `restated-managed-path` |
