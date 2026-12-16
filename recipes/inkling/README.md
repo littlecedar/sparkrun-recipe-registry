@@ -297,6 +297,27 @@ usage-policy file. The only two-node route is a third-party EXL3 pack,
 trial peaks 92.2/98.2 GiB at 8k), and it needs an unproven custom runtime — not vLLM or SGLang,
 text-only, 8k validated — so it is not a fallback today.
 
+## Declined updates
+
+### Update finding `6f54f81cd9eb` — `SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated` (declined 2026-12-16)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for the third-party EXL3 pack
+`SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated`. It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| runtime | the Hugging Face card calls the pack a weight-only checkpoint and requires an Inkling-aware runtime for the fixed three-pass decoder, EXL3 experts, vision, and native DSpark; the runtime is not included, and stock Transformers and ExLlamaV3 cannot load it directly. No CUDA/SGLang Inkling EXL3 path exists in this tree: the only in-tree EXL3 engine is the GLM-specific TensorFold image, and the Small route above already notes that third-party EXL3 Inkling packs need an unproven custom runtime, not vLLM or SGLang (compare the Ornith ExLlamaV3 rejection: no CUDA/SGLang path on this stack). |
+| base revision | it is an abliterated derivative of base revision `ed40e7da…`, not the lane's boot-verified pin `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`, so it would break the `incoai/Inkling-2-Mini-DFlash2` drafter pairing and the 2026-12-12 boot and measurement receipt for this arm. |
+| revision pin | the finding carries no resolved 40-character `model_revision`. |
+| quantisation | the proposal replaces the vendor NVFP4+MXFP8 target on an `nvfp4` SGLang recipe with a different quantisation format. |
+| license | Apache-2.0 with the Thinking Machines Acceptable Use Policy cited on the source — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at `attic/inkling/zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml` records
+the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Every Mini arm defaults thinking on. A
