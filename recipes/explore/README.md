@@ -30,7 +30,7 @@ the pyannote diarizer. Explore keeps the language and agentic/RAG arms.
 same family as the lane's Mini arms, so the whole Inkling set now lives together.
 
 **The Ling arms moved to [`recipes/ling/`](../ling/)** on 2026-12-15: `ling-3.0-flash-int4-dspark-sglang`
-and the three `lingsante-3.1-flash-mxfp4` variants now live in their own lane.
+and the LingSante-3.1-flash-MXFP4 arm now live in their own lane.
 
 **The LFM3 fleet-smoke recipe moved to [`recipes/liquidai/`](../liquidai/)** on 2026-12-16:
 `zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml` is the `dgx-spark-llama-cpp` rebuild boot vehicle

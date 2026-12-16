@@ -1,18 +1,8 @@
 recipe_version: "2"
-# LANE `ling` (census 2026-12-01 §5), moved from `recipes/explore/` on 2026-12-15.
-# Keep it in the lane; do not fork it back into explore.
-#
-# VARIANT, not the arm: the primary recipe's decode CUDA graph capture fails a
-# Humming shape check (32 != 448), so this copy runs decode eager
-# (`--cuda-graph-backend-decode disabled`). Measured slower; do not swap it in
-# for the primary until a vendor fix lets the capture arm boot.
-#
-# Built (`recipes/ling/Dockerfile.lingsante-sglang`) from the Ling day-0
-# image: its inclusionAI `ling3flash-vl-code` tree already carries
-# `bailing_hybrid`, mixed FP8/MXFP4 (`routed_experts_quant_method`), the
-# Humming runner and `ling3`; the derivative asserts that stack at build time.
 model: inclusionAI/LingSante-3.1-flash-MXFP4
 model_revision: fc5a626ccc8181787539e956e087fd9c150d57d1
+# Built (recipes/ling/Dockerfile.lingsante-sglang) from the Ling day-0 image;
+# the derivative asserts bailing_hybrid, the Humming runner and ling3.
 container: ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae
 runtime: sglang
 min_nodes: 4
@@ -22,21 +12,17 @@ description: >-
   inclusionAI/LingSante-3.1-flash-MXFP4 — ~560B-total / ~25B-active KDA-linear
   plus MLA MoE (72 layers, hidden 4,096, 512 experts top-8, 262,144 context,
   one retained MTP layer) in MXFP4/FP8 (291.72 GiB), TP4/EP4 on four DGX
-  Sparks. The image carries the Humming MoE runner and `bailing_hybrid`
-  loader, asserted at build time; the flags below are the card's own launch
-  line. MIT. Authored, not booted.
+  Sparks, with NEXTN spec decode and decode CUDA graphs disabled to escape
+  Humming's row-buffer capture check (32 != 448). **BOOT-VERIFIED 2026-12-02**
+  to READY in 927 s with /v1/models 200, but the first chat request dies in
+  eager decode on the same check (32 != 48), so no rate is claimed. MIT.
 metadata:
   model_url: https://huggingface.co/inclusionAI/LingSante-3.1-flash-MXFP4
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
   model_params: "560B total / 25B active"
   model_dtype: mxfp4
   kv_dtype: bf16
-  tags: explore, ling, moe
-  caveats: >-
-    The card's reference deployment is 4×H20-3e with Humming 0.1.12 and
-    0.80 mem-fraction; on GB10, 0.85 of 121.69 GiB leaves ~30 GiB per node
-    after 72.9 GiB of weights, which is the fit the census calls tight. Engine
-    support, the Humming kernels on sm121 and every rate are unverified.
+  tags: ling, moe
 
 env:
   SGLANG_ENABLE_JIT_DEEPGEMM: '0'
