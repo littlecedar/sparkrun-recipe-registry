@@ -283,7 +283,7 @@ def run_perf_stage(
         # authorization never reaches a node.
         needed = repin.authorization_needed(db, item)
         if needed is not None:
-            gate = repin.open_security_authorization_gate(
+            gate = repin.route_security_to_resolver(
                 db, item, needed[0], needed[1], actor=actor
             )
             return PerfStageResult(
@@ -291,8 +291,8 @@ def run_perf_stage(
                 item=db.get_item(item.id) or item,
                 deferred=True,
                 gate=gate,
-                error="security authorization required before boot",
-                detail="CVSS>7 security re-pin has no recorded operator authorization",
+                error="security re-pin routed to resolver before boot",
+                detail="CVSS>7 security re-pin: resolver decides the patch in budget",
             )
     if not item.recipe_path.strip():
         return PerfStageResult(

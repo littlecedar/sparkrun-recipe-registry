@@ -250,10 +250,17 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         cls.store.open_gate(
             "item-t9",
-            "post_fit",
+            "ship_or_retire",
             "t9 seeded gate",
             gate_id="gate-t9",
             actor="operator",
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "recommendation": "ship",
+                "question": "Ship or retire?",
+            },
         )
         cls.store.open_gate(
             "item-t9",
@@ -2581,10 +2588,17 @@ class WebdjangoBoardTests(unittest.TestCase):
         # The approval card renders the same bar from the gate payload.
         self.store.open_gate(
             "item-money-within",
-            "post_fit",
+            "ship_or_retire",
             "money fit gate",
             gate_id="gate-money-fit",
             actor="operator",
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "recommendation": "ship",
+                "question": "Ship?",
+            },
         )
         self.store.open_gate(
             "item-money-within",
@@ -2714,9 +2728,9 @@ class WebdjangoBoardTests(unittest.TestCase):
             re.findall(r'data-decision="([a-z]+)"', primary),
             ["what", "why", "approve", "risk", "decline", "expiry", "link"],
         )
-        self.assertIn("Confirm the fit check so the factory can start the build work.", primary)
-        self.assertIn("The fit check gates the build work", primary)
-        self.assertIn("The item moves to pre-production and the build work starts.", primary)
+        self.assertIn("The factory recommends “ship”", primary)
+        self.assertIn("changing what the registry ships needs your authority", primary)
+        self.assertIn("The promotion PR merges and the item is marked done.", primary)
         self.assertIn("No deadline", primary)
         self.assertIn('/board/items/item-t9/detail/', primary)
         # No ids, payload keys or JSON on that screen.
@@ -2737,7 +2751,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         # 4. Action buttons are untouched.
         form_start = body.index('<form class="gate-form"', start)
         form = body[form_start : body.index("</form>", form_start)]
-        for decision in ("approve", "reject", "defer", "other"):
+        for decision in ("ship", "retire", "other"):
             self.assertIn(f'name="decision" value="{decision}"', form)
         # 5. Status word plus colour, and an honest stage bar behind the disclosure.
         self.assertIn("tone-awaiting", article)
@@ -4193,11 +4207,17 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         gate = self.store.open_gate(
             item.id,
-            "post_fit",
+            "ship_or_retire",
             "Does this arm clear the fit bar?",
             gate_id="gate-support-own-owner",
             actor="operator",
-            details={"question": "Does this arm clear the fit bar?"},
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "recommendation": "ship",
+                "question": "Does this arm clear the fit bar?",
+            },
         )
         body = self.client.get("/board/gates/").content.decode("utf-8")
         start = body.index(f'id="gate-{gate.id}"')
@@ -4768,11 +4788,17 @@ class WebdjangoBoardTests(unittest.TestCase):
 
         owner = self.store.open_gate(
             "item-t3-retry",
-            "post_fit",
+            "ship_or_retire",
             "t9 owner gate",
             gate_id="gate-owner-verbs",
             actor="operator",
-            details={"support_class": "owner", "question": "approve the fit?"},
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "recommendation": "ship",
+                "question": "approve the fit?",
+            },
         )
         refused_status, _refused = post_api(
             f"/api/gates/{owner.id}/technical", {"action": "park", "reason": "no"}
@@ -4790,10 +4816,17 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         gate = self.store.open_gate(
             "item-delegate",
-            "post_fit",
+            "ship_or_retire",
             "t9 delegate gate",
             gate_id="gate-delegate",
             actor="operator",
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "recommendation": "ship",
+                "question": "Ship?",
+            },
         )
         blank = self.client.post(
             f"/board/gates/{gate.id}/decide/",
@@ -5847,21 +5880,34 @@ class WebdjangoBoardTests(unittest.TestCase):
             "t9 ship or retire gate",
             gate_id="gate-ship-retire",
             actor="operator",
-            details={"recommendation": "ship", "summary": "fast"},
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "recommendation": "ship",
+                "summary": "fast",
+                "question": "Ship or retire?",
+            },
         )
         other = self.store.create_item(
             kind="model",
-            title="t9 post-fit item",
+            title="t9 license item",
             item_id="item-post-fit-label",
             stage="fit_assessment",
             status="queued",
         )
         self.store.open_gate(
             other.id,
-            "post_fit",
-            "t9 post fit label gate",
+            "license_unlock",
+            "t9 license label gate",
             gate_id="gate-post-fit-label",
             actor="operator",
+            details={
+                "support_class": "owner",
+                "boundary": "license",
+                "decision_kind": "license",
+                "question": "Accept the license?",
+            },
         )
         body = self.client.get("/board/gates/").content.decode("utf-8")
         cards = body.split('<article class="card ')
@@ -5871,7 +5917,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         # Negative control: the pre-change template rendered these three.
         for label in ("approve", "reject", "defer"):
             self.assertNotIn(f">{label}<", ship_card)
-        fit_card = next(card for card in cards if "t9 post fit label gate" in card)
+        fit_card = next(card for card in cards if "t9 license label gate" in card)
         for label in ("approve", "reject", "defer"):
             self.assertIn(f">{label}<", fit_card)
 

@@ -113,7 +113,9 @@ class GateCardTests(unittest.TestCase):
         self.assertIn("recommendation=ship", card["summary"][0]["text"])
 
     def test_owner_and_technical_why_and_status(self) -> None:
-        owner = cards.gate_card(gate("post_fit"))
+        owner = cards.gate_card(
+            gate("ship_or_retire", details={"recommendation": "ship"})
+        )
         self.assertEqual(owner["class"], "owner")
         self.assertIn("needs your decision", owner["why"])
         self.assertEqual(owner["status_indicator"], "Owner approval needed")
@@ -414,7 +416,12 @@ class OtherCardTests(unittest.TestCase):
             [action["id"] for action in escalated_card["actions"]],
             ["retry", "park", "retire"],
         )
-        self.assertEqual(cards.gate_card(gate("post_fit"))["actions"], [])
+        self.assertEqual(
+            cards.gate_card(
+                gate("ship_or_retire", details={"recommendation": "ship"})
+            )["actions"],
+            [],
+        )
 
     def test_support_item_purpose_carries_item_specific_facts_only(self) -> None:
         base = {
@@ -652,7 +659,9 @@ class OperatorCardTests(unittest.TestCase):
         self.assertNotIn("Items 1", " ".join(f"{k} {v}" for k, v in by_label.items()))
 
     def test_owner_pending_is_awaiting_and_delegated_is_running(self) -> None:
-        pending = cards.gate_card(gate("post_fit"))
+        pending = cards.gate_card(
+            gate("ship_or_retire", details={"recommendation": "ship"})
+        )
         self.assertEqual(pending["tone"], "awaiting")
         delegated = cards.gate_card(
             gate(
@@ -946,12 +955,6 @@ class DecisionCardTests(unittest.TestCase):
                 "credentials only the operator holds",
                 "",
             ),
-            (
-                "post_fit",
-                {},
-                "fit check gates the build work",
-                "build that follows it",
-            ),
         ]
         for gate_type, details, why, risk in cases:
             with self.subTest(gate_type=gate_type, boundary=details.get("boundary")):
@@ -964,7 +967,12 @@ class DecisionCardTests(unittest.TestCase):
     def test_recorded_autonomy_skip_reason_explains_an_unclassified_gate(self) -> None:
         payload = gate(
             "failure_triage",
-            details={"support_class": "owner"},
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "question": "approve?",
+            },
             auto_resolve_skipped=(
                 "failure_triage owner boundary carries no explicit on_approval action"
             ),
@@ -1035,7 +1043,12 @@ class DecisionCardTests(unittest.TestCase):
     def test_exception_shaped_autonomy_skip_reason_is_not_echoed_as_the_why(self) -> None:
         payload = gate(
             "failure_triage",
-            details={"support_class": "owner"},
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "question": "approve?",
+            },
             auto_resolve_skipped=self.TRACEBACK,
         )
         rows = {row["key"]: row["text"] for row in cards.decision_rows(payload)}

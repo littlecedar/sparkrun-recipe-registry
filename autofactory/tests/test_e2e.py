@@ -157,12 +157,7 @@ class EndToEndFiveStageTests(unittest.TestCase):
                 ),
             )
             self.assertTrue(f_res.ok)
-            self.assertEqual(len(f_res.opened_gates), 1)
-            self.assertEqual(f_res.opened_gates[0].gate_type, GateType.POST_FIT)
-
-            # Approve post_fit gate via REST API -> advances to pre_production/queued
-            resp = api.handle("POST", f"/api/gates/{f_res.opened_gates[0].id}/approve", {"actor": "op"})
-            self.assertEqual(resp.status, 200)
+            self.assertEqual(f_res.opened_gates, ())
             item = db.get_item(item.id)
             assert item is not None
             self.assertEqual(item.stage, Stage.PRE_PRODUCTION)

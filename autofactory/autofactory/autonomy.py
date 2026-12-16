@@ -395,6 +395,8 @@ def decision_class(gate: Gate | Mapping[str, Any]) -> str:
         return "licence"
     if kinds & {"licence", "license"}:
         return "licence"
+    if boundary == "cutover" or "cutover" in kinds:
+        return "ship_or_retire"
     if boundary == "external_access" or "external_access" in kinds:
         return "external_access"
     if boundary == "credentials" or "credentials" in kinds:

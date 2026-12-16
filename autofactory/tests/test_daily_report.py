@@ -590,7 +590,17 @@ class DailyReportTests(DailyFixture):
     def test_resolved_gate_and_pending_owner_count(self) -> None:
         item = self._item()
         gate = self.db.open_gate(
-            item.id, GateType.POST_FIT, "Fit verdict", gate_id="gate-daily", actor="operator"
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "Ship verdict",
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "question": "Ship?",
+            },
+            gate_id="gate-daily",
+            actor="operator",
         )
         self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator", note="ok")
         self._stamp("gates", gate.id, resolved_at=f"{DAY.isoformat()}T11:00:00.000000Z")
@@ -599,7 +609,7 @@ class DailyReportTests(DailyFixture):
             other.id, GateType.SHIP_OR_RETIRE, "Ship or retire?", gate_id="gate-pending", actor="operator"
         )
         report = self._report()
-        self.assertEqual(report["gates"]["decisions"], [{"class": "owner", "gate_type": "post_fit", "count": 1}])
+        self.assertEqual(report["gates"]["decisions"], [{"class": "owner", "gate_type": "ship_or_retire", "count": 1}])
         self.assertEqual(len(report["gates"]["owner_gates"]), 1)
         self.assertEqual(report["gates"]["owner_gates"][0]["resolved_by"], "operator")
         self.assertEqual(report["gates"]["waiting"], 1)
@@ -953,7 +963,17 @@ class DailyPageTests(DailyFixture):
         self._run(item, status="failed", error_class="timeout", error_detail="boom")
         self._finding("k1", "stall", "warn", first_seen=f"{DAY.isoformat()}T09:00:00.000000Z")
         gate = self.db.open_gate(
-            item.id, GateType.POST_FIT, "Fit verdict", gate_id="gate-render", actor="operator"
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "Ship verdict",
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "question": "Ship?",
+            },
+            gate_id="gate-render",
+            actor="operator",
         )
         self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator")
         self._stamp("gates", gate.id, resolved_at=f"{DAY.isoformat()}T11:00:00.000000Z")
@@ -962,7 +982,7 @@ class DailyPageTests(DailyFixture):
         self.assertIn("timeout", html)
         self.assertIn("boom", html)
         self.assertIn("stall", html)
-        self.assertIn("Fit verdict", html)
+        self.assertIn("Ship verdict", html)
         self.assertIn("recipes/3d/arm.yaml", html)
         self.assertIn(f"/board/items/{item.id}/detail/", html)
         self.assertIn("123 s", html)

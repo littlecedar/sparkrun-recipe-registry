@@ -27,7 +27,7 @@ from autofactory.webdjango.labels import (
     scalar_value,
 )
 
-OWNER_GATE_TYPES = {"ship_or_retire", "license_unlock", "post_fit"}
+OWNER_GATE_TYPES = {"ship_or_retire", "license_unlock"}
 
 OWNER_WHY = "The factory needs your decision; no agent has the authority to take this step."
 INCONSISTENT_WAIT = (
@@ -429,17 +429,15 @@ def _tier_history_text(entries: Any) -> str:
 
 
 def _classification(gate: dict[str, Any], gate_class: str | None) -> str:
-    explicit = gate_class or gate.get("class") or gate.get("support_class")
+    explicit = gate_class or gate.get("class")
     if explicit in {"owner", "technical"}:
         return str(explicit)
-    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
-    if details.get("support_class") in {"owner", "technical"}:
-        return str(details["support_class"])
     try:  # one classification helper, owned by the factory
         from autofactory.gates import classify_gate
 
         return str(classify_gate(gate))
     except ImportError:
+        details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
         gate_type = str(gate.get("gate_type") or details.get("gate_type") or "")
         return "owner" if gate_type in OWNER_GATE_TYPES else "technical"
 
