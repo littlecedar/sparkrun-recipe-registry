@@ -52,7 +52,7 @@ done
 
 case "$IMAGE" in
   picom)
-    PKG=dgx-picom-ds41f
+    PKG=littlecedar-picom
     DOCKERFILE=Dockerfile.picom-ds41f
     REF_VAR=PICOM_REF
     UPSTREAM_REPO=Picom-code/pico-dgx-ds4

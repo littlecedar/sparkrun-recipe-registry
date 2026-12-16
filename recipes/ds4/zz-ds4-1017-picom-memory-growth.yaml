@@ -48,7 +48,7 @@ cluster_config:
 # The digest below is the 2026-12-01 rebuild: the same source and patch series
 # on CUDA 13.5.0 with the front-end lock moved to tokio 1.53.3
 # (RUSTSEC-2026-0386); nothing the engine serves changed.
-container: ghcr.io/littlecedar/dgx-picom-ds41f@sha256:b5b597ec36ecd623a737a1f2f40264f4b7ea9a5f41b09b7319a75c85eec8779c
+container: ghcr.io/littlecedar/littlecedar-picom@sha256:b5b597ec36ecd623a737a1f2f40264f4b7ea9a5f41b09b7319a75c85eec8779c
 min_nodes: 4
 max_nodes: 4
 description: >-

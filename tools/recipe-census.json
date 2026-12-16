@@ -2408,7 +2408,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-picom-ds41f@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4",
+   "container": "ghcr.io/littlecedar/littlecedar-picom@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -2430,7 +2430,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-picom-ds41f@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4",
+   "container": "ghcr.io/littlecedar/littlecedar-picom@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -2566,7 +2566,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-pr38@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4",
+   "container": "ghcr.io/littlecedar/littlecedar-picom:ds41f-22a39ac@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -2588,7 +2588,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-picom-ds41f@sha256:b5b597ec36ecd623a737a1f2f40264f4b7ea9a5f41b09b7319a75c85eec8779c",
+   "container": "ghcr.io/littlecedar/littlecedar-picom@sha256:b5b597ec36ecd623a737a1f2f40264f4b7ea9a5f41b09b7319a75c85eec8779c",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -8741,6 +8741,6 @@
    "tags": []
   }
  ],
- "source_commit": "751a220542205f9c56bb312b6bda6227ecd62abe",
+ "source_commit": "5f523e383f040882b52ab5b0640b23475357f59e",
  "version": 1
 }

@@ -225,7 +225,7 @@ def check_doc(text: str, fixture: dict) -> list[str]:
             problems.append(f"{patch} is not in {PICOM_DOCKERFILE.name}")
         if patch not in text:
             problems.append(f"doc does not name {patch}")
-    if "ghcr.io/littlecedar/dgx-picom-ds41f" not in PICOM.read_text(encoding="utf-8"):
+    if "ghcr.io/littlecedar/littlecedar-picom" not in PICOM.read_text(encoding="utf-8"):
         problems.append("Picom recipe does not name its image")
 
     # No question marks, no private addresses or fleet hostnames.

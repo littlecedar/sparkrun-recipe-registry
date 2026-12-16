@@ -203,7 +203,7 @@ Read the table as three separate one-boot measurements, never as a row of a lead
 The two shipped artifacts, booted back to back on the same image:
 `deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` (exact, task `…053127e6543a`) and
 `deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml` (lossy, task `…2f2f42a6d68f`), both on
-`ghcr.io/littlecedar/dgx-picom-ds41f@sha256:1e529c67…` with the 262,144-token reply ceiling and
+`ghcr.io/littlecedar/littlecedar-picom@sha256:1e529c67…` with the 262,144-token reply ceiling and
 `--prefill-rows 16384`. Instrument: `benchmarking/concurrency-ladder.yaml`, depth 0, 2048-token
 prompts, 128-token replies, 5 runs/cell, `--skip-run --fresh`.
 
@@ -501,7 +501,7 @@ probe phases, the two shipped-arm confirmations and the extra boot, and
 `head:~/benchmarks/agentic-battery-20261118/knapcio-v2/` holds the knapcio reference — the one cell
 measured from a workstation against the remote endpoint, so its files were created locally and
 archived there, while every other receipt was written on the head itself. All cells ran on
-`ghcr.io/littlecedar/dgx-picom-ds41f@sha256:1e529c67…` over ranks `.31`–`.34`, in this order: one
+`ghcr.io/littlecedar/littlecedar-picom@sha256:1e529c67…` over ranks `.31`–`.34`, in this order: one
 exact probe boot (`…9aea1006d19f`) ran the ladder, agentic battery, both needle rungs and the
 40,000-token grant; one OEA probe boot (`…b2aaddef7ada`) repeated the same four groups; a third,
 lossless boot (`…1f1549d1421d`) was taken only to pair the house battery; then the shipped exact arm

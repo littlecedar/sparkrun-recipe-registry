@@ -452,7 +452,7 @@ exec "$FAKE_REAL_PYTHON" "$@"
             self._stubs(bindir)
             proc = self._run(root, bindir, dry_run=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("tag ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-22a39ac", proc.stdout)
+        self.assertIn("tag ghcr.io/littlecedar/littlecedar-picom:ds41f-22a39ac", proc.stdout)
         self.assertIn("classification build", proc.stdout)
 
     def _before(self, persist: Path) -> dict[str, bytes]:
