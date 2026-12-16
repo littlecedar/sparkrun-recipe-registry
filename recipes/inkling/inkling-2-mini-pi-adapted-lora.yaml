@@ -1,15 +1,8 @@
 recipe_version: "2"
-# The LoRA route the census names: harness-hub publishes the adapter merged into
-# the base and re-quantized to Q8_0, so there is no `--lora` flag to wire and
-# no PEFT load in a vLLM main-only path. Booted 2026-12-01 on `.34` (receipt
-# ~/benchmarks/model-arms-20261201/inkling-2-mini-pi-adapted-lora-boot2/): the
-# merged Q8_0 answered a chat turn from the cached `-hf`; the card's
-# Terminal-Bench delta is unmeasured here.
+# Merged Q8_0 GGUF: the adapter repo names no base revision, so there is no PEFT load or --lora.
 model: harness-hub/Inkling-2-Mini-pi-adapted-GGUF:Q8_0
 model_revision: 610e917bb610be98cbfd0873ad1f28c56775cea5
-# Same engine pin as the lane's boot-verified Q4_K_M arm: `inkling2_loop` is in
-# this upstream-b80ec40 build (2026-12-08 CUDA 13.5.0 rebuild), and every earlier
-# registry llama.cpp predates it.
+# Requires this build: `inkling2_loop` is newer than every earlier registry llama.cpp pin.
 container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
 runtime: llama-cpp
 min_nodes: 1
@@ -18,14 +11,12 @@ max_nodes: 1
 description: >-
   harness-hub/Inkling-2-Mini-pi-adapted — the pi RL adapter for
   thinkingmachines/Inkling-2-Mini, served as the repo's merged Q8_0 GGUF
-  (27.82 GB; the adapter alone is a 26.75 MB F16 file in the same repo) through
-  llama.cpp on one DGX Spark. Same 26.4B-total / 3.4B-active looped sparse MoE
-  as the lane's base arms (24 layers, layers 6–17 run 3 passes, 131,072 served
-  window). The adapter card reports +14.6 points pass@3 on Terminal-Bench 2.1
-  at a 1 h budget (avg@3 +12.7). Apache-2.0. Measured 2026-12-02 on `.33` — pp2048
-  832.1/762.2/631.2/545.6 t/s and tg128 32.1/40.6/45.3/34.4 t/s at c1/2/5/10, and the
-  standard 15-scenario tool-eval-bench scored 30/30 (100%, five stars, every category
-  clean). The Terminal-Bench delta the card claims is still unmeasured here.
+  through llama.cpp on one DGX Spark. 26.4B total / 3.4B active looped sparse
+  MoE (24 layers, layers 6–17 run 3 passes, 131,072 served window), Apache-2.0.
+  The merged Q8_0 carries the base chat template and the card's default
+  reasoning effort; ten slots are served at 131k. The adapter card reports
+  +14.6 points pass@3 on Terminal-Bench 2.1 at a 1 h budget; the delta is not
+  reproduced here.
 metadata:
   model_url: https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted
   base_model: https://huggingface.co/thinkingmachines/Inkling-2-Mini
@@ -35,11 +26,10 @@ metadata:
   kv_dtype: fp16
   tags: inkling, reasoning, tools, agent, lora, apache-2.0
   caveats: >-
-    The adapter was trained against the base card's own revision; the adapter
-    repo does not name it, so the merge baked into this Q8_0 is used rather
-    than binding a PEFT adapter to the lane's `c9d02830` pin. The merged Q8_0
-    carries the base's embedded chat template and the card's default reasoning
-    effort (high). Vision is not wired (no mmproj), same as both base arms.
+    The adapter repo names no base revision, so the arm serves the repo's merged
+    Q8_0 GGUF rather than binding a PEFT adapter to the lane's `c9d02830` pin.
+    The merged GGUF carries the base's embedded chat template and the card's
+    default reasoning effort (high). Vision is not wired (no mmproj).
 
 executor_config:
   # The llama.cpp images declare ENTRYPOINT; clear it so the serve line runs.
@@ -49,21 +39,13 @@ defaults:
   tensor_parallel: 1
   port: 8000
   host: 0.0.0.0
-  # Never {model}: on a launch the staged GGUF path would be advertised instead.
+  # Never {model}: a launch would advertise the staged GGUF path instead.
   served_model_name: harness-hub/Inkling-2-Mini-pi-adapted
-  # 131,072 of the 1M trained window, matching both base arms: 27.82 GB of
-  # weights plus ~24 GiB of KV at 192 KiB/token fits one node.
   ctx_size: 131072
-  # Ten slots, not four: the concurrency ladder has a c10 cell and run-arm refuses a
-  # 4-slot grant for it. Measured 2026-12-02 — tg peaks at c5 (45.3 t/s) and the c10
-  # cell holds 34.4 t/s, so ten slots are served, not merely admitted.
   parallel: 10
   n_gpu_layers: 999
   flash_attn: auto
-  # The llama.cpp inkling parser reads <|content_thinking|> and honours the
-  # template's own thinking effort; split it into reasoning_content.
   reasoning_format: deepseek
-  # Card / base-arm recommendation: 1.0 with no truncation.
   temperature: 1.0
   top_p: 1.0
   top_k: 0

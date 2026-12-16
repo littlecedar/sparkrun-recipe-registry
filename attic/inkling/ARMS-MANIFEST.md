@@ -1,0 +1,27 @@
+# `attic/inkling/` — archived Inkling recipes and mods
+
+**What this is.** Arms retired from `recipes/inkling/`, kept **tracked** as provenance: receipt ids and measured cells stay resolvable after the shipped rows leave. Archived recipes are frozen and not runnable.
+
+## Operator-directed lane prune (2026-12-16)
+
+Operator directive **ViBoard t163**: keep the pi-adapted Inkling-2-Mini arm and the single best non-pi-adapted arm, and retire the other four. The four arms carried fresh 2026-12-13 receipts inside the 7-day in-work window of the workstation's factory DB, while the clean-environment ranked list at the base (the form CI evaluates, with no local DB receipts) ranks them for retirement.
+
+The kept non-pi arm is `inkling-2-mini-nvfp4-dflash2-sglang.yaml`: on the shared 2026-12-13 GB10 harness (2048-token prompt / 128-token decode, two legs, ten samples per rung), it won every decode rung with all five quality axes at 1.0:
+
+| arm | C1 t/s | C2 t/s | C5 t/s | C10 t/s | receipt |
+|---|---:|---:|---:|---:|---|
+| **nvfp4-dflash2-sglang** (kept) | **54.4** | **80.6** | **132.6** | **191.7** | `rcpt-04d307726cb6` |
+| rightnow-dflash2-vllm | 50.9 | 69.0 | 89.4 | 100.8 | `rcpt-ec551842d33d` |
+| nvfp4-dspark-sglang | 41.9 | 59.4 | 99.3 | 150.0 | `rcpt-c043d3868930` |
+| q4km-llamacpp | 39.8 | 55.1 | 65.0 | 43.0 | `rcpt-270594b1be08` |
+| nvfp4-dflash2-vllm | 16.3 | 25.1 | 40.6 | 53.2 | `rcpt-f0867e21e7d6` |
+
+- `recipes/inkling/inkling-2-mini-nvfp4-dflash2-vllm.yaml` — stock-vLLM DFlash2 sibling, authored and dominated on the 2026-12-13 harness (receipt `rcpt-f0867e21e7d6`, healthy/clean, C1 16.3 t/s). Retired 2026-12-16.
+- `recipes/inkling/inkling-2-mini-nvfp4-dspark-sglang.yaml` — vendor day-0 DSPARK SGLang route; booted 2026-11-29 and measured again 2026-12-13 (receipt `rcpt-c043d3868930`, healthy/clean, C1 41.9 t/s), superseded by the kept DFlash2 SGLang arm. Retired 2026-12-16.
+- `recipes/inkling/inkling-2-mini-q4km-llamacpp.yaml` — Q4_K_M llama.cpp route; booted 2026-11-29 and measured 2026-12-13 (receipt `rcpt-270594b1be08`, healthy/clean, C1 39.8 t/s), superseded by the kept DFlash2 SGLang arm and the kept pi-adapted llama.cpp arm. Retired 2026-12-16.
+- `recipes/inkling/inkling-2-mini-rightnow-dflash2-vllm.yaml` — RightNow-Mini config wrapper over base weights with the prepared IncoAI DFlash2 drafter; booted 2026-12-02 and measured 2026-12-13 (receipt `rcpt-ec551842d33d`, healthy/clean, C1 50.9 t/s), superseded by the kept DFlash2 SGLang arm. Retired 2026-12-16.
+- `recipes/inkling/mods/rightnow-drafter-prep/` — lane-local pre-exec mod that prepared the RightNow drafter; moved here with the RightNow arm. Guarded by `tests/test_rightnow_drafter_prep_mod.py`.
+
+## Declined update tombstone
+
+- `attic/inkling/zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml` — archival tombstone for update finding `6f54f81cd9eb` (`SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated`), declined 2026-12-16; not a runnable arm.

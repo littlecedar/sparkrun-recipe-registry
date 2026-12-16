@@ -34,8 +34,8 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 1,
-    "shipped": 7
+    "attic": 5,
+    "shipped": 3
    },
    "ling": {
     "attic": 2,
@@ -67,8 +67,8 @@
    }
   },
   "by_status": {
-   "attic": 135,
-   "shipped": 125
+   "attic": 139,
+   "shipped": 121
   }
  },
  "counts": {
@@ -547,7 +547,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 3,
    "family": "inkling-2-mini",
    "quants": [
     "nvfp4",
@@ -557,7 +557,7 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 4,
+   "shipped": 1,
    "shipped_path": "recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml",
    "sizes": [
     "26.4B",
@@ -595,7 +595,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "inkling-2-mini-ud-k-m",
    "quants": [
     "int4"
@@ -603,8 +603,8 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/inkling/inkling-2-mini-q4km-llamacpp.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "26.2B"
    ]
@@ -3634,64 +3634,9 @@
     "inkling",
     "moe",
     "looped",
+    "reasoning",
+    "fast",
     "speculative-decoding",
-    "apache-2.0"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "vllm/vllm-openai:nightly-94e09ea83c2bc6fcdf169fe80694dfb9b97f14c1@sha256:3f80650e404965216b36042caca709598d4163342366d86c4247a06541eca81d",
-   "draft_model": "incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea",
-   "eval_only": false,
-   "family": "inkling-2-mini",
-   "kv_dtype": "bfloat16",
-   "lane": "inkling",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "thinkingmachines/Inkling-2-Mini",
-   "model_dtype": "nvfp4+mxfp8",
-   "model_params": "26.4B total / 3.4B active",
-   "model_revision": "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
-   "path": "recipes/inkling/inkling-2-mini-nvfp4-dflash2-vllm.yaml",
-   "quant": "nvfp4+mxfp8",
-   "runtime": "vllm",
-   "served": "thinkingmachines/Inkling-2-Mini",
-   "status": "shipped",
-   "tags": [
-    "inkling",
-    "moe",
-    "looped",
-    "speculative-decoding",
-    "apache-2.0"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:inkling-2-mini@sha256:bc811ac7ac68c6fca116a49750baca817b8613a30abface8a347682b55d132e3",
-   "draft_model": "mtp.safetensors (bundled DSpark head)",
-   "eval_only": false,
-   "family": "inkling-2-mini",
-   "kv_dtype": "bf16",
-   "lane": "inkling",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "thinkingmachines/Inkling-2-Mini",
-   "model_dtype": "nvfp4+mxfp8",
-   "model_params": "26.4B total / 3.4B active",
-   "model_revision": "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9",
-   "path": "recipes/inkling/inkling-2-mini-nvfp4-dspark-sglang.yaml",
-   "quant": "nvfp4+mxfp8",
-   "runtime": "sglang",
-   "served": "thinkingmachines/Inkling-2-Mini",
-   "status": "shipped",
-   "tags": [
-    "official",
-    "inkling",
-    "moe",
-    "looped",
-    "multimodal",
     "apache-2.0"
    ]
   },
@@ -3721,64 +3666,6 @@
     "tools",
     "agent",
     "lora",
-    "apache-2.0"
-   ]
-  },
-  {
-   "base_model": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "inkling-2-mini-ud-k-m",
-   "kv_dtype": "fp16",
-   "lane": "inkling",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M",
-   "model_dtype": "int4",
-   "model_params": "26.2B",
-   "model_revision": "8078d149286eec7193795413b9e0643da6d11fa1",
-   "path": "recipes/inkling/inkling-2-mini-q4km-llamacpp.yaml",
-   "quant": "int4",
-   "runtime": "llama-cpp",
-   "served": "thinkingmachines/Inkling-2-Mini",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "tools",
-    "agent",
-    "vision",
-    "fast"
-   ]
-  },
-  {
-   "base_model": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
-   "container": "vllm/vllm-openai:nightly@sha256:a1773c2269541e59501b576d7c1b38f0e1726166b8b1620a68bd62dc41457abb",
-   "draft_model": "incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea (prepared by the mod)",
-   "eval_only": false,
-   "family": "inkling-2-mini",
-   "kv_dtype": "bfloat16",
-   "lane": "inkling",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "thinkingmachines/Inkling-2-Mini",
-   "model_dtype": "nvfp4",
-   "model_params": "26.4B",
-   "model_revision": "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c",
-   "path": "recipes/inkling/inkling-2-mini-rightnow-dflash2-vllm.yaml",
-   "quant": "nvfp4",
-   "runtime": "vllm",
-   "served": "rightnow-mini",
-   "status": "shipped",
-   "tags": [
-    "inkling",
-    "moe",
-    "looped",
-    "speculative-decoding",
-    "coding-agent",
     "apache-2.0"
    ]
   },
@@ -7312,6 +7199,121 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:nightly-94e09ea83c2bc6fcdf169fe80694dfb9b97f14c1@sha256:3f80650e404965216b36042caca709598d4163342366d86c4247a06541eca81d",
+   "draft_model": "incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea",
+   "eval_only": false,
+   "family": "inkling-2-mini",
+   "kv_dtype": "bfloat16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "thinkingmachines/Inkling-2-Mini",
+   "model_dtype": "nvfp4+mxfp8",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
+   "path": "attic/inkling/inkling-2-mini-nvfp4-dflash2-vllm.yaml",
+   "quant": "nvfp4+mxfp8",
+   "runtime": "vllm",
+   "served": "thinkingmachines/Inkling-2-Mini",
+   "status": "attic",
+   "tags": [
+    "inkling",
+    "moe",
+    "looped",
+    "speculative-decoding",
+    "apache-2.0"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:bc811ac7ac68c6fca116a49750baca817b8613a30abface8a347682b55d132e3",
+   "draft_model": "mtp.safetensors (bundled DSpark head)",
+   "eval_only": false,
+   "family": "inkling-2-mini",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "thinkingmachines/Inkling-2-Mini",
+   "model_dtype": "nvfp4+mxfp8",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9",
+   "path": "attic/inkling/inkling-2-mini-nvfp4-dspark-sglang.yaml",
+   "quant": "nvfp4+mxfp8",
+   "runtime": "sglang",
+   "served": "thinkingmachines/Inkling-2-Mini",
+   "status": "attic",
+   "tags": [
+    "official",
+    "inkling",
+    "moe",
+    "looped",
+    "multimodal",
+    "apache-2.0"
+   ]
+  },
+  {
+   "base_model": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-ud-k-m",
+   "kv_dtype": "fp16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M",
+   "model_dtype": "int4",
+   "model_params": "26.2B",
+   "model_revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+   "path": "attic/inkling/inkling-2-mini-q4km-llamacpp.yaml",
+   "quant": "int4",
+   "runtime": "llama-cpp",
+   "served": "thinkingmachines/Inkling-2-Mini",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "reasoning",
+    "tools",
+    "agent",
+    "vision",
+    "fast"
+   ]
+  },
+  {
+   "base_model": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+   "container": "vllm/vllm-openai:nightly@sha256:a1773c2269541e59501b576d7c1b38f0e1726166b8b1620a68bd62dc41457abb",
+   "draft_model": "incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea (prepared by the mod)",
+   "eval_only": false,
+   "family": "inkling-2-mini",
+   "kv_dtype": "bfloat16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "thinkingmachines/Inkling-2-Mini",
+   "model_dtype": "nvfp4",
+   "model_params": "26.4B",
+   "model_revision": "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c",
+   "path": "attic/inkling/inkling-2-mini-rightnow-dflash2-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "rightnow-mini",
+   "status": "attic",
+   "tags": [
+    "inkling",
+    "moe",
+    "looped",
+    "speculative-decoding",
+    "coding-agent",
+    "apache-2.0"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
@@ -8739,6 +8741,6 @@
    "tags": []
   }
  ],
- "source_commit": "4628ed4afc52a6f2b0c6b133c52a6b5a0a6d96d1",
+ "source_commit": "751a220542205f9c56bb312b6bda6227ecd62abe",
  "version": 1
 }
