@@ -1,0 +1,64 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 9373c1ba0328 for
+# Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ (HF sha
+# 6da574969048f1e56068c0e9641a3b8275e8146e). See recipes/inkling/README.md
+# (Declined updates): the finding is a D-check tag false positive. The pack is
+# an 8-bit Q8_0 GGUF (18.26 GB) built for the third-party LexiSuite/lexi-engine
+# Vulkan/Radeon runtime (24 GB Radeon target), not an NVFP4 SGLang weight pack;
+# the `nvfp4` tag is inherited from the base model. The lane arm is an
+# SGLang NVFP4+MXFP8 target with FA4 and incoai/Inkling-2-Mini-DFlash2
+# drafting on GB10 CUDA, so swapping in this GGUF would break the SGLang load
+# and the DFlash2 pairing and discard the 2026-12-13 boot receipt.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ
+model_revision: 6da574969048f1e56068c0e9641a3b8275e8146e
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 9373c1ba0328:
+  Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ. An 8-bit Q8_0 GGUF (18.26 GB) for the
+  third-party LexiSuite/lexi-engine Vulkan/Radeon runtime, not a newer NVFP4
+  quantization for SGLang; the `nvfp4` tag is inherited from the base model.
+  The runtime is not installed in this tree and targets a 24 GB Radeon GPU,
+  while the lane arm serves NVFP4+MXFP8 on GB10 CUDA with SGLang FA4 and
+  incoai/Inkling-2-Mini-DFlash2 drafting, so adopting this pack would break
+  the SGLang load and the DFlash2 drafter pairing and discard the 2026-12-13
+  boot and measurement receipt. Apache-2.0, recorded and not a blocker. Not
+  adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: q8_0
+  kv_dtype: bf16
+  tags: declined, gguf, q8_0, inkling, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}
