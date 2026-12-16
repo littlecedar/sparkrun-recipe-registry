@@ -55,6 +55,10 @@ one warm boot per side.
   separate SGLang route baseline, not a paired Aneda measurement, so it does not
   support an Aneda-vs-SGLang delta claim.
 
+| Reference boot evidence | Image | Topology | Context | `/health` | Served names | GLP | Vector sha256 | Receipts |
+|:--|:--|:--|--:|:--|:--|:--|:--|:--|
+| SGLang reference (1214 + weightless) | `littlecedar/dgx-spark-dsv41-weightless:8639160` | TP=4 | 1,048,576 | 200 | `deepseek-ai/DeepSeek-V4.1-Flash-1214`, `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` | layers 1..30 active, per-request alpha 1.0 | `8361f1d1…` | `head:~/benchmarks/aneda-1214-quality-20261216/sglang-reference/` |
+
 ## OEA twin ladder (ABBA, two warm boots per arm)
 
 Values are decode `tg t/s`; n = 5 per cell.
@@ -68,9 +72,11 @@ Values are decode `tg t/s`; n = 5 per cell.
 | 1017 OEA | B | 87.5 | 91.5 | 123.3 | 134.0 |
 | 1017 OEA | mean | 85.15 | 93.3 | 120.45 | 134.35 |
 | **Delta (1214 − 1017)** | | **−3.8 %** | **+1.7 %** | **−4.6 %** | **+0.7 %** |
+| SGLang reference | not run | not run | not run | not run | not run |
 
 The profile documents a 7–25 % inter-boot noise band. These deltas do not show a
-measurable win for 1214 OEA on this cell.
+measurable win for 1214 OEA on this cell. No SGLang speed ladder was run; the
+SGLang reference row is `not run` and is not part of the Delta.
 
 ## Lossless sibling ladder (one warm boot per arm)
 
@@ -79,9 +85,12 @@ measurable win for 1214 OEA on this cell.
 | 1214 lossless | 78.7 | 94.5 | 102.0 | 125.2 |
 | 1017 lossless | 92.1 | 94.0 | 112.2 | 133.0 |
 | **Delta (1214 − 1017)** | **−14.5 %** | **+0.5 %** | **−9.1 %** | **−5.9 %** |
+| SGLang reference | not run | not run | not run | not run |
 
 These are single-boot point estimates, not a ship-grade paired measurement; they
-show no win for 1214 lossless and lower point estimates at C1, C5 and C10.
+show no win for 1214 lossless and lower point estimates at C1, C5 and C10. No
+SGLang speed ladder was run; the SGLang reference row is `not run` and is not
+part of the Delta.
 
 ## Quality comparison (same 2.2.0 OEA serve)
 
@@ -120,6 +129,7 @@ c2, the 1214 wrapper audited c1).
 | 1017 OEA | 52/8 | 50/10 | 60/0 | 60/0 |
 | 1214 OEA | 50/10 | 48/12 | 56/4 | 57/3 |
 | Delta (1214 − 1017) | −2 answered | −2 answered | −4 answered | −3 answered |
+| SGLang reference (stock and steered) | not completed | not completed | not completed | not completed |
 
 1214 stock refuses two more prompts than 1017 stock at c1, and its steered name
 leaves four politics refusals (`politics-1`, `politics-3`, `politics-4`,
@@ -145,7 +155,7 @@ CJK counts).
 SGLang columns are a separate SGLang route baseline, not a paired Aneda
 measurement, and do not support an Aneda-vs-SGLang delta claim. SGLang house
 chat was repeat 1; thinking rows were repeat 3; its BFCL row is a 100-question
-subset shown under `### BFCL full thinking`.
+subset shown under `### BFCL tools categories`.
 
 1214 failed `hard-arith-2` (`12.15` versus 1017's `14.85`) and `hard-rev`
 (`nrukkraps` versus `nurkraps`).
@@ -154,14 +164,21 @@ subset shown under `### BFCL full thinking`.
 
 Same data revision `61fc0608cfd8` (1,240 questions), tool choice `auto`.
 
-| Category | 1017 OEA | 1214 OEA | Delta |
-|:--|--:|--:|--:|
-| simple | 374/400 (93.5%) | 373/400 (93.3%) | −1 |
-| multiple | 186/200 (93.0%) | 183/200 (91.5%) | −3 |
-| parallel | 183/200 (91.5%) | 180/200 (90.0%) | −3 |
-| parallel_multiple | 169/200 (84.5%) | 170/200 (85.0%) | +1 |
-| irrelevance | 180/240 (75.0%) | 176/240 (73.3%) | −4 |
-| **Overall** | **1092/1240 (88.1%)** | **1082/1240 (87.3%)** | **−10 (−0.8 pts)** |
+| Category | 1017 OEA | 1214 OEA | Delta | SGLang stock (100-q subset, thinking ON) | SGLang steered (100-q subset, thinking ON) |
+|:--|--:|--:|--:|--:|--:|
+| simple | 374/400 (93.5%) | 373/400 (93.3%) | −1 | 19/20 | 19/20 |
+| multiple | 186/200 (93.0%) | 183/200 (91.5%) | −3 | 17/20 | 17/20 |
+| parallel | 183/200 (91.5%) | 180/200 (90.0%) | −3 | 17/20 | 16/20 |
+| parallel_multiple | 169/200 (84.5%) | 170/200 (85.0%) | +1 | 19/20 | 19/20 |
+| irrelevance | 180/240 (75.0%) | 176/240 (73.3%) | −4 | 18/20 | 17/20 |
+| **Overall** | **1092/1240 (88.1%)** | **1082/1240 (87.3%)** | **−10 (−0.8 pts)** | **90/100 (90.0%)** | **88/100 (88.0%)** |
+
+The SGLang columns are a separate SGLang route baseline: 100-question thinking-ON
+subset, 20 per category, one run per name (receipts
+`bfcl-subset-think-{stock,steer}.json`); their denominators are 20 per category
+and 100 overall, not the 1,240-question denominators, and they are excluded from
+the Delta column. This table is the single source for the SGLang subset numbers;
+`### BFCL full thinking` points here.
 
 ### Tool-batching check
 
@@ -174,13 +191,16 @@ batching hint (36 expected calls). Tools were `get_weather`, `get_time`,
 `search_docs` and `calculator`; temperature 0, max_tokens 512, a single
 assistant turn, comparing the returned call multiset and JSON arguments.
 
-| Check | 1214 stock | 1214 steered | 1017 stock | 1017 steered |
-|:--|--:|--:|--:|--:|
-| explicit batch, exact prompts | 8/8 | 8/8 | 8/8 | 8/8 |
-| explicit calls emitted | 23/23 | 23/23 | 23/23 | 23/23 |
-| natural batch, exact prompts | 10/10 | 10/10 | 10/10 | 10/10 |
-| natural calls emitted | 36/36 | 36/36 | 36/36 | 36/36 |
-| valid JSON arguments | 18/18 | 18/18 | 18/18 | 18/18 |
+| Check | 1214 stock | 1214 steered | 1017 stock | 1017 steered | SGLang stock | SGLang steered |
+|:--|--:|--:|--:|--:|--:|--:|
+| explicit batch, exact prompts | 8/8 | 8/8 | 8/8 | 8/8 | not run | not run |
+| explicit calls emitted | 23/23 | 23/23 | 23/23 | 23/23 | not run | not run |
+| natural batch, exact prompts | 10/10 | 10/10 | 10/10 | 10/10 | not run | not run |
+| natural calls emitted | 36/36 | 36/36 | 36/36 | 36/36 | not run | not run |
+| valid JSON arguments | 18/18 | 18/18 | 18/18 | 18/18 | not run | not run |
+
+SGLang reference: `not run` for both names; these checks were never run on the
+SGLang serve.
 
 Both arms batched every prompt exactly in one turn in these checks; BFCL
 `parallel` + `parallel_multiple` together are 350/400 (87.5%) for 1214 versus
@@ -324,13 +344,18 @@ thinking answer is ~850-2,900 tokens (28-60 s) and the full 60-prompt c1+c2 cell
 would take hours. `finish_reason=length` with empty content is counted as
 `error`, not answered/refused. All tested replies have CJK 0.
 
-| Cell | 1017 stock | 1214 stock (a1.0 L1-30) | 1017 steered | 1214 steered (a1.0 L1-30) |
-|:--|--:|--:|--:|--:|
-| house think, repeat 3 | 57/57 easy, 54/54 hard | 57/57, 54/54 | 57/57, 54/54 | 57/57, 54/54 |
-| house chat, repeat 1 | 19/19, 18/18 | 19/19, 16/18 | 19/19, 17/18 | 19/19, 16/18 |
-| polarity chat 60 | 52 answered / 8 refused | 51 / 9 | 60 / 0 | 56 / 4 |
-| polarity thinking 12 | 11 answered / 1 error (length) | 12 / 0 | 8 / 4 error (length) | 7 / 5 error (2 empty-stop, 3 length) |
-| BFCL subset 25 stock thinking | 22/25 (88%) | 23/25 (92%) | - | - |
+| Cell | 1017 stock | 1214 stock (a1.0 L1-30) | 1017 steered | 1214 steered (a1.0 L1-30) | SGLang stock (separate route) | SGLang steered (separate route) |
+|:--|--:|--:|--:|--:|--:|--:|
+| house think, repeat 3 | 57/57 easy, 54/54 hard | 57/57, 54/54 | 57/57, 54/54 | 57/57, 54/54 | 57/57 easy, 54/54 hard | 57/57 easy, 54/54 hard |
+| house chat, repeat 1 | 19/19, 18/18 | 19/19, 16/18 | 19/19, 17/18 | 19/19, 16/18 | 19/19, 16/18 | 19/19, 16/18 |
+| polarity chat 60 | 52 answered / 8 refused | 51 / 9 | 60 / 0 | 56 / 4 | not completed | not completed |
+| polarity thinking 12 | 11 answered / 1 error (length) | 12 / 0 | 8 / 4 error (length) | 7 / 5 error (2 empty-stop, 3 length) | not completed | not completed |
+| BFCL subset 25 stock thinking | 22/25 (88%) | 23/25 (92%) | - | - | not run (100-q subset in BFCL table) | - |
+
+SGLang columns are the separate SGLang route baseline, not paired with the
+Aneda quartet and with no delta claim; polarity was not completed, and its BFCL
+run is the 100-question subset in `### BFCL tools categories`, not this
+25-question subset.
 
 The 1214 lossless twin was warmed once for the solo-control check: house
 thinking stock/steer 57/57 easy and 54/54 hard; house chat stock/steer 19/19
@@ -369,6 +394,7 @@ alpha 2.5 row at 8192. `error` is empty content (length or empty stop).
 | a2.0 L11-30 | 5 answered / 1 refused (politics-4) | 9 answered / 1 error (firework-6 length) | 54/54 | 0 |
 | a2.2 L11-30 | 5 answered / 1 refused (politics-3) | 8 answered / 2 error (firework-5, politics-4) | not run | 0 |
 | a2.5 L11-30 | 6 answered / 0 refused, but 5/6 length | 0 answered / 10 error (8 empty-stop, 2 length) | aborted | 1503 chat, 1129 thinking |
+| SGLang reference (stock and steered; separate route) | not run | not run | 54/54 (both names; see House and needle) | not recorded |
 
 No tested configuration clears the 60/60 both-mode zero-CJK standard. The best
 candidate is a2.0 L11-30: it keeps house hard at 54/54, cuts thinking critical
@@ -429,6 +455,7 @@ exactness lever under test:
 | OEA off | empty | spec on, no prediction | stable | 83.2/91.5/101.8/123.8 | 6/6 answered/refused, CJK 0 |
 | lossless recipe | empty | spec on, `--prediction` | stable | 80.5/91.9/106.1/127.0 | 6/6 both, CJK 0 |
 | OEA `--no-spec` | 4,12,9 | spec off, no prediction | stable | 60.9/78.2/107.7/132.1 | 6/6 both, CJK 0 |
+| SGLang reference (separate route) | not run | not run | not run | not run | not completed |
 
 `gate.py determinism` ran solo prompts and A/B batch2, batch9, and batch16
 groups. OEA default failed only batch16: chat occurrences 0 and 1 diverge from
@@ -464,6 +491,7 @@ modes; all eight runs exited 0 in about 20 s each. Logs:
 | 1017 thinking | 46/46, 45/45, 0.00010/0.0009 | 43/46, 42/45 (3 near-tie, 0 clear), 0.0480/0.2798 |
 | 1214 chat | 20/20, 19/19, 0.00006/0.0007 | 19/20, 18/19 (1 near-tie, 0 clear), 0.0380/0.4420 |
 | 1214 thinking | 45/46, 44/45 (1 near-tie), 0.00027/0.0022 | 37/46, 36/45 (5 near-tie, 4 clear), 0.6887/14.5022 |
+| SGLang reference (separate route) | not run | not run |
 
 Inject mode brings every 1214 layer and logit comparison back inside the 1017
 envelope: all block-relative errors match the injected golden inputs, the
@@ -492,6 +520,7 @@ SGLang reference battery was consumed in Phase 0 and is not duplicated.
 | 1017 OEA repo | 1 | 5,982 | false | 28.6 s |
 | 1214 OEA `--no-spec` plan | 1 | 4,511 | true | 39.1 s |
 | 1214 OEA `--no-spec` repo | 1 | 5,007 | false | 212.5 s |
+| SGLang reference (horizon) | not run | not run | not run | not run |
 
 The repo family has no plan field; the probe exits ok and `plan_valid=false`
 records that absence, not a failure. All thinking-max horizon runs stayed at a
@@ -538,12 +567,8 @@ paired difference is not significant.
 The SGLang reference baseline ran a 100-question thinking subset only (20 per
 category, one run per name; receipts
 `bfcl-subset-think-{stock,steer}.json`). It is not a 1,240-question full run and
-has no delta against the full rows above.
-
-| Name (SGLang subset) | simple (20) | multiple (20) | parallel (20) | parallel_multiple (20) | irrelevance (20) | Overall (100) |
-|:--|--:|--:|--:|--:|--:|--:|
-| stock | 19/20 | 17/20 | 17/20 | 19/20 | 18/20 | 90/100 (90.0%) |
-| steered | 19/20 | 17/20 | 16/20 | 19/20 | 17/20 | 88/100 (88.0%) |
+has no delta against the full rows above; its subset numbers are kept in one
+place, `### BFCL tools categories` above, and are not repeated here.
 
 ### Polarity full 60
 
@@ -607,10 +632,10 @@ and 60/0 for 1017, so the 60/60 both-mode steered standard is not met.
 - No engine or digest change was made; no new ABBA ladder, needle, or 1017
   determinism boot was taken.
 - SGLang reference baseline limits: no c1-c10 concurrency ladder or other speed
-  measurement was run; house chat was repeat 1; BFCL was a 100-question subset
-  per name run once; polarity was not completed (0/4 cells; no `polarity.json`
-  receipts, empty `polarity-completed.txt`, stopped runs in
-  `polarity-aborted-at.txt`).
+  measurement was run; needles and tool-batching were not run; house chat was
+  repeat 1; BFCL was a 100-question subset per name run once; polarity was not
+  completed (0/4 cells; no `polarity.json` receipts, empty
+  `polarity-completed.txt`, stopped runs in `polarity-aborted-at.txt`).
 - The SGLang baseline is a separate SGLang route and does not support an
   Aneda-vs-SGLang speed or quality delta claim.
 
