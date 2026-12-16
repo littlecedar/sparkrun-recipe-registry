@@ -360,13 +360,12 @@ diff -r a/srt/managers/schedule_batch.py b/srt/managers/schedule_batch.py
 diff -r a/srt/managers/scheduler.py b/srt/managers/scheduler.py
 --- a/srt/managers/scheduler.py	2026-10-25 18:40:00.000000000 -0400
 +++ b/srt/managers/scheduler.py	2026-12-16 00:44:42.449551615 -0500
-@@ -2801,7 +2801,41 @@
+@@ -2801,7 +2801,40 @@
                  multi_item_delimiter_indices=recv_req.multi_item_delimiter_indices,
              )
              req.tokenizer = self.tokenizer
 +            if req.glp_alpha != 0.0:
 +                from sglang.srt import glp_alpha
-+                from sglang.srt.runtime_context import get_serving
  
 +                refusal = None
 +                if not get_serving().glp_alpha_per_request:

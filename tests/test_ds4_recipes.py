@@ -1470,6 +1470,8 @@ class SglangLaneContract(unittest.TestCase):
         self.assertEqual(env_steered["DSV41_PREFILL_SP"], "0")
         self.assertEqual(env_steered["DSV41_PREFILL_SP_FP8"], "0")
         self.assertEqual(env_steered["DSV41_PREFILL_SP_DEBUG"], "")
+        run_sh = (SGLANG_MOD_DIR / "run.sh").read_text()
+        self.assertIn("from sglang\\.srt\\.runtime_context import get_serving$", run_sh)
 
         # Default assembly: the prefix tails only. The prefill-decode interval
         # ships OFF - measured cost on this fleet's ladder was 17-28 % of
