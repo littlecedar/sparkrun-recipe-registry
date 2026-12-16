@@ -23,6 +23,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [TP=2 — labquant high-concurrency arm (SGLang, 2 nodes, unmeasured)](#tp2--labquant-high-concurrency-arm-sglang-2-nodes-unmeasured)
 - [TP=1 — solo vLLM (1 node)](#tp1--solo-vllm-1-node)
 - [TP=1 — llama.cpp GGUF viability arm (1 node)](#tp1--llamacpp-gguf-viability-arm-1-node)
+- [Declined updates](#declined-updates)
 - [Attic index](#attic-index)
 
 ## TP=2 — labquant balanced base (SGLang, 2 nodes)
@@ -239,6 +240,28 @@ path, so a template command runs llama.cpp's own default (mmap on) — measured 
 **empty `content` with `finish=length`**. That is a client trap, not a dead serve; budget thinking
 explicitly when measuring this arm.
 
+## Declined updates
+
+### Update finding `00da1af53f51` — `WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all` (declined 2026-12-16)
+
+The `D:newer-quantization` finding proposes swapping the TP=2 SGLang arm's pinned
+`nvidia/Qwen4-35B-A3B-NVFP4` for `WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all`
+(HF revision `abc58b15994cf7d84a7d24d226aab4663b2162a9`). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| checkpoint format | the Hugging Face API reports `library_name: ninfer`, `base_model: nvidia/Qwen4-35B-A3B-NVFP4`, `base_model_relation: quantized`, license Apache-2.0, and exactly nine siblings: `.gitattributes`, `LICENSE`, `NOTICE`, two `.ninfer` weight files and their `.ninfer.conversion.json` manifests, `README.md`, and `SHA256SUMS`. There is no `config.json`, tokenizer, processor/preprocessor file, safetensors, or index JSON. The conversion manifest embeds text config (`model_type: qwen4_exp_text`) and NInfer artifact objects rather than a standard checkpoint tree. |
+| target engine | the repo card's `ninfer-all-only` section says it runs only on NInfer-all (a custom fork of NInfer), not upstream NInfer, via its GitHub releases or the `ghcr.io/iamwavecut/ninfer-all` container. `.ninfer` is that engine's own container format; the documented images stop at `sm_120a`, below the `sm_121a` DGX Spark target this lane serves. |
+| runtime support | the sparkrun runtimes are `sglang`, `vllm-distributed`, `vllm-ray`, `trtllm`, `atlas`, `modular-max`, `tokenary`, `llama-cpp`, and `eugr-vllm` (`recipes/MECHANICS.md:193-202`, matching the upstream runtime tree); none is `ninfer`. SGLang's model-loader tree has no `.ninfer` loader (safetensors, GGUF and expert-pack paths only). Registry-wide grep for `ninfer` returns zero matches, and `plugins/` has no NInfer plugin: sparkrun's `RuntimePlugin` extension point exists (see the Aneda runtime), but an NInfer integration would be a separate project, not a quant repin. |
+| shipped arm | `recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml` runs SGLang on `lmsysorg/sglang:qwen4@sha256:a574b8c4…` with NEXTN MTP and needs config/tokenizer/processor files; the proposed repo carries none of them, so repinning would make the arm unservable. |
+| revision pin | the finding carries no resolved 40-character `model_revision`. |
+| quantization | the proposal replaces the vendor NVFP4 target on an `nvfp4` SGLang recipe with a different container format that only NInfer-all consumes. |
+
+`recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml`](../../attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Attic index
 
 Everything below is under [`../../attic/qwen4/`](../../attic/qwen4/) and is the lane's evidence
@@ -256,6 +279,7 @@ Cite it rather than the lane README for anything historical.
 | [`status/`](../../attic/qwen4/status/) | Status memos: `W3-QUALITY-EVAL-PLAN.md` / `W3-QUALITY-EVAL-STATUS.md` (the 38-task battery), `W4-GATE-STATUS.md` (#37111 silent-decode-corruption gate), `W8-UPSTREAM-DRAFTS.md` (unposted upstream drafts), `W14-LABQUANT-5500-MOD-PLAN.md` (the re-pin mod verification). |
 | [`profiles/`](../../attic/qwen4/profiles/) | The nine bs / `max_num_seqs` cliff benchmarking profiles archived with the arms on 2026-10-15 (`bs-sweep`, `bs4-only`, `bs8-only`, `bs-order-reverse`, the `bs-cap16`/`cap20`/`cap24` ladders, `bs-cap16-fullcurve`, `lq-bs-sweep-high`) — their per-profile rows are in `ARMS-MANIFEST.md`'s "Benchmarking profiles archived with these arms". |
 | [`mods/`](../../attic/qwen4/mods/) | Archived mod variants: `fix-labquant-expert-input-scale/` (the `input_scale` arm, closed negative), `diag-qwen4-unplaced-scales/` (retired 2026-10-21 after its arm booted diag-free), and the unused house copy `fix-qwen3.8-flash-next-vllm/` (an `apply-ple-patch.py` wrapper mounted by no recipe anywhere). |
+| [`zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml`](../../attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml) | Declined update tombstone for the `.ninfer` repack of `WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all`, not a runnable arm. |
 
 Measured 2026-12-06 for `qwen4-35b-a3b-mxfp4-fp8attn-solo-vllm.yaml` on one DGX Spark (receipt `rcpt-2a3898bc3b81`, run `run-5bc673f3e420`; model revision `63bd878fce33…`, license permissive): healthy boot, OOM clean, TTR 243 s. Decode ladder @ d0, pp 2048, tg 128, n=5 — **C1 49.10 · C2 84.36 · C5 143.23 · C10 135.47 t/s** (prefill 5.7–6.2k t/s through C5, 2.55k at C10). Quick suite `ok`: contract 2/2, bfcl 2/2, needle 2/2 (2k/8k), house 3/4, hard 1/2; the misses are `house_hard_mod` (39 vs 81) and GSM8K (384 vs 512). Two earlier boots were `measured: false` on a bfcl HTTP 400 (missing auto-tool-choice/tool-call-parser); the measured boot resolved it. Not run: the lane's 200-sample hard battery, 32k/128k/262k needle depths, or the full tool-eval suite — treat quality as a smoke pass. The receipt carries no served-footprint or memory-utilization field, so the root row leaves Size/Mem% at `—`. C1 49.1 is just under the 🚀 >50 threshold.
 
