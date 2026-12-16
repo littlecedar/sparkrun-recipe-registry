@@ -2597,6 +2597,9 @@ PICOM_DOCKERFILE = RECIPE_DIR / "Dockerfile.picom-ds41f"
 PICOM_PATCHES = (
     "picom-pr7-stream-tool-args.patch",
     "picom-pr40-unit-interval.patch",
+    "picom-pr38-interleave.patch",
+    "picom-pr55-engram-prefault.patch",
+    "picom-pr58-weight-map.patch",
 )
 
 
@@ -2910,8 +2913,8 @@ class PicomLaneContract(unittest.TestCase):
             self.assertIn(patch, self.dockerfile)
         # Applied in order, over the asserted source pin.
         order = [
-            self.dockerfile.index("git -C /src apply /tmp/picom-pr7-stream-tool-args.patch"),
-            self.dockerfile.index("git -C /src apply /tmp/picom-pr40-unit-interval.patch"),
+            self.dockerfile.index(f"git -C /src apply /tmp/{patch}")
+            for patch in PICOM_PATCHES
         ]
         self.assertEqual(order, sorted(order), "the patch series applies out of order")
         # The merged suite is the series' acceptance: a resolution that

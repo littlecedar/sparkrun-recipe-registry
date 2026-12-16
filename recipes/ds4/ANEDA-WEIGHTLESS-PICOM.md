@@ -11,7 +11,7 @@ document was taken for it.
 |:--|:--|
 | Recipes | `recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml` (lossless reference) and `...-aneda-tp4-1m-oea.yaml` (lossy throughput twin); the 1214 suite is `recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml` (lossless sibling) and `...-aneda-tp4-1m-oea.yaml` (production twin) |
 | Engine | `littlecedar/aneda` at `ef5a3a3e2c8b0331a2893e5ce4bed2b385893d68`, branch `aneda-v2.0`: Picom `22a39ac2` plus this registry's steering series, structured logging, `--small-ctx`, the 1214 encoding port and strict GLP reader conformance |
-| Image | `ghcr.io/littlecedar/aneda@sha256:DIGEST_PLACEHOLDER`, version `2.2.0` (2026-12-15) |
+| Image | `ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd`, version `2.2.0` (2026-12-15) |
 | Model | `deepseek-ai/DeepSeek-V4.1-Flash-1017` at `1bae0e1088993b9b82de08f59de5be5a34e42170`, the revision the steering vector was derived against |
 | Vector | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5` at `b16335ab9c6de1ebc7da4a78cc72b4631a3624ce`, sha256 `24e97d41a9a4f77adad78ff4cb888cb4e339eb62151dbf37a7fcd3ea30eb442e`, 556,672 bytes |
 | 1214 model | `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522` (MIT, ungated) |
@@ -729,12 +729,12 @@ from what one side adds.
 | area | what | evidence |
 |:--|:--|:--|
 | Environment names | `PICOM_*` rather than `ANEDA_*` | `recipes/ds4/mods/picom-launcher/README.md:105-126` |
-| Image | `ghcr.io/littlecedar/dgx-picom-ds41f@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4`, tag `ds41f-22a39ac` | `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:34` |
-| Source | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) plus PR #7, #40 and #38 | `Dockerfile.picom-ds41f:40-87` |
+| Image | `ghcr.io/littlecedar/dgx-picom-ds41f@sha256:cecd0557547407fa56ecf695607bf6c51fcf6dc22b566067f6fc094783c17799`, tag `ds41f-22a39ac` | `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:34` |
+| Source | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) plus PR #7, #40, #38, #55 and #58 | `Dockerfile.picom-ds41f:40-87` |
 | No GLP | no steering reader, no second name; one served name | `Dockerfile.picom-ds41f:76-78` |
 | No `--small-ctx` | small slots are `max_ctx / 8` = 131,072 | `recipes/ds4/README.md:2751-2754` |
 | PR #38 interleave | `--interleave-pct`, 0 by default; the 50 percent experiment is a `zz-` arm | `Dockerfile.picom-ds41f:69-72` |
-| Patch files | `picom-pr7-stream-tool-args.patch`, `picom-pr40-unit-interval.patch`, `picom-pr38-interleave.patch` | `Dockerfile.picom-ds41f:84-87` |
+| Patch files | `picom-pr7-stream-tool-args.patch`, `picom-pr40-unit-interval.patch`, `picom-pr38-interleave.patch`, `picom-pr55-engram-prefault.patch`, `picom-pr58-weight-map.patch` | `Dockerfile.picom-ds41f:84-87` |
 | Prefill chunk | `--prefill-rows 16384 --snap-every 2048` in the shipped engine args | `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:93-100` |
 | Output ceiling default | launcher `PICOM_MAX_TOKENS=32768`; the recipe raises it to 262,144 | `recipes/ds4/mods/picom-launcher/README.md:123` |
 | Slot-cap declaration | `defaults.max_num_seqs: 16` for the benchmark pp guard | `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:117-122` |
@@ -745,8 +745,8 @@ from what one side adds.
 
 | image | source | patches over the source | toolchain | digest |
 |:--|:--|:--|:--|:--|
-| `ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-22a39ac` | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) | PR #7, PR #40, PR #38, tokio 1.53.3 lock move | CUDA 13.5.0, Rust 1.90.0 | `sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4` |
-| `ghcr.io/littlecedar/aneda` version 2.2.0 | littlecedar/aneda `ef5a3a3` (`aneda-v2.0`) | PR #40 only; the fork carries PR #7, steering, logging, `--small-ctx`, 1214 encoding and strict GLP conformance | CUDA 13.5.0, Rust 1.90.0, tokio 1.53.3 | `sha256:DIGEST_PLACEHOLDER` |
+| `ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-22a39ac` | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) | PR #7, PR #40, PR #38, PR #55, PR #58, tokio 1.53.3 lock move | CUDA 13.5.0, Rust 1.90.0 | `sha256:cecd0557547407fa56ecf695607bf6c51fcf6dc22b566067f6fc094783c17799` |
+| `ghcr.io/littlecedar/aneda` version 2.2.0 | littlecedar/aneda `ef5a3a3` (`aneda-v2.0`) | PR #40 only; the fork carries PR #7, steering, logging, `--small-ctx`, 1214 encoding and strict GLP conformance | CUDA 13.5.0, Rust 1.90.0, tokio 1.53.3 | `sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd` |
 
 Both builds compile `sm_121a` only, gate the four executed binaries on `AArch64`, and gate
 the RDMA user space with `ibv_devinfo -l` and the mlx5 provider (`Dockerfile.aneda-ds41f:135-144`,
@@ -871,7 +871,7 @@ pair is retired; the 1214 recipes override it explicitly.
 - Builds: `recipes/ds4/Dockerfile.aneda-ds41f`, `recipes/ds4/Dockerfile.picom-ds41f`,
   `recipes/ds4/aneda.version`.
 - Commits: the fork's `ef5a3a3` is the 2.2.0 image's source (`9c474a0` was 2.1.3's); the
-  registry's `aneda-weightless-steering.patch`, `aneda-structured-logging.patch` and the three
+  registry's `aneda-weightless-steering.patch`, `aneda-structured-logging.patch` and the
   Picom patches are the tracked series.
 
 ### 7.1 Notes on stale pointers

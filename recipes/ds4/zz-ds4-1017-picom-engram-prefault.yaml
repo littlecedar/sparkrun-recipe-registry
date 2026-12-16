@@ -1,0 +1,62 @@
+# Experiment arm for Picom PR #55: `--engram-prefault` commits the 4 GiB Engram
+# row cache at startup instead of faulting it in lazily, so resident memory is
+# flat from the first request. Same serve as the shipped picom arm plus the flag.
+recipe_version: "2"
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+runtime: vllm
+model_revision: 08c8657f02291e11b6f6b63e0e16014f8e748518
+cluster_config:
+  remote_cache_dir: /mnt/beegfs/huggingface
+container: ghcr.io/littlecedar/dgx-picom-ds41f@sha256:cecd0557547407fa56ecf695607bf6c51fcf6dc22b566067f6fc094783c17799
+min_nodes: 4
+max_nodes: 4
+description: >-
+  DeepSeek-V4.1-Flash-1017 served by picom (dsgb10) TP=4 with PR #55's
+  `--engram-prefault`, committing the Engram row cache at startup so the
+  resident size is flat from the first request. Strictly lossless: OEA off.
+  Experiment arm; the shipped pin remains deepseek-v4.1-flash-1017-picom-tp4-1m.yaml.
+metadata:
+  model_url: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: mxfp4
+  model_vram: 64.3
+  kv_dtype: fp8
+  tags: ds4, reasoning, agent, fast, large_context, vision, tools
+mods:
+  - "mods/picom-launcher"
+executor_config:
+  entrypoint: ""
+env:
+  PICOM_NODE_RANK: "{launch.node_rank}"
+  PICOM_NODE_HOST: "{launch.node_host}"
+  PICOM_RANK_TAILS: ""
+  PICOM_RING_DIRECT: "2"
+  PICOM_ENGINE_ARGS: >-
+    --max-ctx 1048576 --slots 16 --big-slots 4
+    --setenv DSGB10_BUDGET=1
+    --setenv DSGB10_DRAFT1=6 --setenv DSGB10_WIDE=64
+    --setenv DSGB10_WIDE_COST=24,2.2,57,1.1
+    --draft-head4 --draft-markov8 --setenv DSGB10_HEAD4_C1=1
+    --setenv DSGB10_CF_ALPHA=1.0 --setenv DSGB10_CERT=1
+    --prefill-rows 16384 --snap-every 2048 --engram-prefault
+  PICOM_OEA: ""
+  PICOM_AUTH: "0"
+  PICOM_VISION: "1"
+  PICOM_VISION_PORT: "18950"
+  PICOM_STREAM_TOOL_ARGS: "1"
+  PICOM_MAX_TOKENS: "262144"
+defaults:
+  port: 8000
+  max_num_seqs: 16
+  served_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1017
+command: >
+  bash /workspace/mods/picom-launcher/launch.sh
+  --model {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --port {port}
+readiness:
+  inference: false
+  port_timeout_s: 10800
+  health_timeout_s: 3600

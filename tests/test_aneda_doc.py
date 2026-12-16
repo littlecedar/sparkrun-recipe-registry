@@ -207,12 +207,15 @@ def check_doc(text: str, fixture: dict) -> list[str]:
                 problems.append(f"argv appendix does not document {token}")
 
     # Pins.
-    for pin in ("9c474a0ad70735c94f996c6464dc72934ede8821",
-                "sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6",
+    for pin in ("ef5a3a3e2c8b0331a2893e5ce4bed2b385893d68",
+                "sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd",
+                "1589ebaad349c28fa53ee02584ff0b48c1728522",
+                "6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2",
+                "8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633",
                 "1bae0e1088993b9b82de08f59de5be5a34e42170",
                 "b16335ab9c6de1ebc7da4a78cc72b4631a3624ce",
-                "sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4",
-                "ds41f-22a39ac", "2.1.3"):
+                "sha256:cecd0557547407fa56ecf695607bf6c51fcf6dc22b566067f6fc094783c17799",
+                "ds41f-22a39ac", "2.2.0"):
         if pin not in text:
             problems.append(f"missing pin {pin}")
 
@@ -220,7 +223,9 @@ def check_doc(text: str, fixture: dict) -> list[str]:
     dockerfile = PICOM_DOCKERFILE.read_text(encoding="utf-8")
     for patch in ("picom-pr7-stream-tool-args.patch",
                   "picom-pr40-unit-interval.patch",
-                  "picom-pr38-interleave.patch"):
+                  "picom-pr38-interleave.patch",
+                  "picom-pr55-engram-prefault.patch",
+                  "picom-pr58-weight-map.patch"):
         if patch not in dockerfile:
             problems.append(f"{patch} is not in {PICOM_DOCKERFILE.name}")
         if patch not in text:
@@ -262,6 +267,19 @@ class AnedaDoc(unittest.TestCase):
 
     def test_doc_matches_fixture_recipes_and_pins(self):
         self.assertEqual([], check_doc(self.text, self.fixture))
+
+    def test_fixture_engine_pin_matches_dockerfile_and_recipes(self):
+        engine = self.fixture["engine"]
+        dockerfile = (RECIPE_DIR / "Dockerfile.aneda-ds41f").read_text(encoding="utf-8")
+        ref = re.search(r"^ARG ANEDA_REF=([0-9a-f]{40})$", dockerfile, re.MULTILINE)
+        self.assertIsNotNone(ref)
+        self.assertEqual(engine["ref"], ref.group(1))
+        self.assertEqual(engine["version"],
+                         (RECIPE_DIR / "aneda.version").read_text(encoding="utf-8").strip())
+        for path in (LOSSLESS, OEA, RECIPE_DIR / "deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml",
+                     RECIPE_DIR / "deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml"):
+            with self.subTest(recipe=path.name):
+                self.assertIn(engine["image"], path.read_text(encoding="utf-8"))
 
     def test_recipe_token_parser_acted_on_real_content(self):
         for path in (LOSSLESS, OEA):
