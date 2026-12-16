@@ -157,12 +157,65 @@ class LandingTests(unittest.TestCase):
         self.assertEqual(item.spec["repin"]["trigger"]["kind"], "repair")
         self.assertEqual(item.spec["repin"]["trigger"]["ref"], "k3")
 
-    def test_a_lint_finding_still_lands_a_maintenance_item(self):
+    def test_a_pin_finding_lands_in_the_repin_lane(self):
+        # The lane that consumes a pin: intake_repin, where the promote pass runs.
+        result = self._land([finding(key="k5")])
+        item = self.db.get_item(result.landed[0])
+        self.assertEqual(item.stage, Stage.INTAKE_REPIN)
+        self.assertEqual(item.status, ItemStatus.QUEUED)
+        self.assertEqual(result.retired, ())
+
+    def test_a_lint_finding_retires_at_ingest_with_its_verdict(self):
+        # No lane consumes a lint finding, so it is carded retired, never queued
+        # at intake_new where the source predicate refuses it forever.
         lint = finding(key="k4", kind="lint", observed="")
         lint["check"], lint["check_class"] = "F", "F:non-american-spelling"
         result = self._land([lint])
         item = self.db.get_item(result.landed[0])
         self.assertEqual(item.kind.value, "maintenance")
+        self.assertEqual(item.stage, Stage.RETIRED)
+        self.assertEqual(item.status, ItemStatus.RETIRED)
+        verdict = item.spec["updates"]["verdict"]
+        self.assertEqual(verdict["code"], "no_lane")
+        self.assertTrue(verdict["reason"].startswith("lint: "), verdict["reason"])
+        self.assertEqual(verdict["by"], "recipe-updates")
+        self.assertEqual(result.retired, (item.id,))
+        # The key still counts as open: the census never re-reviews it.
+        self.assertIn("k4", open_update_keys(self.db))
+
+    def test_a_quant_finding_retires_at_ingest_with_its_verdict(self):
+        quant = finding(key="k6", kind="quant", observed="acme/thing-NVFP4-b")
+        quant["check"], quant["check_class"] = "D", "D:newer-quantisation"
+        result = self._land([quant])
+        item = self.db.get_item(result.landed[0])
+        self.assertEqual(item.stage, Stage.RETIRED)
+        self.assertEqual(item.spec["updates"]["verdict"]["code"], "no_lane")
+
+    def test_two_sweeps_land_one_retired_card_not_two(self):
+        # The retired-at-ingest card is the finding's record: its key stays closed,
+        # so the next census skips it instead of carding the same finding again.
+        lint = finding(key="k8", kind="lint", observed="")
+        lint["check"], lint["check_class"] = "F", "F:non-american-spelling"
+        first = self._land([lint])
+        second = self._land([lint])
+        self.assertEqual(len(first.landed), 1)
+        self.assertEqual(first.retired, (first.landed[0],))
+        self.assertEqual(second.landed, ())
+        self.assertEqual(second.skip_reasons(), {"open item carries this key": 1})
+        rows = [item for item in self.db.list_items()
+                if item.spec["updates"]["key"] == "k8"]
+        self.assertEqual(len(rows), 1)
+
+    def test_a_pin_finding_without_a_resolved_pin_retires_with_needs_agent(self):
+        # No dispatcher resolves an old -> new pin, so the card cannot wait for one.
+        blind = finding(key="k7")
+        blind.pop("proposed_change")
+        result = self._land([blind])
+        item = self.db.get_item(result.landed[0])
+        self.assertEqual(item.kind.value, "repin")
+        self.assertEqual(item.stage, Stage.RETIRED)
+        self.assertEqual(item.spec["updates"]["verdict"]["code"], "needs_agent")
+        self.assertEqual(result.retired, (item.id,))
 
 
 class SweepTests(unittest.TestCase):

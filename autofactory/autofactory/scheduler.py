@@ -3699,6 +3699,7 @@ class FactoryScheduler:
         self._last_intake = report.to_dict()
         detail = (
             f"promoted {len(report.promoted)}, "
+            f"retired {len(report.retired)}, "
             f"refused {sum(report.counts.values())}, "
             f"screened out {len(report.screened_out)}"
         )

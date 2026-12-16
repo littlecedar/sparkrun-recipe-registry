@@ -79,7 +79,9 @@ class IngestTests(unittest.TestCase):
             },
         }
         if preparation:
+            # The real ingest writes this card with no resolved diff at all.
             spec["repin"] = {"preparation": preparation}
+            spec["updates"]["deterministic"].pop("proposed_change", None)
         item = self.db.create_item(
             item_id=item_id,
             kind=ItemKind.REPIN,
@@ -239,11 +241,18 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(report["promoted"], [])
         self.assertTrue(self._refusal("item-nodes", "nodes_unavailable"))
 
-    def test_a_card_without_a_resolved_pin_says_it_needs_an_agent(self) -> None:
+    def test_a_pinless_legacy_card_is_refused_with_needs_agent(self) -> None:
+        # The ingest no longer creates such a card (it retires the finding), so a
+        # live one is legacy work: it keeps its code on the card, never deleted.
         self._card("item-agent", preparation="agent_resolves_pin")
         report = self._promote()
         self.assertEqual(report["promoted"], [])
-        self.assertTrue(self._refusal("item-agent", "needs_agent"))
+        self.assertEqual(report["refused"], [{"item_id": "item-agent", "code": "needs_agent"}])
+        item = self.db.get_item("item-agent")
+        self.assertEqual(item.stage, Stage.INTAKE_REPIN)
+        refusal = item.spec["repin"]["refusal"]
+        self.assertEqual(refusal["code"], "needs_agent")
+        self.assertIn("no resolved old -> new pin", refusal["detail"])
 
     def test_a_missing_recipe_refuses(self) -> None:
         self._card("item-gone", recipe="recipes/qwen4/gone.yaml")
@@ -251,7 +260,7 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(report["promoted"], [])
         self.assertTrue(self._refusal("item-gone", "recipe_missing"))
 
-    def test_a_recipe_that_fails_validation_is_not_promoted_and_says_why(self) -> None:
+    def test_a_recipe_that_fails_validation_is_recorded_with_its_location(self) -> None:
         self._card("item-invalid")
         finding = SimpleNamespace(
             severity="error",
@@ -273,6 +282,20 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(refusal["error_code"], "british-spelling")
         self.assertEqual(refusal["path"], "recipes/qwen4/a.yaml")
         self.assertEqual(refusal["line"], 24)
+
+    def test_an_unavailable_validator_keeps_waiting(self) -> None:
+        self._card("item-no-validator")
+
+        def broken(rel):
+            raise RuntimeError("sparkrun is not installed")
+
+        report = self._promote(validator=broken)
+        self.assertEqual(
+            report["refused"],
+            [{"item_id": "item-no-validator", "code": "validation_failed",
+              "error_code": "validate-unavailable"}],
+        )
+        self.assertEqual(self.db.get_item("item-no-validator").stage, Stage.INTAKE_REPIN)
 
     def test_a_valid_recipe_is_promoted_through_the_same_screen(self) -> None:
         self._card("item-valid")
@@ -709,8 +732,11 @@ class ReconcileTests(unittest.TestCase):
         self._td.cleanup()
 
     def _card(self, item_id: str = "item-reconcile", *, stage: Stage = Stage.INTAKE_REPIN,
-              status: ItemStatus = ItemStatus.QUEUED, trigger: dict | None = None):
+              status: ItemStatus = ItemStatus.QUEUED, trigger: dict | None = None,
+              pin: bool = True):
         spec: dict = {"repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A}}}
+        if not pin:
+            spec["repin"].pop("pin")
         if trigger:
             spec["repin"]["trigger"] = trigger
         return self.db.create_item(
@@ -816,6 +842,19 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(report["dispositions"][0]["disposition"], "incomplete")
         item = self.db.get_item(landed.landed[0])
         self.assertEqual(item.stage, Stage.INTAKE_REPIN)
+
+    def test_reconcile_reports_a_card_with_no_resolved_pin_without_deleting_it(self) -> None:
+        self._card("item-pinless", pin=False, trigger={
+            "kind": "improvement", "ref": "receipt-baseline",
+            "reason": "the paired cell is expected to clear the threshold",
+        })
+        report = reconcile_untriaged(self.db, apply=True, now=NOW)
+        self.assertEqual(
+            [row["disposition"] for row in report["dispositions"]], ["needs_pin"]
+        )
+        item = self.db.get_item("item-pinless")
+        self.assertEqual(item.stage, Stage.INTAKE_REPIN)
+        self.assertNotIn("outcome", item.spec["repin"])
 
     def test_reconcile_is_idempotent(self) -> None:
         self._card()

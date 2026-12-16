@@ -451,8 +451,8 @@ which the inbox card shows as the reason it is still pending. A
 cross-window comparison is never accepted as a baseline.
 
 All four pieces are produced unattended. The census writes the resolved diff onto the card at
-creation (`pipeline/updates.py`), or records `spec.repin.preparation = "agent_resolves_pin"` when
-the finding has no resolved old → new value. Before promoting, the ingest pass runs
+creation (`pipeline/updates.py`); a finding with no resolved old → new value lands retired at
+ingest (`needs_agent`) instead of queued, so no card waits for a turn that does not exist. Before promoting, the ingest pass runs
 `workspace.run_recipe_validate` — `sparkrun recipe validate --json` plus the tracked-text guards —
 and refuses a card whose tracked recipe already fails it (`spec.repin.refusal = validation_failed`
 with the error code, path and line), so the cap is spent on cards that can ship. The scheduler's
@@ -745,15 +745,20 @@ imports `refresh-sweep.py` in-process and reports checks A–G with a `coverage`
 exit 2 (a check could not run) fails the task with `phase: deterministic` and no agent turn,
 while exit 1 (findings) proceeds, so a partial census is never claimed as clean and a dirty
 one is not a failure. Findings are deduped by `sha1(check_class|recipe_path|observed_identity)`
-and landed as `stage=discovery, status=queued, source=maintenance` cards carrying
-`spec.updates` (key, update kind, severity, recommendation/decline reason, evidence, proposed
-change, expected delta, run id, the deterministic finding). Landing skips a key an open item
-already carries, an arm whose filename is in `attic/`, a recipe that already carries the
-observed pin (a peer repin between report and landing) and a quant child the tree or an item
-already tracks. The top fifteen findings go to one `updates` stage turn ($0.50/600 s,
+and landed as `source=maintenance` cards carrying `spec.updates` (key, update kind, severity,
+recommendation/decline reason, evidence, proposed change, expected delta, run id, the
+deterministic finding). Only a finding a lane consumes lands queued: a triggered pin with a
+resolved old -> new diff lands at `stage=intake_repin`, where the re-pin pass promotes it.
+Every other finding lands already `stage=retired, status=retired` with
+`spec.updates.verdict = {code, reason, at, by}` (`no_lane` for a quant, lint or route
+finding; `needs_agent` for a pin with no resolved diff, since no dispatcher resolves one),
+and its key stays closed for dedupe so the next census never re-cards it. Landing skips a
+key an open item or a retired-at-ingest card already carries, an arm whose filename is in
+`attic/`, a recipe that already carries the observed pin (a peer repin between report and
+landing) and a quant child the tree or an item already tracks. The top fifteen findings go to one `updates` stage turn ($0.50/600 s,
 `read` + `web_search`, at most ten nominated fetches); a failed turn lands every finding
 unreviewed with the error on the task row, never dropped. `last_detail` carries `findings`,
-`landed`, `skipped`, `suppressed`, `unreviewed` and the agent cost.
+`landed`, `retired`, `skipped`, `suppressed`, `unreviewed` and the agent cost.
 
 #### Spend budget (`spend.py`)
 

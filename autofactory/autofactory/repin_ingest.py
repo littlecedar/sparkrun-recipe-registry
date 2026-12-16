@@ -24,12 +24,17 @@ card, and it needs no artifact the census has not already produced. Everything
 after it is ordinary dispatch.
 
 A card the factory cannot execute is refused here, on the card, with a stable
-code — never silently skipped and never parked at the ship gate later:
+code — never silently skipped and never parked at the ship gate later. The
+updates ingest never creates a card without a resolved pin (it retires such a
+finding at ingest), so `needs_agent` on a live card is legacy work the operator
+resolves; every refusal is recorded on the card each pass until it clears:
 
-- `needs_agent` — the finding carries no resolved old → new pin
-  (``spec.repin.preparation``), so a turn must resolve it first;
+- `needs_agent` — no resolved old → new pin, and no dispatcher resolves one;
+- `validation_failed` — the tracked file fails the Pre-Production screen now
+  (``error_code``, ``path`` and ``line`` on the card; `validate-unavailable` means
+  the validator itself could not run);
 - `duplicate_pin` — another open item already covers this pin;
-- `recipe_missing` — the recipe the card names is no longer in the tree;
+- `recipe_missing` — the recipe the card names is not in the tree (yet);
 - `budget_exceeded` — the card's own allowance is already spent;
 - `budget_exhausted` — the operator spend budget's remaining money cannot cover
   the item's expected cost (or no total is set, so remaining is unknown); the
@@ -38,11 +43,7 @@ code — never silently skipped and never parked at the ship gate later:
 - `cap_in_flight` — too many re-pin items are already being processed;
 - `retest_budget_spent` — the card already dispatched its own Performance
   Assessment, so ``levels.retest.per_item`` allows no second boot of this pin
-  (``0`` refuses every pin boot);
-- `validation_failed` — the tracked recipe fails the Pre-Production screen now
-  (``sparkrun recipe validate`` plus the tracked-text guards); the refusal carries
-  ``error_code``, ``path`` and ``line`` so the queue says what to fix instead of
-  spending the daily cap on a card that cannot ship.
+  (``0`` refuses every pin boot; raising the ceiling clears it).
 """
 
 from __future__ import annotations
@@ -445,6 +446,9 @@ def promote_repin_discovery(
         block = _repin_spec(item)
         pin = repin.pin_of(item)
         if block.get("preparation") or pin is None:
+            # New cards are never born without a pin (the ingest retires those);
+            # a legacy card is real work the operator resolves, so it waits here
+            # with the code recorded instead of being deleted.
             _record_refusal(
                 db,
                 item,
@@ -713,6 +717,13 @@ def reconcile_untriaged(
                 updated["repin"] = block
                 db.update_item(item.id, expected_version=current.version,
                                spec=updated, actor=actor)
+
+        if repin.pin_of(item) is None:
+            # A legacy card with no resolved pin is real work for an operator
+            # turn; the ingest no longer creates one, so it is reported, not deleted.
+            disposition(item, "needs_pin", code="needs_agent",
+                        detail="no resolved old -> new pin")
+            continue
 
         block = {**repin.evidence(db, item),
                  **({"trigger": trigger} if trigger else {})}
