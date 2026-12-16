@@ -1081,6 +1081,15 @@ curl -s -XPOST localhost:8000/generate -H 'content-type: application/json' -d '{
   "refs": ["ref1.png", "ref2.png"], "seed": 0 }'
 ```
 
+## Unlimited-SVG arms
+
+`unlimited-svg-3.3b-nvfp4-image-to-svg-vllm` is the compressed-tensors NVFP4/FP8 quantisation
+(`zaltahir/Unlimited-SVG-NVFP4`, 3.01 GB on disk, MIT) served on vLLM 0.33.0 with the Marlin
+MoE/linear and FLASHINFER attention backends. The shipped `unlimited-svg-3.3b-bf16-image-to-svg-vllm`
+(`baidu/Unlimited-SVG`, 6.67 GB, MIT) remains as the **explicit BF16 quality-control control** beside
+the NVFP4 arm, per the lane rule that a BF16 checkpoint ships only as a quality control beside a 4-bit
+arm.
+
 ## Mods
 
 All lane-local; each is referenced **unscoped** as `mods/<name>`, which sparkrun resolves adjacent

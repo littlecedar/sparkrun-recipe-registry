@@ -223,6 +223,7 @@ Generation and tooling arms, not chat: the rate column is each arm's own task ra
 | idol-1.8b-bf16-3dgs-script                    | 🐢📜1    | —                                    | 3.08GB |    — | GET /health     |  1 | [Model][speridlabs/idol]               |
 | viggle-remake-h3-lora-v2v-comfyui-script      | 🎥📜1  | —                                    | 46.2GB |    — |   POST /generate |  1 | [Model][Viggle/Viggle-Remake]          |
 | unlimited-svg-3.3b-bf16-image-to-svg-vllm | 👀📸🐢1 | 18.54 s/img → SVG (0.0539 img/s) | — | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/baidu/Unlimited-SVG) |
+| unlimited-svg-3.3b-nvfp4-image-to-svg-vllm | 👀📸🐢1 | — | — | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/zaltahir/Unlimited-SVG-NVFP4) |
 | paddleocr-vl-1.8-0.9b-bf16-ocr-vllm | 👀🤏1 | 5.29 OCR req/s (0.19 s; 1-task probe) | ~1.8GB | — | /v1/chat/completions | 1 | [Model][PaddlePaddle/PaddleOCR-VL-1.8] |
 
 * _`*` Mem% is peak reserved or engine-reported memory, not a configured util._
