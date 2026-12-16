@@ -441,7 +441,8 @@ def apply_recipe_env(env: dict[str, str]) -> None:
         # the attention write; row-sharded prefill has neither.
         env["DSV41_PREFILL_SP"] = "0"
         env["DSV41_PREFILL_SP_FP8"] = "0"
-        env["DSV41_PREFILL_SP_DEBUG"] = "0"
+        # sitecustomize treats any non-empty PREFILL_SP_DEBUG (even "0") as on.
+        env["DSV41_PREFILL_SP_DEBUG"] = ""
     # The KV pool pin is PER-MODE (owner 2026-10-24, closing QUESTIONS.md #21:
     # "Any pins should be accurate, even if a wrong pin would be harmless").
     #   FAST_LOAD=0: the stock loader profiles 6,999,040 full tokens at 0.78
