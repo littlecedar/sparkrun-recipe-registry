@@ -827,6 +827,8 @@ class DailyReportTests(DailyFixture):
             response = api.handle("GET", "/api/report/daily")
         self.assertEqual(response.status, 200)
         self.assertEqual(response.body["date"], "2026-12-07")
+        encoded = json.loads(response.encode())
+        self.assertEqual(list(encoded.keys())[0], "mission")
 
     def test_today_is_in_progress(self) -> None:
         report = self._report(now=datetime(2026, 12, 7, 18, tzinfo=timezone.utc))

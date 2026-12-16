@@ -2,10 +2,11 @@
 
 The census is deterministic (``tools/recipe-updates.py``): it measures pins, quant
 children, upstream ids, recipe lint and receipt ages. The agent turn only ranks the
-top findings and may decline one with a reason. A triggered pin lands a queued re-pin
-card at ``intake_repin``; a maintenance-source finding (quant, lint, route) is kept
-work and lands queued at ``support/backlog`` (``spec.updates.routed``), where the
-support dispatcher works it. A pin finding with no resolved old -> new diff has no
+top findings and may decline one with a reason. A triggered pin on a recipe YAML lands
+a queued re-pin card at ``intake_repin``; a maintenance-source finding (quant, lint,
+route, or a pin whose target is a mod script or other non-recipe file) is kept work
+and lands queued at ``support/backlog`` (``spec.updates.routed``), where the support
+dispatcher works it. A pin finding with no resolved old -> new diff has no
 dispatcher to resolve it, so it lands already retired with ``spec.updates.verdict``
 (``needs_agent``) and its key closed for dedupe. Nothing here edits a recipe or boots
 a node.
@@ -352,8 +353,22 @@ def land_findings(
             spec_repin["trigger"] = trigger
             if pin is None:
                 verdict = {"code": "needs_agent", "reason": NO_PIN_AT_INGEST}
+            elif not repin.is_recipe_path(str(finding["recipe_path"])):
+                # A mod script or other non-recipe target maintains a shipped
+                # card's health but the re-pin lane can only validate recipes.
+                routed_to = {
+                    "to_track": Track.SUPPORT.value,
+                    "to_stage": Stage.BACKLOG.value,
+                    "reason": (
+                        f"{update_kind}: the finding targets {finding['recipe_path']}, "
+                        "not a recipe YAML the re-pin lane can validate; kept as support "
+                        "backlog work"
+                    ),
+                }
             track, stage = holding_route_for(kind, ItemSource.MAINTENANCE)
             status = ItemStatus.QUEUED
+            if routed_to is not None:
+                track, stage = Track.SUPPORT, Stage.BACKLOG
         else:
             # A maintenance-source finding maintains a shipped card's health: it
             # is kept work for the support backlog, never retired at ingest.

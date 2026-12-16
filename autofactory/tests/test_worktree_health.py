@@ -57,11 +57,13 @@ class WorktreeStatusTests(unittest.TestCase):
 
     def test_dirty_repo_reports_paths_and_banner(self) -> None:
         self._init_repo()
-        (self.root / "half-landed.py").write_text("print(1)\n", encoding="utf-8")
+        (self.root / "tracked.txt").write_text("edited\n", encoding="utf-8")
         wt = health.worktree_status(self.root)
         self.assertEqual(wt["state"], "dirty")
         self.assertEqual(wt["count"], 1)
-        self.assertIn("half-landed.py", wt["paths"])
+        self.assertIn("tracked.txt", wt["paths"])
+        self.assertTrue(wt["tracked_dirty"])
+        self.assertEqual(wt["tracked_count"], 1)
 
         db = FactoryDB(":memory:")
         db.initialize()
@@ -69,10 +71,10 @@ class WorktreeStatusTests(unittest.TestCase):
             api = FactoryAPI(db, repo_dir=self.root)
             snap = api.get_health()
             self.assertEqual(snap["worktree"]["state"], "dirty")
-            self.assertIn("uncommitted", snap["banner"])
+            self.assertIn("tracked uncommitted", snap["banner"])
             status = api.handle("GET", "/api/status").body
             self.assertEqual(status["worktree"]["state"], "dirty")
-            self.assertIn("uncommitted", status["health"]["banner"])
+            self.assertIn("tracked uncommitted", status["health"]["banner"])
         finally:
             db.close()
 
@@ -86,6 +88,16 @@ class WorktreeStatusTests(unittest.TestCase):
         self.assertEqual(wt["tracked_count"], 0)
         self.assertEqual(wt["untracked_count"], 1)
         self.assertIn("scratch/note.txt", wt["untracked_paths"])
+        db = FactoryDB(":memory:")
+        db.initialize()
+        try:
+            snap = FactoryAPI(db, repo_dir=self.root).get_health()
+            self.assertEqual(snap["worktree"]["state"], "dirty")
+            self.assertFalse(snap["worktree"]["tracked_dirty"])
+            self.assertNotIn("uncommitted", snap["banner"])
+            self.assertNotIn("half-landed", snap["banner"])
+        finally:
+            db.close()
         (self.root / "tracked.txt").write_text("edited\n", encoding="utf-8")
         wt = health.worktree_status(self.root)
         self.assertTrue(wt["tracked_dirty"])

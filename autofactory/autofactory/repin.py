@@ -211,6 +211,11 @@ def pin_of(item: Any) -> dict[str, str] | None:
     return _pin_diff(spec)
 
 
+def is_recipe_path(recipe_path: Any) -> bool:
+    """True when a re-pin target is a recipe YAML the lane can validate and boot."""
+    return Path(str(recipe_path or "").strip()).suffix.lower() in {".yaml", ".yml"}
+
+
 def pin_key(pin: Mapping[str, Any] | None) -> tuple[str, str, str] | None:
     """A pin's identity: every field, so two cards group only on an identical move."""
     if not isinstance(pin, Mapping):

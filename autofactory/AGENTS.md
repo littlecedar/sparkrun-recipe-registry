@@ -131,7 +131,10 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `sparkrun recipe validate` plus tracked-text screen Pre-Production runs; the refusal records the
   error code, path and line). A pinned recipe that fails validation in Pre-Production is terminal:
   the card records `spec.repin.validation_failure` and goes to troubleshooting, because re-running
-  the same turn does not fix what the file already says.
+  the same turn does not fix what the file already says. A pin finding whose target is not a
+  recipe YAML (a mod script or other non-recipe file) cannot be screened by the re-pin lane: the
+  updates ingest routes it to `support/backlog` as kept work, and reconcile routes any legacy
+  card with a non-recipe target there once with code `not_a_recipe`.
   Pre-Production stages the card's pin as a workspace-only `recipes/<lane>/zz-<stem>-retest.yaml`
   probe beside the shipped file (`repin.retest_probe`, event `preprod.retest_probe_staged`) and
   records `spec.retest = {original, probe, pin}`; the authoring turn, the pin check, the ABBA pair
@@ -994,9 +997,10 @@ git switch --detach autofactory-stdlib-f0 && systemctl --user restart autofactor
 The daemon runs from the shared worktree, so a restart (including a machine reboot) loads whatever
 is on disk: before deploying, `HEAD` must equal the landed commit and `git status --porcelain` must be
 empty for daemon-relevant paths. `GET /api/status`, `GET /api/health`, and `autofactory health` carry a
-`worktree` block (path, short HEAD, dirty count, first 10 paths), and the health banner warns
-`running from a worktree with N uncommitted file(s)` when that contract is violated. The warning never
-refuses startup and never pauses the scheduler.
+`worktree` block (path, short HEAD, dirty/tracked/untracked counts, first 10 paths), and the health
+banner warns `running from a worktree with N tracked uncommitted file(s)` when tracked files are
+modified; untracked files alone are reported in the block, never flagged as unhealthy. The warning
+never refuses startup and never pauses the scheduler.
 
 There is no build, lint, format, or npm step; `gate.yml`'s autofactory job (with the `web` extra,
 Django checks, and the stdlib fallback) is the CI gate.

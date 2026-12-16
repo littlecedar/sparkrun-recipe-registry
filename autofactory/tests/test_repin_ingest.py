@@ -540,6 +540,28 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(item.spec["repin"]["trigger"]["kind"], "repair")
         self.assertEqual(item.spec["repin"]["promoted_by"], "repin-ingest")
 
+    def test_a_mod_script_pin_finding_routes_to_support_backlog(self) -> None:
+        finding = {
+            "key": "k-mod",
+            "finding_id": "k-mod",
+            "check": "B",
+            "check_class": "B:model-unresolvable",
+            "recipe_path": "recipes/media/mods/ltx-25-launcher/run.sh",
+            "update_kind": "pin",
+            "severity": "normal",
+            "evidence": {"pinned": OLD_REF, "observed": NEW_A, "as_of": "2026-12-09T00:00:00Z"},
+            "proposed_change": {"field": "MODEL_REVISION", "from": OLD_REF, "to": NEW_A},
+            "reason": "the pinned ref no longer resolves",
+        }
+        landed = land_findings(self.db, [finding], report_run_id="r1", repo_dir=self.repo)
+        self.assertEqual(landed.routed, landed.landed)
+        item = self.db.get_item(landed.landed[0])
+        self.assertEqual((item.track, item.stage), (Track.SUPPORT, Stage.BACKLOG))
+        self.assertIs(item.status, ItemStatus.QUEUED)
+        self.assertIn("not a recipe YAML", item.spec["updates"]["routed"]["reason"])
+        report = self._promote()
+        self.assertEqual(report["promoted"], [])
+
 
 class SchedulerWiringTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -842,6 +864,49 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(report["dispositions"][0]["disposition"], "incomplete")
         item = self.db.get_item(landed.landed[0])
         self.assertEqual(item.stage, Stage.INTAKE_REPIN)
+
+    def test_mod_script_card_with_validation_refusal_routes_to_support_backlog(self) -> None:
+        path = "recipes/media/mods/ltx-25-launcher/run.sh"
+        item = self.db.create_item(
+            item_id="item-mod-repin",
+            kind=ItemKind.REPIN,
+            title="B: mod pin",
+            recipe_path=path,
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_REPIN,
+            status=ItemStatus.QUEUED,
+            source="maintenance",
+            spec={
+                "repin": {
+                    "pin": {"field": "MODEL_REVISION", "from": "a" * 40, "to": "b" * 40},
+                    "trigger": {
+                        "kind": "repair",
+                        "ref": "b47c4706189b",
+                        "reason": "B:model-unresolvable: the pinned ref no longer resolves",
+                    },
+                    "refusal": {
+                        "code": "validation_failed",
+                        "detail": f"validate-empty-output at {path}:0",
+                        "error_code": "validate-empty-output",
+                        "path": path,
+                        "line": 0,
+                    },
+                },
+                "updates": {"deterministic": {"check_class": "B:model-unresolvable"}},
+            },
+        )
+        report = reconcile_untriaged(self.db, apply=True, now=NOW)
+        self.assertEqual(
+            [(row["disposition"], row.get("code")) for row in report["dispositions"]],
+            [("routed", "not_a_recipe")],
+        )
+        routed = self.db.get_item(item.id)
+        self.assertEqual((routed.track, routed.stage), (Track.SUPPORT, Stage.BACKLOG))
+        self.assertIs(routed.status, ItemStatus.QUEUED)
+        self.assertEqual(routed.spec["intake"]["reason"], "not_a_recipe")
+        self.assertIn("not a recipe YAML", routed.spec["intake"]["detail"])
+        second = reconcile_untriaged(self.db, apply=True, now=NOW + 60)
+        self.assertEqual(second["dispositions"], [])
 
     def test_pinless_legacy_card_routes_once_to_support_backlog(self) -> None:
         self._card("item-pinless", pin=False, trigger={

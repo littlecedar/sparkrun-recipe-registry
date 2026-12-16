@@ -190,6 +190,8 @@ class BudgetCapTests(IntakeTestCase):
         self.run_pass(self.policy(per_tick=1, per_day=10))
         waits = {wait.item_id: wait for wait in health.queue_waits(self.db)}
         self.assertEqual(waits[items[1].id].reason, "per_tick")
+        paused = {wait.item_id: wait for wait in health.queue_waits(self.db, paused=True)}
+        self.assertEqual(paused[items[1].id].reason, "per_tick")
 
     def test_identical_refusal_is_not_rewritten(self) -> None:
         items = [self.candidate(f"r{i}", model_repo=f"org/r{i}") for i in range(3)]
