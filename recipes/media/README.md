@@ -6,14 +6,16 @@ directive): Explore keeps the language and agentic arms, and every arm whose pro
 or whose job is to transform text rather than answer — lives here. Everything in this lane is
 1 node, and the CPU serves cost no GPU.
 
-The lane ships **seventeen recipes**: eight measured arms (drama TTS, Kokoro TTS, phonon TTS,
-Qwen-Image on both routes, LTX-2.5, humanizer Q6_K, Kromoss image), five probe/draft arms
+The lane's recipe count is derived by `tools/doc-census.py` rather than restated here; the arms
+group as measured arms (drama TTS, Kokoro TTS, phonon TTS, Qwen-Image on both routes, LTX-2.5,
+humanizer Q6_K, Kromoss image, and the Unlimited-SVG BF16 image-to-SVG control), probe/draft arms
 (`zz-minimax-h3` in its TP=1 and TP=4 shapes, `zz-qwen-image-…-4step`, `zz-pyannote-…`,
-`zz-inworld-voice-isolator-gpu-script`), and four authored-not-booted arms — two eval-only
+`zz-inworld-voice-isolator-gpu-script`), and authored-not-booted arms — eval-only
 (`idol-1.8b-bf16-3dgs-script`, image to 3D Gaussian splats, 2026-11-08 — see its prerequisites; and
-`viggle-remake-h3-lora-v2v-comfyui-script`, MiniMax-H3 video remake through ComfyUI, 2026-11-16) and
-two license-clean (`moss-image-sft-5b-bf16-diffusers-script`, the vendor MOSS-Image pair's serving
-half, and `audio8-realistic-air-0.6b-bf16-transformers-tts`, a 0.6B DualAR TTS — both 2026-11-22).
+`viggle-remake-h3-lora-v2v-comfyui-script`, MiniMax-H3 video remake through ComfyUI, 2026-11-16),
+license-clean (`moss-image-sft-5b-bf16-diffusers-script`, the vendor MOSS-Image pair's serving
+half, and `audio8-realistic-air-0.6b-bf16-transformers-tts`, a 0.6B DualAR TTS — both 2026-11-22),
+and the Unlimited-SVG NVFP4 sibling (2026-12-16).
 Design and bring-up
 history lives in [`attic/explore/`](../../attic/explore/), written while these arms were in that
 lane; the recipe YAML keeps only the crucial operational notes.
@@ -57,6 +59,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [phonon-31m-tts-cpu](#phonon-31m-tts-cpu)
 - [unlimited-svg-3.3b-mxfp4-image-to-svg-vllm](#unlimited-svg-33b-mxfp4-image-to-svg-vllm)
 - [unlimited-svg-3.3b-bf16-image-to-svg-vllm (BF16 quality control)](#unlimited-svg-33b-bf16-image-to-svg-vllm-bf16-quality-control)
+- [unlimited-svg-3.3b-nvfp4-image-to-svg-vllm](#unlimited-svg-33b-nvfp4-image-to-svg-vllm)
 - [Mods](#mods)
 - [Lane notes](#lane-notes)
 
@@ -1028,6 +1031,30 @@ pool snapshot itself through the mod's real-file copy).
 - **Receipt:** `head:~/benchmarks/tplt4-20261024/phonon-arm/` (`boot*.launch.log`,
   `RENDER-TIMINGS.txt`, `c1-boot5.wav`), stopped by literal task id, 0 containers after.
 
+## [unlimited-svg-3.3b-nvfp4-image-to-svg-vllm](unlimited-svg-3.3b-nvfp4-image-to-svg-vllm.yaml)
+
+`IteraCompute/Unlimited-SVG-NVFP4` (pinned `69fc282d…`) · **MIT, ungated** · **1 node** ·
+**authored 2026-12-16, NOT booted**.
+
+- **Model:** the NVFP4 (`compressed-tensors` W4A16) quantization of `baidu/Unlimited-SVG` at
+  upstream commit `b6398465…` (card `license: mit`, `base_model_relation: quantized`). Quantized
+  FFN and routed-expert matrices cut the checkpoint from 6.21 GiB to 2.94 GiB, while the
+  DeepEncoder (CLIP-L + SAM-ViT-B + projector), self-attention, shared experts, routers and
+  `lm_head` stay native BF16. The measured BF16 arm
+  (`unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml`) stays the quality-control control.
+- **Engine — the card's serve line, lane-capped.** The model card's serve configuration is:
+  `VLLM_USE_V2_MODEL_RUNNER=0 TRITON_ALLOW_NON_CONSTEXPR_GLOBALS=1 vllm serve ... --trust-remote-code
+  --no-enable-prefix-caching --mm-processor-cache-gb 0 --limit-mm-per-prompt '{"image":1}'
+  --max-model-len 32768 --max-num-seqs 1 --gpu-memory-utilization 0.85`, plus the upstream
+  2048×2048 processor settings (`BASE_SIZE = 2048`, `IMAGE_SIZE = 2048`, `CROP_MODE = False` in
+  `vllm/transformers_utils/processors/deepseek_ocr.py`). It names no explicit `--quantization`
+  flags — vLLM auto-detects `compressed-tensors` / `nvfp4-pack-quantized` from `config.json` — so
+  the recipe keeps the pinned vLLM 0.33.0 arm64 digest, reuses the
+  `unlimited-svg-deepseek-ocr-patch` mod, lowers `--gpu-memory-utilization` to the lane's 0.75
+  (≤ 0.78 GB10 cap), and raises `--max-num-seqs` to the C10 floor of 10.
+- **Not measured:** every cell — no boot, no task rate, no SVG artifact. The BF16 receipt
+  (`18.54 s/img`, 0.0539 img/s) belongs to the control arm, not this one.
+
 ## [viggle-remake-h3-lora-v2v-comfyui-script](viggle-remake-h3-lora-v2v-comfyui-script.yaml)
 
 **Authored 2026-11-16, never booted.** Viggle/Viggle-Remake is a character-swap and
@@ -1137,6 +1164,7 @@ to the recipe (`core/mods.py` rule 2):
 | [`pyannote-diarize-server`](mods/pyannote-diarize-server) | the pyannote diarization recipe |
 | [`voice-isolator-server`](mods/voice-isolator-server) | the `zz-inworld-voice-isolator-gpu-script` arm (SDK venv + the tracked fixture) |
 | [`vllm-omni-metrics-bridge`](mods/vllm-omni-metrics-bridge) | the Qwen-Image vLLM-OMNI recipe (the wrapper its `command:` runs through) |
+| [`unlimited-svg-deepseek-ocr-patch`](mods/unlimited-svg-deepseek-ocr-patch) | the Unlimited-SVG BF16 and NVFP4 recipes (rewrites vLLM's DeepSeek-OCR image processor to one 2048×2048 global view before launch) |
 
 ## Lane notes
 
