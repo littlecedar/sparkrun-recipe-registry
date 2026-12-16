@@ -17893,3 +17893,19 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
 - **Gates.** `uv run python -B -m unittest discover -s tests` — 2108 tests OK (6 skipped); plain
   validate on moved/shipped recipes; `tools/recipe-conservation.py --base origin/main` ok;
   `tools/doc-census.py --check`; `tools/recipe-census.py --check`; `tools/push-gate.py` exits 0.
+
+## 2026-12-16 — Storage pool under target; DeepSeek-V4.1-Flash-1214 NVFP4 admission fits
+
+- **Triage.** Delegated `failure_triage` for the pre-production pool-cap refusal on
+  `LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4@9f00b9b97b1f611a0024882cdcc941186a6a00e6`
+  (428,966,398,040 bytes requested; that refusal measured 19,624,604,205,056 bytes used against
+  the 19,000,000,000,000-byte target).
+- **Current state.** `GET /api/storage` measured 14,789,240,684,544 bytes used, `pool_status: ok`,
+  `sentinel: null`, `over_cap_finding: null`; the `storage:pool-over-cap` finding is closed.
+- **Admission headroom.** Adding 428,966,398,040 bytes would put the pool at 15,218,207,082,584
+  bytes, 3,781,792,917,416 bytes under the 19,000,000,000,000-byte target. No deletions or
+  free-ledger rows were needed by this item, and no live, gated, grace-window, or operator-held
+  arm or shipped-recipe model was touched.
+- **Open warn.** `storage:admit:LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4` remains open from the
+  earlier refusal; it closes only on a successful `storage.admit()` call, so no manual
+  reservation was made for the retired source item.
