@@ -225,8 +225,8 @@ def push_findings(build_text, engine_text):
     build = build_text
     text = engine_text
     findings = []
-    if "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-$SHORT" not in build:
-        findings.append("build job does not tag ghcr.io/littlecedar/dgx-spark-llama-cpp")
+    if 'IMAGE="ghcr.io/littlecedar/littlecedar-llamacpp:upstream-$SHORT-$BUILD_DATE"' not in build:
+        findings.append("build job does not tag ghcr.io/littlecedar/littlecedar-llamacpp")
     if not re.search(r"(?m)^  packages: write", text[text.index("\npermissions:"):text.index("jobs:")]):
         findings.append("no workflow-level `packages: write`")
     if 'docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin' not in build:
@@ -909,7 +909,7 @@ class LlamaCppEngine(unittest.TestCase):
                          "a fork leg's ref must equal its Dockerfile ARG LLAMA_REF default")
         self.assertEqual(
             set(re.findall(r"ghcr\.io/[a-z0-9./-]+", self.build)),
-            {"ghcr.io/littlecedar/dgx-spark-llama-cpp"},
+            {"ghcr.io/littlecedar/littlecedar-llamacpp"},
             "every tag must land in the one already-public package",
         )
 
@@ -1134,8 +1134,8 @@ class NegativeControls(unittest.TestCase):
         text = _text(LLAMA)
         build = _text(BUILD)
         self.assertEqual(push_findings(build, text), [])
-        broken_build = (build.replace('IMAGE="ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-$SHORT"',
-                                      'IMAGE="littlecedar/dgx-spark-llama-cpp:upstream-$SHORT"')
+        broken_build = (build.replace('IMAGE="ghcr.io/littlecedar/littlecedar-llamacpp:upstream-$SHORT-$BUILD_DATE"',
+                                      'IMAGE="littlecedar/dgx-spark-llama-cpp:upstream-$SHORT-$BUILD_DATE"')
                              .replace('echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR"',
                                       'echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME"')
                              .replace("GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",

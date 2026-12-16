@@ -25,9 +25,9 @@ from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
 from autofactory.repin_ingest import promote_repin_discovery
 from autofactory.spend import SpendBudgetStore
 
-OLD_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "54" * 32
-NEW_A = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "e1" * 32
-NEW_B = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "e2" * 32
+OLD_REF = "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40@sha256:" + "54" * 32
+NEW_A = "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40@sha256:" + "e1" * 32
+NEW_B = "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40@sha256:" + "e2" * 32
 NOW = 1_797_000_000.0
 # A configured operator budget with ample room: promotion is budget-driven, so
 # every test that expects a promotion passes one.

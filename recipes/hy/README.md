@@ -164,11 +164,16 @@ keeps a thinking arm from spending the budget inside the think block; the watchd
 ## [zz-llamacpp-cuda135-engine-bump](zz-llamacpp-cuda135-engine-bump.yaml)
 
 **Probe, not shippable — the llama.cpp engine-bump boot vehicle.** Same model, revision, defaults and
-command as the shipped `hy-mt3-30b-a3b-q4km-llamacpp` arm; only `container:` moves, to the 2026-12-08
-CUDA 13.5.0 rebuild of `upstream-b80ec40` (the shipped arm carries the same digest). One chat
-completion decides the image.
+command as the shipped `hy-mt3-30b-a3b-q4km-llamacpp` arm; only `container:` moves, to the
+`upstream-b80ec40-20261210` build (2026-12-08 CUDA 13.5.0 rebuild; the shipped arm carries the
+`upstream-b80ec40-20261208` digest). One chat completion decides the image.
 
-**llama.cpp CUDA 13.5 engine digest re-resolution (2026-12-12).** `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40` re-resolved `sha256:54a20333…` → `sha256:c6eddf71…` with the same tag, upstream build and model revision (`36707287…`), so this is an engine digest re-pin, not a new arm. The `zz-llamacpp-cuda135-engine-bump` recipe is the standing boot vehicle and mirrors the shipped `hy-mt3-30b-a3b-q4km-llamacpp` arm's launch shape; the hy-mt3 row's cells are unchanged. ABBA pair on one node (a1/b1/b2/a2, two legs per side; 2 requests at c1 and 8 at c4, decision-lane d1-Omni-2B instrument): the candidate measured **C1 39.13 / C4 50.93 req/s** against the baseline's **36.71 / 51.55** — C1 **+6.6%** (outside the 5% band, favorable), C4 **−1.2%** (inside), per-cell accuracy **1.0** with 0 failed requests, both boots healthy and `oom_verdict: clean`, candidate TTR **13.3 s** (baseline TTR not captured). A separate candidate leg on another node read 43.72 / 52.51 req/s, consistent in direction but not part of the pair. No eval quality axes apply on this instrument. Receipts `rcpt-dce570310900` (baseline), `rcpt-ebb6af895eed` (paired candidate), `rcpt-7c4c4ce828bc` (second-node leg).
+**llama.cpp CUDA 13.5 engine digest re-resolution (2026-12-12).** Before consolidation, the
+`upstream-b80ec40` tag re-resolved `sha256:54a20333…` →
+`sha256:c6eddf71…` with the same upstream build and model revision (`36707287…`), so this is an
+engine digest re-pin, not a new arm. The two builds now live in
+`ghcr.io/littlecedar/littlecedar-llamacpp` as `upstream-b80ec40-20261208` (`54a20333…`) and
+`upstream-b80ec40-20261210` (`c6eddf71…`). The `zz-llamacpp-cuda135-engine-bump` recipe is the standing boot vehicle and mirrors the shipped `hy-mt3-30b-a3b-q4km-llamacpp` arm's launch shape; the hy-mt3 row's cells are unchanged. ABBA pair on one node (a1/b1/b2/a2, two legs per side; 2 requests at c1 and 8 at c4, decision-lane d1-Omni-2B instrument): the candidate measured **C1 39.13 / C4 50.93 req/s** against the baseline's **36.71 / 51.55** — C1 **+6.6%** (outside the 5% band, favorable), C4 **−1.2%** (inside), per-cell accuracy **1.0** with 0 failed requests, both boots healthy and `oom_verdict: clean`, candidate TTR **13.3 s** (baseline TTR not captured). A separate candidate leg on another node read 43.72 / 52.51 req/s, consistent in direction but not part of the pair. No eval quality axes apply on this instrument. Receipts `rcpt-dce570310900` (baseline), `rcpt-ebb6af895eed` (paired candidate), `rcpt-7c4c4ce828bc` (second-node leg).
 
 <!-- Links -->
 [tencent/Hy-MT3-30B-A3B-GGUF]: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF

@@ -1084,9 +1084,9 @@ explanation, and the next session re-derives work that is already done. Mitigati
   measured in run 42580641156 — reddens the step with its own message, because presence is not an
   install and a silent skip there would read as a validated tree. The three arm64 image jobs
   (`llamacpp-engine.yml` `build-upstream`/`build-kolibri1`/`build-decision2`, one Dockerfile each
-  — stock upstream plus the kolibri1 and decision2 forks — pushed as `upstream-<short>`,
-  `kolibri1-0.4.0-68fa28b-cu135` and `decision2-3c64a58-cu135` tags inside the one already-public
-  `ghcr.io/littlecedar/dgx-spark-llama-cpp` package, on the run's own `GITHUB_TOKEN` with
+  — stock upstream plus the kolibri1 and decision2 forks — pushed as `upstream-<short>-<YYYYMMDD>`,
+  `kolibri1-0.4.0-68fa28b-cu135` and `decision2-3c64a58-cu135` tags inside the one
+  `ghcr.io/littlecedar/littlecedar-llamacpp` package, on the run's own `GITHUB_TOKEN` with
   `packages: write`, so no registry secret is stored on the repository) stay on GitHub's hosted arm64 runner,
   `ubuntu-24.04-arm` — the one documented exception — and run on a push to an `autofactory/**`
   branch and on `workflow_dispatch`.

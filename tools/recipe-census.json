@@ -1912,7 +1912,7 @@
  "recipes": [
   {
    "base_model": "Qwen/Qwen3.5-4B",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
    "family": "qwen3.5-3d-coder-qwen3.5-3d-coder-k-m.gguf",
@@ -2013,7 +2013,7 @@
   },
   {
    "base_model": "",
-   "container": "littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
    "draft_model": "",
    "eval_only": false,
    "family": "orcacyber-nano-1.0-mix-13g",
@@ -2041,7 +2041,7 @@
   },
   {
    "base_model": "",
-   "container": "littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
    "draft_model": "",
    "eval_only": false,
    "family": "orcacyber-nano-1.0-mix-15.7g",
@@ -2069,7 +2069,7 @@
   },
   {
    "base_model": "",
-   "container": "littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
    "draft_model": "",
    "eval_only": false,
    "family": "orcacyber-nano-1.0-mix-15.7g",
@@ -2268,7 +2268,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-3c64a58-cu135@sha256:495eac68096d8004f76bdfb1dadf446d9f2a01eff76505ab6e2a7488bdeceedc",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:decision2-3c64a58-cu135@sha256:495eac68096d8004f76bdfb1dadf446d9f2a01eff76505ab6e2a7488bdeceedc",
    "draft_model": "",
    "eval_only": false,
    "family": "decision-2.0-sol-0",
@@ -2381,7 +2381,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash-gsq-rco-coder-iq2-xxs",
@@ -2635,7 +2635,7 @@
   },
   {
    "base_model": "https://huggingface.co/RecursiveSI/flint",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
    "draft_model": "",
    "eval_only": false,
    "family": "flint-ud-q3-k-xl",
@@ -2696,7 +2696,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:72ff107bbf6315494d20b012eec082dec4bfd42639e033d8f2b149f5b9130213",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:kolibri1-0.4.0-68fa28b-cu135@sha256:72ff107bbf6315494d20b012eec082dec4bfd42639e033d8f2b149f5b9130213",
    "draft_model": "",
    "eval_only": false,
    "family": "kolibri-1-apex-apex-2.4bpw",
@@ -2807,7 +2807,7 @@
   },
   {
    "base_model": "",
-   "container": "littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
    "draft_model": "",
    "eval_only": false,
    "family": "muse-glimmer-kquant-17gb-k-m",
@@ -2946,7 +2946,7 @@
   },
   {
    "base_model": "",
-   "container": "littlecedar/dgx-spark-llama-cpp:upstream-9df0b73-cu130@sha256:31181fd3105001f503136ff6a4cbbf5ac7d3ab53fd0c5d88a723a844826f94a1",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-9df0b73-cu130@sha256:31181fd3105001f503136ff6a4cbbf5ac7d3ab53fd0c5d88a723a844826f94a1",
    "draft_model": "",
    "eval_only": false,
    "family": "ternary-bonsai-2-q2-0",
@@ -3083,7 +3083,7 @@
   },
   {
    "base_model": "",
-   "container": "littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
    "draft_model": "",
    "eval_only": false,
    "family": "mellum2.1-thinking-k-m",
@@ -3417,7 +3417,7 @@
   },
   {
    "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
    "draft_model": "",
    "eval_only": false,
    "family": "hy-mt3-k-m",
@@ -3501,7 +3501,7 @@
   },
   {
    "base_model": "https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
    "family": "hy-mt3-k-m",
@@ -3642,7 +3642,7 @@
   },
   {
    "base_model": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
    "draft_model": "",
    "eval_only": false,
    "family": "inkling-2-mini-pi-adapted-0",
@@ -3750,7 +3750,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
    "family": "d1-0",
@@ -3777,7 +3777,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
    "family": "lfm3-k-m",
@@ -3803,7 +3803,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
    "draft_model": "",
    "eval_only": false,
    "family": "lfm3-omarchy-lora-k-m-omk-k-m",
@@ -3829,7 +3829,7 @@
   },
   {
    "base_model": "https://huggingface.co/LiquidAI/LFM3-Omni-2B",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71",
    "draft_model": "",
    "eval_only": false,
    "family": "d1-omni-0",
@@ -3856,7 +3856,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
    "draft_model": "",
    "eval_only": false,
    "family": "lfm3-base-f16",
@@ -3883,7 +3883,7 @@
   },
   {
    "base_model": "https://huggingface.co/LiquidAI/LFM3-Audio-2B",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
    "draft_model": "",
    "eval_only": false,
    "family": "lfm3-audio-f16",
@@ -3910,7 +3910,7 @@
   },
   {
    "base_model": "https://huggingface.co/LiquidAI/LFM3-Omni-2B",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
    "draft_model": "",
    "eval_only": false,
    "family": "lfm3-omni-k-m",
@@ -3936,7 +3936,7 @@
   },
   {
    "base_model": "https://huggingface.co/LiquidAI/LFM3-VL-2B",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310",
    "draft_model": "",
    "eval_only": false,
    "family": "lfm3-vl-k-m",
@@ -4897,7 +4897,7 @@
   },
   {
    "base_model": "Qwen/Qwen4-35B-A3B",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-1579b02@sha256:ac0e2297ae9b3af9b2e830564f6fda19c03afe32a58f44ebc3eb076bf32452c2",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-1579b02@sha256:ac0e2297ae9b3af9b2e830564f6fda19c03afe32a58f44ebc3eb076bf32452c2",
    "draft_model": "",
    "eval_only": false,
    "family": "qwen4-k-m",
@@ -4925,7 +4925,7 @@
   },
   {
    "base_model": "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF",
-   "container": "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
    "draft_model": "",
    "eval_only": false,
    "family": "qwen3.8-flash-next-abliterated-ud-ud-iq4-xs",

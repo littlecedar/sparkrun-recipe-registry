@@ -5,7 +5,7 @@ runtime: llama-cpp
 # carrying `qwen4_moe` (llama.cpp PR #33626); the lane's older pin (upstream-6023692) has no
 # arch mapping and dies at load. Built and published by the registry's llamacpp-engine
 # workflow (run 48007371328) as tag `<repo>-${LLAMA_REF:0:7}`, pinned here by digest.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-1579b02@sha256:ac0e2297ae9b3af9b2e830564f6fda19c03afe32a58f44ebc3eb076bf32452c2
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-1579b02@sha256:ac0e2297ae9b3af9b2e830564f6fda19c03afe32a58f44ebc3eb076bf32452c2
 mmproj: mmproj-Qwen4-35B-A3B-Q8_0.gguf
 min_nodes: 1
 max_nodes: 1

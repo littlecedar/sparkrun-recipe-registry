@@ -11,7 +11,7 @@ model: LiquidAI/LFM3-Omni-2B-GGUF:Q4_K_M
 model_revision: d508b88f08a5b4286f2d2805a6a8d69a0ff44c72
 runtime: llama-cpp
 max_nodes: 1
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
 mmproj: mmproj-LFM3-Omni-2B-Q8_0.gguf
 description: >-
   LiquidAI/LFM3-Omni-2B — vision and speech in, text (and speech) out, on ONE DGX Spark through

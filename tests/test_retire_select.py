@@ -230,7 +230,7 @@ class FamilyAndImageTests(unittest.TestCase):
         owner = "littlecedar"
         self.assertFalse(retire.is_local_image("lmsysorg/sglang:v1@sha256:aaa", owner))
         self.assertTrue(retire.is_local_image("ghcr.io/littlecedar/dgx-spark-dsv41@sha256:aaa", owner))
-        self.assertTrue(retire.is_local_image("littlecedar/dgx-spark-llama-cpp:tag@sha256:aaa", owner))
+        self.assertTrue(retire.is_local_image("littlecedar/littlecedar-llamacpp:tag@sha256:aaa", owner))
         self.assertTrue(retire.is_local_image("oci-relay/pinned:4856ba8c", owner))
         self.assertFalse(retire.is_local_image("lmsysorg/sglang:v1@sha256:aaa", ""))
 

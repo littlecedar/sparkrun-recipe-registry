@@ -8,7 +8,7 @@ runtime: llama-cpp
 # verified by binary strings (prism.hadamard.axis/block_size/transform/sign_mode...)
 # before the first boot. The card's own sampling policy: thinking defaults ON, allow
 # >= 8,192 output tokens, avoid greedy with thinking on.
-container: littlecedar/dgx-spark-llama-cpp:upstream-9df0b73-cu130@sha256:31181fd3105001f503136ff6a4cbbf5ac7d3ab53fd0c5d88a723a844826f94a1
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-9df0b73-cu130@sha256:31181fd3105001f503136ff6a4cbbf5ac7d3ab53fd0c5d88a723a844826f94a1
 mmproj: Q8_0
 min_nodes: 1
 max_nodes: 1

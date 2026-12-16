@@ -29,8 +29,8 @@ HAVE_DJANGO = importlib.util.find_spec("django") is not None
 DAY = date(2026, 12, 7)
 NOW = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
 DAY_START = "2026-12-07T00:00:00.000000Z"
-OLD_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "54" * 32
-NEW_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "e0" * 32
+OLD_REF = "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40@sha256:" + "54" * 32
+NEW_REF = "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40@sha256:" + "e0" * 32
 
 _SETTINGS_READY = False
 

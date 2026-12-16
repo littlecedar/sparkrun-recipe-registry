@@ -18,11 +18,11 @@ from autofactory.db import FactoryDB
 from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage
 
 OLD_REF = (
-    "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40"
+    "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40"
     "@sha256:" + "54" * 32
 )
 NEW_REF = (
-    "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40"
+    "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40"
     "@sha256:" + "e0" * 32
 )
 NEW_DIGEST = "sha256:" + "e0" * 32

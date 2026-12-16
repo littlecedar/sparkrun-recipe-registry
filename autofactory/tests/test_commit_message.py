@@ -80,7 +80,7 @@ def commit_messages() -> dict[str, str]:
         ),
         "pin": pin_commit(
             recipe_path="recipes/explore/example.yaml",
-            package="ghcr.io/littlecedar/dgx-spark-llama-cpp",
+            package="ghcr.io/littlecedar/littlecedar-llamacpp",
             tag="kolibri1-0.4.0-68fa28b-cu135",
             digest="sha256:" + "a" * 64,
             base="nvidia/cuda:13.5.0-devel-ubuntu24.04",

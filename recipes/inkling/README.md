@@ -105,7 +105,7 @@ bound to either lane pin would be a guess. The arm serves the repo's **merged Q8
 base the adapter was trained on, with no `--lora` flag or PEFT load to get wrong. The merged Q8_0
 carries the base's embedded chat template and the card's default reasoning effort (high).
 
-**Engine pin.** The recipe pins `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333…`,
+**Engine pin.** The recipe pins `ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333…`,
 a CUDA 13.5.0 rebuild carrying llama.cpp `b80ec40d09` (2026-11-29; 234 commits past
 ggml-org/llama.cpp#32704, the `inkling2_loop` re-share of loop slots after the scale pass). Every
 earlier registry llama.cpp build predates the architecture and would die in model load.
