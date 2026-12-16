@@ -8219,6 +8219,81 @@ class DiscoveryTrackPageTests(unittest.TestCase):
         self.assertIn("/board/discovery/", page)
 
 
+def _undeclared_object_assignments(script: str) -> list[str]:
+    """Names a module script assigns an object literal without declaring them.
+
+    A ``<script type="module">`` is strict mode, so such an assignment throws a
+    ReferenceError where it stands. #524 shipped one (``body = {...}`` where
+    ``let payload`` was meant, and the only ``body`` was a ``const`` in a block
+    that had already closed), so select/deselect never posted. This walks the
+    brace structure, so a declaration in a closed sibling block does not count;
+    strings and comments are skipped and a ``.name`` is a property, not a target.
+    """
+    identifier = re.compile(r"[A-Za-z_$][\w$]*")
+    declaration = re.compile(r"\s*([A-Za-z_$][\w$]*)")
+    scopes: list[set[str]] = [set()]
+    undeclared: list[str] = []
+    index = 0
+    previous = ""
+    while index < len(script):
+        char = script[index]
+        if char in "\"'`":
+            index += 1
+            while index < len(script) and script[index] != char:
+                index += 2 if script[index] == "\\" else 1
+            index += 1
+            previous = char
+            continue
+        if script.startswith("//", index):
+            newline = script.find("\n", index)
+            index = len(script) if newline == -1 else newline + 1
+            continue
+        if script.startswith("/*", index):
+            close = script.find("*/", index)
+            index = len(script) if close == -1 else close + 2
+            continue
+        if char == "{":
+            scopes.append(set())
+            index += 1
+            previous = char
+            continue
+        if char == "}":
+            if len(scopes) > 1:
+                scopes.pop()
+            index += 1
+            previous = char
+            continue
+        match = identifier.match(script, index)
+        if match is None:
+            previous = char
+            index += 1
+            continue
+        word = match.group(0)
+        index = match.end()
+        if word in ("let", "const", "var", "function"):
+            declared = declaration.match(script, index)
+            if declared is not None:
+                scopes[-1].add(declared.group(1))
+            previous = word
+            continue
+        rest = index
+        while rest < len(script) and script[rest] in " \t":
+            rest += 1
+        value = rest + 1
+        while value < len(script) and script[value] in " \t":
+            value += 1
+        if (
+            previous != "."
+            and script.startswith("=", rest)
+            and not script.startswith(("==", "=>"), rest)
+            and script.startswith("{", value)
+            and not any(word in scope for scope in scopes)
+        ):
+            undeclared.append(word)
+        previous = word
+    return undeclared
+
+
 def _retirement_document() -> dict:
     """The ranked document ``tools/retire-select.py --json`` would print.
 
@@ -8420,6 +8495,23 @@ class RetirementLanesTests(unittest.TestCase):
             ("arm", "recipes/qwen3/a.yaml", "hold"),
         ):
             self.assertIn("title=", self._button(page, kind, target, action))
+
+    def test_the_select_branch_posts_payload_from_a_declared_name(self) -> None:
+        scripts = re.findall(
+            r'<script type="module">(.*?)</script>', self._page(), re.S
+        )
+        script = next(
+            (block for block in scripts if "data-retirement" in block), ""
+        )
+        self.assertIn("payload = {target_kind: kind, target, selected, note};", script)
+        self.assertEqual(_undeclared_object_assignments(script), [])
+        # The checker is not vacuous: the shipped bug is what it must flag.
+        self.assertEqual(
+            _undeclared_object_assignments(
+                "if (a) { const body = 1; } f(() => { body = {x: 1}; });"
+            ),
+            ["body"],
+        )
 
     def test_hold_and_select_round_trip(self) -> None:
         held = "recipes/qwen3/c.yaml"

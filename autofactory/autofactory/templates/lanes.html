@@ -142,7 +142,7 @@ for (const button of document.querySelectorAll("button[data-retirement]")) {
         if (!note.trim()) return;
       }
       path = "/api/retirement/select";
-      body = {target_kind: kind, target, selected, note};
+      payload = {target_kind: kind, target, selected, note};
     }
     const response = await fetch(path, {
       method: "POST",
