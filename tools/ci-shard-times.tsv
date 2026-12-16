@@ -106,6 +106,7 @@ ms	tests	kind	unit
 64	9	module	tests.test_plugin_manifest
 47	4	module	tests.test_plugin_package
 1242	21	module	tests.test_pooling_bench_framework
+146	4	module	tests.test_pre_commit_hook
 4124	7	module	tests.test_push_gate
 3441	4	module	tests.test_py_runtime_bench
 3924	13	module	tests.test_quality_battery

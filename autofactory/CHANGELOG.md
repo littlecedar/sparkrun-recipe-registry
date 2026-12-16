@@ -9,6 +9,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The shared clone is guarded at the write and reported when the dirt lingers: a tracked
+  `.githooks/pre-commit` refuses a commit whose worktree root is the operator's shared clone
+  (concurrent sessions share that tree and index, so the commit sweeps their staged work),
+  does nothing in a linked worktree, and takes `ALLOW_SHARED_CLONE_COMMIT=1` as the operator's
+  override. The watch pass turns the same `git status` read into `shared_clone_dirty`: one warn
+  naming the count and the first three tracked paths once the dirt has outlived 10 min, the
+  first sighting kept in `<state_dir>/shared-clone-dirty.json`.
 - The resolver pair keeps one persisted conversation instead of one fresh exchange:
   every turn appends a row to `<state>/resolver/<case>/conversation.jsonl` (resolver
   proposal, then reviewer verdict), each turn receives a newest-first projection of

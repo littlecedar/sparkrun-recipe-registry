@@ -1,0 +1,22 @@
+#!/bin/sh
+# A commit in the operator's shared clone sweeps whatever a concurrent session
+# left staged, because every session shares that worktree and index.  Work
+# belongs in a linked worktree instead.  Only that one path refuses; every other
+# checkout, each worktree included, exits 0 without running git status.
+#
+# `CLONE_GUARD_SHARED_ROOT` exists so tests/test_pre_commit_hook.py can simulate
+# the shared path; leave it unset.
+set -u
+
+[ "${ALLOW_SHARED_CLONE_COMMIT:-0}" = 1 ] && exit 0
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+shared=${CLONE_GUARD_SHARED_ROOT:-/home/siv/src/sparkrun-recipe-registry}
+root=$(cd "$root" 2>/dev/null && pwd -P) || exit 0
+[ "$root" = "$(cd "$shared" 2>/dev/null && pwd -P)" ] || exit 0
+
+printf '%s\n' \
+    "pre-commit: refusing to commit in the shared clone $root" \
+    "  rule: concurrent agent sessions share this worktree and index, so your commit sweeps their staged work" \
+    "  fix: do the work in a linked worktree -- python3 tools/agent-worktree.py new <slug>" \
+    "  override: set ALLOW_SHARED_CLONE_COMMIT=1 only if you are the operator committing here deliberately" >&2
+exit 1
