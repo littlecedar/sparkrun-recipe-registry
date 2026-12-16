@@ -1764,8 +1764,8 @@ class PipelineStagesTests(unittest.TestCase):
             )
 
     def test_inclusion_ship_without_approved_gate_records_reclaim(self) -> None:
-        old_pin = "ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-3c64a58-cu135"
-        new_pin = "ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-4d75b69-cu135"
+        old_pin = "ghcr.io/littlecedar/littlecedar-llamacpp:decision2-3c64a58-cu135"
+        new_pin = "ghcr.io/littlecedar/littlecedar-llamacpp:decision2-4d75b69-cu135"
         item = self.db.create_item(
             kind=ItemKind.REPIN,
             title="Repin decision recipe",

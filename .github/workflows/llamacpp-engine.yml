@@ -30,16 +30,14 @@
 #         a runner with under 20 GB free would let `docker build` die mid-link, so one step prunes
 #         toolchains a Docker build cannot use and fails with a clear error instead.
 #
-# push:   GHCR, into the package the twelve shipped upstream arms already pull —
-#         `ghcr.io/littlecedar/dgx-spark-llama-cpp:{upstream-<short>,
+# push:   GHCR, into the consolidated llama.cpp package —
+#         `ghcr.io/littlecedar/littlecedar-llamacpp:{upstream-<short>-<YYYYMMDD>,
 #         kolibri1-0.4.0-68fa28b-cu135, decision2-3c64a58-cu135}`. The login is the run's own
 #         `GITHUB_TOKEN` (workflow-level `packages: write`), so no registry secret is stored on the
-#         repository and nothing has to be rotated by hand. The fork tags stay inside that one
-#         package on purpose: a package the workflow creates starts private and anonymous pulls
-#         403 until someone flips its visibility by hand (GitHub exposes no REST endpoint for it),
-#         which is a boot-time failure, not a publish-time one. A new tag in an already-public
-#         package inherits its visibility, so every tag this job pushes is pullable the moment it
-#         lands.
+#         repository and nothing has to be rotated by hand. The date suffix keeps rebuilds of one
+#         upstream ref under distinct tags. A newly created package starts private and 403s
+#         anonymous pulls until its visibility is flipped by hand (GitHub exposes no REST endpoint
+#         for it), so verify anonymous pullability after the first push.
 name: llamacpp-engine
 
 on:
@@ -116,13 +114,13 @@ jobs:
             .github/scripts/llamacpp-changes.py
           UPSTREAM_PATHS: |
             recipes/explore/Dockerfile.llamacpp-upstream
-          UPSTREAM_TAG: dgx-spark-llama-cpp:upstream
+          UPSTREAM_TAG: littlecedar-llamacpp:upstream
           KOLIBRI1_PATHS: |
             recipes/explore/Dockerfile.kolibri1-llamacpp
-          KOLIBRI1_TAG: dgx-spark-llama-cpp:kolibri1
+          KOLIBRI1_TAG: littlecedar-llamacpp:kolibri1
           DECISION2_PATHS: |
             recipes/decision/Dockerfile.llama-cpp-decision2
-          DECISION2_TAG: dgx-spark-llama-cpp:decision2
+          DECISION2_TAG: littlecedar-llamacpp:decision2
         run: |
           set -e
           if [ "$EVENT" = "workflow_dispatch" ]; then

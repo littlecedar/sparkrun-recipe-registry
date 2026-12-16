@@ -7,7 +7,7 @@ runtime: llama-cpp
 # The 2026-10-25 `d854d98bae` retest engine was a local `.35` build that was never
 # pushed anywhere, so it cannot be pinned: this is the newest stock-upstream ref a
 # node can pull. Engine and cell provenance: recipes/explore/README.md.
-container: littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93
 min_nodes: 1
 max_nodes: 1
 

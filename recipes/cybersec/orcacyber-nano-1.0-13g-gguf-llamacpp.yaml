@@ -4,7 +4,7 @@ model_revision: ca34079a45aac40475cd1b1fcd3e68797f2b094f
 runtime: llama-cpp
 # Same engine floor as the 15.7G arm: `qwen35` with the in-file MTP graph and
 # the `qwen3vl_merger` projector.
-container: littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93
 mmproj: mmproj-OrcaCyber-Nano-1.0-AI-Defense-F16.gguf
 min_nodes: 1
 max_nodes: 1

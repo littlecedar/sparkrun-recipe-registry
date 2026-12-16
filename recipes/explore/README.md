@@ -33,7 +33,7 @@ same family as the lane's Mini arms, so the whole Inkling set now lives together
 and the LingSante-3.1-flash-MXFP4 arm now live in their own lane.
 
 **The LFM3 fleet-smoke recipe moved to [`recipes/liquidai/`](../liquidai/)** on 2026-12-16:
-`zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml` is the `dgx-spark-llama-cpp` rebuild boot vehicle
+`zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml` is the `littlecedar-llamacpp` rebuild boot vehicle
 over the LiquidAI LFM3 family, so its digest re-resolution footnote now lives in the liquidai lane
 README.
 
@@ -208,9 +208,9 @@ measured headroom**.
   2.50 bits/weight (mixed: sliding-window projections Q3_K, experts IQ3_XXS/IQ2_S/IQ2_XXS, the
   sensitive tensors left Q8_0/Q6_K/F32). Public, ungated. `/v1/models` reports `ftype` "Q4_K - Medium"
   — that is the packer's `general.file_type` enum, **not** this pack's quant; do not quote it.
-- **Engine:** fork image `ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:72ff107b…`
-  (2026-12-08 CUDA 13.5.0 rebuild; stock llama.cpp cannot load `kolibri1` at all; the same tag was re-pinned
-  to this digest on 2026-12-11); `ctx_size` 262,144 × `parallel: 10`, `kv_unified`;
+- **Engine:** fork image `ghcr.io/littlecedar/littlecedar-llamacpp:kolibri1-0.4.0-68fa28b-cu135@sha256:72ff107b…`
+  (2026-12-08 CUDA 13.5.0 rebuild; stock llama.cpp cannot load `kolibri1` at all; this digest was
+  re-pinned under the pre-consolidation tag on 2026-12-11); `ctx_size` 262,144 × `parallel: 10`, `kv_unified`;
   served id `Myric/Kolibri-1-APEX-GGUF`. The recipe now ships **ten slots** (the `--kv-unified` pool is the
   same ~5 GiB), while the measurements below are the 2026-10-18 build at `parallel: 4` — 4 slots, so its
   c10 cell is ten streams over four and is slot-limited, not a ten-slot result. mmap stays at the fork's
@@ -608,12 +608,12 @@ length and quantization tried (parent section); its standing use is the retest h
 upstream move.
 
 **Engine pin (re-pinned 2026-11-03).** `container:` is
-`littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8…` — the stock-upstream
+`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8…` — the stock-upstream
 `a37cc4610` build, the engine every 2026-10-22 cell in the parent section ran on, and the one image
 the tree's other stock-upstream arms already share. The pin it replaces,
 `…:upstream-d854d98-cu130`, resolved to no registry at all: unqualified (so Docker Hub) and that tag
 is absent there (5 tags, all `a37cc46`/`9df0b73` — read 2026-11-03) *and* in
-`ghcr.io/littlecedar/dgx-spark-llama-cpp`, whose only tag is `upstream-a37cc46` (`sha256:09f8ec22…`,
+the pre-consolidation GHCR package, whose only tag then was `upstream-a37cc46` (`sha256:09f8ec22…`,
 a build this lane has never booted). The `d854d98bae` build was made locally on `.35` and never
 pushed; it still sits there as a tag-only image (`upstream-d854d98-cu130`, id `47d3efa2b076`, seen
 2026-11-03). Consequences, stated rather than implied: **the 2026-10-26 retest and quantized-head
@@ -624,13 +624,12 @@ unaffected; and moving the pin **drops the prune protection** the old tag gave t
 To pin `d854d98` again, publish it through the existing CI route — no node and no local registry
 credentials needed (Actions → `llamacpp-engine` → Run workflow, `llama_ref`
 `d854d98bae598388ecea1ed84396587e5edc326d`), which builds
-`ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-d854d98` and prints the digest; pin it qualified,
-`ghcr.io/littlecedar/dgx-spark-llama-cpp@sha256:…`. The tag lands in the already-public package, so
-it is anonymously pullable the moment it is pushed and needs no manual visibility flip (a *new*
-package would start private — `AGENTS.md` §"Published artifacts must be public"). The local
-equivalent is the recorded build in `attic/explore/AGENTS.md` §"engine bump" with
-`LLAMA_REF=d854d98bae…`, pushed as
-`ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-d854d98`.
+`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-d854d98-<YYYYMMDD>` and prints the digest; pin it
+qualified, `ghcr.io/littlecedar/littlecedar-llamacpp@sha256:…`. Verify anonymous pullability after
+the push: a newly created package starts private and needs its visibility flipped by hand
+(`AGENTS.md` §"Published artifacts must be public"). The local equivalent is the recorded build in
+`attic/explore/AGENTS.md` §"engine bump" with `LLAMA_REF=d854d98bae…`, pushed as
+`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-d854d98-<YYYYMMDD>`.
 
 - **Re-measured on the published pin (2026-11-03, `.35`, same recipe, no override).** The repin to
   `upstream-a37cc46-cu130@sha256:ef2d4bc8…` changed the *engine commit*, so the `d854d98` cells above
@@ -1697,7 +1696,7 @@ tensors), 52 blocks, 131,072 ctx, hidden 6,656, ffn 19,968, 32 q / 2 kv at 128, 
 over a 3-sliding-to-1-full pattern — every value equal to the BF16 `config.json`.
 
 **Engine — llama.cpp `a37cc46` registers the arch and the parser.** The pinned
-`littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8…` carries
+`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8…` carries
 `LLM_ARCH_MUSE_GLIMMER` and `src/models/muse-glimmer.cpp`, and a37cc46 detects this checkpoint's own
 ATEM template (`<atem:function_calls>` + `<|eom|>`) into `common_chat_params_init_muse_glimmer`, which
 routes the `to=self` channel to `reasoning_content` and converts `to=<tool>` channels into

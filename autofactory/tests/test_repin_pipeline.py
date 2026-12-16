@@ -33,8 +33,8 @@ from tests.support import FakeSSHTransport, make_test_fleet_config
 from tests.test_pipeline import _make_scripted_omp
 from tests.test_workspace import _init_bare_and_source, _write_fake_sparkrun
 
-OLD_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "54" * 32
-NEW_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "e0" * 32
+OLD_REF = "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40@sha256:" + "54" * 32
+NEW_REF = "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40@sha256:" + "e0" * 32
 NEW_DIGEST = "sha256:" + "e0" * 32
 PIN = {"field": "container", "from": OLD_REF, "to": NEW_REF}
 
@@ -397,7 +397,7 @@ class PreprodPinTests(unittest.TestCase):
         import subprocess
 
         unknown = (
-            "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:"
+            "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40@sha256:"
             + "77" * 32
         )
         target = self.src / "recipes" / "qwen4" / "repin-arm.yaml"

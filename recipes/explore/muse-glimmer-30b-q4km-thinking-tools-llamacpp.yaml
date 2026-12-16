@@ -8,12 +8,12 @@ model: meta-models/Muse-Glimmer-30B-GGUF:KQuant-17GB-Q4_K_M
 # 7af58019 was published; the two carry the same 9,992-char ATEM template.
 model_revision: b44f1072cf75e918a1b82a3a17b45c4389b076e7
 runtime: llama-cpp
-# `littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130` — the same digest the
+# `ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130` — the same digest the
 # zz-mellum MTP legs run. Commit a37cc46 satisfies both things this checkpoint needs:
 # `LLM_ARCH_MUSE_GLIMMER` in `src/llama-arch.cpp` plus `src/models/muse-glimmer.cpp`,
 # and the specialized chat parser `common_chat_params_init_muse_glimmer` in
 # `common/chat.cpp` (the vendor's floor is release b10353).
-container: littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93
 min_nodes: 1
 max_nodes: 1
 

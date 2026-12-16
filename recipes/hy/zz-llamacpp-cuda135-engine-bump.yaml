@@ -1,23 +1,23 @@
 recipe_version: "2"
-# PROBE, NOT SHIPPABLE — the A5 boot vehicle for the phase-D `dgx-spark-llama-cpp` rebuild
+# PROBE, NOT SHIPPABLE — the A5 boot vehicle for the phase-D `littlecedar-llamacpp` rebuild
 # (mad-science/PIN-CVE-AUDIT-20261201.md, A5 item 3). Same model, revision, defaults and command
 # as the shipped `hy-mt3-30b-a3b-q4km-llamacpp` arm. `container:` pins the 2026-12-08 rebuild
 # of `upstream-b80ec40` on the CUDA 13.5.0 bases (which close CVE-2026-65160, nvJPEG, and the
-# build-stage Nsight set); the tag is unchanged and only its digest resolved newer.
+# build-stage Nsight set), carried as `upstream-b80ec40-20261210` under the consolidated name.
 model: tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M
 model_revision: f42e8581c94e4d1b2259d6171fa199a7fae56edd
 runtime: llama-cpp
 min_nodes: 1
 max_nodes: 1
-# Pin: `upstream-b80ec40` rebuilt 2026-12-08 on the digest-pinned CUDA 13.5.0 devel/runtime
-# pair the aneda/picom rebuilds use, by `.github/workflows/llamacpp-engine.yml`. The tag is
-# unchanged; the digest resolved to a newer build of the same tag.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
+# Pin: `upstream-b80ec40-20261210`, the 2026-12-08 rebuild on the digest-pinned CUDA 13.5.0
+# devel/runtime pair the aneda/picom rebuilds use, by `.github/workflows/llamacpp-engine.yml`.
+# The date suffix keeps each rebuild of this upstream ref under its own tag.
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261210@sha256:c6eddf71bac2a4f668c249d8a47fa4b490f84e5010dd079aa91ac0ad38147e71
 description: >-
-  [probe, not shippable] A5 engine-bump boot vehicle for the shared `dgx-spark-llama-cpp`
+  [probe, not shippable] A5 engine-bump boot vehicle for the shared `littlecedar-llamacpp`
   image: the shipped Hy-MT3-30B-A3B arm's model, revision, defaults and command, and only its
-  container moved. It pins the 2026-12-08 CUDA 13.5.0 rebuild of `upstream-b80ec40`; one chat
-  completion then decides the image.
+  container moved. It pins the 2026-12-08 CUDA 13.5.0 rebuild of `upstream-b80ec40`
+  (`upstream-b80ec40-20261210`); one chat completion then decides the image.
 metadata:
   model_url: https://huggingface.co/tencent/Hy-MT3-30B-A3B
   base_model: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF

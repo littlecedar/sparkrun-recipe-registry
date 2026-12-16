@@ -10,7 +10,7 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: "GHCR tag; empty derives upstream-<short> from the ref"
+        description: "GHCR tag; empty derives upstream-<short>-<YYYYMMDD> from the ref"
         required: true
         type: string
       dockerfile:
@@ -79,9 +79,10 @@ jobs:
           set -e
           if [ -z "$TAG" ]; then
             SHORT="${LLAMA_REF:0:7}"
-            IMAGE="ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-$SHORT"
+            BUILD_DATE="$(date -u +%Y%m%d)"
+            IMAGE="ghcr.io/littlecedar/littlecedar-llamacpp:upstream-$SHORT-$BUILD_DATE"
           else
-            IMAGE="ghcr.io/littlecedar/dgx-spark-llama-cpp:$TAG"
+            IMAGE="ghcr.io/littlecedar/littlecedar-llamacpp:$TAG"
           fi
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker build -f "$DOCKERFILE" --build-arg LLAMA_REF="$LLAMA_REF" -t "$IMAGE" .
