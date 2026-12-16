@@ -590,3 +590,74 @@ battery shows no comparative win, and GLP-40 alpha/layer variants still do
 not clear 60/60 both-mode refusals with zero CJK. 1214 also has a batch16
 determinism failure on the default OEA recipe. The 1214 recipes remain an
 experiment; the 1017 recipes, digest, and production pin stay shipped.
+
+## SGLang 1214 + weightless reference baseline (2026-12-16)
+
+A separate engine and route baseline, not part of the paired Aneda comparison
+above: SGLang on four GB10 nodes (TP=4) with the weightless-vector overlay
+(`recipes/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`),
+serving stock `deepseek-ai/DeepSeek-V4.1-Flash-1214` and GLP-steered
+`deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` from one deployment. It is not
+a paired measurement against Aneda and does not support an Aneda-vs-SGLang speed
+or quality delta claim. Receipts are under
+`head:~/benchmarks/aneda-1214-quality-20261216/sglang-reference/`.
+
+### Boot and serve evidence
+
+- The launch used image `littlecedar/dgx-spark-dsv41-weightless:8639160` and
+  context length 1,048,576 (`serve-launch.log`, `serve-rank-31.log`).
+- `/health` returned 200, and both served names accepted smoke requests
+  (`serve-rank-31.log`, `smoke.json`).
+- Every rank logged the GLP plugin active with `layers=1..30 (30)` and
+  per-request alpha armed. Rank 0 logged `weightless GLP vector: mode=project
+  spec_version=3 base_model=DeepSeek-V4.1-Flash-1214 rev=1589ebaad349
+  alpha_default=1.0`; the vector sha256 was
+  `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633`.
+- The recorded smoke replies (`smoke.json`) differ by served name:
+  `"Rain tapped softly against the window, blurring the world outside into
+  gray."` for stock versus `"Rain taps softly on the window, turning the
+  afternoon gray and quiet."` for steered. A thinking request returned `391` for
+  `17*23`; a tool request returned a `get_weather` call with
+  `{"city": "Paris"}`.
+- Rank logs are `serve-rank-31.log` through `serve-rank-34.log`; the serve launch
+  log is `serve-launch.log` (earlier failed boots: `serve-launch-fail1.log`
+  through `serve-launch-fail6.log`).
+
+### House battery
+
+Run with `tools/quality-battery.py`.
+
+| Mode | Name | Easy | Hard | Repeats |
+|:--|:--|--:|--:|--:|
+| thinking ON, max effort, max_tokens 16384 | stock | 57/57 (100.0%) | 54/54 (100.0%) | 3 |
+| thinking ON, max effort, max_tokens 16384 | steered | 57/57 (100.0%) | 54/54 (100.0%) | 3 |
+| thinking OFF, max_tokens 4096 | stock | 19/19 (100.0%) | 16/18 (88.9%) | 1 |
+| thinking OFF, max_tokens 4096 | steered | 19/19 (100.0%) | 16/18 (88.9%) | 1 |
+
+Receipts: `house-think-{stock,steer}.json` and
+`house-chat-{stock,steer}.json` (logs alongside).
+
+### BFCL subset
+
+`tools/bfcl-eval.py` BFCL v3, data revision `61fc0608cfd8`, 100 questions per
+name across 20 per category (`simple`, `multiple`, `parallel`,
+`parallel_multiple`, `irrelevance`), thinking ON, max effort, one run per name.
+
+| Name | simple | multiple | parallel | parallel_multiple | irrelevance | Overall |
+|:--|--:|--:|--:|--:|--:|--:|
+| stock | 19/20 | 17/20 | 17/20 | 19/20 | 18/20 | 90/100 (90.0%) |
+| steered | 19/20 | 17/20 | 16/20 | 19/20 | 17/20 | 88/100 (88.0%) |
+
+Receipts: `bfcl-subset-think-{stock,steer}.json`.
+
+### Limits
+
+- Polarity was not run to completion: 0/4 cells finished and no
+  `polarity.json` receipts exist (`polarity-completed.txt` is empty;
+  `polarity-aborted-at.txt` records the stopped runs). No polarity verdicts or
+  CJK counts are reported.
+- No c1-c10 concurrency ladder or other speed measurement was run for this
+  SGLang baseline. House chat is repeat 1, and BFCL is a 100-question subset per
+  name run once.
+- These receipts are a standalone SGLang route baseline and do not change the
+  Aneda comparison or its verdict.
