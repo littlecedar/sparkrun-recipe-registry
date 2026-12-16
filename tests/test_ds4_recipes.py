@@ -1464,6 +1464,12 @@ class SglangLaneContract(unittest.TestCase):
         env_override = {"DSV41_FAST_LOAD": "0", "MAX_TOTAL_TOKENS": "1000"}
         mod.apply_recipe_env(env_override)
         self.assertEqual(env_override["MAX_TOTAL_TOKENS"], "1000")
+        env_steered = {"WEIGHTLESS_STEER_PER_REQUEST": "1",
+                       "DSV41_PREFILL_SP_DEBUG": "1"}
+        mod.apply_recipe_env(env_steered)
+        self.assertEqual(env_steered["DSV41_PREFILL_SP"], "0")
+        self.assertEqual(env_steered["DSV41_PREFILL_SP_FP8"], "0")
+        self.assertEqual(env_steered["DSV41_PREFILL_SP_DEBUG"], "")
 
         # Default assembly: the prefix tails only. The prefill-decode interval
         # ships OFF - measured cost on this fleet's ladder was 17-28 % of
