@@ -23,6 +23,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RECIPE_DIR = REPO_ROOT / "recipes" / "ds4"
 LOSSLESS = RECIPE_DIR / "deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml"
 OEA = RECIPE_DIR / "deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml"
+LOSSLESS_1214 = RECIPE_DIR / "deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml"
+OEA_1214 = RECIPE_DIR / "deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml"
+TWIN_PAIRS = ((LOSSLESS, OEA), (LOSSLESS_1214, OEA_1214))
 
 # env keys the pair may disagree on. ANEDA_ENGINE_ARGS is compared token-wise.
 ENV_ALLOWED = {"ANEDA_OEA", "ANEDA_FRONT_ARGS", "ANEDA_ENGINE_ARGS"}
@@ -185,11 +188,33 @@ class AnedaTwins(unittest.TestCase):
         """A rename must break this guard, not silently drop the comparison."""
         self.assertEqual(LOSSLESS.name, "deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml")
         self.assertEqual(OEA.name, "deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml")
-        self.assertTrue(LOSSLESS.name.endswith("-tp4-1m.yaml"))
-        self.assertTrue(OEA.name.endswith("-tp4-1m-oea.yaml"))
+        self.assertEqual(LOSSLESS_1214.name, "deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml")
+        self.assertEqual(OEA_1214.name, "deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml")
+        for lossless, oea in TWIN_PAIRS:
+            self.assertTrue(lossless.name.endswith("-tp4-1m.yaml"))
+            self.assertTrue(oea.name.endswith("-tp4-1m-oea.yaml"))
 
     def test_the_twins_are_in_sync(self):
-        self.assertEqual([], twin_drift(LOSSLESS.read_text(), OEA.read_text()))
+        for lossless, oea in TWIN_PAIRS:
+            with self.subTest(pair=lossless.name):
+                self.assertEqual([], twin_drift(lossless.read_text(), oea.read_text()))
+
+    def test_1214_twins_pin_the_1214_vector_and_encoding(self):
+        for path in (LOSSLESS_1214, OEA_1214):
+            r = Recipe(path.read_text(), path.name)
+            with self.subTest(recipe=path.name):
+                self.assertEqual(r.env["ANEDA_ENCODING"], "1214")
+                self.assertEqual(r.env["WEIGHTLESS_STEER_ALPHA"], "1.0")
+                self.assertEqual(r.env["WEIGHTLESS_STEER_LAYERS"], "1-30")
+                self.assertEqual(
+                    r.env["GLP_REPO"], "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40")
+                self.assertEqual(
+                    r.env["GLP_REVISION"], "6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2")
+                self.assertEqual(
+                    r.env["GLP_FILE"], "glp.dsv41-flash-1214-GLP-40-L1-30.gguf")
+                self.assertEqual(
+                    r.env["GLP_SHA256"],
+                    "8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633")
 
     def test_an_empty_parse_raises(self):
         with self.assertRaises(ValueError):
@@ -228,6 +253,14 @@ class AnedaTwinsNegativeControls(unittest.TestCase):
     def test_control_a_ratchet_lever_is_allowed_to_differ(self):
         drift = self._mutated_drift(" --setenv DSGB10_CERT=1", "")
         self.assertEqual([], drift, "a DSGB10_ lever was not allowed to differ")
+
+    def test_control_1214_twin_reply_ceiling_is_caught(self):
+        text = OEA_1214.read_text()
+        mutated = text.replace('ANEDA_MAX_TOKENS: "262144"', 'ANEDA_MAX_TOKENS: "131072"', 1)
+        self.assertNotEqual(text, mutated)
+        drift = twin_drift(LOSSLESS_1214.read_text(), mutated)
+        self.assertTrue(drift, "a 1214 twin drift passed the guard")
+        self.assertIn("ANEDA_MAX_TOKENS", drift[0])
 
 
 if __name__ == "__main__":

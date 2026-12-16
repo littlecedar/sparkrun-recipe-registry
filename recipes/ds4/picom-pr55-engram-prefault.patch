@@ -1,0 +1,159 @@
+diff --git a/ds41f-4xgx10-switchless/docs/engine.md b/ds41f-4xgx10-switchless/docs/engine.md
+index ef076d4..be6fab6 100644
+--- a/ds41f-4xgx10-switchless/docs/engine.md
++++ b/ds41f-4xgx10-switchless/docs/engine.md
+@@ -114,6 +114,13 @@ serve every layer, so 1M positions would need 0.9 GB. Nor do the graphs grow wit
+ count). Context length is bounded by the indexer's scan time instead: a one-row step at 256k takes
+ 0.38 ms longer than at 1k ([Long contexts](#long-contexts)).
+ 
++The Engram row cache is an anonymous mmap faulted in lazily, so each rank's resident set (and the box's MemAvailable) falls by up to the cache size over the first hours of serving. The new flag
++`--engram-prefault` commits the whole cache at startup instead, with `madvise(MADV_POPULATE_WRITE)`
++in 256 MiB chunks and a fallback that touches each page, so the resident size is flat from the
++first request. The startup session store sizing then does not subtract the cache a second time,
++since it is already resident and already missing from MemAvailable, and the log line prints that.
++Operators who want a hard floor of free memory should combine it with `--session-margin-gib`.
++
+ ## The step
+ 
+ A step is R ≤ 8 consecutive positions of one sequence: a decode step (R = 1), a verify step (R ≤ 6)
+diff --git a/ds41f-4xgx10-switchless/engine/engram/cache.h b/ds41f-4xgx10-switchless/engine/engram/cache.h
+index cbcae65..6aa4c16 100644
+--- a/ds41f-4xgx10-switchless/engine/engram/cache.h
++++ b/ds41f-4xgx10-switchless/engine/engram/cache.h
+@@ -34,6 +34,32 @@ inline void* big_alloc(size_t bytes) {
+   return p;
+ }
+ 
++#ifndef MADV_POPULATE_WRITE
++#define MADV_POPULATE_WRITE 23
++#endif
++
++// Commit the pages of a mapping now, before serving starts, so its resident size is its full size
++// from the first request. Where the kernel supports it, one madvise per chunk does the whole job;
++// otherwise write one zero byte per page (the memory is already zero, so the contents are unchanged).
++inline void prefault_pages(void* p, size_t bytes) {
++  uint8_t* const base = static_cast<uint8_t*>(p);
++  constexpr size_t kChunk = size_t(256) << 20;
++  bool advised = true;
++  for (size_t off = 0; off < bytes; off += kChunk) {
++    const size_t n = std::min(kChunk, bytes - off);
++    if (madvise(base + off, n, MADV_POPULATE_WRITE) != 0) {
++      if (errno == EINVAL || errno == ENOSYS) {
++        advised = false;
++        break;
++      }
++      die("engram: prefaulting %zu bytes: %s", bytes, strerror(errno));
++    }
++  }
++  if (advised) return;
++  for (size_t off = 0; off < bytes; off += 4096)
++    *reinterpret_cast<volatile uint8_t*>(base + off) = 0;
++}
++
+ // Slot indices in an open-addressing table; the keys live with the caller (key_of(slot)).
+ struct SlotTable {
+   std::vector<uint32_t> t;
+diff --git a/ds41f-4xgx10-switchless/engine/engram/engram.h b/ds41f-4xgx10-switchless/engine/engram/engram.h
+index 7aa2ccc..9876e86 100644
+--- a/ds41f-4xgx10-switchless/engine/engram/engram.h
++++ b/ds41f-4xgx10-switchless/engine/engram/engram.h
+@@ -93,6 +93,7 @@ struct StoreConfig {
+   std::string shard[kLayers];         // KitShard: engram-l1-r{rank}of4.bin, engram-l14-r{rank}of4.bin
+   std::string checkpoint;             // Checkpoint: the checkpoint directory
+   size_t cache_bytes = size_t(4) << 30;  // hot-row cache; 0 disables it
++  bool prefault_cache = false;           // commit the whole cache at startup instead of on first read
+   int queue_depth = 128;              // reads in flight
+   int spin_us = 1000000;              // the worker busy-polls this long after its last work before it
+                                       // sleeps (-1: never sleeps); waking a sleeping worker costs the
+diff --git a/ds41f-4xgx10-switchless/engine/engram/store.cpp b/ds41f-4xgx10-switchless/engine/engram/store.cpp
+index 866a902..100f025 100644
+--- a/ds41f-4xgx10-switchless/engine/engram/store.cpp
++++ b/ds41f-4xgx10-switchless/engine/engram/store.cpp
+@@ -2,6 +2,7 @@
+ // bookkeeping of reads in flight. The control thread hands it Requests through a ring; the worker
+ // resolves each owned cell from the cache, by joining a read already in flight, or by a new
+ // O_DIRECT read of the smallest 512-byte-aligned window around the record.
++#include <cstdio>
+ #include <fcntl.h>
+ #include <linux/futex.h>
+ #include <pthread.h>
+@@ -44,11 +45,17 @@ struct RowCache {
+   ClockIndex idx;
+   uint8_t* data = nullptr;
+ 
+-  void init(size_t bytes) {
++  void init(size_t bytes, bool prefault = false) {
+     const size_t slots = bytes / kRowBytes;
+     if (!slots) return;
+     data = static_cast<uint8_t*>(big_alloc(slots * kRowBytes));
+     idx.init(slots);
++    if (prefault) {
++      const auto t0 = std::chrono::steady_clock::now();
++      prefault_pages(data, slots * kRowBytes);
++      const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++      printf("engram: row cache %zu MiB committed at start in %.2f s\n", (slots * kRowBytes) >> 20, secs);
++    }
+   }
+   ~RowCache() {
+     if (data) munmap(data, idx.slots() * kRowBytes);
+@@ -162,7 +169,7 @@ struct Store::Impl {
+     inflight.init(max_miss * 2);
+     waiters.resize(max_wait);
+     for (size_t i = max_wait; i-- > 0;) free_waiters.push_back(uint32_t(i));
+-    cache.init(cfg.cache_bytes);
++    cache.init(cfg.cache_bytes, cfg.prefault_cache);
+     worker = std::thread([this] { run(); });
+   }
+ 
+diff --git a/ds41f-4xgx10-switchless/engine/server/main.cpp b/ds41f-4xgx10-switchless/engine/server/main.cpp
+index 567127f..c944af9 100644
+--- a/ds41f-4xgx10-switchless/engine/server/main.cpp
++++ b/ds41f-4xgx10-switchless/engine/server/main.cpp
+@@ -281,6 +281,7 @@ struct Args {
+   std::string seq_list, route_file, props;  // EXPERIMENT (spectf, generate --loop): prompt-lookup drafts
+   int route_every = 0, chain_every = 0;
+   int step_timeout_s = 120, engram_cache_mib = 4096;
++  bool engram_prefault = false;  // --engram-prefault: commit the whole Engram cache before serving
+   int engram_read_batch = 1;  // the fleet file's RANK<r>_ENGRAM_READ_BATCH
+   float temp = 0.f, top_p = 1.f;
+   int top_k = 0;
+@@ -348,6 +349,7 @@ Args parse(int argc, char** argv) {
+     else if (s == "--first") a.first = std::atoi(val().c_str());
+     else if (s == "--step-timeout") a.step_timeout_s = std::atoi(val().c_str());
+     else if (s == "--engram-cache-mib") a.engram_cache_mib = std::atoi(val().c_str());
++    else if (s == "--engram-prefault") a.engram_prefault = true;
+     else if (s == "--temp") a.temp = std::atof(val().c_str());
+     else if (s == "--seed") a.seed = (uint32_t)std::atoll(val().c_str());
+     else if (s == "--ctx") a.ctx = std::atoi(val().c_str());
+@@ -654,6 +656,7 @@ int main(int argc, char** argv) {
+     sc.shard[1] = a.shard[1];
+     sc.cpu = 9;
+     sc.cache_bytes = (size_t)a.engram_cache_mib << 20;
++    sc.prefault_cache = a.engram_prefault;
+     sc.read_batch = a.engram_read_batch;  // the fleet file's, for this rank's SSD
+     store = std::make_unique<engram::Store>(sc, *emap);
+     m.set_engram(emap.get(), store.get());
+@@ -728,7 +731,9 @@ int main(int argc, char** argv) {
+     size_t dfree = 0, dtotal = 0;
+     CUDA_CHECK(cudaMemGetInfo(&dfree, &dtotal));
+     const size_t avail = mem_available(), margin = (size_t)(a.session_margin_gib * gib);
+-    const size_t cache = a.no_engram ? 0 : (size_t)a.engram_cache_mib << 20;
++    const size_t cache_total = a.no_engram ? 0 : (size_t)a.engram_cache_mib << 20;
++    // a prefaulted cache is already committed, so it is already missing from MemAvailable
++    const size_t cache = (a.no_engram || a.engram_prefault) ? 0 : cache_total;
+     const uint64_t mine[3] = {dfree, avail,
+                               std::min(dfree > margin ? dfree - margin : 0, avail > margin + cache ? avail - margin - cache : 0)};
+     uint64_t all[4][3];
+@@ -740,7 +745,11 @@ int main(int argc, char** argv) {
+       std::printf("session store: %.2f GiB on every rank (at most %.1f; free device / available host memory before "
+                   "it, ranks 0-3:", m.state_capacity() / gib, a.session_gib);
+       for (const auto& r : all) std::printf(" %.2f / %.2f", r[0] / gib, r[1] / gib);
+-      std::printf(" GiB, less a margin of %.1f and the Engram cache's %.1f)\n", margin / gib, cache / gib);
++      if (a.engram_prefault)
++        std::printf(" GiB, less a margin of %.1f; the Engram cache's %.1f is already resident)\n", margin / gib,
++                    cache_total / gib);
++      else
++        std::printf(" GiB, less a margin of %.1f and the Engram cache's %.1f)\n", margin / gib, cache / gib);
+     }
+   }
+   ring.barrier();

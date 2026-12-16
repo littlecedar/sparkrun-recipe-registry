@@ -2605,6 +2605,9 @@ PICOM_DOCKERFILE = RECIPE_DIR / "Dockerfile.picom-ds41f"
 PICOM_PATCHES = (
     "picom-pr7-stream-tool-args.patch",
     "picom-pr40-unit-interval.patch",
+    "picom-pr38-interleave.patch",
+    "picom-pr55-engram-prefault.patch",
+    "picom-pr58-weight-map.patch",
 )
 
 
@@ -2918,8 +2921,8 @@ class PicomLaneContract(unittest.TestCase):
             self.assertIn(patch, self.dockerfile)
         # Applied in order, over the asserted source pin.
         order = [
-            self.dockerfile.index("git -C /src apply /tmp/picom-pr7-stream-tool-args.patch"),
-            self.dockerfile.index("git -C /src apply /tmp/picom-pr40-unit-interval.patch"),
+            self.dockerfile.index(f"git -C /src apply /tmp/{patch}")
+            for patch in PICOM_PATCHES
         ]
         self.assertEqual(order, sorted(order), "the patch series applies out of order")
         # The merged suite is the series' acceptance: a resolution that
@@ -3509,6 +3512,8 @@ if __name__ == "__main__":
 # plain boot that answers 200, so each is checked here without a GPU.
 ANEDA_RECIPE = RECIPE_DIR / "deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml"
 ANEDA_OEA_RECIPE = RECIPE_DIR / "deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml"
+ANEDA_1214_RECIPE = RECIPE_DIR / "deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml"
+ANEDA_1214_OEA_RECIPE = RECIPE_DIR / "deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml"
 ANEDA_MOD_DIR = RECIPE_DIR / "mods" / "aneda-launcher"
 ANEDA_DOCKERFILE = RECIPE_DIR / "Dockerfile.aneda-ds41f"
 ANEDA_RUNTIME_PLUGIN = REPO_ROOT / "plugins" / "aneda_runtime.py"
@@ -3826,6 +3831,90 @@ class AnedaContract(unittest.TestCase):
             self.assertIn("{%s}" % key, self.text, key)
 
 
+def _assert_aneda1214_arm(tc, r: "Recipe", text: str) -> None:
+    """The 1214 arm invariants: pins, encoding, vector, and slot layout."""
+    stock = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+    steered = "deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless"
+    tc.assertEqual(r.runtime, "aneda")
+    tc.assertEqual(r.model, stock)
+    tc.assertEqual(r.model_revision, "1589ebaad349c28fa53ee02584ff0b48c1728522")
+    tc.assertEqual(r.default("served_model_name"), stock)
+    tc.assertEqual(r.env["ANEDA_ENCODING"], "1214")
+    tc.assertIn("--steer-model-name %s" % steered, r.env["ANEDA_FRONT_ARGS"])
+    tc.assertEqual(r.env["WEIGHTLESS_STEER_MODEL"], steered)
+    tc.assertEqual(r.env["WEIGHTLESS_STEER_PATH"], WEIGHTLESS_VECTOR)
+    tc.assertEqual(r.env["WEIGHTLESS_STEER_ALPHA"], "1.0")
+    tc.assertEqual(r.env["WEIGHTLESS_STEER_LAYERS"], "1-30")
+    tc.assertEqual(r.env["GLP_REPO"], "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40")
+    tc.assertEqual(r.env["GLP_REVISION"], "6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2")
+    tc.assertEqual(r.env["GLP_FILE"], "glp.dsv41-flash-1214-GLP-40-L1-30.gguf")
+    tc.assertEqual(
+        r.env["GLP_SHA256"],
+        "8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633")
+    tc.assertIn("mods/glp-vector-stage", text)
+    tc.assertIn("mods/aneda-launcher", text)
+    tc.assertRegex(r.container, r"^ghcr\.io/littlecedar/aneda@sha256:[0-9a-f]{64}$")
+    tc.assertNotIn("NOT PUBLISHED", text)
+    tc.assertRegex(
+        text,
+        r"(?m)^  ANEDA_ENGINE_ARGS: >-\n"
+        r"    --max-ctx 1048576 --slots 16 --big-slots 4 --small-ctx 262144\n")
+    tc.assertEqual(r.env["ANEDA_MAX_TOKENS"], "262144")
+    dc = "\n".join(_section(_strip_comment_lines(text), "distribution_config"))
+    tc.assertIn('- name: "{model}"\n        revision: 1589ebaad349c28fa53ee02584ff0b48c1728522', dc)
+    tc.assertIn("msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40", dc)
+    tc.assertIn("revision: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2", dc)
+    for key in r.defaults:
+        tc.assertIn("{%s}" % key, text, key)
+
+
+class Aneda1214Contract(unittest.TestCase):
+    """The 1214 pair: model/vector pins, encoding 1214, and the twin switch."""
+
+    def setUp(self):
+        self.texts = {path.name: path.read_text() for path in (ANEDA_1214_RECIPE, ANEDA_1214_OEA_RECIPE)}
+        self.recipes = {name: Recipe(text, name) for name, text in self.texts.items()}
+
+    def test_both_recipes_share_the_1214_model_vector_and_encoding(self):
+        for name, r in self.recipes.items():
+            with self.subTest(recipe=name):
+                _assert_aneda1214_arm(self, r, self.texts[name])
+
+    def test_oea_switch_and_prediction_match_the_1017_twins(self):
+        lossless = self.recipes[ANEDA_1214_RECIPE.name]
+        oea = self.recipes[ANEDA_1214_OEA_RECIPE.name]
+        self.assertEqual(lossless.env["ANEDA_OEA"], "")
+        self.assertIn("--prediction", lossless.env["ANEDA_FRONT_ARGS"])
+        self.assertEqual(oea.env["ANEDA_OEA"], "4,12,9")
+        self.assertNotIn("--prediction", oea.env["ANEDA_FRONT_ARGS"])
+
+
+class Aneda1214NegativeControls(unittest.TestCase):
+    """Mutation controls for Aneda1214Contract: each must break the guard."""
+
+    @staticmethod
+    def _mutated(old: str, new: str) -> tuple["Recipe", str]:
+        text = ANEDA_1214_RECIPE.read_text()
+        assert old in text, f"control anchor {old!r} vanished"
+        mutated = text.replace(old, new, 1)
+        return Recipe(mutated, ANEDA_1214_RECIPE.name), mutated
+
+    def test_control_1017_encoding(self):
+        r, text = self._mutated('ANEDA_ENCODING: "1214"', 'ANEDA_ENCODING: "1017"')
+        with self.assertRaises(AssertionError):
+            _assert_aneda1214_arm(self, r, text)
+
+    def test_control_wrong_alpha(self):
+        r, text = self._mutated('WEIGHTLESS_STEER_ALPHA: "1.0"', 'WEIGHTLESS_STEER_ALPHA: "2.0"')
+        with self.assertRaises(AssertionError):
+            _assert_aneda1214_arm(self, r, text)
+
+    def test_control_vector_not_staged(self):
+        r, text = self._mutated('  - "mods/glp-vector-stage"\n', "")
+        with self.assertRaises(AssertionError):
+            _assert_aneda1214_arm(self, r, text)
+
+
 class AnedaNegativeControls(unittest.TestCase):
     """Mutation controls for AnedaContract: each must break its guard."""
 
@@ -3957,7 +4046,7 @@ class AnedaForkSplit(unittest.TestCase):
 
     def test_the_two_arms_and_the_copied_mod_are_split(self):
         self.assertEqual([], aneda_fork_violations(
-            [ANEDA_RECIPE, ANEDA_OEA_RECIPE], ANEDA_MOD_DIR,
+            [ANEDA_RECIPE, ANEDA_OEA_RECIPE, ANEDA_1214_RECIPE, ANEDA_1214_OEA_RECIPE], ANEDA_MOD_DIR,
             [PICOM_EXACT_RECIPE, PICOM_OEA_RECIPE], PICOM_MOD_DIR))
 
 
@@ -4036,6 +4125,8 @@ class BareHostCacheRealpath(unittest.TestCase):
         "deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml",
         "deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml",
         "deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
+        "deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml",
+        "deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml",
         "deepseek-v4.1-flash-tensorfold-tp2-1m-sglang.yaml",
         "deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml",
     )

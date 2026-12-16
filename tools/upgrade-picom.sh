@@ -75,6 +75,8 @@ case "$IMAGE" in
     RECIPE_FILES=(
       deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml
       deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml
+      deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml
+      deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml
     )
     ;;
   '') refuse "--image picom|aneda is required" ;;

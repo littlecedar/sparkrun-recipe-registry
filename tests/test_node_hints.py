@@ -52,10 +52,14 @@ EXEMPT = {
     "recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml": "internal TP=4 launcher; vllm runtime would add torch flags",
     "recipes/ds4/zz-ds4-1017-picom-interleave.yaml": "internal TP=4 launcher; vllm runtime would add torch flags",
     "recipes/ds4/zz-ds4-1017-picom-memory-growth.yaml": "internal TP=4 launcher; vllm runtime would add torch flags",
+    "recipes/ds4/zz-ds4-1017-picom-engram-prefault.yaml": "internal TP=4 launcher; vllm runtime would add torch flags",
+    "recipes/ds4/zz-ds4-1017-picom-weight-map.yaml": "internal TP=4 launcher; vllm runtime would add torch flags",
     # Aneda: same four-rank engine, and `test_ds4_recipes.AnedaContract`
     # forbids the key outright; rank comes from ANEDA_NODE_RANK.
     "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml": "AnedaContract forbids the key; launcher owns the rank",
     "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml": "AnedaContract forbids the key; launcher owns the rank",
+    "recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml": "AnedaContract forbids the key; launcher owns the rank",
+    "recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml": "AnedaContract forbids the key; launcher owns the rank",
 }
 
 

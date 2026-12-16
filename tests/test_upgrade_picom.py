@@ -513,6 +513,8 @@ class AnedaVersion(unittest.TestCase):
         "Dockerfile.aneda-ds41f",
         "deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml",
         "deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
+        "deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml",
+        "deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml",
         "README.md",
         "aneda.version",
     )

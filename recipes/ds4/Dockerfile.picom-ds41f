@@ -70,6 +70,10 @@ RUN git init /src \
 #                                     share a prefill chunk's time with the
 #                                     requests it paused (0, upstream, off).
 #                                     The experiment arm passes 50.
+#   picom-pr55-engram-prefault.patch  PR #55 @ 606da41 — `--engram-prefault`,
+#                                     commit the Engram row cache at startup.
+#   picom-pr58-weight-map.patch       PR #58 @ 13a4d5b — honor weight_map for
+#                                     shard overlays.
 # Plus one build-time lock move the checkout does not carry: tokio 1.53.2 ->
 # 1.53.3 (RUSTSEC-2026-0386, AsyncFd I/O safety) via `cargo update --precise`,
 # because this ref is upstream's and its lock is not ours to commit.
@@ -81,10 +85,12 @@ RUN git init /src \
 # service runner.
 # The patch files are the build context (build from recipes/ds4/, not the
 # repo root) and apply in this order.
-COPY picom-pr7-stream-tool-args.patch picom-pr40-unit-interval.patch picom-pr38-interleave.patch /tmp/
+COPY picom-pr7-stream-tool-args.patch picom-pr40-unit-interval.patch picom-pr38-interleave.patch picom-pr55-engram-prefault.patch picom-pr58-weight-map.patch /tmp/
 RUN git -C /src apply /tmp/picom-pr7-stream-tool-args.patch \
  && git -C /src apply /tmp/picom-pr40-unit-interval.patch \
- && git -C /src apply /tmp/picom-pr38-interleave.patch
+ && git -C /src apply /tmp/picom-pr38-interleave.patch \
+ && git -C /src apply /tmp/picom-pr55-engram-prefault.patch \
+ && git -C /src apply /tmp/picom-pr58-weight-map.patch
 
 # Build fingerprint: sha256 over the sorted sha256sum lines of this Dockerfile
 # plus every patch the COPY ... /tmp/ line above names. tools/upgrade-picom.sh
@@ -170,7 +176,8 @@ RUN set -eux; \
     test -e /etc/libibverbs.d/mlx5.driver; \
     ls /usr/lib/aarch64-linux-gnu/libibverbs/libmlx5-rdmav*.so >/dev/null
 RUN python3 -m pip install --break-system-packages --no-cache-dir \
-      --index-url https://download.pytorch.org/whl/cu130 'torch==2.11.0+cu130' \
+      --index-url https://download.pytorch.org/whl/cu130 \
+      --extra-index-url https://pypi.org/simple 'torch==2.11.0+cu130' \
  && python3 -m pip install --break-system-packages --no-cache-dir \
       pillow numpy safetensors av
 # Import-only gate: catches a wheel that resolves but cannot load. List every

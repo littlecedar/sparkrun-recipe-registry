@@ -53,6 +53,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [deepseek-v4.1-flash-1017-aneda-tp4-1m (shipped production arm)](#deepseek-v41-flash-1017-aneda-tp4-1m-shipped-production-arm)
   - [Aneda, Weightless and the Picom ds41f runtime](ANEDA-WEIGHTLESS-PICOM.md)
   - [Install the Aneda runtime plugin](ANEDA-PLUGIN-INSTALL.md)
+- [deepseek-v4.1-flash-1214-aneda-tp4-1m](#deepseek-v41-flash-1214-aneda-tp4-1m)
 - [picom vs knapcio: one model, two engines on four GB10s](#picom-vs-knapcio-one-model-two-engines-on-four-gb10s)
 - [External stack: spark-ds41f (survey, 2026-11-08)](#external-stack-spark-ds41f-survey-2026-11-08)
 - [Upgrade candidates (measured elsewhere, not queued)](#upgrade-candidates-measured-elsewhere-not-queued)
@@ -2126,7 +2127,7 @@ it booted is still what those arms ship.
 | Recipe | `attic/ds4/zz-deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` |
 | Engine | [Picom-code/pico-dgx-ds4](https://github.com/Picom-code/pico-dgx-ds4) @ `22a39ac236d497d0…` (2026-11-20, release `v2.0`), MIT — a from-scratch C++/CUDA TP=4 engine (`dsgb10_rank`) with its own Rust front-end (`dsfront`), its own RDMA ring and its own chat encoding. Not SGLang, not vLLM, no NCCL, no PyTorch |
 | Model | `deepseek-ai/DeepSeek-V4.1-Flash-1017`, pin `08c8657f…` — the lane's pin. Upstream validated at `1bae0e10`, whose 48 shards are byte-identical to this one (the only delta is `chat_template.jinja`, which this engine never reads: `dsfront` tokenises and chats from its own `--encoding 1017`) |
-| Image | `ghcr.io/littlecedar/dgx-picom-ds41f@sha256:eebd3c49…` (tag `ds41f-22a39ac`) — built from source 2026-12-09 at Picom v2.0 (`22a39ac2`, tagged release `7c6e68e6`), linux/arm64, 8.51 GB, from the three-patch series (PR #7 `--stream-tool-args`, PR #40 unit interval, PR #38 interleave-pct default 0) plus a build-time `cargo update -p tokio --precise 1.53.3` (RUSTSEC-2026-0386) ahead of the unchanged `--locked` build; GLP steering is Aneda's and is deliberately absent. `recipes/ds4/Dockerfile.picom-ds41f` pins the upstream commit, that series and both CUDA 13.5.0 base digests; the build gate is the binaries existing as AArch64, the merged front-end's own suite (54 tests across lib and bin, `cargo test --release --locked`), the image's static probes (`b700` ELF machine, `ldd` resolved, the tool-arg flag, steering strings **absent**, the build fingerprint) and the anonymous pull gate |
+| Image | `ghcr.io/littlecedar/dgx-picom-ds41f@sha256:cecd0557…` (tag `ds41f-22a39ac`) — built from source 2026-12-09 at Picom v2.0 (`22a39ac2`, tagged release `7c6e68e6`), linux/arm64, 8.51 GB, from the three-patch series (PR #7 `--stream-tool-args`, PR #40 unit interval, PR #38 interleave-pct default 0) plus a build-time `cargo update -p tokio --precise 1.53.3` (RUSTSEC-2026-0386) ahead of the unchanged `--locked` build; GLP steering is Aneda's and is deliberately absent. `recipes/ds4/Dockerfile.picom-ds41f` pins the upstream commit, that series and both CUDA 13.5.0 base digests; the build gate is the binaries existing as AArch64, the merged front-end's own suite (54 tests across lib and bin, `cargo test --release --locked`), the image's static probes (`b700` ELF machine, `ldd` resolved, the tool-arg flag, steering strings **absent**, the build fingerprint) and the anonymous pull gate |
 | Topology | TP=4: four engine processes, one per node, same argv except `--rank`; sparkrun runs one container per rank (`runtime: vllm` resolves to the vllm-distributed family, `tensor_parallel` at its default 1 — a distribution contract only: no torch world, no rendezvous gate) |
 | Context / slots | 1,048,576 (`--max-ctx`), 16 slots of which 4 hold the full window, 32 GiB disk spill tier |
 | Fabric | switched RoCE, `DSGB10_RING_DIRECT=2` (no relay); ring TCP bootstrap 18620; engine↔front-end over an AF_UNIX socket |
@@ -2566,6 +2567,21 @@ what kills the boot. That is also why the recipe picker rejected the row before
 
 The three `zz-ds4-1017-picom-*` arms below are the experiment record that selected
 this configuration; the production pair supersedes them for serving.
+
+The two 2026-12-16 PR test arms are `recipes/ds4/zz-ds4-1017-picom-engram-prefault.yaml`
+(PR #55) and `recipes/ds4/zz-ds4-1017-picom-weight-map.yaml` (PR #58), both on the
+updated `dgx-picom-ds41f` digest. PR #55 booted on tails 31-34: TTR 27.8 s, all four
+ranks logged `engram: row cache 4095 MiB committed at start`, `/v1/models` answered
+with the 1017 name, chat returned `OK`, and a 5 s post-boot `MemAvailable` sample
+moved +0.2 GiB; receipt `head:~/benchmarks/picom-pr55-boot-20261216/`. PR #58 was
+tested without a sweep by converting a synthetic 1017 overlay on node 31: the overlay
+shard carried a modified `layers.0.attn.q_norm.weight` and
+`model.safetensors.index.json` mapped that tensor to it. `dsw_convert --rank 0` wrote
+72.38 GiB in 47 s, `dsw_verify --ckpt overlay` passed 1609 tensors / 0 bad, and
+`dsw_verify` against the base checkpoint failed 1 tensor; receipt
+`head:~/benchmarks/picom-pr58-overlay-20261216/result.json`. Both options work; neither
+is folded into the 1214 Aneda recipe in this pass (the fork does not carry PR #55/#58),
+so both zz arms remain in the draft diff.
 
 **Thinking is an operator knob, off by default.** Per request:
 `chat_template_kwargs: {thinking: true}` (with `reasoning_effort`); or default the
@@ -3472,6 +3488,72 @@ src=engine event=stats t=10 rank=0 tok_out=400 tok_in=18 kv_util=0.000 kv_hit=0.
 requests' own overlap, with two finished and one still decoding at the tick,
 so it is neither the peak of 3 nor the served total of 2. The next tick's
 `0.01` is the partial interval after the last request finished.
+
+## deepseek-v4.1-flash-1214-aneda-tp4-1m
+
+Measured comparison against the 1017 pair: [`comparison-1017-1214.md`](comparison-1017-1214.md).
+
+The DeepSeek-V4.1-Flash-1214 suite in the `ds4` lane, via Aneda. The checkpoint is
+`deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522`
+(MIT, ungated): the 1017 config and tensor map with a 399-line `encoding.py` delta.
+
+| | |
+|:--|:--|
+| Production twin | `recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml` (`ANEDA_OEA=4,12,9`, no `--prediction`) |
+| Lossless sibling | `recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml` (no OEA, full ratchet stack, `--prediction`) |
+| Model | `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522` |
+| Served names | `deepseek-ai/DeepSeek-V4.1-Flash-1214` (stock) and `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` (steered) |
+| Vector | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` at `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`; file `glp.dsv41-flash-1214-GLP-40-L1-30.gguf`, sha256 `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633`, content_sha256 `59a8ced8ef231d81544de76559a407c48258a1aadd9efb60bb035c0c1836f4cf`; spec 3, layers 1-30, alpha 1.0 |
+| Image | `ghcr.io/littlecedar/aneda@sha256:DIGEST_PLACEHOLDER`, version 2.2.0, fork tip `ef5a3a3e2c8b0331a2893e5ce4bed2b385893d68` |
+| Encoding | `ANEDA_ENCODING: "1214"` both recipes; the launcher default stays 1017 until retirement |
+| Runtime cache | `WEIGHTLESS_STEER_PATH: /cache/runtime/glp/vector.gguf`; the GLP pins are recipe env (`GLP_REPO`, `GLP_REVISION`, `GLP_FILE`, `GLP_SHA256`), and sparkrun keys the cache leaf by model@revision |
+| Readiness | first boot converts the 72.38 GiB rank weight file and packs 50.7 GB Engram shards; `port_timeout_s: 10800` |
+
+The vector files are staged by `mods/glp-vector-stage` from the hub cache on every rank
+(the recipe's second `distribution_config` entry), verified against `GLP_SHA256`, then read by
+`engine/model/glp.h`, which refuses a non-unit direction and verifies `glp.content_sha256`.
+`dsfront --encoding 1214` keeps template control tokens special while plain-BPE-encoding
+same-spelled text in user input and tool results, and marks grounding tokens only in
+assistant fields.
+
+Launch the OEA twin on tails 31-34; `ANEDA_RANK_TAILS` is required:
+
+```
+sparkrun launch recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml \
+  -o env.ANEDA_RANK_TAILS=31,32,33,34
+```
+
+Expected healthy boot: `front.listen`, `glp.load` with spec 3, 30 directions, layers 1-30,
+alpha 1.0; OEA `event=moe.oea keep_top=4 prefer_top=12 min_rows=9` on every rank; `/v1/models`
+lists both 1214 names; `/health` 200; stock and steered answers differ in the same batch.
+
+**Booted 2026-12-16 on tails 31-34.** Receipt:
+`head:~/benchmarks/aneda-boot-1214-20261216/`. The fresh first boot wrote 77,719,715,840 B
+(72.38 GiB) per-rank weight files and 50,689,516,160 B Engram shards per rank, then became
+ready in 3 m 10 s. Every rank loaded `/cache/runtime/glp/vector.gguf` and logged
+`event=moe.oea keep_top=4 prefer_top=12 min_rows=9`; rank 0 logged
+`event=glp.load directions=30 layers=40 alpha=1.000` (30 steered layers of 40 model layers).
+`/v1/models` listed both 1214 names at `max_model_len` 1,048,576, `/health` answered 200, a
+request for an unknown name answered 400 naming both, three same-batch stock/steered prompt
+pairs returned different text with `reqs_stock`/`reqs_steered` both incremented, and a tool
+call returned valid JSON arguments. The full 60-prompt polarity and BFCL gate remains for the
+benchmark window.
+
+**Measured 2026-12-16 against the 1017 OEA twin.** Receipt:
+`head:~/benchmarks/aneda-1214-vs-1017-20261216/`. ABBA order, two warm boots per arm,
+`benchmarking/concurrency-ladder.yaml` at d0/pp2048/tg128 n=5; t/s C1/C2/C5/C10:
+
+- 1214 OEA: boot A 91.7 / 94.3 / 117.7 / 139.1; boot B 72.2 / 95.5 / 112.2 / 131.6; mean
+  81.95 / 94.9 / 114.95 / 135.35.
+- 1017 OEA: boot A 82.8 / 95.1 / 117.6 / 134.7; boot B 87.5 / 91.5 / 123.3 / 134.0; mean
+  85.15 / 93.3 / 120.45 / 134.35.
+- Delta (1214 vs 1017): C1 −3.8 %, C2 +1.7 %, C5 −4.6 %, C10 +0.7 % — inside the profile's
+  7–25 % inter-boot noise band, with no measurable win. The 1017 baseline boot reused the
+  cached 08c8657f 1017 weights (its recipe-pinned 1bae0e10 snapshot was absent from the hub;
+  the recipe comment records that the two differ only in `chat_template.jinja`).
+
+The 1017 pair remains the shipped production arm until the 1214 arm passes the same benchmark
+gate and is stable; then it moves to `attic/ds4/`. This measurement does not clear that gate.
 
 ## External stack: spark-ds41f (survey, 2026-11-08)
 

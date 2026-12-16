@@ -1,0 +1,112 @@
+# ===========================================================================
+# Shipped lossless sibling and A/B control for the 1214 OEA production twin.
+# Built from Dockerfile.aneda-ds41f (littlecedar/aneda aneda-v2.0); serves
+# stock and GLP-steered names from one TP=4 deployment. The weights are never
+# modified. OEA is disabled here, and the ratchet stack plus --prediction are
+# kept so this arm is the lossless reference for the OEA delta.
+# ===========================================================================
+recipe_version: "2"
+model: deepseek-ai/DeepSeek-V4.1-Flash-1214
+runtime: aneda
+model_revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
+cluster_config:
+  remote_cache_dir: /mnt/beegfs/huggingface
+# Built from Dockerfile.aneda-ds41f at the Aneda fork's pinned tip; the tool
+# tools/upgrade-picom.sh rewrites this digest, do not hand-edit.
+container: ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd
+distribution_config:
+  models:
+    entries:
+      - name: "{model}"
+        revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
+      - name: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
+        revision: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
+min_nodes: 4
+max_nodes: 4
+description: >-
+  Lossless DeepSeek-V4.1-Flash-1214 served by picom (dsgb10), a from-scratch
+  C++/CUDA TP=4 engine on 4x DGX Spark (GB10): 1M context, 16 slots (4 big), a
+  262,144-token reply ceiling, streamed tool-call arguments and images through
+  dsfront. Serves `deepseek-ai/DeepSeek-V4.1-Flash-1214` (stock) and
+  `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` (GLP-L40 spec-v3 vector:
+  30 directions over layers 1-30 at alpha 1.0, per request).
+lcg_favorite: true
+metadata:
+  model_url: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: mxfp4
+  kv_dtype: fp8
+  tags: ds4, reasoning, agent, large_context, vision, tools, uncensored
+  caveats: >
+    Checkpoint is MIT and ungated at revision `1589ebaad…`. The steering vector
+    is msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 at revision
+    `6f87d6a0…` (MIT; GGUF license apache-2.0): file
+    glp.dsv41-flash-1214-GLP-40-L1-30.gguf, sha256 `8361f1d1…`, content_sha256
+    `59a8ced8…f4cf`, spec 3, layers 1-30 at alpha 1.0. It is a cyber-refusal
+    ablation, not a general uncensored model, and both checkpoint and vector
+    are revision-bound.
+mods:
+  - "mods/aneda-launcher"
+  - "mods/glp-vector-stage"
+executor_config:
+  entrypoint: ""
+  devices:
+    - /dev/infiniband
+  cap_add:
+    - IPC_LOCK
+  ulimit:
+    - memlock=-1:-1
+env:
+  ANEDA_NODE_RANK: "{launch.node_rank}"
+  ANEDA_NODE_HOST: "{launch.node_host}"
+  # REQUIRED at launch, e.g. -o env.ANEDA_RANK_TAILS=31,32,33,34.
+  ANEDA_RANK_TAILS: ""
+  ANEDA_RING_DIRECT: "2"
+  ANEDA_ENGINE_ARGS: >-
+    --max-ctx 1048576 --slots 16 --big-slots 4 --small-ctx 262144
+    --setenv DSGB10_BUDGET=1
+    --setenv DSGB10_DRAFT1=6 --setenv DSGB10_WIDE=64
+    --setenv DSGB10_WIDE_COST=24,2.2,57,1.1
+    --draft-head4 --draft-markov8 --setenv DSGB10_HEAD4_C1=1
+    --setenv DSGB10_CF_ALPHA=1.0 --setenv DSGB10_CERT=1
+    --setenv DSGB10_GATE_SEP=1
+    --setenv DSGB10_PF_TUNE=hc,small,down
+    --setenv DSGB10_L2PF=d:d0=50,da=40,db=60,dh=35/c2:plan=wqa+wqb+woa+wob+gate+sh13+sh2,u1=wob,u2=wob,u3=wob,u4=sh2,w1=110,w2=50,w3=20,w3i=40,w4=60
+    --setenv DSGB10_DRAFT_MAX=7 --setenv DSGB10_DRAFT_DYN=5
+    --setenv DSGB10_EXACT_SOLO=136 --setenv DSGB10_NORM_EXACT=1
+    --setenv DSGB10_WIDE_EXACT=95 --setenv DSGB10_WIDE_EXACT_MT=2
+    --setenv DSGB10_COPY=1 --setenv DSGB10_COPY_ROWS=64
+    --setenv DSGB10_COPY_ENTER=32 --setenv DSGB10_COPY_SHARED=0
+    --setenv DSGB10_COPY_SW=1 --setenv DSGB10_COPY_DELTA=1
+    --setenv DSGB10_COPY_LOG=1
+  ANEDA_OEA: ""
+  ANEDA_AUTH: "0"
+  ANEDA_VISION: "1"
+  ANEDA_VISION_PORT: "18950"
+  ANEDA_STREAM_TOOL_ARGS: "1"
+  ANEDA_ENCODING: "1214"
+  ANEDA_MAX_TOKENS: "262144"
+  ANEDA_FRONT_ARGS: "--steer-model-name deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless --prediction"
+  GLP_REPO: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
+  GLP_REVISION: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
+  GLP_FILE: glp.dsv41-flash-1214-GLP-40-L1-30.gguf
+  GLP_SHA256: 8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633
+  WEIGHTLESS_STEER_PATH: /cache/runtime/glp/vector.gguf
+  WEIGHTLESS_STEER_ALPHA: "1.0"
+  WEIGHTLESS_STEER_LAYERS: "1-30"
+  WEIGHTLESS_STEER_MODEL: "deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless"
+  WEIGHTLESS_STATS_INTERVAL: "10"
+defaults:
+  port: 8000
+  served_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214
+command: >
+  bash /workspace/mods/aneda-launcher/launch.sh
+  --model {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --port {port}
+readiness:
+  inference: true
+  port_timeout_s: 10800
+  health_timeout_s: 3600

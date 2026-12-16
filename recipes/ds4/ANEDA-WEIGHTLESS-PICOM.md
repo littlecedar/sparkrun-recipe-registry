@@ -9,16 +9,18 @@ document was taken for it.
 
 | | |
 |:--|:--|
-| Recipes | `recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml` (lossless reference) and `...-aneda-tp4-1m-oea.yaml` (lossy throughput twin) |
+| Recipes | `recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml` (lossless reference) and `...-aneda-tp4-1m-oea.yaml` (lossy throughput twin); the 1214 suite is `recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml` (lossless sibling) and `...-aneda-tp4-1m-oea.yaml` (production twin) |
 | Engine | `littlecedar/aneda` at `ef5a3a3e2c8b0331a2893e5ce4bed2b385893d68`, branch `aneda-v2.0`: Picom `22a39ac2` plus this registry's steering series, structured logging, `--small-ctx`, the 1214 encoding port and strict GLP reader conformance |
 | Image | `ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd`, version `2.2.0` (2026-12-15) |
 | Model | `deepseek-ai/DeepSeek-V4.1-Flash-1017` at `1bae0e1088993b9b82de08f59de5be5a34e42170`, the revision the steering vector was derived against |
 | Vector | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5` at `b16335ab9c6de1ebc7da4a78cc72b4631a3624ce`, sha256 `24e97d41a9a4f77adad78ff4cb888cb4e339eb62151dbf37a7fcd3ea30eb442e`, 556,672 bytes |
+| 1214 model | `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522` (MIT, ungated) |
+| 1214 vector | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` at `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`, file `glp.dsv41-flash-1214-GLP-40-L1-30.gguf`, sha256 `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633`, content_sha256 `59a8ced8ef231d81544de76559a407c48258a1aadd9efb60bb035c0c1836f4cf`, spec 3, layers 1-30, alpha 1.0 |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
 | Context | 1,048,576 positions: four big slots at the full window, twelve small slots at 262,144 |
-| Status | Shipped production pair; the lossless arm is the reference, the OEA twin the throughput variant |
+| Status | The 1017 pair is the shipped production pair until the 1214 gate passes; the 1214 OEA twin is the production candidate and its lossless sibling the A/B control |
 
-The document's scope is the two Aneda recipes, the `aneda-launcher` and `glp-vector-stage`
+The document's scope is the Aneda recipes, the `aneda-launcher` and `glp-vector-stage`
 mods, the engine and front-end defaults at the pin, and the Picom arm the fork started from.
 The SGLang lane, the Knapcio comparison and the measurement campaigns live in the lane
 README and are cited, not repeated.
@@ -728,12 +730,12 @@ from what one side adds.
 | area | what | evidence |
 |:--|:--|:--|
 | Environment names | `PICOM_*` rather than `ANEDA_*` | `recipes/ds4/mods/picom-launcher/README.md:105-126` |
-| Image | `ghcr.io/littlecedar/dgx-picom-ds41f@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4`, tag `ds41f-22a39ac` | `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:34` |
-| Source | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) plus PR #7, #40 and #38 | `Dockerfile.picom-ds41f:40-87` |
+| Image | `ghcr.io/littlecedar/dgx-picom-ds41f@sha256:cecd0557547407fa56ecf695607bf6c51fcf6dc22b566067f6fc094783c17799`, tag `ds41f-22a39ac` | `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:34` |
+| Source | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) plus PR #7, #40, #38, #55 and #58 | `Dockerfile.picom-ds41f:40-87` |
 | No GLP | no steering reader, no second name; one served name | `Dockerfile.picom-ds41f:76-78` |
 | No `--small-ctx` | small slots are `max_ctx / 8` = 131,072 | `recipes/ds4/README.md:2751-2754` |
 | PR #38 interleave | `--interleave-pct`, 0 by default; the 50 percent experiment is a `zz-` arm | `Dockerfile.picom-ds41f:69-72` |
-| Patch files | `picom-pr7-stream-tool-args.patch`, `picom-pr40-unit-interval.patch`, `picom-pr38-interleave.patch` | `Dockerfile.picom-ds41f:84-87` |
+| Patch files | `picom-pr7-stream-tool-args.patch`, `picom-pr40-unit-interval.patch`, `picom-pr38-interleave.patch`, `picom-pr55-engram-prefault.patch`, `picom-pr58-weight-map.patch` | `Dockerfile.picom-ds41f:84-87` |
 | Prefill chunk | `--prefill-rows 16384 --snap-every 2048` in the shipped engine args | `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:93-100` |
 | Output ceiling default | launcher `PICOM_MAX_TOKENS=32768`; the recipe raises it to 262,144 | `recipes/ds4/mods/picom-launcher/README.md:123` |
 | Slot-cap declaration | `defaults.max_num_seqs: 16` for the benchmark pp guard | `recipes/ds4/deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:117-122` |
@@ -744,8 +746,8 @@ from what one side adds.
 
 | image | source | patches over the source | toolchain | digest |
 |:--|:--|:--|:--|:--|
-| `ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-22a39ac` | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) | PR #7, PR #40, PR #38, tokio 1.53.3 lock move | CUDA 13.5.0, Rust 1.90.0 | `sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4` |
-| `ghcr.io/littlecedar/aneda` version 2.1.3 | littlecedar/aneda `9c474a0` (`aneda-v2.0`) | PR #40 only; the fork carries PR #7, steering, logging and `--small-ctx` | CUDA 13.5.0, Rust 1.90.0, tokio 1.53.3 | `sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6` |
+| `ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-22a39ac` | Picom-code/pico-dgx-ds4 `22a39ac2` (v2.0) | PR #7, PR #40, PR #38, PR #55, PR #58, tokio 1.53.3 lock move | CUDA 13.5.0, Rust 1.90.0 | `sha256:cecd0557547407fa56ecf695607bf6c51fcf6dc22b566067f6fc094783c17799` |
+| `ghcr.io/littlecedar/aneda` version 2.2.0 | littlecedar/aneda `ef5a3a3` (`aneda-v2.0`) | PR #40 only; the fork carries PR #7, steering, logging, `--small-ctx`, 1214 encoding and strict GLP conformance | CUDA 13.5.0, Rust 1.90.0, tokio 1.53.3 | `sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd` |
 
 Both builds compile `sm_121a` only, gate the four executed binaries on `AArch64`, and gate
 the RDMA user space with `ibv_devinfo -l` and the mlx5 provider (`Dockerfile.aneda-ds41f:135-144`,
@@ -818,8 +820,31 @@ The last two tokens are `ANEDA_FRONT_ARGS` on the lossless arm; the OEA twin kee
 `--steer-model-name` (`launch.sh:565-591`; `recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml:170`;
 `...-oea.yaml:144`).
 
-### 6.5 GLP vector staging parameters and the 1214 comparison
+### 6.5 The 1214 suite
 
+The 1214 checkpoint (`deepseek-ai/DeepSeek-V4.1-Flash-1214` at
+`1589ebaad349c28fa53ee02584ff0b48c1728522`, MIT, ungated) keeps the 1017 config and tensor
+map. It adds two shipped recipes: the OEA production twin
+`recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m-oea.yaml`
+(`ANEDA_OEA=4,12,9`, no `--prediction`) and the lossless sibling
+`recipes/ds4/deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml` (no OEA, the full ratchet stack and
+`--prediction`). Both serve `deepseek-ai/DeepSeek-V4.1-Flash-1214` and
+`deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`, set `ANEDA_ENCODING: "1214"`, and pin
+the vector through `GLP_REPO`, `GLP_REVISION`, `GLP_FILE` and `GLP_SHA256`.
+
+The vector is `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` at
+`6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2` (MIT; GGUF license apache-2.0): file
+`glp.dsv41-flash-1214-GLP-40-L1-30.gguf`, sha256
+`8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633`, content_sha256
+`59a8ced8ef231d81544de76559a407c48258a1aadd9efb60bb035c0c1836f4cf`, spec 3,
+`hc_fold_pre_engram`, layers 1-30, alpha 1.0. `glp-vector-stage` resolves the env pins into
+the hub cache and stages `/cache/runtime/glp/vector.gguf`; sparkrun keys the runtime cache by
+model@revision, so the 1017 and 1214 leaves never share the file. The engine reader verifies
+`glp.content_sha256` over the tensor bytes and refuses a direction outside the unit-norm
+tolerance instead of renormalizing it. `dsfront --encoding 1214` uses the 1214
+`tokenize_prompt` control-token spans and plain-BPE text, with grounding markers special
+only in assistant fields. The launcher's `ANEDA_ENCODING` default remains 1017 until the 1017
+pair is retired; the 1214 recipes override it explicitly.
 `glp-vector-stage` reads `GLP_REPO`, `GLP_REVISION`, `GLP_FILE` and `GLP_SHA256` from the
 recipe env (defaults are the 1017 pins above), so another checkpoint's vector can use the
 same mod without changing the script. Sparkrun keys the runtime cache leaf by
@@ -857,7 +882,7 @@ and this 1017 pair stays the shipped production arm.
   `recipes/ds4/aneda.version`.
 - Commits: the fork's `ef5a3a3` is the 2.2.0 image's source (`9c474a0` was 2.1.3's); the
   registry's `aneda-weightless-steering.patch`, `aneda-structured-logging.patch` and the
-  three Picom patches are the tracked series.
+  Picom patches are the tracked series.
 
 ### 7.1 Notes on stale pointers
 
@@ -867,7 +892,7 @@ recipes:
 1. The 1017 recipes' comments point at `docs/glp.md` in the engine tree; at the pin the GLP
    contract is `src/engine/model/glp.h` and the lane README. The comment is stale.
 2. The `glp-vector-stage` README described the older GLP-39 vector; it now documents the
-   1017 default and the env overrides for other GLP pins.
+   1017 default and the env overrides for the 1214 GLP-40 pins.
 3. The launcher README's `ANEDA_MAX_TOKENS` row said every slot holds the full 1,048,576
    positions; after `--small-ctx` only the four big slots do. The row is corrected in this
    change, and the recipe's comment is the shipped truth.
