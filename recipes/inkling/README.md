@@ -179,6 +179,26 @@ tombstone at [`attic/inkling/zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `9373c1ba0328` — `Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ` (declined 2026-12-16)
+
+The `D:newer-quantization` finding is a tag false positive: the Hugging Face card reports
+`library_name=gguf` and an 8-bit Q8_0 pack, not a newer NVFP4 SGLang quantization. The
+`nvfp4` tag is inherited from the base model. The proposal is **not adopted**:
+
+| item | evidence |
+|---|---|
+| runtime | the pack targets the third-party LexiSuite/lexi-engine Vulkan/Radeon runtime (`lexi-engine --backend vulkan -m …gguf`; tags `q8_0`, `lexiengine`, `vulkan`, `radeon`, `rx-7900-xtx`; explicitly not a wrapper around llama.cpp or vLLM). That runtime is not installed in this tree, and the lane arm is an SGLang CUDA route with the vendor `lmsysorg/sglang:inkling-2-mini@sha256:efac853b…` image. |
+| quantization / format | an 8-bit Q8_0 GGUF (18.26 GB), not the vendor NVFP4+MXFP8 weight format the SGLang recipe loads with `--dtype bfloat16`; swapping the pack in would break the SGLang load. |
+| hardware target | a 24 GB Radeon GPU (RX 7900 XTX class) over Vulkan, not the lane's NVIDIA GB10 CUDA node (SM121, `--attention-backend fa4`). |
+| base revision / drafter pairing | the pack is derived from `thinkingmachines/Inkling-2-Mini` but would replace the lane's boot-verified target `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195` paired with `incoai/Inkling-2-Mini-DFlash2@4f9088ea…`; adopting it would break the DFlash2 pairing and discard the 2026-12-13 boot and measurement receipt (`rcpt-04d307726cb6`). |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed Hugging Face snapshot sha `6da574969048f1e56068c0e9641a3b8275e8146e` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -215,6 +235,7 @@ harnesses, prompts and sampling.
 - [`inkling-2-mini-rightnow-dflash2-vllm.yaml`](../../attic/inkling/inkling-2-mini-rightnow-dflash2-vllm.yaml) — retired 2026-12-16: RightNow config wrapper with a prepared DFlash2 drafter on vLLM.
 - [`mods/rightnow-drafter-prep/`](../../attic/inkling/mods/rightnow-drafter-prep/README.md) — archived lane-local drafter-prep mod (README.md, build_drafter.py, clamp_drafter_vocab.py, run.sh) for the retired RightNow arm.
 - [`zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml) — declined update tombstone for the EXL3 pack, not a runnable arm.
+- [`zz-declined-inkling-2-mini-8q-rco-gptq.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml) — declined update tombstone for the LexiSuite Q8_0 GGUF pack, not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small
