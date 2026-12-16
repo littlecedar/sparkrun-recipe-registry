@@ -36,15 +36,15 @@ model_revision: 1bae0e1088993b9b82de08f59de5be5a34e42170
 cluster_config:
   remote_cache_dir: /mnt/beegfs/huggingface
 # Built from Dockerfile.aneda-ds41f at the Aneda fork's aneda-v2.0 tip
-# (littlecedar/aneda 9c474a0), which carries PR #7, the steering series
+# (littlecedar/aneda ef5a3a3), which carries PR #7, the steering series
 # (weightless + stats + the steered-rows fix), structured logging and the
 # engine-tree rename to src/; PR #40 is applied over it. The `stats:` line
 # carries kv_hit, engram_hit and engram_used on each side's own clock, so an
 # idle serve logs too, and run_rows keeps a steered command off the unsteered
-# spec path. The digest below is the 2.1.3 build (2026-12-01): 2.1.2's source
-# rebuilt on CUDA 13.5.0 (CVE-2025-33228..31, CVE-2026-65160) with tokio
-# 1.53.3 (RUSTSEC-2026-0386); the engine behaves as 2.1.2.
-container: ghcr.io/littlecedar/aneda@sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6
+# spec path. The digest below is the 2.2.0 build (2026-12-15): rebuilt on
+# CUDA 13.5.0 with tokio 1.53.3, adding the 1214 encoding port and strict GLP
+# reader conformance.
+container: ghcr.io/littlecedar/aneda@sha256:ef7159183830c8d36114519026c9d90a215082a55bdfdc1fdf9450db624006fd
 distribution_config:
   models:
     entries:
