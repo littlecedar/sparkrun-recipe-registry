@@ -897,19 +897,11 @@ class ResolverTests(unittest.TestCase):
             actor="support",
         )
         case = resolver.case_spec(self.db.get_item(case_item.id))
-        self.assertEqual(case["state"], "awaiting_approval")
-        gates = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)
-        self.assertEqual(len(gates), 1)
-        self.assertEqual(gates[0].details["boundary"], "structural_change")
+        self.assertEqual(case["state"], "approved")
+        self.assertEqual(self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING), [])
         self.assertEqual(self.db.list_items(kind=ItemKind.MERGE_PR), [])
         self.assertEqual(self.db.get_item(case_item.id).pr_url, "")
 
-        self.db.resolve_gate(
-            gates[0].id,
-            GateStatus.APPROVED,
-            actor="operator",
-            next_item_status=ItemStatus.BLOCKED,
-        )
         store = AutonomyStore(None)
         report = resolver.sweep(self.db, self.cfg, {}, actor="resolver", autonomy=store)
         self.assertIn(case_item.id, report["applied"])
@@ -922,6 +914,12 @@ class ResolverTests(unittest.TestCase):
         branch = f"autofactory/{case_item.id}"
         content = _git(self.bare, "show", f"{branch}:f.txt")
         self.assertEqual(content, "b")
+        applied_events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=case_item.id)
+            if event.event_type == "resolver.changeset_applied"
+        ]
+        self.assertEqual(len(applied_events), 1)
 
     def test_a_review_in_the_resolvers_session_is_refused(self) -> None:
         _affected, case_item, patch = self._prepared_case(diff=DIFF)
@@ -972,9 +970,6 @@ class ResolverTests(unittest.TestCase):
         self.assertTrue(case["resolver_session"])
         self.assertTrue(case["review_session"])
         self.assertNotEqual(case["resolver_session"], case["review_session"])
-        gate = self.db.list_gates(item_id=case_item.id)[0]
-        self.assertEqual(gate.details["resolver_session"], case["resolver_session"])
-        self.assertEqual(gate.details["review_session"], case["review_session"])
         events = [
             event
             for event in self.db.list_events(
@@ -982,6 +977,7 @@ class ResolverTests(unittest.TestCase):
             )
             if event.event_type == "resolver.reviewed_agree"
         ]
+        self.assertEqual(events[0].payload["resolver_session"], case["resolver_session"])
         self.assertEqual(events[0].payload["review_session"], case["review_session"])
 
     def test_resolver_model_is_stamped_from_the_run_not_config(self) -> None:
@@ -1167,10 +1163,10 @@ class ResolverTests(unittest.TestCase):
             )
             self.assertTrue(result.ok)
         case = resolver.case_spec(self.db.get_item(case_item.id))
-        self.assertEqual(case["state"], "awaiting_approval")
+        self.assertEqual(case["state"], "approved")
+        self.assertEqual(case["changeset"]["sha256"], SHA)
         gate = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)
-        self.assertEqual(len(gate), 1)
-        self.assertEqual(gate[0].details["changeset_sha"], SHA)
+        self.assertEqual(len(gate), 0)
         self.assertEqual(len(case["iterations"]), 2)
         rows = resolver._conversation_rows(Path(case["conversation_path"]))
         self.assertEqual(len(rows), 4)
@@ -1389,8 +1385,25 @@ class ResolverTests(unittest.TestCase):
             actor="support",
         )
         case = resolver.case_spec(self.db.get_item(case_item.id))
-        self.assertEqual(case["state"], "awaiting_approval")
-        gate = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)[0]
+        self.assertEqual(case["state"], "approved")
+        gate = self.db.open_gate(
+            case_item.id,
+            GateType.FAILURE_TRIAGE,
+            "Apply the reviewed resolver changeset",
+            details={
+                "boundary": "structural_change",
+                "support_class": "owner",
+                "decision_kind": "structural_change",
+                "changeset_sha": case["changeset"]["sha256"],
+                "on_approval": "apply the reviewed changeset",
+                "question": "Apply the reviewed changeset?",
+            },
+            pause_item=False,
+            actor="test",
+        )
+        case["state"] = "awaiting_approval"
+        case["gate_id"] = gate.id
+        case_item = resolver._save(self.db, self.db.get_item(case_item.id), case, actor="test")
         tech_gate = self._defer_gate_to_case(affected, case_item)
         note = "this rewrites a shipped fixture; fix the instrument instead"
         self.db.resolve_gate(
@@ -1398,7 +1411,6 @@ class ResolverTests(unittest.TestCase):
             GateStatus.REJECTED,
             actor="operator",
             note=note,
-            next_item_status=ItemStatus.BLOCKED,
         )
         report = resolver.sweep(self.db, self.cfg, {})
         self.assertIn(case_item.id, report["rejected"])
@@ -1450,13 +1462,7 @@ class ResolverTests(unittest.TestCase):
             transcript_dir=self.transcripts,
             actor="support",
         )
-        gate = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)[0]
-        self.db.resolve_gate(
-            gate.id,
-            GateStatus.APPROVED,
-            actor="operator",
-            next_item_status=ItemStatus.BLOCKED,
-        )
+        self.assertEqual(self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING), [])
         report = resolver.sweep(self.db, self.cfg, {}, actor="resolver", autonomy=AutonomyStore(None))
         self.assertIn(case_item.id, report["applied"])
         refreshed = self.db.get_item(affected.id)

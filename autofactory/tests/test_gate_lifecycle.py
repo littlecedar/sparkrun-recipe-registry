@@ -239,7 +239,8 @@ class EscalationRoutingTests(GateLifecycleFixture):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].payload["case_item_id"], cases[0].id)
 
-    def test_mutation_control_forcing_owner_class_puts_the_same_gate_in_the_inbox(self) -> None:
+    def test_mutation_control_forcing_owner_class_still_classifies_technical(self) -> None:
+        """Forcing the owner path for a download cannot mint a three-kind owner card."""
         source, gate, child = self._delegated_asset_gate()
         with mock.patch.object(gates, "escalation_is_owner", return_value=True):
             support_pipeline._delegation_escalation(
@@ -256,8 +257,7 @@ class EscalationRoutingTests(GateLifecycleFixture):
                 actor="test",
             )
         escalated = self.db.get_gate(gate.id)
-        self.assertIs(escalated.status, GateStatus.PENDING)
-        self.assertIs(gates.classify_gate(escalated), "owner")
+        self.assertIs(gates.classify_gate(escalated), "technical")
 
     def test_db_escalate_gate_refuses_a_technical_kind(self) -> None:
         item = self._item()

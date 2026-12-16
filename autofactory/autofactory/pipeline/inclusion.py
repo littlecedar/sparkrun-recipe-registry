@@ -43,13 +43,13 @@ class InclusionStageResult:
 
 
 def retests_consumed(db: FactoryDB, item_id: str) -> int:
-    """Count approved ``retest`` recommendations that already triggered a perf run."""
+    """Count ``retest`` recommendations that already triggered a perf run."""
     started = [
         run.started_at
         for run in db.list_stage_runs(item_id=item_id, stage=Stage.PERFORMANCE_ASSESSMENT)
         if run.run_kind == "stage"
     ]
-    return sum(
+    legacy = sum(
         1
         for gate in db.list_gates(
             item_id=item_id, gate_type=GateType.SHIP_OR_RETIRE, status=GateStatus.APPROVED
@@ -57,6 +57,81 @@ def retests_consumed(db: FactoryDB, item_id: str) -> int:
         if str(gate.details.get("recommendation", "")) == "retest"
         and any(ts > gate.resolved_at for ts in started)
     )
+    events = sum(
+        1
+        for event in db.list_events(entity_type="item", entity_id=item_id)
+        if event.event_type == "inclusion.retest"
+        and any(ts > event.ts for ts in started)
+    )
+    return legacy + events
+
+
+def _requeue_retest(
+    db: FactoryDB,
+    item: Item,
+    *,
+    actor: str,
+    summary: str,
+    payload: dict[str, Any] | None = None,
+) -> Item:
+    current = db.get_item(item.id) or item
+    db.append_event(
+        "item",
+        current.id,
+        "inclusion.retest",
+        actor=actor,
+        payload={
+            "verdict": "retest",
+            "recommendation": "retest",
+            "summary": summary[:2000],
+            **dict(payload or {}),
+        },
+    )
+    return db.transition_item(
+        current.id,
+        to_stage=Stage.PERFORMANCE_ASSESSMENT,
+        to_status=ItemStatus.QUEUED,
+        expected_version=current.version,
+        actor=actor,
+        reason="inclusion recommendation=retest: technical retest in budget"[:300],
+    )
+
+
+def _retire_inclusion_card(
+    db: FactoryDB,
+    item: Item,
+    *,
+    actor: str,
+    summary: str,
+    recommendation: str = "retire",
+) -> Item:
+    current = db.get_item(item.id) or item
+    db.append_event(
+        "item",
+        current.id,
+        "inclusion.retired",
+        actor=actor,
+        payload={
+            "verdict": "retire",
+            "recommendation": recommendation,
+            "summary": summary[:2000],
+            "stage": current.stage.value,
+        },
+    )
+    if current.stage not in (Stage.DONE, Stage.RETIRED) and current.status not in (
+        ItemStatus.DONE,
+        ItemStatus.RETIRED,
+    ):
+        current = db.transition_item(
+            current.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_version=current.version,
+            actor=actor,
+            reason=summary[:200] or "inclusion recommendation=retire",
+            allow_pending_gates=True,
+        )
+    return current
 
 
 ROOT_README_LANE_HEADINGS = {
@@ -510,7 +585,7 @@ def run_inclusion_assessment(
         if outcome.verdict == "authorize":
             needed = repin.authorization_needed(db, updated)
             gate = (
-                repin.open_security_authorization_gate(
+                repin.route_security_to_resolver(
                     db, updated, needed[0], needed[1], actor=actor
                 )
                 if needed is not None
@@ -526,25 +601,22 @@ def run_inclusion_assessment(
         }
         if outcome.verdict == "incomplete":
             if retest_allowed:
-                gate = db.open_gate(
-                    item.id,
-                    GateType.SHIP_OR_RETIRE,
+                requeued = _requeue_retest(
+                    db,
+                    updated,
+                    actor=actor,
                     summary=(
                         f"Inclusion found incomplete re-pin evidence for {item.title}: "
                         f"retest budget remains"
-                    )[:300],
-                    details={
-                        "recommendation": "retest",
+                    ),
+                    payload={
                         "target_lane": payload["target_lane"],
-                        "summary": outcome.detail or outcome.note(),
                         "latest_receipt_id": receipts[-1].id,
                         "repin": evidence_details,
                     },
-                    actor=actor,
-                    pause_item=True,
                 )
                 return InclusionStageResult(
-                    ok=True, item=db.get_item(item.id) or updated, gate=gate
+                    ok=True, item=requeued, gate=None
                 )
             if receipts:
                 gate = gates.open_technical_gate(
@@ -580,6 +652,8 @@ def run_inclusion_assessment(
             )[:300],
             details={
                 "recommendation": "ship",
+                "decision_kind": "cutover",
+                "boundary": "cutover",
                 "target_lane": payload["target_lane"],
                 "readme_row_md": payload.get("readme_row_md", ""),
                 "readme_flags": payload.get("readme_flags", []),
@@ -595,7 +669,7 @@ def run_inclusion_assessment(
         )
         return InclusionStageResult(ok=True, item=db.get_item(item.id) or updated, gate=gate)
 
-    rec = payload["recommendation"]
+    rec = str(payload["recommendation"])
     retest_blocked = rec == "retest" and not retest_allowed
     summary = (
         f"Retest budget spent for {item.title} ({item.target_lane}): choose ship or retire. "
@@ -603,6 +677,49 @@ def run_inclusion_assessment(
         if retest_blocked
         else f"Inclusion recommendation={rec} for {item.title} ({item.target_lane}): {payload['summary'][:140]}"
     )
+    if rec == "retire":
+        retired = _retire_inclusion_card(
+            db,
+            updated,
+            actor=actor,
+            summary=payload["summary"],
+            recommendation=rec,
+        )
+        return InclusionStageResult(ok=True, item=retired, gate=None)
+    if rec == "retest" and retest_allowed:
+        requeued = _requeue_retest(
+            db,
+            updated,
+            actor=actor,
+            summary=summary,
+            payload={
+                "target_lane": payload["target_lane"],
+                "latest_receipt_id": receipts[-1].id,
+            },
+        )
+        return InclusionStageResult(ok=True, item=requeued, gate=None)
+    if retest_blocked:
+        gate = gates.open_technical_gate(
+            db,
+            item,
+            GateType.FAILURE_TRIAGE,
+            f"Retest budget spent for {item.title} ({item.target_lane}): "
+            "decide how to produce the evidence",
+            details={
+                "stage": Stage.INCLUSION_ASSESSMENT.value,
+                "decision_kind": "missing_evidence",
+                "retest_cap_exhausted": True,
+                "recommendation": rec,
+                "target_lane": payload["target_lane"],
+                "summary": payload["summary"],
+                "latest_receipt_id": receipts[-1].id,
+                "question": payload["summary"],
+            },
+            actor=actor,
+        )
+        return InclusionStageResult(
+            ok=True, item=db.get_item(item.id) or updated, gate=gate
+        )
     gate = db.open_gate(
         item.id,
         GateType.SHIP_OR_RETIRE,
@@ -616,6 +733,8 @@ def run_inclusion_assessment(
         )[:300],
         details={
             "recommendation": rec,
+            "decision_kind": "cutover",
+            "boundary": "cutover",
             "target_lane": payload["target_lane"],
             "readme_row_md": payload.get("readme_row_md", ""),
             "readme_flags": payload.get("readme_flags", []),
@@ -624,7 +743,6 @@ def run_inclusion_assessment(
             "summary": payload["summary"],
             "latest_receipt_id": receipts[-1].id,
             **({"supersede": supersede_detail} if supersede_detail is not None else {}),
-            **({"retest_cap_exhausted": True} if retest_blocked else {}),
         },
         actor=actor,
         pause_item=True,

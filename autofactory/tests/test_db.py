@@ -294,7 +294,7 @@ CREATE TABLE items (
         item = self.db.create_item(
             kind=ItemKind.MODEL, title="Gated item", stage=Stage.FIT_ASSESSMENT
         )
-        self.db.open_gate(item.id, GateType.POST_FIT, summary="hold for review")
+        self.db.open_gate(item.id, GateType.SHIP_OR_RETIRE, summary="hold for review")
         with self.assertRaises(GateViolationError):
             self.db.transition_item(
                 item.id, to_stage=Stage.PRE_PRODUCTION, to_status=ItemStatus.QUEUED
@@ -852,7 +852,7 @@ class NegativeControls(FactoryDBTestBase):
             with self.db.transaction():
                 a = self.db.create_item(item_id="tx-a", kind=ItemKind.MODEL, title="TX A")
                 b = self.db.create_item(item_id="tx-b", kind=ItemKind.MODEL, title="TX B")
-                self.db.open_gate(a.id, GateType.POST_FIT, "Approve fit")
+                self.db.open_gate(a.id, GateType.SHIP_OR_RETIRE, "Approve fit")
                 self.db.add_dependency(a.id, b.id)
                 # Forces rollback of the entire multi-step transaction.
                 self.db.add_dependency(b.id, a.id)
@@ -1005,7 +1005,7 @@ class NegativeControls(FactoryDBTestBase):
         )
         self.db.open_gate(
             pending.id,
-            GateType.POST_FIT,
+            GateType.SHIP_OR_RETIRE,
             "owner approves the fit",
             pause_item=False,
             actor="operator",
@@ -1040,8 +1040,7 @@ class NegativeControls(FactoryDBTestBase):
             node_cost=4,
             tp=4,
         )
-        gates_mod.open_gate(
-            self.db,
+        self.db.open_gate(
             item.id,
             GateType.UNKNOWN_EXCEPTION,
             "factory handles the download",
@@ -1056,7 +1055,8 @@ class NegativeControls(FactoryDBTestBase):
             "Reserve 4 nodes",
             details={
                 "support_class": "owner",
-                "boundary": "hardware",
+                "boundary": "spend",
+                "decision_kind": "spend",
                 "question": "May 4 nodes be reserved?",
                 "reservation": {"node_cost": 4, "tp": 4, "pp": 1, "estimate_h": 2.0},
             },
@@ -1100,7 +1100,8 @@ class NegativeControls(FactoryDBTestBase):
             "Reserve 4 nodes",
             details={
                 "support_class": "owner",
-                "boundary": "hardware",
+                "boundary": "spend",
+                "decision_kind": "spend",
                 "question": "May 4 nodes be reserved?",
                 "reservation": {"node_cost": 4, "tp": 4, "pp": 1, "estimate_h": 2.0},
             },
@@ -1201,8 +1202,7 @@ class NegativeControls(FactoryDBTestBase):
             track=Track.SUPPORT,
             stage=Stage.BACKLOG,
         )
-        older = gates_mod.open_gate(
-            self.db,
+        older = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
             "factory still retrying",
@@ -1219,8 +1219,7 @@ class NegativeControls(FactoryDBTestBase):
             pause_item=False,
             actor="operator",
         )
-        newer = gates_mod.open_gate(
-            self.db,
+        newer = self.db.open_gate(
             item.id,
             GateType.UNKNOWN_EXCEPTION,
             "a different backlog failure",
@@ -1256,8 +1255,7 @@ class NegativeControls(FactoryDBTestBase):
             stage=Stage.AUTHORING,
             status=ItemStatus.BLOCKED,
         )
-        escalation = gates_mod.open_gate(
-            self.db,
+        escalation = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
             "authoring failed three ways",
@@ -1310,8 +1308,7 @@ class NegativeControls(FactoryDBTestBase):
             stage=Stage.AUTHORING,
             status=ItemStatus.BLOCKED,
         )
-        escalation = gates_mod.open_gate(
-            self.db,
+        escalation = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
             "authoring failed",
@@ -1347,8 +1344,7 @@ class NegativeControls(FactoryDBTestBase):
             stage=Stage.BACKLOG,
             status=ItemStatus.BLOCKED,
         )
-        older = gates_mod.open_gate(
-            self.db,
+        older = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
             "older escalation",
@@ -1427,7 +1423,7 @@ class NegativeControls(FactoryDBTestBase):
         with self.assertRaises(GateViolationError):
             self.db.create_item(item_id=gate.id, kind=ItemKind.MAINTENANCE, title="Disguised gate")
         with self.assertRaises(GateViolationError):
-            self.db.open_gate(item.id, GateType.POST_FIT, "Colliding gate id", gate_id=item.id)
+            self.db.open_gate(item.id, GateType.SHIP_OR_RETIRE, "Colliding gate id", gate_id=item.id)
 
         # Cannot add a gate to the dependencies table.
         with self.assertRaises(GateViolationError):
@@ -1484,7 +1480,7 @@ class NegativeControls(FactoryDBTestBase):
         with self.assertRaises(ValueError):
             self.db.open_gate(
                 other.id,
-                GateType.POST_FIT,
+                GateType.SHIP_OR_RETIRE,
                 "bad status",
                 initial_status=GateStatus.APPROVED,
             )
@@ -1664,7 +1660,7 @@ class NegativeControls(FactoryDBTestBase):
             stage=Stage.FIT_ASSESSMENT,
             status=ItemStatus.QUEUED,
         )
-        gate = self.db.open_gate(item.id, GateType.POST_FIT, "Approve pre-production")
+        gate = self.db.open_gate(item.id, GateType.SHIP_OR_RETIRE, "Approve pre-production")
 
         # Pending gate blocks advancing or resuming.
         with self.assertRaises(GateViolationError):
@@ -1754,7 +1750,7 @@ class NegativeControls(FactoryDBTestBase):
             status=ItemStatus.QUEUED,
         )
         lic = self.db.open_gate(item.id, GateType.LICENSE_UNLOCK, "License", gate_id="gate-lic")
-        fit = self.db.open_gate(item.id, GateType.POST_FIT, "Fit", gate_id="gate-fit")
+        fit = self.db.open_gate(item.id, GateType.SHIP_OR_RETIRE, "Fit", gate_id="gate-fit")
 
         # Approving one of two gates resolves it but leaves the item parked.
         resolved = self.db.resolve_gate(

@@ -334,9 +334,11 @@ def _exhaust(
             "A resolver turn exhausted its own money or wall-clock ceiling without a "
             "verified fix. Retry with an instruction, park, or retire the affected work."
         )
+    owner_kind = gates_mod.owner_kind_of(boundary) or "spend"
     details = {
         "origin": "resolver",
-        "boundary": boundary,
+        "boundary": owner_kind,
+        "decision_kind": owner_kind,
         "support_class": "owner",
         "needs_boot": True,
         "boot": boot,
@@ -2096,74 +2098,31 @@ def _reviewed_agree(
 ) -> Item:
     changeset = case.get("changeset") or {}
     sha = str(changeset.get("sha256") or "")
-    case["state"] = "reviewed_agree"
+    case["state"] = "approved"
+    case["gate_id"] = ""
     saved = _save(db, item, case, actor=actor)
-    existing = db.list_gates(item_id=saved.id, status=GateStatus.PENDING)
-    gate = existing[0] if existing else None
-    if gate is None:
-        resolver_model = str((case.get("resolver_model") or ""))
-        gate = db.open_gate(
-            saved.id,
-            GateType.FAILURE_TRIAGE,
-            f"Apply the reviewed resolver changeset {sha[:12]}",
-            details={
-                "boundary": "structural_change",
-                "support_class": "owner",
-                "decision_kind": "structural_change",
-                "changeset_sha": sha,
-                "files": list(changeset.get("files") or []),
-                "review": dict(review),
-                "review_model": case.get("review_model", ""),
-                "review_session": case.get("review_session", ""),
-                "resolver_model": resolver_model,
-                "resolver_session": case.get("resolver_session", ""),
-                "force_owner": bool(case.get("force_owner")),
-                "on_approval": f"apply the reviewed changeset {sha} and queue its PR",
-                "on_decline": "discard the changeset; the anomaly stays for you",
-                "question": (
-                    "A factory code change is ready. Apply the reviewed changeset "
-                    f"({changeset.get('stat') or 'patch'})?"
-                ),
-                "options": ["approve", "decline"],
-                "case_item_id": saved.id,
-                "stage": "backlog",
-            },
-            actor=actor,
-            pause_item=True,
-        )
-    if gate is None:
-        # The structural_change class is on: creation-time autonomy approved
-        # the changeset, so the item event is the decision record and the case
-        # is ready to apply.
-        case = case_spec(db.get_item(saved.id) or saved)
-        case["gate_id"] = ""
-        case["state"] = "approved"
-        saved = _save(db, db.get_item(saved.id) or saved, case, actor=actor)
-        _record(
-            db,
-            saved.id,
-            "resolver.reviewed_agree",
-            {
-                "auto_approved": "structural_change",
-                "changeset_sha": sha,
-                "review_model": case.get("review_model", ""),
-            },
-            actor=actor,
-        )
-        return saved
-    case = case_spec(db.get_item(saved.id) or saved)
-    case["gate_id"] = gate.id
-    case["state"] = "awaiting_approval"
-    saved = _save(db, db.get_item(saved.id) or saved, case, actor=actor)
+    if saved.status is ItemStatus.RUNNING:
+        try:
+            saved = db.transition_item(
+                saved.id,
+                to_status=ItemStatus.BLOCKED,
+                expected_status=ItemStatus.RUNNING,
+                actor=actor,
+                reason="reviewer agreed; resolver changeset applies in budget"[:300],
+            )
+        except (ConflictError, InvalidTransitionError):
+            saved = db.get_item(saved.id) or saved
     _record(
         db,
         saved.id,
         "resolver.reviewed_agree",
         {
-            "gate_id": gate.id,
             "changeset_sha": sha,
+            "resolver_model": case.get("resolver_model", ""),
             "review_model": case.get("review_model", ""),
+            "resolver_session": case.get("resolver_session", ""),
             "review_session": case.get("review_session", ""),
+            "applied_in_budget": True,
         },
         actor=actor,
     )
@@ -2370,6 +2329,18 @@ def apply_case(db: FactoryDB, cfg: FactoryConfig, item: Item, *, actor: str = "r
         saved.id,
         "resolver.applied",
         {"pr_url": published.pr_url, "changeset_sha": sha, "commit_sha": published.commit_sha},
+        actor=actor,
+    )
+    _record(
+        db,
+        saved.id,
+        "resolver.changeset_applied",
+        {
+            "pr_url": published.pr_url,
+            "changeset_sha": sha,
+            "commit_sha": published.commit_sha,
+            "affected": [str(x) for x in case.get("affected") or []],
+        },
         actor=actor,
     )
     if saved.status not in {ItemStatus.RETIRED, ItemStatus.DONE}:
@@ -2872,13 +2843,8 @@ def _advance_case(
             saved = apply_case(db, cfg, db.get_item(item.id) or item, actor=actor)
             report["applied"].append(item.id)
             return saved, case_spec(saved)
-        if (
-            gate is None
-            and state == "approved"
-            and autonomy.auto_approved_decision(db, item.id, GateType.FAILURE_TRIAGE)
-            is not None
-        ):
-            # A bypassed structural_change gate: apply the reviewed changeset.
+        if gate is None and state == "approved":
+            # A reviewed changeset applies inside the case budget; no owner ask.
             saved = apply_case(db, cfg, item, actor=actor)
             report["applied"].append(item.id)
             return saved, case_spec(saved)

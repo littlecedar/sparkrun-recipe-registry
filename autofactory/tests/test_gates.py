@@ -47,11 +47,12 @@ class GateClassificationTests(unittest.TestCase):
         for gate_type in (
             GateType.SHIP_OR_RETIRE,
             GateType.LICENSE_UNLOCK,
-            GateType.POST_FIT,
         ):
             with self.subTest(gate_type=gate_type.value):
                 gate = self._gate(gate_type)
                 self.assertEqual(gates.classify_gate(gate), "owner")
+        post_fit = self._gate(GateType.POST_FIT)
+        self.assertEqual(gates.classify_gate(post_fit), "technical")
 
     def test_technical_gate_types(self) -> None:
         for gate_type in (
@@ -73,6 +74,19 @@ class GateClassificationTests(unittest.TestCase):
         self.assertEqual(
             gates.classify_gate(
                 self._gate(GateType.ASSET_ACQUISITION, {"support_class": "owner"})
+            ),
+            "technical",
+        )
+        self.assertEqual(
+            gates.classify_gate(
+                self._gate(
+                    GateType.ASSET_ACQUISITION,
+                    {
+                        "support_class": "owner",
+                        "boundary": "spend",
+                        "question": "approve?",
+                    },
+                )
             ),
             "owner",
         )
@@ -832,7 +846,7 @@ class GateVoidRestoresItemStateTests(unittest.TestCase):
 
     def test_voiding_the_last_gate_returns_a_production_item_to_queued(self) -> None:
         item = self._item()
-        gate = self._open(item, GateType.POST_FIT, "gate-last-production", pause=True)
+        gate = self._open(item, GateType.SHIP_OR_RETIRE, "gate-last-production", pause=True)
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
         self.db.void_gate(gate.id, reason="support item retired", actor="reconciler")
         restored = self.db.get_item(item.id)
@@ -849,7 +863,7 @@ class GateVoidRestoresItemStateTests(unittest.TestCase):
 
     def test_voiding_the_last_gate_blocks_a_support_item_with_a_reason(self) -> None:
         item = self._item(track=Track.SUPPORT)
-        gate = self._open(item, GateType.POST_FIT, "gate-last-support", pause=True)
+        gate = self._open(item, GateType.SHIP_OR_RETIRE, "gate-last-support", pause=True)
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
         self.db.void_gate(gate.id, reason="support item retired", actor="reconciler")
         restored = self.db.get_item(item.id)
@@ -863,7 +877,7 @@ class GateVoidRestoresItemStateTests(unittest.TestCase):
 
     def test_voiding_one_of_two_gates_keeps_the_item_awaiting(self) -> None:
         item = self._item()
-        first = self._open(item, GateType.POST_FIT, "gate-one", pause=True)
+        first = self._open(item, GateType.SHIP_OR_RETIRE, "gate-one", pause=True)
         second = self._open(item, GateType.LICENSE_UNLOCK, "gate-two")
         self.db.void_gate(first.id, reason="superseded", actor="reconciler")
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
@@ -872,15 +886,15 @@ class GateVoidRestoresItemStateTests(unittest.TestCase):
 
     def test_no_item_stays_in_awaiting_approval_without_an_open_gate(self) -> None:
         production = self._item()
-        gate = self._open(production, GateType.POST_FIT, "gate-guard-production", pause=True)
+        gate = self._open(production, GateType.SHIP_OR_RETIRE, "gate-guard-production", pause=True)
         self.db.void_gate(gate.id, reason="support item retired", actor="reconciler")
 
         support = self._item(track=Track.SUPPORT)
-        support_gate = self._open(support, GateType.POST_FIT, "gate-guard-support", pause=True)
+        support_gate = self._open(support, GateType.SHIP_OR_RETIRE, "gate-guard-support", pause=True)
         self.db.void_gate(support_gate.id, reason="support item retired", actor="reconciler")
 
         awaiting = self._item()
-        first = self._open(awaiting, GateType.POST_FIT, "gate-guard-one", pause=True)
+        first = self._open(awaiting, GateType.SHIP_OR_RETIRE, "gate-guard-one", pause=True)
         self._open(awaiting, GateType.LICENSE_UNLOCK, "gate-guard-two")
         self.db.void_gate(first.id, reason="superseded", actor="reconciler")
 
@@ -951,7 +965,7 @@ class StrandedAwaitingRestoreTests(unittest.TestCase):
             status=ItemStatus.QUEUED,
         )
         gate = self.db.open_gate(
-            item.id, GateType.POST_FIT, "approve fit", pause_item=True
+            item.id, GateType.SHIP_OR_RETIRE, "approve ship", pause_item=True
         )
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
         self.assertEqual(self.db.repair_awaiting_without_owner_gate(actor="startup"), [])

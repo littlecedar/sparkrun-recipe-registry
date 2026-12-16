@@ -789,7 +789,7 @@ def reconcile_untriaged(
         elif outcome.verdict == "authorize":
             needed = repin.authorization_needed(db, item)
             gate = (
-                repin.open_security_authorization_gate(db, item, needed[0], needed[1], actor=actor)
+                repin.route_security_to_resolver(db, item, needed[0], needed[1], actor=actor)
                 if needed is not None and apply
                 else None
             )

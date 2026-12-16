@@ -648,6 +648,8 @@ def auto_retry_blocked_merges(
     actor: str = "policy",
     max_auto_retries: int = MAX_AUTO_MERGE_RETRIES,
     batch: RepairBatchConfig | None = None,
+    repo_dir: Path | None = None,
+    gh_bin: str = "",
 ) -> dict[str, Any]:
     """Re-arm a blocked merge job only when its repair demonstrably landed.
 
@@ -690,6 +692,9 @@ def auto_retry_blocked_merges(
         merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
         number = int(merge.get("pr_number") or _pull_number(job.pr_url) or 0)
         if number <= 0:
+            continue
+        if merge.get("conflict_verdict"):
+            skip(number, "pr_conflict_verdict", merge_item_id=job.id)
             continue
         if merge.get("escalated"):
             # The owner holds the choice; a decided gate is applied elsewhere.
@@ -779,6 +784,8 @@ def auto_retry_blocked_merges(
                             evidence,
                             owner_id=owner_id,
                             actor=actor,
+                            repo_dir=repo_dir,
+                            gh_bin=gh_bin,
                         )
                     except Exception as exc:  # noqa: BLE001 - one bad job must not stop the pass
                         skip(
@@ -980,6 +987,8 @@ def _retry_block_reason(
     owner_id: str,
 ) -> tuple[str, str]:
     """``(action, reason)`` for an open PR whose merge job is blocked."""
+    if merge.get("conflict_verdict"):
+        return "wait", "conflict_verdict"
     if merge.get("escalated"):
         # The owner holds the choice: never re-arm, never open another card.
         return "wait", "escalated_to_owner"
@@ -1125,39 +1134,52 @@ def _escalate_exhausted_pr(
     *,
     owner_id: str,
     actor: str,
-) -> Gate:
-    """Open the owner's structural-change gate and mark the job escalated.
-
-    The gate hangs on the owning item (a done item is never paused by a gate);
-    the merge job keeps ``escalated`` so no pass re-arms it until a decision.
-    """
+    repo_dir: Path | None = None,
+    gh_bin: str = "",
+) -> dict[str, Any]:
+    """Close a PR whose repair loop cannot progress, with the conflict verdict."""
     number = int(evidence.get("pr_number") or 0)
-    gate = gates.open_owner_escalation(
-        db,
-        owner_id,
-        GateType.FAILURE_TRIAGE,
-        f"PR #{number} is stuck: the repair loop cannot clear its conflict",
-        details={
-            "boundary": "structural_change",
-            "decision_kind": "structural_change",
-            "conflict": dict(evidence),
-            "pr_escalation": {
-                "pr_number": number,
-                "repo": str((record or {}).get("repo") or ""),
-            },
-        },
-        agent_reason=(
-            f"{len(evidence.get('conditions') or [])} repair-bound condition(s) "
-            f"({', '.join(evidence.get('conditions') or [])}); the same conflict "
-            "keeps coming back and a repair card cannot express which landed change wins"
-        ),
-        question=(
-            "Approve one more repair with your instruction, close the PR with the "
-            "conflict evidence, or leave it open and stop retrying?"
-        ),
-        options=PR_ESCALATION_OPTIONS,
-        actor=actor,
+    conflict = dict(evidence)
+    signature = str(conflict.get("signature") or "")
+    paths = [str(path) for path in conflict.get("paths") or [] if str(path).strip()]
+    retries = int(conflict.get("auto_retries") or 0)
+    failed = int((conflict.get("failed_fix_runs") or {}).get("count") or 0)
+    base_sha = str(conflict.get("base_sha") or "")
+    comment = (
+        f"Closed automatically: the repair loop could not clear this conflict "
+        f"(signature `{signature[:12]}`, base `{base_sha[:12]}`, "
+        f"{retries} auto-retr(ies), {failed} failed repair run(s)). "
+        f"Paths: {', '.join(paths) or 'unknown'}."
     )
+    _close_pull_request(number, comment, repo_dir=repo_dir, gh_bin=gh_bin)
+    repo = str((record or {}).get("repo") or "")
+    if repo:
+        db.close_pull_request(
+            repo, number, state="closed", reason="conflict_verdict", actor=actor
+        )
+    repair_id = str(
+        conflict.get("fix_item_id")
+        or merge.get("fix_item_id")
+        or f"item-merge-fix-pr-{number}"
+    )
+    repair = db.get_item(repair_id)
+    if (
+        repair is not None
+        and repair.stage not in {Stage.DONE, Stage.RETIRED}
+        and repair.status not in {ItemStatus.DONE, ItemStatus.RETIRED}
+    ):
+        try:
+            db.transition_item(
+                repair.id,
+                to_stage=Stage.RETIRED,
+                to_status=ItemStatus.RETIRED,
+                expected_version=repair.version,
+                actor=actor,
+                reason="PR conflict verdict: the repair loop exhausted its bound"[:300],
+                allow_pending_gates=True,
+            )
+        except (ConflictError, InvalidTransitionError):
+            pass
     spec = job.spec if isinstance(job.spec, dict) else {}
     db.update_item(
         job.id,
@@ -1166,29 +1188,25 @@ def _escalate_exhausted_pr(
             **spec,
             "merge": {
                 **dict(merge),
-                "escalated": True,
-                "escalation_gate_id": gate.id,
-                "escalation_decision": "",
+                "conflict_verdict": True,
+                "conflict_signature": signature,
             },
         },
     )
-    if record is not None and str(record.get("repo") or ""):
-        db.update_pull_request(
-            str(record["repo"]), number, escalation_gate_id=gate.id
-        )
-    db.append_event(
-        "pr",
-        str(number),
-        "pr.escalated",
-        actor=actor,
-        payload={
-            "gate_id": gate.id,
-            "owner_item_id": owner_id,
-            "conditions": list(evidence.get("conditions") or []),
-            "signature": str(evidence.get("signature") or ""),
-        },
-    )
-    return gate
+    payload = {
+        "verdict": "conflict_verdict",
+        "pr_number": number,
+        "owner_item_id": owner_id,
+        "merge_item_id": job.id,
+        "fix_item_id": repair_id,
+        "conditions": list(conflict.get("conditions") or []),
+        "signature": signature,
+        "base_sha": base_sha,
+        "paths": paths,
+        "blocked_reason": str(conflict.get("blocked_reason") or ""),
+    }
+    db.append_event("pr", str(number), "pr.conflict_verdict", actor=actor, payload=payload)
+    return payload
 
 
 def _apply_pr_escalations(
@@ -3075,6 +3093,8 @@ def reconcile_open_pull_requests(
             views=[view for _, view in ordered],
             actor=actor,
             batch=repair_batch,
+            repo_dir=repo_dir,
+            gh_bin=gh_bin,
         )
         report["retried"] = retry_report["retried"]
         report["escalated"] = retry_report.get("escalated") or []

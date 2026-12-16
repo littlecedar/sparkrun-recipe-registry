@@ -10,7 +10,7 @@ from unittest import mock
 
 from autofactory import repin, security
 from autofactory.db import FactoryDB
-from autofactory.models import Gate, GateStatus, GateType, ItemKind, ItemStatus, Stage
+from autofactory.models import Gate, GateStatus, GateType, ItemKind, ItemStatus, Stage, Track
 from autofactory.pipeline.inclusion import apply_inclusion_decision
 
 OLD_REF = (
@@ -500,7 +500,7 @@ class ShipDeclarationTests(unittest.TestCase):
 
 
 class AuthorizationGateTests(unittest.TestCase):
-    """A verified CVSS>7 security re-pin never reaches a node before the operator."""
+    """A verified CVSS>7 security re-pin routes to the resolver, never the owner."""
 
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
@@ -531,7 +531,43 @@ class AuthorizationGateTests(unittest.TestCase):
             }},
         )
 
-    def test_preprod_opens_the_authorization_gate_before_any_boot(self) -> None:
+    def _assert_routed(self, item, gate) -> None:
+        from autofactory import gates as gate_helpers
+
+        self.assertIsNotNone(gate)
+        self.assertIs(gate.gate_type, GateType.FAILURE_TRIAGE)
+        self.assertIs(gate.status, GateStatus.DEFERRED)
+        self.assertIs(gate_helpers.classify_gate(gate), "technical")
+        details = gate.details
+        self.assertNotIn("boundary", details)
+        self.assertEqual(details["cves"], [CVE])
+        self.assertEqual(details["max_cvss"], 9.8)
+        self.assertEqual(details["recipe_path"], "recipes/qwen4/arm.yaml")
+        self.assertEqual(
+            [g.id for g in self.db.list_gates(item_id=item.id, status=GateStatus.PENDING)],
+            [],
+        )
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
+        cases = [
+            row
+            for row in self.db.list_items(track=Track.SUPPORT)
+            if isinstance(row.spec, dict) and row.spec.get("resolver_case")
+        ]
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].spec["resolver_case"]["affected"], [item.id])
+        self.assertEqual(gate.details["agent_handling"]["support_item_id"], cases[0].id)
+        block = self.db.get_item(item.id).spec["repin"]["security_authorization"]
+        self.assertEqual(block["cves"], [CVE])
+        self.assertEqual(block["max_cvss"], 9.8)
+        self.assertTrue(block["automatic"])
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="gate", entity_id=gate.id)
+            if event.event_type == "gate.technical_escalation"
+        ]
+        self.assertEqual(len(events), 1)
+
+    def test_preprod_routes_the_security_pin_to_the_resolver_before_any_boot(self) -> None:
         from autofactory.pipeline.preprod import run_preprod_stage
 
         _write_cache(self.root, 9.8)
@@ -544,13 +580,7 @@ class AuthorizationGateTests(unittest.TestCase):
                 transcript_dir=self.root / "t",
             )
         self.assertTrue(res.ok)
-        self.assertIsNotNone(res.gate)
-        details = res.gate.details
-        self.assertEqual(details["boundary"], "security")
-        self.assertEqual(details["cves"], [CVE])
-        self.assertEqual(details["max_cvss"], 9.8)
-        self.assertEqual(details["recipe_path"], "recipes/qwen4/arm.yaml")
-        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self._assert_routed(item, res.gate)
         self.assertEqual(self.db.list_gates(item_id=item.id, gate_type=GateType.POST_FIT), [])
 
     def test_perf_refuses_the_boot_and_opens_the_same_gate(self) -> None:
@@ -571,8 +601,7 @@ class AuthorizationGateTests(unittest.TestCase):
             )
         self.assertTrue(res.ok)
         self.assertTrue(res.deferred)
-        self.assertIsNotNone(res.gate)
-        self.assertEqual(res.gate.details["boundary"], "security")
+        self._assert_routed(item, res.gate)
         self.assertEqual(self.db.list_receipts(item_id=item.id), [])
 
     def test_fit_opens_the_gate_instead_of_the_post_fit_card(self) -> None:
@@ -603,9 +632,10 @@ class AuthorizationGateTests(unittest.TestCase):
             )
         self.assertTrue(res.ok)
         self.assertEqual([g.gate_type for g in res.opened_gates], [GateType.FAILURE_TRIAGE])
-        self.assertEqual(res.opened_gates[0].details["boundary"], "security")
+        self._assert_routed(item, res.opened_gates[0])
+        self.assertEqual(self.db.list_gates(item_id=item.id, gate_type=GateType.POST_FIT), [])
 
-    def test_approval_records_the_authorization_on_the_card(self) -> None:
+    def test_authorization_is_recorded_in_budget_on_the_card(self) -> None:
         from autofactory.pipeline.preprod import run_preprod_stage
 
         _write_cache(self.root, 9.8)
@@ -617,11 +647,11 @@ class AuthorizationGateTests(unittest.TestCase):
                 workspaces_root=self.root / "ws",
                 transcript_dir=self.root / "t",
             )
-        self.db.resolve_gate(res.gate.id, GateStatus.APPROVED, actor="operator")
         block = self.db.get_item(item.id).spec["repin"]["security_authorization"]
         self.assertEqual(block["cves"], [CVE])
         self.assertEqual(block["max_cvss"], 9.8)
         self.assertEqual(block["gate"], res.gate.id)
+        self.assertTrue(block["automatic"])
 
     def test_cvss_at_or_below_seven_needs_no_authorization(self) -> None:
         _write_cache(self.root, 6.5)

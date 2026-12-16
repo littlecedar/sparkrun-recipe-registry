@@ -682,13 +682,13 @@ class HeldCardReconcileTests(unittest.TestCase):
             status=status,
             stage=stage,
         )
-        return open_gate(
-            self.db,
+        return self.db.open_gate(
             item_id,
             GateType.FAILURE_TRIAGE,
             "fixture failure",
             details={"support_class": "technical"},
             actor="test",
+            pause_item=False,
         )
 
     def test_merged_pr_retires_a_held_card_and_voids_its_gate(self) -> None:

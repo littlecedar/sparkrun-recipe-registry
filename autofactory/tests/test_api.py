@@ -1456,7 +1456,18 @@ class APIServerTests(unittest.TestCase):
 
     def test_gate_class_filters_keep_technical_gates_out_of_the_owner_inbox(self) -> None:
         owner_item = self._fit_item("Owner Arm", estimate_h=2.0)
-        owner_gate = self.db.open_gate(owner_item.id, GateType.POST_FIT, "approve fit")
+        owner_gate = self.db.open_gate(
+            owner_item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship it",
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "recommendation": "ship",
+                "question": "Ship?",
+            },
+        )
         tech_item = self._fit_item("Tech Arm", estimate_h=1.5)
         tech_gate = gates.open_technical_gate(
             self.db,
@@ -1624,7 +1635,18 @@ class APIServerTests(unittest.TestCase):
 
     def test_other_delegates_an_owner_instruction(self) -> None:
         item = self._fit_item("Other Arm")
-        gate = self.db.open_gate(item.id, GateType.POST_FIT, "approve fit")
+        gate = self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship it",
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "recommendation": "ship",
+                "question": "Ship?",
+            },
+        )
         code, _ = self._req(
             "POST", f"/api/gates/{gate.id}/other", {"instruction": "do it"}
         )
@@ -2081,8 +2103,7 @@ class APIServerTests(unittest.TestCase):
         from autofactory import health
 
         item, gate = self._open_owner_gate()
-        gates.open_gate(
-            self.db,
+        self.db.open_gate(
             item.id,
             GateType.UNKNOWN_EXCEPTION,
             "factory handles the download",
@@ -2112,8 +2133,8 @@ class APIServerTests(unittest.TestCase):
             "PR #41 is stuck",
             details={
                 "support_class": "owner",
-                "boundary": "structural_change",
-                "decision_kind": "structural_change",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
                 "question": "Approve, close, or leave open?",
                 "agent_options": ["approve", "reject-and-close", "reject-and-leave"],
             },
@@ -2170,7 +2191,12 @@ class APIServerTests(unittest.TestCase):
             "item-parked-c",
             GateType.FAILURE_TRIAGE,
             "owner decision pending",
-            details={"support_class": "owner"},
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "question": "Approve the spend?",
+            },
             actor="operator",
         )
         self.db._conn().execute(

@@ -240,7 +240,17 @@ class EnforcementTests(unittest.TestCase):
     def _post_fit_item(self):
         item = _item(self.db, "fit")
         gate = self.db.open_gate(
-            item.id, GateType.POST_FIT, "fit?", details={"support_class": "owner", "stage": "fit_assessment"}
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship?",
+            details={
+                "support_class": "owner",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
+                "recommendation": "ship",
+                "question": "Ship?",
+                "stage": "fit_assessment",
+            },
         )
         return item, gate
 
@@ -518,8 +528,12 @@ class SpendRollupTests(unittest.TestCase):
                 gate_id,
                 self.item.id,
                 kind,
-                json.dumps({"support_class": "owner" if kind == "asset_acquisition" else "technical",
-                            "cost_usd": cost}),
+                json.dumps({
+                    "support_class": "owner" if kind == "asset_acquisition" else "technical",
+                    "boundary": "spend" if kind == "asset_acquisition" else "",
+                    "decision_kind": "spend" if kind == "asset_acquisition" else "",
+                    "cost_usd": cost,
+                }),
                 resolved,
                 resolved,
             ),

@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 import urllib.error
 
+from autofactory import gates
 from autofactory.autonomy import GATE_BYPASS_EVENT
 from autofactory.db import FactoryDB
 from autofactory.executor import (
@@ -490,7 +491,7 @@ class PipelineStagesTests(unittest.TestCase):
                 lines,
             )
 
-    def test_fit_opens_license_unlock_and_post_fit_gates(self) -> None:
+    def test_fit_opens_license_unlock_and_records_verdict(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Gated Candidate",
@@ -537,10 +538,18 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertTrue(res.ok)
             self.assertEqual(res.item.status, ItemStatus.AWAITING_APPROVAL)
             gate_types = {g.gate_type for g in res.opened_gates}
-            self.assertEqual(gate_types, {GateType.LICENSE_UNLOCK, GateType.POST_FIT})
+            self.assertEqual(gate_types, {GateType.LICENSE_UNLOCK})
             license_gate = next(
                 g for g in res.opened_gates if g.gate_type is GateType.LICENSE_UNLOCK
             )
+            self.assertEqual(license_gate.details["decision_kind"], "license")
+            events = [
+                e
+                for e in self.db.list_recent_events(entity_type="item", entity_id=item.id)
+                if e.event_type == "fit.verdict"
+            ]
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].payload["fit"], "yes")
             self.assertIn("org/gated-70b", license_gate.summary)
             self.assertEqual(license_gate.details["model_repo"], "org/gated-70b")
             self.assertEqual(license_gate.details["model_revision"], "a" * 40)
@@ -676,7 +685,7 @@ class PipelineStagesTests(unittest.TestCase):
         ):
             self.assertEqual(_hf_tool_call_parser("org/hermes", "abc", "qwen3_moe"), "hermes")
 
-    def test_fit_model_less_item_opens_post_fit_only(self) -> None:
+    def test_fit_model_less_item_records_verdict_and_advances(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MAINTENANCE,
             title="Maintenance Sweep",
@@ -711,7 +720,16 @@ class PipelineStagesTests(unittest.TestCase):
                 transcript_dir=root / "t",
             )
             self.assertTrue(res.ok)
-            self.assertEqual([g.gate_type for g in res.opened_gates], [GateType.POST_FIT])
+            self.assertEqual(res.opened_gates, ())
+            updated = self.db.get_item(item.id)
+            self.assertEqual((updated.stage, updated.status), (Stage.PRE_PRODUCTION, ItemStatus.QUEUED))
+            verdicts = [
+                e
+                for e in self.db.list_recent_events(entity_type="item", entity_id=item.id)
+                if e.event_type == "fit.verdict"
+            ]
+            self.assertEqual(len(verdicts), 1)
+            self.assertEqual(verdicts[0].payload["fit"], "yes")
 
     def _fit_no_payload(self, rationale: str) -> dict:
         return {
@@ -758,7 +776,8 @@ class PipelineStagesTests(unittest.TestCase):
             )
             self.assertTrue(res.ok)
             self.assertNotEqual(res.item.stage, Stage.RETIRED)
-            self.assertEqual([g.gate_type for g in res.opened_gates], [GateType.POST_FIT])
+            self.assertEqual(res.item.stage, Stage.PRE_PRODUCTION)
+            self.assertEqual(res.opened_gates, ())
             self.assertEqual(res.fit_verdict, "conditional")
             self.assertEqual(res.item.fit["repin_rule"], "resolved_pin")
             self.assertEqual(res.item.fit["agent_fit"], "no")
@@ -1951,9 +1970,12 @@ class PipelineStagesTests(unittest.TestCase):
             )
             self.assertTrue(res.ok, res.error)
             assert res.gate is not None
+            self.assertEqual(res.gate.gate_type, GateType.FAILURE_TRIAGE)
+            self.assertIs(res.gate.status, GateStatus.DEFERRED)
             self.assertTrue(res.gate.details["retest_cap_exhausted"])
+            self.assertEqual(gates.classify_gate(res.gate), "technical")
             self.assertIn("Retest budget spent", res.gate.summary)
-            self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+            self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
 
     def test_preprod_normalizes_a_transcribed_model_revision_before_validation(self) -> None:
         """A dropped SHA character must not burn a retry: the item spec value wins."""

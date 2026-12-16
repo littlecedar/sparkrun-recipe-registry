@@ -20,6 +20,7 @@ from .models import (
     Gate,
     GateStatus,
     GateType,
+    GateViolationError,
     Item,
     ItemKind,
     ItemStatus,
@@ -32,36 +33,34 @@ from .models import (
 LOGGER = logging.getLogger(__name__)
 
 OWNER_GATE_TYPES: frozenset[GateType] = frozenset(
-    {GateType.SHIP_OR_RETIRE, GateType.LICENSE_UNLOCK, GateType.POST_FIT}
+    {GateType.SHIP_OR_RETIRE, GateType.LICENSE_UNLOCK}
 )
-OWNER_BOUNDARIES: frozenset[str] = frozenset(
-    {
-        "lic" "ence",
-        "license",
-        "spend",
-        "external_access",
-        "credentials",
-        "structural_change",
-        "security",
-    }
-)
+_OWNER_KIND_ALIASES: dict[str, str] = {
+    "access": "license",
+    "credential": "license",
+    "credentials": "license",
+    "external_access": "license",
+    "licence": "license",
+    "license": "license",
+    "licensing": "license",
+    "budget": "spend",
+    "item_budget": "spend",
+    "money": "spend",
+    "spend": "spend",
+    "cutover": "cutover",
+    "production": "cutover",
+    "retire": "cutover",
+    "ship": "cutover",
+    "ship_or_retire": "cutover",
+}
+OWNER_BOUNDARIES: frozenset[str] = frozenset(_OWNER_KIND_ALIASES)
 SUPPORT_CLASSES: frozenset[str] = frozenset({"owner", "technical"})
-OWNER_DECISION_KINDS: frozenset[str] = frozenset(
-    {
-        "ship_or_retire",
-        "ship",
-        "retire",
-        "licence",
-        "license",
-        "spend",
-        "budget",
-        "production",
-        "operator_request",
-        "external_access",
-        "credentials",
-        "structural_change",
-    }
-)
+OWNER_DECISION_KINDS: frozenset[str] = frozenset({"license", "spend", "cutover"})
+
+
+def owner_kind_of(raw: Any) -> str:
+    """The canonical owner decision kind a boundary or decision name maps to."""
+    return _OWNER_KIND_ALIASES.get(str(raw or "").strip().lower(), "")
 MAX_TIER = 3
 # The default bound when the database carries no config override.
 MAX_SELF_REPAIRS = 3
@@ -113,14 +112,13 @@ def requirement_decision(
     """
     kinds = requirement_kinds(requirements)
     requested = str(requested_kind or "").strip().lower()
-    if any(kind in kinds for kind in ("licence", "license")):
-        return RequirementDecision(GateType.LICENSE_UNLOCK, "licence", "licence")
-    if "external_access" in kinds:
-        return RequirementDecision(
-            GateType.FAILURE_TRIAGE, "external_access", "external_access"
+    if any(owner_kind_of(kind) == "license" for kind in kinds):
+        gate_type = (
+            GateType.LICENSE_UNLOCK
+            if any(kind in {"licence", "license", "licensing"} for kind in kinds)
+            else GateType.FAILURE_TRIAGE
         )
-    if "credentials" in kinds:
-        return RequirementDecision(GateType.FAILURE_TRIAGE, "credentials", "credentials")
+        return RequirementDecision(gate_type, "license", "license")
     if "build" in kinds:
         return RequirementDecision(GateType.ASSET_ACQUISITION, "build")
     if "download" in kinds:
@@ -131,12 +129,18 @@ def requirement_decision(
         return RequirementDecision(GateType.FAILURE_TRIAGE, "retry")
     if any(kind in kinds for kind in MONEY_REQUIREMENT_KINDS):
         return RequirementDecision(GateType.FAILURE_TRIAGE, "spend", "spend")
-    if requested in {"licence", "license"}:
-        return RequirementDecision(GateType.LICENSE_UNLOCK, requested, requested)
-    if requested in {"external_access", "credentials"}:
-        return RequirementDecision(GateType.FAILURE_TRIAGE, requested, requested)
-    if requested == "spend":
+    requested_kind = owner_kind_of(requested)
+    if requested_kind == "license":
+        gate_type = (
+            GateType.LICENSE_UNLOCK
+            if requested in {"licence", "license", "licensing"}
+            else GateType.FAILURE_TRIAGE
+        )
+        return RequirementDecision(gate_type, "license", "license")
+    if requested_kind == "spend":
         return RequirementDecision(GateType.FAILURE_TRIAGE, "spend", "spend")
+    if requested_kind == "cutover":
+        return RequirementDecision(GateType.SHIP_OR_RETIRE, "cutover", "cutover")
     return None
 
 
@@ -157,9 +161,9 @@ def escalation_is_owner(
     """
     decision = requirement_decision(requirements, requested_kind=requested_kind)
     if decision is not None:
-        return bool(decision.boundary)
+        return bool(decision.boundary) and decision.decision_kind in OWNER_DECISION_KINDS
     kind = str(requested_kind or "").strip().lower()
-    return kind in OWNER_BOUNDARIES or kind == OPERATOR_REQUEST_KIND
+    return owner_kind_of(kind) in OWNER_DECISION_KINDS or kind == OPERATOR_REQUEST_KIND
 
 _SUPPORT_STAGE_TIERS: dict[Stage, int] = {
     Stage.BACKLOG: 1,
@@ -184,19 +188,40 @@ def _gate_type(gate: Gate | Mapping[str, Any]) -> GateType | None:
         return None
 
 
+def _owner_details_kind(details: Mapping[str, Any]) -> str:
+    for value in (details.get("boundary"), details.get("decision_kind")):
+        kind = owner_kind_of(value)
+        if kind:
+            return kind
+    if details.get("requires_owner_authority"):
+        kind = owner_kind_of(details.get("boundary_kind"))
+        if kind:
+            return kind
+    return ""
+
+
 def owner_boundary(details: Mapping[str, Any]) -> bool:
-    """True only when an explicit authority boundary and its question are present."""
+    """True only when an explicit three-kind boundary and its question are present."""
     if not str(details.get("question") or "").strip():
         return False
-    boundary = str(details.get("boundary") or "").strip().lower()
-    if boundary in OWNER_BOUNDARIES:
-        return True
-    if details.get("requires_owner_authority"):
-        kind = str(details.get("boundary_kind") or "").strip().lower()
-        if kind in OWNER_BOUNDARIES:
-            return True
-    decision_kind = str(details.get("decision_kind") or "").strip().lower()
-    return decision_kind in OWNER_DECISION_KINDS
+    return _owner_details_kind(details) in OWNER_DECISION_KINDS
+
+
+def owner_decision_kind(gate: Gate | Mapping[str, Any]) -> str:
+    """The canonical owner decision kind of a gate, or ``""`` for a technical one."""
+    details = _details(gate)
+    kind = _owner_details_kind(details)
+    if kind in OWNER_DECISION_KINDS and (
+        owner_boundary(details)
+        or str(details.get("support_class") or "").strip().lower() == "owner"
+    ):
+        return kind
+    gate_type = _gate_type(gate)
+    if gate_type is GateType.LICENSE_UNLOCK:
+        return "license"
+    if gate_type is GateType.SHIP_OR_RETIRE:
+        return "cutover"
+    return ""
 
 
 def support_item_id(gate: Gate | Mapping[str, Any]) -> str:
@@ -284,20 +309,23 @@ def owner_question(
 
 
 def classify_gate(gate: Gate | Mapping[str, Any]) -> str:
-    """Return ``owner`` or ``technical``; a real boundary beats a technical stamp."""
+    """Return ``owner`` or ``technical``; owner only for the three allowed kinds."""
     details = _details(gate)
-    explicit = str(details.get("support_class") or "").strip().lower()
-    if explicit == "owner":
-        return "owner"
     if owner_boundary(details):
         return "owner"
+    explicit = str(details.get("support_class") or "").strip().lower()
     if explicit == "technical":
         return "technical"
-    gate_type = _gate_type(gate)
-    if gate_type in OWNER_GATE_TYPES:
+    if owner_decision_kind(gate) in OWNER_DECISION_KINDS:
         return "owner"
-    if gate_type is GateType.FAILURE_TRIAGE:
-        return "owner" if owner_boundary(details) else "technical"
+    if (
+        str(details.get("origin") or "").strip().lower() == "operator"
+        and str(details.get("decision_kind") or "").strip().lower()
+        == OPERATOR_REQUEST_KIND
+    ):
+        # An explicit operator action is a record of the operator's own stop,
+        # not a factory question; keep it on the operator's row.
+        return "owner"
     return "technical"
 
 
@@ -495,11 +523,18 @@ def open_gate(
     the item advanced (or has a recorded decision waiting on another gate) and
     no gate row exists. A deferred or technical gate is always written.
     """
+    gate_details = dict(details or {})
+    if classify_gate({"gate_type": gate_type, "details": gate_details}) != "owner":
+        raise GateViolationError(
+            f"open_gate refused non-owner gate {gate_type!r}: owner decisions are "
+            f"{sorted(OWNER_DECISION_KINDS)}",
+            blocked={"gate_type": str(getattr(gate_type, "value", gate_type))},
+        )
     return db.open_gate(
         item_id,
         gate_type,
         summary,
-        details=dict(details or {}),
+        details=gate_details,
         actor=actor,
         pause_item=pause_item,
         initial_status=initial_status,

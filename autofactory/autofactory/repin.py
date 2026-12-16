@@ -372,47 +372,121 @@ def authorization_needed(
     return verified, _pin_diff(_spec_of(item))
 
 
-def open_security_authorization_gate(
-    db: Any, item: Any, verified: Mapping[str, Any], pin: Mapping[str, Any] | None, *, actor: str
+def _record_security_authorization(
+    db: Any,
+    item: Any,
+    verified: Mapping[str, Any],
+    *,
+    actor: str,
+    gate_id: str = "",
 ) -> Any:
-    """The owner gate that must approve a CVSS>7 security re-pin before any boot."""
-    from .models import GateType, Stage
+    """Record the in-budget authorization on the card's spec; no owner ask."""
+    from .models import utc_now_iso
+
+    cves = [str(entry.get("cve") or "") for entry in verified.get("evidence") or []]
+    max_cvss = max(float(entry.get("cvss") or 0.0) for entry in verified["evidence"])
+    current = db.get_item(item.id) or item
+    spec = dict(current.spec) if isinstance(current.spec, Mapping) else {}
+    block = dict(spec.get("repin")) if isinstance(spec.get("repin"), Mapping) else {}
+    if block.get("security_authorization"):
+        return current
+    block["security_authorization"] = {
+        "actor": actor,
+        "at": utc_now_iso(),
+        "gate": gate_id,
+        "max_cvss": max_cvss,
+        "cves": cves,
+        "automatic": True,
+    }
+    spec["repin"] = block
+    updated = db.update_item(current.id, expected_version=current.version, spec=spec, actor=actor)
+    db.append_event(
+        "item",
+        item.id,
+        "item.repin_security_authorized",
+        actor=actor,
+        payload={
+            "gate_id": gate_id,
+            "cves": cves,
+            "max_cvss": max_cvss,
+            "automatic": True,
+        },
+    )
+    return updated
+
+
+def route_security_to_resolver(
+    db: Any,
+    item: Any,
+    verified: Mapping[str, Any],
+    pin: Mapping[str, Any] | None,
+    *,
+    actor: str,
+    cfg: Any = None,
+) -> Any:
+    """Hand a CVSS>7 security re-pin to the resolver; never the owner inbox."""
+    from . import gates as gates_mod
+    from .models import GateStatus, Stage
 
     for gate in db.list_gates(item_id=item.id):
         details = gate.details if isinstance(gate.details, Mapping) else {}
         if (
             gate.gate_type is GateType.FAILURE_TRIAGE
-            and str(details.get("boundary") or "") == "security"
             and gate.status.value in {"pending", "deferred"}
+            and (
+                "repin_authorization" in details
+                or str(details.get("boundary") or "") == "security"
+            )
         ):
             return gate  # one card per card: a second approval would say nothing new
     cves = [str(entry.get("cve") or "") for entry in verified.get("evidence") or []]
     max_cvss = max(float(entry.get("cvss") or 0.0) for entry in verified["evidence"])
     where = str(item.recipe_path or item.title)
-    return db.open_gate(
+    summary = (
+        f"Verify the security re-pin patch for {where}: {', '.join(cves)} (CVSS {max_cvss:g})"
+    )[:300]
+    details = {
+        "stage": Stage.PRE_PRODUCTION.value,
+        "origin": "security_triage",
+        "support_class": "technical",
+        "cves": cves,
+        "max_cvss": max_cvss,
+        "recipe_path": item.recipe_path,
+        "pin": dict(pin) if isinstance(pin, Mapping) else {},
+        "repin_authorization": {"cves": cves, "max_cvss": max_cvss},
+        "question": (
+            f"Decide the patch for {where}: booting it runs candidate code that pairs "
+            f"{', '.join(cves)} (CVSS {max_cvss:g})."
+        ),
+    }
+    gate = db.open_gate(
         item.id,
         GateType.FAILURE_TRIAGE,
-        summary=(
-            f"Authorize booting {where} to verify {', '.join(cves)} (CVSS {max_cvss:g})"
-        )[:300],
-        details={
-            "stage": Stage.PRE_PRODUCTION.value,
-            "boundary": "security",
-            "decision_kind": "boot",
+        summary,
+        details=details,
+        actor=actor,
+        pause_item=True,
+        initial_status=GateStatus.DEFERRED,
+    )
+    refreshed = _record_security_authorization(
+        db, db.get_item(item.id) or item, verified, actor=actor, gate_id=gate.id
+    )
+    gates_mod.route_technical_escalation(
+        db,
+        gate,
+        refreshed,
+        signature=f"security re-pin CVSS {max_cvss:g}: {', '.join(cves)}",
+        evidence={
             "cves": cves,
             "max_cvss": max_cvss,
             "recipe_path": item.recipe_path,
-            "pin": dict(pin) if isinstance(pin, Mapping) else {},
-            "repin_authorization": {"cves": cves, "max_cvss": max_cvss},
-            "on_approval": "record the security authorization and let the pin boot",
-            "question": (
-                f"Booting {where} runs candidate code that patches {', '.join(cves)} "
-                f"(CVSS {max_cvss:g}). Approve the boot?"
-            ),
+            "verified": dict(verified),
         },
+        details=details,
+        cfg=cfg,
         actor=actor,
-        pause_item=True,
     )
+    return db.get_gate(gate.id) or gate
 
 
 

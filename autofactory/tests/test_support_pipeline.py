@@ -352,23 +352,24 @@ class SupportPipelineTests(unittest.TestCase):
             ["download", "build"],
         )
         self.assertIsNot(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
-        # Mutation control: forcing the classifier open turns it into an owner card.
+        # Mutation control: forcing an asset escalation into the owner path is
+        # refused by the three-kind boundary guard.
         other = self._running(Stage.RESEARCHING)
+        from autofactory.models import GateViolationError
+
         with mock.patch.object(gate_helpers, "escalation_is_owner", return_value=True):
-            forced = self._run(cfg, other, json.loads(json.dumps(payload)))
-        self.assertTrue(forced.ok, forced.error)
-        owner_gate = self.db.list_gates(item_id=other.id)[0]
-        self.assertEqual(gate_helpers.classify_gate(owner_gate), "owner")
-        self.assertEqual(owner_gate.details["decision_kind"], "build")
+            with self.assertRaises(GateViolationError):
+                self._run(cfg, other, json.loads(json.dumps(payload)))
+        self.assertEqual(self.db.list_gates(item_id=other.id), [])
 
     def test_support_escalation_kinds_gate_with_decision_kind(self) -> None:
         cfg = _cfg(self.tmp)
         cases = (
-            ("licence", GateType.LICENSE_UNLOCK),
-            ("spend", GateType.FAILURE_TRIAGE),
-            ("external_access", GateType.FAILURE_TRIAGE),
+            ("licence", GateType.LICENSE_UNLOCK, "license"),
+            ("spend", GateType.FAILURE_TRIAGE, "spend"),
+            ("external_access", GateType.FAILURE_TRIAGE, "license"),
         )
-        for kind, expected_gate in cases:
+        for kind, expected_gate, expected_kind in cases:
             with self.subTest(kind=kind):
                 item = self._running(Stage.RESEARCHING)
                 res = self._run(
@@ -389,7 +390,7 @@ class SupportPipelineTests(unittest.TestCase):
                 self.assertTrue(res.ok, res.error)
                 gates = self.db.list_gates(item_id=item.id)
                 self.assertEqual([g.gate_type for g in gates], [expected_gate])
-                self.assertEqual(gates[0].details["decision_kind"], kind)
+                self.assertEqual(gates[0].details["decision_kind"], expected_kind)
 
     def test_strategy_is_not_an_escalation_kind(self) -> None:
         cfg = _cfg(self.tmp)
@@ -477,7 +478,7 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
         gates = self.db.list_gates(item_id=item.id)
         self.assertEqual([g.gate_type for g in gates], [GateType.LICENSE_UNLOCK])
-        self.assertEqual(gates[0].details["decision_kind"], "licence")
+        self.assertEqual(gates[0].details["decision_kind"], "license")
 
     def _authoring_run(self, *, requires=None, request_boot=True, **extra_payload):
         bare, src = _init_bare_and_source(self.tmp)
@@ -860,31 +861,29 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(len(updated.spec["support"]["artifacts"]["commit_sha"]), 40)
         self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
 
-    def test_authoring_build_need_opens_asset_gate(self) -> None:
+    def test_authoring_build_need_records_asset_acquired_in_budget(self) -> None:
         bare, src, cfg, item, res = self._authoring_run(
             requires=[{"kind": "build", "summary": "build the fork image"}],
             request_boot=False,
         )
         self.assertTrue(res.ok, res.error)
         updated = self.db.get_item(item.id)
-        self.assertEqual(updated.status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
         gates = self.db.list_gates(item_id=item.id)
-        self.assertEqual([g.gate_type for g in gates], [GateType.ASSET_ACQUISITION])
-        self.assertEqual(gates[0].details["requirements"][0]["kind"], "build")
-
-        # Builds are executable: the build gate auto-approves and the item resumes,
-        # where the built-before-the-turn mechanism satisfies the requirement.
-        report = resolve_owner_gates(self.db, {"asset_acquisition": True})
-        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gates[0].id])
-        self.assertIs(self.db.get_gate(gates[0].id).status, GateStatus.APPROVED)
-        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
-        # Idempotent: a second pass never resolves the same gate twice.
-        self.assertEqual(resolve_owner_gates(self.db, {"asset_acquisition": True})["resolved"], [])
+        self.assertEqual(gates, [])
+        acquired = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "asset.acquired"
+        ]
+        self.assertEqual(len(acquired), 1)
+        self.assertEqual(acquired[0].payload["requirements"][0]["kind"], "build")
+        self.assertEqual(len(updated.spec["support"]["asset_acquisitions"]), 1)
 
         handler = mock.Mock()
         sched = FactoryScheduler(
             self.db,
-            support_handlers={Stage.AUTHORING: handler},
+            support_handlers={Stage.VERIFYING: handler},
             support_dispatch=True,
             support_max_runs=1,
             dispatch_slots_fn=lambda: 4,
@@ -894,7 +893,7 @@ class SupportPipelineTests(unittest.TestCase):
         handler.assert_called_once()
 
     def test_authoring_requires_derive_asset_kinds_not_spend(self) -> None:
-        """A download/build requirement set is asset acquisition, never a spend boundary."""
+        """A download/build requirement set acquires in budget, never an owner card."""
         bare, src, cfg, item, res = self._authoring_run(
             requires=[
                 {"kind": "download", "summary": "hf download Org/Model@abc123"},
@@ -903,43 +902,40 @@ class SupportPipelineTests(unittest.TestCase):
             request_boot=False,
         )
         self.assertTrue(res.ok, res.error)
-        gate = self.db.list_gates(item_id=item.id)[0]
-        self.assertEqual(gate.gate_type, GateType.ASSET_ACQUISITION)
-        self.assertEqual(gate.details["decision_kind"], "build")
-        self.assertNotIn("boundary", gate.details)
-        self.assertNotIn("requires_owner_authority", gate.details)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        acquired = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "asset.acquired"
+        ]
+        self.assertEqual(len(acquired), 1)
         self.assertEqual(
-            [req["kind"] for req in gate.details["requirements"]],
+            [req["kind"] for req in acquired[0].payload["requirements"]],
             ["download", "build"],
         )
-        self.assertEqual(
-            [row["kind"] for row in gate.details["items"]], ["download", "build"]
-        )
-        visible = (
-            str(gate.details.get("question") or "")
-            + " "
-            + str(gate.details.get("items"))
-        )
+        visible = json.dumps(acquired[0].payload)
         self.assertIn("hf download Org/Model@abc123", visible)
         self.assertIn("ghcr.io/org/image:tag", visible)
-        self.assertNotIn("Approve the spend this work needs", visible)
 
-    def test_authoring_retry_need_is_failure_triage(self) -> None:
+    def test_authoring_retry_need_requeues_in_budget(self) -> None:
         bare, src, cfg, item, res = self._authoring_run(
             requires=[{"kind": "retry", "summary": "retry the failed boot on node-35"}],
             request_boot=False,
         )
         self.assertTrue(res.ok, res.error)
-        gate = self.db.list_gates(item_id=item.id)[0]
-        self.assertEqual(gate.gate_type, GateType.FAILURE_TRIAGE)
-        self.assertEqual(gate.details["decision_kind"], "retry")
-        self.assertNotIn("boundary", gate.details)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.AUTHORING, ItemStatus.QUEUED))
+        events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "support.retry_required"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["decision_kind"], "retry")
         self.assertEqual(
-            [req["kind"] for req in gate.details["requirements"]], ["retry"]
+            [req["kind"] for req in events[0].payload["requirements"]], ["retry"]
         )
-        report = resolve_owner_gates(self.db, {"failure_triage": True})
-        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
-        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
 
     def test_escalation_unpriced_spend_stays_owner_held(self) -> None:
         cfg = _cfg(self.tmp)
@@ -1289,7 +1285,7 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(correction["old"]["support_item_id"], holder.id)
         self.assertFalse(correction["holder_kept"])
 
-
+    def test_authoring_asset_requirements_record_acquired(self) -> None:
         bare, src, cfg, item, res = self._authoring_run(
             requires=[
                 {"kind": "build", "summary": "build the fork image"},
@@ -1300,20 +1296,25 @@ class SupportPipelineTests(unittest.TestCase):
             duration_h=1.5,
         )
         self.assertTrue(res.ok, res.error)
-        gates = self.db.list_gates(item_id=item.id)
-        self.assertEqual([g.gate_type for g in gates], [GateType.ASSET_ACQUISITION])
-        details = gates[0].details
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        acquired = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "asset.acquired"
+        ]
+        self.assertEqual(len(acquired), 1)
+        details = acquired[0].payload
         self.assertEqual(
             [req["kind"] for req in details["requirements"]],
             ["build", "download"],
         )
-        self.assertEqual([i["kind"] for i in details["items"]], ["build", "download"])
-        self.assertLessEqual(len(details["question"]), 160)
-        self.assertIn("checkpoint", details["question"])
         self.assertEqual(details["duration_h"], 1.5)
         self.assertIn("cost_usd", details)
-        self.assertTrue(details["on_approval"])
-        self.assertTrue(details["on_decline"])
+        updated = self.db.get_item(item.id)
+        self.assertEqual(
+            [req["kind"] for req in updated.spec["support"]["asset_acquisitions"][0]["requirements"]],
+            ["build", "download"],
+        )
 
     def test_operational_escalation_records_a_deploy_wait_not_an_owner_question(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)
@@ -1376,14 +1377,9 @@ class SupportPipelineTests(unittest.TestCase):
 
     def test_second_owner_need_merges_into_the_open_card(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)
-        cfg = _cfg(
-            self.tmp,
-            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
-        )
+        cfg = _cfg(self.tmp)
         cfg.app.paths.repo_dir = src
-        item = self._running(
-            Stage.AUTHORING, recipe_path="recipes/explore/example.yaml"
-        )
+        item = self._running(Stage.RESEARCHING)
         open_card = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
@@ -1399,23 +1395,26 @@ class SupportPipelineTests(unittest.TestCase):
             cfg,
             item,
             {
-                "paths": ["recipes/explore/example.yaml"],
-                "summary": "add the example arm",
-                "request_boot": False,
-                "verification_recipe": "recipes/explore/example.yaml",
-                "reason": "the arm needs one checkpoint download",
-                "requires": [
-                    {"kind": "download", "summary": "pull the 41 GiB checkpoint"}
-                ],
+                "findings": "the arm needs a second checkpoint",
+                "sources": [],
+                "conclusion": "a spend decision is required",
+                "reason": "the checkpoint spend is not avoidable",
+                "escalation": {
+                    "kind": "spend",
+                    "question": "Approve the checkpoint spend?",
+                    "options": ["approve"],
+                    "requirements": [
+                        {"kind": "spend", "summary": "pull the 41 GiB checkpoint"}
+                    ],
+                },
             },
-            write_recipe=("recipes/explore/example.yaml", "model: org/example\n"),
         )
         self.assertTrue(res.ok, res.error)
         gates = self.db.list_gates(item_id=item.id)
         self.assertEqual([g.id for g in gates], [open_card.id])
         merged = gates[0].details["merged_needs"]
         self.assertEqual(len(merged), 1)
-        self.assertIn("pull the 41 GiB checkpoint", merged[0]["question"])
+        self.assertIn("pull the 41 GiB checkpoint", json.dumps(merged[0]))
         self.assertIn("pull the 41 GiB checkpoint", gates[0].details["question"])
         self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
 

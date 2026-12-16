@@ -259,10 +259,14 @@ class ResolverTests(unittest.TestCase):
             )
         ]
 
-    def test_post_fit_approves_with_the_manual_transition_and_audit(self) -> None:
-        item = _item(self.db, "Fit ok", Stage.FIT_ASSESSMENT)
+    def test_owner_gate_approves_with_the_manual_transition_and_audit(self) -> None:
+        item = _item(self.db, "Fit ok", Stage.PRE_PRODUCTION)
         gate = self.db.open_gate(
-            item.id, GateType.POST_FIT, "fit ok", pause_item=True
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={"boundary": "spend", "question": "approve?"},
+            pause_item=True,
         )
         report = self._pass()
         self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
@@ -284,7 +288,7 @@ class ResolverTests(unittest.TestCase):
         ][0]
         self.assertEqual(auto.actor, "policy")
         self.assertEqual(auto.payload["gate_id"], gate.id)
-        self.assertEqual(auto.payload["gate_type"], "post_fit")
+        self.assertEqual(auto.payload["gate_type"], "asset_acquisition")
         self.assertEqual(auto.payload["decision"], "approved")
         self.assertEqual(auto.payload["policy"], {"auto_approve": True, "details": {}})
 
@@ -451,7 +455,7 @@ class ResolverTests(unittest.TestCase):
     def test_owner_boundary_failure_triage_with_action_approves(self) -> None:
         item = _item(
             self.db,
-            "Strategy decision",
+            "Cutover decision",
             Stage.AUTHORING,
             status=ItemStatus.AWAITING_APPROVAL,
             track=Track.SUPPORT,
@@ -459,10 +463,11 @@ class ResolverTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
-            "approve the strategy call",
+            "approve the cutover call",
             details={
                 "support_class": "owner",
-                "boundary": "strategy",
+                "boundary": "cutover",
+                "decision_kind": "cutover",
                 "requires_owner_authority": True,
                 "question": "approve?",
                 "on_approval": "download the checkpoint, then resume authoring",
@@ -629,16 +634,22 @@ class ResolverTests(unittest.TestCase):
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
 
     def test_a_switched_off_type_stays_pending_until_the_switch_is_flipped(self) -> None:
-        item = _item(self.db, "Switch", Stage.FIT_ASSESSMENT)
-        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
-        self.store.update("post_fit", False)
+        item = _item(self.db, "Switch", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={"boundary": "spend", "question": "approve?"},
+            pause_item=True,
+        )
+        self.store.update("asset_acquisition", False)
         report = self._pass()
         self.assertEqual(report["resolved"], [])
         self.assertEqual(report["skipped"], [])
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
         self.assertNotIn("gate.auto_resolve_skipped", self._owner_events(gate.id))
 
-        self.store.update("post_fit", True)
+        self.store.update("asset_acquisition", True)
         report = self._pass()
         self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
@@ -747,8 +758,14 @@ class ConcurrentResolutionTests(unittest.TestCase):
     def test_two_resolvers_resolve_a_gate_exactly_once(self) -> None:
         import threading
 
-        item = _item(self.db, "Concurrent", Stage.FIT_ASSESSMENT)
-        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        item = _item(self.db, "Concurrent", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={"boundary": "spend", "question": "approve?"},
+            pause_item=True,
+        )
         barrier = threading.Barrier(2)
         reports: list[dict] = []
         errors: list[BaseException] = []
@@ -791,8 +808,14 @@ class SchedulerAutonomyTests(unittest.TestCase):
         self._td.cleanup()
 
     def test_tick_resolves_before_dispatch_and_skips_without_a_store(self) -> None:
-        item = _item(self.db, "Dispatch me", Stage.FIT_ASSESSMENT)
-        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        item = _item(self.db, "Dispatch me", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={"boundary": "spend", "question": "approve?"},
+            pause_item=True,
+        )
         dispatched: list[str] = []
         plain = FactoryScheduler(
             self.db,
@@ -813,9 +836,15 @@ class SchedulerAutonomyTests(unittest.TestCase):
         self.assertEqual(dispatched, [item.id])
 
     def test_tick_respects_a_switched_off_type(self) -> None:
-        item = _item(self.db, "Hold me", Stage.FIT_ASSESSMENT)
-        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
-        self.store.update("post_fit", False)
+        item = _item(self.db, "Hold me", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={"boundary": "spend", "question": "approve?"},
+            pause_item=True,
+        )
+        self.store.update("asset_acquisition", False)
         scheduler = FactoryScheduler(
             self.db,
             stage_handlers={Stage.PRE_PRODUCTION: lambda row: None},
@@ -829,8 +858,14 @@ class SchedulerAutonomyTests(unittest.TestCase):
         self,
     ) -> None:
         """The resolver runs while paused; it decides with the same table and launches nothing."""
-        item = _item(self.db, "Fit ok", Stage.FIT_ASSESSMENT)
-        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        item = _item(self.db, "Fit ok", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={"boundary": "spend", "question": "approve?"},
+            pause_item=True,
+        )
         held = _item(self.db, "Held", Stage.PRE_PRODUCTION)
         dispatched: list[str] = []
         scheduler = FactoryScheduler(
@@ -878,8 +913,14 @@ class SchedulerAutonomyTests(unittest.TestCase):
 
     def test_mutation_control_without_the_paused_resolver_the_gate_waits(self) -> None:
         """Removing the resolver from the paused path leaves the gate pending."""
-        item = _item(self.db, "Fit ok", Stage.FIT_ASSESSMENT)
-        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        item = _item(self.db, "Fit ok", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={"boundary": "spend", "question": "approve?"},
+            pause_item=True,
+        )
         scheduler = FactoryScheduler(
             self.db,
             stage_handlers={stage: (lambda row: None) for stage in REQUIRED_PIPELINE_STAGES},
@@ -977,19 +1018,25 @@ class AutonomyAPITests(unittest.TestCase):
         self.assertEqual(no_store.handle("GET", "/api/gates/autonomy").status, 409)
 
     def test_toggling_on_resolves_pending_gates_on_the_next_pass(self) -> None:
-        item = _item(self.db, "Toggle", Stage.FIT_ASSESSMENT)
-        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        item = _item(self.db, "Toggle", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={"boundary": "spend", "question": "approve?"},
+            pause_item=True,
+        )
         self.api.handle(
             "POST",
             "/api/gates/autonomy",
-            {"gate_type": "post_fit", "auto_approve": False},
+            {"gate_type": "asset_acquisition", "auto_approve": False},
         )
         self.scheduler.tick(max_dispatches=4)
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
         self.api.handle(
             "POST",
             "/api/gates/autonomy",
-            {"gate_type": "post_fit", "auto_approve": True},
+            {"gate_type": "asset_acquisition", "auto_approve": True},
         )
         self.scheduler.tick(max_dispatches=4)
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
@@ -1300,16 +1347,12 @@ class DecisionClassTests(unittest.TestCase):
         )
         report = self._resolve()
         resolved = {row["gate_id"]: row["class"] for row in report["resolved"]}
-        self.assertEqual(
-            resolved,
-            {
-                download_gate.id: "model_download",
-                build_gate.id: "container_build",
-                retry_gate.id: "failure_triage",
-            },
-        )
-        # A genuinely unpriced money commitment stays owner-held even with the
-        # failure-triage switch on: approving it would fabricate an answer.
+        # The converted download/build/retry shapes are technical gates, never
+        # owner cards; only the genuine spend boundary stays owner-held.
+        self.assertEqual(resolved, {})
+        self.assertIs(self.db.get_gate(download_gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_gate(build_gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_gate(retry_gate.id).status, GateStatus.PENDING)
         self.assertIs(self.db.get_gate(spend_gate.id).status, GateStatus.PENDING)
         self.assertIn(
             spend_gate.id,
@@ -1462,9 +1505,13 @@ class CreationTimeBypassTests(unittest.TestCase):
         return self.db.list_recent_events(entity_type="item", entity_id=item_id)
 
     def test_enabled_class_writes_no_gate_and_advances_in_the_same_call(self) -> None:
-        item = self._item(Stage.FIT_ASSESSMENT)
+        item = self._item(Stage.PRE_PRODUCTION)
         gate = self.db.open_gate(
-            item.id, GateType.POST_FIT, "fit ok", details={"fit": "yes"}, pause_item=True
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={"boundary": "spend", "question": "approve?", "fit": "yes"},
+            pause_item=True,
         )
         self.assertIsNone(gate)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
@@ -1474,17 +1521,21 @@ class CreationTimeBypassTests(unittest.TestCase):
         auto = [e for e in self._events(item.id) if e.event_type == "autonomy.auto_approved"]
         self.assertEqual(len(auto), 1)
         payload = auto[0].payload
-        self.assertEqual(payload["class"], "post_fit")
-        self.assertEqual(payload["gate_type"], "post_fit")
+        self.assertEqual(payload["class"], "spend")
+        self.assertEqual(payload["gate_type"], "asset_acquisition")
         self.assertEqual(payload["decision"], "approved")
         self.assertEqual(payload["evidence"]["fit"], "yes")
         self.assertTrue(payload["at"])
 
     def test_disabled_class_is_the_pending_gate_path_unchanged(self) -> None:
-        self.store.update_class("post_fit", False)
-        item = self._item(Stage.FIT_ASSESSMENT)
+        self.store.update_class("spend", False)
+        item = self._item(Stage.PRE_PRODUCTION)
         gate = self.db.open_gate(
-            item.id, GateType.POST_FIT, "fit ok", details={}, pause_item=True
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={"boundary": "spend", "question": "approve?"},
+            pause_item=True,
         )
         self.assertIsNotNone(gate)
         self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
@@ -1507,7 +1558,7 @@ class CreationTimeBypassTests(unittest.TestCase):
         )
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
         # Toggled on, the same resolver pass drains the pre-existing gate.
-        self.store.update_class("post_fit", True)
+        self.store.update_class("spend", True)
         report = resolve_owner_gates(
             self.db, self.store.resolve(), self.store.resolve_classes()
         )
@@ -1566,9 +1617,14 @@ class CreationTimeBypassTests(unittest.TestCase):
         self.assertTrue(skipped[0].startswith("no_trigger"), skipped[0])
 
     def test_second_racing_call_neither_readvances_nor_duplicates(self) -> None:
-        item = self._item(Stage.FIT_ASSESSMENT)
-        self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", details={}, pause_item=True)
-        self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", details={}, pause_item=True)
+        item = self._item(Stage.PRE_PRODUCTION)
+        details = {"boundary": "spend", "question": "approve?"}
+        self.db.open_gate(
+            item.id, GateType.ASSET_ACQUISITION, "approve spend", details=details, pause_item=True
+        )
+        self.db.open_gate(
+            item.id, GateType.ASSET_ACQUISITION, "approve spend", details=details, pause_item=True
+        )
         row = self.db.get_item(item.id)
         self.assertIs(row.stage, Stage.PRE_PRODUCTION)
         self.assertIs(row.status, ItemStatus.QUEUED)
@@ -1579,23 +1635,27 @@ class CreationTimeBypassTests(unittest.TestCase):
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
     def test_deferred_approval_applies_when_the_last_gate_clears(self) -> None:
-        item = self._item(Stage.FIT_ASSESSMENT)
+        item = self._item(Stage.PRE_PRODUCTION)
         licence = self.db.open_gate(
             item.id,
             GateType.LICENSE_UNLOCK,
             "accept terms",
-            details={"license_status": "gated"},
+            details={"license_status": "gated", "question": "accept?"},
             pause_item=True,
         )
         self.assertIsNotNone(licence)
         self.assertIsNone(
             self.db.open_gate(
-                item.id, GateType.POST_FIT, "fit ok", details={}, pause_item=True
+                item.id,
+                GateType.ASSET_ACQUISITION,
+                "approve spend",
+                details={"boundary": "spend", "question": "approve?"},
+                pause_item=True,
             )
         )
         held = self.db.get_item(item.id)
         self.assertIs(held.status, ItemStatus.AWAITING_APPROVAL)
-        self.assertIs(held.stage, Stage.FIT_ASSESSMENT)
+        self.assertIs(held.stage, Stage.PRE_PRODUCTION)
         self.db.resolve_gate(
             licence.id,
             GateStatus.APPROVED,
@@ -1610,12 +1670,18 @@ class CreationTimeBypassTests(unittest.TestCase):
         self.assertEqual(self.db.list_gates(item_id=item.id, status=GateStatus.PENDING), [])
 
     def test_autonomy_overview_counts_todays_bypasses(self) -> None:
-        item = self._item(Stage.FIT_ASSESSMENT)
-        self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", details={}, pause_item=True)
+        item = self._item(Stage.PRE_PRODUCTION)
+        self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve spend",
+            details={"boundary": "spend", "question": "approve?"},
+            pause_item=True,
+        )
         view = overview(self.store, self.db)
         self.assertEqual(view["bypasses_today"], 1)
         rows = {row["name"]: row for row in view["rows"] if row["kind"] == "class"}
-        self.assertEqual(rows["post_fit"]["bypassed_today"], 1)
+        self.assertEqual(rows["spend"]["bypassed_today"], 1)
 
 
 class SupersedeClassTests(unittest.TestCase):
