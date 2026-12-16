@@ -30,11 +30,13 @@ the pyannote diarizer. Explore keeps the language and agentic/RAG arms.
 **The Inkling 2 Small probe moved to [`recipes/inkling/`](../inkling/)** on 2026-12-02: it is the
 same family as the lane's Mini arms, so the whole Inkling set now lives together.
 
+**The Ling arms moved to [`recipes/ling/`](../ling/)** on 2026-12-15: `ling-3.0-flash-int4-dspark-sglang`
+and the three `lingsante-3.1-flash-mxfp4` variants now live in their own lane.
+
 ## Contents
 
 - [Easy-traffic selection (2026-10-22)](#easy-traffic-selection-2026-10-22)
 - [Selection (2026-10-19)](#selection-2026-10-19)
-- [ling-3.0-flash-int4-dspark-sglang](#ling-30-flash-int4-dspark-sglang)
 - [kolibri-1-apex-24bpw-llamacpp](#kolibri-1-apex-24bpw-llamacpp)
 - [poolside-laguna-xs-2.1-nvfp4-dflash-vllm](#poolside-laguna-xs-21-nvfp4-dflash-vllm)
 - [poolside-laguna-m1-nvfp4-vllm-tp2](#poolside-laguna-m1-nvfp4-vllm-tp2)
@@ -116,8 +118,8 @@ is **unchanged and not reopened**; the sweep stays in
 
 The four scored axes are **generation speed** (C1 t/s and the ladder's shape), **concurrency** (KV
 pool at the shipped window plus any `max_num_seqs` / `parallel` clamp), **accuracy** (house battery,
-needle, ARC, GSM8K, BFCL, TEB — whichever the arm actually has), and **size / peak memory**. All 20
-listed arms are measured; eighteen are scored on these axes, the archived bf16 humanizer is a retired
+needle, ARC, GSM8K, BFCL, TEB — whichever the arm actually has), and **size / peak memory**. All 18
+listed arms are measured; sixteen are scored on these axes, the archived bf16 humanizer is a retired
 rewriter row, and the INT8 Spark tier was kernel-rejected. The verdict column is the selection.
 Decode rows only (`is_context_prefill_phase: false`); `×` is the KV pool at the arm's shipped
 `max_model_len`; a `max_num_seqs` / `parallel` clamp — not the pool — is the in-flight ceiling where
@@ -125,7 +127,6 @@ one is set.
 
 | arm | C1 t/s (d0) | ladder c1 / c2 / c5 / c10 | concurrency ceiling | accuracy (house · needle · ARC · GSM8K · BFCL · TEB) | size · memory | receipt | verdict |
 |---|---|---|---|---|---|---|---|
-| `ling-3.0-flash-int4-dspark-sglang` | **49.7 ± 6.0** | 49.7 / 66.2 / 100.2 / 85.9 (peak c5, dip c10) | KV 313,248 tok = **1.20×** at 262,144 (ladder boot; 313,752 on the 2026-10-12 boot); `max_num_seqs: 6` | **37/37** · 3/3 @32k, 3/3 @131k, **2/3 @262k** · **94.5%** · **94.0%** · **88.0%** · — | 77 GB + 2.7 GB draft · util 0.80 · 154 GB distributed | `~/benchmarks/ladders-solo-20261018/ling-ladder.json`, `ling-boot.log`, `ling-suite/summary.md`, `ling-needle-262k-mt512/` | **KEEP — accuracy leader** |
 | `kolibri-1-78b-fp8-vllm` | 47.2 ± 0.1 | 47.2 / 76.2 / 77.6 / 83.5 (flat past c2) | KV 1,859,922 tok = 7.1×; `max_num_seqs: 4` | 37/37 @8192 · — · — · — · — · — | 74 GB · util 0.78 | `~/benchmarks/ladders-solo-20261018/kolibri-ladder.json`, `kolibri-battery-8192.json`; pool `~/benchmarks/explore-repin-20261014/kolibri-boot.log` | **retire** — its 4-bit packs are smaller/faster; Ling has the deeper accuracy cells |
 | `kolibri-1-apex-24bpw-llamacpp` | 63.24 ± 0.50 | 63.83 / 113.35 / 98.30 / 78.62 (peak c2) | 262,144 × `parallel: 4`, `kv_unified` = **4 slots**; c10 is 10 streams over 4 | 37/37 · **3/3 @32k, 3/3 @131k, 3/3 @262k** · 85.5% · 88.0% · **85.2%** · — | 22.7 GiB mmap · **79 GiB available** while serving 262k · TTR 22.2 s | `~/benchmarks/kolibri-gguf-20261018/apex24-ladder.json`, `apex24-triage.json`, `apex24-battery.json`; suite `~/benchmarks/kolibri-apex-suite-20261020/summary.json` | **KEEP — smallest 262k with measured headroom** |
 | `kolibri-1-apex-q4k-llamacpp` | 57.67 ± 0.21 | 56.16 / 90.23 / 83.25 / 67.50 | same 4-slot ceiling | 37/37 · — · — · — · — · — | 41.89 GiB · 59 GiB available | `~/benchmarks/kolibri-gguf-20261018/q4k/` (`q4k-ladder.json`, `q4k-triage.json`, `q4k-battery.json`) | **retire** — 2.4bpw wins size and every ladder cell |
@@ -158,7 +159,7 @@ it is a real capability miss there, not an instrument artifact; the bar itself i
 Ripple rows carry **15/15** from the `house4096` cell — a 15-case battery, not the 37-case one — so
 their score is not comparable with the 37/37 rows and is not read as a ranking.
 
-**Tie-break record.** Node count tied at 1 for all but the BF16 TP=2 control (2). Accuracy decided first: Ling is the accuracy
+**Tie-break record.** Node count tied at 1 for all but the BF16 TP=2 control (2). Accuracy decided first: Ling (now in [`recipes/ling/`](../ling/)) is the accuracy
 leader (ARC/GSM8K/BFCL all measured, house 37/37); the Mellum GGUF ties the house score and leads BFCL
 (88.3 vs 88.0) while also leading speed and size. The `iSkye` 4-bit pack and APEX-24bpw both saturate
 the house battery (37/37, no ranking power), so speed and memory decided: APEX-24bpw wins
@@ -191,44 +192,6 @@ every rung), and the maintained `zz-mellum…-mmap` copy (mmap ON lost on every 
 lane's control and probe set that stays is unchanged: `spark-x2.6-4b-bf16-sglang` (accuracy control
 beside the live FP8 tier), `zz-mellum…-mtp` (owner-retained retest harness, 2026-11-03) and its
 `…-a37cc46` plain-decode control.
-
-## [ling-3.0-flash-int4-dspark-sglang](ling-3.0-flash-int4-dspark-sglang.yaml)
-
-SGLang · **1 node (TP=1)** · **kept — accuracy leader (2026-10-19)**.
-
-- **Model:** `inclusionAI/Ling-3.0-flash-int4` (MIT) + the DSpark draft `inclusionAI/Ling-3.0-flash-dspark`
-  (pinned `d60b0e12…`).
-- **Size / memory:** ~77 GB INT4 weights (+ 2.7 GB draft); 154 GB distributed (`model_file_selection: all`
-  is required — the 17.59 MiB safetensors index exceeds the 16 MiB inventory cap).
-- **Flags / non-obvious knobs:** `mem-fraction-static: 0.80` (KV pool 313,248 tokens on the
-  2026-10-18 ladder boot; 313,752 on the 2026-10-12 boot — same util, inter-boot spread; 0.87 stays
-  the documented OOM-risk ceiling); `served_model_name: inclusionAI/Ling-3.0-flash-int4` declared *and*
-  rendered (sparkrun otherwise rewrites `{model}` to the snapshot path); the draft pin is rendered as
-  `--speculative-draft-model-revision {speculative_draft_model_revision}` (not distribution-only). KDA
-  ReplaySSM verify path.
-- **Serving note:** the official LMSYS `sglang:dev-Ling-3.0-flash` image runs the arm — the
-  third-party Spark port's GHCR image predates the `dspark_components` /
-  `--enable-linear-replayssm-spec` flags this recipe needs (digest-pinned).
-- **Measured:** ladder @ d0, pp 2048 / tg 128, n=5 — **C1 49.7 ± 6.0 · C2 66.2 ± 7.1 · C5 100.2 ±
-  6.4 · C10 85.9 ± 3.1 t/s** (`bench_7c46291e9bbb`); the aggregate peaks at c5 and dips at c10, one
-  window with no same-window control, so a plateau reading rather than a knee. The earlier boot's
-  single points stand as history: C1 **45.5 t/s** (σ 5.5) / 32.3 @ d8k. Quality on the ladder's boot:
-  contract ok; house **37/37**; arc **94.5 %** / gsm8k **94.0 %** (n=200 each); bfcl **88.0 %**
-  (1091/1240); needle **3/3 @32k · 3/3 @131k · 2/3 @262k**. The 262k cell and its mechanisms: the
-  suite's 900 s per-request cap (a 256k prefill plus reply measures 1,333–1,360 s) timed all three
-  out, re-probing at needle-haystack's 64-token default cut all three at `finish_reason=length`
-  (1/3), and at 512 tokens 2/3 retrieve — the remaining miss genuine: depth 90 returned
-  `79不1-ALBATROSS` for `7901-ALBATROSS` in 96 tokens at `finish_reason` stop. **This supersedes the
-  earlier "262k needle PASS".** Receipts `~/benchmarks/ladders-solo-20261018/` (`ling-suite/`,
-  `ling-needle-262k-mt512/`).
-- **Second ladder (2026-10-26, spares-lane, `.35`, pool-era route):** C1 **42.0 ± 3.3 · C2 65.3 ± 6.5 · C5 104.9 ± 4.8 · C10 86.9 ± 4.1 t/s** (`~/benchmarks/spares-20261026/ling-ladder/RECEIPT.md`, 5 runs) — reproduces the 2026-10-18 row (49.7/66.2/100.2/85.9) inside the 7-25 % inter-boot floor, same peak-at-c5 shape. Two tooling notes this boot proved: the arm needs **~13 min to ready** on a first pool read (24 shards at ~25 s/shard), which is past the benchmark runner's readiness give-up — the harness tears the boot down mid-load and the cell must be measured with the runner's own tool manually (`uvx llama-benchy --base-url http://<node>:8030/v1 … --extra-body return_token_ids=false`, the sglang streaming suppression the runner otherwise applies itself; the base URL must carry `/v1` or the warmup 404s). A `readiness:` block in the recipe would re-enable harness-driven ladders.
-- **Campaign ladder (2026-11-03, tp12, `.30`):** C1 **47.30 ± 7.26** · C2 **67.73 ± 9.54** · C5
-  **109.70 ± 4.40** · C10 **89.82 ± 2.95 t/s** @ d0, pp 2048 / tg 128, n=5 — reproduces the
-  2026-10-18 row (49.7 / 66.2 / 100.2 / 85.9) inside the inter-boot floor and keeps its
-  peak-at-c5, dip-at-c10 shape; standard suite **97**/100 (15/15, `tool-eval-bench` 2.6.0;
-  deployability 89, responsiveness 69). Receipt
-  `~/benchmarks/tp12-20261103/ling-3.0-flash-int4-dspark-sglang/` (`ladder.json`, `house.json`).
-- **License:** MIT.
 
 ## [kolibri-1-apex-24bpw-llamacpp](kolibri-1-apex-24bpw-llamacpp.yaml)
 
@@ -2044,7 +2007,6 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
   [`recipes/explore/README.md`](recipes/explore/README.md#nemotron-35-lightning-30b-a3b-nvfp4-vllm)._
 * _The two llama.cpp rows render no util, so their Mem% is `—`: llama.cpp sizes its own pool from `--ctx-size`/`--parallel`. **The Mellum row's bfcl cell is the 4096-budget leg** (`--bfcl-max-tokens 4096`, `~/benchmarks/mellum-gguf-tools4096-20261017/`): at the pre-`ecddfd4` 512 default the same arm scored 73.5 %, with 179 of the two parallel categories' 400 questions cut to no call at all; at 4096 only six are cut and the residual loss there is multi-call shape, not budget._
 * _The **Muse-Glimmer** row is the author org's own GGUF (`meta-models/Muse-Glimmer-30B-GGUF`, Q4_K_M 16.76 GB) booted 2026-11-20 on `.30` (`head:~/benchmarks/tp2-completion-20261120/muse-glimmer-30b/`): ten slots, ladder @ d0 pp2048 tg128 n=5, and one ATEM tool round trip; quality was not re-scored, because the lane already rejected this checkpoint on 2026-10-21. Shipped 2026-11-22 (owner, ViBoard thread t26) with the checkpoint's Apache-2.0 grant plus its separate `USAGE_POLICY.md` obligations carried, not waived — the `#88` decision._
-* _The **ling** row's C2/C5/C10 are the 2026-10-18 ladder @ d0 pp2048 tg128 n=5, decode rows only (`bench_7c46291e9bbb`, `~/benchmarks/ladders-solo-20261018/`), whose same-boot C1 is 49.7 ± 6.0 — inside the C1 σ the row quotes. Ling's 262k needle cell is 2/3: two instrument artifacts (the suite's 900 s per-request cap, needle-haystack's 64-token default) plus one genuine depth-90 miss, so it supersedes the earlier 262k PASS._
 * _The **APEX-24bpw** row is one boot, decode rows only (`is_context_prefill_phase: false`): ladder `bench_d165fa4b0bea` + triage `bench_a0ecb791dfe6` in `~/benchmarks/kolibri-gguf-20261018/`, whose same-boot C1s are 63.83 / 63.24._
 * _**2026-10-19 selection:** five measured chat arms remain — accuracy leader (ling), smallest 262k with measured headroom (APEX-24bpw), best 262k aggregate at c10 (Laguna-XS), fastest/smallest GGUF (Mellum Q4_K_M), and the 2026-10-21 Lightning boot (fastest single-node C1 in the lane at 20.1 GiB). Ten measured arms were retired to [`attic/explore/`](attic/explore/) with one receipt per arm in [`ARMS-MANIFEST.md`](attic/explore/ARMS-MANIFEST.md); the media-gen, TTS and text-rewriter arms moved to the [Media](#media) lane on 2026-10-22; the lane's full 17-row decision table is in [`recipes/explore/README.md`](recipes/explore/README.md#selection-2026-10-19)._
 * _A **Kolibri-1 1M constant-state** arm was measured 2026-10-18 (`~/benchmarks/kolibri-state-20261018/`) and gets **no row**: it is not a recipe. That release is PolyForm-Noncommercial-1.0.0, so the arm was eval-only — nothing entered `recipes/` or `mods/`. Result: a 999,155-token needle passes in 829.7 s with GPU KV at 0.2 % of a 10.63 M-token pool (the plugin patches FlashInfer fp8 KV on SM121 cleanly), but the real per-request cost is a **10.44 GiB host archive per 1M request** — ~54× the release's billed 0.208 GB — so concurrency at 1M is 1._

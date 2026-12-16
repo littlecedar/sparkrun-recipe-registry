@@ -19,7 +19,7 @@
    },
    "explore": {
     "attic": 32,
-    "shipped": 35
+    "shipped": 31
    },
    "glm": {
     "attic": 4,
@@ -36,6 +36,10 @@
    "inkling": {
     "attic": 1,
     "shipped": 7
+   },
+   "ling": {
+    "attic": 0,
+    "shipped": 4
    },
    "liquidai": {
     "attic": 0,
@@ -1011,7 +1015,7 @@
     "sglang"
    ],
    "shipped": 1,
-   "shipped_path": "recipes/explore/ling-3.0-flash-int4-dspark-sglang.yaml",
+   "shipped_path": "recipes/ling/ling-3.0-flash-int4-dspark-sglang.yaml",
    "sizes": [
     "124B"
    ]
@@ -1041,7 +1045,7 @@
     "sglang"
    ],
    "shipped": 3,
-   "shipped_path": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml",
+   "shipped_path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml",
    "sizes": [
     "560B total / 25B active"
    ]
@@ -2985,105 +2989,6 @@
   },
   {
    "base_model": "",
-   "container": "lmsysorg/sglang:dev-Ling-3.0-flash@sha256:880d81d428e73aaad8eb944e33556951d17f9deaeba661803da5d391052840b6",
-   "draft_model": "inclusionAI/Ling-3.0-flash-dspark",
-   "eval_only": false,
-   "family": "ling-3.0-flash",
-   "kv_dtype": "fp8_e4m3",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "inclusionAI/Ling-3.0-flash-int4",
-   "model_dtype": "int4",
-   "model_params": "124B",
-   "model_revision": "7a27e9eb8179b2c2eb71eb214f0dab14ec6a63f2",
-   "path": "recipes/explore/ling-3.0-flash-int4-dspark-sglang.yaml",
-   "quant": "int4",
-   "runtime": "sglang",
-   "served": "inclusionAI/Ling-3.0-flash-int4",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lingsante-3.1-flash",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "model_dtype": "mxfp4",
-   "model_params": "560B total / 25B active",
-   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
-   "path": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml",
-   "quant": "mxfp4",
-   "runtime": "sglang",
-   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "ling",
-    "moe"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lingsante-3.1-flash",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "model_dtype": "mxfp4",
-   "model_params": "560B total / 25B active",
-   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
-   "path": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
-   "quant": "mxfp4",
-   "runtime": "sglang",
-   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "ling",
-    "moe"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lingsante-3.1-flash",
-   "kv_dtype": "bf16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "model_dtype": "mxfp4",
-   "model_params": "",
-   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
-   "path": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-w4a16-sglang.yaml",
-   "quant": "mxfp4",
-   "runtime": "sglang",
-   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
-   "status": "shipped",
-   "tags": []
-  },
-  {
-   "base_model": "",
    "container": "scitrera/dgx-spark-llama-cpp:b10549-cu131@sha256:ad14055470c2bd5c2b4c088dc5727d950da00f62408f438f4f3833c704af0dca",
    "draft_model": "",
    "eval_only": false,
@@ -4197,6 +4102,105 @@
     "large_context",
     "agent"
    ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:dev-Ling-3.0-flash@sha256:880d81d428e73aaad8eb944e33556951d17f9deaeba661803da5d391052840b6",
+   "draft_model": "inclusionAI/Ling-3.0-flash-dspark",
+   "eval_only": false,
+   "family": "ling-3.0-flash",
+   "kv_dtype": "fp8_e4m3",
+   "lane": "ling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "inclusionAI/Ling-3.0-flash-int4",
+   "model_dtype": "int4",
+   "model_params": "124B",
+   "model_revision": "7a27e9eb8179b2c2eb71eb214f0dab14ec6a63f2",
+   "path": "recipes/ling/ling-3.0-flash-int4-dspark-sglang.yaml",
+   "quant": "int4",
+   "runtime": "sglang",
+   "served": "inclusionAI/Ling-3.0-flash-int4",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "reasoning"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lingsante-3.1-flash",
+   "kv_dtype": "bf16",
+   "lane": "ling",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "model_dtype": "mxfp4",
+   "model_params": "560B total / 25B active",
+   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
+   "path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "ling",
+    "moe"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lingsante-3.1-flash",
+   "kv_dtype": "bf16",
+   "lane": "ling",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "model_dtype": "mxfp4",
+   "model_params": "560B total / 25B active",
+   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
+   "path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "ling",
+    "moe"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lingsante-3.1-flash",
+   "kv_dtype": "bf16",
+   "lane": "ling",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "model_dtype": "mxfp4",
+   "model_params": "",
+   "model_revision": "fc5a626ccc8181787539e956e087fd9c150d57d1",
+   "path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-w4a16-sglang.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "inclusionAI/LingSante-3.1-flash-MXFP4",
+   "status": "shipped",
+   "tags": []
   },
   {
    "base_model": "",
@@ -8709,6 +8713,6 @@
    "tags": []
   }
  ],
- "source_commit": "a49d787ec99f5948540da995e4851c54b164e609",
+ "source_commit": "d28b44e126b68cd5982b86f74c32076e9f9dd440",
  "version": 1
 }

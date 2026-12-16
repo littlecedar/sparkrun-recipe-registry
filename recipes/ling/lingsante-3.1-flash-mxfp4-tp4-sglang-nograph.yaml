@@ -1,13 +1,13 @@
 recipe_version: "2"
-# PROPOSED LANE `ling` (census 2026-12-01 §5) — authored under `recipes/explore/`
-# until the operator rules on a lane directory; move it, do not fork it.
+# LANE `ling` (census 2026-12-01 §5), moved from `recipes/explore/` on 2026-12-15.
+# Keep it in the lane; do not fork it back into explore.
 #
 # VARIANT, not the arm: the primary recipe's decode CUDA graph capture fails a
 # Humming shape check (32 != 448), so this copy runs decode eager
 # (`--cuda-graph-backend-decode disabled`). Measured slower; do not swap it in
 # for the primary until a vendor fix lets the capture arm boot.
 #
-# Built (`recipes/explore/Dockerfile.lingsante-sglang`) from the Ling day-0
+# Built (`recipes/ling/Dockerfile.lingsante-sglang`) from the Ling day-0
 # image: its inclusionAI `ling3flash-vl-code` tree already carries
 # `bailing_hybrid`, mixed FP8/MXFP4 (`routed_experts_quant_method`), the
 # Humming runner and `ling3`; the derivative asserts that stack at build time.
