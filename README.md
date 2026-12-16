@@ -179,20 +179,13 @@ Prefill-only scorers, not chat models: the ladder columns are **req/s**, and a `
 
 | Recipe                      | Flags | Accuracy | C1 req/s | C2 req/s | C5 req/s | C10 req/s |   Size | Mem% |             API | TP | Model Cards                            |
 |:----------------------------|:------|---------:|---------:|---------:|---------:|----------:|-------:|-----:|----------------:|---:|:---------------------------------------|
-| jev-9b-decision-vllm        | 🤏🚮    |    67.0% |      7.6 |        — |        — |         — | 18.4GB |  92% | /v1/completions |  1 | [Model][autotrust/JEV-9B]              |
 | jev-27b-decision-vllm       | 🚮      |        — |        — |        — |        — |         — |   52GB |    — | /v1/completions |  1 | [Model][autotrust/JEV-27B]             |
 | clef-flash-decision-sglang  | 🤏🚮    |    70.3% |      4.9 |        — |        — |         — | 19.1GB |  82% |   /v1/systemone |  1 | [Model][Cloudflare/clef-flash]         |
-| kai-0.6b-decision-vllm-srun | 🤏🖥🚮   |    47.5% |        — |        — |        — |         — |  1.5GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/Decision-2.0-Kai-0.6B] |
-| sol-2b-decision-vllm-srun   | 🤏🖥🚮   |      55% |        — |        — |        — |         — |  4.8GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/Decision-2.0-Sol-2B]   |
-| nox-4b-decision-vllm-srun   | 🤏🖥🚮   |    67.8% |    0.044 |    0.044 |    0.044 |         — |  9.7GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/Decision-2.0-Nox-4B]   |
-| d3-edge-decision-vllm-srun  | 🤏🖥🚮   |        — |        — |        — |        — |         — | 1.19GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/d3-edge]               |
 | sol-2b-decision2-gguf-llamacpp | 🤏🚮  |    55.0% |     5.2 |      5.4 |      5.4 |       5.4 |  2.0GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/Decision-2.0-Sol-2B-GGUF] |
-| kev-0.8b-decision-serve     | 🤏🖥🚮   |    46.0% |    0.234 |    0.235 |        — |         — | 0.06GiB |    — |   /v1/systemone |  1 | [Model][jaredpalmer/kev-0.8b]          |
-| laya-decision-serve         | 🤏🖥🚮   |    36.1% |    0.449 |        — |        — |         — |      — |    — |   /v1/systemone |  1 | [Model][convaiinnovations/laya]        |
 | timestral-209m-forecast-cpu | 🤏🖥    |        — |        — |        — |        — |         — | 0.84GB |    — |   POST /forecast |  1 | [Model][mistralai/Timestral-209M]      |
 
-* _Mem% is what the launches served at: vLLM `--gpu-memory-utilization=0.92`, SGLang `mem_fraction_static=0.82`._
-* _jev-27b and d3-edge have no measured cells: the 27B has no receipt yet, and d3-edge has never booted._
+* _Mem% is what the launch served at: SGLang `mem_fraction_static=0.82`._
+* _jev-27b has no measured cells: the 27B has no receipt yet._
 
 ## Media
 
@@ -389,13 +382,9 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [IFM/K2-Horizon-0.9B-Uno]: https://huggingface.co/IFM/K2-Horizon-0.9B-Uno
 [Intel/Qwen3-Coder-Next-int4-AutoRound]: https://huggingface.co/Intel/Qwen3-Coder-Next-int4-AutoRound
 [LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw]: https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw
-[autotrust/JEV-9B]: https://huggingface.co/autotrust/JEV-9B
 [Cloudflare/clef-flash]: https://huggingface.co/Cloudflare/clef-flash
 [inclusionAI/Ling-3.0-flash-int4]: https://huggingface.co/inclusionAI/Ling-3.0-flash-int4
 [inclusionAI/Ling-3.0-flash-dspark]: https://huggingface.co/inclusionAI/Ling-3.0-flash-dspark
-[vllm-sr/Decision-2.0-Kai-0.6B]: https://huggingface.co/vllm-sr/Decision-2.0-Kai-0.6B
-[vllm-sr/Decision-2.0-Sol-2B]: https://huggingface.co/vllm-sr/Decision-2.0-Sol-2B
-[vllm-sr/Decision-2.0-Nox-4B]: https://huggingface.co/vllm-sr/Decision-2.0-Nox-4B
 [vllm-sr/Decision-2.0-Sol-2B-GGUF]: https://huggingface.co/vllm-sr/Decision-2.0-Sol-2B-GGUF
 [Myric/Kolibri-1-APEX-GGUF]: https://huggingface.co/Myric/Kolibri-1-APEX-GGUF
 [deepseek-ai/DeepSeek-V4.1-Flash-1017]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017
@@ -430,9 +419,6 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [poolside/Laguna-M.1-NVFP4]: https://huggingface.co/poolside/Laguna-M.1-NVFP4
 [XHToken/Spark-X2.6-4B]: https://huggingface.co/XHToken/Spark-X2.6-4B
 [autotrust/JEV-27B]: https://huggingface.co/autotrust/JEV-27B
-[jaredpalmer/kev-0.8b]: https://huggingface.co/jaredpalmer/kev-0.8b
-[convaiinnovations/laya]: https://huggingface.co/convaiinnovations/laya
-[vllm-sr/d3-edge]: https://huggingface.co/vllm-sr/d3-edge
 [webAI-Official/TwIL-8B]: https://huggingface.co/webAI-Official/TwIL-8B
 [Viggle/Viggle-Remake]: https://huggingface.co/Viggle/Viggle-Remake
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini

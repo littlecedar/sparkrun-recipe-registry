@@ -1,41 +1,26 @@
-"""Guards for the six decision arms added 2026-10-18.
+"""Guards for the shipped decision arms.
 
 Content identity is the same contract as every other lane (full-SHA revision,
 @sha256 container, every `defaults:` key consumed by a placeholder, the command
-consumes the pinned model). On top of that, this lane has four surfaces that are
+consumes the pinned model). On top of that, this lane has two surfaces that are
 silent when broken:
 
-  S  the two `vllm-srun` arms carry the runtime shim the shipped Kai/Sol
-     siblings carry: `executor_config.user: root` (the shim writes
-     /usr/local/bin), `entrypoint: ""` (the image's router entrypoint would
-     swallow the appended command), and the bash-builtin `kill` shim ahead of
-     the serve line (sparkrun's detached-launch liveness check runs
-     `docker exec <c> kill -0`; the python:*-slim base has no /bin/kill, so
-     without the shim a healthy serve is declared failed).
-  N  laya / kev declare `served_model_name: ""` and reference it, so
-     sparkrun appends nothing. A non-empty value makes sparkrun append
-     `--served-model-name <id>`, and each of these servers exits in argparse on
-     the unknown flag. The key must be empty AND live (referenced), or the
-     recipe is either dead on arrival or carrying an inert default.
   J  JEV-27B is solo (min/max 1) and runs `--logprobs-mode processed_logprobs`:
      its SystemOne surface is completions logprobs, and the lane's instrument
      reads processed (post-sampling-transform) probabilities.
-  X  CPU or GPU is explicit: the five CPU arms declare no
-     `gpu_memory_utilization` (and no `--gpu-memory-utilization` flag); the GPU
-     arm runs no CPU pin and either declares a consumed
-     `gpu_memory_utilization` or bounds residency with a consumed
-     `max_model_len`. JEV-27B takes the second form deliberately -- it follows
-     its boot-verified 9B sibling and leaves vLLM's own default budget, bounded
-     by a 32768 window.
+  X  GPU or CPU is explicit: the GPU arm (JEV-27B) declares a consumed
+     `gpu_memory_utilization` or bounds residency with a consumed `max_model_len`.
+
+The retired 2026-10-18 arms (Kai, Sol vllm-srun, Nox, kev, laya, d3-edge, JEV-9B
+and the JEV-9B co-location probe) live under `attic/decision/`; their receipts
+and verdicts are in `attic/decision/ARMS-MANIFEST.md`. The liquidai d1 recipes
+moved to `recipes/liquidai/` on 2026-12-16.
 
 The command-side identity rule is the shared one from
-`tests/test_explore_new_arms.py`: `{model}` (laya / kev), a hardcoded prepared
-snapshot path (JEV-27B, per recipes/MECHANICS.md's vLLM template rule), or the
-vllm-srun repo-id + `--revision=` pair (Nox / d3-edge). Kokoro-82M moved to the
-media lane on 2026-10-22; its identity is the digest-pinned image itself and is
-guarded by `tests/test_media_recipes.py`.
-No PyYAML: the recipes are parsed as text by the parser the lane guards use, and
-an empty parse RAISES rather than passing vacuously.
+`tests/test_explore_new_arms.py`: `{model}` (clef / Sol GGUF / Timestral), or a
+hardcoded prepared snapshot path (JEV-27B, per recipes/MECHANICS.md's vLLM
+template rule). No PyYAML: the recipes are parsed as text by the parser the lane
+guards use, and an empty parse RAISES rather than passing vacuously.
 
 Run:
     uv run python -B -m unittest tests.test_decision_recipes -v
@@ -55,34 +40,22 @@ from tests.test_explore_new_arms import (
     revision_violations,
     unconsumed,
 )
-from tests.test_ornith_recipes import _unquote, parse_text
+from tests.test_ornith_recipes import parse_text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DECISION = REPO_ROOT / "recipes" / "decision"
 
 ARMS = (
-    "nox-4b-decision-vllm-srun.yaml",
-    "d3-edge-decision-vllm-srun.yaml",
-    "laya-decision-serve.yaml",
-    "kev-0.8b-decision-serve.yaml",
+    "clef-flash-decision-sglang.yaml",
+    "sol-2b-decision2-gguf-llamacpp.yaml",
     "jev-27b-decision-vllm.yaml",
+    "timestral-209m-forecast-cpu.yaml",
 )
-SRUN_ARMS = ("nox-4b-decision-vllm-srun.yaml", "d3-edge-decision-vllm-srun.yaml")
-SHIPPED_SRUN = ("kai-0.6b-decision-vllm-srun.yaml",
-                "sol-2b-decision-vllm-srun.yaml")
-SUPPRESS_ARMS = ("laya-decision-serve.yaml",
-                 "kev-0.8b-decision-serve.yaml")
 JEV = "jev-27b-decision-vllm.yaml"
-
-CPU_ARMS = tuple(n for n in ARMS if n != JEV)
 
 # A stand-in for the prepared snapshot path sparkrun substitutes for {model}.
 STAND_IN_MODEL = "/cache/models--decision-standin/snapshots/" + "0" * 40
 
-# The shim the shipped siblings carry, character for character (a folded
-# `command:` keeps the backslash-n literals that the shell's printf expands).
-KILL_SHIM = "printf '#!/bin/bash\\nbuiltin kill \"$@\"\\n' > /usr/local/bin/kill"
-CHMOD = "chmod 755 /usr/local/bin/kill"
 
 def render(r: dict, model: str = STAND_IN_MODEL) -> str:
     """The command as sparkrun renders it: defaults and {model} substituted."""
@@ -119,54 +92,9 @@ def arm(name: str) -> dict:
     return parse_text(path.read_text(encoding="utf-8"))
 
 
-def executor_map(r: dict, section: str = "executor_config") -> dict[str, str]:
-    """The one-level `key: value` pairs of a top-level mapping section."""
-    block = re.search(rf"(?m)^{re.escape(section)}:\n((?:  [^\n]*(?:\n|$))*)",
-                      r["stripped"])
-    if not block:
-        return {}
-    return {k: _unquote(v)
-            for k, v in re.findall(r"(?m)^  ([a-z0-9_]+): *(.*)$", block.group(1))}
-
-
 # ---------------------------------------------------------------------------
 # Predicates (negative controls feed these the same mutated text).
 # ---------------------------------------------------------------------------
-
-def shim_violations(r: dict) -> list[str]:
-    bad: list[str] = []
-    executor = executor_map(r)
-    if executor.get("user") != "root":
-        bad.append(f"executor user is {executor.get('user')!r}, not 'root'")
-    if executor.get("entrypoint") != "":
-        bad.append("executor entrypoint is not cleared")
-    command = r["command"]
-    if KILL_SHIM not in command:
-        bad.append("bash-builtin kill shim is missing")
-        return bad
-    if CHMOD not in command:
-        bad.append("kill shim is written without chmod 755")
-    if CHMOD in command and command.index(CHMOD) > command.index("vllm-srun serve"):
-        bad.append("kill shim is written after the serve line starts")
-    return bad
-
-
-def suppression_violations(r: dict) -> list[str]:
-    defaults, command = r["defaults"], r["command"]
-    bad: list[str] = []
-    if "served_model_name" not in defaults:
-        bad.append("no served_model_name key to suppress sparkrun's append")
-    elif defaults["served_model_name"] != "":
-        bad.append(
-            f"served_model_name is {defaults['served_model_name']!r}, not empty: "
-            "sparkrun appends --served-model-name and the server's argparse exits"
-        )
-    if "{served_model_name}" not in command:
-        bad.append("command never references {served_model_name}: inert default")
-    if "--served-model-name" in command:
-        bad.append("command spells --served-model-name itself")
-    return bad
-
 
 def jev_violations(r: dict) -> list[str]:
     bad: list[str] = []
@@ -177,15 +105,6 @@ def jev_violations(r: dict) -> list[str]:
         bad.append("command does not run --logprobs-mode processed_logprobs")
     if "--device cpu" in r["command"] or "taskset" in r["command"]:
         bad.append("GPU arm runs a CPU execution path")
-    return bad
-
-
-def cpu_violations(r: dict) -> list[str]:
-    bad: list[str] = []
-    if "gpu_memory_utilization" in r["defaults"]:
-        bad.append("CPU arm declares gpu_memory_utilization")
-    if "--gpu-memory-utilization" in r["command"]:
-        bad.append("CPU arm passes --gpu-memory-utilization")
     return bad
 
 
@@ -206,11 +125,8 @@ def gpu_violations(r: dict) -> list[str]:
     return bad
 
 
-# ---------------------------------------------------------------------------
-
-
 class LaneArms(unittest.TestCase):
-    def test_lane_has_the_five_arms(self):
+    def test_lane_has_the_shipped_arms(self):
         for name in ARMS:
             self.assertTrue((DECISION / name).is_file(), name)
 
@@ -255,36 +171,12 @@ class ContentIdentity(unittest.TestCase):
                 self.assertEqual(foreign_repo_violations(arm(name)), [])
 
 
-class VllmSrunShim(unittest.TestCase):
-    def test_new_arms_hold_the_shim(self):
-        for name in SRUN_ARMS:
-            with self.subTest(arm=name):
-                self.assertEqual(shim_violations(arm(name)), [])
-
-    def test_shim_is_the_one_the_shipped_siblings_carry(self):
-        for name in SHIPPED_SRUN:
-            with self.subTest(arm=name):
-                self.assertEqual(shim_violations(arm(name)), [])
-
-
-class ServedModelNameSuppressed(unittest.TestCase):
-    def test_suppression_arms_hold(self):
-        for name in SUPPRESS_ARMS:
-            with self.subTest(arm=name):
-                self.assertEqual(suppression_violations(arm(name)), [])
-
-
 class JevIsSoloAndScoresCompletions(unittest.TestCase):
     def test_jev_holds(self):
         self.assertEqual(jev_violations(arm(JEV)), [])
 
 
 class CpuOrGpuIsExplicit(unittest.TestCase):
-    def test_cpu_arms_declare_no_gpu_memory(self):
-        for name in CPU_ARMS:
-            with self.subTest(arm=name):
-                self.assertEqual(cpu_violations(arm(name)), [])
-
     def test_gpu_arm_bounds_gpu_residency(self):
         self.assertEqual(gpu_violations(arm(JEV)), [])
 
@@ -292,10 +184,11 @@ class CpuOrGpuIsExplicit(unittest.TestCase):
 class ModelPathIsALaunchToken(unittest.TestCase):
     """Every arm that takes {model} must survive sparkrun's own token check."""
 
-    def test_consuming_arms_are_the_two_custom_servers(self):
+    def test_consuming_arms_are_the_model_placeholder_users(self):
         consuming = sorted(n for n in ARMS if "{model}" in arm(n)["command"])
-        self.assertEqual(consuming, sorted(("laya-decision-serve.yaml",
-                                           "kev-0.8b-decision-serve.yaml")))
+        self.assertEqual(consuming, sorted(("clef-flash-decision-sglang.yaml",
+                                            "sol-2b-decision2-gguf-llamacpp.yaml",
+                                            "timestral-209m-forecast-cpu.yaml")))
 
     def test_model_path_is_a_whole_token_or_key_value(self):
         for name in ARMS:
@@ -321,33 +214,9 @@ class NegativeControls(unittest.TestCase):
         self.assertTrue(revision_violations(parse_text(raw)))
 
     def test_unquoted_digest_fails_the_container_guard(self):
-        raw = (DECISION / "laya-decision-serve.yaml").read_text(encoding="utf-8")
+        raw = (DECISION / "clef-flash-decision-sglang.yaml").read_text(encoding="utf-8")
         raw = mutate(raw, "@sha256:", ":sha256:")
         self.assertTrue(digest_violations(parse_text(raw)))
-
-    def test_missing_user_fails_the_shim_guard(self):
-        raw = (DECISION / SRUN_ARMS[0]).read_text(encoding="utf-8")
-        raw = re.sub(r'(?m)^  user: "root"\n', "", raw)
-        self.assertIn("executor user is None, not 'root'",
-                      shim_violations(parse_text(raw)))
-
-    def test_removed_kill_shim_fails_the_shim_guard(self):
-        raw = (DECISION / SRUN_ARMS[0]).read_text(encoding="utf-8")
-        raw = mutate(raw, KILL_SHIM + "\n  && ", "")
-        self.assertIn("bash-builtin kill shim is missing",
-                      shim_violations(parse_text(raw)))
-
-    def test_uncleared_entrypoint_fails_the_shim_guard(self):
-        raw = (DECISION / SRUN_ARMS[0]).read_text(encoding="utf-8")
-        raw = mutate(raw, '  entrypoint: ""', "  entrypoint: /router")
-        self.assertTrue(shim_violations(parse_text(raw)))
-
-    def test_non_empty_served_model_name_fails_the_suppression_guard(self):
-        # The mutation the comment beside the empty key warns about.
-        raw = (DECISION / "kev-0.8b-decision-serve.yaml").read_text(encoding="utf-8")
-        raw = mutate(raw, '  served_model_name: ""',
-                     "  served_model_name: jaredpalmer/kev-0.8b")
-        self.assertIn("not empty", " ".join(suppression_violations(parse_text(raw))))
 
     def test_two_node_jev_fails_the_solo_guard(self):
         raw = (DECISION / JEV).read_text(encoding="utf-8")
@@ -361,19 +230,11 @@ class NegativeControls(unittest.TestCase):
         self.assertIn("--logprobs-mode processed_logprobs",
                       " ".join(jev_violations(parse_text(raw))))
 
-    def test_gpu_memory_on_a_cpu_arm_fails_the_cpu_guard(self):
-        raw = (DECISION / "laya-decision-serve.yaml").read_text(encoding="utf-8")
-        raw = mutate(raw, "  served_model_name:", "  gpu_memory_utilization: 0.5\n"
-                                                 "  served_model_name:")
-        self.assertIn("CPU arm declares gpu_memory_utilization",
-                      cpu_violations(parse_text(raw)))
-
     def test_unbounded_gpu_arm_fails_the_gpu_guard(self):
         """An unbounded arm is one with a large window AND no declared residency.
 
         The control strips the `gpu_memory_utilization` key by name rather than anchoring on its
-        value: the shipped arm now declares 0.85, and a control that pasted that number would break
-        at the next retune -- the fragility the guard rules forbid.
+        value: a control that pasted a number would break at the next retune.
         """
         raw = (DECISION / JEV).read_text(encoding="utf-8")
         raw = mutate(raw, "  max_model_len: 32768", "  max_model_len: 262144")
@@ -387,21 +248,18 @@ class NegativeControls(unittest.TestCase):
         self.assertIn("port", unconsumed(parse_text(raw)))
 
     def test_sibling_model_fails_the_identity_and_foreign_id_guards(self):
-        raw = (DECISION / SRUN_ARMS[0]).read_text(encoding="utf-8")
-        raw = mutate(raw, "model: vllm-sr/Decision-2.0-Nox-4B",
-                     "model: vllm-sr/Decision-2.0-Sol-2B")
+        raw = (DECISION / JEV).read_text(encoding="utf-8")
+        raw = mutate(raw, "model: autotrust/JEV-27B",
+                     "model: autotrust/JEV-9B")
         r = parse_text(raw)
         self.assertTrue(model_consumption_violations(r))
-        self.assertEqual(foreign_repo_violations(r), ["vllm-sr/Decision-2.0-Nox-4B"])
+        self.assertEqual(foreign_repo_violations(r), ["autotrust/JEV-27B"])
 
     def test_glued_model_path_fails_the_launch_guard(self):
-        # The shape this lane booted with: {model} inside printf's JSON, so the
-        # rendered path reached the validator as `<path>)`, not a token.
-        raw = (DECISION / "laya-decision-serve.yaml").read_text(encoding="utf-8")
-        raw = mutate(raw, "export LAYA_MODEL_PATH='{model}'\n  && ", "")
-        raw = mutate(raw, '"$LAYA_MODEL_PATH")', "{model})")
+        raw = (DECISION / "clef-flash-decision-sglang.yaml").read_text(encoding="utf-8")
+        raw = mutate(raw, "--model-path {model}", "--model-path {model})")
         violations = launch_token_violations(parse_text(raw))
-        self.assertTrue(violations, "the guard accepted the pre-fix command shape")
+        self.assertTrue(violations, "the guard accepted a glued model path")
         self.assertIn(f"{STAND_IN_MODEL})", " ".join(violations))
 
 
