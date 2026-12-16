@@ -544,6 +544,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- The web badge and the TUI queue header now show one truthful update-pending state. The TUI
+  header is one clipped row and appended the indicator after the health banner, where a long
+  banner pushed it off screen; it now leads with the indicator and strips a stale copy from the
+  banner. `/api/status` reads the deploy files directly instead of a cached health snapshot, and
+  the remote-tip cache records the deployed head and ahead/behind verdict so a cached read keeps a
+  rolled-back remote not-pending and refuses a cache written for a different deployed head. The
+  deploy script's marker/cache clear returns both surfaces to not-pending.
 - Discovery no longer refuses a documented FP8-weight/FP4-expert hybrid as a
   `quant_dtype_conflict`, and a later build of a shipped family is refused `supersede_required`
   (no evidence signal required), so an accepted `supersedes` link (already the

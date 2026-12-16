@@ -1076,7 +1076,20 @@ class QueueScreen(Screen[None]):
         status = app.status or {}
         counts = status.get("by_status") or {}
         paused = bool(status.get("scheduler_paused", (app.health or {}).get("scheduler_paused")))
-        text = Text(f"autofactoryd {app.client.base_url}")
+        update = status.get("update_pending") or {}
+        line = ""
+        if update.get("pending"):
+            line = (
+                f"update pending: {str(update.get('deployed') or '')[:12]}"
+                f" → {str(update.get('target') or '')[:12]}"
+            )
+        # The header is one clipped line: lead with the update so a long health
+        # banner cannot push it off screen. The banner may carry a stale copy.
+        text = Text()
+        if line:
+            text.append(line, style="bold yellow")
+            text.append(" · ")
+        text.append(f"autofactoryd {app.client.base_url}")
         if not status:
             text.append(" · connecting…", style="dim")
         else:
@@ -1092,17 +1105,17 @@ class QueueScreen(Screen[None]):
         stale = time.monotonic() - app._items_ok_at
         if stale > QUEUE_STALE_SECONDS:
             text.append(f" · queue stale {int(stale)}s", style="yellow")
-        banner = clean((app.health or {}).get("banner") or "", 200)
+        raw_banner = str((app.health or {}).get("banner") or "")
+        banner = clean(
+            "; ".join(
+                part
+                for part in raw_banner.split("; ")
+                if not part.startswith("update pending:")
+            ),
+            200,
+        )
         if banner:
             text.append(f" · {banner}", style="yellow")
-        update = status.get("update_pending") or {}
-        if update.get("pending"):
-            line = (
-                f"update pending: {str(update.get('deployed') or '')[:12]}"
-                f" → {str(update.get('target') or '')[:12]}"
-            )
-            if line not in banner:
-                text.append(f" · {line}", style="yellow")
         if self.note:
             text.append(f" · {self.note}", style="yellow")
         return text
