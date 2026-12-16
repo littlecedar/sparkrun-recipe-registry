@@ -66,7 +66,7 @@ urlpatterns = [
     path("board/watch/", views.watch_page, name="board_watch"),
     path("board/watch/run/", views.watch_run, name="board_watch_run"),
     path(
-        "board/watch/<str:key>/escalate/",
+        "board/watch/<path:key>/escalate/",
         views.watch_escalate,
         name="board_watch_escalate",
     ),

@@ -512,6 +512,45 @@ class WebdjangoBoardTests(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, body)
 
+    def test_watch_page_renders_and_escalates_keys_with_slashes(self) -> None:
+        from autofactory.webdjango import views
+
+        key = "storage:admit:LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4"
+        payload = {
+            "findings": [
+                {
+                    "key": key,
+                    "detector": "storage",
+                    "severity": "warn",
+                    "subject": "LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4",
+                    "state": "open",
+                    "first_seen": "2026-12-15T00:00:00Z",
+                    "last_seen": "2026-12-15T01:00:00Z",
+                    "action": "",
+                    "action_at": "",
+                    "agent_run_id": "",
+                    "evidence": {"reason": "admission refused"},
+                }
+            ],
+            "counts": {"open": 1, "warn": 1},
+        }
+        real_call = views._call
+
+        def fake_call(method, path, body=None, **kwargs):
+            if method == "GET" and path.startswith("/api/watch"):
+                return payload
+            if method == "POST" and path == "/api/watch/escalate":
+                return {"key": (body or {}).get("key")}
+            return real_call(method, path, body, **kwargs)
+
+        with mock.patch.object(views, "_call", side_effect=fake_call):
+            response = self.client.get("/board/watch/")
+            self.assertEqual(response.status_code, 200)
+            body = response.content.decode("utf-8")
+            self.assertIn(f"/board/watch/{key}/escalate/", body)
+            posted = self.client.post(f"/board/watch/{key}/escalate/")
+            self.assertEqual(posted.status_code, 302)
+
     def test_board_live_returns_status_counts_and_no_page_endpoints(self) -> None:
         from autofactory.webdjango import views
 
