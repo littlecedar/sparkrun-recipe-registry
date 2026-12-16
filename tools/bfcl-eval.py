@@ -659,7 +659,8 @@ def resolve_model(base_url: str, model, api_key=None, timeout=30) -> str:
     return data["data"][0]["id"]
 
 
-def ask(base_url, model, messages, tools, tool_choice, max_tokens, api_key, timeout) -> dict:
+def ask(base_url, model, messages, tools, tool_choice, max_tokens, api_key, timeout,
+        thinking=None, reasoning_effort=None) -> dict:
     body = {
         "model": model,
         "messages": messages,
@@ -669,6 +670,10 @@ def ask(base_url, model, messages, tools, tool_choice, max_tokens, api_key, time
     if tools:
         body["tools"] = tools
         body["tool_choice"] = tool_choice
+    if thinking is not None:
+        body["chat_template_kwargs"] = {"enable_thinking": thinking == "on"}
+    if reasoning_effort is not None:
+        body["reasoning_effort"] = reasoning_effort
     response = post_json(api_root(base_url) + "/v1/chat/completions", body, api_key, timeout)
     choice = response["choices"][0]
     message = choice["message"]
@@ -685,10 +690,12 @@ def ask(base_url, model, messages, tools, tool_choice, max_tokens, api_key, time
 # ---------------------------------------------------------------------------
 
 def run(entries, base_url, model, tool_choice="auto", max_tokens=512,
-        api_key=None, timeout=600, quiet=False, ask_fn=None):
+        api_key=None, timeout=600, quiet=False, ask_fn=None, thinking=None,
+        reasoning_effort=None):
     ask_fn = ask_fn or (
         lambda messages, tools: ask(base_url, model, messages, tools, tool_choice,
-                                    max_tokens, api_key, timeout)
+                                    max_tokens, api_key, timeout, thinking,
+                                    reasoning_effort)
     )
     records = []
     completed = 0
@@ -728,6 +735,7 @@ def run(entries, base_url, model, tool_choice="auto", max_tokens=512,
 
         record["message"] = message
         record["finish_reason"] = message.pop("_finish_reason", None)
+        record["reasoning_chars"] = len(message.get("reasoning_content") or "")
         try:
             calls = extract_calls(message)
         except CallParseError as exc:
@@ -986,6 +994,10 @@ def main(argv=None) -> int:
                         help="run only the first N questions of each category")
     parser.add_argument("--max-tokens", type=int, default=512)
     parser.add_argument("--timeout", type=int, default=600)
+    parser.add_argument("--thinking", default=None, choices=["on", "off"],
+                        help="chat_template_kwargs.enable_thinking; unset sends no kwargs")
+    parser.add_argument("--reasoning-effort", default=None,
+                        help="top-level reasoning_effort (e.g. max, high, or 1-100)")
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--json", default=None, help="write the full result JSON here")
     parser.add_argument("--fail-under", type=float, default=0.0,
@@ -1027,7 +1039,8 @@ def main(argv=None) -> int:
     print(f"BFCL v3 @ {DATA_REVISION[:12]}  endpoint={args.base_url}  model={model}"
           f"  categories={','.join(categories)}  questions={len(entries)}")
     result = run(entries, args.base_url, model, tool_choice=args.tool_choice,
-                 max_tokens=args.max_tokens, api_key=args.api_key, timeout=args.timeout)
+                 max_tokens=args.max_tokens, api_key=args.api_key, timeout=args.timeout,
+                 thinking=args.thinking, reasoning_effort=args.reasoning_effort)
     records = result["records"]
 
     summary = category_summary(records)
@@ -1059,6 +1072,8 @@ def main(argv=None) -> int:
             "model": model,
             "categories": categories,
             "tool_choice": args.tool_choice,
+            "thinking": args.thinking,
+            "reasoning_effort": args.reasoning_effort,
             "summary": summary,
             "overall": {"correct": correct, "total": len(scored), "pct": overall},
             "transport_errors": errors,

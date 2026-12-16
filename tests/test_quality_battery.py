@@ -213,7 +213,8 @@ class Reasoning(unittest.TestCase):
         self.assertEqual(result["correct"], 0)
         self.assertEqual(result["reasoning"], ["trick-1"])
         self.assertEqual(result["outcomes"]["trick-1"],
-                         [{"outcome": "reasoning", "finish_reason": "length"}])
+                         [{"outcome": "reasoning", "finish_reason": "length",
+                           "reasoning_chars": 3600}])
 
     def test_case_pins_its_own_budget_and_thinking(self):
         pinned = ("trick-1", "reason", "Which weighs more?", "any", ["42"],
@@ -226,6 +227,26 @@ class Reasoning(unittest.TestCase):
         self.assertEqual(plain["chat_template_kwargs"], {"enable_thinking": True})
         self.assertEqual(own["max_tokens"], 8192)
         self.assertEqual(own["chat_template_kwargs"], {"enable_thinking": False})
+
+    def test_reasoning_effort_is_sent_top_level_and_pinned_per_case(self):
+        pinned = ("trick-1", "reason", "Which weighs more?", "any", ["42"],
+                  {"reasoning_effort": "low"})
+        with StubServe() as url:
+            TOOL.run_tier("hard", [self.TASK[0], pinned], url, "stub-model", 1, 8,
+                          "on", KEY, "max")
+        plain, own = BODIES
+        self.assertEqual(plain["reasoning_effort"], "max")
+        self.assertEqual(own["reasoning_effort"], "low")
+
+    def test_cli_sends_thinking_and_reasoning_effort(self):
+        with StubServe(open_access=True) as url:
+            proc = run_cli(url, "--tier", "easy", "--max-tokens", "8",
+                           "--thinking", "on", "--reasoning-effort", "max")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(BODIES)
+        for body in BODIES:
+            self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": True})
+            self.assertEqual(body["reasoning_effort"], "max")
 
 
 if __name__ == "__main__":

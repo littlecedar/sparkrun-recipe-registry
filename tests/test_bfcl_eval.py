@@ -38,6 +38,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOL_PATH = REPO_ROOT / "tools" / "bfcl-eval.py"
+REQUEST_BODIES: list[dict] = []
 
 
 def load_tool():
@@ -397,6 +398,7 @@ def _mock_endpoint(mode="correct"):
         def do_POST(self):
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length) or b"{}")
+            REQUEST_BODIES.append(body)
             text = body["messages"][-1]["content"]
             tool_calls = []
             if text.startswith("Triangle"):
@@ -463,6 +465,38 @@ class TestEndToEnd(unittest.TestCase):
             record = json.loads(artifact_path.read_text(encoding="utf-8"))["records"][0]
             self.assertEqual(record["finish_reason"], "tool_calls")
             self.assertNotIn("_finish_reason", record["message"])
+
+    def test_thinking_and_reasoning_effort_reach_request_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_data(root)
+            artifact_path = root / "bfcl.json"
+            REQUEST_BODIES.clear()
+            with _mock_endpoint("correct") as base, contextlib.redirect_stdout(_NullWriter()):
+                code = BFCL.main(["--base-url", base, "--data-dir", str(root),
+                                  "--categories", "simple", "--json", str(artifact_path),
+                                  "--thinking", "on", "--reasoning-effort", "max"])
+            self.assertEqual(code, 0)
+            body = REQUEST_BODIES[-1]
+            self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": True})
+            self.assertEqual(body["reasoning_effort"], "max")
+            artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+            self.assertEqual(artifact["thinking"], "on")
+            self.assertEqual(artifact["reasoning_effort"], "max")
+            self.assertEqual(artifact["records"][0]["reasoning_chars"], 0)
+
+    def test_default_request_body_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_data(root)
+            REQUEST_BODIES.clear()
+            with _mock_endpoint("correct") as base, contextlib.redirect_stdout(_NullWriter()):
+                code = BFCL.main(["--base-url", base, "--data-dir", str(root),
+                                  "--categories", "simple"])
+            self.assertEqual(code, 0)
+            body = REQUEST_BODIES[-1]
+            self.assertNotIn("chat_template_kwargs", body)
+            self.assertNotIn("reasoning_effort", body)
 
     def test_run_rejects_a_wrong_endpoint(self):
         with tempfile.TemporaryDirectory() as tmp:
