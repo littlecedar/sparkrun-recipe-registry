@@ -2169,6 +2169,26 @@ def _superseded_open_prs(
             errors.append(f"PR #{number}: {exc}")
             continue
         if not merged_by and not on_base:
+            owner_id, basis, _owner_detail = _owner_decision(
+                candidates,
+                branch,
+                head_sha=head,
+                pool=all_items,
+            )
+            if (
+                basis == "owning_item_retired"
+                and check_rollup_verdict(view.get("statusCheckRollup"))[0] == "green"
+            ):
+                closable[number] = {
+                    "reason": "owning_item_retired",
+                    "comment": (
+                        f"Closing: owning item `{owner_id}` retired for a non-inclusion "
+                        "reason. The factory never merges a retired owner's PR; this green "
+                        "PR is orphaned and stays closed."
+                    ),
+                    "merged_by": 0,
+                    "repo": pr_slug(url),
+                }
             continue
         if merged_by:
             reason = f"head already merged by #{merged_by}"
@@ -2642,12 +2662,15 @@ def _reconcile_missing_prs(
     gh_bin: str,
     dry_run: bool,
     actor: str,
+    refresh_views: Callable[[], Sequence[Mapping[str, Any]] | None] | None = None,
 ) -> dict[str, Any]:
     """Retire/finish jobs, repair cards and held cards whose PR is no longer open.
 
     A live record whose PR is absent from the listing is checked too: the
     record is the only owner some PRs have, and a terminal state must be
-    recorded or the record rots as ``open`` forever.
+    recorded or the record rots as ``open`` forever. When a checked PR is still
+    OPEN, the listing is refreshed once and that row joins this pass instead of
+    failing the pass on a cached listing miss.
     """
     report: dict[str, Any] = {
         "resolved_jobs": [],
@@ -2656,7 +2679,11 @@ def _reconcile_missing_prs(
         "batch_repairs": [],
         "errors": [],
         "states": {},
+        "refreshed_views": [],
+        "listing_refreshed": False,
     }
+    refreshed_by_number: dict[int, Mapping[str, Any]] = {}
+    refresh_attempted = False
     records = {
         int(row["number"]): row
         for row in db.list_pull_requests()
@@ -2739,8 +2766,31 @@ def _reconcile_missing_prs(
             continue
         report["states"][str(number)] = state
         if state == "OPEN":
-            # The listing missed an open PR (lag, pagination, a race); leave its
-            # job and repair card alone rather than retire live work.
+            view = refreshed_by_number.get(number)
+            if view is None and refresh_views is not None and not refresh_attempted:
+                refresh_attempted = True
+                try:
+                    fresh = refresh_views()
+                except Exception as exc:  # noqa: BLE001 - probe failure must not stop the pass
+                    fresh = None
+                    report["errors"].append(
+                        f"PR listing refresh: {type(exc).__name__}: {exc}"
+                    )
+                if fresh is not None:
+                    refreshed_by_number = {
+                        int(row.get("number")): row
+                        for row in fresh
+                        if isinstance(row, Mapping)
+                        and str(row.get("number") or "").isdigit()
+                        and int(row.get("number") or 0) > 0
+                    }
+                    report["listing_refreshed"] = True
+                    view = refreshed_by_number.get(number)
+            if view is not None:
+                report["refreshed_views"].append(dict(view))
+                continue
+            # The listing missed an open PR and a refresh still lacks it; leave
+            # its job and repair card alone rather than retire live work.
             report["errors"].append(
                 f"PR #{number}{where}: live state OPEN but absent from the listing"
             )
@@ -2861,6 +2911,7 @@ def reconcile_open_pull_requests(
     merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
     gh_run: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
     repair_batch: RepairBatchConfig | None = None,
+    refresh_views: Callable[[], Sequence[Mapping[str, Any]] | None] | None = None,
 ) -> dict[str, Any]:
     """One pass that owns every open factory PR's lifecycle.
 
@@ -2871,7 +2922,10 @@ def reconcile_open_pull_requests(
     superseded open PRs, adopts every orphan factory branch into an owning
     item, records each open PR's state, then fills GitHub's merge queue with
     every ready PR, and queues the remaining ready PRs and re-arms blocked jobs
-    whose repair landed — each through the same DB seams the board uses.
+    whose repair landed — each through the same DB seams the board uses. A
+    verified-OPEN PR absent from the cached listing refreshes the listing once
+    and joins the same pass; a green PR whose owner retired for a non-inclusion
+    reason closes with ``owning_item_retired``.
     """
     report: dict[str, Any] = {
         "dry_run": bool(dry_run),
@@ -2913,6 +2967,7 @@ def reconcile_open_pull_requests(
         gh_bin=gh_bin,
         dry_run=dry_run,
         actor=actor,
+        refresh_views=refresh_views,
     )
     report["resolved_jobs"] = missing["resolved_jobs"]
     report["retired_repairs"] = missing["retired_repairs"]
@@ -2920,6 +2975,17 @@ def reconcile_open_pull_requests(
     report["batch_repairs"] = missing.get("batch_repairs") or []
     report["errors"].extend(missing["errors"])
     report["closed_pr_states"] = missing["states"]
+    refreshed_views = missing.get("refreshed_views") or []
+    if refreshed_views:
+        known = {number for number, _ in ordered}
+        for view in refreshed_views:
+            number = int(view.get("number") or 0)
+            if number > 0 and number not in known:
+                ordered.append((number, view))
+                known.add(number)
+        ordered.sort(key=lambda pair: pair[0])
+        open_numbers = set(known)
+        report["listing_refreshed"] = True
 
     escalation_report = _apply_pr_escalations(
         db, repo_dir=repo_dir, gh_bin=gh_bin, actor=actor, dry_run=dry_run
@@ -3813,6 +3879,8 @@ class FactoryScheduler:
             "binding": binding,
             "at_limit": cap_skips,
             "zero_caps": zero_caps,
+            "disabled_caps": self._limits.disabled_caps(limits),
+            "cap_provenance": self._limits.provenance(),
             "intake": self.intake_report(),
         }
 
@@ -4119,6 +4187,7 @@ class FactoryScheduler:
                 merge_queue_fill=self._merge_queue_fill,
                 merge_queue_depth=self._merge_queue_depth,
                 repair_batch=self._repair_batch,
+                refresh_views=lambda: self._live_pr_list(refresh=True),
             )
             self._closed_pr_states = {
                 int(number): str(state)
@@ -4181,11 +4250,11 @@ class FactoryScheduler:
                 queue.get("drain_minutes"),
             )
 
-    def _live_pr_list(self) -> list[dict[str, Any]] | None:
+    def _live_pr_list(self, *, refresh: bool = False) -> list[dict[str, Any]] | None:
         """The open-PR listing, cached for a minute; ``None`` while gh cannot answer."""
         now = self._clock()
         cached = self._pr_list_cache
-        if cached is not None and now - cached[0] < self._pr_list_ttl_s:
+        if not refresh and cached is not None and now - cached[0] < self._pr_list_ttl_s:
             return cached[1]
         try:
             views = list(self._pr_list_fn() if self._pr_list_fn is not None else [])

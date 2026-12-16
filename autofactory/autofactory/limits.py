@@ -235,6 +235,72 @@ class CapsView:
     def file_error(self) -> str | None:
         return self._store.file_error()
 
+    def provenance(self) -> dict[str, Any]:
+        """Who set the cap document and when; config defaults carry no actor."""
+        document = self._store.document()
+        overrides = document.get("caps") or {}
+        return {
+            "source": "budget" if overrides else "config",
+            "revision": int(document.get("revision") or 0),
+            "actor": str(document.get("updated_by") or ""),
+            "updated_at": str(document.get("updated_at") or ""),
+        }
+
+    def disabled_caps(self, limits: SchedulerLimits | None = None) -> list[dict[str, Any]]:
+        """Every effective zero cap with its source, actor and timestamp."""
+        limits = limits or self.resolve()
+        document = self._store.document()
+        overrides = document.get("caps") or {}
+        actor = str(document.get("updated_by") or "")
+        updated_at = str(document.get("updated_at") or "")
+        revision = int(document.get("revision") or 0)
+
+        def entry(key: str, value: int, from_budget: bool, **extra: str) -> dict[str, Any]:
+            return {
+                "key": key,
+                **extra,
+                "value": int(value),
+                "source": "budget" if from_budget else "config",
+                "actor": actor if from_budget else "config",
+                "updated_at": updated_at if from_budget else "",
+                "revision": revision if from_budget else 0,
+            }
+
+        rows: list[dict[str, Any]] = []
+        if limits.global_total == 0:
+            rows.append(
+                entry(
+                    "max_parallel_runs",
+                    0,
+                    "max_parallel_runs" in overrides,
+                )
+            )
+        if limits.merge_repair == 0:
+            rows.append(entry("merge_repair", 0, "merge_repair" in overrides))
+        stage_overrides = overrides.get("stages") or {}
+        for key, cap in sorted(limits.stages.items()):
+            if cap == 0:
+                rows.append(
+                    entry(
+                        f"stage.{key}",
+                        0,
+                        key in stage_overrides,
+                        stage=key,
+                    )
+                )
+        track_overrides = overrides.get("tracks") or {}
+        for key, cap in sorted(limits.tracks.items()):
+            if cap == 0:
+                rows.append(
+                    entry(
+                        f"track.{key}",
+                        0,
+                        key in track_overrides,
+                        track=key,
+                    )
+                )
+        return rows
+
     def resolve(self) -> SchedulerLimits:
         """The one cap set: the document's caps over the config defaults."""
         overrides = self._store.caps()

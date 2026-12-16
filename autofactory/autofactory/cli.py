@@ -1760,6 +1760,9 @@ def _run_storage(args: Any) -> int:
                 item_id=args.item_id,
                 note=args.note,
                 actor=args.actor,
+                transport=transport,
+                cfg=cfg,
+                repo_dir=repo_dir,
             )
             _emit(entry.to_dict(), as_json=getattr(args, "as_json", False))
             return 0

@@ -46,6 +46,7 @@ SECTION_LABELS: dict[str, str] = {
     "per-task": "Per task",
     "deadlines": "Wait deadlines",
     "this-window": "This window",
+    "disabled-caps": "Disabled caps",
 }
 THRESHOLD_KEYS: tuple[str, ...] = ("warn_pct", "pause_pct", "stop_pct")
 
@@ -93,6 +94,51 @@ def _resolved(
 ) -> Mapping[str, Any]:
     rows = (report.get("resolved") or {}).get(scope) or {}
     return (rows.get(name) or {}).get(key) or {}
+
+
+def _disabled_cap_rows(report: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Zero caps in the budget document with actor and timestamp provenance."""
+    document = report.get("document") or {}
+    caps = document.get("caps") or {}
+    if not isinstance(caps, Mapping):
+        return []
+    actor = str(document.get("updated_by") or "")
+    stamp = str(document.get("updated_at") or "")
+    source = f"budget:{actor}@{stamp}" if actor and stamp else "budget"
+
+    def cap_row(key: str, label: str, scope: str) -> dict[str, str]:
+        return _row(
+            "",
+            label,
+            "0",
+            "disabled",
+            source,
+            "count",
+            note=f"Disabled: {scope} cap is 0 (source {source}).",
+        )
+
+    rows: list[dict[str, str]] = []
+    if caps.get("max_parallel_runs") == 0:
+        rows.append(cap_row("max_parallel_runs", "Overall stage cap", "overall"))
+    if caps.get("merge_repair") == 0:
+        rows.append(cap_row("merge_repair", "Merge repair cap", "merge repair"))
+    tracks = caps.get("tracks") or {}
+    if isinstance(tracks, Mapping):
+        for track, value in sorted(tracks.items()):
+            if value == 0:
+                rows.append(cap_row(f"track.{track}", f"Track {track} cap", f"{track} track"))
+    stages = caps.get("stages") or {}
+    if isinstance(stages, Mapping):
+        for stage, value in sorted(stages.items()):
+            if value == 0:
+                rows.append(
+                    cap_row(
+                        f"stage.{stage}",
+                        f"Stage {step_label(stage)} cap",
+                        f"{step_label(stage)} stage",
+                    )
+                )
+    return rows
 
 
 def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -306,6 +352,15 @@ def rows(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         {"key": "per-stream", "label": SECTION_LABELS["per-stream"], "rows": per_stream},
         {"key": "per-step", "label": SECTION_LABELS["per-step"], "rows": per_step},
     ]
+    disabled_caps = _disabled_cap_rows(report)
+    if disabled_caps:
+        sections.append(
+            {
+                "key": "disabled-caps",
+                "label": SECTION_LABELS["disabled-caps"],
+                "rows": disabled_caps,
+            }
+        )
     if per_task:
         sections.append(
             {"key": "per-task", "label": SECTION_LABELS["per-task"], "rows": per_task}

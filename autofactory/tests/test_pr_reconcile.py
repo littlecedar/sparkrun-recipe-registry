@@ -347,6 +347,127 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(self._row(report, 9)["reason"], "item_done")
         self.assertIsNotNone(self.db.get_item("item-pr-9"))
 
+    def test_green_pr_with_retired_non_inclusion_owner_closes_with_reason(self) -> None:
+        _item(
+            self.db,
+            "retired-owner",
+            pr=81,
+            branch="autofactory/retired-owner",
+            status="retired",
+            stage="retired",
+        )
+        view = _view(81, "autofactory/retired-owner")
+        closed: list[tuple[int, str]] = []
+        with mock.patch(
+            "autofactory.scheduler._merged_pr_for_head", return_value=0
+        ), mock.patch(
+            "autofactory.scheduler._head_on_base", return_value=False
+        ), mock.patch(
+            "autofactory.scheduler._close_pull_request",
+            side_effect=lambda number, comment, **_: closed.append((number, comment)),
+        ):
+            plan = reconcile_open_pull_requests(
+                self.db, views=[view], lane_cap=1, dry_run=True
+            )
+            self.assertEqual(closed, [], "dry-run must not close the PR")
+            self.assertEqual(
+                (self._row(plan, 81)["action"], self._row(plan, 81)["reason"]),
+                ("close", "owning_item_retired"),
+            )
+            applied = reconcile_open_pull_requests(
+                self.db, views=[view], lane_cap=1
+            )
+        self.assertEqual([number for number, _ in closed], [81])
+        self.assertEqual([row["reason"] for row in applied["closed"]], ["owning_item_retired"])
+        events = self.db.list_recent_events(
+            entity_type="pr", entity_id="81", event_type="pr.superseded_closed", limit=5
+        )
+        self.assertEqual(events[-1].payload["reason"], "owning_item_retired")
+
+    def test_red_retired_owner_pr_is_not_closed(self) -> None:
+        _item(
+            self.db,
+            "retired-red",
+            pr=82,
+            branch="autofactory/retired-red",
+            status="retired",
+            stage="retired",
+        )
+        view = _view(
+            82,
+            "autofactory/retired-red",
+            statusCheckRollup=[
+                {"name": "gate", "status": "COMPLETED", "conclusion": "FAILURE"}
+            ],
+        )
+        closed: list[int] = []
+        with mock.patch(
+            "autofactory.scheduler._merged_pr_for_head", return_value=0
+        ), mock.patch(
+            "autofactory.scheduler._head_on_base", return_value=False
+        ), mock.patch(
+            "autofactory.scheduler._close_pull_request",
+            side_effect=lambda number, *_a, **_k: closed.append(number),
+        ):
+            report = reconcile_open_pull_requests(
+                self.db, views=[view], lane_cap=1
+            )
+        self.assertEqual(closed, [])
+        self.assertEqual(self._row(report, 82)["reason"], "owning_item_retired")
+
+    def test_inclusion_retirement_pr_keeps_the_merge_path(self) -> None:
+        _item(
+            self.db,
+            "retire-pr",
+            pr=83,
+            branch="autofactory/retire-pr",
+            status="retired",
+            stage="retired",
+            spec={
+                "pr_title": "Retire recipes/explore/x.yaml to attic/explore",
+                "pr_state": "OPEN",
+            },
+        )
+        report = reconcile_open_pull_requests(
+            self.db, views=[_view(83, "autofactory/retire-pr")], lane_cap=1, dry_run=True
+        )
+        row = self._row(report, 83)
+        self.assertEqual((row["action"], row["reason"]), ("queue", "item_retired"))
+
+    def test_cached_listing_miss_refreshes_once_and_processes_the_row(self) -> None:
+        owner = _item(self.db, "listed-owner", pr=30, branch="autofactory/listed-owner")
+        view = _view(30, owner.pr_branch)
+        self.db.record_published_pr(
+            owner.id, view["url"], branch=owner.pr_branch, commit_sha=COMMIT
+        )
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state", return_value=("OPEN", "")
+        ):
+            report = reconcile_open_pull_requests(
+                self.db,
+                views=[],
+                lane_cap=1,
+                dry_run=True,
+                refresh_views=lambda: [view],
+            )
+        self.assertEqual(report["errors"], [])
+        self.assertTrue(report["listing_refreshed"])
+        self.assertEqual([row["pr_number"] for row in report["rows"]], [30])
+        self.assertEqual(self._row(report, 30)["reason"], "item_done")
+
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state", return_value=("OPEN", "")
+        ):
+            stale = reconcile_open_pull_requests(
+                self.db,
+                views=[],
+                lane_cap=1,
+                dry_run=True,
+                refresh_views=lambda: [],
+            )
+        self.assertEqual(stale["rows"], [])
+        self.assertIn("absent from the listing", stale["errors"][0])
+
     # -- closed target -----------------------------------------------------
 
     def test_closed_target_job_and_repair_are_retired_not_dispatched(self) -> None:

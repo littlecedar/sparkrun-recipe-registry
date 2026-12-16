@@ -147,6 +147,29 @@ class BudgetSurfaceDriftTests(unittest.TestCase):
 
         _ensure_django()
 
+    def test_zero_stage_cap_renders_disabled_with_provenance(self) -> None:
+        from autofactory import budgetpage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "budget.json"
+            store = BudgetStore(path)
+            store.update(
+                {"caps": {"stages": {"performance_assessment": 0}}}, actor="tui"
+            )
+            report = store.report()
+        rows = [
+            row
+            for section in budgetpage.rows(report)
+            for row in section["rows"]
+            if row["effective"] == "disabled"
+        ]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["value"], "0")
+        self.assertIn("Performance", row["label"])
+        self.assertTrue(row["source"].startswith("budget:tui@"))
+        self.assertIn("Disabled", row["note"])
+
     def test_one_report_renders_identically_on_all_three_surfaces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             report = _fixture(Path(tmp))

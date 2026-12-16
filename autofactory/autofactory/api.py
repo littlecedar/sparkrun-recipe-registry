@@ -1983,17 +1983,18 @@ class FactoryAPI:
                 raise ValueError("body must carry at least one budget key")
             before = self.budget_store.document()
             applied = self.budget_store.update(payload, actor=actor)
-            self.db.append_event(
-                "budget",
-                "document",
-                "budget.updated",
-                actor=actor,
-                payload={
-                    "before": before,
-                    "after": applied,
-                    "revision": applied["revision"],
-                },
-            )
+            if not self.budget_store.has_audit():
+                self.db.append_event(
+                    "budget",
+                    "document",
+                    "budget.updated",
+                    actor=actor,
+                    payload={
+                        "before": before,
+                        "after": applied,
+                        "revision": applied["revision"],
+                    },
+                )
             return APIResponse(200, self.budget_store.report())
 
         # ---- Spend budget ----
@@ -3233,6 +3234,10 @@ class FactoryAPI:
                 ),
                 merge_queue_depth=int(
                     getattr(self.scheduler, "_merge_queue_depth", 20)
+                ),
+                refresh_views=lambda: list_open_pull_requests(
+                    gh_bin=os.environ.get("AUTOFACTORY_GH_BIN", "gh"),
+                    repo_dir=self.repo_dir,
                 ),
             )
             return APIResponse(200, report)

@@ -1,12 +1,12 @@
 """The self-deploy: the ``self-deploy`` scheduled task.
 
-When ``deploy-pending.json`` says the running code is behind ``origin/main`` and
-the factory is either paused or idle (no live stage run), run the deployed
-checkout's ``autofactory-deploy --apply`` so the factory updates and restarts
-itself with no outside intervention. The drain, fast-forward, restart,
-verification and pause rule all stay in that script; this task only decides
-when, how often, and records the outcome on its row. It never pauses or resumes
-the scheduler: the script's own pause restores the state it found.
+When ``deploy-pending.json`` says the running code is behind ``origin/main``,
+run the deployed checkout's ``autofactory-deploy --apply`` so the factory
+updates and restarts itself with no outside intervention. The pause, fence
+proof, bounded drain, abort, fast-forward, restart, verification and pause
+restore all stay in that script; this task only decides when, how often, and
+records the outcome on its row. It never pauses or resumes the scheduler: the
+script's own pause restores the state it found.
 
 The child runs as a transient systemd unit when the user manager is available:
 the deploy restarts ``autofactory.service``, and a child inside that unit's
@@ -150,21 +150,6 @@ def _default_runner(argv: list[str], unit: str) -> DeployLaunch:
     return DeployLaunch(unit=unit, started=True)
 
 
-def _live_stage_runs(db: Any) -> list[str]:
-    """The deploy script's own drain predicate, as run ids.
-
-    ``bin/autofactory-deploy`` ``live_runs`` counts ``stage_runs`` with status
-    ``running`` or ``triage``; a run that says ``interrupted`` but never got its
-    ``finished_at`` stamp is the same unfinished work. Read from the daemon's
-    own DB, the file the script reads.
-    """
-    return [
-        run.id
-        for run in db.list_stage_runs(status=("running", "triage", "interrupted"))
-        if run.status != "interrupted" or not run.finished_at
-    ]
-
-
 def _detail(now: float, attempt_at: str, phrase: str, deployed: str) -> str:
     return (
         f"checked {_iso(now)}; last attempt {attempt_at or 'never'}; "
@@ -232,11 +217,13 @@ def run_self_deploy(ctx: Any, *, force_reconcile: str = "") -> HandlerResult:
     store = SelfDeployStore(state_dir / STATE_FILE_NAME)
     state = store.read()
     deployed = str(getattr(ctx, "deployed_head", "") or "").strip()
-    paused = bool(getattr(ctx, "paused", lambda: False)())
     fence = read_deploy_pending(state_dir / DEPLOY_PENDING_FILE_NAME)
     # A cleared marker is not proof of in-sync: the recorded head and the cached
     # remote tip can still disagree (the 05:36 window cleared the marker first).
-    revision = update_pending(state_dir, refresh=False)
+    # The self-deploy path owns the bounded ls-remote refresh, so a stale cache
+    # can neither hide a real update nor fence a backwards pair.
+    repo_dir = Path(ctx.repo_dir) if getattr(ctx, "repo_dir", None) is not None else None
+    revision = update_pending(state_dir, repo_dir, refresh=repo_dir is not None)
     pending = fence.pending or revision.pending
     target = str(
         fence.main_head
@@ -306,19 +293,9 @@ def run_self_deploy(ctx: Any, *, force_reconcile: str = "") -> HandlerResult:
         return done("refused", "refused: self-deploy is disabled")
     if not pending and not force_reconcile:
         return done("in_sync", "no pending update", retry=False)
-    # The deploy script pauses, drains and restores the pause it found, so an
-    # unpaused factory is deployable exactly when its drain would not wait: the
-    # pending fence already halts dispatch, and in-flight runs finish first.
-    if not paused:
-        live = _live_stage_runs(ctx.db)
-        if live:
-            phrase = f"refused: {len(live)} live stage run(s) ({', '.join(live)})"
-            # Nothing else writes this refusal, and a record left at ``attempting``
-            # is what the stale-record repair reads: persist the reason here.
-            state.update(outcome="refused", detail=phrase)
-            store.write(state)
-            return done("refused", phrase)
-
+    # The deploy script pauses, drains under a fence with a bound and restores
+    # the pause it found; live in-flight work is its drain's job, not a refusal
+    # here (an unpaused factory with a live run would never deploy otherwise).
     if target and not _same_head(state.get("head"), target):
         state = {"head": target}
     attempts = int(state.get("attempts") or 0)

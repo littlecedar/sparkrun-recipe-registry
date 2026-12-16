@@ -891,7 +891,8 @@ class FactoryRuntime:
         )
 
     def _audit_budget(self, event: str, payload: dict[str, Any]) -> None:
-        self.db.append_event("budget", "document", event, actor="runtime", payload=payload)
+        actor = str(payload.get("actor") or "runtime")
+        self.db.append_event("budget", "document", event, actor=actor, payload=payload)
 
     def _audit_stage_policy(self, event: str, actor: str, payload: dict[str, Any]) -> None:
         self.db.append_event("stage_policies", "document", event, actor=actor, payload=payload)

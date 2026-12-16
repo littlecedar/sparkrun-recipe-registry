@@ -548,6 +548,21 @@ def _waits_resolved(
     return out
 
 
+def _cap_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+    """The cap keys whose effective document value changed in one update."""
+    changed: list[str] = []
+    for key in ("max_parallel_runs", "merge_repair", "merge_lane_cap"):
+        if before.get(key) != after.get(key):
+            changed.append(key)
+    for group in ("stages", "tracks"):
+        old = before.get(group) if isinstance(before.get(group), Mapping) else {}
+        new = after.get(group) if isinstance(after.get(group), Mapping) else {}
+        for key in sorted(set(old) | set(new)):
+            if old.get(key) != new.get(key):
+                changed.append(f"{group}.{key}")
+    return changed
+
+
 def _resolved(document: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "factory": _factory_resolved(document),
@@ -599,6 +614,10 @@ class BudgetStore:
     @property
     def path(self) -> Path | None:
         return self._path
+
+    def has_audit(self) -> bool:
+        """Whether this store's audit callback records updates itself."""
+        return self._audit is not None
 
     def file_error(self) -> str | None:
         with self._lock:
@@ -740,6 +759,7 @@ class BudgetStore:
         with self._lock:
             self._reload_locked()
             self._refuse_malformed_locked()
+            before_caps = dict(self._document.get("caps") or {})
             merged = self._merge(self._document, payload)
             merged["revision"] = int(self._document.get("revision") or 0) + 1
             merged["updated_at"] = utc_now_iso()
@@ -747,6 +767,17 @@ class BudgetStore:
             document = parse_budgets(merged, max_cap=self._max_cap)
             self._persist_locked(document)
             applied = json.loads(json.dumps(self._document))
+        self._audit_event(
+            "budget.updated",
+            {
+                "actor": str(actor or ""),
+                "revision": int(applied.get("revision") or 0),
+                "updated_at": str(applied.get("updated_at") or ""),
+                "changed_caps": _cap_changes(
+                    before_caps, applied.get("caps") or {}
+                ),
+            },
+        )
         self._notify_write(applied)
         return applied
 
