@@ -1989,7 +1989,7 @@ class SupportPipelineTests(unittest.TestCase):
 
     def _port_boot_fixture(self) -> tuple[SimpleNamespace, object]:
         bare, src = _init_bare_and_source(self.tmp)
-        recipe = src / "recipes" / "embed" / "example.yaml"
+        recipe = src / "recipes" / "rag" / "example.yaml"
         recipe.parent.mkdir(parents=True, exist_ok=True)
         recipe.write_text("model: org/example\ndefaults:\n  port: 8010\n", encoding="utf-8")
         _git(src, "add", ".")
@@ -1998,11 +1998,11 @@ class SupportPipelineTests(unittest.TestCase):
         cfg.app.paths.repo_dir = src
         item = self._running(
             Stage.VERIFYING,
-            recipe_path="recipes/embed/example.yaml",
+            recipe_path="recipes/rag/example.yaml",
             spec={
                 "support": {
                     "verification_boot": {
-                        "recipe_path": "recipes/embed/example.yaml",
+                        "recipe_path": "recipes/rag/example.yaml",
                         "node_cost": 1,
                     }
                 }

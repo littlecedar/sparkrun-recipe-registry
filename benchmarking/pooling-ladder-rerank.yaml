@@ -1,7 +1,7 @@
 framework: pooling-bench
 metadata:
   description: >
-    The rerank lane's pooling ladder: c = 1/2/5/10 on the lane's cross-encoder
+    The RAG lane's pooling ladder: c = 1/2/5/10 on the lane's cross-encoder
     /v1/score shape (one query x 10 documents per request, 100 requests,
     ~256-token documents, 5 warmups, salted payloads). Units are documents scored,
     so quote units / wall_seconds from the receipt's per-cell runs/*.json, never

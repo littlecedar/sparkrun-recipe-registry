@@ -101,9 +101,9 @@ Lane doc: [`recipes/ornith/README.md`](recipes/ornith/README.md).
 
 * _Ladder cells are d0 / pp 2048 / tg 128, n=5. The YaRN row is depth-gated, not speed-gated: no ladder, and its 1M rung passed but failed twice before, so it is measured, not reliable._
 
-## Embed
+## Rag
 
-Lane doc: [`recipes/embed/README.md`](recipes/embed/README.md).
+Lane doc: [`recipes/rag/README.md`](recipes/rag/README.md).
 
 | Recipe                                   | Flags | C1 u/s | C2 u/s | C5 u/s | C10 u/s |   Size | Mem% |            API | TP | Model Cards                                    |
 |:-----------------------------------------|:------|-------:|-------:|-------:|--------:|-------:|-----:|---------------:|---:|:-----------------------------------------------|
@@ -112,19 +112,11 @@ Lane doc: [`recipes/embed/README.md`](recipes/embed/README.md).
 | qwen3-vl-embedding-2b-vllm-b12x          | 🌲👀📶🤏 |   38.2 |   45.5 |   85.2 |   102.4 | 4.26GB |  25% | /v1/embeddings |  1 | [Model][Qwen/Qwen3-VL-Embedding-2B]            |
 | qwen3-vl-embedding-8b-awq-4bit-vllm-b12x | 🌲👀📶🤏 |   15.9 |      — |      — |       — | 6.01GB |  30% | /v1/embeddings |  1 | [Model][gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit] |
 | mistral-multimodal-embed-1b-transformers | 👀📶🤏 | 41.8 | — | — | — | — | — | /v1/embeddings | 1 | [Model](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) |
+| qwen3-vl-reranker-2b-vllm-b12x           | 🚀🌲👀🔃🤏 |  100.6 |      — |      — |       — | 4.27GB |  30% | /v1/score |  1 | [Model][Qwen/Qwen3-VL-Reranker-2B] |
+| qwen3-vl-reranker-8b-vllm-b12x           | 🌲👀🔃🤏  |      — |      — |      — |       — | 17.6GB |  30% | /v1/score |  1 | [Model][Qwen/Qwen3-VL-Reranker-8B] |
 
-* _Units are requests/s; the 2B, 0.6B, 8B and Skill-Venus rows are different sweeps and not comparable. The 8B C1 receipt is in the [`recipes/embed/README.md`](recipes/embed/README.md) sweep record._
-
-## Rerank
-
-Lane doc: [`recipes/rerank/README.md`](recipes/rerank/README.md).
-
-| Recipe                         | Flags | C1 u/s | C2 u/s | C5 u/s | C10 u/s |   Size | Mem% |       API | TP | Model Cards                        |
-|:-------------------------------|:------|-------:|-------:|-------:|--------:|-------:|-----:|----------:|---:|:-----------------------------------|
-| qwen3-vl-reranker-2b-vllm-b12x | 🚀🌲👀🔃🤏 |  100.6 |      — |      — |       — | 4.27GB |  30% | /v1/score |  1 | [Model][Qwen/Qwen3-VL-Reranker-2B] |
-| qwen3-vl-reranker-8b-vllm-b12x | 🌲👀🔃🤏  |      — |      — |      — |       — | 17.6GB |  30% | /v1/score |  1 | [Model][Qwen/Qwen3-VL-Reranker-8B] |
-
-* _C1 only, from the [`recipes/rerank/README.md`](recipes/rerank/README.md) single-point measurement; no ladder was run._
+* _Units are requests/s; the 2B, 0.6B, 8B and Skill-Venus rows are different sweeps and not comparable. The 8B C1 receipt is in the [`recipes/rag/README.md`](recipes/rag/README.md) sweep record._
+* _Reranker C1 only, from the [`recipes/rag/README.md`](recipes/rag/README.md) single-point measurement; no ladder was run._
 
 ## Qwen 3x
 

@@ -19,7 +19,6 @@ mount owner is inferred from `stat`), `log`/`log_var`/`log_cmd`, and log rotatio
 | `mod-template` | Authoritative hand-copy mod harness; not a runnable mod | no shipped recipe |
 | `drop-caches` | Fail-closed HOST page-cache drop from a privileged mod | no shipped recipe (four lanes list eugr's inert copy) |
 | `pip-install-fastsafetensors` | `pip install fastsafetensors` into the image | cybersec (4), ornith (2), qwen3 (1) |
-| `pip-install-orjson` | `pip install orjson` for a fast `/v1/embeddings` | embed (2), rerank (2) |
 | `fix-fastsafetensors-tp2-sglang` | Patch SGLang's fastsafetensors reader for multi-node TP: local-rank device selection + release the staged device buffer (`~26.9 GB` on GB10) | cybersec (1), qwen3 (1) |
 | `tensorfold-dsv41-launcher` | Fail-closed pre-launch gate + runtime-cache setup for the TensorFold DSV41 TP=2 shim | ds4 (1), cybersec (1) |
 
@@ -28,7 +27,6 @@ mount owner is inferred from `stat`), `log`/`log_var`/`log_cmd`, and log rotatio
 - [mod-template](#mod-template)
 - [drop-caches](#drop-caches)
 - [pip-install-fastsafetensors](#pip-install-fastsafetensors)
-- [pip-install-orjson](#pip-install-orjson)
 - [tensorfold-dsv41-launcher](#tensorfold-dsv41-launcher)
 - [Unmounted mods](#unmounted-mods)
 
@@ -74,12 +72,6 @@ only if you set `load_format=fastsafetensors`. The `reown` in this mod, and the 
 `--mem-fraction-static 0.85` past the KV-pool fit), are handled by the shared
 `fix-fastsafetensors-tp2-sglang` — which must be listed **after** this one, since mods resolve into
 sequential `pre_exec` entries.
-
-## pip-install-orjson
-
-`pip install --force --break-system-packages orjson` into the serving image, then `reown`s the runtime
-cache. orjson makes vLLM's `/v1/embeddings` response path fast. Mounted by every pooling recipe (embed,
-rerank).
 
 ## tensorfold-dsv41-launcher
 

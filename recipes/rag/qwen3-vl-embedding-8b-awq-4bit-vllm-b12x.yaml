@@ -15,7 +15,7 @@ metadata:
   tags: lcg_favorite, vision, embedding, smol
 
 mods:
-  - "@littlecedar/mods/pip-install-orjson"
+  - "mods/pip-install-orjson"
 
 # A pooling engine has no chat endpoint; the chat-completion probe can only time out.
 readiness:
