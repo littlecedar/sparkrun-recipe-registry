@@ -15,11 +15,11 @@
    },
    "ds4": {
     "attic": 25,
-    "shipped": 10
+    "shipped": 11
    },
    "explore": {
-    "attic": 32,
-    "shipped": 26
+    "attic": 33,
+    "shipped": 25
    },
    "glm": {
     "attic": 4,
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 124,
+   "attic": 125,
    "shipped": 135
   }
  },
  "counts": {
   "families": 120,
-  "recipes": 259
+  "recipes": 260
  },
  "families": [
   {
@@ -254,7 +254,7 @@
     "sglang",
     "vllm"
    ],
-   "shipped": 8,
+   "shipped": 9,
    "shipped_path": "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
    "sizes": [
     "552B"
@@ -1081,7 +1081,7 @@
    ]
   },
   {
-   "attic": 2,
+   "attic": 3,
    "family": "mellum2.1-thinking-k-m",
    "quants": [
     "q4_k_m"
@@ -1089,7 +1089,7 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 3,
+   "shipped": 2,
    "shipped_path": "recipes/explore/mellum2.1-12b-a2.5b-q4km-thinking-llamacpp.yaml",
    "sizes": [
     "12B"
@@ -2666,6 +2666,35 @@
   },
   {
    "base_model": "",
+   "container": "littlecedar/dgx-spark-dsv41-weightless@sha256:d4a9516ba05dd476a06ecf25367aa69e96e3689df84481a698be52ba1be18773",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash",
+   "kv_dtype": "fp8",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+   "model_dtype": "mxfp4",
+   "model_params": "552B",
+   "model_revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+   "path": "recipes/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "",
+   "status": "shipped",
+   "tags": [
+    "official",
+    "fast",
+    "large_context",
+    "vision",
+    "tools",
+    "uncensored"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/littlecedar/dgx-spark-dsv41@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c",
    "draft_model": "",
    "eval_only": false,
@@ -3264,33 +3293,6 @@
    "tags": [
     "trial",
     "probe"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "mellum2.1-thinking-k-m",
-   "kv_dtype": "fp16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:Q4_K_M",
-   "model_dtype": "q4_k_m",
-   "model_params": "12B",
-   "model_revision": "42f68c5f53975b7b88bd6dca61161ae88dc3c149",
-   "path": "recipes/explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-a37cc46.yaml",
-   "quant": "q4_k_m",
-   "runtime": "llama-cpp",
-   "served": "JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "tools",
-    "fast"
    ]
   },
   {
@@ -6907,6 +6909,33 @@
   },
   {
    "base_model": "",
+   "container": "littlecedar/dgx-spark-llama-cpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "mellum2.1-thinking-k-m",
+   "kv_dtype": "fp16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "12B",
+   "model_revision": "42f68c5f53975b7b88bd6dca61161ae88dc3c149",
+   "path": "attic/explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-a37cc46.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "reasoning",
+    "tools",
+    "fast"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "scitrera/dgx-spark-llama-cpp:b10549-cu131@sha256:ad14055470c2bd5c2b4c088dc5727d950da00f62408f438f4f3833c704af0dca",
    "draft_model": "",
    "eval_only": false,
@@ -8711,6 +8740,6 @@
    "tags": []
   }
  ],
- "source_commit": "10ec5ecf089054a79e693f5a86946aecfff9305c",
+ "source_commit": "47c059a881443d1133078c2d234ddbe605fa7265",
  "version": 1
 }

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Derived knapcio SGLang image with per-request GLP steering: the pinned
+# dsv41 image, the old-layout per-request alpha engine patch, and the
+# weightless SGLang plugin at commit 8639160 with its legacy dsv41 adapter.
+#
+# Build from the repo root:
+#   docker build -f recipes/ds4/Dockerfile.knapcio-dsv41-weightless \
+#     -t dgx-spark-dsv41-weightless:local .
+FROM ghcr.io/littlecedar/dgx-spark-dsv41@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c
+
+ARG WEIGHTLESS_REPO=https://github.com/msuiche/weightless
+ARG WEIGHTLESS_COMMIT=8639160180e6dc3a758c27f8262ddf23822af378
+
+COPY recipes/ds4/sglang-weightless.patch /tmp/weightless/sglang-weightless.patch
+COPY recipes/ds4/weightless-sglang-legacy.patch /tmp/weightless/weightless-sglang-legacy.patch
+
+RUN set -eux; \
+    git clone "$WEIGHTLESS_REPO" /tmp/weightless/repo; \
+    cd /tmp/weightless/repo; \
+    git checkout --detach "$WEIGHTLESS_COMMIT"; \
+    test "$(git rev-parse HEAD)" = "$WEIGHTLESS_COMMIT"; \
+    git apply /tmp/weightless/weightless-sglang-legacy.patch; \
+    patch -p1 -d /sgl-workspace/sglang/python/sglang \
+        < /tmp/weightless/sglang-weightless.patch; \
+    /opt/sglang/bin/python3 -m pip install --no-deps --no-build-isolation \
+        /tmp/weightless/repo/plugins/vllm \
+        /tmp/weightless/repo/plugins/sglang; \
+    /opt/sglang/bin/python3 -c "import sglang.srt.glp_alpha, weightless_sglang, weightless_steer; from weightless_sglang.archs.dsv41 import ROWS; print('weightless imports ok')"; \
+    rm -rf /tmp/weightless
