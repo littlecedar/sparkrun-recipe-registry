@@ -72,6 +72,7 @@ lane.
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
 - [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](#nemotron-35-super-vl-120b-a12b-nvfp4-vllm)
 - [minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm](#minicpm5-15b-a25b-nvfp4-longctx-tools-vllm)
+- [Lumine2 — retired 2026-12-17](#lumine2--retired-2026-12-17)
 - [Attic index](#attic-index)
 
 ## Easy-traffic selection (2026-10-22)
@@ -1855,12 +1856,31 @@ vLLM · **1 node (TP=1)** · **authored 2026-12-16 — the 4-bit arm of MiniCPM5
 - **Not yet measured:** the NVFP4 arm is authored, not booted; it needs a first
   boot and concurrency/quality ladder before any throughput number is quoted.
 
+## Lumine2 — retired 2026-12-17
+
+**Retired 2026-12-17** to
+[`attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml`](../../attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml)
+— **deterministic llama-benchy coherence-gate failure, not transient and not an engine fault**:
+four healthy boots (`perf:healthy:clean`, oom clean, TTR ~260 s, quality battery mostly passing)
+all failed llama-benchy v0.4.0's hard coherence gate at the first cell (d0 c1) with
+`Coherence test FAILED: Expected 'Paris'. Got: The capital of France反过来...`, leaving
+`throughput.cells` empty. The checkpoint's BC `chat_template.jinja` adds no implicit thinking
+prefix (it emits a think marker only when `enable_thinking` is truthy, and the config sets no
+default), so the mixed-language answer is the model's direct content rather than an unparsed
+reasoning channel — a reasoning parser or `enable_thinking: false` does not change it, and
+llama-benchy grades `content` + `reasoning` + `reasoning_content` anyway. No recipe knob reaches
+the behavior, so the arm is retired rather than re-booted or bounced to the owner. Full outcome:
+[`LUMINE2-SNAPSHOT.md` §Assessment outcome — retired 2026-12-17](LUMINE2-SNAPSHOT.md#assessment-outcome--retired-2026-12-17);
+receipt `run-fd509c81bcb8` (source item `item-99b0aca74d73`). The recipe was never present under
+`recipes/explore/` at `main` HEAD; it is archived in `attic/explore/` with revision
+`64536d015fde3c5b519b05b314ada4c64beb646f` and Apache-2.0 provenance.
+
 ## Attic index
 
 Everything that is not a shipped recipe lives in [`attic/explore/`](../../attic/explore/) — lane working
-state, measured histories, selection receipts, serving traps, the candidate research, and the 22
+state, measured histories, selection receipts, serving traps, the candidate research, and the
 archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe, 4 retired probes
-2026-11-19 and 4 retired 2026-11-20).
+2026-11-19, 4 retired 2026-11-20 and 1 retired 2026-12-17).
 
 
 
@@ -1899,6 +1919,7 @@ archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe
 | [`zz-spark-x2.6-4b-int8-sglang.yaml`](../../attic/explore/zz-spark-x2.6-4b-int8-sglang.yaml) | Retired 2026-11-20 — **kernel refusal**: loads (5.47 GB in 28.08 s), dies 57 s in during prefill CUDA-graph capture, `NotImplementedError: No implemented int8_scaled_mm for current compute capability` (GB10 is sm_121, the pinned `v0.5.22-cu130` has no INT8 GEMM). No ladder or quality cell. Receipt `head:~/benchmarks/spark-x26-20261022/` (`boot-int8.log`, `serve-int8.log`). |
 | [`zz-spark-x2.6-4b-fp8-ngram-sglang.yaml`](../../attic/explore/zz-spark-x2.6-4b-fp8-ngram-sglang.yaml) | Retired 2026-11-20 — **measured-rejected 2026-10-25**: NGRAM **38.0 / 69.6 / 134.7 / 189.0** vs plain **40.3 / 75.7 / 143.8 / 214.8** t/s at c1/2/5/10, same node and window, n=5 (−5.7 % C1 to −12.0 % C10). Receipt `head:~/benchmarks/tplt4-20261024/sparkx26/` (`ladder-ngram.yaml`, `ladder-plain-ctl30.yaml`). |
 | [`zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap-loadmode.yaml`](../../attic/explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap-loadmode.yaml) | Retired 2026-11-20 — the maintained copy of the mmap A side (revision `4159d684`, `--load-mode none` spelling); mmap ON vs the shipped OFF: **108.80 vs 110.64 / 151.78 vs 151.87 / 196.48 vs 208.28 / 143.45 vs 144.82** t/s, worst cell C5 −5.7 %. Receipt `~/benchmarks/mellum-mmap-20261019/`. |
+| [`lumine2-9.65b-bf16-vision-tools-vllm.yaml`](../../attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml) | Retired 2026-12-17 — **deterministic llama-benchy coherence-gate failure**: four healthy boots (`perf:healthy:clean`, oom clean, TTR ~260 s, quality battery mostly passing) all failed at d0 c1 with `Coherence test FAILED: Expected 'Paris'. Got: The capital of France反过来...`, leaving `throughput.cells` empty; the BC chat template adds no implicit thinking prefix and no recipe knob changes the answer. Evidence: [`LUMINE2-SNAPSHOT.md`](LUMINE2-SNAPSHOT.md#assessment-outcome--retired-2026-12-17); receipt `run-fd509c81bcb8`. |
 
 
 ---

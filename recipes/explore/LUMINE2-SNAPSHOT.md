@@ -63,3 +63,27 @@ Revision metadata
 (`/api/models/LumineResearch/Lumine2/revision/64536d015fde3c5b519b05b314ada4c64beb646f?blobs=true`,
 read 2026-12-17): `gated: false`, 18 files, 4 shards, 19,328,692,970 B, license
 `apache-2.0` per `cardData`.
+
+## Assessment outcome — retired 2026-12-17
+
+**Retired from the explore lane.** The arm was never present under `recipes/explore/` at `main`
+HEAD; the recipe is archived at
+[`attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml`](../../attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml)
+preserving revision `64536d015fde3c5b519b05b314ada4c64beb646f` and Apache-2.0 provenance, and is
+listed in [`attic/explore/ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md).
+
+- **Failure:** llama-benchy v0.4.0's hard coherence gate fails at the first cell (d0 c1) with
+  `Coherence test FAILED: Expected 'Paris'. Got: The capital of France反过来...`, leaving
+  `throughput.cells` empty.
+- **Signature:** `perf:healthy:clean` across four healthy boots (boot verdict healthy, OOM clean,
+  TTR ~260 s, quality battery mostly passing).
+- **Deterministic, non-transient, not an engine fault:** the checkpoint's `chat_template.jinja` is an
+  explicit BC template with no implicit thinking prefix — it adds a think marker only when
+  `enable_thinking` is truthy, and the config sets no default — so the mixed-language answer is the
+  model's direct content, not an unparsed reasoning channel. A reasoning parser or
+  `enable_thinking: false` would not change it, and llama-benchy grades `content` + `reasoning` +
+  `reasoning_content` anyway.
+- **Decision:** no recipe knob changes this checkpoint's answer to the probe, and retrying the same
+  `perf:healthy:clean` signature is refused. The arm is retired rather than re-booted or bounced to
+  the owner; the `ornith` 122B incoherence triage is the lane precedent. Receipt `run-fd509c81bcb8`
+  (source item `item-99b0aca74d73`).
