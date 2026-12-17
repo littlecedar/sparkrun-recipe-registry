@@ -133,14 +133,19 @@ for name, source in overrides.items():
 project.write_text(text[:section.start(1)] + "\n".join(lines) + "\n\n" + text[section.end(1):])
 PYTHON
 
-# Sync Python preparation environment (including PyO3 flare-heliopause) and build
-# the matching `flare` binary for post-export cryptographic `flare inspect`.
+# Sync Python preparation environment, including PyO3 flare-heliopause.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --project /opt/flare/recipes --python /usr/bin/python3.12 --no-dev
+
+COPY check_flare_prepare_dependencies.py /opt/flare/check_flare_prepare_dependencies.py
+
+# Validate dependencies before building the `flare` binary for post-export
+# cryptographic `flare inspect`.
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,id=flare-prep-target-${TARGETARCH},target=/opt/flare/flare-cli/target \
-    uv sync --project /opt/flare/recipes --python /usr/bin/python3.12 --no-dev \
-    && uv pip check --python /opt/flare/.venv/bin/python \
+    /opt/flare/.venv/bin/python /opt/flare/check_flare_prepare_dependencies.py \
     && cargo build --locked --release \
         --manifest-path /opt/flare/flare-cli/Cargo.toml \
         --bin flare \
