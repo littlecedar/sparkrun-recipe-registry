@@ -247,6 +247,25 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
     return ok
 
 
+def scratch_dir() -> str | None:
+    """Parent for the extraction: honor TMPDIR, else avoid a full shared /tmp tmpfs.
+
+    The archive extracts to ~54 MB, but /tmp is a half-RAM tmpfs shared with every
+    concurrent run; when its free space is low, extract on the repo's filesystem.
+    """
+    if os.environ.get("TMPDIR"):
+        return None
+    need = 512 * 1024 * 1024
+    try:
+        if shutil.disk_usage(tempfile.gettempdir()).free >= need:
+            return None
+        if shutil.disk_usage(REPO).free >= need:
+            return str(REPO)
+    except OSError:
+        pass
+    return None
+
+
 def main() -> int:
     venv_python = REPO / ".venv" / "bin" / "python"
     if venv_python.is_file() and Path(sys.executable).resolve() != venv_python.resolve():
@@ -255,7 +274,7 @@ def main() -> int:
 
     gitdir = git_dir()
     base = upstream()
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(prefix="push-gate-", dir=scratch_dir()) as tmp:
         tree = Path(tmp) / "tree"
         tree.mkdir()
         sha = extract_head(tree)
