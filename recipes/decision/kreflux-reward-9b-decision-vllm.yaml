@@ -50,3 +50,6 @@ command: >
   --tensor-parallel-size {tensor_parallel}
   --max-model-len {max_model_len}
   --gpu-memory-utilization {gpu_memory_utilization}
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
