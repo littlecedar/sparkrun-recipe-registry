@@ -318,6 +318,7 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
         stubborn_rank1: bool = False,
         watchdog_dead: bool = False,
         cgroup_oom: bool = False,
+        container_dies_before_arm: bool = False,
     ) -> tuple[FakeSSHTransport, FakeClock, dict]:
         ssh = FakeSSHTransport(self.fleet)
         clock = FakeClock()
@@ -416,7 +417,15 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
                         for rel in fdict:
                             if rel.endswith(".yaml") and rel.startswith("recipes/"):
                                 recipe_label = f"{rdir}/{rel}"
-                        fdict["launch.log"] = b"sparkrun run started\n"
+                        launch_log = b"sparkrun run started\n"
+                        if container_dies_before_arm:
+                            launch_log = (
+                                b"sparkrun run started\n"
+                                b"Serve process failed to start (rc=1)\n"
+                                b"error loading model hyperparameters: "
+                                b"unsupported prism.hadamard.sign_mode: explicit-post\n"
+                            )
+                        fdict["launch.log"] = launch_log
                 state["active_recipe_label"] = recipe_label
                 # Spawn new TP=2 containers on BOTH ranks!
                 state["containers"]["node-31"].append(("new001", "sparkrun_boot42_node_0", recipe_label))
@@ -440,6 +449,17 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
                 rows = [f"{cid} {cname}" for cid, cname, _ in state["containers"].get(node.node_id, [])]
                 return SSHResult(node.host, cmd, 0, "\n".join(rows) + ("\n" if rows else ""), "")
             if cmd == "docker ps --format '{{.Names}}'":
+                if (
+                    container_dies_before_arm
+                    and state["launched"]
+                    and node.node_id == "node-31"
+                ):
+                    state["containers"]["node-31"] = [
+                        tup
+                        for tup in state["containers"].get("node-31", [])
+                        if not tup[1].startswith("sparkrun_boot42_")
+                    ]
+                    return SSHResult(node.host, cmd, 0, "", "")
                 rows = [cname for _, cname, _ in state["containers"].get(node.node_id, [])]
                 return SSHResult(node.host, cmd, 0, "\n".join(rows) + ("\n" if rows else ""), "")
             if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
@@ -879,6 +899,41 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
         self.assertEqual(state["stopped_tasks"], [])
         self.assertTrue(
             any(cname == "sparkrun_otherjob_node_0" for _, cname, _ in state["containers"]["node-31"])
+        )
+
+    def test_watchdog_arm_refusal_is_a_boot_failure_with_launch_tail(self) -> None:
+        """A container that exits before arm is a boot failure carrying the serve error."""
+        ssh, clock, state = self._build_cluster_harness(container_dies_before_arm=True)
+        ex = ArmExecutor(
+            self.fleet,
+            ssh,
+            clock=clock.monotonic,
+            wall_clock=clock.time,
+            sleep_fn=clock.sleep,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "repo"
+            _make_sample_workspace(ws)
+            res = ex.execute(
+                ExecutionRequest(
+                    run_id="run-arm-refused",
+                    repo_dir=ws,
+                    recipe_rel_path="recipes/qwen4/test-arm.yaml",
+                    target_nodes=(self.fleet.node_by_id("node-31"),),
+                    local_receipt_dir=Path(td) / "r-arm",
+                )
+            )
+        self.assertEqual(res.status, "boot_failed")
+        self.assertIsNone(res.watchdog)
+        self.assertIn("refusing to arm watchdog", res.detail)
+        self.assertIn("sparkrun_boot42_node_0", res.detail)
+        self.assertIn("--- launch.log tail ---", res.detail)
+        self.assertIn("unsupported prism.hadamard.sign_mode: explicit-post", res.detail)
+        self.assertTrue(res.teardown_clean)
+        self.assertTrue(res.stage_cleaned)
+        self.assertEqual(
+            state["containers"]["node-31"],
+            [("peer001", "sparkrun_foreign_solo", "/other/recipe.yaml")],
         )
 
     def test_harvest_exception_still_reaps_all_ranks_and_cleans_stage_negative_control(self) -> None:
