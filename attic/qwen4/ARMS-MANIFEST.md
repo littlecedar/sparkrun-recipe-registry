@@ -212,6 +212,10 @@ so they moved (plain `mv`, still tracked) out of the curated library and the
 three profiles that name `zz-rk-moebackend.yaml`, so its path must keep resolving.
 - `recipes/qwen4/qwen4-35b-a3b-bf16-fp8kv-solo-vllm.yaml`: Dominated by both existing solo Qwen4-35B-A3B arms on every measured cell: C1 15.39 vs 49.10-49.21 t/s, C5 23.94 vs 142.08-143.23 t/s, C10 9.44 (below its own C1) vs 135.47-181.53 t/s, and TTR 697 s vs 243-268 s, with no quality gain (same hard 1/2 and GSM8K miss, house 3/4 vs 2/4-3/4, BFCL/needle 2/2). BF16 weights plus FP8 KV are intrinsically heavier and slower than the MXFP4/NVFP4 exports, so the arm adds no distinct capability; archive under attic/qwen4/ (receipt rcpt-60a51464d3ce, run-328f9037675c).
 
+## Declined update tombstone
+
+- `attic/qwen4/zz-declined-jnjn-qwen4-35b-nvfp4-spark.yaml` — archival tombstone for update finding `f78b80a69869` (`jnjn/Qwen4-35B-NVFP4-Spark` @ `6a9474ca2e8069ee19e01ae71fc84c7e797736e4`), declined 2026-12-16; not a runnable arm. Reason: keep `nvidia/Qwen4-35B-A3B-NVFP4` @ `8e5a3e908c39c939720386f56dccabdcc4da79d1` pending upstream SGLang support (quantized vision tower has no destination under `vision_quant_config=None`, MXFP8 `weight_scale` naming under `modelopt_mixed`, NVFP4 MTP experts outside the documented Qwen4 layout; SGLang PR #41624 open) and a measured SGLang TP=2 delta (the card is vLLM-only, documents a ~3.0 pp GPQA regression at rep1.0 / ~0.8 pp at rep1.1, and its vLLM/DFlash2 throughput is not comparable to the 2026-12-11 SGLang TP=2 receipt).
+
 ## Pool-cap retirement (2026-12-15)
 
 Frozen ranked list `retire-949b4908.json` (`tools/retire-select.py --json --now 2026-12-15T00:00:00Z

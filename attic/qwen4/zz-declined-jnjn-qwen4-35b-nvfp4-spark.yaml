@@ -1,0 +1,84 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding f78b80a69869 for
+# jnjn/Qwen4-35B-NVFP4-Spark @ 6a9474ca2e8069ee19e01ae71fc84c7e797736e4,
+# proposed against recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml. The
+# recipe keeps its pinned nvidia/Qwen4-35B-A3B-NVFP4 @
+# 8e5a3e908c39c939720386f56dccabdcc4da79d1 pending upstream SGLang support
+# and a measured SGLang TP=2 delta; see decline_reason below.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: jnjn/Qwen4-35B-NVFP4-Spark
+model_revision: 6a9474ca2e8069ee19e01ae71fc84c7e797736e4
+container: lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+decline_reason: >-
+  Decline the repin; keep nvidia/Qwen4-35B-A3B-NVFP4 @
+  8e5a3e908c39c939720386f56dccabdcc4da79d1. jnjn/Qwen4-35B-NVFP4-Spark @
+  6a9474ca2e8069ee19e01ae71fc84c7e797736e4 is not loadable by the recipe's
+  unmodified SGLang qwen4 path as shipped: SGLang dispatches mixed
+  MXFP8/NVFP4 algos, but (a) jnjn quantizes model.visual.* while
+  qwen3_vl.py sets vision_quant_config=None for non-ModelSlim quant, so the
+  quantized vision tower has no destination (the lane required a
+  text-only skip-labquant-vision-tower mod for the same failure, and the
+  shipped recipe has no such mod); (b) jnjn stores MXFP8 scales as
+  *.weight_scale while Fp8LinearMethod with use_mxfp8 registers
+  weight_scale_inv and DefaultModelLoader rewrites the name only for
+  quant_config.get_name() == "mxfp8", not "modelopt_mixed", hitting the
+  documented multi-element _scale .item() assertion; and (c) jnjn
+  NVFP4-quantizes mtp.layers.0.mlp.experts (group 16), outside the
+  documented Qwen4 layout whose MTP head is BF16, with no SGLang NEXTN
+  validation. The model card is vLLM-only (vLLM 0.35.0rc1.dev911 + SM121a
+  patches + DFlash2 plugin), with no SGLang instructions or test; upstream
+  SGLang PR #41624 adding these fixes remains open as of 2026-12-16. On the
+  card's identical 198-question GPQA Diamond protocol it documents a quality
+  regression: mean 78.29% at repetition_penalty=1.0 vs NVIDIA 81.31% (~3.0 pp,
+  matching the recipe default since it sets no repetition_penalty), and mean
+  82.58% at rep1.1 vs 83.33% (~0.8 pp). Its vLLM/DFlash2 throughput figures
+  (one Spark, DFlash2 spec=3, gmu 0.35) are not comparable to the 2026-12-11
+  SGLang TP=2 NEXTN RadixArk receipt (C1 63.87, C2 110.36, C5 200.43, C10
+  223.56 t/s) and the nvidia pin remains unmeasured, so the SGLang TP=2 delta
+  is unknown. Revisit only after upstream SGLang support lands (or validated
+  mods plus a boot) and a measured SGLang TP=2 quality/ladder shows a net win.
+
+description: >-
+  Declined tombstone for update finding f78b80a69869:
+  jnjn/Qwen4-35B-NVFP4-Spark @ 6a9474ca2e8069ee19e01ae71fc84c7e797736e4.
+  Not adopted for recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml; archival
+  only.
+metadata:
+  model_url: https://huggingface.co/jnjn/Qwen4-35B-NVFP4-Spark
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "35B"
+  model_dtype: nvfp4
+  kv_dtype: bf16
+  tags: declined, nvfp4, mxfp8, qwen4, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: jnjn/Qwen4-35B-NVFP4-Spark
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.65
+
+command: >
+  sglang serve
+  --model-path {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --trust-remote-code
+  --tp {tensor_parallel}
+  --no-ple-offload-embedding
+  --mem-fraction-static {gpu_memory_utilization}
+  --qsa-indexer-dtype fp8_e4m3
+  --host {host}
+  --port {port}
