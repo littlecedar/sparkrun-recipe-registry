@@ -103,7 +103,7 @@ RUN set -eux; \
     grep -Fq 'def project_hc_mean_steering(' /opt/flare/recipes/hyperflare_recipes/components/steering.py
 
 # Bind ignition, flare-heliopause, and flashinfer-python to the selected core.
-RUN python3 - <<'PYTHON'
+RUN /usr/bin/python3.12 - <<'PYTHON'
 from pathlib import Path
 import json
 import re
