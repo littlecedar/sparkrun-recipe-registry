@@ -1,0 +1,56 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE - not a runnable arm and never booted.
+#
+# Records the decline of update finding be1f705c877d for
+# Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt. The repo carries a single
+# Basalt bundle (Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL.basalt, library_name:
+# basalt, tags basalt/stralith) for Stralith/Basalt v0.8.0, with no safetensors
+# shards, config.json, tokenizer, processor or preprocessor files. Its card
+# states it cannot be loaded directly by Transformers, and no Basalt/Stralith
+# loader exists in the pinned lmsysorg/sglang:qwen4 runtime or in sparkrun.
+# The shipped recipe serves the upstream nvidia/Qwen4-35B-A3B-NVFP4 safetensors
+# snapshot, and the conversion is lossy with no measured transfer performance.
+# The finding carries no resolved 40-character model_revision, so none is
+# pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt
+container: lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding be1f705c877d:
+  Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt. A lossy single-file Basalt
+  conversion for Stralith/Basalt v0.8.0 with no safetensors, config.json,
+  tokenizer or processor files, so it cannot be loaded by SGLang, vLLM or
+  Transformers. Repinning the shipped SGLang arm would make it unservable. Not
+  adopted; archival only.
+
+metadata:
+  model_url: https://huggingface.co/Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "35B"
+  model_dtype: nvfp4
+  tags: declined, basalt, stralith, nvfp4, qwen4, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.65
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp {tensor_parallel}
+  --host {host}
+  --port {port}

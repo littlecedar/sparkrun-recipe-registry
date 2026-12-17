@@ -262,6 +262,24 @@ tombstone at [`attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.ya
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `be1f705c877d` — `Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt` (declined 2026-12-16)
+
+The `D:newer-quantization` finding proposes replacing the shipped NVFP4 arm's
+upstream checkpoint with `Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt`.
+It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| checkpoint format | the Hugging Face repo is a single-file Basalt bundle (`Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL.basalt`, `library_name: basalt`, tags `basalt`/`stralith`) for Stralith or Basalt v0.8.0, with no safetensors shards, `config.json`, tokenizer or processor files; its model card says it cannot be loaded directly by Transformers. |
+| runtime support | the pinned `lmsysorg/sglang:qwen4` image has no Basalt/Stralith loader, and no sparkrun runtime or plugin loads `.basalt` files; the shipped recipe's SGLang serve path cannot load it. |
+| shipped arm | `recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml` serves the upstream `nvidia/Qwen4-35B-A3B-NVFP4` safetensors snapshot with its snapshot pre-exec hook; the conversion is lossy with no measured transfer performance, so repinning would make the arm unservable. |
+| revision pin | the finding carries no resolved 40-character `model_revision`. |
+
+`recipes/qwen4/qwen4-35b-a3b-nvfp4-mtp-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/qwen4/zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml`](../../attic/qwen4/zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Attic index
 
 Everything below is under [`../../attic/qwen4/`](../../attic/qwen4/) and is the lane's evidence
@@ -280,6 +298,7 @@ Cite it rather than the lane README for anything historical.
 | [`profiles/`](../../attic/qwen4/profiles/) | The nine bs / `max_num_seqs` cliff benchmarking profiles archived with the arms on 2026-10-15 (`bs-sweep`, `bs4-only`, `bs8-only`, `bs-order-reverse`, the `bs-cap16`/`cap20`/`cap24` ladders, `bs-cap16-fullcurve`, `lq-bs-sweep-high`) — their per-profile rows are in `ARMS-MANIFEST.md`'s "Benchmarking profiles archived with these arms". |
 | [`mods/`](../../attic/qwen4/mods/) | Archived mod variants: `fix-labquant-expert-input-scale/` (the `input_scale` arm, closed negative), `diag-qwen4-unplaced-scales/` (retired 2026-10-21 after its arm booted diag-free), and the unused house copy `fix-qwen3.8-flash-next-vllm/` (an `apply-ple-patch.py` wrapper mounted by no recipe anywhere). |
 | [`zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml`](../../attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml) | Declined update tombstone for the `.ninfer` repack of `WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all`, not a runnable arm. |
+| [`zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml`](../../attic/qwen4/zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml) | Declined update tombstone for the Basalt/Stralith single-file conversion of `Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt`, not a runnable arm. |
 
 Measured 2026-12-06 for `qwen4-35b-a3b-mxfp4-fp8attn-solo-vllm.yaml` on one DGX Spark (receipt `rcpt-2a3898bc3b81`, run `run-5bc673f3e420`; model revision `63bd878fce33…`, license permissive): healthy boot, OOM clean, TTR 243 s. Decode ladder @ d0, pp 2048, tg 128, n=5 — **C1 49.10 · C2 84.36 · C5 143.23 · C10 135.47 t/s** (prefill 5.7–6.2k t/s through C5, 2.55k at C10). Quick suite `ok`: contract 2/2, bfcl 2/2, needle 2/2 (2k/8k), house 3/4, hard 1/2; the misses are `house_hard_mod` (39 vs 81) and GSM8K (384 vs 512). Two earlier boots were `measured: false` on a bfcl HTTP 400 (missing auto-tool-choice/tool-call-parser); the measured boot resolved it. Not run: the lane's 200-sample hard battery, 32k/128k/262k needle depths, or the full tool-eval suite — treat quality as a smoke pass. The receipt carries no served-footprint or memory-utilization field, so the root row leaves Size/Mem% at `—`. C1 49.1 is just under the 🚀 >50 threshold.
 

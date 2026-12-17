@@ -11,6 +11,12 @@
    "class": "quant",
    "reason": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed is an MLX/mtplx Apple-Silicon pack (mlx_affine_with_mtp, verified on macOS arm64), not loadable by this NVIDIA CUDA SGLang lane; the official thinkingmachines/Inkling-2-Mini NVFP4/MXFP8 modelopt release is already pinned at c9d02830.",
    "since": "2026-12-16"
+  },
+  {
+   "class": "quant",
+   "ref": "^Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt$",
+   "reason": "Basalt single-file conversion for Stralith/Basalt v0.8.0, not Transformers/SGLang-loadable safetensors: the pinned lmsysorg/sglang:qwen4 recipe serves the upstream nvidia/Qwen4-35B-A3B-NVFP4 snapshot and cannot load it; conversion is lossy and unmeasured",
+   "since": "2026-12-16"
   }
  ],
  "lint_baseline": {
