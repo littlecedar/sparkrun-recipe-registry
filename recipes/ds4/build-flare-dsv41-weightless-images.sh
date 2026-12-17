@@ -15,9 +15,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOCKER_BIN="${DOCKER_BIN:-docker}"
 
 DEFAULT_FLARE_REPO="https://github.com/littlecedar/hyperflare-inference"
-DEFAULT_FLARE_REF="8153e8792002af343f2a8958e0a418aadb6dd771"
+DEFAULT_FLARE_REF="cf4f6b187dc20d286dc49ff33fd8d188ec056c20"
 DEFAULT_RECIPES_REPO="https://github.com/littlecedar/hyperflare-recipes"
-DEFAULT_RECIPES_REF="692e16b3cd7df7b1fb4e07e59be807bc2aab3340"
+DEFAULT_RECIPES_REF="626864e12d951e2476bd45404f3524176293aa49"
 
 FLARE_REPO="${DEFAULT_FLARE_REPO}"
 FLARE_REF="${DEFAULT_FLARE_REF}"
@@ -53,11 +53,11 @@ Options:
   --flare-repo URL           Hyperflare inference Git URL
                              (default: https://github.com/littlecedar/hyperflare-inference)
   --flare-ref REF            Hyperflare inference Git SHA
-                             (default: 8153e8792002af343f2a8958e0a418aadb6dd771)
+                             (default: cf4f6b187dc20d286dc49ff33fd8d188ec056c20)
   --recipes-repo URL         Hyperflare recipes Git URL
                              (default: https://github.com/littlecedar/hyperflare-recipes)
   --recipes-ref REF          Hyperflare recipes Git SHA or branch
-                             (default: 692e16b3cd7df7b1fb4e07e59be807bc2aab3340, feature/glp-steering-deepseek)
+                             (default: 626864e12d951e2476bd45404f3524176293aa49, feature/glp-steering-deepseek)
   --recipes-dir PATH         Build preparation image from a local hyperflare-recipes
                              checkout instead of cloning --recipes-repo@--recipes-ref
   --push                     Push built image(s) to their registry after build
