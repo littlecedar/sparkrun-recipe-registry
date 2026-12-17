@@ -641,6 +641,39 @@ class SupportBuildGateTests(BuilderHarness):
         self.assertEqual(len(calls), 1)
         self.assertEqual(_build_requirement_pairs(self.db, again), [])
 
+    def test_a_build_asset_recorded_mid_build_does_not_drop_the_gate(self) -> None:
+        from autofactory.pipeline.support import (
+            _build_requirement_pairs,
+            _materialize_approved_builds,
+        )
+
+        item, gate = self._support_item()
+
+        def asset_build(item_arg, requirement, workspace):
+            # The real executor records the built asset on the item mid-build.
+            current = self.db.get_item(item_arg.id)
+            assert current is not None
+            spec = dict(current.spec)
+            assets = dict(spec.get("assets") or {})
+            assets["container_builds"] = [{"package": PACKAGE, "digest": DIGEST}]
+            spec["assets"] = assets
+            self.db.update_item(
+                current.id, expected_version=current.version, spec=spec, actor="build"
+            )
+            return {"package": requirement["package"], "digest": DIGEST, "tag": TAG}
+
+        updated, failure = _materialize_approved_builds(
+            self.db,
+            item,
+            asset_build=asset_build,
+            workspace=FakeWorkspace(self.source),
+            actor="support",
+        )
+        self.assertIsNone(failure)
+        self.assertEqual(updated.spec["support"]["container_builds"][gate.id][0]["digest"], DIGEST)
+        self.assertEqual(updated.spec["assets"]["container_builds"][-1]["digest"], DIGEST)
+        self.assertEqual(_build_requirement_pairs(self.db, updated), [])
+
     def test_unapproved_build_gate_does_not_run(self) -> None:
         from autofactory.pipeline.support import _build_requirement_pairs
 

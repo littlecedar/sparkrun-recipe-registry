@@ -3762,8 +3762,7 @@ def _materialize_approved_builds(
             detail="a build runs from the item's authoring workspace; reassess this item to authoring",
             exec_status="build_refused",
         )
-    support = dict(_support_state(item))
-    recorded = support.get("container_builds")
+    recorded = _support_state(item).get("container_builds")
     recorded = dict(recorded) if isinstance(recorded, dict) else {}
     for gate_id, requirements in pending:
         built: list[dict[str, Any]] = []
@@ -3788,16 +3787,27 @@ def _materialize_approved_builds(
             actor=actor,
             payload={"gate_id": gate_id, "builds": built},
         )
-    support["container_builds"] = recorded
-    spec = dict(item.spec or {})
-    spec["support"] = support
-    try:
-        updated = db.update_item(
-            item.id, expected_version=item.version, spec=spec, actor=actor
-        )
-    except Exception:  # noqa: BLE001 - a losing CAS race keeps the build receipt
-        updated = db.get_item(item.id) or item
-    return updated, None
+    # A build records its asset on the item while it runs, bumping the item
+    # version; merge into the latest row instead of CAS-updating from the
+    # dispatch snapshot, which would drop the recorded builds and leave the
+    # gate pending forever.
+    for _attempt in range(3):
+        current = db.get_item(item.id) or item
+        current_support = _support_state(current)
+        merged = current_support.get("container_builds")
+        merged = dict(merged) if isinstance(merged, dict) else {}
+        merged.update(recorded)
+        spec = _support_spec(current, {"container_builds": merged})
+        try:
+            updated = db.update_item(
+                current.id, expected_version=current.version, spec=spec, actor=actor
+            )
+            return updated, None
+        except ConflictError:
+            continue
+        except Exception:  # noqa: BLE001 - a losing CAS race keeps the build receipt
+            break
+    return db.get_item(item.id) or item, None
 
 
 def run_support_stage(
