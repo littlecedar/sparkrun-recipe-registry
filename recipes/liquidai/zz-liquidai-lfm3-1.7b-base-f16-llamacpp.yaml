@@ -1,23 +1,23 @@
 recipe_version: "2"
 # CONTROL ARM, `zz-` and AUTHORED 2026-11-07, not booted. It is the fine-tune baseline for this
 # lane's LFM3 instruct pair: same tokenizer, same conv+attention body, no instruction training.
-# Base weights have no chat template of their own, so the arm serves RAW COMPLETIONS ONLY
-# (/v1/completions): no `--jinja`, no chat template, no house battery and no tool suite — those
-# instruments address /v1/chat/completions and would measure their own 400. The cells this arm can
+# Base weights have no first-party chat template, and the public mirror's embedded template (if any)
+# is never exposed: the arm serves RAW COMPLETIONS ONLY (/v1/completions): no `--jinja`, no chat
+# template, no house battery and no tool suite — those instruments address /v1/chat/completions and
+# would measure their own 400. The cells this arm can
 # honestly produce are decode/prefill rates from llama.cpp's own per-request `timings`, recorded
 # from a raw-completion ladder; `recipes/liquidai/README.md` §LFM3-1.7B-Base carries the exact probe.
-model: littlecedar/LFM3-1.7B-Base-GGUF:F16
-# The vendor repo's commit the GGUF was converted from, not a Hub revision of the GGUF itself.
-model_revision: 7bca5038823c0d0f14efe06439109354a10e014c
+model: mradermacher/LFM3-1.7B-Base-GGUF:f16
+# Public LFM Open License mirror of LiquidAI/LFM3-1.7B-Base at its Hub repo head.
+model_revision: d38a4ad4d8c96fe96100848c5bc0cc058c4f298b
 runtime: llama-cpp
 max_nodes: 1
-# llama.cpp `6023692` (2026-11-05) is the build whose own `conversion/lfm3.py` produced this file and
-# whose runtime loads `lfm3`; the vendor's instruct F16 is the same byte size, which is the shape
-# check that the conversion is faithful.
+# llama.cpp `6023692` (2026-11-05) is the build that loads `lfm3`; the mirror's F16 GGUF has the same
+# shape as the vendor's instruct F16.
 container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b
 description: >-
   LiquidAI/LFM3-1.7B-Base — the 1.7B LFM3 hybrid conv+attention base model vendor's bf16
-  checkpoint, converted to an F16 GGUF by this image's own llama.cpp converter, on ONE DGX Spark
+  checkpoint, in a public F16 GGUF conversion (mradermacher/LFM3-1.7B-Base-GGUF), on ONE DGX Spark
   through llama-server in raw-completion mode. 24 layers, 2048 hidden, sliding window 256, native
   context 262,144, gpt2 BPE tokenizer with 128k vocab. LFM Open License v1.0 (ordinary arm —
   `mad-science/QUESTIONS.md` #56, no eval-only banner).
@@ -32,10 +32,11 @@ metadata:
     A base model: no instruction following, no chat behaviour, and therefore NO accuracy figure.
     Any score taken over a chat battery or a tool suite would measure the absence of a template,
     not the model, so the arm reports `accuracy_status: n/a` (raw completion, base weights) instead
-    of a number. The GGUF is a local conversion, not a Hub artifact: it lives in the shared pool as
-    a hand-placed cache entry under `littlecedar/LFM3-1.7B-Base-GGUF` (sha256
-    `86bfa3eb5f6cf0c297e4b84b26049db064ce829d64ec39d20dbdb90884626eef`), so a host that is not
-    pool-mounted needs that repo published before it can stage the file.
+    of a number. The F16 GGUF is a public Hub mirror (`mradermacher/LFM3-1.7B-Base-GGUF` at
+    `d38a4ad4…`, file `LFM3-1.7B-Base.f16.gguf`, 3,466,626,464 B), distinct from the earlier
+    3,466,613,856 B local conversion. It may embed a chat template, but the recipe deliberately
+    omits `--jinja` and serves raw `/v1/completions`. A non-pool-mounted runtime has no HTTPS
+    support, so prefill the revision into `/mnt/beegfs/huggingface` before boot.
 executor_config:
   entrypoint: ""
 readiness:
@@ -58,8 +59,8 @@ defaults:
   n_gpu_layers: 999
   flash_attn: auto
 # Literals, not defaults: the llama.cpp flag map's `defaults:` block is only consumed on the
-# command-less path, so `jinja:` / `webui:` / `load_mode:` there would be silent drops. `--jinja` is
-# deliberately absent: this arm must not pretend to have a template.
+# command-less path, so `jinja:` / `webui:` / `load_mode:` there would be silent drops. The mirror
+# may embed a chat template, but `--jinja` is deliberately absent: this arm serves raw completions.
 command: >
   llama-server -hf {model}
   --alias {served_model_name}
