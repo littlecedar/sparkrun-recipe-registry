@@ -674,6 +674,113 @@ class SupportBuildGateTests(BuilderHarness):
         self.assertEqual(updated.spec["assets"]["container_builds"][-1]["digest"], DIGEST)
         self.assertEqual(_build_requirement_pairs(self.db, updated), [])
 
+    def _recorded_asset_build(self, **overrides):
+        entry = {
+            "package": PACKAGE,
+            "image": f"{GHCR_HOST}/littlecedar/{PACKAGE}",
+            "tag": TAG,
+            "digest": DIGEST,
+            "dockerfile": {"path": DOCKERFILE},
+            "build_args": {},
+            "platform": cb.BUILD_PLATFORM,
+            "context": ".",
+        }
+        entry.update(overrides)
+        return entry
+
+    def test_a_recorded_asset_build_reconciles_a_lost_support_ledger(self) -> None:
+        from autofactory.pipeline.support import (
+            _build_requirement_pairs,
+            _materialize_approved_builds,
+        )
+
+        def acquisition(builds):
+            return {
+                "support": {
+                    "asset_acquisitions": [
+                        {"id": "asset-item-1", "requirements": [_requirement()]}
+                    ]
+                },
+                "assets": {"container_builds": builds},
+            }
+
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Verifying with a lost build receipt",
+            track="support",
+            stage=Stage.VERIFYING,
+            status=ItemStatus.QUEUED,
+            recipe_path=RECIPE,
+            spec=acquisition([self._recorded_asset_build()]),
+        )
+        updated, failure = _materialize_approved_builds(
+            self.db, item, asset_build=None, workspace=None, actor="support"
+        )
+        self.assertIsNone(failure)
+        self.assertEqual(
+            updated.spec["support"]["container_builds"]["asset-item-1"][0]["digest"],
+            DIGEST,
+        )
+        self.assertEqual(_build_requirement_pairs(self.db, updated), [])
+
+        mismatch = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Recorded build names another tag",
+            track="support",
+            stage=Stage.VERIFYING,
+            status=ItemStatus.QUEUED,
+            recipe_path=RECIPE,
+            spec=acquisition([self._recorded_asset_build(tag="other-tag")]),
+        )
+        _updated, failure = _materialize_approved_builds(
+            self.db,
+            mismatch,
+            asset_build=lambda *_: {},
+            workspace=None,
+            actor="support",
+        )
+        self.assertIsNotNone(failure)
+        self.assertIn("authoring workspace", failure.detail)
+
+    def test_authoring_rebuild_still_runs_with_a_recorded_receipt(self) -> None:
+        from autofactory.pipeline.support import _materialize_approved_builds
+
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Authoring rebuild of the same tag",
+            track="support",
+            stage=Stage.AUTHORING,
+            status=ItemStatus.QUEUED,
+            recipe_path=RECIPE,
+            spec={
+                "support": {
+                    "asset_acquisitions": [
+                        {"id": "asset-item-2", "requirements": [_requirement()]}
+                    ]
+                },
+                "assets": {"container_builds": [self._recorded_asset_build()]},
+            },
+        )
+        calls: list[str] = []
+
+        def asset_build(item_arg, requirement, workspace):
+            calls.append(requirement["tag"])
+            return {"package": PACKAGE, "digest": OLD_DIGEST, "tag": TAG}
+
+        updated, failure = _materialize_approved_builds(
+            self.db,
+            item,
+            asset_build=asset_build,
+            workspace=FakeWorkspace(self.source),
+            actor="support",
+        )
+        self.assertIsNone(failure)
+        self.assertEqual(calls, [TAG])
+        self.assertEqual(
+            updated.spec["support"]["container_builds"]["asset-item-2"][0]["digest"],
+            OLD_DIGEST,
+        )
+
     def test_unapproved_build_gate_does_not_run(self) -> None:
         from autofactory.pipeline.support import _build_requirement_pairs
 

@@ -3733,6 +3733,74 @@ def _build_requirement_pairs(
     return pending
 
 
+def _recorded_asset_build(
+    item: Item, requirement: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Match a completed ``spec.assets.container_builds`` entry to a requirement.
+
+    The builder records its asset before returning; a support ledger that lost
+    that receipt to a stale CAS write can be reconciled from the asset record.
+    """
+    from autofactory.containerbuild import BuildSpec
+
+    assets = item.spec.get("assets") if isinstance(item.spec, dict) else None
+    builds = assets.get("container_builds") if isinstance(assets, dict) else None
+    if not isinstance(builds, list):
+        return None
+    try:
+        want = BuildSpec.from_requirement(requirement)
+    except Exception:  # noqa: BLE001 - an unparseable requirement stays pending
+        return None
+    for entry in reversed(builds):
+        if not isinstance(entry, dict):
+            continue
+        dockerfile = entry.get("dockerfile")
+        path = dockerfile.get("path") if isinstance(dockerfile, dict) else dockerfile
+        args = entry.get("build_args")
+        args = {str(k): str(v) for k, v in args.items()} if isinstance(args, dict) else {}
+        if (
+            str(entry.get("digest") or "").strip()
+            and str(entry.get("package") or "") == want.package
+            and str(entry.get("image") or "") in ("", want.base)
+            and str(entry.get("tag") or "") == want.tag
+            and path == want.dockerfile
+            and str(entry.get("context") or ".") == want.context
+            and str(entry.get("platform") or want.platform) == want.platform
+            and args == dict(want.build_args)
+        ):
+            return dict(entry)
+    return None
+
+
+def _persist_container_builds(
+    db: FactoryDB,
+    item: Item,
+    recorded: dict[str, list[dict[str, Any]]],
+    actor: str,
+) -> Item:
+    # A build records its asset on the item while it runs, bumping the item
+    # version; merge into the latest row instead of CAS-updating from the
+    # dispatch snapshot, which would drop the recorded builds and leave the
+    # gate pending forever.
+    for _attempt in range(3):
+        current = db.get_item(item.id) or item
+        current_support = _support_state(current)
+        merged = current_support.get("container_builds")
+        merged = dict(merged) if isinstance(merged, dict) else {}
+        merged.update(recorded)
+        spec = _support_spec(current, {"container_builds": merged})
+        try:
+            updated = db.update_item(
+                current.id, expected_version=current.version, spec=spec, actor=actor
+            )
+            return updated
+        except ConflictError:
+            continue
+        except Exception:  # noqa: BLE001 - a losing CAS race keeps the build receipt
+            break
+    return db.get_item(item.id) or item
+
+
 def _materialize_approved_builds(
     db: FactoryDB,
     item: Item,
@@ -3744,6 +3812,31 @@ def _materialize_approved_builds(
     pending = _build_requirement_pairs(db, item)
     if not pending:
         return item, None
+    recorded = _support_state(item).get("container_builds")
+    recorded = dict(recorded) if isinstance(recorded, dict) else {}
+    if workspace is None:
+        # No checkout means no build can run here (the verifying path): a
+        # requirement already satisfied by a recorded asset receipt is
+        # reconciled instead of refusing the item forever.
+        reconciled: dict[str, list[dict[str, Any]]] = {}
+        for gate_id, requirements in pending:
+            matches = [
+                _recorded_asset_build(item, requirement) for requirement in requirements
+            ]
+            if any(match is None for match in matches):
+                break
+            reconciled[gate_id] = [match for match in matches if match is not None]
+        if len(reconciled) == len(pending):
+            for gate_id, built in reconciled.items():
+                recorded[gate_id] = built
+                db.append_event(
+                    "item",
+                    item.id,
+                    "support.container_build",
+                    actor=actor,
+                    payload={"gate_id": gate_id, "builds": built},
+                )
+            return _persist_container_builds(db, item, recorded, actor), None
     if asset_build is None:
         return item, SupportStageResult(
             ok=False,
@@ -3762,8 +3855,6 @@ def _materialize_approved_builds(
             detail="a build runs from the item's authoring workspace; reassess this item to authoring",
             exec_status="build_refused",
         )
-    recorded = _support_state(item).get("container_builds")
-    recorded = dict(recorded) if isinstance(recorded, dict) else {}
     for gate_id, requirements in pending:
         built: list[dict[str, Any]] = []
         for requirement in requirements:
@@ -3787,27 +3878,7 @@ def _materialize_approved_builds(
             actor=actor,
             payload={"gate_id": gate_id, "builds": built},
         )
-    # A build records its asset on the item while it runs, bumping the item
-    # version; merge into the latest row instead of CAS-updating from the
-    # dispatch snapshot, which would drop the recorded builds and leave the
-    # gate pending forever.
-    for _attempt in range(3):
-        current = db.get_item(item.id) or item
-        current_support = _support_state(current)
-        merged = current_support.get("container_builds")
-        merged = dict(merged) if isinstance(merged, dict) else {}
-        merged.update(recorded)
-        spec = _support_spec(current, {"container_builds": merged})
-        try:
-            updated = db.update_item(
-                current.id, expected_version=current.version, spec=spec, actor=actor
-            )
-            return updated, None
-        except ConflictError:
-            continue
-        except Exception:  # noqa: BLE001 - a losing CAS race keeps the build receipt
-            break
-    return db.get_item(item.id) or item, None
+    return _persist_container_builds(db, item, recorded, actor), None
 
 
 def run_support_stage(
