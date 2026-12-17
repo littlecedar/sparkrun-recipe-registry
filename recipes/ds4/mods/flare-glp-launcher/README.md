@@ -7,7 +7,7 @@ model-alias proxy (`flare-glp-proxy`).
 ## Architecture
 
 - **Stock Hyperflare runtime (`flare`):** Built from unmodified
-  `littlecedar/hyperflare-inference@86350e0a` (zero fork diff). Rank 0 binds
+  `littlecedar/hyperflare-inference@8153e879` (zero fork diff). Rank 0 binds
   only loopback (`127.0.0.1:18000`) with `--served-model-name
   deepseek-ai/DeepSeek-V4.1-Flash-1214`; ranks 1–3 join rank 0's TCP rendezvous
   (`FLARE_RENDEZVOUS_PORT`, default `29800`) over switched ConnectX-7 RoCEv2
@@ -37,7 +37,7 @@ All cluster build and qualification scripts for this lane live in `recipes/ds4/`
 
 | Script / Dockerfile | Purpose |
 |---|---|
-| `Dockerfile.flare-dsv41-weightless` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@86350e0a`) and `flare-glp-proxy` for arm64 GB10. |
+| `Dockerfile.flare-dsv41-weightless` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@8153e879`) and `flare-glp-proxy` for arm64 GB10. |
 | `Dockerfile.flare-dsv41-weightless-prepare` | arm64 GB10 Ignition preparation and signing image (`ignition` + `littlecedar/hyperflare-recipes` GLP v3 + `flare` + `huggingface-hub`). Supports pinned Git refs (`RECIPES_REF`) or BuildKit `--build-context recipes_local=<dir>`. |
 | `build-flare-dsv41-weightless-images.sh` | Builds serving and/or preparation images on an arm64 DGX Spark, verifies GLP v3 build gates, and pushes or streams images to peer hosts over SSH. |
 | `export-flare-dsv41-weightless-core.sh` | Runs preflight on 4 Sparks, verifies `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` (SHA-256 `8361f1d1...b633`) from the shared HF cache (`/mnt/beegfs/huggingface`), seeds the shared `0600` `agent.token` and development trust files, runs concurrent 4-rank `ignition export` / `ignition join` (`sparkarena` GB10 TP=4 profile), verifies all 4 ranks with `flare inspect --json`, and stages the core + trust files into `sparkrun`'s model-keyed host runtime cache (`~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077/flare/{core,trust}`). |

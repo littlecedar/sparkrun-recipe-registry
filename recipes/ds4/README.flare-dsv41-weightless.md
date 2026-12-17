@@ -43,7 +43,7 @@ Use these pinned inputs for a reproducible release build:
 
 | Input | Pinned value |
 |---|---|
-| Flare source | `littlecedar/hyperflare-inference` at `86350e0a6512264e0c3e0961b4b098e8745c9f3f` (`main`) |
+| Flare source | `littlecedar/hyperflare-inference` at `8153e8792002af343f2a8958e0a418aadb6dd771` (`main`) |
 | Recipe source | `littlecedar/hyperflare-recipes` at `692e16b3cd7df7b1fb4e07e59be807bc2aab3340` (`feature/glp-steering-deepseek`) |
 | Model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522` |
 | GLP repository | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` at `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2` |
@@ -151,7 +151,7 @@ SMOKE_RECIPE="$DS4_DIR/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
 The image-build scripts default `--recipes-ref` to the pinned
 `feature/glp-steering-deepseek` commit `692e16b3cd7df7b1fb4e07e59be807bc2aab3340`
 and `--flare-ref` to the pinned `main` commit
-`86350e0a6512264e0c3e0961b4b098e8745c9f3f`. The pinned recipe commit contains
+`8153e8792002af343f2a8958e0a418aadb6dd771`. The pinned recipe commit contains
 the GLP loader and DeepSeek decoder integration expected by the preparation
 image. For a reviewed update, pass the new full commit SHA and rerun the full
 export and qualification sequence.

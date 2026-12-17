@@ -22,7 +22,7 @@
 FROM rust:1.94.1-slim-trixie@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a AS build
 
 ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
-ARG FLARE_REF=86350e0a6512264e0c3e0961b4b098e8745c9f3f
+ARG FLARE_REF=8153e8792002af343f2a8958e0a418aadb6dd771
 ARG TARGETARCH
 
 RUN apt-get update \
@@ -65,7 +65,7 @@ RUN /out/flare run --help | grep -F -- '--prestaged' \
 
 FROM debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
 
-ARG FLARE_REF=86350e0a6512264e0c3e0961b4b098e8745c9f3f
+ARG FLARE_REF=8153e8792002af343f2a8958e0a418aadb6dd771
 
 LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
       org.opencontainers.image.description="Stock Hyperflare serving runtime (${FLARE_REF}) plus Rust flare-glp-proxy for DeepSeek-V4.1-Flash GLP steering on 4x DGX Spark" \
