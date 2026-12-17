@@ -229,6 +229,7 @@ def run_recipe_updates(ctx: ScheduledContext) -> HandlerResult:
         run_id=run_id,
         now=ctx.clock(),
         receipts_path=getattr(ctx.db, "db_path", None),
+        gh_bin=ctx.gh_bin,
     )
     if not result.ok:
         return HandlerResult("failed", f"{result.error_class}: {result.error}"

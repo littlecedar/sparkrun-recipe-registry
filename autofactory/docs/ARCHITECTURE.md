@@ -743,11 +743,15 @@ findings and expose run-now and escalate.
 
 #### Recipe-updates census (`pipeline/updates.py`, `tools/recipe-updates.py`)
 
-The daily `recipe-updates` scheduled task (86400 s, 3600 s timeout, due at startup) runs
-`tools/recipe-updates.py` from the daemon's own tracked tree into
-`<state_dir>/updates/<run_id>/` (`report.json`, `report.md`, `agent-context.json`). The tool
-imports `refresh-sweep.py` in-process and reports checks A–G with a `coverage` entry per check;
-exit 2 (a check could not run) fails the task with `phase: deterministic` and no agent turn,
+The daily `recipe-updates` scheduled task (86400 s, 3600 s timeout, due at startup) fetches
+the open issue labelled `pin-drift` via `gh`, stages its body at
+`<state_dir>/updates/<run_id>/pin-drift-issue.md`, and runs `tools/recipe-updates.py` from the
+daemon's own tracked tree into `<state_dir>/updates/<run_id>/` (`report.json`, `report.md`,
+`agent-context.json`). Checks A–C and G's upstream signals come from the issue's sweep tables
+(the workflow's `refresh-sweep` output) instead of re-probing every registry; a missing or
+malformed issue or an exit-2 sweep fails the task with `pin_drift_issue` and no agent turn.
+Checks D–G still run locally/against upstream, with a `coverage` entry per check; exit 2 (a
+check could not run) fails the task with `phase: deterministic` and no agent turn,
 while exit 1 (findings) proceeds, so a partial census is never claimed as clean and a dirty
 one is not a failure. Findings are deduped by `sha1(check_class|recipe_path|observed_identity)`
 and landed as `source=maintenance` cards carrying `spec.updates` (key, update kind, severity,

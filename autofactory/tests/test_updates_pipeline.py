@@ -7,7 +7,9 @@ formatting makes one of these assertions fail.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 import unittest
@@ -18,6 +20,7 @@ from autofactory.models import ItemStatus, Stage, Track
 from autofactory.pipeline.updates import (
     UpdatesSweepResult,
     collect_attic_models,
+    fetch_pin_drift_issue,
     land_findings,
     open_update_keys,
     run_updates_sweep,
@@ -32,6 +35,7 @@ from autofactory.scheduled import (
 
 OBSERVED = "sha256:" + "c" * 64
 PIN = "b" * 40
+PIN_DRIFT_BODY = "Sweep exit code: `1` (0 clean, 1 drift, 2 could not run)\n"
 
 
 def finding(key="k1", path="recipes/x/arm.yaml", kind="pin", severity="normal",
@@ -254,6 +258,7 @@ class SweepTests(unittest.TestCase):
         omp = self.FakeOmp()
         result = run_updates_sweep(
             self.db, omp, repo_dir=self.root, state_dir=self.state, run_id="r1",
+            pin_drift_issue=PIN_DRIFT_BODY,
             tool_runner=lambda argv: (2, {}),
         )
         self.assertFalse(result.ok)
@@ -265,6 +270,7 @@ class SweepTests(unittest.TestCase):
         omp = self.FakeOmp()
         result = run_updates_sweep(
             self.db, omp, repo_dir=self.root, state_dir=self.state, run_id="r2",
+            pin_drift_issue=PIN_DRIFT_BODY,
             tool_runner=lambda argv: (0, {"findings": [], "totals": {}}),
         )
         self.assertTrue(result.ok)
@@ -276,6 +282,7 @@ class SweepTests(unittest.TestCase):
         findings = [finding(key=f"k{i}", observed=f"obs-{i}") for i in range(20)]
         result = run_updates_sweep(
             self.db, omp, repo_dir=self.root, state_dir=self.state, run_id="r3",
+            pin_drift_issue=PIN_DRIFT_BODY,
             tool_runner=lambda argv: (1, {"findings": findings, "totals": {}}),
         )
         self.assertTrue(result.ok)
@@ -284,6 +291,110 @@ class SweepTests(unittest.TestCase):
         self.assertIn("remaining_findings", payload)
         self.assertEqual(result.unreviewed, 20)
         self.assertEqual(result.landed, 20)
+
+    def test_the_pin_drift_issue_is_staged_and_passed_to_the_tool(self):
+        seen = {}
+
+        def runner(argv):
+            index = argv.index("--pin-drift-issue")
+            path = Path(argv[index + 1])
+            seen["path"] = path
+            seen["body"] = path.read_text(encoding="utf-8")
+            return 0, {"findings": [], "totals": {}}
+
+        result = run_updates_sweep(
+            self.db, self.FakeOmp(), repo_dir=self.root, state_dir=self.state,
+            run_id="r4", pin_drift_issue=PIN_DRIFT_BODY, tool_runner=runner,
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(seen["body"], PIN_DRIFT_BODY)
+        self.assertEqual(seen["path"], self.state / "updates" / "r4" /
+                         "pin-drift-issue.md")
+
+    def test_a_missing_pin_drift_issue_fails_without_an_agent_turn(self):
+        omp = self.FakeOmp()
+        with mock.patch(
+            "autofactory.pipeline.updates.fetch_pin_drift_issue",
+            side_effect=RuntimeError("no open issue labelled pin-drift"),
+        ):
+            result = run_updates_sweep(
+                self.db, omp, repo_dir=self.root, state_dir=self.state, run_id="r5",
+            )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error_class, "pin_drift_issue")
+        self.assertIn("pin-drift issue unavailable", result.error)
+        self.assertEqual(omp.calls, [])
+        self.assertEqual(self.db.list_items(), [])
+
+    def test_fetch_pin_drift_issue_reads_the_open_labelled_issue(self):
+        calls = []
+
+        def runner(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return subprocess.CompletedProcess(
+                argv, 0,
+                stdout=json.dumps([{
+                    "number": 1, "title": "Pin drift found by refresh-sweep",
+                    "state": "OPEN", "body": PIN_DRIFT_BODY,
+                }]),
+                stderr="",
+            )
+
+        self.assertEqual(
+            fetch_pin_drift_issue(self.root, gh_bin="gh-test", runner=runner),
+            PIN_DRIFT_BODY,
+        )
+        argv, kwargs = calls[0]
+        self.assertEqual(argv[:4], ["gh-test", "issue", "list", "--label"])
+        self.assertIn("pin-drift", argv)
+        self.assertIn("--state", argv)
+        self.assertEqual(kwargs["cwd"], str(self.root))
+        for stdout, error in (
+            ("[]", "no open issue"),
+            ("not-json", "invalid JSON"),
+            (json.dumps([{"number": 1, "state": "OPEN", "body": ""}]), "empty body"),
+        ):
+            with self.subTest(stdout=stdout):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    fetch_pin_drift_issue(
+                        self.root, gh_bin="gh-test",
+                        runner=lambda argv, _out=stdout, **kw: subprocess.CompletedProcess(
+                            argv, 0, stdout=_out, stderr=""),
+                    )
+        with self.assertRaisesRegex(RuntimeError, "rate limited"):
+            fetch_pin_drift_issue(
+                self.root, gh_bin="gh-test",
+                runner=lambda argv, **kw: subprocess.CompletedProcess(
+                    argv, 1, stdout="", stderr="rate limited"),
+            )
+
+    def test_repeated_issue_pin_drift_findings_land_once(self):
+        # Real issue #1 B:model-unresolvable row values.
+        issue_finding = finding(
+            key="issue-k1",
+            path="recipes/qwen4/qwen3.8-flash-next-nvfp4-labquant-sglang.yaml",
+            observed="c7905098299b9db92f4fa6814759be6e609632f7",
+        )
+        issue_finding["evidence"]["pinned"] = "6c01ac378d22f6652c9f392c87700496eca8e5dc"
+        issue_finding["proposed_change"] = {
+            "field": "model",
+            "from": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+            "to": "c7905098299b9db92f4fa6814759be6e609632f7",
+        }
+        first = run_updates_sweep(
+            self.db, None, repo_dir=self.root, state_dir=self.state, run_id="r6",
+            pin_drift_issue=PIN_DRIFT_BODY,
+            tool_runner=lambda argv: (1, {"findings": [issue_finding], "totals": {}}),
+        )
+        second = run_updates_sweep(
+            self.db, None, repo_dir=self.root, state_dir=self.state, run_id="r7",
+            pin_drift_issue=PIN_DRIFT_BODY,
+            tool_runner=lambda argv: (1, {"findings": [issue_finding], "totals": {}}),
+        )
+        self.assertTrue(first.ok and second.ok)
+        self.assertEqual((first.landed, first.skipped), (1, 0))
+        self.assertEqual((second.landed, second.skipped), (0, 1))
+        self.assertEqual(len(self.db.list_items()), 1)
 
 
 class TaskTests(unittest.TestCase):

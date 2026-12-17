@@ -20,10 +20,10 @@ Findings are candidates for the Discovery stage; this tool edits nothing.
 
     tools/recipe-updates.py [--repo PATH] [--json PATH] [--markdown PATH]
                             [--cache PATH] [--receipts PATH] [--now ISO]
-                            [--accept-file PATH] [--dry-run] [--only A,C]
-                            [--lane LANE] [--recipe PATH]
-                            [--sparkrun-bin PATH] [--sparkrun-home PATH]
-                            [--timeout SECONDS]
+                            [--accept-file PATH] [--pin-drift-issue PATH]
+                            [--dry-run] [--only A,C] [--lane LANE]
+                            [--recipe PATH] [--sparkrun-bin PATH]
+                            [--sparkrun-home PATH] [--timeout SECONDS]
 
 Exit: 0 no findings, 1 findings, 2 a check could not run (never "clean").
 """
@@ -67,6 +67,18 @@ STALE_AFTER_DAYS = 30
 RUN = "ran"
 UNAVAILABLE = "unavailable"
 SKIPPED = "skipped"
+# The workflow's in-place pin-drift issue wraps `refresh-sweep.py --markdown` in
+# these two lines; the parser refuses any body that lacks them or disagrees on
+# its own summary counts.
+PIN_DRIFT_EXIT_RE = re.compile(
+    r"^Sweep exit code: `([012])` \(0 clean, 1 drift, 2 could not run\)\s*$"
+)
+PIN_DRIFT_HEADER_RE = re.compile(r"^# Pin refresh sweep — (\S+)\s*$")
+PIN_DRIFT_SUMMARY_RE = re.compile(
+    r"^(\d+) recipes, (\d+) model pins, (\d+) container pins, (\d+) build inputs; "
+    r"\*\*(\d+) drift row\(s\)\*\*, (\d+) accepted hold\(s\), "
+    r"(\d+) report-only row\(s\)(?:, exit (\d+))?\.\s*$"
+)
 
 # A quant child is a candidate only when its tag names something the arm's
 # runtime can serve; an AWQ child is not an update for a llama.cpp arm.
@@ -302,6 +314,215 @@ def load_receipts(path: Path) -> dict[str, str]:
     finally:
         conn.close()
     return {str(recipe): str(created) for recipe, created in rows if recipe and created}
+
+
+# ------------------------------------------------------------- pin-drift issue
+
+
+def _md_cell(raw: str) -> str:
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == "`" and text[-1] == "`":
+        return text[1:-1]
+    return text
+
+
+def _md_pin(raw: str) -> str:
+    value = _md_cell(raw)
+    return "" if value == "-" else value
+
+
+def _table_cells(line: str) -> list[str]:
+    text = line.strip()
+    if not (text.startswith("|") and text.endswith("|")):
+        raise sweep.SweepError("pin-drift issue: malformed table row")
+    return [cell.strip() for cell in text[1:-1].split("|")]
+
+
+def _is_separator(line: str) -> bool:
+    try:
+        cells = _table_cells(line)
+    except sweep.SweepError:
+        return False
+    return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
+
+
+def _issue_row(cells: list[str], stamp: str, allowed: frozenset[str]) -> dict[str, Any]:
+    cls = _md_cell(cells[0])
+    if cls not in allowed:
+        raise sweep.SweepError(f"pin-drift issue: unknown class {cls!r} in table")
+    path, field = _md_cell(cells[1]), _md_cell(cells[2])
+    if not path or not field:
+        raise sweep.SweepError("pin-drift issue: row is missing its arm or field")
+    return {"class": cls, "path": path, "field": field,
+            "pinned": _md_pin(cells[3]), "observed": _md_pin(cells[4]),
+            "reason": cells[5], "cached_at": stamp}
+
+
+def _issue_accepted_row(cells: list[str], stamp: str) -> dict[str, Any]:
+    cls = _md_cell(cells[0])
+    if cls not in sweep.ACCEPTABLE_CLASSES:
+        raise sweep.SweepError(f"pin-drift issue: unknown accepted class {cls!r}")
+    path, field = _md_cell(cells[1]), _md_cell(cells[2])
+    if not path or not field:
+        raise sweep.SweepError("pin-drift issue: accepted row is missing its arm or field")
+    since = _md_cell(cells[4])
+    if not since:
+        raise sweep.SweepError("pin-drift issue: accepted row is missing its since date")
+    return {"class": cls, "path": path, "field": field,
+            "pinned": _md_pin(cells[3]), "observed": "",
+            "reason": cells[5], "cached_at": stamp,
+            "accepted": {"since": since, "reason": cells[5]}}
+
+
+def _issue_llama_ref(cells: list[str], stamp: str) -> dict[str, Any] | None:
+    status = cells[3].strip()
+    if status.startswith("image pin"):
+        return None
+    source, repo, ref = _md_cell(cells[0]), _md_cell(cells[1]), _md_pin(cells[2])
+    if not source or not repo:
+        raise sweep.SweepError("pin-drift issue: llama.cpp row is missing its source or repo")
+    raw = cells[4].strip()
+    if raw in ("-", "None", ""):
+        behind: int | None = None
+    elif re.fullmatch(r"-?\d+", raw):
+        behind = int(raw)
+    else:
+        raise sweep.SweepError(f"pin-drift issue: invalid behind_by {raw!r}")
+    return {"source": source, "repo": repo, "ref": ref, "field": "ref",
+            "status": status, "behind_by": behind, "cached_at": stamp}
+
+
+def parse_pin_drift_issue(text: str) -> dict[str, Any]:
+    """Parse the in-place pin-drift issue body into the sweep report A-C/G read.
+
+    The issue is the CI job's published ``refresh-sweep.py --markdown`` report.
+    A missing marker, malformed table, unknown class or a row count that
+    disagrees with the sweep summary raises ``SweepError``: a partial body can
+    never read as a clean sweep.
+    """
+    if not isinstance(text, str):
+        raise sweep.SweepError("pin-drift issue: body is not text")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    exit_match = PIN_DRIFT_EXIT_RE.match(lines[0].strip()) if lines else None
+    if exit_match is None:
+        raise sweep.SweepError("pin-drift issue: missing or malformed 'Sweep exit code:' marker")
+    exit_code = int(exit_match.group(1))
+    if exit_code == 2:
+        raise sweep.SweepError("pin-drift issue: sweep exit 2 (the sweep could not run)")
+    stamp = ""
+    for line in lines:
+        match = PIN_DRIFT_HEADER_RE.match(line)
+        if match:
+            stamp = match.group(1)
+            break
+    if not stamp:
+        raise sweep.SweepError("pin-drift issue: missing '# Pin refresh sweep' header")
+    if _epoch(stamp) is None:
+        raise sweep.SweepError(f"pin-drift issue: invalid sweep timestamp {stamp!r}")
+    summary = None
+    for line in lines:
+        summary = PIN_DRIFT_SUMMARY_RE.match(line)
+        if summary:
+            break
+    if summary is None:
+        raise sweep.SweepError("pin-drift issue: missing sweep summary line")
+    recipes, model_pins, container_pins, build_inputs = (
+        int(summary.group(i)) for i in (1, 2, 3, 4)
+    )
+    drift_n, accepted_n, report_only_n = (
+        int(summary.group(i)) for i in (5, 6, 7)
+    )
+    summary_exit = summary.group(8)
+    if summary_exit is not None and int(summary_exit) != exit_code:
+        raise sweep.SweepError("pin-drift issue: summary exit disagrees with the exit marker")
+    if exit_code == 1 and drift_n == 0:
+        raise sweep.SweepError("pin-drift issue: exit 1 carries no drift rows")
+    if exit_code == 0 and drift_n != 0:
+        raise sweep.SweepError("pin-drift issue: exit 0 carries drift rows")
+
+    rows: list[dict[str, Any]] = []
+    refs: list[dict[str, Any]] = []
+    seen_tables: set[str] = set()
+    seen_counts = {"drift": 0, "report_only": 0, "accepted": 0}
+    llama_seen = False
+    section = "drift"
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("## "):
+            heading = line[3:].strip().lower()
+            if heading.startswith("report-only"):
+                section = "report_only"
+            elif heading.startswith("accepted holds"):
+                section = "accepted"
+            elif heading.startswith("llama.cpp"):
+                section, llama_seen = "llama", True
+            elif heading.startswith("warnings"):
+                section = "warnings"
+            else:
+                section = "other"
+            i += 1
+            continue
+        if line.lstrip().startswith("|"):
+            header = tuple(cell.lower() for cell in _table_cells(line))
+            if i + 1 >= len(lines) or not _is_separator(lines[i + 1]):
+                raise sweep.SweepError("pin-drift issue: table header without a separator row")
+            i += 2
+            data: list[list[str]] = []
+            while i < len(lines) and lines[i].lstrip().startswith("|"):
+                cells = _table_cells(lines[i])
+                if len(cells) != len(header):
+                    raise sweep.SweepError(
+                        "pin-drift issue: table row width disagrees with its header")
+                data.append(cells)
+                i += 1
+            if header == ("class", "arm", "field", "pinned", "observed", "reason"):
+                if section not in ("drift", "report_only"):
+                    raise sweep.SweepError("pin-drift issue: finding table in an unexpected section")
+                if section in seen_tables:
+                    raise sweep.SweepError(f"pin-drift issue: duplicate {section} table")
+                seen_tables.add(section)
+                seen_counts[section] = len(data)
+                allowed = (sweep.DRIFT_CLASSES if section == "drift"
+                           else sweep.REPORT_ONLY_CLASSES)
+                rows.extend(_issue_row(cells, stamp, allowed) for cells in data)
+            elif header == ("class", "arm", "field", "pinned", "since", "reason"):
+                if section != "accepted" or "accepted" in seen_tables:
+                    raise sweep.SweepError("pin-drift issue: misplaced accepted-hold table")
+                seen_tables.add("accepted")
+                seen_counts["accepted"] = len(data)
+                rows.extend(_issue_accepted_row(cells, stamp) for cells in data)
+            elif header == ("source", "repo", "ref", "status", "behind_by"):
+                if section != "llama" or "llama_ref" in seen_tables:
+                    raise sweep.SweepError("pin-drift issue: misplaced llama.cpp table")
+                seen_tables.add("llama_ref")
+                for cells in data:
+                    ref = _issue_llama_ref(cells, stamp)
+                    if ref is not None:
+                        refs.append(ref)
+            continue
+        i += 1
+    if not llama_seen:
+        raise sweep.SweepError("pin-drift issue: missing llama.cpp section")
+    if seen_counts["drift"] != drift_n:
+        raise sweep.SweepError(
+            f"pin-drift issue: drift table has {seen_counts['drift']} row(s), "
+            f"summary says {drift_n}")
+    if seen_counts["accepted"] != accepted_n:
+        raise sweep.SweepError(
+            f"pin-drift issue: accepted table has {seen_counts['accepted']} row(s), "
+            f"summary says {accepted_n}")
+    if seen_counts["report_only"] != report_only_n:
+        raise sweep.SweepError(
+            f"pin-drift issue: report-only table has {seen_counts['report_only']} row(s), "
+            f"summary says {report_only_n}")
+    return {
+        "generated_at": stamp, "as_of": stamp, "source": "pin-drift-issue",
+        "exit_code": exit_code, "rows": rows, "llama_cpp": {"refs": refs},
+        "totals": {"recipes": recipes, "model_pins": model_pins,
+                   "container_pins": container_pins, "build_inputs": build_inputs,
+                   "accepted": accepted_n, "report_only": report_only_n},
+    }
 
 
 # -------------------------------------------------------------------- checks
@@ -796,8 +1017,17 @@ def run(argv: list[str] | None = None, *, fetch: Callable[..., Any] | None = Non
     fetcher = sweep.Fetcher(timeout=args.timeout, cache_path=None if args.dry_run else args.cache,
                             token=sweep._hf_token("HF_TOKEN"), fetch=fetch)
     try:
-        report = sweep.sweep(repo, fetcher, only_recipe=args.recipe, lane=args.lane,
-                             accept_entries=sweep_accept)
+        if args.pin_drift_issue:
+            try:
+                issue_text = Path(args.pin_drift_issue).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise sweep.SweepError(
+                    f"--pin-drift-issue {args.pin_drift_issue}: unreadable ({exc})"
+                ) from None
+            report = parse_pin_drift_issue(issue_text)
+        else:
+            report = sweep.sweep(repo, fetcher, only_recipe=args.recipe, lane=args.lane,
+                                 accept_entries=sweep_accept)
         recipes = _recipe_map(repo, args.lane, args.recipe)
         paths = sweep.tracked_paths(repo)
         ctx: dict[str, Any] = {
@@ -929,6 +1159,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--now", metavar="ISO", help="clock for ages (tests and replays)")
     parser.add_argument("--accept-file", metavar="PATH",
                         help=f"suppressions for D–G (default: {ACCEPT_DEFAULT} when present)")
+    parser.add_argument("--pin-drift-issue", metavar="PATH",
+                        help="read the refresh-sweep pin-drift issue markdown instead of "
+                             "re-running the sweep for checks A-C and G")
     parser.add_argument("--write-lint-baseline", action="store_true",
                         help="re-baseline the lint check after a sparkrun version change")
     parser.add_argument("--dry-run", action="store_true",
