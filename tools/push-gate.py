@@ -131,7 +131,7 @@ def commit_subjects(tree: Path, base: str | None) -> bool:
     shas = listed.stdout.decode().split()
     print(f"push-gate: commit subjects ({len(shas)} in {rng})", flush=True)
     ok = True
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=tree.parent) as tmp:
         for sha in shas:
             message = git("show", "-s", "--format=%B", sha).stdout.decode()
             subject = message.splitlines()[0] if message.splitlines() else sha
@@ -255,7 +255,13 @@ def main() -> int:
 
     gitdir = git_dir()
     base = upstream()
-    with tempfile.TemporaryDirectory() as tmp:
+    # Scratch lives on the checkout's filesystem, not in /tmp: a full tmpfs there
+    # otherwise fails the gate with ENOSPC instead of a verdict on the commit.
+    with tempfile.TemporaryDirectory(dir=gitdir, prefix="push-gate-") as tmp:
+        # Child checks inherit TMPDIR, so their fixtures also stay on the checkout's
+        # filesystem instead of the shared /tmp tmpfs.
+        (Path(tmp) / "tmp").mkdir()
+        ENV["TMPDIR"] = str(Path(tmp) / "tmp")
         tree = Path(tmp) / "tree"
         tree.mkdir()
         sha = extract_head(tree)
