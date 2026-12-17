@@ -1,0 +1,55 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 00da1af53f51 for
+# WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all. See recipes/qwen4/README.md
+# (Declined updates): the repo carries only `.ninfer` container artifacts and
+# conversion manifests (`library_name: ninfer`) with no config.json, tokenizer,
+# preprocessor files or safetensors, and its own card says it runs only on the
+# custom NInfer-all engine. No sparkrun runtime or registry plugin loads
+# `.ninfer`, SGLang has no `.ninfer` loader, and NInfer-all's embedded arches
+# stop at sm_120a below the DGX Spark sm_121a target. The finding carries no
+# resolved 40-character model_revision, so none is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all
+container: lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 00da1af53f51:
+  WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all. A repack into the custom NInfer-all
+  engine's `.ninfer` container format (`library_name: ninfer`), with no
+  config.json, tokenizer, processor/preprocessor files or safetensors, so it
+  cannot be loaded by SGLang, vLLM or any built-in sparkrun runtime. NInfer-all
+  itself is not an in-tree runtime or plugin and its images target architectures
+  below sm_121a. Repinning the shipped SGLang arm would make it unservable. Not
+  adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "35B"
+  model_dtype: ninfer
+  tags: declined, ninfer, nvfp4, qwen4, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.65
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp {tensor_parallel}
+  --host {host}
+  --port {port}

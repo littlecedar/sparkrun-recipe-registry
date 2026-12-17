@@ -221,3 +221,7 @@ Frozen ranked list `retire-949b4908.json` (`tools/retire-select.py --json --now 
 - `recipes/qwen4/zz-qwen38-next-vllm-tp2-pinned.yaml` — #6 · 58.6 · 2026-12-02 · verdict unknown · 135.3 GB · Qwen3.8-Flash-Next. The W12 cross-runtime vLLM TP=2 probe; its `mods:` entry now resolves `../mods/` from `arms/`. Model `RadixArk/Qwen3.8-Flash-Next-NVFP4` **retained**: cited in `tests/test_cache_audit.py`, `tests/test_qwen4_vllm_ple_mod.py`, `tests/test_retire_select.py`, `tools/README.md` and `tools/qwen4-quality-eval.py`.
 - `recipes/qwen4/qwen3.8-flash-next-fp4-local-solo-vllm-b12x.yaml` — #9 · 50.0 · 2026-12-15 · verdict none · 0.0 GB · Qwen3.8-Flash-Next. Model `nvidia/Qwen3.8-Flash-Next-FP4-Local`: the reference scan is empty, but the repo is absent from the head's HF cache, so no bytes were deleted.
 - `recipes/qwen4/zz-labq-no-diag.yaml` — #10 · 47.5 · 2026-11-08 · verdict unknown · 106.4 GB · Qwen3.8-Flash-Next. The diagnostic-free labquant probe. Model `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` **retained**: shared with four shipped qwen4 recipes and cited by the labquant mods.
+
+## Declined update tombstone
+
+- `attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml` — archival tombstone for update finding `00da1af53f51` (`WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all`), declined 2026-12-16 as incompatible-engine: `.ninfer` container artifacts served only by the custom NInfer-all engine, with no sparkrun runtime/plugin or SGLang loader; not a runnable arm.
