@@ -17969,3 +17969,16 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   13,632,224,624,640` against the 19,000,000,000,000-byte target and 20,000,000,000,000-byte cap.
   Gate `gate-59d870132435` was approved with the storage-ledger evidence above, and source item
   `item-5e13f80d7251` is queued at `pre_production` for its admission retry.
+
+## 2026-12-17 — Asset acquisition for Loyal-6GB
+
+- **Triage.** Delegated `asset_acquisition` gate `gate-74d78b259274` for source item
+  `item-5e13f80d7251`: pre-production was blocked because the head snapshot for
+  `LoyalAI/loyal-6gb@0508997ee518ecf7372cddf59200c83a694ab27f` was absent from the HF cache.
+- **Verification.** The snapshot directory
+  `/mnt/beegfs/huggingface/hub/models--LoyalAI--loyal-6gb/snapshots/0508997ee518ecf7372cddf59200c83a694ab27f`
+  exists on the head node with symlinks `.gitattributes`, `LICENSE`, `README.md`, `SHA256SUMS`,
+  `loyal-6gb.gguf`, and `runtime/`, all blob links resolving under the HF cache.
+  `sha256sum -c SHA256SUMS` reports `loyal-6gb.gguf: OK`.
+- **Current state.** Snapshot is present and checksum-valid; no recipe files were added or
+  modified. Source item `item-5e13f80d7251` can resume from `pre_production`.
