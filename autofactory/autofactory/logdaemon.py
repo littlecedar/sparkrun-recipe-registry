@@ -246,6 +246,11 @@ class LogChannel:
         self._attach.set()
         self._hb_stop.set()
         self._write_heartbeat(terminal=f"killed: {reason}" if reason not in {"ended"} else "ended")
+        self._stop_boot_sources()
+        current = threading.current_thread()
+        for thread in (self._thread, self._hb_thread, *self._boot_threads):
+            if thread is not None and thread is not current:
+                thread.join(timeout=5.0)
         self._release_claim()
 
     def _release_claim(self) -> None:
@@ -1403,8 +1408,9 @@ class LogDaemon:
                     ended = channel.ended_at is not None and now - channel.ended_at > self.logs.grace_s
                     if ended or (not channel.subscribers and idle > self.logs.idle_ttl_s):
                         stale.append(channel)
-                for channel in stale:
-                    channel.stop("gc")
+            for channel in stale:
+                channel.stop("gc")
+                with self._lock:
                     self.channels.pop(channel.id, None)
 
     def shutdown(self) -> None:

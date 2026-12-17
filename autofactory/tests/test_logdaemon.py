@@ -477,6 +477,7 @@ class RunIdShapeTests(unittest.TestCase):
         self.cfg = SimpleNamespace(app=app, fleet=self.fleet)
         self.daemon = LogDaemon(self.cfg, StreamTransport(self.fleet, HELP_FULL))
         self.addCleanup(self._td.cleanup)
+        self.addCleanup(self.daemon.shutdown)
 
     def test_perf_leg_run_id_creates_a_channel_with_its_own_log(self) -> None:
         from autofactory.logdaemon import ChannelError
