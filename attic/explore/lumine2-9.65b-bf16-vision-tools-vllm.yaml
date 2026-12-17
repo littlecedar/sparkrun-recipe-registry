@@ -1,0 +1,55 @@
+recipe_version: "2"
+model: LumineResearch/Lumine2
+model_revision: 64536d015fde3c5b519b05b314ada4c64beb646f
+# The lane engine pin; vLLM has registered Qwen3_5ForConditionalGeneration
+# since v0.32.0.
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  LumineResearch/Lumine2 — a 9.65B-parameter BF16 vision game-playing agent
+  built on Qwen3.5 (Qwen3_5ForConditionalGeneration), served on one DGX Spark
+  at TP=1. Weights are 17.98 GiB, well inside the one-node pool at
+  gpu_memory_utilization 0.78. Apache-2.0, ungated, no remote code; tool calls
+  use the qwen3_xml parser. C10 ladder arm.
+
+metadata:
+  model_url: https://huggingface.co/LumineResearch/Lumine2
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "9.65B"
+  model_dtype: bf16
+  model_type: qwen3_5
+  tags: explore, vision, tools, game-agent, apache-2.0
+
+executor_config:
+  # The upstream image's ENTRYPOINT is already `vllm serve`; clearing it keeps
+  # the folded command below the whole invocation.
+  entrypoint: ""
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: a live launch rebinds it to the prepared snapshot path.
+  served_model_name: LumineResearch/Lumine2
+  gpu_memory_utilization: 0.78
+  # C10 ladder floor.
+  max_num_seqs: 10
+
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --max-num-seqs {max_num_seqs}
+  --enable-prefix-caching
+  --enable-auto-tool-choice
+  --tool-call-parser qwen3_xml

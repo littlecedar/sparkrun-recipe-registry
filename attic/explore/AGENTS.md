@@ -1387,3 +1387,16 @@ these arms — `head:~/benchmarks/tp4-20261111/kimi-six/`,
 `head:~/benchmarks/fit-kimi-eager-20261110/`,
 `head:~/benchmarks/h2h-20261107/kimi-k3.1-pro-pruned75-mxfp4-vllm-tp4/` and its `-dspark-` sibling —
 are **left in place**, not deleted: they are the only copies of the boot logs this report cites.
+
+## Lumine2 retirement (2026-12-17)
+
+Retired from `recipes/explore/` to
+[`lumine2-9.65b-bf16-vision-tools-vllm.yaml`](lumine2-9.65b-bf16-vision-tools-vllm.yaml) and listed
+in [`ARMS-MANIFEST.md`](ARMS-MANIFEST.md): four healthy boots (`perf:healthy:clean`, oom clean,
+TTR ~260 s, quality battery mostly passing) all failed llama-benchy v0.4.0's coherence gate at d0 c1
+with `Coherence test FAILED: Expected 'Paris'. Got: The capital of France反过来...`,
+leaving `throughput.cells` empty. The checkpoint's BC chat template adds no implicit thinking prefix
+and no recipe knob changes the answer (a reasoning parser or `enable_thinking: false` does not
+change it), so this is deterministic model behavior, not an engine fault or a transient. Outcome and
+rationale: [`recipes/explore/LUMINE2-SNAPSHOT.md`](../../recipes/explore/LUMINE2-SNAPSHOT.md#assessment-outcome--retired-2026-12-17);
+receipt `run-fd509c81bcb8`, revision `64536d015fde3c5b519b05b314ada4c64beb646f`, Apache-2.0.
