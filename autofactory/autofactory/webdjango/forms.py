@@ -164,6 +164,18 @@ class ReleaseForm(forms.Form):
     confirm = forms.BooleanField(required=False)
 
 
+class AxeForm(forms.Form):
+    """One required reason for the operator's Axe action."""
+
+    reason = forms.CharField(max_length=500)
+
+    def clean_reason(self) -> str:
+        reason = str(self.cleaned_data["reason"] or "").strip()
+        if not reason:
+            raise forms.ValidationError("a reason is required to axe this target")
+        return reason
+
+
 class FenceForm(_NodePicksForm):
     workload = forms.CharField(max_length=200, required=False)
     # A shipped recipe from sparkrun's catalog; the daemon derives the record.
@@ -479,10 +491,19 @@ class ItemActionForm(forms.Form):
             ("retry", "retry"),
             ("park", "park"),
             ("cancel", "cancel"),
+            ("kill", "kill"),
             ("stop-troubleshooting", "stop-troubleshooting"),
         )
     )
     reason = forms.CharField(max_length=500, required=False)
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get("action") == "kill" and not str(
+            cleaned.get("reason") or ""
+        ).strip():
+            self.add_error("reason", "a reason is required to axe/retire this item")
+        return cleaned
 
 
 class SupportClarifyForm(forms.Form):

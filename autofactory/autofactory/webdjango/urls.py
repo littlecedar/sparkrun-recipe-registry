@@ -123,6 +123,11 @@ urlpatterns = [
         views.lease_release,
         name="board_lease_release",
     ),
+    path(
+        "board/leases/<str:lease_id>/kill/",
+        views.lease_kill,
+        name="board_lease_kill",
+    ),
     path("board/fences/create/", views.fence_create, name="board_fence_create"),
     path(
         "board/fences/<str:lease_id>/unfence/",

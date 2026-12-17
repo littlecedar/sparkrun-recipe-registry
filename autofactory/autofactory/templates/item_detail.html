@@ -3,6 +3,20 @@
 {% block content %}
 <p class="meta"><a href="{% url 'board' %}">← Back to the board</a></p>
 {% include "_card_body.html" with card=card %}
+{% if card.raw.stage != "done" and card.raw.stage != "retired" %}
+<section class="gate-section axe-section" aria-labelledby="item-axe-heading">
+  <h3 id="item-axe-heading">Axe this card</h3>
+  <p class="meta">Retires the card and keeps its receipts and audit history. Any recorded sparkrun boot is stopped and its lease released only when the stop is verified.</p>
+  <form method="post" action="{% url 'board_item_action' card.raw.id %}" onsubmit="return confirm('Retire this card? Receipts and audit history are kept.');">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.path }}" />
+    <input type="hidden" name="action" value="kill" />
+    <label for="item-axe-reason">Reason (required)</label>
+    <textarea id="item-axe-reason" name="reason" rows="2" maxlength="500" required placeholder="Why this card is being axed"></textarea>
+    <button type="submit">Axe (retire)</button>
+  </form>
+</section>
+{% endif %}
 {% if gate_cards %}
 <section class="gate-section" aria-labelledby="item-gates-heading">
   <h3 id="item-gates-heading">Gates on this item</h3>

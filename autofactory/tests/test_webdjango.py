@@ -1354,6 +1354,81 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(response.status, 404)
         self.assertIn("unknown fleet node", response.body["detail"])
 
+    def test_item_detail_and_board_axe_forms_retire_keep_history_and_require_reason(self) -> None:
+        item = self.store.create_item(
+            kind="model",
+            title="t9 axe ui item",
+            item_id="item-axe-ui",
+            stage="fit_assessment",
+            status="queued",
+            model_repo="org/t9-axe-ui",
+        )
+        self.store.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="omp"
+        )
+        page = self.client.get(f"/board/items/{item.id}/detail/").content.decode("utf-8")
+        self.assertIn('action="/board/items/item-axe-ui/action/"', page)
+        self.assertIn('name="action" value="kill"', page)
+        self.assertIn('name="reason"', page)
+        self.assertIn("Axe (retire)", page)
+
+        refused = self.client.post(
+            f"/board/items/{item.id}/action/",
+            {"action": "kill", "reason": "   ", "next": "/board/"},
+        )
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(self.store.get_item(item.id).stage.value, "fit_assessment")
+
+        posted = self.client.post(
+            f"/board/items/{item.id}/action/",
+            {"action": "kill", "reason": "axe the UI card", "next": "/board/"},
+        )
+        self.assertEqual(posted.status_code, 302)
+        self.assertEqual(posted["Location"], "/board/")
+        stored = self.store.get_item(item.id)
+        self.assertEqual((stored.stage.value, stored.status.value), ("retired", "retired"))
+        self.assertEqual(len(self.store.list_stage_runs(item_id=item.id)), 1)
+
+        board = self.client.get("/board/").content.decode("utf-8")
+        self.assertIn('id="axe-dialog"', board)
+        self.assertIn('id="axe-reason"', board)
+        self.assertIn('value="kill"', board)
+
+    def test_discovery_axe_card_posts_decline_and_records_refusal(self) -> None:
+        item = self.store.create_item(
+            kind="model",
+            title="t9 axe discovery candidate",
+            item_id="item-axe-disc-ui",
+            track="discovery",
+            stage="intake_new",
+            status="queued",
+            source="discovery",
+            model_repo="org/t9-axe-disc-ui",
+        )
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
+        start = page.index("t9 axe discovery candidate")
+        card = page[page.rindex("<article", 0, start) : page.index("</article>", start)]
+        self.assertIn('action="/board/items/item-axe-disc-ui/action/"', card)
+        self.assertIn('value="kill"', card)
+        self.assertIn('name="reason"', card)
+
+        refused = self.client.post(
+            f"/board/items/{item.id}/action/",
+            {"action": "kill", "reason": "", "next": "/board/discovery/"},
+        )
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(self.store.get_item(item.id).stage.value, "intake_new")
+
+        posted = self.client.post(
+            f"/board/items/{item.id}/action/",
+            {"action": "kill", "reason": "operator duplicate", "next": "/board/discovery/"},
+        )
+        self.assertEqual(posted.status_code, 302)
+        self.assertEqual(posted["Location"], "/board/discovery/")
+        self.assertEqual(self.store.get_item(item.id).stage.value, "retired")
+        refusals = {row["key"]: row for row in self.store.list_discovery_refusals()}
+        self.assertEqual(refusals["org/t9-axe-disc-ui"]["reason"], "operator_declined")
+
     def test_scheduled_page_shows_cards_and_controls(self) -> None:
         self.store.set_scheduled_task_enabled("deploy-check", enabled=True, actor="test")
         page = self.client.get("/board/scheduled/").content.decode("utf-8")
@@ -7561,6 +7636,34 @@ class BoardFenceInProcessTests(unittest.TestCase):
         self.assertEqual(entry.node_ids, ("node-33",))
         self.assertFalse(entry.forced, "a plain command fence needs no confirmation")
         self.assertNotIn(fence.id, self.client.get("/board/fleet/").content.decode("utf-8"))
+
+    def test_board_lease_kill_releases_manual_lease_and_requires_reason(self) -> None:
+        lease = self.db.create_lease(
+            holder="operator",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=["node-30"],
+            lease_id="lease-axe-board",
+            reason="board axe fixture",
+            expires_at=time.time() + 3600,
+            actor="test",
+        )
+        page = self.client.get("/board/fleet/").content.decode("utf-8")
+        self.assertIn('action="/board/leases/lease-axe-board/kill/"', page)
+        self.assertIn("Axe (release)", page)
+
+        refused = self.client.post(
+            f"/board/leases/{lease.id}/kill/", {"reason": "   "}
+        )
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(self.db.get_lease(lease.id).released_at, "")
+
+        killed = self.client.post(
+            f"/board/leases/{lease.id}/kill/",
+            {"reason": "board axe", "next": "/board/fleet/"},
+        )
+        self.assertEqual(killed.status_code, 302)
+        self.assertEqual(killed["Location"], "/board/fleet/")
+        self.assertNotEqual(self.db.get_lease(lease.id).released_at, "")
 
     def test_a_command_fence_unfences_without_force(self) -> None:
         created = self.client.post(

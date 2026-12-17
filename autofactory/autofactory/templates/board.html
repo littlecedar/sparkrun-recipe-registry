@@ -4,6 +4,7 @@
 <section class="panel active">
   <div class="panel-header">
     <h2>Work DAG</h2>
+    {% if message %}<p class="status-ok" role="status">{{ message }}</p>{% endif %}
     <div class="form-stack">
       <form class="inline-form" method="post" action="{% url 'board_item_create' %}">
         {% csrf_token %}
@@ -62,6 +63,22 @@
 
 <div id="placement-warning" class="status-err placement-warning" role="alert" hidden></div>
 
+<dialog id="axe-dialog" class="axe-dialog" aria-labelledby="axe-dialog-heading">
+  <form id="axe-form" method="post">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.path }}" />
+    <h3 id="axe-dialog-heading">Axe card</h3>
+    <p id="axe-target" class="meta"></p>
+    <p class="meta">Retires the card, keeps its receipts and audit history, and stops any recorded sparkrun boot it holds. A boot stop that cannot be verified leaves its lease for orphan-lease repair.</p>
+    <label for="axe-reason">Reason (required)</label>
+    <textarea id="axe-reason" name="reason" rows="2" maxlength="500" required placeholder="Why this card is being axed"></textarea>
+    <div class="row-actions">
+      <button type="submit" name="action" value="kill">Axe (retire)</button>
+      <button type="button" id="axe-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
 {{ graph|json_script:"board-graph-data" }}
 {% endblock %}
 
@@ -91,6 +108,27 @@ async function runAction(itemId, action) {
     const node = (graphData.nodes || []).find((entry) => entry.id === itemId);
     const href = node && node.waiting_gate && node.waiting_gate.href;
     if (href) location.assign(href);
+    return;
+  }
+  if (action === "kill") {
+    const dialog = document.getElementById("axe-dialog");
+    const form = document.getElementById("axe-form");
+    const node = (graphData.nodes || []).find((entry) => entry.id === itemId);
+    const target = document.getElementById("axe-target");
+    const reason = document.getElementById("axe-reason");
+    if (!dialog || !form) return;
+    if (target) {
+      target.textContent = node
+        ? `${node.title || itemId} (${itemId})`
+        : itemId;
+    }
+    form.setAttribute("action", `/board/items/${encodeURIComponent(itemId)}/action/`);
+    if (reason) {
+      reason.value = "";
+      reason.required = true;
+    }
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    if (reason) reason.focus();
     return;
   }
   const body = new URLSearchParams({
@@ -171,6 +209,10 @@ function render() {
 }
 
 render();
+
+document.getElementById("axe-cancel")?.addEventListener("click", () => {
+  document.getElementById("axe-dialog")?.close();
+});
 
 document.querySelector("[data-graph-fit]")?.addEventListener("click", () => {
   container.graphControls?.fit();

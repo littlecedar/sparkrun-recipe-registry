@@ -1089,6 +1089,7 @@ def _render_board(
     form=None,
     api_error: str = "",
     transition_block: dict[str, Any] | None = None,
+    message: str = "",
 ) -> HttpResponse:
     return _render(
         request,
@@ -1098,6 +1099,7 @@ def _render_board(
         form=form,
         api_error=api_error,
         transition_block=transition_block,
+        message=message,
         lanes=_call("GET", "/api/lanes").get("lanes", []),
         graph=_decorate_graph(_call("GET", "/api/graph")),
     )
@@ -2965,7 +2967,7 @@ def item_action(request, item_id: str):
     reason = form.cleaned_data.get("reason") or f"web-ui:{action}"
     wants_json = "application/json" in (request.headers.get("Accept") or "")
     try:
-        _call("POST", f"/api/items/{quote(item_id)}/{action}", {"reason": reason})
+        reply = _call("POST", f"/api/items/{quote(item_id)}/{action}", {"reason": reason})
     except BoardAPIError as exc:
         block = _gated_block(exc)
         if block is not None:
@@ -2975,8 +2977,13 @@ def item_action(request, item_id: str):
         if wants_json:
             return JsonResponse({"ok": False, "detail": exc.detail}, status=exc.status)
         return _render_board(request, status=400, form=form, api_error=exc.detail)
+    warning = str(reply.get("warning") or "") if isinstance(reply, dict) else ""
     if wants_json:
-        return JsonResponse({"ok": True})
+        return JsonResponse(
+            {"ok": True, **({"warning": warning} if warning else {})}
+        )
+    if warning:
+        return _render_board(request, message=warning)
     return redirect(_next_target(request, "board"))
 
 
@@ -3089,6 +3096,26 @@ def lease_release(request, lease_id: str):
         _call("DELETE", f"/api/leases/{quote(lease_id)}", {"reason": reason})
     except BoardAPIError as exc:
         return _render_fleet(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_fleet"))
+
+
+def lease_kill(request, lease_id: str):
+    if request.method != "POST":
+        return redirect("board_fleet")
+    form = forms.AxeForm(request.POST)
+    if not form.is_valid():
+        return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
+    try:
+        reply = _call(
+            "POST",
+            f"/api/leases/{quote(lease_id)}/kill",
+            {"reason": form.cleaned_data["reason"], "actor": "operator"},
+        )
+    except BoardAPIError as exc:
+        return _render_fleet(request, status=400, form=form, api_error=exc.detail)
+    warning = str(reply.get("warning") or "") if isinstance(reply, dict) else ""
+    if warning:
+        return _render_fleet(request, message=warning)
     return redirect(_next_target(request, "board_fleet"))
 
 

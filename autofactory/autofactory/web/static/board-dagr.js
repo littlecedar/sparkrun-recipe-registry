@@ -33,6 +33,7 @@ const BUTTON_LABELS = {
   retry: "Retry",
   park: "Park",
   cancel: "Cancel",
+  kill: "Axe",
   stop: "Stop",
   gate: "Open gate",
   budget: "Set budget",
@@ -91,13 +92,16 @@ function actionsFor(node) {
   const gate = node && node.waiting_gate && node.waiting_gate.href ? ["gate"] : [];
   const budget = node && node.card && node.card.budget_editor ? ["budget"] : [];
   if (isTerminal(node)) return ["inspect"];
-  if (node.status === "troubleshooting") return ["inspect", "stop", ...budget, ...gate];
+  if (node.status === "troubleshooting") return ["inspect", "stop", "kill", ...budget, ...gate];
+  if (node.track === "discovery") {
+    return ["inspect", "promote", "kill", ...budget, ...gate];
+  }
   if (node.track === "production") {
     return node.stage === "discovery"
-      ? ["inspect", "promote", ...budget, ...gate]
-      : ["inspect", "retry", "park", "cancel", ...budget, ...gate];
+      ? ["inspect", "promote", "kill", ...budget, ...gate]
+      : ["inspect", "retry", "park", "cancel", "kill", ...budget, ...gate];
   }
-  return ["inspect", "advance", "retry", "park", "cancel", ...budget, ...gate];
+  return ["inspect", "advance", "retry", "park", "cancel", "kill", ...budget, ...gate];
 }
 
 // The API's placement report: a task it could not route or that has no next

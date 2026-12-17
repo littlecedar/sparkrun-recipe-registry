@@ -187,6 +187,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | POST | `/api/items/{id}/{action}` | autofactory/api.py::_dispatch[items] | yes |
 | POST | `/api/items` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/lanes` | autofactory/api.py::_dispatch | yes |
+| POST | `/api/leases/{id}/kill` | autofactory/api.py::_dispatch[leases] | yes |
 | POST | `/api/leases` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/prs/(\d+)/merge` | autofactory/api.py::_dispatch | yes |
 | POST | `/api/prs/reconcile` | autofactory/api.py::_dispatch | yes |
@@ -250,6 +251,7 @@ and `/api/` is CSRF-exempt (`views.api_view`). Board form posts need a CSRF toke
 | `/board/items/create/` | `board_item_create` | `item_create` autofactory/webdjango/views.py::item_create | required | write |
 | `/board/lanes/` | `board_lanes` | `lanes_page` autofactory/webdjango/views.py::lanes_page | — | read |
 | `/board/lanes/create/` | `board_lane_create` | `lane_create` autofactory/webdjango/views.py::lane_create | required | write |
+| `/board/leases/<str:lease_id>/kill/` | `board_lease_kill` | `lease_kill` autofactory/webdjango/views.py::lease_kill | required | write |
 | `/board/leases/<str:lease_id>/release/` | `board_lease_release` | `lease_release` autofactory/webdjango/views.py::lease_release | required | write |
 | `/board/leases/create/` | `board_lease_create` | `lease_create` autofactory/webdjango/views.py::lease_create | required | write |
 | `/board/live/` | `board_live` | `board_live` autofactory/webdjango/views.py::board_live | — | read |

@@ -132,6 +132,16 @@
           <button name="action" value="cancel">reject</button>
         </form>
       </div>
+      <details class="card-axe">
+        <summary>Axe (decline and retire)</summary>
+        <form method="post" action="{% url 'board_item_action' item.id %}" onsubmit="return confirm('Decline this candidate? The card is retired and recorded so discovery sweeps do not re-offer it.');">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{{ request.path }}" />
+          <label for="axe-reason-{{ item.id }}">Reason (required)</label>
+          <input id="axe-reason-{{ item.id }}" name="reason" maxlength="500" required placeholder="Why this candidate is being declined" />
+          <button name="action" value="kill">Axe · decline</button>
+        </form>
+      </details>
       {% with review=item.spec.review_request %}
       <section class="card-review" aria-labelledby="review-heading-{{ item.id }}">
         <h5 class="card-review-heading" id="review-heading-{{ item.id }}">Agent review</h5>

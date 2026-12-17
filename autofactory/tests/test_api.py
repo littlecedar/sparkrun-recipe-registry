@@ -17,11 +17,13 @@ from autofactory.api import FactoryAPI
 from autofactory import fenceworkload, gates, resolver
 from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
+from autofactory.fleet import ReapResult, StopTaskResult
 from autofactory.leases import LeaseManager, reservation_priority
 from autofactory.models import GateStatus, GateType, ItemKind, ItemSource, ItemStatus, LeasePurpose, Stage, Track
 from autofactory.scheduler import REQUIRED_PIPELINE_STAGES, FactoryScheduler
 from autofactory.stagepolicy import StagePolicyStore
-from tests.support import FactoryTestServer, make_test_fleet_config
+from autofactory.watch import repairs as watch_repairs
+from tests.support import FactoryTestServer, FakeSSHTransport, make_test_fleet_config
 
 
 class APIServerTests(unittest.TestCase):
@@ -2433,6 +2435,564 @@ class APIServerTests(unittest.TestCase):
         self.assertTrue(rows[fence_id]["fence"])
         self.assertEqual(rows[fence_id]["blocking_nodes"], ["node-32"])
         self.assertEqual(rows[fence_id]["blocked_reason"], "blocked-by:node-32:worker")
+
+
+    def _reap(self, task_id: str, *, clean: bool) -> ReapResult:
+        if clean:
+            return ReapResult(
+                found=(),
+                stopped_tasks=(task_id,),
+                removed=(),
+                survivors=(),
+                unprobeable_nodes=(),
+                stop_results=(StopTaskResult(task_id, True, 0, False, "stopped"),),
+            )
+        return ReapResult(
+            found=(("node-35", f"sparkrun_{task_id}_node_0"),),
+            stopped_tasks=(),
+            removed=(),
+            survivors=(("node-35", f"sparkrun_{task_id}_node_0"),),
+            unprobeable_nodes=(),
+            stop_results=(StopTaskResult(task_id, False, 1, False, "docker daemon gone"),),
+        )
+
+    def _boot_lease(self, item_id: str, run_id: str, *, lease_id: str) -> None:
+        self.db.create_lease(
+            lease_id=lease_id,
+            item_id=item_id,
+            holder=f"perf:{item_id}",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-35"],
+            expires_at=time.time() + 7200,
+            reason="axe boot fixture",
+            launch_meta={
+                "run_id": f"{run_id}-b1",
+                "node_ids": ["node-35"],
+                "remote_recipe_path": "/home/op/stage/axe/recipes/x/arm.yaml",
+                "sparkrun_task_id": "axe-task-1",
+            },
+            actor="test",
+        )
+        self.api.transport = FakeSSHTransport(self.fleet)
+
+    def test_item_kill_requires_reason_and_retires_keeping_evidence(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Axe normal item",
+            item_id="item-axe-normal",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="omp"
+        )
+        receipt = self.db.create_receipt(
+            item_id=item.id,
+            recipe_path="recipes/x/axe.yaml",
+            hosts=["node-31"],
+            boot_verdict="pass",
+            receipt_dir=".scratch/axe-receipt",
+            receipt_id="rcpt-axe-normal",
+            stage_run_id=run.id,
+        )
+        for body in ({}, {"reason": "   "}):
+            code, raw = self._req("POST", f"/api/items/{item.id}/kill", body)
+            self.assertEqual(code, 400, raw)
+            self.assertIn("reason is required", raw)
+        code, raw = self._req(
+            "POST", f"/api/items/{item.id}/kill", {"reason": "x" * 501}
+        )
+        self.assertEqual(code, 400, raw)
+        self.assertIn("at most 500", raw)
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.FIT_ASSESSMENT)
+
+        code, raw = self._req(
+            "POST", f"/api/items/{item.id}/kill", {"reason": "operator no longer wants it"}
+        )
+        self.assertEqual(code, 200, raw)
+        payload = json.loads(raw)
+        self.assertEqual(payload["verb"], "retire")
+        self.assertEqual(payload["item"]["stage"], Stage.RETIRED.value)
+        self.assertEqual(payload["item"]["status"], ItemStatus.RETIRED.value)
+        self.assertFalse(payload["discovery_declined"])
+        self.assertEqual(payload["teardown"], [])
+        # Retire keeps history and evidence: no row is deleted or cascaded.
+        self.assertIsNotNone(self.db.get_stage_run(run.id))
+        self.assertEqual([r.id for r in self.db.list_receipts(item_id=item.id)], [receipt.id])
+        axes = self.db.list_events(entity_type="item", entity_id=item.id, limit=100)
+        axe = [e for e in axes if e.event_type == "item.axe"]
+        self.assertEqual(len(axe), 1)
+        self.assertEqual(axe[0].actor, "operator")
+        self.assertEqual(axe[0].payload["target_type"], "item")
+        self.assertEqual(axe[0].payload["target_id"], item.id)
+        self.assertEqual(axe[0].payload["verb"], "retire")
+        self.assertEqual(axe[0].payload["reason"], "operator no longer wants it")
+        code, raw = self._req(
+            "POST", f"/api/items/{item.id}/kill", {"reason": "second axe"}
+        )
+        self.assertEqual(code, 409, raw)
+        self.assertIn("already retired", raw)
+        self.assertEqual(
+            len(
+                [
+                    e
+                    for e in self.db.list_events(
+                        entity_type="item", entity_id=item.id, limit=100
+                    )
+                    if e.event_type == "item.axe"
+                ]
+            ),
+            1,
+        )
+
+    def test_item_kill_retires_parked_support_and_discovery_hold_cards(self) -> None:
+        parked = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Axe parked card",
+            item_id="item-axe-parked",
+            track=Track.PRODUCTION,
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.PARKED,
+        )
+        support = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Axe support card",
+            item_id="item-axe-support",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.PARKED,
+        )
+        for item in (parked, support):
+            code, raw = self._req(
+                "POST", f"/api/items/{item.id}/kill", {"reason": "clear parked queue"}
+            )
+            self.assertEqual(code, 200, raw)
+            stored = self.db.get_item(item.id)
+            self.assertEqual((stored.stage, stored.status), (Stage.RETIRED, ItemStatus.RETIRED))
+
+    def test_item_kill_discovery_hold_records_refusal_and_retires(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="DeepSeek-V4.1-Flash-1214-Uncensored",
+            item_id="item-axe-disc",
+            model_repo="OpenUncensored/DeepSeek-V4.1-Flash-1214-Uncensored",
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
+            status=ItemStatus.QUEUED,
+            source=ItemSource.DISCOVERY,
+            spec={"source_urls": ["https://huggingface.co/OpenUncensored/DeepSeek-V4.1-Flash-1214-Uncensored"]},
+        )
+        code, raw = self._req(
+            "POST",
+            f"/api/items/{item.id}/kill",
+            {"reason": "duplicate of the operator's weightless PR"},
+        )
+        self.assertEqual(code, 200, raw)
+        payload = json.loads(raw)
+        self.assertTrue(payload["discovery_declined"])
+        stored = self.db.get_item(item.id)
+        self.assertEqual(stored.stage, Stage.RETIRED)
+        self.assertEqual(stored.spec["intake"]["decision"], "retired")
+        self.assertEqual(stored.spec["intake"]["reason"], "operator_declined")
+        self.assertEqual(stored.spec["intake"]["actor"], "operator")
+        refusals = self.db.list_discovery_refusals()
+        self.assertEqual(len(refusals), 1)
+        self.assertEqual(refusals[0]["key"], "openuncensored/deepseek-v4.1-flash-1214-uncensored")
+        self.assertEqual(refusals[0]["reason"], "operator_declined")
+        self.assertEqual(refusals[0]["detail"], "duplicate of the operator's weightless PR")
+        self.assertEqual(refusals[0]["item_id"], item.id)
+        events = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id, limit=100)
+            if e.event_type in {"item.intake_retired", "item.axe"}
+        ]
+        self.assertEqual(
+            sorted(e.event_type for e in events), ["item.axe", "item.intake_retired"]
+        )
+        discovery_events = [
+            e
+            for e in self.db.list_events(entity_type="discovery", entity_id=item.id, limit=100)
+            if e.event_type == "discovery.operator_declined"
+        ]
+        self.assertEqual(len(discovery_events), 1)
+
+    def test_item_kill_retires_troubleshooting_card_and_voids_gates(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Axe troubleshooting card",
+            item_id="item-axe-trouble",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        self.db.transition_item(
+            item.id, to_status=ItemStatus.TROUBLESHOOTING, expected_status=ItemStatus.RUNNING
+        )
+        gate = self.db.open_gate(
+            item.id, GateType.FAILURE_TRIAGE, "decide the retry", pause_item=False
+        )
+        code, raw = self._req(
+            "POST", f"/api/items/{item.id}/kill", {"reason": "operator gives up"}
+        )
+        self.assertEqual(code, 200, raw)
+        stored = self.db.get_item(item.id)
+        self.assertEqual((stored.stage, stored.status), (Stage.RETIRED, ItemStatus.RETIRED))
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.REJECTED)
+        events = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id, limit=100)
+            if e.event_type == "item.axe"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["reason"], "operator gives up")
+
+    def test_item_kill_non_discovery_holds_use_normal_retire_without_refusal(self) -> None:
+        maintenance = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="Maintenance pin hold",
+            item_id="item-axe-maint-repin",
+            model_repo="org/maint-pin",
+            recipe_path="recipes/x/arm.yaml",
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_REPIN,
+            status=ItemStatus.QUEUED,
+            source=ItemSource.MAINTENANCE,
+            spec={"source": "updates"},
+        )
+        operator = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Operator discovery-mode hold",
+            item_id="item-axe-op-hold",
+            model_repo="org/op-hold",
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
+            status=ItemStatus.QUEUED,
+            source=ItemSource.OPERATOR,
+            spec={"discovery_mode": "targeted"},
+        )
+        for item in (maintenance, operator):
+            with self.subTest(item=item.id):
+                code, raw = self._req(
+                    "POST", f"/api/items/{item.id}/kill", {"reason": "drop the hold"}
+                )
+                self.assertEqual(code, 200, raw)
+                payload = json.loads(raw)
+                self.assertFalse(payload["discovery_declined"])
+                stored = self.db.get_item(item.id)
+                self.assertEqual(
+                    (stored.stage, stored.status), (Stage.RETIRED, ItemStatus.RETIRED)
+                )
+                events = [
+                    e
+                    for e in self.db.list_events(
+                        entity_type="item", entity_id=item.id, limit=100
+                    )
+                    if e.event_type == "item.axe"
+                ]
+                self.assertEqual(len(events), 1)
+        self.assertEqual(self.db.list_discovery_refusals(), [])
+        discovery_events = [
+            e
+            for e in self.db.list_events(entity_type="discovery", limit=100)
+            if e.event_type == "discovery.operator_declined"
+        ]
+        self.assertEqual(discovery_events, [])
+
+    def test_item_kill_url_only_discovery_hold_uses_candidate_identity_key(self) -> None:
+        from autofactory.discovery_screen import screen_candidate
+
+        url = "https://github.com/NVIDIA/hyperflare-inference/releases"
+        item = self.db.create_item(
+            kind=ItemKind.RUNTIME,
+            title="Hyperflare Inference v0.7.2",
+            item_id="item-axe-url-only",
+            model_repo="",
+            track=Track.DISCOVERY,
+            stage=Stage.INTAKE_NEW,
+            status=ItemStatus.QUEUED,
+            source=ItemSource.DISCOVERY,
+            spec={"source": "discovery", "source_urls": [url, "https://example.com/mirror"]},
+        )
+        code, raw = self._req(
+            "POST", f"/api/items/{item.id}/kill", {"reason": "repo-less duplicate"}
+        )
+        self.assertEqual(code, 200, raw)
+        payload = json.loads(raw)
+        self.assertTrue(payload["discovery_declined"])
+        refusals = self.db.list_discovery_refusals()
+        self.assertEqual(len(refusals), 1)
+        self.assertEqual(refusals[0]["key"], url.lower())
+        verdict = screen_candidate(
+            {
+                "title": "Renamed runtime candidate",
+                "kind": "runtime",
+                "model_repo": "",
+                "source_urls": [url],
+            },
+            arms=(),
+            items=(),
+            refused={refusals[0]["key"]},
+        )
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "previously_refused")
+
+    def test_item_kill_merge_pr_disarms_the_armed_merge_before_retiring(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MERGE_PR,
+            title="Merge PR #999",
+            item_id="item-axe-merge",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        from autofactory.pipeline import merge as merge_stage
+
+        with mock.patch.object(
+            merge_stage, "retire_armed_item", return_value="GitHub auto-merge stopped"
+        ) as disarm:
+            code, raw = self._req(
+                "POST", f"/api/items/{item.id}/kill", {"reason": "do not merge"}
+            )
+        self.assertEqual(code, 200, raw)
+        disarm.assert_called_once()
+        self.assertEqual(disarm.call_args.args[1].id, item.id)
+        stored = self.db.get_item(item.id)
+        self.assertEqual((stored.stage, stored.status), (Stage.RETIRED, ItemStatus.RETIRED))
+        events = {
+            e.event_type
+            for e in self.db.list_events(entity_type="item", entity_id=item.id, limit=100)
+        }
+        self.assertIn("merge.auto_disabled", events)
+        self.assertIn("item.axe", events)
+
+    def test_item_kill_stops_recorded_boot_and_releases_only_when_clean(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Axe running boot",
+            item_id="item-axe-boot",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        self._boot_lease(item.id, run.id, lease_id="lease-axe-boot")
+        with mock.patch.object(
+            watch_repairs, "reap_and_verify", return_value=self._reap("axe-task-1", clean=True)
+        ):
+            code, raw = self._req(
+                "POST", f"/api/items/{item.id}/kill", {"reason": "kill stuck boot"}
+            )
+        self.assertEqual(code, 200, raw)
+        payload = json.loads(raw)
+        self.assertTrue(payload["teardown"][0]["clean"])
+        self.assertEqual(payload["warning"], "")
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.RETIRED)
+        self.assertNotEqual(self.db.get_lease("lease-axe-boot").released_at, "")
+        axe = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id, limit=100)
+            if e.event_type == "item.axe"
+        ][-1]
+        self.assertTrue(axe.payload["teardown"][0]["clean"])
+
+    def test_item_kill_unclean_boot_stop_keeps_lease_and_warns(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Axe unclean boot",
+            item_id="item-axe-unclean",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        self._boot_lease(item.id, run.id, lease_id="lease-axe-unclean")
+        with mock.patch.object(
+            watch_repairs, "reap_and_verify", return_value=self._reap("axe-task-1", clean=False)
+        ):
+            code, raw = self._req(
+                "POST", f"/api/items/{item.id}/kill", {"reason": "try to kill stuck boot"}
+            )
+        self.assertEqual(code, 200, raw)
+        payload = json.loads(raw)
+        self.assertFalse(payload["teardown"][0]["clean"])
+        self.assertIn("orphan-lease repair", payload["warning"])
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.RETIRED)
+        self.assertEqual(self.db.get_lease("lease-axe-unclean").released_at, "")
+
+    def test_item_kill_leaves_manual_item_lease_held_without_boot_stop(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Axe item with manual lease",
+            item_id="item-axe-manual-lease",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        lease = self.db.create_lease(
+            lease_id="lease-axe-item-manual",
+            item_id=item.id,
+            holder="operator",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=["node-30"],
+            expires_at=time.time() + 3600,
+            reason="manual item hold",
+            actor="test",
+        )
+        with mock.patch("autofactory.api.stop_run_boot") as stop_boot:
+            code, raw = self._req(
+                "POST", f"/api/items/{item.id}/kill", {"reason": "retire the card"}
+            )
+        self.assertEqual(code, 200, raw)
+        stop_boot.assert_not_called()
+        payload = json.loads(raw)
+        self.assertEqual(payload["teardown"], [])
+        self.assertIn("no recorded sparkrun boot", payload["warning"])
+        self.assertIn("Fleet page", payload["warning"])
+        self.assertNotIn("orphan-lease repair", payload["warning"])
+        self.assertEqual(self.db.get_lease(lease.id).released_at, "")
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.RETIRED)
+
+    def test_item_kill_leaves_fence_attached_to_item_held(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Axe item with fence",
+            item_id="item-axe-fence",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        fence = self.db.create_lease(
+            lease_id="lease-axe-item-fence",
+            item_id=item.id,
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=["node-30"],
+            permanent=True,
+            workload="research",
+            reason="fence fixture",
+            actor="test",
+        )
+        code, raw = self._req(
+            "POST", f"/api/items/{item.id}/kill", {"reason": "retire but keep fence"}
+        )
+        self.assertEqual(code, 200, raw)
+        payload = json.loads(raw)
+        self.assertEqual(payload["teardown"], [])
+        self.assertEqual(payload["warning"], "")
+        self.assertEqual(self.db.get_lease(fence.id).released_at, "")
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.RETIRED)
+
+    def test_lease_kill_stops_boot_and_handles_manual_fence_and_reason(self) -> None:
+        manual = self.db.create_lease(
+            holder="operator",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=["node-30"],
+            lease_id="lease-axe-manual",
+            reason="manual fixture",
+            expires_at=time.time() + 3600,
+            actor="test",
+        )
+        code, raw = self._req("POST", "/api/leases/no-such-lease/kill", {"reason": "why"})
+        self.assertEqual(code, 404, raw)
+        code, raw = self._req("POST", f"/api/leases/{manual.id}/kill", {})
+        self.assertEqual(code, 400, raw)
+        self.assertIn("reason is required", raw)
+        code, raw = self._req(
+            "POST", f"/api/leases/{manual.id}/kill", {"reason": "x" * 501}
+        )
+        self.assertEqual(code, 400, raw)
+        self.assertIn("at most 500", raw)
+        code, raw = self._req(
+            "POST", f"/api/leases/{manual.id}/kill", {"reason": "done with manual hold"}
+        )
+        self.assertEqual(code, 200, raw)
+        self.assertTrue(json.loads(raw)["released"])
+        self.assertNotEqual(self.db.get_lease(manual.id).released_at, "")
+        self.assertFalse(json.loads(raw)["teardown"])
+        manual_axes = [
+            e
+            for e in self.db.list_events(
+                entity_type="lease", entity_id=manual.id, limit=100
+            )
+            if e.event_type == "lease.axe"
+        ]
+        self.assertEqual(len(manual_axes), 1)
+        self.assertEqual(manual_axes[0].payload["verb"], "release")
+        self.assertTrue(manual_axes[0].payload["released"])
+        code, raw = self._req(
+            "POST", f"/api/leases/{manual.id}/kill", {"reason": "repeat release"}
+        )
+        self.assertEqual(code, 409, raw)
+        self.assertIn("already released", raw)
+
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Lease kill boot",
+            item_id="item-lease-axe",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        self._boot_lease(item.id, run.id, lease_id="lease-axe-clean")
+        with mock.patch.object(
+            watch_repairs, "reap_and_verify", return_value=self._reap("axe-task-1", clean=True)
+        ):
+            code, raw = self._req(
+                "POST", "/api/leases/lease-axe-clean/kill", {"reason": "stop boot"}
+            )
+        self.assertEqual(code, 200, raw)
+        payload = json.loads(raw)
+        self.assertTrue(payload["released"])
+        self.assertTrue(payload["teardown"]["clean"])
+        self.assertNotEqual(self.db.get_lease("lease-axe-clean").released_at, "")
+        lease_axes = [
+            e
+            for e in self.db.list_events(entity_type="lease", entity_id="lease-axe-clean", limit=100)
+            if e.event_type == "lease.axe"
+        ]
+        self.assertEqual(len(lease_axes), 1)
+        self.assertEqual(lease_axes[0].payload["verb"], "stop_boot_release")
+        self.assertTrue(lease_axes[0].payload["released"])
+
+        self._boot_lease(item.id, "run-axe-dirty", lease_id="lease-axe-dirty")
+        with mock.patch.object(
+            watch_repairs, "reap_and_verify", return_value=self._reap("axe-task-1", clean=False)
+        ):
+            code, raw = self._req(
+                "POST", "/api/leases/lease-axe-dirty/kill", {"reason": "stop dirty boot"}
+            )
+        self.assertEqual(code, 200, raw)
+        payload = json.loads(raw)
+        self.assertFalse(payload["released"])
+        self.assertFalse(payload["teardown"]["clean"])
+        self.assertIn("orphan-lease repair", payload["warning"])
+        self.assertEqual(self.db.get_lease("lease-axe-dirty").released_at, "")
+        dirty_axes = [
+            e
+            for e in self.db.list_events(
+                entity_type="lease", entity_id="lease-axe-dirty", limit=100
+            )
+            if e.event_type == "lease.axe"
+        ]
+        self.assertEqual(len(dirty_axes), 1)
+        self.assertEqual(dirty_axes[0].payload["verb"], "stop_boot")
+        self.assertFalse(dirty_axes[0].payload["released"])
+
+        fence = self.db.create_lease(
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=["node-31"],
+            lease_id="lease-axe-fence",
+            permanent=True,
+            workload="research",
+            reason="fence fixture",
+        )
+        code, raw = self._req(
+            "POST", f"/api/leases/{fence.id}/kill", {"reason": "try axe fence"}
+        )
+        self.assertEqual(code, 409, raw)
+        self.assertIn("permanent fence", raw)
+        self.assertEqual(self.db.get_lease(fence.id).released_at, "")
 
 
 class ItemEvictAPITests(unittest.TestCase):

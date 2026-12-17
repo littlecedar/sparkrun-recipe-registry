@@ -24,6 +24,7 @@ const BUTTON_LABELS = {
   retry: "Retry",
   park: "Park",
   cancel: "Cancel",
+  kill: "Axe",
   budget: "Set budget",
 };
 let renderSequence = 0;
@@ -83,12 +84,15 @@ function isTerminal(node) {
 function actionsFor(node) {
   const budget = node && node.card && node.card.budget_editor ? ["budget"] : [];
   if (isTerminal(node)) return ["inspect"];
+  if (node.track === "discovery") {
+    return ["inspect", "promote", "kill", ...budget];
+  }
   if (node.track === "production") {
     return node.stage === "discovery"
-      ? ["inspect", "promote", ...budget]
-      : ["inspect", "retry", "park", "cancel", ...budget];
+      ? ["inspect", "promote", "kill", ...budget]
+      : ["inspect", "retry", "park", "cancel", "kill", ...budget];
   }
-  return ["inspect", "advance", "retry", "park", "cancel", ...budget];
+  return ["inspect", "advance", "retry", "park", "cancel", "kill", ...budget];
 }
 
 function fallbackCard(node) {

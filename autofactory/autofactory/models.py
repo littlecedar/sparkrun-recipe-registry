@@ -354,10 +354,11 @@ class ItemStatus(str, Enum):
 
 
 # Troubleshooting is daemon-owned: only a running stage may enter it, and the
-# daemon always leaves it by re-queueing, escalating, or blocking.
+# daemon leaves it by re-queueing, escalating, or blocking. An operator may
+# still retire a card outright; retirement is terminal and voids its gates.
 TROUBLESHOOTING_ENTRY_STATUSES: frozenset[ItemStatus] = frozenset({ItemStatus.RUNNING})
 TROUBLESHOOTING_EXIT_STATUSES: frozenset[ItemStatus] = frozenset(
-    {ItemStatus.QUEUED, ItemStatus.AWAITING_APPROVAL, ItemStatus.BLOCKED}
+    {ItemStatus.QUEUED, ItemStatus.AWAITING_APPROVAL, ItemStatus.BLOCKED, ItemStatus.RETIRED}
 )
 
 

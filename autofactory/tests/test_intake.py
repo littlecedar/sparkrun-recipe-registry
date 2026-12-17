@@ -8,15 +8,18 @@ import unittest
 from pathlib import Path
 
 from autofactory.db import FactoryDB
+from autofactory.discovery_screen import screen_candidate
 from autofactory.intake import (
     INTAKE_ACTOR,
     PROMOTION_EVENT,
     RETIREMENT_EVENT,
     ROUTING_EVENT,
     IntakePolicy,
+    decline,
     run_intake,
 )
 from autofactory.models import ItemKind, ItemStatus, Stage, Track
+from autofactory.pipeline.discovery import collect_refused_keys
 from autofactory.scheduler import FactoryScheduler
 
 
@@ -430,6 +433,83 @@ class DisabledPolicyTests(IntakeTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeclineTests(IntakeTestCase):
+    """The operator decline path retires a hold card and hard-refuses re-offers."""
+
+    def test_operator_decline_retires_and_blocks_reoffering(self) -> None:
+        card = self.candidate(
+            "Declined candidate",
+            model_repo="org/declined",
+            spec={
+                "source": "discovery",
+                "source_urls": ["https://huggingface.co/org/declined"],
+            },
+        )
+
+        updated = decline(
+            self.db,
+            card,
+            reason="duplicate of an existing arm",
+            actor="operator",
+        )
+
+        self.assertEqual((updated.stage, updated.status), (Stage.RETIRED, ItemStatus.RETIRED))
+        intake = updated.spec["intake"]
+        self.assertEqual(intake["decision"], "retired")
+        self.assertEqual(intake["reason"], "operator_declined")
+        self.assertEqual(intake["detail"], "duplicate of an existing arm")
+        self.assertEqual(intake["actor"], "operator")
+        rows = self.db.list_discovery_refusals()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["key"], "org/declined")
+        self.assertEqual(rows[0]["reason"], "operator_declined")
+        self.assertEqual(rows[0]["detail"], "duplicate of an existing arm")
+        refused = collect_refused_keys(self.db)
+        verdict = screen_candidate(
+            {"title": "Declined candidate", "kind": "model", "model_repo": "org/declined"},
+            arms=(),
+            items=(),
+            refused=refused,
+        )
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "previously_refused")
+        events = [
+            e
+            for e in self.db.list_events(entity_type="discovery", entity_id=card.id, limit=100)
+            if e.event_type == "discovery.operator_declined"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].actor, "operator")
+        self.assertEqual(events[0].payload["key"], "org/declined")
+
+        # A later identical card is screened out by the intake pass, never promoted.
+        again = self.candidate("Declined candidate again", model_repo="org/declined")
+        report = self.run_pass(self.policy(per_tick=5))
+        self.assertEqual(report.promoted, [])
+        self.assertEqual(report.screened_out, [again.id])
+        self.assertIsNone(self.db.get_item(again.id))
+        self.assertEqual(len(self.db.list_discovery_refusals()), 1)
+
+    def test_operator_decline_requires_a_reason(self) -> None:
+        card = self.candidate("Needs reason", model_repo="org/needs-reason")
+        with self.assertRaises(ValueError):
+            decline(self.db, card, reason="   ", actor="operator")
+
+    def test_decline_rejects_non_discovery_holding_cards(self) -> None:
+        card = self.candidate(
+            "Maintenance pin hold",
+            kind=ItemKind.REPIN,
+            stage=Stage.INTAKE_REPIN,
+            source="maintenance",
+            model_repo="org/maint-pin",
+        )
+        with self.assertRaises(ValueError):
+            decline(self.db, card, reason="not a discovery candidate", actor="operator")
+        self.assertEqual(self.db.list_discovery_refusals(), [])
+        stored = self.db.get_item(card.id)
+        self.assertEqual((stored.stage, stored.status), (Stage.INTAKE_REPIN, ItemStatus.QUEUED))
 
 
 class StageAndScreeningTests(IntakeTestCase):
