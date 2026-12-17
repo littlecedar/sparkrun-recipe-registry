@@ -20,6 +20,7 @@ import time
 from typing import Any, Callable
 
 from .config import OMP_STAGE_DEFAULTS
+from .containerbuild import _PACKAGE_RE as CONTAINER_PACKAGE_RE, parse_image_ref
 from .models import VALID_NODE_COSTS
 
 
@@ -493,6 +494,18 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
                 if not isinstance(block.get(key), str) or not block[key].strip():
                     raise OmpSchemaError(
                         f"fit container_build requires non-empty {key!r}"
+                    )
+            package = block["package"].strip()
+            if not CONTAINER_PACKAGE_RE.match(package):
+                # Accept a parseable image ref only because stored fits may carry one;
+                # BuildSpec normalizes it to the bare package name, which must itself
+                # satisfy the bare-package rule.
+                parsed = parse_image_ref(package)
+                if parsed is None or not CONTAINER_PACKAGE_RE.match(parsed.package):
+                    raise OmpSchemaError(
+                        "fit container_build 'package' must be the bare package name "
+                        "(e.g. 'littlecedar-llamacpp'), not a registry/org ref; the "
+                        f"factory prepends ghcr.io/<org>/: {block['package']!r}"
                     )
             if "context" in block and (
                 not isinstance(block["context"], str) or not block["context"].strip()

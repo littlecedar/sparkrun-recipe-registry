@@ -1271,8 +1271,22 @@ class OmpRunnerTests(unittest.TestCase):
             validate_stage_payload(
                 "fit", {**payload, "container_build": {**block, "build_args": ["A=1"]}}
             )
+        with self.assertRaises(OmpSchemaError) as bad_package:
+            validate_stage_payload(
+                "fit", {**payload, "container_build": {**block, "package": "not a package!"}}
+            )
+        self.assertIn("bare package name", str(bad_package.exception))
+        self.assertIn("not a package!", str(bad_package.exception))
+        for bad_ref in ("ghcr.io/org/Foo", "ghcr.io/org/a/b"):
+            with self.assertRaises(OmpSchemaError):
+                validate_stage_payload(
+                    "fit", {**payload, "container_build": {**block, "package": bad_ref}}
+                )
         accepted = validate_stage_payload("fit", {**payload, "container_build": block})
         self.assertEqual(accepted["container_build"], block)
+        full_ref = {**block, "package": "ghcr.io/littlecedar/littlecedar-llamacpp"}
+        accepted_ref = validate_stage_payload("fit", {**payload, "container_build": full_ref})
+        self.assertEqual(accepted_ref["container_build"]["package"], full_ref["package"])
         # A no-build verdict ignores the block entirely (even a malformed one).
         ignored = validate_stage_payload(
             "fit",
