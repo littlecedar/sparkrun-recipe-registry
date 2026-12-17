@@ -1,0 +1,52 @@
+recipe_version: "2"
+model: Kreflux-AI/Kreflux-Reward-9B
+model_revision: 7ef8e86f640721b499a3c8311caa0b9047b98c8d
+container: vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Kreflux-AI/Kreflux-Reward-9B — a 9B scalar reward model
+  (Qwen3_5ForSequenceClassification) served by native vLLM as a pooling
+  scorer. Produces scalar scores, not chat completions; the pooling runner
+  is selected explicitly with --runner pooling and --convert reward.
+  Sized to colocate with the shipped embed + rerank pair on one GB10.
+metadata:
+  model_url: https://huggingface.co/Kreflux-AI/Kreflux-Reward-9B
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "9B"
+  model_dtype: bf16
+  tags: decision, reward, classifier
+
+# No chat endpoint: the default chat-completion probe can only time out, so port + /health readiness only (the pooling-lane convention).
+readiness:
+  inference: false
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  max_model_len: 32768
+  # Colocation with the shipped embed + rerank pair on one GB10.
+  gpu_memory_utilization: 0.30
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+# vllm/vllm-openai declares ENTRYPOINT ["vllm","serve"], which would consume the command sparkrun appends; clear it so the recipe's own serve line runs.
+executor_config:
+  entrypoint: ""
+
+command: >
+  vllm serve
+  /cache/huggingface/hub/models--Kreflux-AI--Kreflux-Reward-9B/snapshots/7ef8e86f640721b499a3c8311caa0b9047b98c8d
+  --served-model-name Kreflux-AI/Kreflux-Reward-9B
+  --revision=7ef8e86f640721b499a3c8311caa0b9047b98c8d
+  --runner pooling
+  --convert reward
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --max-model-len {max_model_len}
+  --gpu-memory-utilization {gpu_memory_utilization}

@@ -4,7 +4,8 @@ Decision models that make classification / routing / judgment calls — **prefil
 chat models** — co-located with the shipped embed + rerank pair on **one** DGX Spark (the lane's
 core constraint: nodes are at a premium). The lane keeps one model per size tier — small
 (`sol-2b-decision2-gguf-llamacpp`), medium (`clef-flash-decision-sglang`) and large
-(`jev-27b-decision-vllm`) — plus the unique `timestral-209m-forecast-cpu` forecaster. The
+(`jev-27b-decision-vllm`) — plus the scalar reward scorer `kreflux-reward-9b-decision-vllm`
+and the unique `timestral-209m-forecast-cpu` forecaster. The
 LiquidAI `d1` arms moved to [`recipes/liquidai/`](../liquidai/README.md) on 2026-12-16; this
 lane's `/v1/systemone` instrument still measures them. Retired arms and their verdicts are
 preserved under [`attic/decision/`](../../attic/decision/) (indexed at the end).
@@ -16,6 +17,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 ## Contents
 
   - [jev-27b-decision-vllm](#jev-27b-decision-vllm)
+  - [kreflux-reward-9b-decision-vllm](#kreflux-reward-9b-decision-vllm)
   - [clef-flash-decision-sglang](#clef-flash-decision-sglang)
   - [sol-2b-decision2-gguf-llamacpp](#sol-2b-decision2-gguf-llamacpp)
   - [timestral-209m-forecast-cpu](#timestral-209m-forecast-cpu)
@@ -40,6 +42,19 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 | TP | 1 |
 | flags | 🚮 classifier |
 | status | **NOT YET MEASURED** — the earlier boot failed before `gpu_memory_utilization: 0.85` fixed the device-memory bound; no receipt yet |
+
+### kreflux-reward-9b-decision-vllm
+
+| field | value |
+|---|---|
+| repo id | [`Kreflux-AI/Kreflux-Reward-9B`](https://huggingface.co/Kreflux-AI/Kreflux-Reward-9B) (pinned `7ef8e86f`) |
+| recipe | [`kreflux-reward-9b-decision-vllm.yaml`](kreflux-reward-9b-decision-vllm.yaml) — vLLM, TP=1, solo node |
+| accuracy | `—` — no receipt yet |
+| size | 9B bf16 scalar reward model (Qwen3_5ForSequenceClassification) |
+| API | pooling reward scorer (`--runner pooling --convert reward`), scalar scores, no chat endpoint → `readiness: inference: false`, port + `/health` only |
+| TP | 1 |
+| flags | 🚮 classifier |
+| status | **NOT YET BOOT-VERIFIED** — recipe authored to replace the rejected `--task reward` flag |
 
 ### clef-flash-decision-sglang
 
