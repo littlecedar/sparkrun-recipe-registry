@@ -1,8 +1,12 @@
 # glp-vector-stage
 
-Pre-exec staging for the dual-name ("weightless") Aneda arm —
-[`deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml`](../../deepseek-v4.1-flash-1214-aneda-tp4-1m.yaml)
-and its OEA twin.
+Pre-exec staging for the GLP-steered ("weightless") arms: the 1017 Aneda pair
+([`deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml`](../../deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml),
+[`deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml`](../../deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml)),
+the 1017 vLLM weightless recipe
+([`zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml`](../../zz-deepseek-v4.1-flash-1017-weightless-tp4-1m.yaml)),
+and the 1214 SGLang weightless arm
+([`deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`](../../deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml)).
 
 The steering artifact is a GLP (GGUF Layer Projection) control vector: per-layer unit
 directions, fp32, no weights. The engine projects it out of a request's residual stream
@@ -12,7 +16,7 @@ defaults are the shipped 1017 vector
 [msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5][vector]
 (MIT, access-gated) at `b16335ab`, sha256 `24e97d41…442e`, 27 layers, α 3.5. The 1214
 recipes pin [msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40][vector-1214] at
-`6f87d6a0`, sha256 `8361f1d21…`, α 1.0 over layers 1–30.
+`6f87d6a0`, sha256 `8361f1d18…`, α 1.0 over layers 1–30.
 
 ## What it does
 
