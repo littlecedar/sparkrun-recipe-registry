@@ -17,6 +17,12 @@
    "ref": "^Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt$",
    "reason": "Basalt single-file conversion for Stralith/Basalt v0.8.0, not Transformers/SGLang-loadable safetensors: the pinned lmsysorg/sglang:qwen4 recipe serves the upstream nvidia/Qwen4-35B-A3B-NVFP4 snapshot and cannot load it; conversion is lossy and unmeasured",
    "since": "2026-12-16"
+  },
+  {
+   "class": "quant",
+   "ref": "^naiss-se/hemma-inkling-2-mini-v0\\.7$",
+   "reason": "Swedish RLVR/GRPO fine-tune of thinkingmachines/Inkling-2-Mini (LoRA merged into BF16 attention, 176 frozen native NVFP4/MXFP8 expert tensors, vLLM --trust-remote-code); same NVFP4/MXFP8 layout, not a newer quantisation of the boot-verified Inkling-2-Mini pin",
+   "since": "2026-12-16"
   }
  ],
  "lint_baseline": {

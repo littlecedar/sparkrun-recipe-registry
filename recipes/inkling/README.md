@@ -215,6 +215,24 @@ The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 tar
 
 `recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
 tombstone at [`attic/inkling/zz-declined-inkling-2-mini-mlx.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-mlx.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be booted.
+
+### Update finding `1971d4f062ac` — `naiss-se/hemma-inkling-2-mini-v0.7` (declined 2026-12-16)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `naiss-se/hemma-inkling-2-mini-v0.7`. It is
+**not adopted**:
+
+| item | evidence |
+|---|---|
+| fine-tune vs requant | the Hugging Face card describes a Swedish GRPO/RLVR post-train of `thinkingmachines/Inkling-2-Mini` — LoRA adapters (`q/k/v/o_proj`) merged into BF16 attention and re-assembled with 176 frozen native NVFP4/MXFP8 MoE expert tensors (1,068 trained BF16 keys). It keeps the same native NVFP4/MXFP8 layout, so it is a fine-tuned derivative, not a newer quantisation of the boot-verified pin. |
+| served-model identity | adopting it would change the served model identity while the recipe keeps `served_model_name: thinkingmachines/Inkling-2-Mini`, invalidating the 2026-12-13 receipt (`rcpt-04d307726cb6`) and the boot-verified pin `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. |
+| runtime | its card requires vLLM `--trust-remote-code`, whereas this arm serves SGLang with the IncoAI DFlash2 drafter; it is not compatible with the DFlash2 SGLang route. |
+| revision pin | repo sha `291b8aa75c3d5f5f159b8cfaa9b1ba343cbc55bb`; the finding carries no resolved 40-character `model_revision`. |
+| license | inherits upstream Apache-2.0 terms — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-hemma-inkling-2-mini-v0.7.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.7.yaml)
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 

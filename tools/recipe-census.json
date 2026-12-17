@@ -34,7 +34,7 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 5,
+    "attic": 8,
     "shipped": 3
    },
    "ling": {
@@ -58,7 +58,7 @@
     "shipped": 2
    },
    "qwen4": {
-    "attic": 34,
+    "attic": 37,
     "shipped": 10
    },
    "rag": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 140,
+   "attic": 146,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 120,
-  "recipes": 261
+  "families": 124,
+  "recipes": 267
  },
  "families": [
   {
@@ -457,6 +457,21 @@
   },
   {
    "attic": 1,
+   "family": "hemma-inkling-2-mini-v0.7",
+   "quants": [
+    "nvfp4+mxfp8"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
    "family": "humanizer",
    "quants": [
     "bf16"
@@ -547,9 +562,10 @@
    ]
   },
   {
-   "attic": 3,
+   "attic": 4,
    "family": "inkling-2-mini",
    "quants": [
+    "mlx",
     "nvfp4",
     "nvfp4+mxfp8"
    ],
@@ -569,6 +585,21 @@
    "family": "inkling-2-mini-3.03bpw-abliterated",
    "quants": [
     "exl3"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-8q-rco-gptq",
+   "quants": [
+    "q8_0"
    ],
    "runtimes": [
     "sglang"
@@ -1618,7 +1649,7 @@
    ]
   },
   {
-   "attic": 1,
+   "attic": 2,
    "family": "qwen4",
    "quants": [
     "bf16",
@@ -1660,6 +1691,36 @@
    ],
    "shipped": 1,
    "shipped_path": "recipes/qwen4/qwen4-35b-a3b-q4km-mtp-llamacpp.yaml",
+   "sizes": [
+    "35B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "qwen4-ninfer-all",
+   "quants": [
+    "ninfer"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "35B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "qwen4-nvidia-iq4-nl-basalt",
+   "quants": [
+    "nvfp4"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "35B"
    ]
@@ -7346,6 +7407,61 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "hemma-inkling-2-mini-v0.7",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "naiss-se/hemma-inkling-2-mini-v0.7",
+   "model_dtype": "nvfp4+mxfp8",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-hemma-inkling-2-mini-v0.7.yaml",
+   "quant": "nvfp4+mxfp8",
+   "runtime": "sglang",
+   "served": "naiss-se/hemma-inkling-2-mini-v0.7",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-8q-rco-gptq",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ",
+   "model_dtype": "q8_0",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "6da574969048f1e56068c0e9641a3b8275e8146e",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml",
+   "quant": "q8_0",
+   "runtime": "sglang",
+   "served": "Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gguf",
+    "q8_0",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "inkling-2-mini-3.03bpw-abliterated",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -7364,6 +7480,33 @@
    "tags": [
     "declined",
     "exl3",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Xylolabs/Inkling-2-Mini-MLX",
+   "model_dtype": "mlx",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-mlx.yaml",
+   "quant": "mlx",
+   "runtime": "sglang",
+   "served": "Xylolabs/Inkling-2-Mini-MLX",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "mlx",
     "inkling",
     "do-not-boot"
    ]
@@ -8768,8 +8911,93 @@
    "served": "Qwen/Qwen4-35B-A3B",
    "status": "attic",
    "tags": []
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen4",
+   "kv_dtype": "bf16",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "jnjn/Qwen4-35B-NVFP4-Spark",
+   "model_dtype": "nvfp4",
+   "model_params": "35B",
+   "model_revision": "6a9474ca2e8069ee19e01ae71fc84c7e797736e4",
+   "path": "attic/qwen4/zz-declined-jnjn-qwen4-35b-nvfp4-spark.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "jnjn/Qwen4-35B-NVFP4-Spark",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
+    "mxfp8",
+    "qwen4",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen4-nvidia-iq4-nl-basalt",
+   "kv_dtype": "",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt",
+   "model_dtype": "nvfp4",
+   "model_params": "35B",
+   "model_revision": "",
+   "path": "attic/qwen4/zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "basalt",
+    "stralith",
+    "nvfp4",
+    "qwen4",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen4-ninfer-all",
+   "kv_dtype": "",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all",
+   "model_dtype": "ninfer",
+   "model_params": "35B",
+   "model_revision": "",
+   "path": "attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml",
+   "quant": "ninfer",
+   "runtime": "sglang",
+   "served": "WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "ninfer",
+    "nvfp4",
+    "qwen4",
+    "do-not-boot"
+   ]
   }
  ],
- "source_commit": "55b2ad81383296645a421eba505e4532b778a756",
+ "source_commit": "cd6e0ec44a54864be83c0285bea17790a98a8c21",
  "version": 1
 }
