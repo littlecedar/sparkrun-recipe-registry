@@ -46,7 +46,7 @@
     "shipped": 8
    },
    "media": {
-    "attic": 1,
+    "attic": 2,
     "shipped": 21
    },
    "ornith": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 152,
+   "attic": 153,
    "shipped": 121
   }
  },
  "counts": {
   "families": 129,
-  "recipes": 273
+  "recipes": 274
  },
  "families": [
   {
@@ -1877,7 +1877,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "speaker-diarization-1",
    "quants": [
     "fp32"
@@ -1885,8 +1885,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/media/zz-pyannote-community-1-diarization-cpu.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "8.1M"
    ]
@@ -1956,12 +1956,13 @@
    "family": "unlimited-svg",
    "quants": [
     "bf16",
-    "mxfp4"
+    "mxfp4",
+    "nvfp4"
    ],
    "runtimes": [
     "vllm"
    ],
-   "shipped": 3,
+   "shipped": 4,
    "shipped_path": "recipes/media/unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml",
    "sizes": [
     "3.3B"
@@ -4502,6 +4503,33 @@
    "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
    "draft_model": "",
    "eval_only": false,
+   "family": "unlimited-svg",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "IteraCompute/Unlimited-SVG-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "3.3B",
+   "model_revision": "69fc282da9174151427b13a2dd80a28cdc8551c8",
+   "path": "recipes/media/unlimited-svg-3.3b-nvfp4-image-to-svg-vllm.yaml",
+   "quant": "nvfp4",
+   "runtime": "vllm",
+   "served": "Unlimited-SVG",
+   "status": "shipped",
+   "tags": [
+    "media",
+    "image",
+    "svg",
+    "single_user"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
    "family": "viggle-remake",
    "kv_dtype": "",
    "lane": "media",
@@ -4609,34 +4637,6 @@
     "video",
     "audio",
     "single_user"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "speaker-diarization-1",
-   "kv_dtype": "",
-   "lane": "media",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "pyannote/speaker-diarization-community-1",
-   "model_dtype": "fp32",
-   "model_params": "8.1M",
-   "model_revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
-   "path": "recipes/media/zz-pyannote-community-1-diarization-cpu.yaml",
-   "quant": "fp32",
-   "runtime": "vllm",
-   "served": "",
-   "status": "shipped",
-   "tags": [
-    "media",
-    "diarization",
-    "audio",
-    "cpu",
-    "draft"
    ]
   },
   {
@@ -7834,6 +7834,34 @@
   },
   {
    "base_model": "",
+   "container": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "speaker-diarization-1",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "pyannote/speaker-diarization-community-1",
+   "model_dtype": "fp32",
+   "model_params": "8.1M",
+   "model_revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+   "path": "attic/media/zz-pyannote-community-1-diarization-cpu.yaml",
+   "quant": "fp32",
+   "runtime": "vllm",
+   "served": "",
+   "status": "attic",
+   "tags": [
+    "media",
+    "diarization",
+    "audio",
+    "cpu",
+    "draft"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x:latest",
    "draft_model": "",
    "eval_only": false,
@@ -9244,6 +9272,6 @@
    ]
   }
  ],
- "source_commit": "6c9c3f25cb3f82dca80125d190d99b91a90cf458",
+ "source_commit": "e792e2a7a3daeb73e9c839e5f89fa1ff5312a569",
  "version": 1
 }

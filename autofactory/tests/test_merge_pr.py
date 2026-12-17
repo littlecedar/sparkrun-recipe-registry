@@ -28,6 +28,7 @@ from autofactory.pipeline.merge import (
     _GH_VIEW_FIELDS,
     _MergeLockHeartbeat,
     _rollup_verdict,
+    _run_local_gate,
     GATE_VERSION,
     MERGE_ROUND_BACKOFF_S,
     retire_armed_item,
@@ -876,6 +877,56 @@ class MergePrTests(unittest.TestCase):
         ci.assert_not_called()
         self.assertFalse(self.marker.exists())
         self.assertEqual(self._branch_tip(), self.head_sha, "red gate never pushes")
+
+    def test_interrupted_local_gate_defers_instead_of_blocking(self) -> None:
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        interrupted = mock.Mock(
+            return_value=(None, "autofactory suite interrupted (rc=143):\nterm")
+        )
+        with mock.patch("autofactory.pipeline.merge._run_local_gate", interrupted):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        item = self._item()
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.deferred)
+        self.assertEqual(outcome.exec_status, "deferred")
+        self.assertIs(item.status, ItemStatus.RUNNING, "the runtime requeues it")
+        self.assertGreater(item.next_retry_at, 0.0, "the wait backs off")
+        self.assertNotEqual(item.spec["merge"]["state"], "blocked")
+        self.assertNotIn("local gate is red", item.spec["merge"].get("blocked_reason", ""))
+        self.assertEqual(self._maintenance(), [], "an interruption is not repair work")
+        self.assertEqual(self._cache(), [], "an interruption writes no gate pass")
+        self.assertIn(("local_gate", "deferred"), [(s, st) for s, st, _ in self._steps()])
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self._branch_tip(), self.head_sha, "interrupted gate never pushes")
+
+    def test_run_local_gate_classifies_interruptions(self) -> None:
+        term = subprocess.CompletedProcess(["uv", "run"], 143, "", "terminated")
+        with mock.patch("autofactory.pipeline.merge.subprocess.run", return_value=term):
+            ok, detail = _run_local_gate(self.tmp)
+        self.assertIsNone(ok, "rc=143 is an interruption, not a red gate")
+        self.assertIn("interrupted", detail)
+        self.assertIn("143", detail)
+
+        killed = subprocess.CompletedProcess(["uv", "run"], -15, "", "")
+        with mock.patch("autofactory.pipeline.merge.subprocess.run", return_value=killed):
+            ok, _detail = _run_local_gate(self.tmp)
+        self.assertIsNone(ok, "a negative returncode is an interruption")
+
+        timed_out = subprocess.TimeoutExpired(["uv", "run"], 1)
+        with mock.patch("autofactory.pipeline.merge.subprocess.run", side_effect=timed_out):
+            ok, _detail = _run_local_gate(self.tmp)
+        self.assertIsNone(ok, "a timeout is an interruption")
+
+        red = subprocess.CompletedProcess(["uv", "run"], 1, "", "boom")
+        with mock.patch("autofactory.pipeline.merge.subprocess.run", return_value=red):
+            ok, detail = _run_local_gate(self.tmp)
+        self.assertIs(ok, False, "rc=1 stays a genuine red gate")
+        self.assertIn("failed (rc=1)", detail)
 
     def test_merged_pr_is_idempotent(self) -> None:
         fake = _write_fake_gh(

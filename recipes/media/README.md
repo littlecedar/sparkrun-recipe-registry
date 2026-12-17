@@ -6,14 +6,16 @@ directive): Explore keeps the language and agentic arms, and every arm whose pro
 or whose job is to transform text rather than answer — lives here. Everything in this lane is
 1 node, and the CPU serves cost no GPU.
 
-The lane ships **seventeen recipes**: eight measured arms (drama TTS, Kokoro TTS, phonon TTS,
-Qwen-Image on both routes, LTX-2.5, humanizer Q6_K, Kromoss image), five probe/draft arms
-(`zz-minimax-h3` in its TP=1 and TP=4 shapes, `zz-qwen-image-…-4step`, `zz-pyannote-…`,
-`zz-inworld-voice-isolator-gpu-script`), and four authored-not-booted arms — two eval-only
+The lane's recipe count is derived by `tools/doc-census.py` rather than restated here; the arms
+group as measured arms (drama TTS, Kokoro TTS, phonon TTS, Qwen-Image on both routes, LTX-2.5,
+humanizer Q6_K, Kromoss image, and the Unlimited-SVG BF16 image-to-SVG control), probe/draft arms
+(`zz-minimax-h3` in its TP=1 and TP=4 shapes, `zz-qwen-image-…-4step`,
+`zz-inworld-voice-isolator-gpu-script`), the archived pyannote diarizer, and authored-not-booted arms — eval-only
 (`idol-1.8b-bf16-3dgs-script`, image to 3D Gaussian splats, 2026-11-08 — see its prerequisites; and
-`viggle-remake-h3-lora-v2v-comfyui-script`, MiniMax-H3 video remake through ComfyUI, 2026-11-16) and
-two license-clean (`moss-image-sft-5b-bf16-diffusers-script`, the vendor MOSS-Image pair's serving
-half, and `audio8-realistic-air-0.6b-bf16-transformers-tts`, a 0.6B DualAR TTS — both 2026-11-22).
+`viggle-remake-h3-lora-v2v-comfyui-script`, MiniMax-H3 video remake through ComfyUI, 2026-11-16),
+license-clean (`moss-image-sft-5b-bf16-diffusers-script`, the vendor MOSS-Image pair's serving
+half, and `audio8-realistic-air-0.6b-bf16-transformers-tts`, a 0.6B DualAR TTS — both 2026-11-22),
+and the Unlimited-SVG NVFP4 sibling (2026-12-16).
 Design and bring-up
 history lives in [`attic/explore/`](../../attic/explore/), written while these arms were in that
 lane; the recipe YAML keeps only the crucial operational notes.
@@ -57,6 +59,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [phonon-31m-tts-cpu](#phonon-31m-tts-cpu)
 - [unlimited-svg-3.3b-mxfp4-image-to-svg-vllm](#unlimited-svg-33b-mxfp4-image-to-svg-vllm)
 - [unlimited-svg-3.3b-bf16-image-to-svg-vllm (BF16 quality control)](#unlimited-svg-33b-bf16-image-to-svg-vllm-bf16-quality-control)
+- [unlimited-svg-3.3b-nvfp4-image-to-svg-vllm](#unlimited-svg-33b-nvfp4-image-to-svg-vllm)
 - [Mods](#mods)
 - [Lane notes](#lane-notes)
 
@@ -142,7 +145,7 @@ A recipe appears in this lane only once it is authored.
 - **What it is:** the lane's missing WER instrument — the pyannote diarizer answers speaker structure,
   whistle answers word fidelity. Vendor `needle3` `linux-arm64` binary (sha256 `a7dd07f7…`) +
   `whistle.cact` (sha256 `b6e02f04…`), Apache-2.0, ungated; runs unmodified on the GB10 aarch64 host
-  inside `python:3.12-slim@sha256:5b5fe805d367…` (the pyannote recipe's pinned base). No build, no GPU.
+  inside `python:3.12-slim@sha256:5b5fe805d367…` (the archived pyannote recipe's pinned base). No build, no GPU.
 - **Measured** (`~/benchmarks/tp4-lane-20261024/whistle/`, `REPORT.md`): WER 0.000 on c1-plain/-r3/-r4/-r5,
   c2-clone, t0-r1, c3-tags (`[sighs]`/`[laughs]` neither rendered nor transcribed) and para-r1
   ("ten percent" → "10 %" normalizes equal under the card's Whisper-normalizer convention);
@@ -234,7 +237,7 @@ vLLM-Omni · **1 node (TP=1)** · **booted 2026-10-22 (`.34`), two boots**.
   (0.357 s/word at 13 words, 0.327 at 44); unseeded, one 13-word sentence returns 4.2–7.7 s of audio
   (σ 0.93, n=10). `temperature` is not a request field on this API.
 - **Open cell:** intelligibility is unmeasured — no ASR model on the node; the owner's ears on four
-  named wavs decide it (`zz-pyannote-community-1-diarization-cpu` covers who-spoke-when only).
+  named wavs decide it (the archived `attic/media/zz-pyannote-community-1-diarization-cpu.yaml` covers who-spoke-when only).
 - **License:** FISH AUDIO COMMUNITY LICENSE AGREEMENT v1.0 (revenue-gated, see banner).
 - **Details:** [`attic/explore/AGENTS.md`](../../attic/explore/AGENTS.md).
 
@@ -912,7 +915,9 @@ a *measured capability*, not as a selection candidate — and its bar was set be
   re-censused to 0 containers after each stop. Instrument: `tools/humanizer-measure.py` +
   `tools/humanizer-analyze.py`, guarded by `tests/test_humanizer_measure.py`.
 
-## [zz-pyannote-community-1-diarization-cpu](zz-pyannote-community-1-diarization-cpu.yaml)
+## [zz-pyannote-community-1-diarization-cpu](../../attic/media/zz-pyannote-community-1-diarization-cpu.yaml)
+
+**Retired to [`attic/media/`](../../attic/media/ARMS-MANIFEST.md) 2026-12-17** as the paired ranked conservation retirement for the Unlimited-SVG NVFP4 arm added in PR #532; the measurement below stays as provenance.
 
 pyannote.audio on CPU + [`recipes/media/mods/pyannote-diarize-server`](mods/pyannote-diarize-server) ·
 **1 node, CPU only** · **booted 2026-10-22** (task `4ee5df7e273859ab_64af2f7668b6`, HTTP-ready
@@ -1028,6 +1033,30 @@ pool snapshot itself through the mod's real-file copy).
 - **Receipt:** `head:~/benchmarks/tplt4-20261024/phonon-arm/` (`boot*.launch.log`,
   `RENDER-TIMINGS.txt`, `c1-boot5.wav`), stopped by literal task id, 0 containers after.
 
+## [unlimited-svg-3.3b-nvfp4-image-to-svg-vllm](unlimited-svg-3.3b-nvfp4-image-to-svg-vllm.yaml)
+
+`IteraCompute/Unlimited-SVG-NVFP4` (pinned `69fc282d…`) · **MIT, ungated** · **1 node** ·
+**authored 2026-12-16, NOT booted**.
+
+- **Model:** the NVFP4 (`compressed-tensors` W4A16) quantization of `baidu/Unlimited-SVG` at
+  upstream commit `b6398465…` (card `license: mit`, `base_model_relation: quantized`). Quantized
+  FFN and routed-expert matrices cut the checkpoint from 6.21 GiB to 2.94 GiB, while the
+  DeepEncoder (CLIP-L + SAM-ViT-B + projector), self-attention, shared experts, routers and
+  `lm_head` stay native BF16. The measured BF16 arm
+  (`unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml`) stays the quality-control control.
+- **Engine — the card's serve line, lane-capped.** The model card's serve configuration is:
+  `VLLM_USE_V2_MODEL_RUNNER=0 TRITON_ALLOW_NON_CONSTEXPR_GLOBALS=1 vllm serve ... --trust-remote-code
+  --no-enable-prefix-caching --mm-processor-cache-gb 0 --limit-mm-per-prompt '{"image":1}'
+  --max-model-len 32768 --max-num-seqs 1 --gpu-memory-utilization 0.85`, plus the upstream
+  2048×2048 processor settings (`BASE_SIZE = 2048`, `IMAGE_SIZE = 2048`, `CROP_MODE = False` in
+  `vllm/transformers_utils/processors/deepseek_ocr.py`). It names no explicit `--quantization`
+  flags — vLLM auto-detects `compressed-tensors` / `nvfp4-pack-quantized` from `config.json` — so
+  the recipe keeps the pinned vLLM 0.33.0 arm64 digest, reuses the
+  `unlimited-svg-deepseek-ocr-patch` mod, lowers `--gpu-memory-utilization` to the lane's 0.75
+  (≤ 0.78 GB10 cap), and raises `--max-num-seqs` to the C10 floor of 10.
+- **Not measured:** every cell — no boot, no task rate, no SVG artifact. The BF16 receipt
+  (`18.54 s/img`, 0.0539 img/s) belongs to the control arm, not this one.
+
 ## [viggle-remake-h3-lora-v2v-comfyui-script](viggle-remake-h3-lora-v2v-comfyui-script.yaml)
 
 **Authored 2026-11-16, never booted.** Viggle/Viggle-Remake is a character-swap and
@@ -1134,9 +1163,10 @@ to the recipe (`core/mods.py` rule 2):
 | [`qwen-image-sigmas`](mods/qwen-image-sigmas) | no recipe reference — the prior 4-step server, kept with the arm it was written for |
 | [`kromoss-launcher`](mods/kromoss-launcher) | the Kromoss image recipe and the MOSS-Image-SFT arm (diffusers custom-pipeline venv + the `/health`, `/v1/models`, `/generate` server) |
 | [`audio8-tts-server`](mods/audio8-tts-server) | the Audio8 TTS recipe (transformers 4.57 venv + the `/health`, `/v1/models`, `/v1/audio/speech` server) |
-| [`pyannote-diarize-server`](mods/pyannote-diarize-server) | the pyannote diarization recipe |
+| [`pyannote-diarize-server`](mods/pyannote-diarize-server) | the archived pyannote diarization recipe (`attic/media/`) |
 | [`voice-isolator-server`](mods/voice-isolator-server) | the `zz-inworld-voice-isolator-gpu-script` arm (SDK venv + the tracked fixture) |
 | [`vllm-omni-metrics-bridge`](mods/vllm-omni-metrics-bridge) | the Qwen-Image vLLM-OMNI recipe (the wrapper its `command:` runs through) |
+| [`unlimited-svg-deepseek-ocr-patch`](mods/unlimited-svg-deepseek-ocr-patch) | the Unlimited-SVG BF16 and NVFP4 recipes (rewrites vLLM's DeepSeek-OCR image processor to one 2048×2048 global view before launch) |
 
 ## Lane notes
 
@@ -1180,7 +1210,7 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 * _The **Audio8** row is an **authored arm, not a booted one** (2026-11-22): a 0.6B DualAR TTS with a bundled 44.1 kHz codec, served by the repo's own custom Transformers code under a staged venv — the card's ceiling is `transformers<5`, so it cannot ride the sibling diffusers arms' 5.x venv. 2.39GB is `model.safetensors` 1.20 + `codec.pth` 1.35. Apache-2.0 and ungated, so no `📜`; `🤏` is the 0.6B body. The lane's TTS contract is `POST /v1/audio/speech`, and no RTF, wav round-trip or WER is measured. Lane section [`recipes/media/README.md`](recipes/media/README.md#audio8-realistic-air-06b-bf16-transformers-tts)._
 * _The **Idol** row is an **authored arm, not a booted one** (2026-11-08): the recipe, the SDK-staging mod and the one-shot trial shape exist and `sparkrun recipe validate` clean, but no number in the row is measured — the task-rate and Mem% cells are `—` and `3.08GB` is the repo's five weight files (the two gated encoders add **3.70 GB** on disk: DINOv3 `model.safetensors` 3.36 GB + FLUX.2 `vae/` 336 MB). The card's **7.2 GB peak** and every benchmark cell are its own 1 × H100 measurements — no GB10 row exists. **Not booted for two external reasons:** the two gated encoders are not staged — read on the head 2026-11-08, each pool repo holds only `refs/main` and no `snapshots/` directory, which matches the account probe (`/raw/main/config.json` answers **403** for both) — and the fleet window belongs to the campaign. The idol weights themselves are staged and byte-complete (snapshot `2731c2291f…`, 3.08 GB). The arm is runnable once a node is free: TP=1 by construction. Lane section [`recipes/media/README.md`](recipes/media/README.md#idol-18b-bf16-3dgs-script)._
 * _The **Qwen-Image vLLM-OMNI** row is the Diffusers row's checkpoint (`fc13ba19…`, CFG=1, 8-step) on the engine that ships its own `QwenImage21Pipeline`: **8.610–8.704 s warm** at 1024² against the Diffusers route's 11.3–11.4 s (11.0 s first request of a boot), 10/10 PNGs byte-identical, TTR 251 s cold / 209 s warm — but the step knob is inert there (4/8/12 steps identical) and the OMNI route misses the two-ink prompt (6 hue families where the Diffusers arm renders two). Receipt `~/benchmarks/omni-qwen-image-20261022/`; lane section [`recipes/media/README.md`](recipes/media/README.md#qwen-image-21-turbo-7b-bf16-vllm-omni)._
-* _Not indexed yet: `zz-minimax-h3` (t2va, never booted), `zz-pyannote-community-1` (the drama intelligibility instrument, never booted) and `zz-qwen-image-…-4step` (a probe of the shipped Qwen-Image arm's `sigmas` path). No row is given to an arm with no receipt unless the row carries no measured cell and says why (the Idol row above is that case: authored and registered, not booted)._
+* _Not indexed yet: `zz-minimax-h3` (t2va, never booted) and `zz-qwen-image-…-4step` (a probe of the shipped Qwen-Image arm's `sigmas` path). No row is given to an arm with no receipt unless the row carries no measured cell and says why (the Idol row above is that case: authored and registered, not booted)._
 
 **Measured 2026-12-08 on one DGX Spark (receipt `rcpt-e26637b82800`):** the image-to-SVG route with the DeepSeek-OCR patch answered 1/1 task with a format-valid 1,196 B SVG in 18.54 s (0.0539 img/s), TTR 146.5 s, OOM clean. Two earlier runs on the text-to-SVG route were format-rejected (SVG fragments with no `<svg>` root) and are unmeasured. Quality is format validity only; no fidelity score against the source image has been recorded.
 

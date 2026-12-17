@@ -152,7 +152,6 @@ one is set.
 | `zz-spark-x2.6-4b-int8-sglang` | — (never served) | — (never served) | — | — | 5.47 GB resident (4.47 GB checkpoint) · loaded in 28.08 s, died 57 s in | `~/benchmarks/spark-x26-20261022/` (`boot-int8.log`, `serve-int8.log`) | **measured-rejected at the kernel level — `int8_scaled_mm` unimplemented for sm_121**; [retired to `attic/explore/`](../../attic/explore/zz-spark-x2.6-4b-int8-sglang.yaml) 2026-11-20 |
 | `zz-ripple-65b-preview-nvfp4-tp1-vllm` | **4.0** | 4.0 / 7.7 / 17.2 / 25.3 (still rising at c10) | — (KV grant not captured on the 2026-11-20 boot; `max_model_len` 524288 configured) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB weights (~53.3 GiB) · util 0.90 · TTR 375 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the TP=1 reference: 4.0 t/s decode at c1, 25.3 at c10** |
 | `zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm` | **9.9** | 9.9 / 16.5 / 24.2 / 34.5 (still rising at c10) | — (KV grant not captured; same 524288 window, draft capped 131072) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB + 8.07 GB draft · util 0.90 · TTR 520 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the drafter roughly doubles c1 decode and adds ~36 % at c10 against the plain TP=1 cell** |
-| `zz-ripple-65b-preview-bf16-tp2-vllm` | **3.6** | 3.6 / 6.9 / 15.0 / 14.0 (dips at c10) | — (KV grant not captured; `max_model_len` 1048576; the 2026-11-08 boot measured 1,281,286 tok at 1,048,576) | **15/15** house4096 · — · — · — · — · — | TP=2 · 2 nodes · 129.57 GB (120.67 GiB) · util 0.85 · TTR 354 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-bf16-tp2-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **quality control — unquantized, 2 nodes, slowest c10; not a selection candidate** |
 
 **Memory column read-out:** for vLLM arms it is the shipped `gpu_memory_utilization` cap plus the
 engine's own KV grant (a util is a cap, not a peak); for the llama.cpp arms it is the resident pack
@@ -1363,7 +1362,6 @@ would be a fork plus a mod, so vLLM wins on evidence, not on the card.
 |---|---|---|---|---|---|
 | NVFP4 | `zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml` | 57.2 GB (6 shards) → ~53.3 GiB | 1 | vLLM nightly, `modelopt` NVFP4 | the card's own local-serving suggestion; the smallest footprint that fits one Spark |
 | NVFP4 + DFlash2 | `zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml` | 57.2 GB + 8.07 GB draft | 1 | same, `speculative_config.method: dflash` | drafting is where TP=1 bandwidth-bound decode can gain most |
-| BF16 | `zz-ripple-65b-preview-bf16-tp2-vllm.yaml` | 129.57 GB → 120.67 GiB | 2 | same, no quant method | unquantized 6-month quality control, and the only cell that can hold 1M tokens |
 
 **Staged bytes, verified 2026-11-08:** snapshot `da94cc01` holds **27 files, 129,572,840,679 B =
 129.57 GB = 120.67 GiB** — the BF16 cell is fully pool-ready. The NVFP4 repos

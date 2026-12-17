@@ -22,3 +22,16 @@ EU/UK/KR/US, so a boot is permitted at a non-US site and not at a US site. Read 
 before any restore.
 
 *Archived 2026-11-19 by the TP≥4 probe retirement pass.*
+
+## Ranked retirement for the Unlimited-SVG NVFP4 arm (2026-12-17)
+
+Ranked list `tools/retire-select.py --json --now 2026-12-17T13:42:24Z --base 539fa2a0`
+(base `539fa2a0ba5427cafbc0eb05687dc7db57c2752f`), retired as the paired conservation
+retirement for the Unlimited-SVG NVFP4 arm added in PR #532. It is the top-ranked `media`
+arm on that list.
+
+| file | runtime | what it is | measured cell | receipt |
+|---|---|---|---|---|
+| `zz-pyannote-community-1-diarization-cpu.yaml` | CPU only (pyannote.audio + torch on `python:3.12-slim`) | CPU speaker-diarization instrument (`pyannote/speaker-diarization-community-1`) behind the lane HTTP server mod | **TTR 9.56 s**, RTF **0.247** (two-voice dialogue) / 0.62 (30 s synthetic), **DER = JER 2.83 %** on `tier-b-two-voice.wav`; one speaker on synthetic tonal files (DER 50.0 / 69.9 %) | `.35:~/benchmarks-pyannote/` |
+
+*Archived 2026-12-17 under the recipe-conservation gate.*
