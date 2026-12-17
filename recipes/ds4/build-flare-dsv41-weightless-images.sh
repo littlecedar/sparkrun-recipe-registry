@@ -15,7 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOCKER_BIN="${DOCKER_BIN:-docker}"
 
 DEFAULT_FLARE_REPO="https://github.com/littlecedar/hyperflare-inference"
-DEFAULT_FLARE_REF="0cefabbeba32428e677eca273ecba12ae5f524b4"
+DEFAULT_FLARE_REF="bugfix/ignition-shared-fs-checkpoint-source"
 DEFAULT_RECIPES_REPO="https://github.com/littlecedar/hyperflare-recipes"
 DEFAULT_RECIPES_REF="5556e11b9993dfe787840293c2fd9e6003ecb5bb"
 
@@ -52,8 +52,10 @@ Options:
                              (default: littlecedar-flare-prepare:dsv41-weightless-a0df39ba)
   --flare-repo URL           Hyperflare inference Git URL
                              (default: https://github.com/littlecedar/hyperflare-inference)
-  --flare-ref REF            Hyperflare inference Git SHA
-                             (default: 0cefabbeba32428e677eca273ecba12ae5f524b4)
+  --flare-ref REF            Hyperflare inference Git SHA or branch
+                             (default: bugfix/ignition-shared-fs-checkpoint-source)
+                             Steer at upstream after the fix lands with:
+                             --flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main
   --recipes-repo URL         Hyperflare recipes Git URL
                              (default: https://github.com/littlecedar/hyperflare-recipes)
   --recipes-ref REF          Hyperflare recipes Git SHA or branch

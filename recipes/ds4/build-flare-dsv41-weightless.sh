@@ -25,7 +25,7 @@ RENDEZVOUS_PORT="29630"
 SERVE_IMAGE="littlecedar-flare:dsv41-weightless-a0df39ba"
 PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-a0df39ba"
 FLARE_REPO="https://github.com/littlecedar/hyperflare-inference"
-FLARE_REF="0cefabbeba32428e677eca273ecba12ae5f524b4"
+FLARE_REF="bugfix/ignition-shared-fs-checkpoint-source"
 RECIPES_REPO="https://github.com/littlecedar/hyperflare-recipes"
 RECIPES_REF="5556e11b9993dfe787840293c2fd9e6003ecb5bb"
 RECIPES_DIR=""
@@ -87,9 +87,15 @@ Image build options (Phase 1):
   --prepare-image REF        Preparation image tag
                              (default: littlecedar-flare-prepare:dsv41-weightless-a0df39ba)
   --flare-repo URL           Hyperflare inference repo URL
-  --flare-ref REF            Hyperflare inference Git SHA
+                             (default: https://github.com/littlecedar/hyperflare-inference)
+  --flare-ref REF            Hyperflare inference Git SHA or branch
+                             (default: bugfix/ignition-shared-fs-checkpoint-source)
+                             Steer at upstream after the fix lands with:
+                             --flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main
   --recipes-repo URL         Hyperflare recipes repo URL
-  --recipes-ref REF          Hyperflare recipes Git SHA or branch (default: main)
+                             (default: https://github.com/littlecedar/hyperflare-recipes)
+  --recipes-ref REF          Hyperflare recipes Git SHA or branch
+                             (default: 5556e11b9993dfe787840293c2fd9e6003ecb5bb)
   --recipes-dir PATH         Build prep image from a local hyperflare-recipes tree
   --push-images              Push built container images to their registry
   --no-cache                 Disable Docker build cache

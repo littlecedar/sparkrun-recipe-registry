@@ -43,7 +43,7 @@ Use these pinned inputs for a reproducible release build:
 
 | Input | Pinned value |
 |---|---|
-| Flare source | `littlecedar/hyperflare-inference` at `0cefabbeba32428e677eca273ecba12ae5f524b4` (`main`) |
+| Flare source | `littlecedar/hyperflare-inference` branch `bugfix/ignition-shared-fs-checkpoint-source` (tip `0cefabbeba32428e677eca273ecba12ae5f524b4`) |
 | Recipe source | `littlecedar/hyperflare-recipes` at `5556e11b9993dfe787840293c2fd9e6003ecb5bb` (`feature/glp-steering-deepseek`) |
 | Model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522` |
 | GLP repository | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` at `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2` |
@@ -150,11 +150,19 @@ SMOKE_RECIPE="$DS4_DIR/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
 
 The image-build scripts default `--recipes-ref` to the pinned
 `feature/glp-steering-deepseek` commit `5556e11b9993dfe787840293c2fd9e6003ecb5bb`
-and `--flare-ref` to the pinned `main` commit
-`0cefabbeba32428e677eca273ecba12ae5f524b4`. The pinned recipe commit contains
-the GLP loader and DeepSeek decoder integration expected by the preparation
-image. For a reviewed update, pass the new full commit SHA and rerun the full
-export and qualification sequence.
+and `--flare-repo` to `https://github.com/littlecedar/hyperflare-inference`
+with `--flare-ref` set to branch
+`bugfix/ignition-shared-fs-checkpoint-source` (tip
+`0cefabbeba32428e677eca273ecba12ae5f524b4`). The branch carries the checkpoint
+source fix for shared filesystems until it lands upstream. The pinned recipe
+commit contains the GLP loader and DeepSeek decoder integration expected by
+the preparation image. Both the top-level driver and the image builder accept
+`--flare-repo URL` and `--flare-ref REF` and forward them as `FLARE_REPO` and
+`FLARE_REF` build arguments; 40-hex refs assert the checked-out commit, while
+branch refs resolve at fetch. Once the fix lands upstream, steer a build with
+`--flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main`.
+For a reviewed update, pass the new full commit SHA and rerun the full export
+and qualification sequence.
 
 The scripts' default image tags,
 `littlecedar-flare:dsv41-weightless-a0df39ba` and

@@ -35,7 +35,7 @@ COPY Dockerfile.flare-dsv41-weightless-prepare.dockerignore /.recipes_local_plac
 FROM nvidia/cuda:13.2.0-devel-ubuntu24.04@sha256:f9492f2eea77fbc3d0c14fa8738f35946b42da72917bf5959d284ca39b4f209a
 
 ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
-ARG FLARE_REF=0cefabbeba32428e677eca273ecba12ae5f524b4
+ARG FLARE_REF=bugfix/ignition-shared-fs-checkpoint-source
 ARG RECIPES_REPO=https://github.com/littlecedar/hyperflare-recipes
 ARG RECIPES_REF=5556e11b9993dfe787840293c2fd9e6003ecb5bb
 ARG TARGETARCH
@@ -67,7 +67,7 @@ ENV PATH="/opt/flare/.venv/bin:/usr/local/cargo/bin:${PATH}" \
 
 WORKDIR /opt/flare
 
-# Pin asserted, not assumed: a moved core SHA fails the build rather than shipping.
+# Assert an exact 40-hex core SHA; branch refs are resolved by fetch.
 RUN git init /opt/flare \
     && git -C /opt/flare remote add origin "${FLARE_REPO}" \
     && git -C /opt/flare fetch --depth 1 origin "${FLARE_REF}" \
