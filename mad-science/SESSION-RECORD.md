@@ -17931,6 +17931,9 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   open research item in `mad-science/TODO.md` and the done measurement note in
   `mad-science/queue.json` were updated to drop that retired cache path and note the 5M checkpoint
   is fetched on demand (21 MB) if the smoke cell runs.
+- **Headroom.** The 31,614,816,256 unpaired bytes exceed the 15,893,422,967-byte admission
+  request by 15,721,393,289 bytes, and the single unpaired model credit covers the second
+  requirement.
 - **Current state.** `./autofactory/bin/autofactory storage status --json` reports
   `unpaired.bytes: 31,614,816,256`, `unpaired.models: 2`, `pool_status: ok`,
   `over_cap_finding: null` — above the 15,893,422,967-byte requirement and the one-model
