@@ -1371,7 +1371,9 @@ def self_repair_item(
     """
     from . import estimates
 
-    cls = failure_classes.classify(failure, instruction)
+    cls = failure_classes.by_name(str(failure or "").strip()) or failure_classes.classify(
+        failure, instruction
+    )
     now = utc_now_iso()
     text = _self_repair_text(cls, instruction)
     item = db.get_item(item.id) or item
