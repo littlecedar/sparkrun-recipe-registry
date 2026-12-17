@@ -138,6 +138,29 @@ class PinHelperTests(unittest.TestCase):
         self.assertEqual(banded["axes"]["house"]["band"], 0.855)
         self.assertEqual(banded["bands_from"], "paired_baseline")
 
+    def test_pooled_decision_cells_keep_units_per_sec_through_aggregation(self) -> None:
+        cell = {
+            "concurrency": 1,
+            "samples": 2,
+            "succeeded": 4,
+            "failed": 0,
+            "units_per_sec": 120.0,
+        }
+        other = {**cell, "units_per_sec": 140.0}
+        self.assertEqual(repin.cell_rate(cell), 120.0)
+        payload = repin.aggregate_cells([{"cells": [cell]}, {"cells": [other]}])
+        self.assertEqual(payload["cells"][0]["units_per_sec"], 130.0)
+        self.assertNotIn("req_per_sec", payload["cells"][0])
+        self.assertEqual(payload["cells"][0]["concurrency"], 1)
+        verdict = evaluate_measured(
+            lane_kind="decision",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=payload,
+        )
+        self.assertTrue(verdict.measured, verdict.reasons)
+        self.assertEqual(repin.pair_cell({"cells": [cell]}, {"cells": [other]}), 1)
+
     def test_pair_cell_is_the_lowest_shared_rung(self) -> None:
         candidate = {"cells": [_cell(1.0)]}
         candidate["cells"].append({**_cell(2.0), "concurrency": 2})

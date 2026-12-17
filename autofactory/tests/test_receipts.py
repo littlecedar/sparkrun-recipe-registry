@@ -89,6 +89,33 @@ class ReceiptVerificationTests(unittest.TestCase):
         )
         self.assertTrue(v_med.measured, v_med.reasons)
 
+    def test_pooling_backed_decision_receipt_uses_units_per_sec(self) -> None:
+        verdict = evaluate_measured(
+            lane_kind="decision",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput={
+                "cells": [
+                    {"concurrency": 1, "succeeded": 8, "failed": 0, "units_per_sec": 120.0},
+                    {"concurrency": 4, "succeeded": 32, "failed": 0, "units_per_sec": 96.5},
+                ]
+            },
+        )
+        self.assertTrue(verdict.measured, verdict.reasons)
+
+        for bad_cell in (
+            {"concurrency": 1, "succeeded": 8, "failed": 0, "units_per_sec": 0.0},
+            {"concurrency": 1, "succeeded": 0, "failed": 0, "units_per_sec": 10.0},
+            {"concurrency": 1, "succeeded": 8, "failed": 1, "units_per_sec": 10.0},
+        ):
+            bad = evaluate_measured(
+                lane_kind="decision",
+                boot_verdict="healthy",
+                oom_verdict="clean",
+                throughput={"cells": [bad_cell]},
+            )
+            self.assertFalse(bad.measured, bad_cell)
+
     def test_flung_impossible_rates_and_unevidenced_decode_never_measure(self) -> None:
         """rcpt-5226856c9749: c1 tg 4,138 from one sampler block and pp 760,479 from a pre-generation chunk."""
         fl = {

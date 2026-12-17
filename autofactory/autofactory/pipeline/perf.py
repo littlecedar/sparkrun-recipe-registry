@@ -181,6 +181,17 @@ def _default_benchmark_runner(
         res = run_pooling_ladder(ctx.endpoint, mode=mode)
         return res.to_dict(), {}
     if lane_kind == "decision":
+        command = ctx.bundle.recipe_meta.command or ""
+        if "--runner pooling" in command or "--runner=pooling" in command:
+            # A pooling-backed decision arm (scalar reward/classifier model)
+            # serves /v1/score, not /v1/systemone; its cells report
+            # units_per_sec across the pooling ladder.
+            res = run_pooling_ladder(
+                ctx.endpoint,
+                mode="score",
+                model_id=ctx.bundle.recipe_meta.model,
+            )
+            return res.to_dict(), {}
         # The lane's arms answer /v1/systemone in one prefill pass; a chat probe
         # is refused (HTTP 501) and measures nothing. The runner reports the
         # first request's status and body when the surface does not answer.

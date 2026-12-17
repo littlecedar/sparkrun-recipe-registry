@@ -622,7 +622,7 @@ def cell_rate(cell: Any) -> float | None:
     """The lane's own index unit: decode tok/s, or req/s for a prefill-only decision arm."""
     if not isinstance(cell, Mapping):
         return None
-    for key in ("tg_ts_mean", "tg_ts", "req_per_sec"):
+    for key in ("tg_ts_mean", "tg_ts", "units_per_sec", "req_per_sec"):
         value = cell.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             return float(value)
@@ -669,6 +669,8 @@ def aggregate_cells(payloads: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 float(c.get("tg_ts_median", c.get("tg_ts_mean", c.get("tg_ts"))))
                 for c in cells
             ) / len(cells)
+        elif all("units_per_sec" in c and "req_per_sec" not in c for c in cells):
+            first["units_per_sec"] = sum(values) / len(values)
         else:
             first["req_per_sec"] = sum(values) / len(values)
         first["samples"] = sum(int(c.get("samples") or 0) for c in cells)
