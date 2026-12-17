@@ -43,8 +43,8 @@ Use these pinned inputs for a reproducible release build:
 
 | Input | Pinned value |
 |---|---|
-| Flare source | `littlecedar/hyperflare-inference` at `a0df39ba0943e6fa75072600f3da433b0c1167f5` |
-| Recipe source | `littlecedar/hyperflare-recipes` at `d53f3e6c998312816d5c298bccc381f6695ab25e` |
+| Flare source | `littlecedar/hyperflare-inference` at `86350e0a6512264e0c3e0961b4b098e8745c9f3f` (`main`) |
+| Recipe source | `littlecedar/hyperflare-recipes` at `692e16b3cd7df7b1fb4e07e59be807bc2aab3340` (`feature/glp-steering-deepseek`) |
 | Model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522` |
 | GLP repository | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` at `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2` |
 | GLP file | `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` |
@@ -140,7 +140,7 @@ SPARKRUN_HOME="$REPO_ROOT/.local/sparkrun-home"
 
 HOSTS='<rank0>,<rank1>,<rank2>,<rank3>'
 RENDEZVOUS_IP='<rank0-reachable-ipv4>'
-RECIPES_SHA='d53f3e6c998312816d5c298bccc381f6695ab25e'
+RECIPES_SHA='692e16b3cd7df7b1fb4e07e59be807bc2aab3340'
 HF_REPO='littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless'
 HF_HOME='/mnt/beegfs/huggingface'
 SERVE_IMAGE='littlecedar-flare:dsv41-weightless-a0df39ba'
@@ -148,11 +148,13 @@ PREPARE_IMAGE='littlecedar-flare-prepare:dsv41-weightless-a0df39ba'
 SMOKE_RECIPE="$DS4_DIR/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
 ```
 
-The image-build script defaults `--recipes-ref` to the moving `main` branch, so
-always pass a full, immutable `hyperflare-recipes` commit for release builds.
-The pinned commit above contains the GLP loader and DeepSeek decoder integration
-expected by the preparation image. For a reviewed update, use the new commit SHA
-and rerun the full export and qualification sequence.
+The image-build scripts default `--recipes-ref` to the pinned
+`feature/glp-steering-deepseek` commit `692e16b3cd7df7b1fb4e07e59be807bc2aab3340`
+and `--flare-ref` to the pinned `main` commit
+`86350e0a6512264e0c3e0961b4b098e8745c9f3f`. The pinned recipe commit contains
+the GLP loader and DeepSeek decoder integration expected by the preparation
+image. For a reviewed update, pass the new full commit SHA and rerun the full
+export and qualification sequence.
 
 The scripts' default image tags,
 `littlecedar-flare:dsv41-weightless-a0df39ba` and
