@@ -47,7 +47,7 @@ one warm boot per side.
 - Receipts: `head:~/benchmarks/aneda-boot-1214-20261216/` (rank logs, models,
   health) and `head:~/benchmarks/aneda-1214-vs-1017-20261216/` (ladder YAML/JSON/CSV
   and boot logs).
-- SGLang reference serve (`recipes/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`):
+- SGLang reference serve (`attic/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`, since retired to attic):
   image `ghcr.io/littlecedar/littlecedar-sglang:dsv41-weightless-8639160-scheduler-fix`, TP=4, 1,048,576
   context, `/health` 200, both stock and `Weightless` names served, GLP layers
   1..30 active with per-request alpha armed, vector sha256 `8361f1d1…`; receipts

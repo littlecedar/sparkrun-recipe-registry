@@ -12,3 +12,11 @@ Frozen ranked list `retire-949b4908.json` (`tools/retire-select.py --json --now 
 · newest evidence · verdict · model GB · family — and the model's disposition.
 
 - `recipes/ds4/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang.yaml` — #7 · 53.7 · 2026-12-01 · verdict failed · 0.0 GB in the listing (`hf cache ls` prints `1.0T`, which the tool's size parser cannot read; measured on disk: 510.3 GB, two revisions) · DeepSeek-V4.1-Flash. The FP4-KV TP=4 1M-context probe with the symbol-retarget and overlay launcher mods. Model `deepseek-ai/DeepSeek-V4.1-Flash-1017` **retained**: shared with eight shipped ds4 recipes (aneda, picom, knapcio, weightless) and cited across `tests/` and `tools/`.
+
+## Ranked retirement for the flare arm (2026-12-17)
+
+Ranked list `tools/retire-select.py --json --now 2026-12-17T04:33:37Z --base cc434650`
+(base `cc43465015de8cc2d491c6e5c6af85b9e94c2317`), retired as the paired conservation
+retirement for the flare weightless arm added in PR #606.
+
+- `recipes/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml` — #3 overall and #1 in `ds4` · 46.6 · 2026-12-16 · verdict none · 0.0 GB · DeepSeek-V4.1-Flash. The 1214 SGLang weightless arm (GLP-L40 per-request alpha, knapcio-sglang image). Model `deepseek-ai/DeepSeek-V4.1-Flash-1214` **retained**: cited by the flare weightless arm (`recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`) and `recipes/ds4/comparison-1017-1214.md`.

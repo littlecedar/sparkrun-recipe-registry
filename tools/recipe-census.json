@@ -11,15 +11,15 @@
    },
    "decision": {
     "attic": 8,
-    "shipped": 4
+    "shipped": 5
    },
    "ds4": {
-    "attic": 25,
+    "attic": 26,
     "shipped": 11
    },
    "explore": {
-    "attic": 34,
-    "shipped": 25
+    "attic": 35,
+    "shipped": 24
    },
    "glm": {
     "attic": 4,
@@ -34,7 +34,7 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 5,
+    "attic": 8,
     "shipped": 3
    },
    "ling": {
@@ -58,7 +58,7 @@
     "shipped": 2
    },
    "qwen4": {
-    "attic": 34,
+    "attic": 37,
     "shipped": 10
    },
    "rag": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 140,
+   "attic": 148,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 120,
-  "recipes": 261
+  "families": 125,
+  "recipes": 269
  },
  "families": [
   {
@@ -242,7 +242,7 @@
    ]
   },
   {
-   "attic": 18,
+   "attic": 19,
    "family": "deepseek-v4.1-flash",
    "quants": [
     "bfloat16",
@@ -547,9 +547,10 @@
    ]
   },
   {
-   "attic": 3,
+   "attic": 4,
    "family": "inkling-2-mini",
    "quants": [
+    "mlx",
     "nvfp4",
     "nvfp4+mxfp8"
    ],
@@ -577,6 +578,36 @@
    "shipped_path": "",
    "sizes": [
     "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-8q-rco-gptq",
+   "quants": [
+    "q8_0"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-lexisuite-aio-image",
+   "quants": [
+    "usb-image"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active (bundled Q8_0 GGUF)"
    ]
   },
   {
@@ -838,6 +869,21 @@
    "shipped_path": "",
    "sizes": [
     "75.1B total / 3.44B active"
+   ]
+  },
+  {
+   "attic": 0,
+   "family": "kreflux-reward",
+   "quants": [
+    "bf16"
+   ],
+   "runtimes": [
+    "vllm"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/decision/kreflux-reward-9b-decision-vllm.yaml",
+   "sizes": [
+    "9B"
    ]
   },
   {
@@ -1618,7 +1664,7 @@
    ]
   },
   {
-   "attic": 1,
+   "attic": 2,
    "family": "qwen4",
    "quants": [
     "bf16",
@@ -1665,6 +1711,36 @@
    ]
   },
   {
+   "attic": 1,
+   "family": "qwen4-ninfer-all",
+   "quants": [
+    "ninfer"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "35B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "qwen4-nvidia-iq4-nl-basalt",
+   "quants": [
+    "nvfp4"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "35B"
+   ]
+  },
+  {
    "attic": 0,
    "family": "ripple-preview",
    "quants": [
@@ -1681,7 +1757,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "sage-a1.5",
    "quants": [
     "fp8"
@@ -1689,8 +1765,8 @@
    "runtimes": [
     "sglang"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "35.95B"
    ]
@@ -2269,6 +2345,32 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:glm53-flash@sha256:819ec9c063412e5730d1b0e82046ba540d1bf991f3c4f661a849aae8a0c52374",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "kreflux-reward",
+   "kv_dtype": "",
+   "lane": "decision",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Kreflux-AI/Kreflux-Reward-9B",
+   "model_dtype": "bf16",
+   "model_params": "9B",
+   "model_revision": "7ef8e86f640721b499a3c8311caa0b9047b98c8d",
+   "path": "recipes/decision/kreflux-reward-9b-decision-vllm.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "Kreflux-AI/Kreflux-Reward-9B",
+   "status": "shipped",
+   "tags": [
+    "decision",
+    "reward",
+    "classifier"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "ghcr.io/littlecedar/littlecedar-llamacpp:decision2-3c64a58-cu135@sha256:495eac68096d8004f76bdfb1dadf446d9f2a01eff76505ab6e2a7488bdeceedc",
    "draft_model": "",
    "eval_only": false,
@@ -2453,35 +2555,6 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-sglang:dsv41-weightless-8639160-scheduler-fix@sha256:381b969b31a72f4f788aa6b5d349118e5c52e9682e836a12f012d30651a11e46",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "deepseek-v4.1-flash",
-   "kv_dtype": "fp8",
-   "lane": "ds4",
-   "license": "unstated",
-   "max_nodes": 4,
-   "min_nodes": 4,
-   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-   "model_dtype": "mxfp4",
-   "model_params": "552B",
-   "model_revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
-   "path": "recipes/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml",
-   "quant": "mxfp4",
-   "runtime": "sglang",
-   "served": "",
-   "status": "shipped",
-   "tags": [
-    "official",
-    "fast",
-    "large_context",
-    "vision",
-    "tools",
-    "uncensored"
-   ]
-  },
-  {
-   "base_model": "",
    "container": "ghcr.io/littlecedar/littlecedar-sglang:dsv41-canary-roce-aff52fa5@sha256:7c3cb3947005e75afd8f8c10adf9dc1db4e5f96ea54c6411e960a4eeee073c5c",
    "draft_model": "",
    "eval_only": false,
@@ -2559,6 +2632,37 @@
     "ds4",
     "reasoning",
     "agent",
+    "large_context",
+    "vision",
+    "tools",
+    "uncensored"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "littlecedar-flare:dsv41-weightless-a0df39ba",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash",
+   "kv_dtype": "fp8",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+   "model_dtype": "mxfp4",
+   "model_params": "552B",
+   "model_revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+   "path": "recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml",
+   "quant": "mxfp4",
+   "runtime": "vllm",
+   "served": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+   "status": "shipped",
+   "tags": [
+    "ds4",
+    "reasoning",
+    "agent",
+    "fast",
     "large_context",
     "vision",
     "tools",
@@ -3219,35 +3323,6 @@
     "tools",
     "large_context",
     "agent"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "sage-a1.5",
-   "kv_dtype": "fp8_e4m3",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "InternScience/Sage-A1.5-FP8",
-   "model_dtype": "fp8",
-   "model_params": "35.95B",
-   "model_revision": "f92d59b1731d67836433e503d51c2f825ef9dad4",
-   "path": "recipes/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml",
-   "quant": "fp8",
-   "runtime": "sglang",
-   "served": "InternScience/Sage-A1.5",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "vision",
-    "reasoning",
-    "agent",
-    "tools",
-    "apache-2.0"
    ]
   },
   {
@@ -5405,6 +5480,35 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-sglang:dsv41-weightless-8639160-scheduler-fix@sha256:381b969b31a72f4f788aa6b5d349118e5c52e9682e836a12f012d30651a11e46",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "deepseek-v4.1-flash",
+   "kv_dtype": "fp8",
+   "lane": "ds4",
+   "license": "unstated",
+   "max_nodes": 4,
+   "min_nodes": 4,
+   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+   "model_dtype": "mxfp4",
+   "model_params": "552B",
+   "model_revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+   "path": "attic/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml",
+   "quant": "mxfp4",
+   "runtime": "sglang",
+   "served": "",
+   "status": "attic",
+   "tags": [
+    "official",
+    "fast",
+    "large_context",
+    "vision",
+    "tools",
+    "uncensored"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "littlecedar/dgx-spark-dsv41:exl3a",
    "draft_model": "",
    "eval_only": false,
@@ -6829,6 +6933,35 @@
   },
   {
    "base_model": "",
+   "container": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "sage-a1.5",
+   "kv_dtype": "fp8_e4m3",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "InternScience/Sage-A1.5-FP8",
+   "model_dtype": "fp8",
+   "model_params": "35.95B",
+   "model_revision": "f92d59b1731d67836433e503d51c2f825ef9dad4",
+   "path": "attic/explore/zz-sage-a1.5-35b-a3b-fp8-sglang.yaml",
+   "quant": "fp8",
+   "runtime": "sglang",
+   "served": "InternScience/Sage-A1.5",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "vision",
+    "reasoning",
+    "agent",
+    "tools",
+    "apache-2.0"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:v0.5.22-cu130@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae",
    "draft_model": "",
    "eval_only": false,
@@ -7346,6 +7479,34 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "inkling-2-mini-8q-rco-gptq",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ",
+   "model_dtype": "q8_0",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "6da574969048f1e56068c0e9641a3b8275e8146e",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml",
+   "quant": "q8_0",
+   "runtime": "sglang",
+   "served": "Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gguf",
+    "q8_0",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "inkling-2-mini-3.03bpw-abliterated",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -7364,6 +7525,62 @@
    "tags": [
     "declined",
     "exl3",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-lexisuite-aio-image",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Wa1k3r/Inkling-2-Mini-LexiSuite-AIO-Image",
+   "model_dtype": "usb-image",
+   "model_params": "26.4B total / 3.4B active (bundled Q8_0 GGUF)",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-lexisuite-aio-image.yaml",
+   "quant": "usb-image",
+   "runtime": "sglang",
+   "served": "Wa1k3r/Inkling-2-Mini-LexiSuite-AIO-Image",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "do-not-boot",
+    "inkling",
+    "q8_0-gptq",
+    "lexisuite",
+    "usb-image"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Xylolabs/Inkling-2-Mini-MLX",
+   "model_dtype": "mlx",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-mlx.yaml",
+   "quant": "mlx",
+   "runtime": "sglang",
+   "served": "Xylolabs/Inkling-2-Mini-MLX",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "mlx",
     "inkling",
     "do-not-boot"
    ]
@@ -8768,8 +8985,93 @@
    "served": "Qwen/Qwen4-35B-A3B",
    "status": "attic",
    "tags": []
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen4",
+   "kv_dtype": "bf16",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "jnjn/Qwen4-35B-NVFP4-Spark",
+   "model_dtype": "nvfp4",
+   "model_params": "35B",
+   "model_revision": "6a9474ca2e8069ee19e01ae71fc84c7e797736e4",
+   "path": "attic/qwen4/zz-declined-jnjn-qwen4-35b-nvfp4-spark.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "jnjn/Qwen4-35B-NVFP4-Spark",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
+    "mxfp8",
+    "qwen4",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen4-nvidia-iq4-nl-basalt",
+   "kv_dtype": "",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt",
+   "model_dtype": "nvfp4",
+   "model_params": "35B",
+   "model_revision": "",
+   "path": "attic/qwen4/zz-declined-ryuchen-qwen4-35b-a3b-nvfp4-iq4_nl-basalt.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "basalt",
+    "stralith",
+    "nvfp4",
+    "qwen4",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen4-ninfer-all",
+   "kv_dtype": "",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all",
+   "model_dtype": "ninfer",
+   "model_params": "35B",
+   "model_revision": "",
+   "path": "attic/qwen4/zz-declined-wavecut-qwen4-35b-a3b-nvfp4-ninfer-all.yaml",
+   "quant": "ninfer",
+   "runtime": "sglang",
+   "served": "WaveCut/Qwen4-35B-A3B-NVFP4-NInfer-all",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "ninfer",
+    "nvfp4",
+    "qwen4",
+    "do-not-boot"
+   ]
   }
  ],
- "source_commit": "55b2ad81383296645a421eba505e4532b778a756",
+ "source_commit": "22971bb70deac2961babfcdc9a0fd5f92db67fb8",
  "version": 1
 }
