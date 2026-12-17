@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 from pathlib import Path
+import shlex
 import time
 import traceback
 from typing import Any, Callable, Mapping
@@ -167,6 +168,21 @@ class PerfStageResult:
     exec_status: str = ""
 
 
+def _serves_pooling_scorer(command: str) -> bool:
+    """True when the recipe's serve line selects the pooling runner."""
+    try:
+        tokens = shlex.split(command or "")
+    except ValueError:
+        tokens = (command or "").split()
+    for idx, token in enumerate(tokens):
+        lowered = token.lower()
+        if lowered == "--runner=pooling":
+            return True
+        if lowered == "--runner" and idx + 1 < len(tokens) and tokens[idx + 1].lower() == "pooling":
+            return True
+    return False
+
+
 def _default_benchmark_runner(
     item: Item,
     ctx: ReadyContext,
@@ -181,6 +197,27 @@ def _default_benchmark_runner(
         res = run_pooling_ladder(ctx.endpoint, mode=mode)
         return res.to_dict(), {}
     if lane_kind == "decision":
+        meta = ctx.bundle.recipe_meta
+        if _serves_pooling_scorer(meta.command):
+            # A scalar reward scorer boots vLLM as a pooling server: it serves
+            # /v1/score ({model, text_1, text_2}) and refuses /v1/systemone.
+            res = run_pooling_ladder(
+                ctx.endpoint,
+                mode="score",
+                model_id=meta.served_model_name or meta.model,
+            )
+            payload = res.to_dict()
+            cells: list[dict[str, Any]] = []
+            for cell in payload.get("cells", []):
+                adapted = dict(cell)
+                succeeded = int(adapted.get("succeeded", 0) or 0)
+                wall_s = float(adapted.get("wall_s", 0.0) or 0.0)
+                # units_per_sec counts succeeded * batch_size; request rate is
+                # succeeded / wall_s, matching the decision receipt contract.
+                adapted["req_per_sec"] = succeeded / wall_s if wall_s > 0.0 else 0.0
+                cells.append(adapted)
+            payload["cells"] = cells
+            return payload, {}
         # The lane's arms answer /v1/systemone in one prefill pass; a chat probe
         # is refused (HTTP 501) and measures nothing. The runner reports the
         # first request's status and body when the surface does not answer.

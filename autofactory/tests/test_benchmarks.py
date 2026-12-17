@@ -11,8 +11,10 @@ import shlex
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from typing import Any
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -31,7 +33,7 @@ from autofactory.benchmarks.eval_runner import (
 )
 from autofactory.benchmarks.media import run_media_smoke, verify_artifact_bytes
 from autofactory.benchmarks.pooling import run_pooling_ladder
-from autofactory.benchmarks.receipts import _valid_chat_quality, evaluate_measured
+from autofactory.benchmarks.receipts import _valid_chat_quality, _valid_decision, evaluate_measured
 from autofactory.benchmarks.throughput import (
     GB10_MEMORY_BANDWIDTH_GB_S,
     LLAMA_BENCHY_CORPUS_PREFLIGHT,
@@ -49,6 +51,7 @@ from autofactory.benchmarks.throughput import (
 )
 from autofactory.config import NodeConfig
 from autofactory.executor import ReadyContext, RecipeMeta, StagedBundle
+from autofactory.pipeline.perf import _default_benchmark_runner
 from autofactory.ssh import SSHResult
 from tests.support import FakeSSHTransport, MockOpenAIServer, MockOpenAIState, make_test_fleet_config
 
@@ -1281,6 +1284,99 @@ class PoolingDecisionMediaTests(unittest.TestCase):
                 requests_per_rung=4,
             )
             self.assertTrue(score_ok.ok)
+
+    def _decision_ctx(
+        self, endpoint: str, *, command: str, served: str = "Kreflux-AI/Kreflux-Reward-9B"
+    ) -> ReadyContext:
+        fleet = make_test_fleet_config()
+        bundle = StagedBundle(
+            run_id="run-decision-1",
+            remote_stage_dir="/home/op/.local/share/autofactory-stage/run-decision-1",
+            remote_recipe_path="/home/op/.local/share/autofactory-stage/run-decision-1/recipes/decision/arm.yaml",
+            remote_profile_path="",
+            remote_outputs_dir="/home/op/.local/share/autofactory-stage/run-decision-1/outputs",
+            rewritten_shared_mods=(),
+            uses_merged_shared_mods=False,
+            recipe_meta=RecipeMeta(
+                model="Kreflux-AI/Kreflux-Reward-9B",
+                model_revision="rev1",
+                runtime="vllm",
+                port=8000,
+                served_model_name=served,
+                command=command,
+            ),
+            staged_relpaths=(),
+        )
+        return ReadyContext(
+            run_id="run-decision-1",
+            endpoint=endpoint,
+            task_id="decision-task-1",
+            bundle=bundle,
+            target_nodes=(fleet.node_by_id("node-31"),),
+            rank_containers=(),
+            local_receipt_dir=Path("/tmp"),
+        )
+
+    def test_pooling_decision_arm_routes_to_score_and_adapts_receipt(self) -> None:
+        def _responder(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/score":
+                return None
+            n = len(body.get("text_2", []))
+            return 200, {"data": [{"index": i, "score": 0.9 - i * 0.1} for i in range(n)]}
+
+        state = MockOpenAIState(model_id="Kreflux-AI/Kreflux-Reward-9B", post_responder=_responder)
+        command = (
+            "vllm serve /cache/model --served-model-name Kreflux-AI/Kreflux-Reward-9B "
+            "--runner pooling --convert classify --host 0.0.0.0 --port 8000"
+        )
+        with MockOpenAIServer(state) as srv:
+            ctx = self._decision_ctx(srv.base_url, command=command)
+            payload, quality = _default_benchmark_runner(
+                SimpleNamespace(target_lane="decision"), ctx, mock.Mock(), "decision"
+            )
+        self.assertEqual(quality, {})
+        self.assertEqual({path for path, _b in state.post_bodies}, {"/v1/score"})
+        for _path, body in state.post_bodies:
+            self.assertEqual(set(body), {"model", "text_1", "text_2"})
+            self.assertEqual(body["model"], "Kreflux-AI/Kreflux-Reward-9B")
+        self.assertEqual(payload["mode"], "score")
+        cells = payload["cells"]
+        self.assertTrue(cells)
+        for cell in cells:
+            self.assertGreater(cell["succeeded"], 0)
+            self.assertEqual(cell["failed"], 0)
+            self.assertEqual(cell["req_per_sec"], cell["succeeded"] / cell["wall_s"])
+            self.assertNotEqual(cell["req_per_sec"], cell["units_per_sec"])
+            for key in ("units_per_sec", "units", "wall_s", "requests", "concurrency", "observed_dim"):
+                self.assertIn(key, cell)
+        ok, reasons = _valid_decision(payload)
+        self.assertTrue(ok, reasons)
+        self.assertTrue(
+            evaluate_measured(
+                lane_kind="decision",
+                boot_verdict="healthy",
+                oom_verdict="clean",
+                throughput=payload,
+            ).measured
+        )
+
+    def test_systemone_decision_arm_still_uses_systemone(self) -> None:
+        def _responder(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/systemone":
+                return None
+            return 200, {
+                "answers": {qid: {"type": "noul", "value": 0.9} for qid in body["questions"]}
+            }
+
+        state = MockOpenAIState(model_id="LiquidAI/d1-2B-Q8_0", post_responder=_responder)
+        command = "vllm serve /cache/model --runner systemone --served-model-name LiquidAI/d1-2B-Q8_0"
+        with MockOpenAIServer(state) as srv:
+            ctx = self._decision_ctx(srv.base_url, command=command, served="LiquidAI/d1-2B-Q8_0")
+            payload, _quality = _default_benchmark_runner(
+                SimpleNamespace(target_lane="decision"), ctx, mock.Mock(), "decision"
+            )
+        self.assertEqual({path for path, _b in state.post_bodies}, {"/v1/systemone"})
+        self.assertTrue(payload["cells"])
 
     def test_decision_ladder_speaks_systemone_and_counts_its_answers(self) -> None:
         def _responder(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
