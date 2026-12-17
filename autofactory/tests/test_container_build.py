@@ -201,6 +201,17 @@ class BuildCommandTests(unittest.TestCase):
         self.assertEqual(spec.base, f"{GHCR_HOST}/littlecedar/{PACKAGE}")
         self.assertEqual(spec.ref, f"{GHCR_HOST}/littlecedar/{PACKAGE}:{TAG}")
 
+    def test_spec_normalizes_full_image_ref_package(self) -> None:
+        spec = BuildSpec.from_requirement(
+            _requirement(package="ghcr.io/littlecedar/littlecedar-llamacpp")
+        )
+        self.assertEqual(spec.package, "littlecedar-llamacpp")
+        self.assertEqual(spec.base, f"{GHCR_HOST}/littlecedar/littlecedar-llamacpp")
+        for bad in ("not a package!", "ghcr.io/littlecedar/nested/pkg"):
+            with self.assertRaises(ContainerBuildError) as raised:
+                BuildSpec.from_requirement(_requirement(package=bad))
+            self.assertIn("invalid container package name", str(raised.exception))
+
     def test_unexecutable_requirement_names_the_missing_keys(self) -> None:
         with self.assertRaises(ContainerBuildError) as raised:
             BuildSpec.from_requirement({"kind": "build", "summary": "build it"})
