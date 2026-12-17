@@ -276,6 +276,24 @@ tombstone at [`attic/inkling/zz-declined-hemma-inkling-2-mini-v0.5.yaml`](../../
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding 38f0faf6a012 — `johnlockejrr/Inkling-2-Mini-GGUF` (declined 2026-12-17)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `johnlockejrr/Inkling-2-Mini-GGUF`. It is **not
+adopted**; it is a tag false positive:
+
+| item | evidence |
+|---|---|
+| runtime / format | a third-party GGUF pack whose siblings are `Inkling-2-Mini-UD-Q4_K_XL.gguf` (main), `dspark-Inkling-2-Mini-Q8_0.gguf` and `mmproj-F16.gguf`, with a `gguf` tag and the llama.cpp/Loom conversion path. It is a Q4_K_XL GGUF, not an NVFP4 SGLang weight pack; the `nvfp4`/`modelopt` tags are inherited from the base model, and it cannot load under the lane's SGLang arm. |
+| base revision / drafter pairing | it is a derivative of `thinkingmachines/Inkling-2-Mini`, not the lane's boot-verified pin `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`; adopting it would break the `incoai/Inkling-2-Mini-DFlash2` drafter pairing (`4f9088ea66c21f2b99ed657d1941c306b03e84d2`) and orphan the 2026-12-13 boot and measurement receipt (`rcpt-0adcfab4e41f`). |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed snapshot sha `6426df8aee9418e291d1251748eff93c505ccf36` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-inkling-2-mini-gguf.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-gguf.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -317,6 +335,7 @@ harnesses, prompts and sampling.
 - [`zz-declined-inkling-2-mini-mlx.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-mlx.yaml) — declined update tombstone for the Apple MLX build, not a runnable arm.
 - [`zz-declined-inkling-2-mini-lexisuite-aio-image.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-lexisuite-aio-image.yaml) — declined update tombstone for the LexiSuite USB OS image, not a model checkpoint and not a runnable arm.
 - [`zz-declined-hemma-inkling-2-mini-v0.6.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.6.yaml) — declined update tombstone for the hemma RL checkpoint, not a runnable arm.
+- [`zz-declined-inkling-2-mini-gguf.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-gguf.yaml) — declined update tombstone for the third-party Q4_K_XL GGUF pack, not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small

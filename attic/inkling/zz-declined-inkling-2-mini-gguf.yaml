@@ -1,0 +1,69 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 38f0faf6a012 for
+# johnlockejrr/Inkling-2-Mini-GGUF (HF sha
+# 6426df8aee9418e291d1251748eff93c505ccf36). See recipes/inkling/README.md
+# (Declined updates): the finding is a D-check tag false positive. The repo is
+# a third-party GGUF pack whose siblings are Inkling-2-Mini-UD-Q4_K_XL.gguf
+# (main), dspark-Inkling-2-Mini-Q8_0.gguf and mmproj-F16.gguf, built via the
+# llama.cpp/Loom conversion path; the `nvfp4`/`modelopt` tags are inherited
+# metadata, not an NVFP4 SGLang weight pack. The lane arm is an SGLang
+# NVFP4+MXFP8 target with FA4 and incoai/Inkling-2-Mini-DFlash2 drafting on
+# GB10 CUDA, so swapping in a GGUF Q4_K_XL cannot load under SGLang and would
+# break the drafter pairing and discard the 2026-12-13 boot receipt.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: johnlockejrr/Inkling-2-Mini-GGUF
+model_revision: 6426df8aee9418e291d1251748eff93c505ccf36
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 38f0faf6a012:
+  johnlockejrr/Inkling-2-Mini-GGUF. A third-party GGUF pack
+  (Inkling-2-Mini-UD-Q4_K_XL.gguf main, dspark-Inkling-2-Mini-Q8_0.gguf,
+  mmproj-F16.gguf) built via the llama.cpp/Loom conversion path, not a newer
+  NVFP4 SGLang weight pack; the `nvfp4`/`modelopt` tags are inherited from the
+  base model. The lane arm serves NVFP4+MXFP8 on GB10 CUDA with SGLang FA4 and
+  incoai/Inkling-2-Mini-DFlash2 drafting, so adopting this GGUF cannot load
+  under SGLang and would break the DFlash2 drafter pairing and discard the
+  2026-12-13 boot and measurement receipt. Apache-2.0, recorded and not a
+  blocker. Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/johnlockejrr/Inkling-2-Mini-GGUF
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: q4_k_xl
+  kv_dtype: bf16
+  tags: declined, gguf, q4_k_xl, inkling, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: johnlockejrr/Inkling-2-Mini-GGUF
+  # Tokenizer comes from the base (non-GGUF) checkpoint; SGLang needs it for GGUF.
+  tokenizer_path: thinkingmachines/Inkling-2-Mini
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --tokenizer-path {tokenizer_path}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}
