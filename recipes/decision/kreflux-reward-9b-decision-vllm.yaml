@@ -10,7 +10,7 @@ description: >-
   Kreflux-AI/Kreflux-Reward-9B — a 9B scalar reward model
   (Qwen3_5ForSequenceClassification) served by native vLLM as a pooling
   scorer. Produces scalar scores, not chat completions; the pooling runner
-  is selected explicitly with --runner pooling and --convert reward.
+  is selected explicitly with --runner pooling and --convert classify.
   Sized to colocate with the shipped embed + rerank pair on one GB10.
 metadata:
   model_url: https://huggingface.co/Kreflux-AI/Kreflux-Reward-9B
@@ -44,7 +44,7 @@ command: >
   --served-model-name Kreflux-AI/Kreflux-Reward-9B
   --revision=7ef8e86f640721b499a3c8311caa0b9047b98c8d
   --runner pooling
-  --convert reward
+  --convert classify
   --host {host}
   --port {port}
   --tensor-parallel-size {tensor_parallel}
