@@ -227,7 +227,13 @@ def _png_pixels(data: bytes) -> tuple[int, int, set[tuple[int, int, int]], int]:
     return width, height, colors, dark
 
 
-def _ready_ctx(endpoint: str, local_dir: Path, *, runtime: str = "vllm") -> ReadyContext:
+def _ready_ctx(
+    endpoint: str,
+    local_dir: Path,
+    *,
+    runtime: str = "vllm",
+    command: str = "",
+) -> ReadyContext:
     fleet = make_test_fleet_config()
     bundle = StagedBundle(
         run_id="run-media-1",
@@ -237,7 +243,13 @@ def _ready_ctx(endpoint: str, local_dir: Path, *, runtime: str = "vllm") -> Read
         remote_outputs_dir="/home/op/.local/share/autofactory-stage/run-media-1/outputs",
         rewritten_shared_mods=(),
         uses_merged_shared_mods=False,
-        recipe_meta=RecipeMeta(model="org/media-arm", model_revision="rev1", runtime=runtime, port=8000),
+        recipe_meta=RecipeMeta(
+            model="org/media-arm",
+            model_revision="rev1",
+            runtime=runtime,
+            port=8000,
+            command=command,
+        ),
         staged_relpaths=(),
     )
     return ReadyContext(
@@ -617,6 +629,36 @@ class MediaTaskRunnerTests(unittest.TestCase):
             res = self._smoke(plan, Path(td))
         self.assertTrue(res.ok, res.detail)
         self.assertEqual(plan.surface, "ocr_chat")
+
+    def test_pooling_backed_decision_arm_routes_to_score_ladder(self) -> None:
+        decision_item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="pooled decision arm",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            target_lane="decision",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _ready_ctx(
+                self.stub.base_url,
+                Path(td),
+                runtime="vllm",
+                command="vllm serve org/media-arm --runner pooling --convert classify",
+            )
+            with mock.patch(
+                "autofactory.pipeline.perf.run_pooling_ladder",
+                return_value=mock.Mock(to_dict=lambda: {"ok": True, "mode": "score"}),
+            ) as pooling, mock.patch(
+                "autofactory.pipeline.perf.run_decision_ladder",
+                side_effect=AssertionError("decision ladder used for a pooling-backed arm"),
+            ):
+                payload, _ = _default_benchmark_runner(
+                    decision_item, ctx, mock.Mock(), "decision"
+                )
+        self.assertEqual(payload["mode"], "score")
+        pooling.assert_called_once_with(
+            self.stub.base_url, mode="score", model_id="org/media-arm"
+        )
 
     def test_non_media_lanes_unchanged(self) -> None:
         embed_item = self.db.create_item(
