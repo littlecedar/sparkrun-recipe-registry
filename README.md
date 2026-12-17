@@ -183,6 +183,7 @@ Prefill-only scorers, not chat models: the ladder columns are **req/s**, and a `
 | clef-flash-decision-sglang  | 🤏🚮    |    70.3% |      4.9 |        — |        — |         — | 19.1GB |  82% |   /v1/systemone |  1 | [Model][Cloudflare/clef-flash]         |
 | sol-2b-decision2-gguf-llamacpp | 🤏🚮  |    55.0% |     5.2 |      5.4 |      5.4 |       5.4 |  2.0GB |    — |   /v1/systemone |  1 | [Model][vllm-sr/Decision-2.0-Sol-2B-GGUF] |
 | timestral-209m-forecast-cpu | 🤏🖥    |        — |        — |        — |        — |         — | 0.84GB |    — |   POST /forecast |  1 | [Model][mistralai/Timestral-209M]      |
+| kreflux-reward-9b-decision-vllm | 🚮 | — | — | — | — | — | 9B bf16 | — | score | 1 | [Model](https://huggingface.co/Kreflux-AI/Kreflux-Reward-9B) |
 
 * _Mem% is what the launch served at: SGLang `mem_fraction_static=0.82`._
 * _jev-27b has no measured cells: the 27B has no receipt yet._
