@@ -294,6 +294,26 @@ tombstone at [`attic/inkling/zz-declined-inkling-2-mini-gguf.yaml`](../../attic/
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `3ef84ef3cb66` — `HadrianLabs/Inkling-2-Mini-Hadrian-Aether` (declined 2026-12-17)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for
+`HadrianLabs/Inkling-2-Mini-Hadrian-Aether` (observed repo sha
+`35aa566d2cb2e096b100d0bfeca3256494da0736`, 2026-12-17). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| format / engine | the repo ships custom `.aether` (AETHERMF v2) packs (`Hadrian-Inkling-2-Mini-NVFP4.aether`, 17,681,192,731 B, sha256 `2516d3cad3196b51e0cf1b112c1093c1fefc626b5e04b2836c525432e74a200e`) for the separate Hadrian Aether engine (MIT, built with `-DAETHER_MODELS="qwen4exp;deepseek41;inkling2"`), not safetensors loadable by this lane's pinned `lmsysorg/sglang:inkling-2-mini` image. The card says it will not run in llama.cpp/SGLang and requires Blackwell sm_120/sm_121. |
+| quantization | not a byte-equivalent requantisation: L0-L19 stay release-native NVFP4 while the L20-L23 BF16 coda is re-quantised with 3-pass Hessian-weighted NVFP4 (activation-weighted MSE changed), with the DFlash2 drafter and vision tower embedded inside one pack. |
+| base revision / drafter pairing | `base_model` is pinned only by tag, carrying no upstream `thinkingmachines/Inkling-2-Mini` revision matching the lane's pin `c9d028302cd0f035fdf8e7e91f089a4ce94d2195`; adopting it would replace the vendor NVFP4+MXFP8 target, invalidate the `incoai/Inkling-2-Mini-DFlash2` drafter pairing (`4f9088ea66c21f2b99ed657d1941c306b03e84d2`), and orphan the 2026-12-13 boot and measurement receipt (`rcpt-04d307726cb6`). |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed repo sha `35aa566d2cb2e096b100d0bfeca3256494da0736` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-inkling-2-mini-hadrian-aether.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-hadrian-aether.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -336,6 +356,7 @@ harnesses, prompts and sampling.
 - [`zz-declined-inkling-2-mini-lexisuite-aio-image.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-lexisuite-aio-image.yaml) — declined update tombstone for the LexiSuite USB OS image, not a model checkpoint and not a runnable arm.
 - [`zz-declined-hemma-inkling-2-mini-v0.6.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.6.yaml) — declined update tombstone for the hemma RL checkpoint, not a runnable arm.
 - [`zz-declined-inkling-2-mini-gguf.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-gguf.yaml) — declined update tombstone for the third-party Q4_K_XL GGUF pack, not a runnable arm.
+- [`zz-declined-inkling-2-mini-hadrian-aether.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-hadrian-aether.yaml) — declined update tombstone for the Hadrian Aether `.aether` pack, not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small

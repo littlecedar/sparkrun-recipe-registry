@@ -1,0 +1,65 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 3ef84ef3cb66 for
+# HadrianLabs/Inkling-2-Mini-Hadrian-Aether (observed repo sha
+# 35aa566d2cb2e096b100d0bfeca3256494da0736, 2026-12-17). See
+# recipes/inkling/README.md (Declined updates): the repo is not an
+# SGLang-loadable NVFP4 refresh of the lane's target but custom `.aether`
+# (AETHERMF v2) packs for the separate Hadrian Aether engine
+# (Hadrian-Inkling-2-Mini-NVFP4.aether 17,681,192,731 B, sha256
+# 2516d3cad3196b51e0cf1b112c1093c1fefc626b5e04b2836c525432e74a200e),
+# requiring Blackwell sm_120/sm_121 and not runnable in llama.cpp or SGLang.
+# It is also not a byte-equivalent requantisation: L0-L19 stay release-native
+# NVFP4 while the L20-L23 BF16 coda is re-quantised with 3-pass
+# Hessian-weighted NVFP4 (activation-weighted MSE changed), and the DFlash2
+# drafter and vision tower are embedded inside one pack. Its base_model is
+# pinned only by tag, carrying no upstream thinkingmachines/Inkling-2-Mini
+# revision matching c9d028302cd0f035fdf8e7e91f089a4ce94d2195. Adopting it
+# would replace the vendor NVFP4+MXFP8 target, invalidate the
+# incoai/Inkling-2-Mini-DFlash2 drafter pairing
+# (4f9088ea66c21f2b99ed657d1941c306b03e84d2), and orphan the 2026-12-13
+# boot and measurement receipt (rcpt-04d307726cb6). The finding carries no
+# resolved 40-character model_revision, so none is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: HadrianLabs/Inkling-2-Mini-Hadrian-Aether
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 3ef84ef3cb66:
+  HadrianLabs/Inkling-2-Mini-Hadrian-Aether. Custom `.aether` (AETHERMF v2)
+  packs for the separate Hadrian Aether engine (MIT, built with
+  -DAETHER_MODELS="qwen4exp;deepseek41;inkling2"), requiring Blackwell
+  sm_120/sm_121 and not loadable by this lane's pinned SGLang image. It is not
+  a byte-equivalent requantisation: the L20-L23 BF16 coda is re-quantised with
+  3-pass Hessian-weighted NVFP4 (activation-weighted MSE changed), the DFlash2
+  drafter and vision tower are embedded inside one pack, and the base_model is
+  pinned only by tag with no upstream revision matching
+  thinkingmachines/Inkling-2-Mini@c9d02830. Adopting it would replace the
+  vendor NVFP4+MXFP8 target, invalidate the incoai/Inkling-2-Mini-DFlash2
+  drafter pairing, and orphan the 2026-12-13 receipt (rcpt-04d307726cb6).
+  License Apache-2.0 recorded. Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/HadrianLabs/Inkling-2-Mini-Hadrian-Aether
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: nvfp4
+  kv_dtype: bf16
+  tags: declined, nvfp4, inkling, aether, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: HadrianLabs/Inkling-2-Mini-Hadrian-Aether
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
