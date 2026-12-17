@@ -19,7 +19,7 @@
    },
    "explore": {
     "attic": 37,
-    "shipped": 24
+    "shipped": 25
    },
    "glm": {
     "attic": 4,
@@ -42,8 +42,8 @@
     "shipped": 2
    },
    "liquidai": {
-    "attic": 0,
-    "shipped": 8
+    "attic": 1,
+    "shipped": 7
    },
    "media": {
     "attic": 1,
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 152,
+   "attic": 153,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 129,
-  "recipes": 273
+  "families": 130,
+  "recipes": 274
  },
  "families": [
   {
@@ -1037,7 +1037,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "lfm3-omarchy-lora-k-m-omk-k-m",
    "quants": [
     "q4_k_m"
@@ -1045,8 +1045,8 @@
    "runtimes": [
     "llama-cpp"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/liquidai/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "1.7B"
    ]
@@ -1124,6 +1124,21 @@
    "shipped_path": "recipes/ling/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml",
    "sizes": [
     "560B total / 25B active"
+   ]
+  },
+  {
+   "attic": 0,
+   "family": "loyal-6gb-loyal-6gb",
+   "quants": [
+    "int3"
+   ],
+   "runtimes": [
+    "llama-cpp"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/explore/loyal-6gb-ternary-llamacpp.yaml",
+   "sizes": [
+    "26.9B"
    ]
   },
   {
@@ -2887,6 +2902,34 @@
    ]
   },
   {
+   "base_model": "https://huggingface.co/Qwen/Qwen3.8-27B",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-1f1e6cb-20261217",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "loyal-6gb-loyal-6gb",
+   "kv_dtype": "fp16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "LoyalAI/loyal-6gb:loyal-6gb",
+   "model_dtype": "int3",
+   "model_params": "26.9B",
+   "model_revision": "0508997ee518ecf7372cddf59200c83a694ab27f",
+   "path": "recipes/explore/loyal-6gb-ternary-llamacpp.yaml",
+   "quant": "int3",
+   "runtime": "llama-cpp",
+   "served": "LoyalAI/loyal-6gb",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "assistant",
+    "reasoning",
+    "tools",
+    "ternary"
+   ]
+  },
+  {
    "base_model": "",
    "container": "scitrera/dgx-spark-llama-cpp:b10549-cu131@sha256:ad14055470c2bd5c2b4c088dc5727d950da00f62408f438f4f3833c704af0dca",
    "draft_model": "",
@@ -3936,32 +3979,6 @@
     "official",
     "smol",
     "license"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "lfm3-omarchy-lora-k-m-omk-k-m",
-   "kv_dtype": "fp16",
-   "lane": "liquidai",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK:Q4_K_M",
-   "model_dtype": "q4_k_m",
-   "model_params": "1.7B",
-   "model_revision": "081e348961b8e3b8e018d70fff101da909835477",
-   "path": "recipes/liquidai/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml",
-   "quant": "q4_k_m",
-   "runtime": "llama-cpp",
-   "served": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "smol",
-    "smoke"
    ]
   },
   {
@@ -7807,6 +7824,32 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lfm3-omarchy-lora-k-m-omk-k-m",
+   "kv_dtype": "fp16",
+   "lane": "liquidai",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK:Q4_K_M",
+   "model_dtype": "q4_k_m",
+   "model_params": "1.7B",
+   "model_revision": "081e348961b8e3b8e018d70fff101da909835477",
+   "path": "attic/liquidai/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml",
+   "quant": "q4_k_m",
+   "runtime": "llama-cpp",
+   "served": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "smol",
+    "smoke"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:v0.5.22-cu130@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae",
    "draft_model": "",
    "eval_only": false,
@@ -9244,6 +9287,6 @@
    ]
   }
  ],
- "source_commit": "6c9c3f25cb3f82dca80125d190d99b91a90cf458",
+ "source_commit": "96b361e7dbbe1dcae4d8edf2f0248dc8ca109a7e",
  "version": 1
 }
