@@ -35,6 +35,12 @@
       "class": "quant",
       "reason": "llama.cpp GGUF quant for AMD Strix Halo gfx1151 with PaoAI private engine; incompatible with the SGLang/NVIDIA GB10 vendor NVFP4 DFlash2 arm thinkingmachines/Inkling-2-Mini@c9d02830, so not a valid model replacement",
       "since": "2026-12-16"
+    },
+    {
+      "ref": "^ThinkOff/MiniCPM5-15B-A2\\.5B-NVFP4-experts$",
+      "class": "quant",
+      "reason": "False positive for the BF16 vLLM QC arm and the existing NVFP4 sibling: ThinkOff/MiniCPM5-15B-A2.5B-NVFP4-experts @ 957bde59a6bcebacba1c597597d8c6dffd5dc9d1 is a partial conversion of layers 1-27 experts to ModelOpt NVFP4 with dense weights left in BF16 (10.5 GB), built for the TensorFold/LocalFrontier on-device engine and explicitly untested in Transformers, vLLM and SGLang; it cannot replace the BF16 openbmb/MiniCPM5-15B-A2.5B arm, and the lane already has a compressed-tensors NVFP4 arm (Xylolabs/MiniCPM5-15B-A2.5B-NVFP4)",
+      "since": "2026-12-17"
     }
   ],
   "lint_baseline": {
