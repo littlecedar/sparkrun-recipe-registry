@@ -744,7 +744,8 @@ findings and expose run-now and escalate.
 #### Recipe-updates census (`pipeline/updates.py`, `tools/recipe-updates.py`)
 
 The daily `recipe-updates` scheduled task (86400 s, 3600 s timeout, due at startup) fetches
-the open issue labelled `pin-drift` via `gh`, stages its body at
+the open issue labelled `pin-drift` via `gh` (the workflow creates or updates that single issue on
+every non-apply run, including a clean exit 0 report), stages its body at
 `<state_dir>/updates/<run_id>/pin-drift-issue.md`, and runs `tools/recipe-updates.py` from the
 daemon's own tracked tree into `<state_dir>/updates/<run_id>/` (`report.json`, `report.md`,
 `agent-context.json`). Checks A–C and G's upstream signals come from the issue's sweep tables

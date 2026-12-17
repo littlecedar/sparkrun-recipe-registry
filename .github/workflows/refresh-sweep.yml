@@ -6,10 +6,11 @@
 #      (grep it with `grep '^pin-drift:'`);
 #   2. the artifact `refresh-sweep` (sweep.md + sweep.json, 90 days), fetched with
 #      `gh run download <run-id> --name refresh-sweep`;
-#   3. the single open issue labelled `pin-drift`, updated in place — only when the repository has
-#      Issues enabled. **This repository does not today** (`has_issues: false`), so the step checks
-#      `hasIssuesEnabled`, prints `SKIPPED: repository issues are disabled` and stops. Exit 2 (could
-#      not run) is not paged either; it adds the `sweep-broken` label when the tracker is on.
+#   3. the single open issue labelled `pin-drift`, created or updated in place on every non-apply
+#      run (exit 0 clean, 1 drift, 2 could not run) — only when the repository has Issues enabled.
+#      If the tracker is disabled the step checks `hasIssuesEnabled`, prints
+#      `SKIPPED: repository issues are disabled` and stops. Exit 2 (could not run) is not paged
+#      either; it adds the `sweep-broken` label when the tracker is on.
 # `exit_code_on_drift: true` on a manual dispatch re-arms the hard failure.
 #
 # tools/refresh-sweep.py exit-code contract: 0 = clean, 1 = drift found, 2 = could not run
@@ -85,8 +86,8 @@ jobs:
           code="${{ steps.sweep.outputs.code }}"
           [ -n "$code" ] || code="${{ steps.sweep_apply.outputs.code }}"
           case "$code" in
-            0) verdict="clean" ;;
-            1) verdict="drift reported (the pin-drift issue opens only when the tracker is enabled)" ;;
+            0) verdict="clean (the pin-drift issue gets the clean report when the tracker is enabled)" ;;
+            1) verdict="drift reported (the pin-drift issue is updated in place when the tracker is enabled)" ;;
             2) verdict="the sweep could not run (labelled sweep-broken when the tracker is enabled)" ;;
             *) verdict="the sweep produced no exit code" ;;
           esac
@@ -135,17 +136,18 @@ jobs:
           done
 
       - name: Open or update the pin-drift issue
-        if: env.APPLY != 'true' && steps.sweep.outputs.code != '0'
+        if: env.APPLY != 'true'
         run: |
           set -e
           code="${{ steps.sweep.outputs.code }}"
           case "$code" in
+            0) title="Pin refresh sweep clean" ;;
             1) title="Pin drift found by refresh-sweep" ;;
             2) title="Refresh sweep could not run" ;;
             *) echo "unexpected exit code $code"; exit 1 ;;
           esac
-          # This repository ships with Issues disabled, and `gh issue create` then fails the job even
-          # though the sweep itself succeeded. The run summary is the fallback signal; never red.
+          # Issues may be disabled on a fork; `gh issue create` then fails the job even though the
+          # sweep itself succeeded. The run summary is the fallback signal; never red.
           if [ "$(gh repo view "$GITHUB_REPOSITORY" --json hasIssuesEnabled --jq .hasIssuesEnabled)" != "true" ]; then
             echo "SKIPPED: repository issues are disabled — the report is in this run's summary (enable the tracker with: gh api -X PATCH repos/$GITHUB_REPOSITORY -f has_issues=true)"
             exit 0

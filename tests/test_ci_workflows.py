@@ -27,6 +27,33 @@ REPORT_SCRIPT = REPO_ROOT / ".github" / "scripts" / "llamacpp-engine-report.py"
 MARKER_SCRIPT = REPO_ROOT / ".github" / "scripts" / "sweep-marker.py"
 CHANGES_SCRIPT = REPO_ROOT / ".github" / "scripts" / "llamacpp-changes.py"
 
+FAKE_GH = """#!/usr/bin/env python3
+import os, pathlib, shutil, sys
+args = sys.argv[1:]
+state = pathlib.Path(os.environ["FAKE_GH_STATE"])
+with (state / "log").open("a") as fh:
+    fh.write(" ".join(args) + "\\n")
+if args[:2] == ["repo", "view"]:
+    print("true")
+elif args[:2] == ["issue", "list"]:
+    number = state / "number"
+    if number.exists():
+        print(number.read_text().strip())
+elif args[:2] == ["issue", "edit"]:
+    if "--title" in args:
+        (state / "title").write_text(args[args.index("--title") + 1])
+    if "--body-file" in args:
+        shutil.copy(pathlib.Path(args[args.index("--body-file") + 1]),
+                    state / "body.md")
+elif args[:2] == ["issue", "create"]:
+    (state / "number").write_text("1\\n")
+    if "--title" in args:
+        (state / "title").write_text(args[args.index("--title") + 1])
+    if "--body-file" in args:
+        shutil.copy(pathlib.Path(args[args.index("--body-file") + 1]),
+                    state / "body.md")
+"""
+
 # Cluster/DGX identifiers that must never reach a workflow: the registry ships to third parties.
 IDENTIFIERS = (r"littlecedar\.net", r"\bspark-head\b", r"\b10\.0\.4\.\d", r"\bwopr\b", r"\bWOPR_")
 
@@ -792,7 +819,70 @@ class RefreshSweep(unittest.TestCase):
         self.assertIn("pin-drift", self.text)
         self.assertIn("Pin drift found by refresh-sweep", self.text)
         self.assertIn("Refresh sweep could not run", self.text)
+        self.assertIn("Pin refresh sweep clean", self.text)
         self.assertIn("gh issue edit", self.text, "must update the open issue, not add one a day")
+
+    def _run_issue_step(self, code, existing):
+        body = run_body(self.text, "Open or update the pin-drift issue").replace(
+            "${{ steps.sweep.outputs.code }}", str(code))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            state.mkdir()
+            if existing is not None:
+                (state / "number").write_text(f"{existing}\n")
+            (root / "sweep.md").write_text(
+                "# Pin refresh sweep — 2026-12-16T17:17:47Z\n\nclean report\n")
+            gh = root / "gh"
+            gh.write_text(FAKE_GH)
+            gh.chmod(0o755)
+            env = dict(
+                os.environ,
+                PATH=f"{root}:{os.environ.get('PATH', '')}",
+                FAKE_GH_STATE=str(state),
+                GITHUB_REPOSITORY="littlecedar/sparkrun-recipe-registry",
+                GITHUB_SERVER_URL="https://github.com",
+                GITHUB_RUN_ID="49857063814",
+            )
+            out = subprocess.run(
+                ["bash", "-e", "-c", body], cwd=root, env=env,
+                capture_output=True, text=True,
+            )
+            self.assertEqual(out.returncode, 0, out.stderr)
+            return (
+                (state / "log").read_text().splitlines(),
+                (state / "title").read_text(),
+                (state / "body.md").read_text(),
+            )
+
+    def test_the_issue_body_tracks_clean_drift_and_broken_runs(self):
+        for code, expected_title, existing, creates in (
+            (0, "Pin refresh sweep clean", None, True),
+            (0, "Pin refresh sweep clean", 7, False),
+            (1, "Pin drift found by refresh-sweep", 7, False),
+            (2, "Refresh sweep could not run", 7, False),
+        ):
+            with self.subTest(code=code, existing=existing):
+                log, title, body = self._run_issue_step(code, existing)
+                self.assertEqual(title, expected_title)
+                self.assertTrue(body.startswith(
+                    f"Sweep exit code: `{code}` (0 clean, 1 drift, 2 could not run)\n"))
+                self.assertIn(
+                    "Run: https://github.com/littlecedar/sparkrun-recipe-registry/"
+                    "actions/runs/49857063814", body)
+                self.assertIn("clean report", body)
+                self.assertEqual(
+                    any(line.startswith("issue create") for line in log), creates)
+                if existing is not None:
+                    self.assertTrue(any(
+                        line.startswith(f"issue edit {existing} --title")
+                        for line in log), log)
+                if code == 2:
+                    self.assertTrue(any(line.endswith("--add-label sweep-broken")
+                                        for line in log), log)
+                else:
+                    self.assertTrue(any(line.endswith("--remove-label sweep-broken")
+                                        for line in log), log)
 
     def test_the_issue_path_skips_when_issues_are_disabled(self):
         # Measured: this repository has has_issues=false, and an unconditional `gh issue create`

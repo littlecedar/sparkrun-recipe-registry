@@ -514,6 +514,34 @@ No drift class present.
         for check in ("A", "B", "C"):
             self.assertEqual(report["coverage"][check]["state"], "ran")
 
+    def test_a_clean_report_issue_parses_to_no_findings(self):
+        text = """\
+Sweep exit code: `0` (0 clean, 1 drift, 2 could not run)
+
+# Pin refresh sweep — 2026-12-16T17:17:47Z
+
+121 recipes, 131 model pins, 121 container pins, 41 build inputs; **0 drift row(s)**, 0 accepted hold(s), 1 report-only row(s), exit 0.
+
+No drift class present.
+
+## Report-only (no re-pin proposal, no gate)
+
+| class | arm | field | pinned | observed | reason |
+|---|---|---|---|---|---|
+| `model-stale-docs` | `recipes/cybersec/nex-n2.5-mini-uncensored-nvfp4-sglang.yaml` | `model` | `a882e5378e2dbde18ab6a17c4e9082ee476550fa` | `58518dfda388427c48f8f5732abfe38c97aa108e` | only non-weight files changed since the pin: README.md |
+
+## llama.cpp
+
+| need | upstream supports | evidence |
+|---|---|---|
+| `graph_mtp` | **yes** | found |
+"""
+        code, report = self._run_issue(text, ["--only", "A,B,C"])
+        self.assertEqual((code, report["findings"], report["suppressed"]), (0, [], []))
+        self.assertEqual(report["sweep_totals"]["report_only"], 1)
+        for check in ("A", "B", "C"):
+            self.assertEqual(report["coverage"][check]["state"], "ran")
+
     def test_malformed_issue_bodies_fail_closed(self):
         text = ISSUE_FIXTURE.read_text()
         lines = text.splitlines()

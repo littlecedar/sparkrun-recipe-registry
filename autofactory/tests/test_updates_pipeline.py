@@ -36,6 +36,12 @@ from autofactory.scheduled import (
 OBSERVED = "sha256:" + "c" * 64
 PIN = "b" * 40
 PIN_DRIFT_BODY = "Sweep exit code: `1` (0 clean, 1 drift, 2 could not run)\n"
+CLEAN_PIN_DRIFT_BODY = (
+    "Sweep exit code: `0` (0 clean, 1 drift, 2 could not run)\n\n"
+    "# Pin refresh sweep — 2026-12-16T17:17:47Z\n\n"
+    "121 recipes, 131 model pins, 121 container pins, 41 build inputs; "
+    "**0 drift row(s)**, 0 accepted hold(s), 0 report-only row(s), exit 0.\n"
+)
 
 
 def finding(key="k1", path="recipes/x/arm.yaml", kind="pin", severity="normal",
@@ -310,6 +316,23 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(seen["body"], PIN_DRIFT_BODY)
         self.assertEqual(seen["path"], self.state / "updates" / "r4" /
                          "pin-drift-issue.md")
+
+    def test_a_clean_pin_drift_issue_is_staged_and_passed_to_the_tool(self):
+        seen = {}
+
+        def runner(argv):
+            index = argv.index("--pin-drift-issue")
+            path = Path(argv[index + 1])
+            seen["body"] = path.read_text(encoding="utf-8")
+            return 0, {"findings": [], "totals": {}}
+
+        result = run_updates_sweep(
+            self.db, self.FakeOmp(), repo_dir=self.root, state_dir=self.state,
+            run_id="r4c", pin_drift_issue=CLEAN_PIN_DRIFT_BODY, tool_runner=runner,
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual((result.findings, result.landed), (0, 0))
+        self.assertEqual(seen["body"], CLEAN_PIN_DRIFT_BODY)
 
     def test_a_missing_pin_drift_issue_fails_without_an_agent_turn(self):
         omp = self.FakeOmp()

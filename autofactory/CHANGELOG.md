@@ -13,7 +13,8 @@ named in `AGENTS.md`; PATCH releases do not.
   (staged as `pin-drift-issue.md`) for checks A–C and G's upstream signals instead of
   re-running every registry probe; a missing, malformed or exit-2 issue fails the task
   with `pin_drift_issue` before any agent turn, while `--pin-drift-issue` stays optional
-  for standalone use.
+  for standalone use. The sweep workflow also creates or updates that single issue on a
+  clean exit 0 run (title `Pin refresh sweep clean`), so the issue never keeps stale rows.
 - Re-pin cards whose target is not a recipe YAML (a mod script from the census) land at
   `support/backlog` as kept work, and legacy cards route there once with `not_a_recipe`
   instead of looping on `validation_failed`; `/api/report/daily` keeps `mission` first

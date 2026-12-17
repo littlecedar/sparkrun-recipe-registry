@@ -1135,8 +1135,9 @@ explanation, and the next session re-derives work that is already done. Mitigati
   (2) the artifact **`refresh-sweep`** is the retained copy — `sweep.md` + `sweep.json`, retention
   **90 days** — fetched with `gh run download <run-id> --name refresh-sweep`; that file, not a
   re-run, is where a session should read the full drift table. (3) the single `pin-drift` issue,
-  **live since 2026-10-22** and updated in place; if the tracker is ever disabled the sweep prints
-  `SKIPPED: repository issues are disabled` and this leg greys out, leaving (1) and (2).
+  **live since 2026-10-22** and created or updated in place on every non-apply run (exit 0 gets
+  the clean report and title `Pin refresh sweep clean`); if the tracker is ever disabled the sweep
+  prints `SKIPPED: repository issues are disabled` and this leg greys out, leaving (1) and (2).
   `exit_code_on_drift: true` re-arms a red run if a human ever wants the page.
 - **CI never bumps a model pin, and `--apply` is container-only.** The sweep's `--apply` rewrites
   only `container:` lines whose tag resolves to a newer digest, refuses a non-empty
