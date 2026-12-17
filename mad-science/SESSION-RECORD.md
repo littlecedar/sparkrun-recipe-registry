@@ -17982,3 +17982,28 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   `sha256sum -c SHA256SUMS` reports `loyal-6gb.gguf: OK`.
 - **Current state.** Snapshot is present and checksum-valid; no recipe files were added or
   modified. Source item `item-5e13f80d7251` can resume from `pre_production`.
+
+## 2026-12-17 — StorageRefused self-repair for WeMM-Video 35B-A3B NVFP4
+
+- **Triage.** Delegated `failure_triage` gate `gate-236450063259` for the pre-production
+  storage-pool refusal on `tencent/WeMM-Video-35BA3B-NVFP4@9aa3057a8df58d48cb1910175cb0ce7f35b7afbc`:
+  admission requested 25,869,267,664 bytes and one model credit against 0 unpaired bytes. The
+  pool was healthy and under the 19,000,000,000,000-byte target, so the fix is ledger credit from
+  measured unreferenced-asset removals, not a cap edit; `storage-budget.json` was left unchanged.
+- **Recorded removals.** Two whole-repo `hf cache rm` removals on the head
+  (`/mnt/beegfs/huggingface/hub`), both retired attic arms absent from active recipes, README
+  tables, factory items, holds, and leases, carry `--models 1` and `retire:` receipts:
+  `nvidia/Qwen3.8-27B-NVFP4-QAD` recorded 19,911,933,952 bytes (`storage-d66548a4ad01`, measured
+  `df -B1` used delta before 13,652,244,037,632, after 13,632,332,103,680, receipt
+  `retire:qwen3.8-27b-nvfp4-qad-vllm@cce7730b4f1c5ea7211a767bcb63e1bfa8c8ab03`); and
+  `unsloth/Inkling-2-Mini-GGUF` recorded 17,249,599,488 bytes (`storage-22363f8f1f48`, measured
+  `df -B1` used delta before 13,632,332,103,680, after 13,615,082,504,192, receipt
+  `retire:inkling-2-mini-q4km-llamacpp@6bb7800c9e7049c88e4972556d04658d19f374a8`).
+- **Headroom.** `unpaired.bytes: 37,161,533,440` and `unpaired.models: 2` exceeded the
+  25,869,267,664-byte and one-model requirements before the retry.
+- **Current state.** Gate `gate-236450063259` was approved with the ledger evidence above and
+  source item `item-9a375689d86b` was requeued at `pre_production`. Its admission row
+  `storage-302dc21cca0a` recorded 25,869,267,664 bytes and one model, pairing both free rows to it
+  and closing `storage:admit:tencent/WeMM-Video-35BA3B-NVFP4`. `./autofactory/bin/autofactory
+  storage status --json` reports `unpaired.bytes: 0`, `unpaired.models: 0`, `pool_status: ok`,
+  `sentinel: null`, and `over_cap_finding: null`.
