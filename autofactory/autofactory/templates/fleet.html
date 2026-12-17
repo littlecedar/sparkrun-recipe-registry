@@ -130,6 +130,19 @@
       {% endif %}
       <button type="submit">{% if lease.permanent %}Unfence{% else %}Release{% endif %}</button>
     </form>
+    {% if not lease.permanent %}
+    <details class="lease-axe">
+      <summary>{% if lease.launch_meta %}Axe lease (stop boot + release){% else %}Axe lease{% endif %}</summary>
+      <form method="post" action="{% url 'board_lease_kill' lease.id %}" onsubmit="return confirm('{% if lease.launch_meta %}Stop the recorded boot and release this lease?{% else %}Release this lease?{% endif %}');">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <label for="lease-axe-reason-{{ lease.id }}">Reason (required)</label>
+        <input id="lease-axe-reason-{{ lease.id }}" name="reason" maxlength="500" required placeholder="Why this lease is being axed" />
+        <button type="submit">{% if lease.launch_meta %}Axe (stop boot + release){% else %}Axe (release){% endif %}</button>
+        <p class="meta">{% if lease.launch_meta %}Stops the recorded sparkrun boot and releases the lease only when the stop is verified; otherwise the lease stays held for orphan-lease repair.{% else %}Releases this manual lease; no boot is recorded.{% endif %}</p>
+      </form>
+    </details>
+    {% endif %}
     {% if lease.permanent and not lease.recipe %}
     <details class="fence-edit">
       <summary>Edit recorded workload name, checks and commands</summary>

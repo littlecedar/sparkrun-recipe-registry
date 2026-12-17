@@ -819,6 +819,17 @@ Key invariants and traps:
   at three failures the error says decide manually and the card stays where it is. The orphan sweep
   skips Discovery runs because a review runs while its card stays queued, and the claim TTL frees
   the card. Manual only: nothing schedules a review, and editing a card never re-runs one.
+- Operator Axe (`POST /api/items/<id>/kill`, reason required) retires any live card
+  without deleting rows or receipts and records `item.axe`; a discovery holding card goes
+  through `intake.decline` instead (recording `discovery_refusals` with
+  `operator_declined`, `discovery.operator_declined`, and `item.intake_retired`) so a
+  later sweep refuses it as `previously_refused`. An active lease tied to the item or its
+  runs is stopped with `watch.repairs.stop_run_boot`; the lease releases only when the
+  stop verifies clean, else it stays for orphan-lease repair and the kill returns a
+  warning. `POST /api/leases/<id>/kill` applies the same verified stop-boot rule to
+  leases with `launch_meta`, uses the existing release for manual leases, and refuses
+  fences (use unfence). The board's Work DAG, item detail, Discovery page, and fleet
+  lease cards carry the Axe forms.
 - `source` is set at creation (`discovery`/`operator`/`maintenance`) and changed only by
   `reassess_item`, which may correct it and records an `item.reassessed` event.
 - Reaching `done` stamps `shipped_at` and moves the card to the Shipped page (7-day retention;

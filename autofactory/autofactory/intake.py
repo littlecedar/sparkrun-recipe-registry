@@ -460,7 +460,15 @@ def _route_to_support(
     return True
 
 
-def _retire(db: "FactoryDB", item: Item, *, reason: str, detail: str) -> bool:
+def _retire(
+    db: "FactoryDB",
+    item: Item,
+    *,
+    reason: str,
+    detail: str,
+    actor: str = INTAKE_ACTOR,
+    strict: bool = False,
+) -> bool:
     """Close a card no pass can promote, with the reason on the card and in an event."""
     intake = _intake_entry(item)
     now = utc_now_iso()
@@ -472,7 +480,7 @@ def _retire(db: "FactoryDB", item: Item, *, reason: str, detail: str) -> bool:
             "reason": reason,
             "detail": detail,
             "at": now,
-            "actor": INTAKE_ACTOR,
+            "actor": actor,
             "target_stage": "",
             "history": history[-HISTORY_DEPTH:],
         }
@@ -486,20 +494,74 @@ def _retire(db: "FactoryDB", item: Item, *, reason: str, detail: str) -> bool:
             to_status=ItemStatus.RETIRED,
             expected_version=item.version,
             updates={"spec": spec},
-            actor=INTAKE_ACTOR,
+            actor=actor,
             reason=detail[:200],
             allow_pending_gates=True,
         )
     except Exception:  # noqa: BLE001 - a gate or CAS race retires on a later pass
+        if strict:
+            raise
         return False
     db.append_event(
         "item",
         item.id,
         RETIREMENT_EVENT,
-        actor=INTAKE_ACTOR,
+        actor=actor,
         payload={"reason": reason, "detail": detail, "stage": item.stage.value},
     )
     return True
+
+
+def decline(
+    db: "FactoryDB", item: Item, *, reason: str, actor: str = "operator"
+) -> Item:
+    """Operator decline: retire a discovery hold card and stop sweeps re-offering it.
+
+    The refusal row is written before the retire so an identical candidate is
+    hard-refused by ``screen_candidate`` even if a later write loses a race.
+    """
+    clean = str(reason or "").strip()
+    if not clean:
+        raise ValueError("a reason is required to decline a discovery card")
+    if len(clean) > 500:
+        raise ValueError("the decline reason must be at most 500 characters")
+    if item.stage not in HOLDING_STAGES:
+        raise ValueError(
+            f"item {item.id!r} is in {item.stage.value}; only a discovery holding card can be declined"
+        )
+    key = subject_key(item) or item.id
+    db.record_discovery_refusal(
+        key,
+        kind=item.kind.value,
+        title=item.title,
+        model_repo=item.model_repo,
+        reason="operator_declined",
+        detail=clean,
+        item_id=item.id,
+    )
+    if not _retire(
+        db,
+        item,
+        reason="operator_declined",
+        detail=clean,
+        actor=actor,
+        strict=True,
+    ):
+        raise ValueError(f"item {item.id!r} could not be retired")
+    db.append_event(
+        "discovery",
+        item.id,
+        "discovery.operator_declined",
+        actor=actor,
+        payload={
+            "key": key,
+            "reason": "operator_declined",
+            "detail": clean,
+            "title": item.title,
+            "model_repo": item.model_repo,
+        },
+    )
+    return db.get_item(item.id) or item
 
 
 def _promote(db: "FactoryDB", item: Item, target_track: Track, target_stage: Stage) -> bool:

@@ -253,9 +253,9 @@ for (const group of [...byClass("graph-node-source"), ...byClass("graph-node-dra
   assert.equal(walk(group).filter((element) => classList(element).includes("graph-action")).length, 0);
 }
 
-assert.deepEqual(actionNames("disc-a"), ["inspect", "promote"]);
-assert.deepEqual(actionNames("support-research"), ["inspect", "advance", "retry", "park", "cancel"]);
-assert.deepEqual(actionNames("op-blocked"), ["inspect", "retry", "park", "cancel"]);
+assert.deepEqual(actionNames("disc-a"), ["inspect", "promote", "kill"]);
+assert.deepEqual(actionNames("support-research"), ["inspect", "advance", "retry", "park", "cancel", "kill"]);
+assert.deepEqual(actionNames("op-blocked"), ["inspect", "retry", "park", "cancel", "kill"]);
 assert.equal(cardOf("support-research").getAttribute("tabindex"), "0");
 assert.match(cardOf("support-research").getAttribute("aria-label"), /Card title for support research/);
 

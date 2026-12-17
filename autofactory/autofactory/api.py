@@ -19,8 +19,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, failure_classes, gates, gc, repin, repin_ingest, resolver, roles, spend, storage
+from autofactory import __version__, budgets, dag, daily, discovery_sources, escalation, estimates, failure_classes, gates, gc, intake, repin, repin_ingest, resolver, roles, spend, storage
 from autofactory import fenceworkload
+from autofactory.watch.repairs import run_lease, stop_run_boot
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.gaps import fence_removal_needs_confirmation, recipe_ref
@@ -830,6 +831,122 @@ class FactoryAPI:
         )
         row["removal_needs_confirmation"] = fence_removal_needs_confirmation(lease, gaps)
         return row
+
+    def _retire_item(self, item: Any, *, actor: str, reason: str) -> Any:
+        """Retire one card, disarming an armed merge job before the row moves."""
+        if item.kind is ItemKind.MERGE_PR:
+            # An armed merge is GitHub-owned; retiring the job must
+            # stop that arm, best-effort, before the row goes away.
+            from autofactory.pipeline import merge as merge_stage
+
+            note = merge_stage.retire_armed_item(
+                self.db,
+                item,
+                repo_dir=self.repo_dir,
+                actor=actor,
+            )
+            if note:
+                self.db.append_event(
+                    "item",
+                    item.id,
+                    "merge.auto_disabled",
+                    actor=actor,
+                    payload={"note": note[:500]},
+                )
+            item = self.db.get_item(item.id) or item
+        return self.db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_version=item.version,
+            actor=actor,
+            reason=reason,
+            allow_pending_gates=True,
+        )
+
+    def _stop_item_boots(
+        self, item: Any, *, actor: str, why: str
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Stop recorded boots on non-fence leases tied to one item; release only when clean."""
+        leases = [
+            lease.to_dict()
+            for lease in self.db.list_leases(include_released=False)
+            if lease.purpose is not LeasePurpose.FENCE
+        ]
+        matched: dict[str, tuple[dict[str, Any], str]] = {}
+        for run in self.db.list_stage_runs(item_id=item.id):
+            lease = run_lease(leases, run.id)
+            if lease is not None:
+                matched.setdefault(str(lease["id"]), (lease, run.id))
+        for lease in leases:
+            if str(lease.get("item_id") or "") == item.id:
+                meta = (
+                    lease.get("launch_meta")
+                    if isinstance(lease.get("launch_meta"), dict)
+                    else {}
+                )
+                matched.setdefault(
+                    str(lease["id"]),
+                    (lease, str(meta.get("run_id") or item.id)),
+                )
+        teardowns: list[dict[str, Any]] = []
+        warnings: list[str] = []
+        for lease, run_id in matched.values():
+            teardown = stop_run_boot(
+                self.db,
+                lease,
+                transport=self.transport,
+                actor=actor,
+                why=why,
+                run_id=run_id,
+            )
+            if not teardown:
+                continue
+            teardowns.append(teardown)
+            if not teardown.get("clean"):
+                warnings.append(
+                    f"boot not stopped for lease {teardown.get('lease_id') or lease.get('id')}: "
+                    f"{teardown.get('detail') or 'stop could not be verified'}; "
+                    "lease left to the orphan-lease repair"
+                )
+        return teardowns, warnings
+
+    def _axe_item(self, item: Any, *, actor: str, reason: str) -> APIResponse:
+        clean = str(reason or "").strip()
+        if not clean:
+            raise ValueError("a reason is required to axe or retire an item")
+        if len(clean) > 500:
+            raise ValueError("the axe reason must be at most 500 characters")
+        if item.stage in HOLDING_STAGES:
+            updated = intake.decline(self.db, item, reason=clean, actor=actor)
+            discovery_declined = True
+        else:
+            updated = self._retire_item(item, actor=actor, reason=clean)
+            discovery_declined = False
+        teardowns, warnings = self._stop_item_boots(
+            item, actor=actor, why="operator axe"
+        )
+        warning = "; ".join(warnings)
+        payload = {
+            "target_type": "item",
+            "target_id": item.id,
+            "verb": "retire",
+            "reason": clean,
+            "teardown": teardowns,
+            "warning": warning,
+            "discovery_declined": discovery_declined,
+        }
+        self.db.append_event("item", item.id, "item.axe", actor=actor, payload=payload)
+        return APIResponse(
+            200,
+            {
+                "item": updated.to_dict(),
+                "verb": "retire",
+                "discovery_declined": discovery_declined,
+                "teardown": teardowns,
+                "warning": warning,
+            },
+        )
 
     def handle(
         self,
@@ -1710,36 +1827,14 @@ class FactoryAPI:
                         allow_pending_gates=True,
                     )
                     return APIResponse(200, {"item": updated.to_dict()})
-                if action == "cancel":
-                    if item.kind is ItemKind.MERGE_PR:
-                        # An armed merge is GitHub-owned; retiring the job must
-                        # stop that arm, best-effort, before the row goes away.
-                        from autofactory.pipeline import merge as merge_stage
-
-                        note = merge_stage.retire_armed_item(
-                            self.db,
-                            item,
-                            repo_dir=self.repo_dir,
-                            actor=actor,
-                        )
-                        if note:
-                            self.db.append_event(
-                                "item",
-                                item_id,
-                                "merge.auto_disabled",
-                                actor=actor,
-                                payload={"note": note[:500]},
-                            )
-                        item = self.db.get_item(item_id) or item
-                    updated = self.db.transition_item(
-                        item_id,
-                        to_stage=Stage.RETIRED,
-                        to_status=ItemStatus.RETIRED,
-                        expected_version=item.version,
+                if action == "kill":
+                    return self._axe_item(
+                        item,
                         actor=actor,
-                        reason=reason,
-                        allow_pending_gates=True,
+                        reason=str(data.get("reason") or ""),
                     )
+                if action == "cancel":
+                    updated = self._retire_item(item, actor=actor, reason=reason)
                     return APIResponse(200, {"item": updated.to_dict()})
                 if action == "review":
                     if self._review_trigger is None:
@@ -2433,6 +2528,84 @@ class FactoryAPI:
             else:
                 lease = self.db.release_lease(lease_id, actor=actor, reason=reason)
             return APIResponse(200, {"lease": lease.to_dict()})
+
+        if (
+            len(parts) == 4
+            and parts[0] == "api"
+            and parts[1] == "leases"
+            and parts[3] == "kill"
+            and method == "POST"
+        ):
+            lease_id = parts[2]
+            clean = str(data.get("reason") or "").strip()
+            if not clean:
+                raise ValueError("a reason is required to axe a lease")
+            if len(clean) > 500:
+                raise ValueError("the axe reason must be at most 500 characters")
+            actor = str(data.get("actor") or "operator")
+            lease = self.db.get_lease(lease_id)
+            if lease is None:
+                raise NotFoundError(f"lease not found: {lease_id!r}")
+            if lease.purpose is LeasePurpose.FENCE:
+                raise LeasePolicyError(
+                    f"lease {lease_id!r} is a permanent fence; use unfence instead"
+                )
+            if lease.released_at:
+                raise ConflictError(f"lease {lease_id!r} is already released")
+            meta = lease.launch_meta if isinstance(lease.launch_meta, dict) else {}
+            teardown: dict[str, Any] = {}
+            warning = ""
+            if meta:
+                run_id = str(meta.get("run_id") or lease.id)
+                teardown = stop_run_boot(
+                    self.db,
+                    lease.to_dict(),
+                    transport=self.transport,
+                    actor=actor,
+                    why="operator axe",
+                    run_id=run_id,
+                )
+                released = bool(teardown.get("clean"))
+                if not released:
+                    warning = (
+                        f"boot not stopped for lease {lease.id}: "
+                        f"{teardown.get('detail') or 'stop could not be verified'}; "
+                        "lease left to the orphan-lease repair"
+                    )
+                updated = self.db.get_lease(lease.id) or lease
+            else:
+                if self.leases is not None:
+                    updated = self.leases.release(lease_id, actor=actor, reason=clean)
+                else:
+                    updated = self.db.release_lease(
+                        lease_id, actor=actor, reason=clean
+                    )
+                released = True
+            verb = "stop_boot_release" if meta else "release"
+            self.db.append_event(
+                "lease",
+                lease_id,
+                "lease.axe",
+                actor=actor,
+                payload={
+                    "target_type": "lease",
+                    "target_id": lease_id,
+                    "verb": verb,
+                    "reason": clean,
+                    "teardown": teardown,
+                    "released": released,
+                    "warning": warning,
+                },
+            )
+            return APIResponse(
+                200,
+                {
+                    "lease": updated.to_dict(),
+                    "released": released,
+                    "teardown": teardown,
+                    "warning": warning,
+                },
+            )
 
         if method == "POST" and path == "/api/fences":
             node_ids = [str(n) for n in data.get("node_ids", [])]

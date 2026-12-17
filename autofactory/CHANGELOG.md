@@ -9,6 +9,16 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The operator's Axe action retires a work card without deleting audit history or receipts:
+  `POST /api/items/<id>/kill` requires a reason, records `item.axe`, and routes a
+  discovery hold card through the shared decline path (`discovery_refusals` with
+  `operator_declined`, `discovery.operator_declined`, and `item.intake_retired`); other
+  cards reuse the existing retire/disarm semantics. Any recorded sparkrun boot tied to
+  the card is stopped through `stop_run_boot` and its lease released only when clean,
+  otherwise the lease stays for orphan-lease repair and the response warns. Work DAG
+  cards, item detail, discovery hold cards, and fleet leases carry Axe forms, and
+  `POST /api/leases/<id>/kill` stops a recorded boot before release or falls back to
+  the existing release path for manual leases while refusing fences.
 - The daily `recipe-updates` census consumes the nightly `refresh-sweep` pin-drift issue
   (staged as `pin-drift-issue.md`) for checks A–C and G's upstream signals instead of
   re-running every registry probe; a missing, malformed or exit-2 issue fails the task
