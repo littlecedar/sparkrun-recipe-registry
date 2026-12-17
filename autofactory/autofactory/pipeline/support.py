@@ -2770,8 +2770,17 @@ def _apply_verifying(
                         detail=_repair_supersession_detail(superseded),
                         exec_status="superseded",
                     )
+                # Checks can finish while the verifying turn runs; re-probe
+                # once at apply time so the guard judges live PR state, not
+                # the dispatch-time snapshot. A missing probe fails closed.
+                number = linked_pr_number(item)
+                live_pr_state = (
+                    pr_input_state(probe_pr_state(cfg, number))
+                    if cfg is not None and number > 0
+                    else None
+                )
                 effective, repair_reason, repair_evidence = repair_effectiveness(
-                    item, cfg, pr_state=pr_state
+                    item, cfg, pr_state=live_pr_state
                 )
             if not effective:
                 return SupportStageResult(
@@ -4148,6 +4157,24 @@ def run_support_stage(
             )
         turn += 1
         attempt_number = len(attempts) + 1
+        if (
+            attempt_number > 1
+            and item.stage is Stage.VERIFYING
+            and repair_batch_context is None
+        ):
+            # A retry can outlive the dispatch-time probe (CI finishes while
+            # the previous attempt ran). Refresh the linked PR once per retry
+            # so the input and the apply-time guard share the current state.
+            pr_number = linked_pr_number(item)
+            pr_state = (
+                pr_input_state(probe_pr_state(cfg, pr_number))
+                if pr_number > 0
+                else None
+            )
+            if pr_state is None:
+                context.pop("pr", None)
+            else:
+                context["pr"] = pr_state
         turn_context = dict(context)
         turn_context["attempt"] = attempt_number
         previous = attempts[-1] if attempts else (interruptions[-1] if interruptions else None)
