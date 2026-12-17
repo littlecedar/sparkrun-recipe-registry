@@ -17909,3 +17909,34 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
 - **Open warn.** `storage:admit:LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4` remains open from the
   earlier refusal; it closes only on a successful `storage.admit()` call, so no manual
   reservation was made for the retired source item.
+
+## 2026-12-17 — StorageRefused self-repair for Kreflux-Reward-9B
+
+- **Triage.** Delegated `failure_triage` for the pre-production storage-pool refusal on
+  `Kreflux-AI/Kreflux-Reward-9B@7ef8e86f640721b499a3c8311caa0b9047b98c8d`: admission requested
+  15,893,422,967 bytes against 0 unpaired bytes (the new model also needs one unpaired model
+  credit). `storage-budget.json` was left unchanged; the fix is ledger credit from measured
+  unreferenced-asset removals, not a cap edit.
+- **Recorded removals.** Three `free` rows carry receipt
+  `retire:item-89322fe09c4b@7ef8e86f640721b499a3c8311caa0b9047b98c8d`:
+  `oci-relay/pinned:60c24e741ffecea628c7cd8dcf2004d591b139f67dc3ad6c619f5630a7bc2cda`
+  recorded 31,614,816,256 bytes and 0 models from a `docker image rm` on the worker node
+  (`df -B1` measured delta); `local-inference-lab/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD`
+  recorded 0 bytes and 1 model (`storage-dc231c895655`) from a whole-repo `hf cache rm` on the head
+  (75.2K config-only snapshot; `df -B1` used delta was masked to 0 by concurrent head writes);
+  and `mistralai/Timestral-5M` recorded 0 bytes and 1 model (`storage-85f43710b1e4`) from a
+  whole-repo `hf cache rm` on the head. The removed image is not cited by any tracked file; the
+  `local-inference-lab` repo is cited nowhere in tracked files, factory items, or boot receipts.
+  The retired `mistralai/Timestral-5M` head cache entry was its broken 41-byte ref directory; the
+  open research item in `mad-science/TODO.md` and the done measurement note in
+  `mad-science/queue.json` were updated to drop that retired cache path and note the 5M checkpoint
+  is fetched on demand (21 MB) if the smoke cell runs.
+- **Headroom.** The 31,614,816,256 unpaired bytes exceed the 15,893,422,967-byte admission
+  request by 15,721,393,289 bytes, and the single unpaired model credit covers the second
+  requirement.
+- **Current state.** `./autofactory/bin/autofactory storage status --json` reports
+  `unpaired.bytes: 31,614,816,256`, `unpaired.models: 2`, `pool_status: ok`,
+  `over_cap_finding: null` — above the 15,893,422,967-byte requirement and the one-model
+  requirement (the uncited `local-inference-lab` row supplies the clean model credit). Source item
+  `item-89322fe09c4b` remains blocked only by deferred gate `gate-544c20cc9aa3`; its requeue at
+  pre-production follows when the verifying stage resolves that gate with `decision: approve`.
