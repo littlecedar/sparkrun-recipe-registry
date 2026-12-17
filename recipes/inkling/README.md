@@ -237,6 +237,26 @@ tombstone at [`attic/inkling/zz-declined-inkling-2-mini-lexisuite-aio-image.yaml
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `0313e74f1578` — `naiss-se/hemma-inkling-2-mini-v0.6` (declined 2026-12-16)
+
+The `D:newer-quantization` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `naiss-se/hemma-inkling-2-mini-v0.6`. It is **not
+adopted**; it is not a newer quantization of the pinned weights:
+
+| item | evidence |
+|---|---|
+| checkpoint kind | the Hugging Face card and `checkpoint_provenance.json` describe a Swedish post-trained RL intermediate checkpoint (v0.6, step 160 of 240), not a requantization of the vendor model. |
+| attention weights | its attention weights were trained/modified: 96 attention projection tensors were copied from the merged step-160 export. |
+| upstream revision | its provenance pins upstream revision `fcd43a4241eb71e9f56f5f4d4bb125438cc613d9`, which differs from the lane's boot-verified pin `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. |
+| evaluation | the card states evaluation is pending and speculative decoding and image inputs are unqualified. |
+| license | Apache-2.0 — recorded, not a blocker. |
+| drafter pairing | adopting it would replace the vendor NVFP4+MXFP8 target, invalidate the `incoai/Inkling-2-Mini-DFlash2` drafter pairing, and orphan the 2026-12-13 boot and measurement receipt (`rcpt-04d307726cb6`). |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-hemma-inkling-2-mini-v0.6.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.6.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -276,6 +296,7 @@ harnesses, prompts and sampling.
 - [`zz-declined-inkling-2-mini-8q-rco-gptq.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml) — declined update tombstone for the LexiSuite Q8_0 GGUF pack, not a runnable arm.
 - [`zz-declined-inkling-2-mini-mlx.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-mlx.yaml) — declined update tombstone for the Apple MLX build, not a runnable arm.
 - [`zz-declined-inkling-2-mini-lexisuite-aio-image.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-lexisuite-aio-image.yaml) — declined update tombstone for the LexiSuite USB OS image, not a model checkpoint and not a runnable arm.
+- [`zz-declined-hemma-inkling-2-mini-v0.6.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.6.yaml) — declined update tombstone for the hemma RL checkpoint, not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small

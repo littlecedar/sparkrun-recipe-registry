@@ -34,7 +34,7 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 8,
+    "attic": 9,
     "shipped": 3
    },
    "ling": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 148,
+   "attic": 149,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 125,
-  "recipes": 269
+  "families": 126,
+  "recipes": 270
  },
  "families": [
   {
@@ -453,6 +453,21 @@
    "shipped_path": "recipes/explore/zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml",
    "sizes": [
     "5.27B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "hemma-inkling-2-mini-v0.6",
+   "quants": [
+    "nvfp4+mxfp8"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
    ]
   },
   {
@@ -7479,6 +7494,33 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "hemma-inkling-2-mini-v0.6",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "naiss-se/hemma-inkling-2-mini-v0.6",
+   "model_dtype": "nvfp4+mxfp8",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-hemma-inkling-2-mini-v0.6.yaml",
+   "quant": "nvfp4+mxfp8",
+   "runtime": "sglang",
+   "served": "naiss-se/hemma-inkling-2-mini-v0.6",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "inkling",
+    "swedish",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "inkling-2-mini-8q-rco-gptq",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -9072,6 +9114,6 @@
    ]
   }
  ],
- "source_commit": "22971bb70deac2961babfcdc9a0fd5f92db67fb8",
+ "source_commit": "cf39352bda840c221b6efc96b28a1a829be79a34",
  "version": 1
 }
