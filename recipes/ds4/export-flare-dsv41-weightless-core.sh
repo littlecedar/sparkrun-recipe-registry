@@ -231,6 +231,24 @@ run_host_script() {
   fi
 }
 
+# Execute shell source from fd 3 while leaving stdin available for data. This
+# keeps secret payloads out of local process arguments and remote SSH commands.
+run_host_script_with_stdin() {
+  local host="${1}"; shift
+  local script
+  script="$(cat <&3)"
+  if is_local_host "${host}"; then
+    bash -c "${script}" -- "$@"
+  else
+    local target qargs=""
+    target="$(ssh_target "${host}")"
+    for arg in "$@"; do
+      qargs+=" $(printf '%q' "${arg}")"
+    done
+    "${SSH_CMD[@]}" "${target}" "bash -c $(printf '%q' "${script}") --${qargs}"
+  fi
+}
+
 # Assemble rank-0 `ignition export` arguments inside the preparation container.
 IGNITION_EXPORT_ARGS=(
   ignition export
@@ -461,11 +479,12 @@ for i in "${!HOSTS[@]}"; do
   wroot="${HOST_WORK_ROOTS[$i]}"
   actual_tok_sha="$(
     printf '%s\n%s\n' "${AGENT_TOKEN}" "${HF_TOKEN_VALUE}" | \
-    run_host_script "${host}" "${wroot}" <<'REMOTE'
+    run_host_script_with_stdin "${host}" "${wroot}" 3<<'REMOTE'
 set -euo pipefail
 wroot="$1"
-IFS= read -r token
-IFS= read -r hf_token || true
+IFS= read -r token || { echo "missing preparation token input" >&2; exit 2; }
+IFS= read -r hf_token || { echo "missing HF token input line" >&2; exit 2; }
+[[ -n "${token}" ]] || { echo "preparation token must not be empty" >&2; exit 2; }
 umask 077
 printf '%s' "${token}" > "${wroot}/private/agent.token.new.$$"
 chmod 600 "${wroot}/private/agent.token.new.$$"
@@ -550,17 +569,18 @@ PUB_FP="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["fingerprin
 log "development publisher fingerprint: ${PUB_FP}"
 
 for i in "${!HOSTS[@]}"; do
-  printf '%s' "${TRUST_BUNDLE}" | run_host_script "${HOSTS[$i]}" "${HOST_WORK_ROOTS[$i]}" <<'REMOTE'
+  printf '%s' "${TRUST_BUNDLE}" | run_host_script_with_stdin \
+    "${HOSTS[$i]}" "${HOST_WORK_ROOTS[$i]}" 3<<'REMOTE'
 set -euo pipefail
 wroot="$1"
-python3 - "${wroot}/trust" <<'PY'
+python3 -c '
 import json, pathlib, sys
 data = json.load(sys.stdin)
 trust_dir = pathlib.Path(sys.argv[1])
 trust_dir.mkdir(parents=True, exist_ok=True)
 (trust_dir / "publisher.json").write_text(data["publisher_json"], encoding="utf-8")
 (trust_dir / "trust.toml").write_text(data["trust_toml"], encoding="utf-8")
-PY
+' "${wroot}/trust"
 REMOTE
 done
 

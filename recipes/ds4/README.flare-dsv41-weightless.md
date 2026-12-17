@@ -1,0 +1,557 @@
+# DeepSeek V4.1 Flash GLP on Flare
+
+This runbook builds the arm64 serving and preparation images, exports a four-rank
+tensor-parallel (TP=4) Flare core with GLP v3 steering, signs and publishes the
+core, stages it for `sparkrun`, and describes the checks required before a
+production recipe can be released.
+
+The checked-in recipe,
+`zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`, is an unqualified
+local smoke-test recipe. Its local image tag and `FLARE_AUTH=0` setting are not
+production deployment settings. The build scripts and local tests do not
+establish qualification on four DGX Spark hosts. Do not describe the recipe as
+production-ready until the release gates in this document pass and the recipe
+is promoted from `zz-` to a stable name.
+
+Run the steered model only for explicitly authorized security testing. The
+serving proxy listens on all container interfaces and this recipe does not
+terminate TLS. Production access therefore requires API-key authentication and
+a private, access-controlled TLS endpoint in front of the serving port. Do not
+expose port `8000` directly to an untrusted network.
+
+## Architecture and fixed inputs
+
+The exported Flare core contains the model and baked GLP directions. Stock
+`flare` serves that single core, while `flare-glp-proxy` maps the model name to a
+per-request `steering_scale` value:
+
+| Request model name | `steering_scale` |
+|---|---:|
+| `deepseek-ai/DeepSeek-V4.1-Flash-1214` | `0.0` |
+| `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` | `1.0` |
+
+The core declares `steering_scale` with default `0.0` and inclusive range
+`[0.0, 4.0]`. Helios includes core parameters in prefix-cache identity, so
+requests at different scales do not share cached prefixes. The GLP vector is
+baked at export; changing its file or revision requires another export. The
+`glp-vector-stage` recipe mod also checks and stages the pinned GGUF at
+`/cache/runtime/glp/vector.gguf` on each serving node. Keep that mod and its
+recipe model entry unless a reviewed implementation replaces their integrity
+and availability checks.
+
+Use these pinned inputs for a reproducible release build:
+
+| Input | Pinned value |
+|---|---|
+| Flare source | `littlecedar/hyperflare-inference` at `a0df39ba0943e6fa75072600f3da433b0c1167f5` |
+| Recipe source | `littlecedar/hyperflare-recipes` at `d53f3e6c998312816d5c298bccc381f6695ab25e` |
+| Model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522` |
+| GLP repository | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` at `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2` |
+| GLP file | `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` |
+| GLP SHA-256 | `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633` |
+
+The GLP repository is access-gated. Each account that needs it must accept the
+repository's access terms. The export script verifies the file's SHA-256 on all
+four hosts before capture. The model checkpoint and GLP file are read from the
+shared Hugging Face cache, defaulting to `/mnt/beegfs/huggingface`.
+
+Export from the pinned Hugging Face model checkpoint. The pre-exported
+`sparkarena/DeepSeek-V4.1-Flash-1214-FLARE` artifact does not contain these GLP
+projection graphs or the `steering_scale` binding, so it cannot be reused as
+the serving core. `--reuse-weights` applies only to a compatible re-export
+after the GLP core has been prepared.
+
+The operator-facing files are [`build-flare-dsv41-weightless.sh`](build-flare-dsv41-weightless.sh),
+[`build-flare-dsv41-weightless-images.sh`](build-flare-dsv41-weightless-images.sh),
+[`export-flare-dsv41-weightless-core.sh`](export-flare-dsv41-weightless-core.sh),
+[`publish-flare-dsv41-weightless-hf.sh`](publish-flare-dsv41-weightless-hf.sh),
+and [`verify-flare-dsv41-weightless.sh`](verify-flare-dsv41-weightless.sh). The
+rank launcher and vector-integrity check are in
+[`mods/flare-glp-launcher/`](mods/flare-glp-launcher/) and
+[`mods/glp-vector-stage/`](mods/glp-vector-stage/).
+
+## Cluster and credential preflight
+
+Run the build and export scripts from rank 0, the first host in the rank list.
+Before a multi-host build, export, or serve:
+
+1. Reserve the four hosts through the cluster's scheduler or lease mechanism.
+   Do not start on hosts with a live lease or production workload, and do not
+   displace another workload to make room. On the configured control
+   workstation, use the Autofactory `fleet reserve`/`fleet release` workflow for
+   a multi-host lease. For a direct boot outside the factory, use the
+   serving-node checkout's `.local/fleet-window.lock` claim as described in the
+   [node-hygiene rules](../../AGENTS.md#node-hygiene--clean-up-after-yourself-a-rule).
+   Do not use `fleet-fence.py fence` as a temporary reservation: a fence blocks
+   placement until explicitly released.
+2. Set the hosts in rank order using their real IP addresses: rank 0 first,
+   then ranks 1–3. Do not use dot aliases. Supply rank 0's IPv4 address as
+   `--rendezvous-ip`; it must be reachable by every rank on the selected
+   fabric. Use the same host list for image distribution, export, and serving.
+3. Confirm each host is an arm64 DGX Spark with a visible GPU, Docker configured
+   for NVIDIA GPUs, and `/dev/infiniband` available. The scripts check these
+   conditions and, unless explicitly overridden, refuse to export while GPU
+   compute processes are active.
+4. Confirm rank 0 can SSH non-interactively to the other three hosts using the
+   selected account and key. Use `--ssh-user` and `--ssh-key` when the SSH
+   defaults are not sufficient.
+5. Confirm the shared Hugging Face cache is mounted at the same host path on
+   every rank and contains the pinned checkpoint and GLP snapshot. If the
+   checkpoint needs gated access and is not fully cached, provide `HF_TOKEN`
+   through the approved secret mechanism or the standard Hugging Face token
+   file. Do not put credentials in command arguments, recipe files, or this
+   repository.
+6. If publishing images, authenticate to the approved container registry before
+   the build. If publishing the core, use a Hugging Face token with write access
+   to the target repository. The publishing script accepts `HF_TOKEN` or the
+   standard Hugging Face token file.
+
+Before reserving or starting the workload, inspect live leases and fences on the
+configured control workstation. `list` reports state but does not reserve nodes:
+
+```bash
+REPO_ROOT='/path/to/sparkrun-recipe-registry'
+python3 "$REPO_ROOT/tools/fleet-fence.py" list
+```
+
+Replace the repository path with the control workstation's checkout. The
+Autofactory endpoint must be configured for this command. Confirm all four
+selected nodes are assigned to this workload and have no conflicting leases or
+fences. For a production replacement, use the existing matching recipe fence
+and its factory-managed lifecycle. A multi-node export/smoke-test lease must
+remain active until those processes are stopped and cleaned up.
+
+Do not run broad Docker cleanup such as `docker system prune` on shared Spark
+hosts. The build scripts distribute images by streaming `docker save` output
+over SSH and verify that each peer has the same image ID; they do not need a
+cluster-wide image prune.
+
+## Set the build inputs
+
+From the registry checkout, change to this directory and replace the host and
+address placeholders with the four reserved hosts and rank 0's reachable IPv4
+address:
+
+```bash
+cd /path/to/sparkrun-recipe-registry/recipes/ds4
+REPO_ROOT="$(cd ../.. && pwd)"
+DS4_DIR="$REPO_ROOT/recipes/ds4"
+SPARKRUN_HOME="$REPO_ROOT/.local/sparkrun-home"
+
+HOSTS='<rank0>,<rank1>,<rank2>,<rank3>'
+RENDEZVOUS_IP='<rank0-reachable-ipv4>'
+RECIPES_SHA='d53f3e6c998312816d5c298bccc381f6695ab25e'
+HF_REPO='littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless'
+HF_HOME='/mnt/beegfs/huggingface'
+SERVE_IMAGE='littlecedar-flare:dsv41-weightless-a0df39ba'
+PREPARE_IMAGE='littlecedar-flare-prepare:dsv41-weightless-a0df39ba'
+SMOKE_RECIPE="$DS4_DIR/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
+```
+
+The image-build script defaults `--recipes-ref` to the moving `main` branch, so
+always pass a full, immutable `hyperflare-recipes` commit for release builds.
+The pinned commit above contains the GLP loader and DeepSeek decoder integration
+expected by the preparation image. For a reviewed update, use the new commit SHA
+and rerun the full export and qualification sequence.
+
+The scripts' default image tags,
+`littlecedar-flare:dsv41-weightless-a0df39ba` and
+`littlecedar-flare-prepare:dsv41-weightless-a0df39ba`, are local Docker tags.
+They are suitable for a local cluster build and SSH distribution, but must not
+be passed to `--push-images`: Docker interprets an unqualified image name as a
+Docker Hub `library` image. For a registry release, select approved package
+names and immutable build tags for the serving and preparation images. Follow
+the registry's one-package-per-image-lineage rule; any image package published
+by this registry must be public. Never invent a package name or publish an
+internal/private GHCR package as a workaround.
+
+For example, set these to the approved package names before using
+`--push-images`:
+
+```bash
+SERVE_IMAGE='ghcr.io/littlecedar/<approved-serving-package>:dsv41-weightless-a0df39ba'
+PREPARE_IMAGE='ghcr.io/littlecedar/<approved-preparation-package>:dsv41-weightless-a0df39ba'
+```
+
+The angle-bracketed package names are placeholders, not literal values. The
+serving image is a distinct Docker build from the preparation image; confirm
+each package's lineage with the registry maintainer before the first push.
+
+## Build images and export the development core
+
+First print the complete plan without building, connecting to the hosts, or
+signing an artifact:
+
+```bash
+./build-flare-dsv41-weightless.sh \
+  --hosts "$HOSTS" \
+  --rendezvous-ip "$RENDEZVOUS_IP" \
+  --hf-home "$HF_HOME" \
+  --recipes-ref "$RECIPES_SHA" \
+  --hf-repo "$HF_REPO" \
+  --keygen \
+  --restage-signed \
+  --dry-run
+```
+
+For a local cluster smoke test, build and distribute the default local tags,
+then export and stage the development core:
+
+```bash
+./build-flare-dsv41-weightless.sh \
+  --hosts "$HOSTS" \
+  --rendezvous-ip "$RENDEZVOUS_IP" \
+  --hf-home "$HF_HOME" \
+  --recipes-ref "$RECIPES_SHA"
+```
+
+The `SERVE_IMAGE` and `PREPARE_IMAGE` variables above match those local defaults.
+Keep them set to these values for a local build; replace them with approved
+registry tags before running the registry-build command.
+
+For a registry build, add the approved image names and `--push-images`:
+
+```bash
+./build-flare-dsv41-weightless.sh \
+  --hosts "$HOSTS" \
+  --rendezvous-ip "$RENDEZVOUS_IP" \
+  --hf-home "$HF_HOME" \
+  --recipes-ref "$RECIPES_SHA" \
+  --serve-image "$SERVE_IMAGE" \
+  --prepare-image "$PREPARE_IMAGE" \
+  --push-images
+```
+
+This command builds both arm64 images, distributes them to the four hosts,
+exports the stock checkpoint with the `sparkarena` TP=4 preparation profile,
+verifies each core rank with `flare inspect`, and stages the development core
+and trust files in the model-keyed `sparkrun` runtime cache on every host. The
+export profile includes packed prefill and DSpark speculative decoding. The
+script defaults to the shared cache path and pinned checkpoint and GLP inputs
+listed above.
+
+When using the registry build, record the `sha256:` digest printed by the
+registry push or returned by the registry for the serving image. A mutable tag
+is not a production recipe pin. Verify anonymous access to the exact digest,
+not only from an authenticated fleet host. For a package named
+`<package>`, the anonymous token endpoint must return HTTP `200`:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  'https://ghcr.io/token?scope=repository:littlecedar/<package>:pull'
+```
+
+Then verify the digest with a fresh Docker configuration that has no stored
+credentials:
+
+```bash
+DOCKER_CONFIG_DIR="$(mktemp -d)"
+trap 'rm -rf "$DOCKER_CONFIG_DIR"' EXIT
+DOCKER_CONFIG="$DOCKER_CONFIG_DIR" docker manifest inspect \
+  'ghcr.io/littlecedar/<package>@sha256:<digest>' >/dev/null
+```
+
+The package must be public. See the
+[registry's artifact publication rules](../../AGENTS.md#published-artifacts-must-be-public-a-rule).
+
+The export work root defaults to `~/.cache/flare-glp-prep` on each host. It
+contains logs, private preparation files, development trust material, and
+`latest-export.env`, which the publisher uses to locate the exported core. Keep
+the work root available through signing and publication; do not copy its
+private files into a source tree or public artifact. For the pinned checkpoint,
+the core is staged under
+`~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077/flare/`,
+with `core/` and `trust/` subdirectories. The export script prints the resolved
+destination.
+
+The initial staging is a development core. It does not replace production
+signing. A new GLP vector, model revision, preparation profile, or core contract
+requires a new export. `--reuse-weights` is only for a compatible re-export
+with the same source provenance and target-weight inputs; use it only after the
+script's reuse validation accepts the artifact. Do not use `--skip-idle-gpu-check`
+or `--allow-non-arm64` for a production build.
+
+## Smoke-test the candidate recipe
+
+The `zz-` recipe is an unqualified candidate for an isolated smoke test. Review
+its YAML and both lane-local mods before launch; `sparkrun` mods are executable
+pre-launch logic. Do not use `--trust` for an unreviewed recipe. The candidate
+references the default local
+serving image tag, expects the exported core and trust files in the runtime
+cache, and stages/verifies the GLP GGUF on each host. If you built with custom
+image names, update the candidate recipe to reference the image you built before
+launching it.
+
+Render the recipe against the reserved hosts before starting containers, then
+launch it:
+
+```bash
+sparkrun run "$SMOKE_RECIPE" \
+  -H "$HOSTS" -n
+
+sparkrun run "$SMOKE_RECIPE" \
+  -H "$HOSTS"
+```
+
+The candidate YAML sets `FLARE_AUTH=0`; run it only on an isolated, access-controlled
+network and with non-sensitive prompts. Verify discovery, tokenization, chat
+completion in buffered and SSE modes, Responses API, and WebSocket Responses on
+both model names:
+
+```bash
+./verify-flare-dsv41-weightless.sh \
+  --base-url "http://<rank0-reachable-ipv4>:8000"
+```
+
+The verifier uses short benign prompts, checks the aliases at scales `0.0` and
+`1.0`, and also sends an explicit `1.5` `core_parameters.steering_scale`
+override. The verifier checks that the requests complete; it does not prove the
+effective steering value or validate model quality. It does not exercise tool
+calling, `/v1/completions`, `/v1/messages`, `/v1/messages/count_tokens`, model
+information endpoints, compressed requests, or co-batched cache isolation. Test
+those supported client paths separately with benign fixtures before release.
+The built-in verifier has no option to omit its explicit override probe, so run
+it with `FLARE_ALLOW_ALPHA_OVERRIDE="true"`. If production sets
+`FLARE_ALLOW_ALPHA_OVERRIDE="false"`, validate every route with a separate
+client suite that omits `core_parameters`; do not claim the built-in verifier
+passed for that configuration.
+
+Stop the candidate task by its task ID before restaging a different core or starting
+the production deployment. Do not use bulk stop commands on a shared cluster.
+Release the temporary multi-host lease only after all candidate ranks have
+stopped and their cleanup is complete.
+
+## Create and protect the production signing key
+
+The publisher can create an encrypted Ed25519 key interactively. Create it
+once, on the authorized release host, using a secure signing-key directory that
+does not already exist:
+
+```bash
+./publish-flare-dsv41-weightless-hf.sh \
+  --keygen-only \
+  --namespace littlecedar \
+  --prepare-image "$PREPARE_IMAGE"
+```
+
+`ignition keygen` requires a terminal and a passphrase of at least 16 bytes.
+Keep `signing-key.pem` in an approved secret store with a tested recovery
+procedure. Key generation and signing run on the host invoking the publisher;
+the script stages the signed core and trust files, not the private signing key,
+to peer ranks. Never commit or upload the private key. The generated
+`publisher.json` contains public identity material and is safe to publish. If
+the default signing directory already exists without the key, inspect it and
+select a new secure directory rather than deleting it blindly.
+Pass the same preparation image reference used for export; for a local build,
+set `PREPARE_IMAGE` to
+`littlecedar-flare-prepare:dsv41-weightless-a0df39ba` before running the example.
+
+## Sign, publish, and restage the production core
+
+After the candidate has passed its functional and numerical checks, stop the candidate
+serve and run the publisher on rank 0. Signing prompts for the key passphrase;
+upload requires Hugging Face write access. The command signs the exported core,
+verifies all four ranks offline, uploads resumably, and stages the production
+signed core and trust files on all four hosts:
+
+```bash
+./publish-flare-dsv41-weightless-hf.sh \
+  --hf-repo "$HF_REPO" \
+  --prepare-image "$PREPARE_IMAGE" \
+  --stage-hosts "$HOSTS" \
+  --force-stage
+```
+
+Review the generated model card and repository visibility before publishing.
+The publisher writes root `publisher.json` and creates a model card when one is
+not already present. Check the stated license, source checkpoint and revision,
+GLP file and digest, TP topology, and runtime parameter range against the
+artifacts and their redistribution terms. Add `--private` if the Hugging Face
+repository must remain private. Do not use `--skip-sign` for a production
+release. `--force-stage` preserves an existing staged core aside before
+installing the signed one; retain the previous signed artifact and trust files
+for rollback.
+
+If the integrated build is desired after a separate successful qualification,
+the top-level driver also accepts `--hf-repo`, `--keygen`, and
+`--restage-signed`. Do not use that one-shot path as a substitute for testing
+the candidate deployment before production signing.
+
+## Promote the recipe and deploy
+
+The build scripts do not promote the candidate YAML. A production release
+requires a reviewed recipe change in this registry:
+
+1. Replace the `zz-` candidate with the registry's stable filename and remove
+   `TRIAL PROBE` wording in `description:`. Update `description:`, the lane
+   README, and the root README recipe index to describe only behavior and
+   configurations that have passed the qualification gates below.
+2. Pin `container:` to the serving image's public immutable
+   `ghcr.io/littlecedar/<package>@sha256:<digest>` reference. Do not ship the
+   local default tag. The
+   [`build-flare-dsv41-weightless-images.sh`](build-flare-dsv41-weightless-images.sh)
+   script preloads the selected tag and verifies matching image IDs; if the
+   recipe uses a digest reference, confirm that every host resolves that digest
+   to the same image ID, or configure and test the installed `sparkrun` container
+   distribution path for the digest.
+   For the documented SSH preload path, keep
+   `distribution_config.containers.enabled: false`; enable Sparkrun image
+   distribution only after verifying that path for the public digest.
+   Preparation images are used for export and signing, not by the serving
+   recipe.
+3. Set `env.FLARE_AUTH` to `"1"`. The launcher mod creates a persistent API key
+   with file mode `0600`; deliver it to clients only through the approved
+   secret channel. Put the service behind a private TLS gateway with explicit
+   network access controls. The launcher binds the proxy to `0.0.0.0`, and
+   neither the recipe nor the proxy provides TLS termination.
+4. Decide whether callers may override `core_parameters.steering_scale`. The
+   candidate sets `env.FLARE_ALLOW_ALPHA_OVERRIDE` to `"true"`; for a fixed
+   model-name-to-scale contract, set it to `"false"` and qualify that behavior
+   with a client suite that omits explicit `core_parameters`. The built-in
+   verifier always probes an explicit override and cannot validate the
+   override-disabled configuration.
+5. Keep `model_revision:`, the pinned checkpoint, GLP distribution entry,
+   `glp-vector-stage` mod, `min_nodes: 4`, `max_nodes: 4`, switched-RoCE
+   settings, and staged-core requirements consistent. Validate the completed
+   recipe and image distribution behavior using the exact `sparkrun` version
+   deployed on the cluster.
+
+Before deployment, render and validate the promoted recipe:
+
+```bash
+STABLE_RECIPE="$DS4_DIR/<stable-recipe>.yaml"
+mkdir -p "$SPARKRUN_HOME"
+HOME="$SPARKRUN_HOME" sparkrun recipe validate "$STABLE_RECIPE"
+sparkrun run "$STABLE_RECIPE" -H "$HOSTS" -n
+```
+
+Use the repository-local `HOME` only for recipe validation. Run the four-host
+`sparkrun run` commands from the configured control host with its real `HOME`;
+do not apply `SPARKRUN_HOME` to a cluster launch because the isolated home can
+change Hugging Face cache mounts and runtime-cache ownership. Plain recipe
+validation is the registry gate; `--strict` reports existing findings and is
+not its release pass/fail criterion.
+
+The direct `sparkrun run` command is for candidate smoke tests, not the
+production claim. After the stable recipe is published in the `littlecedar`
+catalog, register its permanent production fence through Autofactory. Confirm
+the exact recipe name in the catalog first:
+
+```bash
+sparkrun recipe list --registry littlecedar --json
+```
+
+An authorized human must register the fence from a terminal connected to the
+configured control workstation. Replace the node placeholders with the exact
+fleet node IDs and `<stable-recipe>` with the published recipe name:
+
+```bash
+python3 "$REPO_ROOT/tools/fleet-fence.py" fence \
+  '<rank0-node-id>' '<rank1-node-id>' '<rank2-node-id>' '<rank3-node-id>' \
+  --recipe '@littlecedar/<stable-recipe>' \
+  --cluster WOPR \
+  --reason 'DeepSeek V4.1 Flash GLP production serve'
+```
+
+The fence is permanent until explicitly released; it is not the temporary
+export lease. Use the factory-managed lifecycle for the fenced recipe and do
+not start the production serve with an unclaimed direct `sparkrun run` command.
+The fence's recipe digest, cluster, node set, and lifecycle requirements are
+described in the [fleet rules](../../AGENTS.md#node-hygiene--clean-up-after-yourself-a-rule).
+After the factory has launched the recipe, verify through the TLS gateway using
+the API key file available to the verifier. With
+`FLARE_ALLOW_ALPHA_OVERRIDE="true"`, run:
+
+```bash
+./verify-flare-dsv41-weightless.sh \
+  --base-url 'https://<approved-private-gateway>' \
+  --api-key-file '<secure-local-api-key-file>'
+```
+
+When `FLARE_ALLOW_ALPHA_OVERRIDE="false"`, do not run the built-in verifier:
+its explicit `1.5` override probe conflicts with that policy. Run a separately
+maintained client suite that omits `core_parameters` and covers every required
+route and both model names.
+
+Confirm that unauthenticated requests are rejected at the gateway and by the
+Flare endpoint, and that authenticated requests succeed. A no-credential probe
+should return `401`:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  'https://<approved-private-gateway>/v1/models'
+```
+
+On rank 0, make the equivalent no-credential request to the loopback Helios
+endpoint, `http://127.0.0.1:18000/v1/models`; it should also return `401`.
+
+Do not put the API key in shell history, recipe environment, logs, or a tracked
+file. The API key file created by the mod is under the rank's persistent Flare
+runtime cache at `run/api-key`; use an approved secret-delivery mechanism rather
+than printing or pasting its contents.
+
+## Production qualification gates
+
+A script exit code or successful HTTP response is not a production
+qualification. Before removing the `zz-` prefix or making production claims,
+confirm and review all of the following against the exact image digests, model
+revision, GLP digest, recipe commit, and four-host topology being released:
+
+- Both arm64 images build on a DGX Spark. The serving image is retrievable by
+  anonymous pull at its published GHCR digest, and the exact same image ID is
+  present on all four serving ranks.
+- Export and join complete on four reserved DGX Spark nodes over the switched
+  ConnectX-7 fabric. The export script verifies the GLP digest on every rank
+  and runs `flare inspect --json` for ranks 0–3. The production-signed core
+  passes offline inspection against its trust files on every rank.
+- The promoted recipe passes `sparkrun recipe validate`, renders the
+  intended four hosts and image, launches all ranks, and is ready through the
+  protected endpoint.
+- With `FLARE_ALLOW_ALPHA_OVERRIDE="true"`, the built-in live verifier passes
+  on the protected endpoint for both model names, including discovery,
+  tokenization, chat non-streaming and SSE, Responses, and WebSocket Responses.
+  If overrides are disabled, use a separate client suite that sends no
+  `core_parameters` and covers those routes. Report any skipped checks; do not
+  claim that the built-in verifier covers APIs or behavior it does not call.
+- Test both names with mixed and co-batched traffic. Confirm that the
+  unsteered path matches the agreed stock-model reference, the steered path
+  applies the intended vector and scale, and prefix-cache state does not cross
+  between parameter values. Exercise the configured speculative-decoding path
+  at both `0.0` and `1.0`; record quality and acceptance results against
+  pre-agreed thresholds.
+- Exercise tool calling and each client/API surface required by the service
+  owner using harmless test tools. Set and meet explicit latency, throughput,
+  error-rate, and capacity limits before declaring operational readiness.
+- Confirm API-key rejection, TLS certificate validation, gateway access
+  controls, key custody, and the rollback path. The default launcher is not a
+  TLS gateway and the repository does not supply one.
+
+TP=4 support is the target of this runbook. Do not infer TP6, other checkpoint
+revisions, other GLP vectors, or production workload qualification from these
+instructions. No four-Spark export, multi-host serve, co-batched correctness,
+or production performance result is asserted here.
+
+## Recovery and script options
+
+Use each script's `--help` for the complete current option list. The most useful
+recovery controls are:
+
+- `--skip-images` skips image build and distribution only when the exact image
+  is already available on every host. The image build script otherwise checks
+  and distributes identical image IDs.
+- `--skip-export` skips export only when the required core was already
+  successfully exported. Check `latest-export.env` and its referenced files
+  before using the publisher.
+- `--force-stage` is for an intentional core replacement; the export and
+  publishing scripts move the existing staged core aside before replacing it.
+- `--reuse-weights` is for a compatible export with unchanged target-weight
+  inputs. It does not remove the need for export when the GLP vector or model
+  revision changes.
+
+On an interrupted export or publication, preserve the per-host work roots and
+logs, inspect the rank-specific failure, and rerun only the completed stages
+whose inputs remain identical. Do not delete work roots, trust files, or staged
+cores as a generic cleanup step. The preparation image's dependency check
+accepts only the verified `nvidia-cusparselt-cu13` 0.8.1 Linux ARM64 wheel-tag
+diagnostic; any unrelated dependency error remains fatal and must be fixed
+rather than bypassed.

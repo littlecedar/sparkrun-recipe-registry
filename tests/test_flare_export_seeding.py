@@ -1,0 +1,186 @@
+"""Behavioral checks for the Flare export credential and trust transfers."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shlex
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+EXPORT_SCRIPT = REPO_ROOT / "recipes" / "ds4" / "export-flare-dsv41-weightless-core.sh"
+SOURCE = EXPORT_SCRIPT.read_text()
+
+
+def _function_source(name: str) -> str:
+    start = SOURCE.index(f"{name}() {{")
+    end = SOURCE.index("\n}", start) + len("\n}")
+    return SOURCE[start:end]
+
+
+def _remote_source(anchor: str) -> str:
+    start = SOURCE.index(anchor) + len(anchor)
+    end = SOURCE.index("\nREMOTE", start)
+    return SOURCE[start:end]
+
+
+RUNNER = _function_source("run_host_script_with_stdin")
+SEED_SCRIPT = _remote_source(
+    "run_host_script_with_stdin \"${host}\" \"${wroot}\" 3<<'REMOTE'\n"
+)
+TRUST_SCRIPT = _remote_source(
+    "\"${HOSTS[$i]}\" \"${HOST_WORK_ROOTS[$i]}\" 3<<'REMOTE'\n"
+)
+
+
+class ExportSeeding(unittest.TestCase):
+    def _run_remote(
+        self,
+        remote_script: str,
+        data: bytes,
+        work_root: Path,
+        *,
+        transport: str = "local",
+        command_log: Path | None = None,
+    ) -> subprocess.CompletedProcess[bytes]:
+        if transport == "local":
+            is_local = 'is_local_host() { [[ "$1" == "local-rank" ]]; }\n'
+            ssh_setup = "SSH_CMD=(ssh)\n"
+            host = "local-rank"
+        else:
+            self.assertIsNotNone(command_log)
+            is_local = 'is_local_host() { return 1; }\n'
+            ssh_setup = f"SSH_CMD=({shlex.quote(str(self.fake_ssh))})\n"
+            host = "remote-rank"
+        shell = (
+            "set -euo pipefail\n"
+            + is_local
+            + 'ssh_target() { printf \'%s\' "$1"; }\n'
+            + ssh_setup
+            + RUNNER
+            + f"\ncat | run_host_script_with_stdin {shlex.quote(host)} "
+            + f"{shlex.quote(str(work_root))} 3<<'REMOTE'\n"
+            + remote_script
+            + "\nREMOTE\n"
+        )
+        env = os.environ.copy()
+        if command_log is not None:
+            env["SSH_COMMAND_LOG"] = str(command_log)
+        return subprocess.run(
+            ["bash", "-c", shell],
+            input=data,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "rank work root"
+        (self.root / "private").mkdir(parents=True)
+        self.fake_ssh = Path(self.temp.name) / "fake-ssh"
+        self.fake_ssh.write_text(
+            "#!/bin/sh\n"
+            'printf \'%s\\n\' "$2" >> "$SSH_COMMAND_LOG"\n'
+            'exec /bin/bash -c "$2"\n'
+        )
+        self.fake_ssh.chmod(0o755)
+
+    def _assert_private_files(self, expected_hf_env: bytes) -> None:
+        private = self.root / "private"
+        self.assertEqual((private / "agent.token").read_bytes(), b"agent-secret")
+        self.assertEqual(
+            (private / "config.toml").read_text(),
+            "[paths]\n"
+            'hub_cache = "/cache/huggingface/hub"\n'
+            'kernel_cache = "/work/kernels"\n'
+            'core_cache = "/work/exports"\n'
+            'cuda = "/usr/local/cuda"\n\n'
+            "[preparation]\n"
+            'checkpoint_token_file = "/work/private/agent.token"\n',
+        )
+        self.assertEqual((private / "hf.env").read_bytes(), expected_hf_env)
+        for name in ("agent.token", "config.toml", "hf.env"):
+            with self.subTest(file=name):
+                self.assertEqual(stat.S_IMODE((private / name).stat().st_mode), 0o600)
+
+    def test_seed_local_with_hf_token(self) -> None:
+        proc = self._run_remote(SEED_SCRIPT, b"agent-secret\nhf-secret\n", self.root)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        self.assertEqual(proc.stdout.decode(), hashlib.sha256(b"agent-secret").hexdigest() + "\n")
+        self._assert_private_files(b"HF_TOKEN=hf-secret\n")
+
+    def test_seed_local_without_hf_token(self) -> None:
+        proc = self._run_remote(SEED_SCRIPT, b"agent-secret\n\n", self.root)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        self._assert_private_files(b"")
+
+    def test_seed_over_ssh_keeps_secrets_out_of_remote_command(self) -> None:
+        command_log = Path(self.temp.name) / "ssh-command"
+        proc = self._run_remote(
+            SEED_SCRIPT,
+            b"agent-secret\nhf-secret\n",
+            self.root,
+            transport="ssh",
+            command_log=command_log,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        self._assert_private_files(b"HF_TOKEN=hf-secret\n")
+        remote_command = command_log.read_text()
+        self.assertNotIn("agent-secret", remote_command)
+        self.assertNotIn("hf-secret", remote_command)
+        self.assertIn(str(self.root).replace(" ", "\\ "), remote_command)
+
+    def test_truncated_credential_input_writes_nothing(self) -> None:
+        proc = self._run_remote(SEED_SCRIPT, b"agent-secret\n", self.root)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(b"missing HF token input line", proc.stderr)
+        self.assertEqual(list((self.root / "private").iterdir()), [])
+
+    def test_trust_bundle_local_and_over_ssh(self) -> None:
+        payload = (
+            b'{"publisher_json":"[{\\"namespace\\":\\"littlecedar\\"}]\\n",'
+            b'"trust_toml":"[[trusted]]\\nfingerprint = \\"abc\\"\\n",'
+            b'"fingerprint":"abc"}'
+        )
+        for transport in ("local", "ssh"):
+            with self.subTest(transport=transport):
+                trust_dir = self.root / transport / "trust"
+                trust_dir.parent.mkdir(parents=True, exist_ok=True)
+                command_log = Path(self.temp.name) / f"ssh-{transport}-command"
+                proc = self._run_remote(
+                    TRUST_SCRIPT,
+                    payload,
+                    trust_dir.parent,
+                    transport=transport,
+                    command_log=command_log if transport == "ssh" else None,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+                self.assertEqual(
+                    (trust_dir / "publisher.json").read_text(),
+                    '[{"namespace":"littlecedar"}]\n',
+                )
+                self.assertEqual(
+                    (trust_dir / "trust.toml").read_text(),
+                    '[[trusted]]\nfingerprint = "abc"\n',
+                )
+                if transport == "ssh":
+                    remote_command = command_log.read_text()
+                    self.assertNotIn("littlecedar", remote_command)
+                    self.assertIn(str(trust_dir.parent).replace(" ", "\\ "), remote_command)
+
+    def test_truncated_trust_bundle_writes_nothing(self) -> None:
+        trust_dir = self.root / "trust"
+        proc = self._run_remote(TRUST_SCRIPT, b'{"publisher_json":', self.root)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(trust_dir.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
