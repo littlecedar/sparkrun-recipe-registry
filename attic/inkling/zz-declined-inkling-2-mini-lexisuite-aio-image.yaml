@@ -1,0 +1,62 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 87cc226b2a20 for
+# Wa1k3r/Inkling-2-Mini-LexiSuite-AIO-Image (HF sha
+# 6fb5e9646bcff0629fdafd24102828ae8bd1b6d2). See recipes/inkling/README.md
+# (Declined updates): this is not a model checkpoint — config.json declares
+# kind "usb-image" and the main artifact is LexiSuite-d85535a-inkling-developer.img.xz,
+# a 19.2 GB compressed LexiSuite Developer OS image for RDNA3/RX 7900 XTX
+# with LexiEngine. The model inside is a Q8_0/RCO-GPTQ GGUF from
+# Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ, not an SGLang-loadable NVFP4+MXFP8
+# checkpoint and not paired with incoai/Inkling-2-Mini-DFlash2. The finding
+# carries no resolved 40-character model_revision, so none is pinned here, and
+# the image is under a separate LexiSuite license.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: Wa1k3r/Inkling-2-Mini-LexiSuite-AIO-Image
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 87cc226b2a20:
+  Wa1k3r/Inkling-2-Mini-LexiSuite-AIO-Image. This is a USB OS image, not a
+  model checkpoint: config.json declares kind "usb-image" and the main artifact
+  is a 19.2 GB compressed LexiSuite Developer OS image for RDNA3/RX 7900 XTX
+  with LexiEngine. The bundled model is a Q8_0/RCO-GPTQ GGUF from
+  Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ, not an SGLang-loadable NVFP4+MXFP8
+  checkpoint, and it is not paired with incoai/Inkling-2-Mini-DFlash2. Not
+  adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/Wa1k3r/Inkling-2-Mini-LexiSuite-AIO-Image
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active (bundled Q8_0 GGUF)"
+  model_dtype: usb-image
+  kv_dtype: bf16
+  tags: declined, do-not-boot, inkling, q8_0-gptq, lexisuite, usb-image
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: Wa1k3r/Inkling-2-Mini-LexiSuite-AIO-Image
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}

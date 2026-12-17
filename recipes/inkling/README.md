@@ -218,6 +218,25 @@ tombstone at [`attic/inkling/zz-declined-inkling-2-mini-mlx.yaml`](../../attic/i
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `87cc226b2a20` — `Wa1k3r/Inkling-2-Mini-LexiSuite-AIO-Image` (declined 2026-12-16)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `Wa1k3r/Inkling-2-Mini-LexiSuite-AIO-Image`
+(HF sha `6fb5e9646bcff0629fdafd24102828ae8bd1b6d2`). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| artifact | this is not a model checkpoint: `config.json` declares `kind: "usb-image"`, and the main artifact is `LexiSuite-d85535a-inkling-developer.img.xz`, a 19.2 GB compressed LexiSuite Developer OS image for RDNA3 / RX 7900 XTX with LexiEngine. |
+| bundled model | the model inside is a Q8_0/RCO-GPTQ GGUF from `Wa1k3r/Inkling-2-Mini-8Q-RCO-GPTQ`, not an SGLang-loadable NVFP4+MXFP8 checkpoint, and it is not paired with `incoai/Inkling-2-Mini-DFlash2`. |
+| revision pin | the finding carries no resolved 40-character SGLang checkpoint `model_revision`. |
+| hardware / runtime | a standalone USB OS image targeting RDNA3/Vulkan does not map to a GB10 SM121 SGLang serve in this lane. |
+| license | comes under a separate LexiSuite license, not the lane's Apache-2.0 model terms — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-inkling-2-mini-lexisuite-aio-image.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-lexisuite-aio-image.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -256,6 +275,7 @@ harnesses, prompts and sampling.
 - [`zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml) — declined update tombstone for the EXL3 pack, not a runnable arm.
 - [`zz-declined-inkling-2-mini-8q-rco-gptq.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml) — declined update tombstone for the LexiSuite Q8_0 GGUF pack, not a runnable arm.
 - [`zz-declined-inkling-2-mini-mlx.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-mlx.yaml) — declined update tombstone for the Apple MLX build, not a runnable arm.
+- [`zz-declined-inkling-2-mini-lexisuite-aio-image.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-lexisuite-aio-image.yaml) — declined update tombstone for the LexiSuite USB OS image, not a model checkpoint and not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small
