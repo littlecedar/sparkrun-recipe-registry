@@ -51,7 +51,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 | recipe | [`kreflux-reward-9b-decision-vllm.yaml`](kreflux-reward-9b-decision-vllm.yaml) — vLLM, TP=1, solo node |
 | accuracy | `—` — no receipt yet |
 | size | 9B bf16 scalar reward model (Qwen3_5ForSequenceClassification) |
-| API | pooling reward scorer (`--runner pooling --convert reward`), scalar scores, no chat endpoint → `readiness: inference: false`, port + `/health` only |
+| API | pooling reward scorer (`--runner pooling --convert classify`), scalar scores, no chat endpoint → `readiness: inference: false`, port + `/health` only |
 | TP | 1 |
 | flags | 🚮 classifier |
 | status | **NOT YET BOOT-VERIFIED** — recipe authored to replace the rejected `--task reward` flag |
