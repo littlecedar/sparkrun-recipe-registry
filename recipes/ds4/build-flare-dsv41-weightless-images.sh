@@ -15,7 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOCKER_BIN="${DOCKER_BIN:-docker}"
 
 DEFAULT_FLARE_REPO="https://github.com/littlecedar/hyperflare-inference"
-DEFAULT_FLARE_REF="b8f90944def0fda201a93f2c452fd8cfbd93eb05"
+DEFAULT_FLARE_REF="0cefabbeba32428e677eca273ecba12ae5f524b4"
 DEFAULT_RECIPES_REPO="https://github.com/littlecedar/hyperflare-recipes"
 DEFAULT_RECIPES_REF="c25f61a6d650a5b93853e4274073f77561a608ea"
 
@@ -53,7 +53,7 @@ Options:
   --flare-repo URL           Hyperflare inference Git URL
                              (default: https://github.com/littlecedar/hyperflare-inference)
   --flare-ref REF            Hyperflare inference Git SHA
-                             (default: b8f90944def0fda201a93f2c452fd8cfbd93eb05)
+                             (default: 0cefabbeba32428e677eca273ecba12ae5f524b4)
   --recipes-repo URL         Hyperflare recipes Git URL
                              (default: https://github.com/littlecedar/hyperflare-recipes)
   --recipes-ref REF          Hyperflare recipes Git SHA or branch
