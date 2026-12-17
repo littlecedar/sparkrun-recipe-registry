@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Little Cedar Group
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "flare-glp-proxy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Fail-closed HTTP/SSE/WebSocket model-alias proxy injecting Helios core_parameters for GLP steering"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+
+[dependencies]
+bytes = "1"
+clap = { version = "4.6", features = ["derive"] }
+flate2 = "1"
+brotli = "8"
+zstd = "0.13"
+futures-util = "0.3"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio", "http1", "client-legacy"] }
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
+sha2 = "0.10.9"
+tokio = { version = "1.53", default-features = false, features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal", "io-util"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
+
+# Match helios/Cargo.toml: sha2 0.10 gates ARM SHA-256 instructions behind asm.
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
+sha2 = { version = "0.10.9", features = ["asm"] }

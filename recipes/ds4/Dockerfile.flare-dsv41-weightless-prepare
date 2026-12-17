@@ -1,0 +1,172 @@
+# syntax=docker/dockerfile:1
+# ===========================================================================
+# Ignition preparation + signing image for DeepSeek-V4.1-Flash-1214 GLP v3
+# on 4x DGX Spark (GB10, SM121).
+#
+# Bundles:
+#   - /opt/flare/.venv/bin/ignition   Ignition CLI with littlecedar/hyperflare-recipes
+#                                     (GLP v3 hc_fold_pre_engram + companion o_proj)
+#   - /opt/flare/.venv/bin/python     PyTorch cu132, FlashInfer/b12x, flare-heliopause,
+#                                     huggingface-hub (for resumable HF uploads)
+#   - /usr/local/bin/flare            Stock Hyperflare binary for offline `flare inspect`
+#
+# Build on an arm64 GB10 node (build context is recipes/ds4/):
+#   From pinned git refs:
+#     docker build -f recipes/ds4/Dockerfile.flare-dsv41-weightless-prepare \
+#       --build-arg RECIPES_REF=<COMMIT_SHA> \
+#       -t littlecedar-flare-prepare:dsv41-weightless-a0df39ba recipes/ds4
+#
+#   From a local hyperflare-recipes checkout (via BuildKit named context):
+#     docker build -f recipes/ds4/Dockerfile.flare-dsv41-weightless-prepare \
+#       --build-context recipes_local=/path/to/clean/hyperflare-recipes \
+#       -t littlecedar-flare-prepare:dsv41-weightless-a0df39ba recipes/ds4
+#
+# Prefer recipes/ds4/build-flare-dsv41-weightless-images.sh, which enforces
+# arm64 builds, filters local checkouts, and distributes images to peers.
+# ===========================================================================
+
+FROM ghcr.io/astral-sh/uv:0.9.5@sha256:f459f6f73a8c4ef5d69f4e6fbbdb8af751d6fa40ec34b39a1ab469acd6e289b7 AS uv
+FROM rust:1.94.1-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2 AS rust
+
+# Placeholder stage overridden when callers pass --build-context recipes_local=DIR.
+FROM scratch AS recipes_local
+COPY Dockerfile.flare-dsv41-weightless-prepare.dockerignore /.recipes_local_placeholder
+
+FROM nvidia/cuda:13.2.0-devel-ubuntu24.04@sha256:f9492f2eea77fbc3d0c14fa8738f35946b42da72917bf5959d284ca39b4f209a
+
+ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
+ARG FLARE_REF=a0df39ba0943e6fa75072600f3da433b0c1167f5
+ARG RECIPES_REPO=https://github.com/littlecedar/hyperflare-recipes
+ARG RECIPES_REF=main
+ARG TARGETARCH
+
+LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
+      org.opencontainers.image.description="Ignition preparation and signing image for DeepSeek-V4.1-Flash GLP v3 on 4x DGX Spark (GB10)" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake curl git \
+        ibverbs-providers ibverbs-utils libibverbs-dev libssl-dev liburing-dev \
+        nasm ninja-build pkg-config protobuf-compiler python3.12-dev python3.12-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=uv /uv /usr/local/bin/uv
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+
+ENV PATH="/opt/flare/.venv/bin:/usr/local/cargo/bin:${PATH}" \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    CUDA_HOME=/usr/local/cuda \
+    UV_PROJECT_ENVIRONMENT=/opt/flare/.venv \
+    BUILD_NVEP=0 \
+    FLASHINFER_BUILD_NO_PIP=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /opt/flare
+
+# Pin asserted, not assumed: a moved core SHA fails the build rather than shipping.
+RUN git init /opt/flare \
+    && git -C /opt/flare remote add origin "${FLARE_REPO}" \
+    && git -C /opt/flare fetch --depth 1 origin "${FLARE_REF}" \
+    && git -C /opt/flare checkout --detach FETCH_HEAD \
+    && if printf '%s' "${FLARE_REF}" | grep -Eq '^[0-9a-f]{40}$'; then \
+           test "$(git -C /opt/flare rev-parse HEAD)" = "${FLARE_REF}"; \
+       fi
+
+# Populate /opt/flare/recipes from BuildKit context recipes_local when provided,
+# otherwise fetch RECIPES_REPO@RECIPES_REF (asserting exact SHA when 40-hex).
+RUN --mount=type=bind,from=recipes_local,source=.,target=/tmp/recipes_local \
+    set -eux; \
+    if [ -f /tmp/recipes_local/pyproject.toml ]; then \
+        mkdir -p /opt/flare/recipes; \
+        cp -a /tmp/recipes_local/. /opt/flare/recipes/; \
+        rm -rf /opt/flare/recipes/.git /opt/flare/recipes/.venv; \
+    else \
+        git init /opt/flare/recipes; \
+        git -C /opt/flare/recipes remote add origin "${RECIPES_REPO}"; \
+        git -C /opt/flare/recipes fetch --depth 1 origin "${RECIPES_REF}"; \
+        git -C /opt/flare/recipes checkout --detach FETCH_HEAD; \
+        if printf '%s' "${RECIPES_REF}" | grep -Eq '^[0-9a-f]{40}$'; then \
+            test "$(git -C /opt/flare/recipes rev-parse HEAD)" = "${RECIPES_REF}"; \
+        fi; \
+    fi
+
+# Fail-closed pre-sync gate: verify the recipes tree includes the GLP v3 GGUF
+# loader and hc_fold_pre_engram Triton kernel before spending time syncing deps.
+RUN set -eux; \
+    grep -Fq 'GLP_HOOK_POINT = "hc_fold_pre_engram"' /opt/flare/recipes/hyperflare_recipes/recipes/deepseek41/steering.py; \
+    grep -Fq 'def read_glp_gguf(' /opt/flare/recipes/hyperflare_recipes/recipes/deepseek41/steering.py; \
+    grep -Fq 'def steer_hc_fold(' /opt/flare/recipes/hyperflare_recipes/recipes/deepseek41/steering.py; \
+    grep -Fq 'def project_hc_mean_steering(' /opt/flare/recipes/hyperflare_recipes/components/steering.py
+
+# Bind ignition, flare-heliopause, and flashinfer-python to the selected core.
+RUN python3 - <<'PYTHON'
+from pathlib import Path
+import json
+import re
+import tomllib
+
+core = Path("/opt/flare")
+project = core / "recipes/pyproject.toml"
+sources = tomllib.loads((core / "pyproject.toml").read_text())["tool"]["uv"]["sources"]
+overrides = {
+    "ignition": {"path": str(core)},
+    "flare-heliopause": {"path": str(core / "heliopause")},
+    "flashinfer-python": sources["flashinfer-python"],
+}
+text = project.read_text()
+section = re.search(r"(?ms)^\[tool\.uv\.sources\]\n(.*?)(?=^\[|\Z)", text)
+if section is None:
+    raise RuntimeError("recipe project has no [tool.uv.sources] section")
+lines = section.group(1).splitlines()
+lines = [
+    line
+    for line in lines
+    if not any(re.match(rf"{re.escape(name)}\s*=", line) for name in overrides)
+]
+for name, source in overrides.items():
+    fields = ", ".join(f"{key} = {json.dumps(value)}" for key, value in source.items())
+    lines.append(f"{name} = {{ {fields} }}")
+project.write_text(text[:section.start(1)] + "\n".join(lines) + "\n\n" + text[section.end(1):])
+PYTHON
+
+# Sync Python preparation environment (including PyO3 flare-heliopause) and build
+# the matching `flare` binary for post-export cryptographic `flare inspect`.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,id=flare-prep-target-${TARGETARCH},target=/opt/flare/flare-cli/target \
+    uv sync --project /opt/flare/recipes --python /usr/bin/python3.12 --no-dev \
+    && uv pip check --python /opt/flare/.venv/bin/python \
+    && cargo build --locked --release \
+        --manifest-path /opt/flare/flare-cli/Cargo.toml \
+        --bin flare \
+    && install -Dm755 /opt/flare/flare-cli/target/release/flare /usr/local/bin/flare \
+    && strip /usr/local/bin/flare
+
+# Post-build verification gates: GLP v3 Python imports, Ignition CLI, Flare link,
+# and arm64 RDMA provider configuration.
+RUN set -eux; \
+    /opt/flare/.venv/bin/python -c "\
+from hyperflare_recipes.recipes.deepseek41.steering import GLP_V3_FORMAT, GLP_HOOK_POINT, GLP_SCALE_MAXIMUM, read_glp_gguf, steer_hc_fold; \
+from hyperflare_recipes.components.steering import project_hc_mean_steering; \
+from huggingface_hub import HfApi; \
+assert GLP_HOOK_POINT == 'hc_fold_pre_engram', GLP_HOOK_POINT; \
+assert GLP_SCALE_MAXIMUM == 4.0, GLP_SCALE_MAXIMUM; \
+assert hasattr(HfApi, 'upload_large_folder')"; \
+    /opt/flare/.venv/bin/ignition export --help >/dev/null; \
+    /opt/flare/.venv/bin/ignition join --help >/dev/null; \
+    /opt/flare/.venv/bin/ignition sign --help >/dev/null; \
+    /usr/local/bin/flare inspect --help >/dev/null; \
+    ! ldd /usr/local/bin/flare | grep -q "not found"; \
+    if [ "$(dpkg --print-architecture)" = arm64 ]; then \
+        out=$(ibv_devinfo -l 2>&1 || true); printf '%s\n' "$out"; \
+        ! printf '%s\n' "$out" | grep -q "couldn't open config directory"; \
+        test -e /etc/libibverbs.d/mlx5.driver; \
+    fi
+
+ENTRYPOINT []
+CMD ["ignition", "--help"]

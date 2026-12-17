@@ -47,7 +47,7 @@ one warm boot per side.
 - Receipts: `head:~/benchmarks/aneda-boot-1214-20261216/` (rank logs, models,
   health) and `head:~/benchmarks/aneda-1214-vs-1017-20261216/` (ladder YAML/JSON/CSV
   and boot logs).
-- SGLang reference serve (`recipes/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`):
+- SGLang reference serve (`attic/ds4/deepseek-v4.1-flash-1214-knapcio-tp4-1m-sglang-weightless.yaml`, since retired to attic):
   image `ghcr.io/littlecedar/littlecedar-sglang:dsv41-weightless-8639160-scheduler-fix`, TP=4, 1,048,576
   context, `/health` 200, both stock and `Weightless` names served, GLP layers
   1..30 active with per-request alpha armed, vector sha256 `8361f1d1…`; receipts
@@ -322,7 +322,7 @@ and states the verdict counts explicitly.
   L3 68.917, natural 1.422 GiB). The earlier `rc=134` was a bad model mount.
 - Staging: GLP-27 revision `b16335ab` (sha256 `24e97d41…442e`) and 1017 snapshot
   alias `1bae0e10` are present on the shared hub; 1214 GLP-40 sha256 is
-  `8361f1d1…a633`.
+  `8361f1d1…b633`.
 - Official reference golden (`ref/torchref/ref_run.py`, `--positions all
   --full-logits all`, single GB10 `.35`): 1214 chat 498 s (completion 8/9,
   miss[10], mean next logprob -1.4976); 1017 chat 456 s (8/9, miss[10],
