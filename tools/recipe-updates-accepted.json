@@ -17,6 +17,12 @@
    "ref": "^Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt$",
    "reason": "Basalt single-file conversion for Stralith/Basalt v0.8.0, not Transformers/SGLang-loadable safetensors: the pinned lmsysorg/sglang:qwen4 recipe serves the upstream nvidia/Qwen4-35B-A3B-NVFP4 snapshot and cannot load it; conversion is lossy and unmeasured",
    "since": "2026-12-16"
+  },
+  {
+   "class": "quant",
+   "ref": "^prithivMLmods/nvidia-Qwen4-35B-NVFP4-GGUF$",
+   "reason": "llama.cpp GGUF repack (nvfp4/fp4 tags on a .gguf-only repo with mmproj files, no config/tokenizer/processor files) of nvidia/Qwen4-35B-NVFP4, not a newer quantisation; cannot replace the sglang arm's ModelOpt safetensors snapshot, and the lane already ships a llama.cpp GGUF arm on ggml-org/Qwen4-35B-A3B-GGUF",
+   "since": "2026-12-16"
   }
  ],
  "lint_baseline": {
