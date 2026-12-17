@@ -17940,3 +17940,32 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   requirement (the uncited `local-inference-lab` row supplies the clean model credit). Source item
   `item-89322fe09c4b` remains blocked only by deferred gate `gate-544c20cc9aa3`; its requeue at
   pre-production follows when the verifying stage resolves that gate with `decision: approve`.
+
+## 2026-12-17 — StorageRefused self-repair for Loyal-6GB
+
+- **Triage.** Delegated `failure_triage` for the pre-production storage-pool refusal on
+  `LoyalAI/loyal-6gb@0508997ee518ecf7372cddf59200c83a694ab27f`: admission requested
+  6,163,839,520 bytes against 0 unpaired bytes and 0 unpaired model credits. The pool itself was
+  healthy (13,684,100,300,800 bytes used against the 19,000,000,000,000-byte target, sentinel
+  absent), so the fix is ledger credit from measured unreferenced-asset removals, not a cap edit;
+  `storage-budget.json` was left unchanged (no preauthorized entry, no cap raise).
+- **Recorded removals.** The three 2026-12-17 08:44 `free` rows had already contributed
+  769,825,177,600 unpaired bytes (`vllm-project/Kimi-K3.1-Pro-pruned75`,
+  `harness-hub/Qwen3.8-27B-pi-adapted`, `reflection/Beam-1.0-501B-A23B-NVFP4`, each a whole-repo
+  `hf cache rm` on the head with `retire:` receipts) but carried `--models 0`, leaving the model
+  credit at 0. Removed the retired attic arm's whole cached repo
+  `prism-ml/Ternary-Bonsai-2.5-27B-GGUF` (arm `ternary-bonsai-2.5-27b-q2_0-multimodal-llamacpp`,
+  retired in `f5ad4791337f67a647e53c66914400d03e8c7319`) with
+  `HF_HOME=/mnt/beegfs/huggingface hf cache rm model/prism-ml/Ternary-Bonsai-2.5-27B-GGUF -y` on
+  the head. The repo was absent from active recipes, README tables, factory items, holds, and boot
+  leases. Measured `df -B1 /mnt/beegfs` used delta 52,844,036,096 bytes (before 13,685,068,660,736;
+  after 13,632,224,624,640; available delta matched 52,844,036,096). Recorded free row
+  `storage-e249fcb52b8e` with `--models 1` and receipt
+  `retire:ternary-bonsai-2.5-27b-q2_0-multimodal-llamacpp@f5ad4791337f67a647e53c66914400d03e8c7319`.
+- **Headroom.** `unpaired.bytes: 822,669,213,696` exceeds the 6,163,839,520-byte request by
+  816,505,374,176 bytes, and `unpaired.models: 1` satisfies the one-model requirement.
+- **Current state.** `./autofactory/bin/autofactory storage status --json` reports
+  `pool_status: ok`, `sentinel: null`, `over_cap_finding: null`, `measured_used:
+  13,632,224,624,640` against the 19,000,000,000,000-byte target and 20,000,000,000,000-byte cap.
+  Source item `item-5e13f80d7251` remains blocked only by deferred gate `gate-59d870132435`; its
+  requeue to pre-production follows when the verifying stage resolves that gate.
