@@ -876,6 +876,10 @@ class LogChannel:
                     command,
                     idle_timeout_s=max(600.0, float(self.cfg.idle_ttl_s)),
                 )
+                with self._boot_lock:
+                    self._boot_streams.add(stream)
+                if self._stop.is_set():
+                    return
                 with self._state_lock:
                     self._source_state.setdefault("job", {"bytes": 0, "lines": 0, "at": 0.0, "at_t": ""})
                     self._open_sources.add("job")
@@ -921,6 +925,8 @@ class LogChannel:
                 self.warn("job_error", f"{type(exc).__name__}: {exc}")
             finally:
                 if stream is not None:
+                    with self._boot_lock:
+                        self._boot_streams.discard(stream)
                     stream.close()
                 with self._state_lock:
                     self._open_sources.discard("job")
