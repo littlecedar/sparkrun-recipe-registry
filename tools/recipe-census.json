@@ -18,7 +18,7 @@
     "shipped": 11
    },
    "explore": {
-    "attic": 35,
+    "attic": 36,
     "shipped": 24
    },
    "glm": {
@@ -34,7 +34,7 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 9,
+    "attic": 10,
     "shipped": 3
    },
    "ling": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 149,
+   "attic": 151,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 126,
-  "recipes": 270
+  "families": 128,
+  "recipes": 272
  },
  "families": [
   {
@@ -453,6 +453,21 @@
    "shipped_path": "recipes/explore/zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml",
    "sizes": [
     "5.27B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "hemma-inkling-2-mini-v0.5",
+   "quants": [
+    "nvfp4"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
    ]
   },
   {
@@ -1124,6 +1139,21 @@
    "shipped_path": "recipes/media/ltx-2.5-22b-nvfp4-t2v-comfyui-script.yaml",
    "sizes": [
     "22B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "lumine2",
+   "quants": [
+    "bf16"
+   ],
+   "runtimes": [
+    "vllm"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "9.65B"
    ]
   },
   {
@@ -4481,7 +4511,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-vllm:wemm-video-0.31.0-sm121-tf5130@sha256:9dba68d5b0ea065db45c9f79a9796025cdba278f54bba881e1fa9bd751e28caa",
+   "container": "ghcr.io/littlecedar/littlecedar-vllm:wemm-video-0.31.0-sm121-tf5130@sha256:e88b223350a3d86223ccd5728512e53a9466c3d29eac0084a5c46df4a0bdb604",
    "draft_model": "",
    "eval_only": false,
    "family": "wemm-video-35ba3b",
@@ -6494,6 +6524,34 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lumine2",
+   "kv_dtype": "",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "LumineResearch/Lumine2",
+   "model_dtype": "bf16",
+   "model_params": "9.65B",
+   "model_revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+   "path": "attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "LumineResearch/Lumine2",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "vision",
+    "tools",
+    "game-agent",
+    "apache-2.0"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "vllm/vllm-openai:v0.29.0@sha256:c2914767605584b6d8f45686b82de173ecc99e781897aa3d0a66dacd72c51ae1",
    "draft_model": "",
    "eval_only": false,
@@ -7487,6 +7545,34 @@
     "speculative-decoding",
     "coding-agent",
     "apache-2.0"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "hemma-inkling-2-mini-v0.5",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "naiss-se/hemma-inkling-2-mini-v0.5",
+   "model_dtype": "nvfp4",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-hemma-inkling-2-mini-v0.5.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "naiss-se/hemma-inkling-2-mini-v0.5",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
+    "inkling",
+    "dspark",
+    "do-not-boot"
    ]
   },
   {
@@ -9114,6 +9200,6 @@
    ]
   }
  ],
- "source_commit": "cf39352bda840c221b6efc96b28a1a829be79a34",
+ "source_commit": "e5fa848471731142e239294e66f4fef488a57442",
  "version": 1
 }
