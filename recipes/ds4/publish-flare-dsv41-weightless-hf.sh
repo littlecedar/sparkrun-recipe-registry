@@ -185,7 +185,9 @@ command -v "${DOCKER_BIN}" >/dev/null || die "${DOCKER_BIN} not found on PATH"
 
 TMP_HF_ENV=""
 cleanup() {
-  [[ -n "${TMP_HF_ENV}" ]] && rm -f "${TMP_HF_ENV}"
+  if [[ -n "${TMP_HF_ENV}" ]]; then
+    rm -f "${TMP_HF_ENV}"
+  fi
 }
 trap cleanup EXIT INT TERM
 
