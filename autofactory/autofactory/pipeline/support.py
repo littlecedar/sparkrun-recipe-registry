@@ -2689,7 +2689,6 @@ def _apply_verifying(
     *,
     actor: str,
     cfg: FactoryConfig | None = None,
-    pr_state: dict[str, Any] | None = None,
 ) -> SupportStageResult:
     verification = {
         "verdict": payload["verdict"],
@@ -2770,8 +2769,17 @@ def _apply_verifying(
                         detail=_repair_supersession_detail(superseded),
                         exec_status="superseded",
                     )
+                # Checks finish asynchronously while the turn runs, so read the
+                # PR live again at apply time instead of judging the snapshot
+                # captured before the turn.
+                number = linked_pr_number(item)
+                live_state = (
+                    pr_input_state(probe_pr_state(cfg, number))
+                    if cfg is not None and number > 0
+                    else None
+                )
                 effective, repair_reason, repair_evidence = repair_effectiveness(
-                    item, cfg, pr_state=pr_state
+                    item, cfg, pr_state=live_state
                 )
             if not effective:
                 return SupportStageResult(
@@ -3649,7 +3657,6 @@ def _apply_support_payload(
     *,
     actor: str,
     run_id: str = "",
-    pr_state: dict[str, Any] | None = None,
 ) -> SupportStageResult:
     if item.stage is Stage.BACKLOG:
         return _apply_backlog(db, item, payload, actor=actor, cfg=cfg)
@@ -3658,9 +3665,7 @@ def _apply_support_payload(
     if item.stage is Stage.AUTHORING:
         return _apply_authoring(db, cfg, item, payload, workspace, actor=actor, run_id=run_id)
     if item.stage is Stage.VERIFYING:
-        return _apply_verifying(
-            db, item, payload, boot_evidence, actor=actor, cfg=cfg, pr_state=pr_state
-        )
+        return _apply_verifying(db, item, payload, boot_evidence, actor=actor, cfg=cfg)
     raise SupportStageError(f"unsupported support stage: {item.stage.value}")
 
 
@@ -3845,10 +3850,10 @@ def run_support_stage(
             is_paused=is_paused,
             pause_identity=pause_identity,
         )
-    # One read of the linked PR feeds the verifying input and the repair
-    # effectiveness guard; the agent and the daemon never probe the same PR
-    # twice. An unreadable PR stays absent from the input and fails the guard
-    # closed instead of passing on a guess. A batch card probes each member.
+    # The linked PR's live state feeds the verifying input; the guard reads it
+    # again at apply time because checks complete asynchronously. An unreadable
+    # PR stays absent from the input and fails the guard closed instead of
+    # passing on a guess. A batch card probes each member.
     pr_view: dict[str, Any] | None = None
     pr_state: dict[str, Any] | None = None
     repair_batch_context = (
@@ -4148,6 +4153,23 @@ def run_support_stage(
             )
         turn += 1
         attempt_number = len(attempts) + 1
+        # Refresh the PR record for every attempt: a retry must not inherit the
+        # pending snapshot taken before the previous turn.
+        if item.stage is Stage.VERIFYING:
+            if repair_batch_context is not None:
+                repair_batch_context = _repair_batch_context(item, cfg, probe=True)
+                context["repair_batch"] = repair_batch_context
+            else:
+                pr_number = linked_pr_number(item)
+                pr_state = (
+                    pr_input_state(probe_pr_state(cfg, pr_number))
+                    if pr_number > 0
+                    else None
+                )
+                if pr_state is not None:
+                    context["pr"] = pr_state
+                else:
+                    context.pop("pr", None)
         turn_context = dict(context)
         turn_context["attempt"] = attempt_number
         previous = attempts[-1] if attempts else (interruptions[-1] if interruptions else None)
@@ -4224,7 +4246,6 @@ def run_support_stage(
                 boot_outcome.evidence if boot_outcome is not None else None,
                 actor=actor,
                 run_id=run.id,
-                pr_state=pr_state,
             )
         except (SupportStageError, WorkspaceError) as exc:
             attempts.append(

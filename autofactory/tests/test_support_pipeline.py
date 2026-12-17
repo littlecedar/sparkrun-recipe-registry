@@ -1601,6 +1601,135 @@ class SupportPipelineTests(unittest.TestCase):
         updated = self.db.get_item(item.id)
         self.assertNotEqual((updated.stage, updated.status), (Stage.DONE, ItemStatus.DONE))
 
+    def test_repair_verifying_refreshes_pending_pr_state_across_attempts(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        pending = {
+            "state": "OPEN",
+            "url": "https://github.com/littlecedar/sparkrun-recipe-registry/pull/41",
+            "headRefOid": "b" * 40,
+            "statusCheckRollup": [{"name": "gate", "status": "IN_PROGRESS"}],
+        }
+        green = {
+            **pending,
+            "statusCheckRollup": [
+                {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ],
+        }
+        live = {"view": pending}
+        contexts: list[dict] = []
+        payloads = [
+            {
+                "verdict": "inconclusive",
+                "checks": [
+                    {"name": "gate", "result": "pending", "evidence": "in_progress"}
+                ],
+                "reason": "checks are still pending",
+            },
+            {
+                "verdict": "pass",
+                "checks": [{"name": "gate", "result": "pass", "evidence": "success"}],
+                "reason": "the gate is green on the pushed head",
+            },
+        ]
+
+        def run_stage(stage: str, **kwargs: object) -> OmpRunResult:
+            contexts.append(json.loads(str(kwargs["context_block"])))
+            live["view"] = green
+            return OmpRunResult(
+                ok=True,
+                stage=stage,
+                returncode=0,
+                payload=payloads[len(contexts) - 1],
+            )
+
+        omp = mock.Mock()
+        omp.run_stage.side_effect = run_stage
+        item = self._running(
+            Stage.VERIFYING,
+            spec={"merge_fix": {"pr_number": 41, "head_sha": "a" * 40}},
+        )
+        with mock.patch(
+            "autofactory.pipeline.support.probe_pr_state",
+            side_effect=lambda _cfg, _number: live["view"],
+        ), mock.patch(
+            "autofactory.pipeline.support.repair_supersession", return_value=None
+        ):
+            res = run_support_stage(
+                self.db,
+                cfg,
+                omp,
+                item,
+                repo_dir=Path(cfg.app.paths.repo_dir),
+                receipts_root=self.tmp / "state" / "receipts",
+                transcript_dir=self.tmp / "state" / "sessions" / "support",
+            )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual([c["pr"]["check_verdict"] for c in contexts], ["pending", "green"])
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.DONE, ItemStatus.DONE))
+
+    def test_repair_verifying_reprobes_pr_state_when_applying_a_pass(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        pending = {
+            "state": "OPEN",
+            "url": "https://github.com/littlecedar/sparkrun-recipe-registry/pull/42",
+            "headRefOid": "b" * 40,
+            "statusCheckRollup": [{"name": "gate", "status": "IN_PROGRESS"}],
+        }
+        green = {
+            **pending,
+            "statusCheckRollup": [
+                {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ],
+        }
+        live = {"view": pending}
+        contexts: list[dict] = []
+
+        def run_stage(stage: str, **kwargs: object) -> OmpRunResult:
+            contexts.append(json.loads(str(kwargs["context_block"])))
+            # Checks finish while the agent probes live GitHub during the turn.
+            live["view"] = green
+            return OmpRunResult(
+                ok=True,
+                stage=stage,
+                returncode=0,
+                payload={
+                    "verdict": "pass",
+                    "checks": [{"name": "gate", "result": "pass", "evidence": "success"}],
+                    "reason": "the gate is green on the pushed head",
+                },
+            )
+
+        omp = mock.Mock()
+        omp.run_stage.side_effect = run_stage
+        item = self._running(
+            Stage.VERIFYING,
+            spec={"merge_fix": {"pr_number": 42, "head_sha": "a" * 40}},
+        )
+        with mock.patch(
+            "autofactory.pipeline.support.probe_pr_state",
+            side_effect=lambda _cfg, _number: live["view"],
+        ), mock.patch(
+            "autofactory.pipeline.support.repair_supersession", return_value=None
+        ):
+            res = run_support_stage(
+                self.db,
+                cfg,
+                omp,
+                item,
+                repo_dir=Path(cfg.app.paths.repo_dir),
+                receipts_root=self.tmp / "state" / "receipts",
+                transcript_dir=self.tmp / "state" / "sessions" / "support",
+            )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual([c["pr"]["check_verdict"] for c in contexts], ["pending"])
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.DONE, ItemStatus.DONE))
+
     def test_closed_repair_pr_retires_without_a_verifying_turn(self) -> None:
         cfg = _cfg(self.tmp)
         item = self._running(
