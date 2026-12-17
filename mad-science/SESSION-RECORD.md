@@ -17967,5 +17967,5 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
 - **Current state.** `./autofactory/bin/autofactory storage status --json` reports
   `pool_status: ok`, `sentinel: null`, `over_cap_finding: null`, `measured_used:
   13,632,224,624,640` against the 19,000,000,000,000-byte target and 20,000,000,000,000-byte cap.
-  Source item `item-5e13f80d7251` remains blocked only by deferred gate `gate-59d870132435`; its
-  requeue to pre-production follows when the verifying stage resolves that gate.
+  Gate `gate-59d870132435` was approved with the storage-ledger evidence above, and source item
+  `item-5e13f80d7251` is queued at `pre_production` for its admission retry.
