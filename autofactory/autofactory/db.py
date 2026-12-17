@@ -5319,7 +5319,7 @@ class FactoryDB:
                 and target_status not in TROUBLESHOOTING_EXIT_STATUSES
             ):
                 raise InvalidTransitionError(
-                    f"troubleshooting may only exit to queued/awaiting_approval/blocked; "
+                    f"troubleshooting may only exit to queued/awaiting_approval/blocked/retired; "
                     f"got {target_status.value}"
                 )
 

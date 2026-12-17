@@ -25,7 +25,7 @@ from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
-from autofactory.models import Item, ItemSource, TERMINAL_STAGES
+from autofactory.models import Item, ItemSource, TERMINAL_STAGES, http_urls
 from autofactory.recipe_census import normalize_variant
 from autofactory.recipe_index import (
     RecipeArm,
@@ -156,10 +156,13 @@ def _identities(*values: str) -> set[str]:
 
 
 def _candidate_keys(candidate: Mapping[str, Any]) -> set[str]:
-    return _identities(
-        str(candidate.get("model_repo") or ""),
-        str(candidate.get("title") or ""),
-    )
+    model_repo = str(candidate.get("model_repo") or "")
+    keys = _identities(model_repo, str(candidate.get("title") or ""))
+    if not model_repo.strip():
+        urls = http_urls(candidate.get("source_urls"))
+        if urls:
+            keys.add(urls[0].lower())
+    return keys
 
 
 def _arm_keys(arm: RecipeArm) -> set[str]:

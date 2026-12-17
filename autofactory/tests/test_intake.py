@@ -497,6 +497,20 @@ class DeclineTests(IntakeTestCase):
         with self.assertRaises(ValueError):
             decline(self.db, card, reason="   ", actor="operator")
 
+    def test_decline_rejects_non_discovery_holding_cards(self) -> None:
+        card = self.candidate(
+            "Maintenance pin hold",
+            kind=ItemKind.REPIN,
+            stage=Stage.INTAKE_REPIN,
+            source="maintenance",
+            model_repo="org/maint-pin",
+        )
+        with self.assertRaises(ValueError):
+            decline(self.db, card, reason="not a discovery candidate", actor="operator")
+        self.assertEqual(self.db.list_discovery_refusals(), [])
+        stored = self.db.get_item(card.id)
+        self.assertEqual((stored.stage, stored.status), (Stage.INTAKE_REPIN, ItemStatus.QUEUED))
+
 
 class StageAndScreeningTests(IntakeTestCase):
     """The pass reads only its own stage, and a screening refusal is terminal."""

@@ -512,6 +512,15 @@ def _retire(
     return True
 
 
+def is_discovery_hold(item: Item) -> bool:
+    """True for a discovery-sourced card waiting in a discovery holding stage."""
+    return (
+        item.track is Track.DISCOVERY
+        and item.stage in HOLDING_STAGES
+        and item.source is ItemSource.DISCOVERY
+    )
+
+
 def decline(
     db: "FactoryDB", item: Item, *, reason: str, actor: str = "operator"
 ) -> Item:
@@ -525,11 +534,14 @@ def decline(
         raise ValueError("a reason is required to decline a discovery card")
     if len(clean) > 500:
         raise ValueError("the decline reason must be at most 500 characters")
-    if item.stage not in HOLDING_STAGES:
+    if not is_discovery_hold(item):
         raise ValueError(
-            f"item {item.id!r} is in {item.stage.value}; only a discovery holding card can be declined"
+            f"item {item.id!r} is not a discovery-sourced holding card; cannot decline it"
         )
-    key = subject_key(item) or item.id
+    # Local import: pipeline.discovery imports db -> config -> intake.
+    from .pipeline.discovery import _candidate_identity
+
+    key = _candidate_identity(item.model_repo, _spec(item).get("source_urls")) or item.id
     db.record_discovery_refusal(
         key,
         kind=item.kind.value,

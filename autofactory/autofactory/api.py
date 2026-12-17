@@ -892,6 +892,17 @@ class FactoryAPI:
         teardowns: list[dict[str, Any]] = []
         warnings: list[str] = []
         for lease, run_id in matched.values():
+            meta = (
+                lease.get("launch_meta")
+                if isinstance(lease.get("launch_meta"), dict)
+                else {}
+            )
+            if not meta:
+                warnings.append(
+                    f"lease {lease.get('id')} has no recorded sparkrun boot; "
+                    "left held for release from the Fleet page"
+                )
+                continue
             teardown = stop_run_boot(
                 self.db,
                 lease,
@@ -917,7 +928,9 @@ class FactoryAPI:
             raise ValueError("a reason is required to axe or retire an item")
         if len(clean) > 500:
             raise ValueError("the axe reason must be at most 500 characters")
-        if item.stage in HOLDING_STAGES:
+        if item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED:
+            raise ConflictError(f"item {item.id!r} is already retired")
+        if intake.is_discovery_hold(item):
             updated = intake.decline(self.db, item, reason=clean, actor=actor)
             discovery_declined = True
         else:
@@ -2581,7 +2594,10 @@ class FactoryAPI:
                         lease_id, actor=actor, reason=clean
                     )
                 released = True
-            verb = "stop_boot_release" if meta else "release"
+            if meta:
+                verb = "stop_boot_release" if released else "stop_boot"
+            else:
+                verb = "release"
             self.db.append_event(
                 "lease",
                 lease_id,

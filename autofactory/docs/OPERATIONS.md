@@ -171,11 +171,14 @@ The daemon starts with scheduling paused, with every production stage handler an
 `discovery` holding stage and appear on the Discovery page; accept one there (or run
 `queue promote <id>`) to move it to `fit_assessment`, or reject it to retire it. Each work card and
 item detail page also has an **Axe** form (reason required) that retires the card without deleting
-receipts or history; on a discovery hold card it records the candidate in `discovery_refusals` as
-`operator_declined` so later sweeps refuse it. Axe stops any recorded sparkrun boot tied to the card
-and releases its lease only when the stop verifies clean; otherwise the lease stays for orphan-lease
-repair and the reply warns. The Fleet page offers the same Axe on active non-fence leases
-(`POST /api/leases/<id>/kill`); fences still require Unfence. Discovery candidates are never approval
+receipts or history, including cards in troubleshooting. On a discovery-sourced holding card it
+records the candidate in `discovery_refusals` under its candidate identity (model repo, else first
+source URL) as `operator_declined` so later sweeps refuse it; other holding cards retire normally.
+Axe stops any recorded sparkrun boot tied to the card and releases its lease only when the stop
+verifies clean; otherwise the lease stays for orphan-lease repair and the reply warns. A manual
+item-linked lease with no recorded boot stays held and the reply names the Fleet release action.
+The Fleet page offers the same Axe on active non-fence leases (`POST /api/leases/<id>/kill`);
+fences still require Unfence. Discovery candidates are never approval
 gates and do not appear in the Approval Inbox; on the Work DAG they appear as cards under the
 Discovery source node.
 
