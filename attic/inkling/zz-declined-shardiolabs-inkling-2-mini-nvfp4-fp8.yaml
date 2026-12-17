@@ -1,0 +1,67 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 0f0bfe0c3300 for
+# shardiolabs/Inkling-2-Mini-NVFP4-FP8 (observed HF API head sha
+# c10f4071be987fb638a5363bdc48f4f01b10a309, lastModified 2026-12-17; the card's
+# download example cites f3a7d6f69777e2713adaffbda1460581b1dabf60, not adopted).
+# See recipes/inkling/README.md (Declined updates): the checkpoint modifies 144
+# attention matrices to E4M3FN with 144 new FP32 dequantisation scales and
+# requires a three-file SGLang patch (+81/-13) that the lane's pinned vendor
+# image lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+# does not carry. It is supported only with its own DSpark gamma-7/block-8
+# drafter rather than the lane's incoai/Inkling-2-Mini-DFlash2 DFLASH pairing,
+# and reports lower HumanEval than original-weight SGLang. Adopting it would
+# replace the vendor NVFP4+MXFP8 target and orphan the 2026-12-13 boot and
+# measurement receipt. No model_revision is pinned for this non-runnable
+# tombstone.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: shardiolabs/Inkling-2-Mini-NVFP4-FP8
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 0f0bfe0c3300:
+  shardiolabs/Inkling-2-Mini-NVFP4-FP8. A quantisation of
+  thinkingmachines/Inkling-2-Mini that modifies 144 attention matrices to
+  E4M3FN with 144 new FP32 dequantisation scales and requires a three-file
+  SGLang patch (+81/-13) absent from the lane's pinned vendor image, paired
+  only with its own DSpark gamma-7/block-8 drafter rather than the lane's
+  incoai/Inkling-2-Mini-DFlash2 DFLASH drafter, and reporting lower HumanEval
+  than original-weight SGLang. Observed HF API sha
+  c10f4071be987fb638a5363bdc48f4f01b10a309 (card cites
+  f3a7d6f69777e2713adaffbda1460581b1dabf60). License Apache-2.0 recorded. Not
+  adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/shardiolabs/Inkling-2-Mini-NVFP4-FP8
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: nvfp4+fp8
+  kv_dtype: bf16
+  tags: declined, nvfp4, fp8, inkling, dspark, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: shardiolabs/Inkling-2-Mini-NVFP4-FP8
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}
