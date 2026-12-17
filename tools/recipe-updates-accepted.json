@@ -29,6 +29,12 @@
       "ref": "^Ninnix96/MiniCPM5-15B-A2\\.5B-GGUF$",
       "reason": "False positive for the BF16 vLLM arm: the repo's sole artifact is MiniCPM5-15B-A2.5B-Q4K-MXFP4-Q8.gguf, a mixed Q4_K/MXFP4/Q8_0 GGUF for mainline llama.cpp; the pinned vllm/vllm-openai:nightly digest f86e0006 has no in-tree GGUF loader (vllm-gguf-plugin is not installed and does not dequantize MXFP4 tensors), so it cannot load this artifact; keep the BF16 openbmb/MiniCPM5-15B-A2.5B arm unchanged",
       "since": "2026-12-16"
+    },
+    {
+      "ref": "^PaoAI/Inkling-2-Mini-PaoAI-STRIX-GGUF$",
+      "class": "quant",
+      "reason": "llama.cpp GGUF quant for AMD Strix Halo gfx1151 with PaoAI private engine; incompatible with the SGLang/NVIDIA GB10 vendor NVFP4 DFlash2 arm thinkingmachines/Inkling-2-Mini@c9d02830, so not a valid model replacement",
+      "since": "2026-12-16"
     }
   ],
   "lint_baseline": {
