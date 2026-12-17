@@ -17,7 +17,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 from typing import Any, Callable
@@ -117,6 +119,46 @@ def _load_tool(repo_dir: Path):
     spec.loader.exec_module(module)
     _TOOL_MODULES[str(path)] = module
     return module
+
+
+PIN_DRIFT_LABEL = "pin-drift"
+PIN_DRIFT_ISSUE_TIMEOUT_S = 30.0
+
+
+def fetch_pin_drift_issue(
+    repo_dir: Path,
+    *,
+    gh_bin: str = "gh",
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> str:
+    """The open pin-drift issue body; raises ``RuntimeError`` when unavailable.
+
+    The nightly ``refresh-sweep`` workflow maintains one open issue labelled
+    ``pin-drift`` in place. Reading it lets the census reuse the CI job's sweep
+    instead of hitting every container/model/build probe again.
+    """
+    gh = gh_bin or os.environ.get("AUTOFACTORY_GH_BIN", "gh")
+    argv = [gh, "issue", "list", "--label", PIN_DRIFT_LABEL, "--state", "open",
+            "--limit", "1", "--json", "number,title,state,body"]
+    try:
+        result = runner(argv, cwd=str(repo_dir), capture_output=True, text=True,
+                        timeout=PIN_DRIFT_ISSUE_TIMEOUT_S, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"gh issue list failed: {exc}") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "gh failed").strip()[:200]
+        raise RuntimeError(detail or f"gh exited {result.returncode}")
+    try:
+        issues = json.loads(result.stdout or "[]")
+    except ValueError as exc:
+        raise RuntimeError(f"gh issue list returned invalid JSON: {exc}") from exc
+    if not isinstance(issues, list) or not issues:
+        raise RuntimeError(f"no open issue labelled {PIN_DRIFT_LABEL}")
+    issue = issues[0]
+    body = issue.get("body") if isinstance(issue, dict) else None
+    if not isinstance(body, str) or not body.strip():
+        raise RuntimeError("the pin-drift issue has an empty body")
+    return body
 
 
 def _recipe_models(root: Path, subdirs: tuple[str, ...] = ("recipes", "attic")) -> dict[str, str]:
@@ -427,16 +469,35 @@ def run_updates_sweep(
     now: float | None = None,
     agent: bool = True,
     receipts_path: Path | None = None,
+    pin_drift_issue: str | None = None,
+    gh_bin: str = "gh",
     tool_runner: Callable[[list[str]], tuple[int, dict[str, Any]]] | None = None,
 ) -> UpdatesSweepResult:
     """Phase 1 census, phase 2 the bounded review, phase 3 landing."""
     repo = Path(repo_dir)
     run_dir = Path(state_dir) / "updates" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    if pin_drift_issue is None:
+        try:
+            pin_drift_issue = fetch_pin_drift_issue(repo, gh_bin=gh_bin)
+        except RuntimeError as exc:
+            return UpdatesSweepResult(
+                ok=False, error_class="pin_drift_issue",
+                error=f"pin-drift issue unavailable: {exc}",
+            )
+    issue_path = run_dir / "pin-drift-issue.md"
+    try:
+        issue_path.write_text(pin_drift_issue, encoding="utf-8")
+    except OSError as exc:
+        return UpdatesSweepResult(
+            ok=False, error_class="pin_drift_issue",
+            error=f"could not stage the pin-drift issue: {exc}",
+        )
     report_json = run_dir / "report.json"
     report_md = run_dir / "report.md"
     argv = ["--repo", str(repo), "--json", str(report_json),
-            "--markdown", str(report_md)]
+            "--markdown", str(report_md),
+            "--pin-drift-issue", str(issue_path)]
     if now is not None:
         argv += ["--now", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))]
     if receipts_path is not None:
