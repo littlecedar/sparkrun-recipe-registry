@@ -34,7 +34,7 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 10,
+    "attic": 13,
     "shipped": 3
    },
    "ling": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 153,
+   "attic": 156,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 129,
-  "recipes": 274
+  "families": 130,
+  "recipes": 277
  },
  "families": [
   {
@@ -577,12 +577,14 @@
    ]
   },
   {
-   "attic": 4,
+   "attic": 6,
    "family": "inkling-2-mini",
    "quants": [
     "mlx",
     "nvfp4",
-    "nvfp4+mxfp8"
+    "nvfp4+fp8",
+    "nvfp4+mxfp8",
+    "q4_k_xl"
    ],
    "runtimes": [
     "sglang",
@@ -615,6 +617,21 @@
    "family": "inkling-2-mini-8q-rco-gptq",
    "quants": [
     "q8_0"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-hadrian-aether",
+   "quants": [
+    "nvfp4"
    ],
    "runtimes": [
     "sglang"
@@ -7706,6 +7723,62 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "inkling-2-mini",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "johnlockejrr/Inkling-2-Mini-GGUF",
+   "model_dtype": "q4_k_xl",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "6426df8aee9418e291d1251748eff93c505ccf36",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-gguf.yaml",
+   "quant": "q4_k_xl",
+   "runtime": "sglang",
+   "served": "johnlockejrr/Inkling-2-Mini-GGUF",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gguf",
+    "q4_k_xl",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-hadrian-aether",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "HadrianLabs/Inkling-2-Mini-Hadrian-Aether",
+   "model_dtype": "nvfp4",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-hadrian-aether.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "HadrianLabs/Inkling-2-Mini-Hadrian-Aether",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
+    "inkling",
+    "aether",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "inkling-2-mini-lexisuite-aio-image",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -7754,6 +7827,35 @@
     "declined",
     "mlx",
     "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "shardiolabs/Inkling-2-Mini-NVFP4-FP8",
+   "model_dtype": "nvfp4+fp8",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml",
+   "quant": "nvfp4+fp8",
+   "runtime": "sglang",
+   "served": "shardiolabs/Inkling-2-Mini-NVFP4-FP8",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
+    "fp8",
+    "inkling",
+    "dspark",
     "do-not-boot"
    ]
   },
@@ -9272,6 +9374,6 @@
    ]
   }
  ],
- "source_commit": "e792e2a7a3daeb73e9c839e5f89fa1ff5312a569",
+ "source_commit": "7a01f10f0d0d56d9390f81fd4beab0d65407475c",
  "version": 1
 }

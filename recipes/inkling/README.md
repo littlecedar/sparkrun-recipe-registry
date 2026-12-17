@@ -314,6 +314,28 @@ tombstone at [`attic/inkling/zz-declined-inkling-2-mini-hadrian-aether.yaml`](..
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `0f0bfe0c3300` — `shardiolabs/Inkling-2-Mini-NVFP4-FP8` (declined 2026-12-17)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `shardiolabs/Inkling-2-Mini-NVFP4-FP8`
+(observed Hugging Face API head sha `c10f4071be987fb638a5363bdc48f4f01b10a309`, last modified
+2026-12-17; its card's download example cites `f3a7d6f69777e2713adaffbda1460581b1dabf60`, which
+is not adopted). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| runtime / patch | the card states it modifies 144 attention matrices to E4M3FN with 144 new FP32 dequantisation scales and requires a three-file SGLang patch (`+81/-13`). The lane's pinned vendor image `lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de` does not carry that patch, so the checkpoint is not a drop-in swap on this arm. |
+| drafter pairing | the card supports the pack only with its own DSpark gamma-7/block-8 drafter, not the lane's `incoai/Inkling-2-Mini-DFlash2@4f9088ea…` DFLASH pairing (receipt `rcpt-04d307726cb6`). |
+| quality | the card reports lower HumanEval than original-weight SGLang, so the swap regresses quality on the lane's measured axes. |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed API sha `c10f4071be987fb638a5363bdc48f4f01b10a309` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged and still pins
+`thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. An archival
+tombstone at [`attic/inkling/zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml`](../../attic/inkling/zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -357,6 +379,7 @@ harnesses, prompts and sampling.
 - [`zz-declined-hemma-inkling-2-mini-v0.6.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.6.yaml) — declined update tombstone for the hemma RL checkpoint, not a runnable arm.
 - [`zz-declined-inkling-2-mini-gguf.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-gguf.yaml) — declined update tombstone for the third-party Q4_K_XL GGUF pack, not a runnable arm.
 - [`zz-declined-inkling-2-mini-hadrian-aether.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-hadrian-aether.yaml) — declined update tombstone for the Hadrian Aether `.aether` pack, not a runnable arm.
+- [`zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml`](../../attic/inkling/zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml) — declined update tombstone for the shardiolabs NVFP4+FP8 checkpoint, not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small
