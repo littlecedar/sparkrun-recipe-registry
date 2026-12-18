@@ -13,10 +13,13 @@
 #   docker build -f recipes/ds4/Dockerfile.flare-dsv41-weightless \
 #     -t littlecedar-flare:dsv41-weightless-d1010f77 recipes/ds4
 #
-# Not in this image: the exported TP=4 Flare core, source checkpoint, and GLP
-# GGUF file. Those live under /cache/runtime/flare/ and /cache/runtime/glp/ —
-# see recipes/ds4/mods/flare-glp-launcher/README.md for Ignition export and
-# join commands.
+# Not in this image: the TP=4 Flare core, source checkpoint, and GLP GGUF file.
+# The serving recipe resolves the core from the configured HF cache snapshot
+# (Sparkrun mounts it at /cache/huggingface) and symlinks it under local
+# /cache/runtime/flare/core (with production trust under
+# /cache/runtime/flare/trust); the GLP vector is staged under /cache/runtime/glp/.
+# See recipes/ds4/mods/flare-glp-launcher/README.md for Ignition export and join
+# commands.
 # ===========================================================================
 
 FROM rust:1.94.1-slim-trixie@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a AS build

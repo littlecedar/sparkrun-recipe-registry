@@ -6,10 +6,12 @@ rank-0 ``flare-glp-proxy`` sidecar as explicit structured config instead of a
 recipe ``command:`` shell wrapper.
 
 The container mounts the existing ``runtime-cache/vllm/<model_key>`` leaf as
-``/cache/runtime`` and the export script stages the signed GLP core at
-``/cache/runtime/flare/core/model.safetensors``. ``get_family`` therefore keeps
-the historical ``vllm`` family: changing it would move the runtime cache leaf
-and the model-distribution format for this arm without changing serving.
+``/cache/runtime``. With ``flare_glp.source`` the plugin symlinks the published
+core snapshot from the configured HF cache into ``/cache/runtime/flare/core``
+and fails closed on a local regular core; without a source, an explicit
+``package_path`` is served directly. ``get_family`` therefore keeps the
+historical ``vllm`` family: changing it would move the runtime cache leaf and
+the model-distribution format for this arm without changing serving.
 """
 
 from __future__ import annotations
@@ -261,13 +263,18 @@ publisher_keys="$5"
 publisher_json="$6"
 trust_toml="$7"
 rank="$8"
-if [[ -f "$package" ]]; then
-  exit 0
+if [[ -n "${HF_HUB_CACHE:-}" ]]; then
+  hub_cache="${HF_HUB_CACHE%/}"
+elif [[ -n "${HF_HOME:-}" ]]; then
+  hub_cache="${HF_HOME%/}/hub"
+elif [[ -n "${HOME:-}" ]]; then
+  hub_cache="${HOME%/}/.cache/huggingface/hub"
+else
+  hub_cache="/cache/huggingface/hub"
 fi
-hf_home="${HF_HOME:-/cache/huggingface}"
-snapshot="${hf_home%/}/hub/models--${source_repo//\//--}/snapshots/${source_revision}"
+snapshot="${hub_cache}/models--${source_repo//\//--}/snapshots/${source_revision}"
 if [[ ! -d "$snapshot" ]]; then
-  printf '[flare-glp] published core snapshot missing: %s (pre-stage the pinned littlecedar snapshot in the shared HF cache; HF repository is gated)\n' "$snapshot" >&2
+  printf '[flare-glp] published core snapshot missing: %s (pre-stage %s at revision %s in the configured HF cache; the repository may be gated)\n' "$snapshot" "$source_repo" "$source_revision" >&2
   exit 2
 fi
 for entry in model.safetensors weights deployments; do
@@ -279,16 +286,27 @@ done
 core_dir="$(dirname "$package")"
 trust_dir="$(dirname "$trust_store")"
 pub_dir="$(dirname "$publisher_keys")"
+for entry in model.safetensors weights deployments; do
+  dest="$core_dir/$entry"
+  if [[ -L "$dest" ]]; then
+    continue
+  elif [[ -e "$dest" ]]; then
+    printf '[flare-glp] local core entry found at %s: move or remove the local core directory %s before using the published-source recipe\n' "$dest" "$core_dir" >&2
+    exit 2
+  fi
+done
 mkdir -p "$core_dir" "$trust_dir" "$pub_dir"
 for entry in model.safetensors weights deployments; do
   dest="$core_dir/$entry"
-  if [[ -L "$dest" || -f "$dest" ]]; then
+  target="$snapshot/$entry"
+  if [[ -L "$dest" ]]; then
+    current="$(readlink "$dest" || true)"
+    if [[ "$current" == "$target" ]]; then
+      continue
+    fi
     rm -f "$dest"
-  elif [[ -e "$dest" ]]; then
-    printf '[flare-glp] refusing to replace existing staged core entry: %s\n' "$dest" >&2
-    exit 2
   fi
-  ln -s "$snapshot/$entry" "$dest"
+  ln -s "$target" "$dest"
 done
 printf '%s' "$publisher_json" > "$publisher_keys"
 printf '%s' "$trust_toml" > "$trust_store"
@@ -676,10 +694,6 @@ class FlareGlpRuntime(RuntimePlugin):
 
     def resolve_container(self, recipe, *, host_hardware=None):
         return recipe.container or ""
-
-    def get_extra_env(self):
-        # Flare uses explicit paths; HF_HOME and XDG_CACHE_HOME do not configure it.
-        return {}
 
     def known_config_keys(self):
         return (

@@ -8,8 +8,10 @@
 #   Phase 1: Build serving + preparation arm64 Docker images and distribute them
 #            to all 4 Spark nodes (`build-flare-dsv41-weightless-images.sh`).
 #   Phase 2: Run 4-rank TP=4 Ignition export with baked GLP v3 steering from the
-#            shared Hugging Face cache, verify all 4 ranks, and stage the core
-#            into sparkrun's `/cache/runtime/flare` on all 4 nodes
+#            configured Hugging Face cache, verify all 4 ranks, and optionally
+#            stage a legacy local development core into sparkrun's
+#            `/cache/runtime/flare` on all 4 nodes; published-source serving uses
+#            the published snapshot via `flare_glp.source`
 #            (`export-flare-dsv41-weightless-core.sh`).
 #   Phase 3: (Optional, when `--hf-repo ORG/REPO` is passed) Production-sign
 #            with `ignition sign`, verify offline, and push to Hugging Face via
@@ -33,7 +35,7 @@ PUSH_IMAGES=0
 NO_CACHE=0
 ALLOW_NON_ARM64=0
 
-HF_HOME_HOST="/mnt/beegfs/huggingface"
+HF_HOME_HOST="${HF_HOME:-$HOME/.cache/huggingface}"
 HF_RO=0
 GLP_PATH=""
 WORK_ROOT=""
@@ -68,7 +70,9 @@ Usage: build-flare-dsv41-weightless.sh --hosts H0,H1,H2,H3 --rendezvous-ip IPV4 
 
 Run the full DGX Spark build pipeline for DeepSeek-V4.1-Flash-1214 Flare + GLP v3:
   1. Build and distribute serving + preparation arm64 Docker images.
-  2. Export, verify, and stage the TP=4 GLP v3 Flare core across all 4 Sparks.
+  2. Export and verify the TP=4 GLP v3 Flare core across all 4 Sparks (with
+     optional legacy local staging; published-source serving uses the published HF
+     snapshot via flare_glp.source).
   3. (Optional, with --hf-repo) Production-sign and push the core to Hugging Face.
 
 Required:
@@ -103,17 +107,19 @@ Image build options (Phase 1):
 
 Ignition export options (Phase 2):
   --rendezvous-port PORT     Ignition rendezvous TCP port (default: 29630)
-  --hf-home DIR              Shared HF cache on all 4 Sparks
-                             (default: /mnt/beegfs/huggingface)
+  --hf-home DIR              Configured HF cache on all 4 Sparks
+                             (default: $HF_HOME or $HOME/.cache/huggingface)
   --hf-ro                    Mount --hf-home read-only during export
   --glp-path PATH            Override GLP GGUF path (default: resolved from --hf-home)
   --work-root DIR            Per-host preparation work root
   --sparkrun-cache-dir DIR   Per-host sparkrun cache dir
   --stage-dir DIR            Explicit per-host /cache/runtime/flare destination
+                             for legacy local staging
   --profile NAME             sparkarena | minimal (default: sparkarena)
   --reuse-weights            Reuse cached weight atoms on re-export
   --extra-ignition-args STR  Additional flags for rank 0 `ignition export`
-  --force-stage              Overwrite existing staged core on all 4 hosts
+  --force-stage              Legacy local staging: overwrite existing staged core
+                             on all 4 hosts
   --skip-idle-gpu-check      Skip checking GPU 0 has no active compute jobs
 
 Hugging Face publishing options (Phase 3, requires --hf-repo):
@@ -124,7 +130,9 @@ Hugging Face publishing options (Phase 3, requires --hf-repo):
   --keygen                   Create production signing key interactively if absent
   --private                  Create HF repository as private
   --num-workers N            upload_large_folder worker threads (default: 8)
-  --restage-signed           Re-stage production-signed core onto all 4 Sparks
+  --restage-signed           Legacy local-copy restage of the production-signed
+                             core onto all 4 Sparks (not used for published-source
+                             serving)
 
 SSH options:
   --ssh-user USER            SSH username for remote Spark hosts

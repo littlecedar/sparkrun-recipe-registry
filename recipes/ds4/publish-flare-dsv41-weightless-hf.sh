@@ -7,6 +7,8 @@
 # core (`ignition sign`), verify all four ranks offline (`flare inspect`), and
 # push it from the DGX Spark cluster to Hugging Face using resumable
 # `huggingface_hub.HfApi.upload_large_folder` with Xet high-performance mode.
+# The published repository feeds published-source serving; the optional --stage-hosts
+# path remains legacy local-copy staging.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,8 +60,10 @@ Run on rank 0 (the Spark host holding the exported Flare core) to:
      offline with `flare inspect`.
   3. Push the signed core directory to Hugging Face via resumable
      `HfApi.upload_large_folder` (`HF_XET_HIGH_PERFORMANCE=1`).
-  4. Optionally re-stage the production-signed core + trust files across all
-     4 Spark nodes (`--stage-hosts H0,H1,H2,H3 --force-stage`).
+  4. Optionally (legacy local-copy path) re-stage the production-signed core +
+     trust files into each node's local runtime cache (`--stage-hosts
+     H0,H1,H2,H3 --force-stage`); not used by published-source serving, which
+     symlinks the published HF snapshot from the configured HF cache.
 
 Options:
   --hf-repo ORG/REPO         Target Hugging Face model repository (required
@@ -86,12 +90,14 @@ Options:
   --skip-upload              Sign and verify locally without uploading to HF
   --private                  Create the Hugging Face repository as private
   --num-workers N            Worker threads for upload_large_folder (default: 8)
-  --stage-hosts H0,H1,H2,H3  After signing, re-stage the production-signed core
-                             and trust files onto all 4 Spark nodes
+  --stage-hosts H0,H1,H2,H3  Legacy local-copy path: after signing, re-stage the
+                             production-signed core and trust files into the
+                             local runtime cache on all 4 Spark nodes (not used
+                             by published-source serving)
   --sparkrun-cache-dir DIR   Per-host sparkrun cache root for --stage-hosts
                              (default: ~/.cache/sparkrun)
   --stage-dir DIR            Explicit per-host /cache/runtime/flare path for --stage-hosts
-  --force-stage              Overwrite existing staged core on --stage-hosts
+  --force-stage              Overwrite existing local staged core on --stage-hosts
   --ssh-user USER            SSH username for --stage-hosts
   --ssh-key PATH             SSH identity file for --stage-hosts
   --ssh-opts OPTS            Additional SSH flags for --stage-hosts

@@ -6,8 +6,11 @@
 # Orchestrate 4-rank TP=4 Ignition export for DeepSeek-V4.1-Flash-1214 with
 # baked GLP v3 steering (`glp.dsv41-flash-1214-GLP-40-L1-30.gguf`) across four
 # DGX Spark (GB10, SM121) hosts, verify all four ranks offline with
-# `flare inspect`, and stage the signed core + trust files into sparkrun's
-# model-keyed `/cache/runtime/flare/{core,trust}` directory on every rank.
+# `flare inspect`, and optionally stage the signed development core + trust
+# files into sparkrun's model-keyed local `/cache/runtime/flare/{core,trust}`
+# directory on every rank. Local core staging is legacy/development-only;
+# published-source serving resolves the published HF snapshot through
+# `flare_glp.source` and symlinks it instead.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,7 +30,7 @@ GLP_FILE="glp.dsv41-flash-1214-GLP-40-L1-30.gguf"
 GLP_SHA256="8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633"
 GLP_PATH=""
 
-HF_HOME_HOST="/mnt/beegfs/huggingface"
+HF_HOME_HOST="${HF_HOME:-$HOME/.cache/huggingface}"
 HF_RO=0
 WORK_ROOT_OVERRIDE=""
 SPARKRUN_CACHE_OVERRIDE=""
@@ -51,7 +54,10 @@ Usage: export-flare-dsv41-weightless-core.sh --hosts H0,H1,H2,H3 --rendezvous-ip
 
 Run 4-rank TP=4 Ignition preparation for DeepSeek-V4.1-Flash-1214 with baked
 GLP-L40 v3 steering on four DGX Spark (GB10) hosts, verify all four ranks, and
-stage the core into sparkrun's `/cache/runtime/flare/{core,trust}` on each rank.
+optionally stage a local development core into sparkrun's
+`/cache/runtime/flare/{core,trust}` on each rank (legacy local staging; for
+published-source serving pass --no-stage and use the published HF snapshot via
+flare_glp.source).
 
 Required:
   --hosts LIST               Comma-separated list of 4 distinct Spark hosts in
@@ -62,9 +68,9 @@ Options:
   --rendezvous-port PORT     Rank 0 Ignition rendezvous TCP port (default: 29630)
   --prepare-image REF        Preparation Docker image on all 4 hosts
                              (default: littlecedar-flare-prepare:dsv41-weightless-a0df39ba)
-  --hf-home DIR              Shared Hugging Face cache host path mounted at
+  --hf-home DIR              Configured Hugging Face cache host path mounted at
                              /cache/huggingface on every rank
-                             (default: /mnt/beegfs/huggingface)
+                             (default: $HF_HOME or $HOME/.cache/huggingface)
   --hf-ro                    Mount --hf-home read-only inside preparation containers
   --glp-path PATH            Explicit host path to the GLP v3 GGUF file (default:
                              resolved from --hf-home snapshot and SHA-256 verified)
@@ -79,7 +85,8 @@ Options:
                              the /cache/runtime mount leaf
                              (default: $HOME/.cache/sparkrun on each host)
   --stage-dir DIR            Explicit per-host `/cache/runtime/flare` destination
-                             (overrides --sparkrun-cache-dir leaf derivation)
+                             for legacy local staging (overrides
+                             --sparkrun-cache-dir leaf derivation)
   --profile NAME             sparkarena | minimal (default: sparkarena)
                                sparkarena: proven GB10 TP=4 flags (mc=32,
                                  chunk=8192, packed-prefill, dspark draft=7,
@@ -88,8 +95,9 @@ Options:
                                minimal:    recipe defaults with mc=32, chunk=8192
   --reuse-weights            Pass --reuse-weights to ignition export
   --extra-ignition-args STR  Additional flags appended to rank 0 `ignition export`
-  --no-stage                 Skip staging the exported core to sparkrun runtime-cache
-  --force-stage              Replace an existing staged core (moves prior core aside)
+  --no-stage                 Skip legacy local staging to sparkrun runtime-cache
+                             (recommended for published-source serving)
+  --force-stage              Replace an existing local staged core (moves prior core aside)
   --skip-idle-gpu-check      Skip verifying GPU 0 has no active compute processes
   --ssh-user USER            SSH username for remote hosts
   --ssh-key PATH             SSH identity file for remote hosts
@@ -353,7 +361,7 @@ REMOTE
 trap cleanup EXIT INT TERM
 
 #####################################################################
-# 1. Preflight all four hosts & stage verified GLP GGUF from shared HF cache
+# 1. Preflight all four hosts & stage verified GLP GGUF from configured HF cache
 #####################################################################
 log "preflighting ${WORLD} Spark hosts (${HOSTS[*]})"
 for i in "${!HOSTS[@]}"; do
@@ -388,9 +396,9 @@ fi
 gpu_uuid="$(nvidia-smi --id=0 --query-gpu=uuid --format=csv,noheader | head -n1 | tr -d '\r\n')"
 [[ -n "${gpu_uuid}" ]] || { echo "cannot query GPU 0 UUID" >&2; exit 2; }
 
-[[ -d "${HF_HOME_HOST}" ]] || { echo "shared HF cache directory not found: ${HF_HOME_HOST}" >&2; exit 2; }
+[[ -d "${HF_HOME_HOST}" ]] || { echo "configured HF cache directory not found: ${HF_HOME_HOST}" >&2; exit 2; }
 
-# Resolve GLP GGUF from explicit --glp-path or shared HF cache snapshot.
+# Resolve GLP GGUF from explicit --glp-path or configured HF cache snapshot.
 glp_src=""
 if [[ -n "${GLP_PATH}" ]]; then
   [[ -f "${GLP_PATH}" ]] || { echo "--glp-path not found: ${GLP_PATH}" >&2; exit 2; }
@@ -408,8 +416,8 @@ else
   done
   if [[ -z "${glp_src}" ]]; then
     cat >&2 <<MSG
-GLP v3 GGUF not found in shared HF cache under ${hub_root}/${GLP_REPO_DIR}/snapshots/.
-Download it once into the shared HF cache:
+GLP v3 GGUF not found in configured HF cache under ${hub_root}/${GLP_REPO_DIR}/snapshots/.
+Download it once into the configured HF cache:
   HF_HOME=${HF_HOME_HOST} hf download ${GLP_REPO} ${GLP_FILE} --revision ${GLP_REVISION}
 MSG
     exit 2
@@ -779,7 +787,7 @@ REMOTE
 log "recorded export receipt at ${HOSTS[0]}:${HOST_WORK_ROOTS[0]}/latest-export.env"
 
 #####################################################################
-# 5. Stage verified core + trust into sparkrun's /cache/runtime/flare on all 4 ranks
+# 5. Optionally stage verified development core + trust into local runtime cache (legacy path)
 #####################################################################
 if [[ "${DO_STAGE}" != "1" ]]; then
   log "skipping sparkrun runtime-cache staging (--no-stage)"
@@ -861,7 +869,7 @@ chmod 644 "${stage}/trust/publisher.json" "${stage}/trust/trust.toml"
 REMOTE
 done
 
-# Post-stage verification: run `flare inspect --rank R` on EACH rank's staged NVMe copy.
+# Post-stage verification: run `flare inspect --rank R` on each rank's legacy local staged copy.
 log "running post-stage cryptographic verification on all ${WORLD} hosts"
 for i in "${!HOSTS[@]}"; do
   host="${HOSTS[$i]}"
@@ -895,9 +903,10 @@ REMOTE
   log "rank ${i} (${host}): verified staged core at ${sdir}/core/model.safetensors"
 done
 
-log "SUCCESS: exported, verified, and staged TP=${WORLD} GLP Flare core across all ${WORLD} Sparks."
+log "SUCCESS: exported, verified, and staged local development TP=${WORLD} GLP Flare core across all ${WORLD} Sparks."
 log "Next:"
 log "  - To sign and push to Hugging Face from ${HOSTS[0]}:"
 log "      ${SCRIPT_DIR}/publish-flare-dsv41-weightless-hf.sh --hf-repo <ORG>/<REPO>"
-log "  - To launch serving with sparkrun:"
+log "  - For published-source serving, move or remove the local /cache/runtime/flare/core"
+log "    first (or rerun export with --no-stage), then launch with sparkrun:"
 log "      sparkrun run recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"

@@ -10,7 +10,10 @@ proxy argv, starts the rank-0 supervisor, and coordinates shutdown. This mod
 only prepares the persistent container filesystem and optional API key:
 
 - requires `/cache/runtime` to be sparkrun's runtime-cache bind mount;
-- creates `/cache/runtime/flare/{core,logs,run,trust,prefix-cache}`;
+- creates `/cache/runtime/flare/{core,logs,run,trust,prefix-cache}`; the
+  `flare-glp` plugin populates `core/` with symlinks into the configured
+  Hugging Face cache snapshot when `flare_glp.source` is configured, and fails
+  closed if a regular local core is present;
 - generates `/cache/runtime/flare/run/api-key` (`0600`) when `FLARE_AUTH=1`;
 - reowns the tree to the runtime-cache mount owner.
 
@@ -57,10 +60,10 @@ All cluster build and qualification scripts for this lane live in `recipes/ds4/`
 | `Dockerfile.flare-dsv41-weightless` | Single Rust 1.94.1 stage compiling stock `flare` (`littlecedar/hyperflare-inference@d1010f77395f66ada1de0c38daf23875c30b6568`) and `flare-glp-proxy` for arm64 GB10. |
 | `Dockerfile.flare-dsv41-weightless-prepare` | arm64 GB10 Ignition preparation and signing image (`ignition` + `littlecedar/hyperflare-recipes` GLP v3 + `flare` + `huggingface-hub`). Supports pinned Git refs (`RECIPES_REF`) or BuildKit `--build-context recipes_local=<dir>`. |
 | `build-flare-dsv41-weightless-images.sh` | Builds serving and/or preparation images on an arm64 DGX Spark, verifies GLP v3 build gates, and pushes or streams images to peer hosts over SSH. |
-| `export-flare-dsv41-weightless-core.sh` | Runs preflight on 4 Sparks, verifies `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` (SHA-256 `8361f1d1...b633`) from the shared HF cache (`/mnt/beegfs/huggingface`), seeds the shared `0600` `agent.token` and development trust files, runs concurrent 4-rank `ignition export` / `ignition join` (`sparkarena` GB10 TP=4 profile), verifies all 4 ranks with `flare inspect --json`, and stages the core + trust files into `sparkrun`'s model-keyed host runtime cache (`~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077/flare/{core,trust}`). |
-| `publish-flare-dsv41-weightless-hf.sh` | Runs interactive `ignition keygen` (optional) and `ignition sign` on rank 0, writes root `publisher.json` and a model-card `README.md`, verifies all 4 ranks offline with `flare inspect`, pushes the core to Hugging Face via resumable `HfApi.upload_large_folder` (`HF_XET_HIGH_PERFORMANCE=1`), and optionally re-stages the signed core across all 4 Sparks. |
+| `export-flare-dsv41-weightless-core.sh` | Runs preflight on 4 Sparks, verifies `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` (SHA-256 `8361f1d1...b633`) from the configured HF cache, seeds the shared `0600` `agent.token` and development trust files, runs concurrent 4-rank `ignition export` / `ignition join` (`sparkarena` GB10 TP=4 profile), verifies all 4 ranks with `flare inspect --json`, and optionally stages a local development core copy into `sparkrun`'s model-keyed host runtime cache (`~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077/flare/{core,trust}`, legacy path; use `--no-stage` for published-source serving). |
+| `publish-flare-dsv41-weightless-hf.sh` | Runs interactive `ignition keygen` (optional) and `ignition sign` on rank 0, writes root `publisher.json` and a model-card `README.md`, verifies all 4 ranks offline with `flare inspect`, pushes the core to Hugging Face via resumable `HfApi.upload_large_folder` (`HF_XET_HIGH_PERFORMANCE=1`), and optionally re-stages the signed core into the local runtime cache (`--stage-hosts`; legacy local-copy path, not published-source serving). |
 | `verify-flare-dsv41-weightless.sh` | Zero-dependency Python 3 verifier testing `GET /v1/models`, `GET /v1/models/{model}`, `POST /tokenize`, non-streaming + SSE `POST /v1/chat/completions`, `POST /v1/responses` (including explicit `core_parameters.steering_scale` override), and RFC 6455 WebSocket `GET /v1/responses` on both model names. |
-| `build-flare-dsv41-weightless.sh` | Top-level cluster runner chaining image build/distribution, 4-rank TP=4 export/staging, and optional Hugging Face signing + upload. |
+| `build-flare-dsv41-weightless.sh` | Top-level cluster runner chaining image build/distribution, 4-rank TP=4 export (with optional legacy local staging), and optional Hugging Face signing + upload. |
 
 ### Cluster run sequence (run on rank 0 GB10 Spark)
 
@@ -103,7 +106,7 @@ weightless recipe sets them explicitly):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `package_path` | required | Absolute staged core primary file (`/cache/runtime/flare/core/model.safetensors` in the recipe) |
+| `package_path` | required | Absolute core primary path (`/cache/runtime/flare/core/model.safetensors` in the recipe); with `flare_glp.source`, entries are symlinks to the configured cache snapshot and a regular local core fails closed |
 | `tensor_parallel` | `1` | Total ranks; one Flare process per distinct host |
 | `port` | `8000` | External proxy listen port |
 | `host` | `0.0.0.0` | External proxy listen host |

@@ -469,6 +469,7 @@ class RecipeMigrationTests(unittest.TestCase):
         clean = self._weightless_recipe_text()
         self.assertRegex(clean, r"(?m)^runtime: flare-glp$")
         self.assertNotRegex(clean, r"(?m)^command:")
+        self.assertNotIn("remote_cache_dir", clean)
         self.assertNotIn("launch.sh", clean)
         for key in (
             "tensor_parallel: 4",
@@ -616,15 +617,36 @@ class PublishedSourceTests(unittest.TestCase):
         self.assertTrue(command.startswith("exec bash -c "))
         self.assertNotIn("flare-glp-published-source", command)
 
-    def _stage(self, root, local_core=None):
-        hf = root / "hf"
-        snapshot = (
-            hf
-            / "hub"
-            / f"models--{PUBLISHED_CORE.replace('/', '--')}"
-            / "snapshots"
-            / PUBLISHED_CORE_REVISION
-        )
+    def _stage(self, root, local_core=None, *, use_hf_hub_cache=False, use_home_cache=False):
+        if use_hf_hub_cache:
+            hf = root / "ignored-home"
+            hub_cache = root / "custom" / "hf-hub"
+            snapshot = (
+                hub_cache
+                / f"models--{PUBLISHED_CORE.replace('/', '--')}"
+                / "snapshots"
+                / PUBLISHED_CORE_REVISION
+            )
+        elif use_home_cache:
+            hf = root / "home"
+            snapshot = (
+                hf
+                / ".cache"
+                / "huggingface"
+                / "hub"
+                / f"models--{PUBLISHED_CORE.replace('/', '--')}"
+                / "snapshots"
+                / PUBLISHED_CORE_REVISION
+            )
+        else:
+            hf = root / "hf"
+            snapshot = (
+                hf
+                / "hub"
+                / f"models--{PUBLISHED_CORE.replace('/', '--')}"
+                / "snapshots"
+                / PUBLISHED_CORE_REVISION
+            )
         (snapshot / "weights").mkdir(parents=True)
         (snapshot / "deployments").mkdir()
         (snapshot / "model.safetensors").write_text("published-core", encoding="utf-8")
@@ -633,8 +655,10 @@ class PublishedSourceTests(unittest.TestCase):
         if local_core is not None:
             core.mkdir(parents=True)
             (core / "model.safetensors").write_text(local_core, encoding="utf-8")
+            (core / "weights").mkdir()
+            (core / "deployments").mkdir()
         fakebin = root / "bin"
-        fakebin.mkdir()
+        fakebin.mkdir(exist_ok=True)
         log = root / "inspect.log"
         flare = fakebin / "flare"
         flare.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shlex.quote(str(log)) + "\n", encoding="utf-8")
@@ -646,9 +670,29 @@ class PublishedSourceTests(unittest.TestCase):
             str(trust / "publisher.json"),
             2,
         )
-        env = {**os.environ, "PATH": str(fakebin) + os.pathsep + os.environ.get("PATH", ""), "HF_HOME": str(hf)}
+        env = {key: value for key, value in os.environ.items() if key not in ("HF_HOME", "HF_HUB_CACHE")}
+        env["PATH"] = str(fakebin) + os.pathsep + os.environ.get("PATH", "")
+        if use_home_cache:
+            env["HOME"] = str(hf)
+        else:
+            env["HF_HOME"] = str(hf)
+        if use_hf_hub_cache:
+            env["HF_HUB_CACHE"] = str(hub_cache)
         result = subprocess.run(argv, env=env, text=True, capture_output=True, check=False)
         return result, core, trust, snapshot, log
+
+    def _run_stage(self, root, core, trust, hf):
+        argv = PLUGIN.published_source_stage_argv(
+            PUBLISHED_SOURCE,
+            str(core / "model.safetensors"),
+            str(trust / "trust.toml"),
+            str(trust / "publisher.json"),
+            2,
+        )
+        env = {key: value for key, value in os.environ.items() if key not in ("HF_HOME", "HF_HUB_CACHE")}
+        env["PATH"] = str(root / "bin") + os.pathsep + os.environ.get("PATH", "")
+        env["HF_HOME"] = str(hf)
+        return subprocess.run(argv, env=env, text=True, capture_output=True, check=False)
 
     def test_published_stage_script_links_snapshot_and_verifies(self):
         with tempfile.TemporaryDirectory() as td:
@@ -681,11 +725,82 @@ class PublishedSourceTests(unittest.TestCase):
             self.assertIn(f"--trust-store {trust / 'trust.toml'}", inspect)
             self.assertIn(f"--publisher-keys {trust / 'publisher.json'}", inspect)
 
-    def test_published_stage_preserves_existing_local_core(self):
+    def test_published_stage_honors_custom_hf_hub_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            result, core, trust, snapshot, log = self._stage(root, use_hf_hub_cache=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(snapshot.is_relative_to(root / "custom" / "hf-hub"))
+            for entry in ("model.safetensors", "weights", "deployments"):
+                self.assertTrue((core / entry).is_symlink(), entry)
+                self.assertEqual(Path(os.readlink(core / entry)), snapshot / entry)
+            self.assertFalse((root / "ignored-home").exists())
+            self.assertIn("inspect", log.read_text(encoding="utf-8"))
+
+    def test_published_stage_falls_back_to_home_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            result, core, trust, snapshot, log = self._stage(Path(td), use_home_cache=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for entry in ("model.safetensors", "weights", "deployments"):
+                self.assertTrue((core / entry).is_symlink(), entry)
+                self.assertEqual(Path(os.readlink(core / entry)), snapshot / entry)
+            self.assertIn("inspect", log.read_text(encoding="utf-8"))
+
+    def test_published_stage_reports_missing_snapshot_generically(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = dict(PUBLISHED_SOURCE, repository="example/other-core")
+            argv = PLUGIN.published_source_stage_argv(
+                source,
+                str(root / "core" / "model.safetensors"),
+                str(root / "trust" / "trust.toml"),
+                str(root / "trust" / "publisher.json"),
+                0,
+            )
+            env = {key: value for key, value in os.environ.items() if key not in ("HF_HOME", "HF_HUB_CACHE")}
+            env["HF_HOME"] = str(root / "cache")
+            result = subprocess.run(argv, env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("published core snapshot missing", result.stderr)
+            self.assertIn("configured HF cache", result.stderr)
+            self.assertIn("example/other-core", result.stderr)
+
+    def test_published_stage_replaces_symlinks_idempotently(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            result, core, trust, snapshot, log = self._stage(root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (core / "model.safetensors").unlink()
+            (core / "model.safetensors").symlink_to(root / "stale.safetensors")
+            (core / "weights").unlink()
+            (core / "weights").symlink_to(root / "stale-weights")
+            (trust / "publisher.json").write_text("stale", encoding="utf-8")
+            (trust / "trust.toml").write_text("stale", encoding="utf-8")
+            log.unlink()
+            hf = root / "hf"
+            result = self._run_stage(root, core, trust, hf)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((core / "model.safetensors").is_symlink())
+            self.assertEqual(Path(os.readlink(core / "model.safetensors")), snapshot / "model.safetensors")
+            self.assertEqual(Path(os.readlink(core / "weights")), snapshot / "weights")
+            self.assertEqual(Path(os.readlink(core / "deployments")), snapshot / "deployments")
+            self.assertIn(f'fingerprint = "{PUBLISHER_FINGERPRINT}"', (trust / "trust.toml").read_text(encoding="utf-8"))
+            self.assertIn(PUBLISHER_PUBLIC_KEY, (trust / "trust.toml").read_text(encoding="utf-8"))
+            inspect = log.read_text(encoding="utf-8")
+            self.assertIn("inspect", inspect)
+            self.assertIn("--trust-store", inspect)
+            self.assertIn("--publisher-keys", inspect)
+
+    def test_published_stage_fails_closed_on_local_core(self):
         with tempfile.TemporaryDirectory() as td:
             result, core, trust, _, log = self._stage(Path(td), local_core="local-core")
-            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("move or remove the local core directory", result.stderr)
+            self.assertIn(str(core), result.stderr)
             self.assertEqual((core / "model.safetensors").read_text(encoding="utf-8"), "local-core")
+            self.assertTrue((core / "weights").is_dir())
+            self.assertTrue((core / "deployments").is_dir())
+            self.assertFalse((core / "model.safetensors").is_symlink())
             self.assertFalse((trust / "trust.toml").exists())
             self.assertFalse((trust / "publisher.json").exists())
             self.assertFalse(log.exists())
@@ -695,6 +810,12 @@ class SupervisorAndShutdownTests(unittest.TestCase):
     def test_supervisor_script_is_valid_bash(self):
         proc = subprocess.run(
             ["bash", "-n"], input=PLUGIN._SUPERVISOR_SCRIPT, text=True, capture_output=True, check=False
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_published_stage_script_is_valid_bash(self):
+        proc = subprocess.run(
+            ["bash", "-n"], input=PLUGIN._PUBLISHED_STAGE_SCRIPT, text=True, capture_output=True, check=False
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
