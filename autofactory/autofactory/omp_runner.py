@@ -687,8 +687,12 @@ def _support_members(payload: dict[str, Any]) -> list[dict[str, Any]]:
     raw = payload.get("members")
     if raw is None:
         return []
-    if not isinstance(raw, list) or not raw:
-        raise OmpSchemaError("authoring payload 'members' must be a non-empty list")
+    if not isinstance(raw, list):
+        raise OmpSchemaError("authoring payload 'members' must be a list")
+    if not raw:
+        # The output template shows ``members``; a non-batch turn that echoes it
+        # as an empty list names no batch member, exactly like omitting it.
+        return []
     if len(raw) > 8:
         raise OmpSchemaError("authoring payload 'members' exceeds 8 entries")
     members: list[dict[str, Any]] = []
