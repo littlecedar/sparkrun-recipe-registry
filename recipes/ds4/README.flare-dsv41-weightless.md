@@ -43,7 +43,7 @@ Use these pinned inputs for a reproducible release build:
 
 | Input | Pinned value |
 |---|---|
-| Flare source | `littlecedar/hyperflare-inference` branch `bugfix/ignition-shared-fs-checkpoint-source` (tip `0cefabbeba32428e677eca273ecba12ae5f524b4`) |
+| Flare source | `littlecedar/hyperflare-inference` at `d1010f77395f66ada1de0c38daf23875c30b6568` |
 | Recipe source | `littlecedar/hyperflare-recipes` at `f6d786809b1946fd46e8b32193ffb2a7a96b75a2` (`feature/glp-steering-deepseek`) |
 | Model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522` |
 | GLP repository | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` at `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2` |
@@ -151,13 +151,13 @@ SMOKE_RECIPE="$DS4_DIR/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
 The image-build scripts default `--recipes-ref` to the pinned
 `feature/glp-steering-deepseek` commit `f6d786809b1946fd46e8b32193ffb2a7a96b75a2`
 and `--flare-repo` to `https://github.com/littlecedar/hyperflare-inference`
-with `--flare-ref` set to branch
-`bugfix/ignition-shared-fs-checkpoint-source` (tip
-`0cefabbeba32428e677eca273ecba12ae5f524b4`). The branch carries the checkpoint
-source fix for shared filesystems until it lands upstream. The pinned recipe
-commit contains the GLP loader and DeepSeek decoder integration expected by
-the preparation image. Both the top-level driver and the image builder accept
-`--flare-repo URL` and `--flare-ref REF` and forward them as `FLARE_REPO` and
+with `--flare-ref` pinned to commit
+`d1010f77395f66ada1de0c38daf23875c30b6568`. The commit carries the checkpoint
+source fix for shared filesystems and the AOT selector-handle guard fix. The
+pinned recipe commit contains the GLP loader and DeepSeek decoder
+integration expected by the preparation image. Both the top-level driver
+and the image builder accept `--flare-repo URL` and `--flare-ref REF` and
+forward them as `FLARE_REPO` and
 `FLARE_REF` build arguments; 40-hex refs assert the checked-out commit, while
 branch refs resolve at fetch. Once the fix lands upstream, steer a build with
 `--flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main`.

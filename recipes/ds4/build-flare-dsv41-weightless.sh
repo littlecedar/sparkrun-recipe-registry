@@ -25,7 +25,7 @@ RENDEZVOUS_PORT="29630"
 SERVE_IMAGE="littlecedar-flare:dsv41-weightless-a0df39ba"
 PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-a0df39ba"
 FLARE_REPO="https://github.com/littlecedar/hyperflare-inference"
-FLARE_REF="bugfix/ignition-shared-fs-checkpoint-source"
+FLARE_REF="d1010f77395f66ada1de0c38daf23875c30b6568"
 RECIPES_REPO="https://github.com/littlecedar/hyperflare-recipes"
 RECIPES_REF="f6d786809b1946fd46e8b32193ffb2a7a96b75a2"
 RECIPES_DIR=""
@@ -89,7 +89,7 @@ Image build options (Phase 1):
   --flare-repo URL           Hyperflare inference repo URL
                              (default: https://github.com/littlecedar/hyperflare-inference)
   --flare-ref REF            Hyperflare inference Git SHA or branch
-                             (default: bugfix/ignition-shared-fs-checkpoint-source)
+                             (default: d1010f77395f66ada1de0c38daf23875c30b6568)
                              Steer at upstream after the fix lands with:
                              --flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main
   --recipes-repo URL         Hyperflare recipes repo URL
