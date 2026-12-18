@@ -272,6 +272,7 @@ ms	tests	kind	unit
 1575	3	class	tests.test_gc.WindowTests
 789	6	module	tests.test_gc_branch_prune
 100	1	module	tests.test_graph_visualization
+237	3	module	tests.test_health_anomalies
 877	7	module	tests.test_health_cache
 7080	18	module	tests.test_intake
 554	16	module	tests.test_item_budget_gate
