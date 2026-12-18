@@ -27,6 +27,7 @@ from autofactory.scheduler import (
     FactoryScheduler,
     auto_queue_merge_jobs,
     auto_retry_blocked_merges,
+    classify_open_pull_requests,
 )
 
 
@@ -427,6 +428,22 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(again["skipped"], [])
         self.assertEqual(self._job(20).status, ItemStatus.QUEUED)
         self.assertEqual(len(self._retried_events(20)), 1)
+
+    def test_repair_done_after_block_rearms_when_owner_retired(self) -> None:
+        owner = _owner(self.db, 31, stage="retired", status="retired")
+        self._block_job(31)
+        repair_id = self._repair_done(31, owner.pr_branch)
+        view = _view(31, owner.pr_branch)
+        plan = classify_open_pull_requests(self.db, views=[view], lane_cap=None)
+        self.assertEqual(plan["rows"][0]["action"], "repair")
+        self.assertEqual(plan["rows"][0]["reason"], "retry_pending")
+        report = auto_retry_blocked_merges(self.db, views=[view])
+        self.assertEqual([row["pr_number"] for row in report["retried"]], [31])
+        self.assertEqual(report["retried"][0]["repair_item_id"], repair_id)
+        job = self._job(31)
+        self.assertEqual(job.status, ItemStatus.QUEUED)
+        self.assertEqual(job.spec["merge"]["auto_retries"], 1)
+        self.assertEqual(len(self._retried_events(31)), 1)
 
     def test_repair_done_with_an_unchanged_head_is_not_retried(self) -> None:
         owner = _owner(self.db, 27)
