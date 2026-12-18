@@ -1430,22 +1430,25 @@ def _episode_boundary_ts(db: FactoryDB, item: Item) -> str:
     """When a human last restarted the item's cost episode.
 
     Only an explicit episode reset, an operator transition, or an operator's
-    approved gate restarts it.  Support's own advances and the runtime's
-    requeues never do, so ``support_max_episode_cost_usd`` accumulates over the
-    item's whole life instead of resetting every turn.
+    approved gate restarts it.  Support's own advances, the runtime's requeues,
+    and a ``self-repair: ...`` operator transition or gate close never do, so
+    ``support_max_episode_cost_usd`` accumulates over the item's whole life
+    instead of resetting every turn.
     """
     boundary = ""
     for event in db.list_recent_events(entity_type="item", entity_id=item.id, limit=2000):
         if event.event_type == "troubleshooting.episode_reset":
             boundary = max(boundary, event.ts)
         elif event.event_type == "item.transitioned" and _operator_actor(event.actor):
-            boundary = max(boundary, event.ts)
+            if not str((event.payload or {}).get("reason") or "").startswith("self-repair:"):
+                boundary = max(boundary, event.ts)
     for event in db.list_recent_events(entity_type="gate", limit=2000):
         if (
             event.event_type == "gate.resolved"
             and str(event.payload.get("item_id") or "") == item.id
             and str(event.payload.get("decision") or "") == "approved"
             and _operator_actor(event.actor)
+            and not str(event.payload.get("note") or "").startswith("self-repair:")
         ):
             boundary = max(boundary, event.ts)
     return boundary

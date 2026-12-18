@@ -36,11 +36,13 @@ FINISH_PROMPT = (
 )
 
 # A stage child inherits the operator's own omp config, including its bash
-# interceptor, which refuses the read/grep calls the stage prompts teach.  The
-# overlay disables exactly that one setting for the child and leaves everything
-# else inherited; stage payloads are validated either way.
+# interceptor, which refuses the read/grep calls the stage prompts teach, and
+# its advisor runtime, whose second model spends the stage's --max-cost on
+# headless one-shot turns.  The overlay disables exactly those two settings for
+# the child and leaves everything else inherited; stage payloads are validated
+# either way.
 STAGE_CONFIG_NAME = "stage-config.yml"
-STAGE_CONFIG_TEXT = "bashInterceptor:\n  enabled: false\n"
+STAGE_CONFIG_TEXT = "bashInterceptor:\n  enabled: false\nadvisor:\n  enabled: false\n"
 
 
 def stage_config_overlay(session_dir: Path) -> Path:

@@ -1687,11 +1687,14 @@ class FactoryRuntime:
     def _episode_events(self, item_id: str) -> list[Any]:
         """Item events since the last episode boundary.
 
-        Boundaries: a successful stage, an approved gate, and an operator
-        transition. A human who requeued the card after fixing the environment
-        restarts the troubleshooting budget; without that boundary the next
-        failure escalates at once on the previous episode's spent deadline and
-        error signature.
+        Boundaries: a successful stage, an operator-approved gate, and an
+        operator transition. A human who requeued the card after fixing the
+        environment restarts the troubleshooting budget; without that boundary
+        the next failure escalates at once on the previous episode's spent
+        deadline and error signature.  A self-repair closes a technical gate
+        with decision=approved and requeues a support item with reason
+        ``self-repair: ...`` too, but it is the item's own retry and must not
+        restart the episode's attempt or deadline bounds.
         """
         events = self.db.list_recent_events(entity_type="item", entity_id=item_id, limit=2000)
         boundary = 0
@@ -1699,12 +1702,14 @@ class FactoryRuntime:
             if event.event_type == "troubleshooting.episode_reset":
                 boundary = max(boundary, event.id)
             elif event.event_type == "item.transitioned" and event.actor == "operator":
-                boundary = max(boundary, event.id)
+                if not str((event.payload or {}).get("reason") or "").startswith("self-repair:"):
+                    boundary = max(boundary, event.id)
         for event in self.db.list_recent_events(entity_type="gate", limit=2000):
             if (
                 event.event_type == "gate.resolved"
                 and str(event.payload.get("item_id", "")) == item_id
                 and str(event.payload.get("decision", "")) == "approved"
+                and not str(event.payload.get("note", "")).startswith("self-repair:")
             ):
                 boundary = max(boundary, event.id)
         return [e for e in events if e.id > boundary]
