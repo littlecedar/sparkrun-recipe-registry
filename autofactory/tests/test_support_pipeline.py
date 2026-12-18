@@ -1533,6 +1533,64 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
         self.assertIn("deploy_required", updated.spec["support"])
 
+    def test_verifying_download_escalation_rearms_the_boot_instead_of_waiting_for_deploy(self) -> None:
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path="recipes/explore/example.yaml",
+            spec={
+                "support": {
+                    "asset_acquisitions": [
+                        {
+                            "id": "asset-1",
+                            "requirements": [
+                                {"kind": "download", "summary": "hf download org/model@rev"}
+                            ],
+                        }
+                    ],
+                    "deploy_required": {
+                        "summary": "stale deploy wait",
+                        "requirements": [],
+                        "stage": "verifying",
+                        "requested_at": "2026-12-01T00:00:00.000000Z",
+                        "deploy_head": "head-a",
+                    },
+                }
+            },
+        )
+        res = self._apply_direct(
+            _apply_verifying,
+            item,
+            {
+                "verdict": "inconclusive",
+                "checks": [],
+                "reason": "the shared pool lacks the checkpoint",
+                "escalation": {
+                    "kind": "spend",
+                    "question": (
+                        "The daemon has landed two new heads but the shared BeeGFS "
+                        "pool still lacks org/model@rev. Execute the download and boot?"
+                    ),
+                    "options": ["run"],
+                    "requirements": [
+                        {"kind": "download", "summary": "hf download org/model@rev"},
+                        {"kind": "verify", "summary": "run one boot-proof"},
+                    ],
+                },
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual(
+            (updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED)
+        )
+        support = updated.spec["support"]
+        self.assertNotIn("deploy_required", support)
+        self.assertEqual(
+            support["verification_boot"]["recipe_path"],
+            "recipes/explore/example.yaml",
+        )
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
     def test_long_owner_question_is_one_sentence_with_the_rationale_in_why(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)
         cfg = _cfg(self.tmp)

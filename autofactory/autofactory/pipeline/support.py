@@ -750,6 +750,15 @@ def _open_owner_card(
 # A deploy prerequisite (the daemon must run the authored code) is operational,
 # never a spend boundary: record it and let the item wait for the next daemon start.
 DEPLOY_REQUIREMENT_KINDS: frozenset[str] = frozenset({"deploy", "operational"})
+# A concrete asset, failure or money kind must not be relabelled as deploy just
+# because its prose happens to mention the daemon.
+_EXPLICIT_NON_DEPLOY_KINDS: frozenset[str] = frozenset(
+    (
+        *gates.ASSET_REQUIREMENT_KINDS,
+        *gates.FAILURE_REQUIREMENT_KINDS,
+        *gates.MONEY_REQUIREMENT_KINDS,
+    )
+)
 DEPLOY_HINTS: tuple[str, ...] = (
     "daemon",
     "autofactory.service",
@@ -763,6 +772,8 @@ def _is_deploy_requirement(requirement: dict[str, Any]) -> bool:
     kind = str(requirement.get("kind") or "").strip().lower()
     if kind in DEPLOY_REQUIREMENT_KINDS:
         return True
+    if kind in _EXPLICIT_NON_DEPLOY_KINDS:
+        return False
     text = str(requirement.get("summary") or "").lower()
     return any(hint in text for hint in DEPLOY_HINTS)
 
@@ -771,6 +782,15 @@ def _is_deploy_escalation(escalation: dict[str, Any]) -> bool:
     kind = str(escalation.get("kind") or "").strip().lower()
     if kind in DEPLOY_REQUIREMENT_KINDS:
         return True
+    requirements = [
+        req
+        for req in list(escalation.get("requirements") or [])
+        if isinstance(req, Mapping)
+    ]
+    if requirements:
+        return all(_is_deploy_requirement(req) for req in requirements)
+    if kind in _EXPLICIT_NON_DEPLOY_KINDS:
+        return False
     text = str(escalation.get("question") or "").lower()
     return any(hint in text for hint in DEPLOY_HINTS)
 
@@ -2753,6 +2773,95 @@ def _apply_authoring(
     return SupportStageResult(ok=True, item=updated)
 
 
+def _requeue_verifying_download(
+    db: FactoryDB,
+    item: Item,
+    escalation: dict[str, Any],
+    *,
+    actor: str,
+) -> Item | None:
+    """Record a verifying escalation's download and re-arm the boot that fetches it."""
+    if _is_deploy_escalation(escalation):
+        return None
+    requirements = [
+        dict(req)
+        for req in list(escalation.get("requirements") or [])
+        if isinstance(req, Mapping)
+    ]
+    if not requirements:
+        return None
+    download_reqs: list[dict[str, Any]] = []
+    for req in requirements:
+        req_kind = str(req.get("kind") or "").strip().lower()
+        decision = gates.requirement_decision([req], requested_kind=req_kind)
+        if decision is None:
+            continue
+        if decision.boundary:
+            return None
+        if decision.decision_kind == "download":
+            download_reqs.append(req)
+    if not download_reqs:
+        return None
+    recipe_path = str(item.recipe_path or "").strip()
+    if not recipe_path:
+        return None
+    support = _support_state(item)
+    updates: dict[str, Any] = {}
+    asset_id = ""
+    if not _pending_asset_downloads(support):
+        acquisitions = list(support.get("asset_acquisitions") or [])
+        asset_id = f"asset-{item.id}-{len(acquisitions) + 1}"
+        acquisitions.append(
+            {
+                "id": asset_id,
+                "at": utc_now_iso(),
+                "requirements": download_reqs[:10],
+                "cost_usd": None,
+                "duration_h": None,
+                "stage": item.stage.value,
+            }
+        )
+        updates["asset_acquisitions"] = acquisitions
+    if not isinstance(support.get("verification_boot"), dict):
+        updates["verification_boot"] = {
+            "recipe_path": recipe_path,
+            "node_cost": item.node_cost,
+            "requested_at": utc_now_iso(),
+            "requested_by": actor,
+        }
+    spec = _support_spec(
+        item, updates, remove=("deploy_required", "verification_boot_progress")
+    )
+    try:
+        requeued = db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_stage=item.stage,
+            expected_status=item.status,
+            expected_version=item.version,
+            updates={"spec": spec, "next_retry_at": 0.0},
+            actor=actor,
+            reason="support verification download recorded; re-arming the boot"[:300],
+        )
+    except (ConflictError, InvalidTransitionError):
+        return None
+    if asset_id:
+        db.append_event(
+            "item",
+            item.id,
+            "asset.acquired",
+            actor=actor,
+            payload={
+                "id": asset_id,
+                "requirements": download_reqs[:10],
+                "cost_usd": None,
+                "duration_h": None,
+                "stage": item.stage.value,
+            },
+        )
+    return requeued
+
+
 def _apply_verifying(
     db: FactoryDB,
     item: Item,
@@ -2781,6 +2890,9 @@ def _apply_verifying(
         )
         db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
         item = db.get_item(item.id) or item
+        requeued = _requeue_verifying_download(db, item, escalation, actor=actor)
+        if requeued is not None:
+            return SupportStageResult(ok=True, item=requeued)
         gate = _delegation_escalation(
             db, item, escalation, evidence=payload["reason"], actor=actor, cfg=cfg
         )
