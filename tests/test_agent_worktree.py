@@ -2,10 +2,11 @@
 
 Why.  The shared clone must never be branched by a worker again: that is what let
 42 other sessions' uncommitted paths sit on a feature branch for a day.  This test
-runs the tool end to end against a throwaway `git clone --no-hardlinks` of this
-repository and hashes the clone's `.git/config` and `.git/index` before and after
-a create/remove cycle -- if the tool ever opened the shared clone for write, those
-bytes would move and this fails.
+runs the tool end to end against a throwaway `git clone --no-hardlinks` of a tiny
+synthetic repository (one README.md) and hashes the clone's `.git/config` and
+`.git/index` before and after a create/remove cycle -- if the tool ever opened the
+shared clone for write, those bytes would move and this fails.  Cloning this
+repository itself exceeds the CI temp budget, so the fixture stays small.
 
 The fixture clone is forced onto `main` and given an unreachable `origin`, so the
 run is deterministic and offline: the mirror takes its network-fetch-failed
@@ -45,11 +46,18 @@ class WorktreeCase(unittest.TestCase):
         self.shared = self.tmp / "shared"
         self.cache = self.tmp / "cache"
         self.env = clean_env(XDG_CACHE_HOME=str(self.cache))
+        template = self.tmp / "template"
+        self.assertEqual(self.git(self.tmp, "init", "-q", "-b", "main", str(template)).returncode, 0)
+        (template / "README.md").write_text("fixture base\n", encoding="utf-8")
+        self.assertEqual(self.git(template, "add", "README.md").returncode, 0)
+        committed = self.git(template, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                             "commit", "-q", "-m", "fixture base")
+        self.assertEqual(committed.returncode, 0, committed.stderr)
         clone = subprocess.run(
-            ["git", "clone", "--quiet", "--no-hardlinks", str(REPO), str(self.shared)],
+            ["git", "clone", "--quiet", "--no-hardlinks", str(template), str(self.shared)],
             capture_output=True, text=True, env=self.env)
         self.assertEqual(clone.returncode, 0, clone.stderr)
-        # Deterministic base: a local `main` at the cloned commit, whatever REPO's HEAD is.
+        # Deterministic base: a local `main` at the cloned commit, whatever the template's HEAD is.
         self.git(self.shared, "checkout", "-q", "-B", "main", "HEAD")
         self.git(self.shared, "remote", "set-url", "origin", str(self.tmp / "no-such-upstream"))
 
@@ -144,7 +152,7 @@ class SharedCloneGuard(WorktreeCase):
         """The bug: a guard pointed at a second path still said "shared clone"."""
         other = self.tmp / "other-clone"
         clone = subprocess.run(
-            ["git", "clone", "--quiet", "--no-hardlinks", str(REPO), str(other)],
+            ["git", "clone", "--quiet", "--no-hardlinks", str(self.shared), str(other)],
             capture_output=True, text=True, env=self.env)
         self.assertEqual(clone.returncode, 0, clone.stderr)
         for repo in (self.shared, other):
