@@ -53,6 +53,12 @@ _stage_trust_start = SOURCE.index('  run_host_script_with_stdin "${peer}" "${pee
 STAGING_CORE_SCRIPT = SOURCE[_stage_core_start:_stage_trust_start].rstrip() + "\n"
 _stage_trust_end = SOURCE.index("\nREMOTE", _stage_trust_start) + len("\nREMOTE")
 STAGING_TRUST_SCRIPT = SOURCE[_stage_trust_start:_stage_trust_end] + "\n"
+_publish_helpers_start = PUBLISH_SOURCE.index("  is_local_host() {")
+_publish_helpers_end = PUBLISH_SOURCE.index("  IFS=',' read -r -a SH_LIST", _publish_helpers_start)
+PUBLISH_STAGE_HELPERS = PUBLISH_SOURCE[_publish_helpers_start:_publish_helpers_end]
+_publish_transfer_start = PUBLISH_SOURCE.index('    if is_local_host "${h}"; then\n      cp -al "${pub_real}/."')
+_publish_transfer_end = PUBLISH_SOURCE.index("\n    fi\n", _publish_transfer_start) + len("\n    fi\n")
+PUBLISH_STAGE_TRANSFER = PUBLISH_SOURCE[_publish_transfer_start:_publish_transfer_end]
 
 
 class ExportSeeding(unittest.TestCase):
@@ -307,6 +313,36 @@ class ExportSeeding(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr.decode())
                 self.assertEqual((staging / "payload.bin").read_bytes(), b"exported payload")
+
+    def test_publish_restage_streams_archive_with_fd_separated_script(self) -> None:
+        source_dir = self.root / "published-core"
+        source_dir.mkdir()
+        (source_dir / "payload.bin").write_bytes(b"signed payload")
+        for label, host in (("local", "localhost"), ("ssh", "remote-peer")):
+            with self.subTest(transport=label):
+                peer_stage = self.root / f"publish-peer-{label}"
+                (peer_stage / ".core.prod.run1").mkdir(parents=True)
+                env = os.environ.copy()
+                env["SSH_COMMAND_LOG"] = str(Path(self.temp.name) / f"publish-ssh-{label}.log")
+                shell = (
+                    "set -euo pipefail\n"
+                    + PUBLISH_STAGE_HELPERS
+                    + f"SSH_CMD=({shlex.quote(str(self.fake_ssh))})\n"
+                    + "SSH_USER=\n"
+                    + f"pub_real={shlex.quote(str(source_dir))}\n"
+                    + f"sdir={shlex.quote(str(peer_stage))}\n"
+                    + "RUN_STAMP=run1\n"
+                    + f"h={shlex.quote(host)}\n"
+                    + PUBLISH_STAGE_TRANSFER
+                )
+                proc = subprocess.run(
+                    ["bash", "-s"], input=shell.encode(), capture_output=True, env=env, check=False
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+                self.assertEqual(
+                    (peer_stage / ".core.prod.run1" / "payload.bin").read_bytes(),
+                    b"signed payload",
+                )
 
     def test_staging_trust_runs_through_fd_separated_helper(self) -> None:
         peer_stage = self.root / "trust-peer"

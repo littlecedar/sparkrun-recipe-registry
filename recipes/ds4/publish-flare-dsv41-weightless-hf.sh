@@ -532,6 +532,18 @@ PY
       "${SSH_CMD[@]}" "$(ssh_target "${h}")" "bash -s --${q}"
     fi
   }
+  run_host_with_stdin() {
+    local h="$1"; shift
+    local script
+    script="$(cat <&3)"
+    if is_local_host "${h}"; then
+      bash -c "${script}" -- "$@"
+    else
+      local q=""
+      for a in "$@"; do q+=" $(printf '%q' "${a}")"; done
+      "${SSH_CMD[@]}" "$(ssh_target "${h}")" "bash -c $(printf '%q' "${script}") --${q}"
+    fi
+  }
 
   IFS=',' read -r -a SH_LIST <<< "${STAGE_HOSTS}"
   for i in "${!SH_LIST[@]}"; do
@@ -557,7 +569,7 @@ REMOTE
         || cp -a "${pub_real}/." "${sdir}/.core.prod.${RUN_STAMP}/"
     else
       tar -C "${pub_real}" -cf - . \
-        | run_host "${h}" "${sdir}/.core.prod.${RUN_STAMP}" <<'REMOTE'
+        | run_host_with_stdin "${h}" "${sdir}/.core.prod.${RUN_STAMP}" 3<<'REMOTE'
 set -euo pipefail
 tar -C "$1" -xf - --no-same-owner
 REMOTE
