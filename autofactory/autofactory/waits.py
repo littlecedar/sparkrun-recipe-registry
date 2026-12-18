@@ -341,19 +341,18 @@ def wait_rows(
         if item.kind is ItemKind.MERGE_PR and (
             item.status is ItemStatus.BLOCKED or bool(merge.get("escalated"))
         ):
-            if not merge.get("conflict_verdict"):
-                started = _parse_ts(item.updated_at) or ts
-                rows.append(
-                    _row(
-                        item,
-                        "merge_blocked",
-                        started,
-                        ts,
-                        lengths["merge_blocked"],
-                        outcome="retire",
-                        reason="conflict_verdict",
-                    )
+            started = _parse_ts(item.updated_at) or ts
+            rows.append(
+                _row(
+                    item,
+                    "merge_blocked",
+                    started,
+                    ts,
+                    lengths["merge_blocked"],
+                    outcome="retire",
+                    reason="conflict_verdict",
                 )
+            )
             continue
         if item.stage in HOLDING_STAGES:
             found = _intake_wait(item, ts)
@@ -709,9 +708,14 @@ def _apply(
         return {**dict(row), "outcome": "proceed", "reason": "forced_turn_in_budget"}
     if state == "merge_blocked":
         merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
-        if not _resolve_merge_job(
-            db, item, merge, actor, repo_dir=repo_dir, gh_bin=gh_bin
-        ):
+        if not merge.get("conflict_verdict"):
+            if not _resolve_merge_job(
+                db, item, merge, actor, repo_dir=repo_dir, gh_bin=gh_bin
+            ):
+                return None
+        current = db.get_item(item.id) or item
+        retired = _retire(db, current, f"merge_wait_expired:{reason}", actor)
+        if retired is None:
             return None
         return {**dict(row), "outcome": "retire", "reason": "conflict_verdict"}
     return None
