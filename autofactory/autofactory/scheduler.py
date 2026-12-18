@@ -689,6 +689,47 @@ def auto_queue_merge_jobs(
     return report
 
 
+def _close_conflict_verdict_pr(
+    db: FactoryDB,
+    job: Item,
+    merge: Mapping[str, Any],
+    view: Mapping[str, Any],
+    *,
+    number: int,
+    repo_dir: Path | None,
+    gh_bin: str,
+    actor: str,
+) -> str | None:
+    """Close an open PR whose job already carries a conflict verdict.
+
+    ``None`` when the record is already terminal; ``""`` when this call closed
+    the live PR and recorded it; otherwise the failure detail to retry later.
+    """
+    pr_url = str(view.get("url") or merge.get("pr_url") or job.pr_url or "")
+    repo = pr_slug(pr_url)
+    record = db.pull_request(repo, number) if repo else None
+    if record is not None and str(record.get("state") or "") in PR_TERMINAL_STATES:
+        return None
+    signature = str(merge.get("conflict_signature") or merge.get("signature") or "")
+    base_sha = str(merge.get("base_sha") or "")
+    comment = (
+        f"Closed automatically: the repair loop could not clear this conflict "
+        f"(signature `{signature[:12]}`, base `{base_sha[:12]}`)."
+    )
+    try:
+        _close_pull_request(number, comment, repo_dir=repo_dir, gh_bin=gh_bin)
+    except Exception as exc:  # noqa: BLE001 - one PR must not stop the pass
+        return f"{type(exc).__name__}: {exc}"[:200]
+    if repo:
+        try:
+            db.close_pull_request(
+                repo, number, state="closed", reason="conflict_verdict", actor=actor
+            )
+        except Exception as exc:  # noqa: BLE001 - one PR must not stop the pass
+            return f"{type(exc).__name__}: {exc}"[:200]
+    return ""
+
+
 def auto_retry_blocked_merges(
     db: FactoryDB,
     *,
@@ -714,7 +755,13 @@ def auto_retry_blocked_merges(
     is audited; skips deduplicate per PR and reason, so a repeated tick is a
     no-op.
     """
-    report: dict[str, Any] = {"retried": [], "skipped": [], "raced": [], "escalated": []}
+    report: dict[str, Any] = {
+        "retried": [],
+        "skipped": [],
+        "raced": [],
+        "escalated": [],
+        "closed": [],
+    }
     view_by_number: dict[int, Mapping[str, Any]] = {}
     for view in views:
         try:
@@ -734,6 +781,53 @@ def auto_retry_blocked_merges(
     def skip(number: int, reason: str, **detail: Any) -> None:
         _skip_event(db, number, reason, actor=actor, detail=detail)
         report["skipped"].append({"pr_number": number, "reason": reason, **detail})
+
+    # A conflict verdict written without a checkout (or by an older wait sweep)
+    # left the live PR open, which kept the merge job skipped forever. Close any
+    # such PR now, including parked jobs an operator already evicted, but only
+    # while the job still waits and the live PR is still conflicted: a requeued
+    # job carrying a stale verdict must not be closed mid-merge.
+    for job in all_items:
+        if job.kind is not ItemKind.MERGE_PR:
+            continue
+        if job.stage in {Stage.DONE, Stage.RETIRED} or job.status not in {
+            ItemStatus.BLOCKED,
+            ItemStatus.PARKED,
+        }:
+            continue
+        spec = job.spec if isinstance(job.spec, dict) else {}
+        merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+        if not merge.get("conflict_verdict"):
+            continue
+        number = int(merge.get("pr_number") or _pull_number(job.pr_url) or 0)
+        if number <= 0:
+            continue
+        view = view_by_number.get(number)
+        if view is None or str(view.get("state") or "").upper() != "OPEN":
+            continue
+        if _pr_record_state(view) != "conflicted":
+            continue
+        error = _close_conflict_verdict_pr(
+            db,
+            job,
+            merge,
+            view,
+            number=number,
+            repo_dir=repo_dir,
+            gh_bin=gh_bin,
+            actor=actor,
+        )
+        if error:
+            skip(
+                number,
+                "pr_conflict_verdict_close_failed",
+                merge_item_id=job.id,
+                error=error,
+            )
+        elif error == "":
+            report["closed"].append(
+                {"pr_number": number, "merge_item_id": job.id, "reason": "conflict_verdict"}
+            )
 
     for job in sorted(blocked_jobs, key=lambda row: row.updated_at):
         spec = job.spec if isinstance(job.spec, dict) else {}
@@ -3218,6 +3312,7 @@ def reconcile_open_pull_requests(
         )
         report["retried"] = retry_report["retried"]
         report["escalated"] = retry_report.get("escalated") or []
+        report["closed"].extend(retry_report.get("closed") or [])
     return report
 
 

@@ -4742,6 +4742,7 @@ class FactoryDB:
             "requester": requester[:80],
             "conflict_verdict": False,
         }
+        merge.pop("conflict_verdict", None)
         with self.transaction() as conn:
             self._insert_event(
                 conn,
