@@ -163,3 +163,16 @@ gate.
 
 - `recipes/explore/zz-ripple-65b-preview-bf16-tp2-vllm.yaml`: Retired to `attic/explore/` 2026-12-16 under the pool-cap conservation pass; the unquantized Ripple-65B BF16 TP=2 quality-control cell. Receipt `head:~/benchmarks/h2h-20261107/zz-ripple-65b-preview-bf16-tp2-vllm/`.
 - `attic/explore/zz-declined-flung-8b-engine.yaml` — archival tombstone for update finding `03395385193e` (`ElectricGoal/flung-8b-engine`), declined 2026-12-16; not a runnable arm.
+
+## Ranked retirement for the lingsante arm (2026-12-18)
+
+Ranked list `tools/retire-select.py --json --now 2026-12-18T05:00:52+00:00 --base fcaa4cb0`
+(base `fcaa4cb040d4db3d2083d12b5e5b9df6db0bd309`), retired as the paired conservation
+retirement for `recipes/explore/lingsante-3.1-air-vl-mxfp4-tp1-sglang.yaml` added in PR #648.
+It is the #1-ranked `explore` arm on that list (score 48.6).
+
+| file | runtime | what it is | measured cell | receipt |
+|---|---|---|---|---|
+| `minicpm5-15b-a2.5b-q4k-mxfp4-q8-llamacpp.yaml` | llama.cpp (`ghcr.io/littlecedar/littlecedar-llamacpp:upstream-e18d1b2-20261216`) | GGUF-only MiniCPM5-15B-A2.5B mixed Q4_K/MXFP4/Q8_0 quant sibling (8.41 GiB, 4.82 bpw); never booted | not measured (authored, unbooted) | — |
+
+*Archived 2026-12-18 under the recipe-conservation gate.*
