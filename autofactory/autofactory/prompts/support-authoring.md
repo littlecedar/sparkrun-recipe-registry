@@ -144,21 +144,20 @@ not a fresh one.
      "build_args": {"<NAME>": "<value>"}, "summary": "what is built and why"},
     {"kind": "download" | "deploy" | "retry" | "verify", "summary": "the exact step and where it runs"}
   ],
-  "members": [
-    {"pr_number": 12, "outcome": "fixed", "commit_sha": "<sha>",
-     "evidence": "what changed and the pushed head"},
-    {"pr_number": 13, "outcome": "dropped", "reason": "why this needs its own card"}
-  ],
+  "members": [],
   "cost_usd": 0.0,
   "duration_h": 0.0
 }
 ```
 
-`request_boot` records an explicit later verification boot; only the verifying
-stage leases nodes. `verification_recipe` is required when `request_boot` is
-true. `requires` is empty when no download, build, retry or deploy is needed; a
-`deploy` entry records a wait for the next daemon start and never opens an
-owner card. The decision is derived from each requirement's `kind`: download or
+`request_boot` is a required boolean on every authoring payload, including
+`false` when no boot is requested; it records an explicit later verification
+boot, and only the verifying stage leases nodes. `verification_recipe` is
+required when `request_boot` is true. `members` is only for merge-repair
+batches: omit it (or send `[]`) on every other card, and a batch must name
+every member exactly once. `requires` is empty when no download, build, retry
+or deploy is needed; a `deploy` entry records a wait for the next daemon start
+and never opens an owner card. The decision is derived from each requirement's `kind`: download or
 build is asset acquisition, verify/retry is failure triage, and only a genuine
 unpriced money commitment is a spend boundary. `cost_usd` and `duration_h` are
 optional estimates for the card, which names each concrete step plus cost,

@@ -327,6 +327,19 @@ class OmpRunnerTests(unittest.TestCase):
             },
         )
         self.assertTrue(authoring["request_boot"])
+        # A non-batch turn may spell the absent members list explicitly.
+        empty_members = validate_stage_payload(
+            "authoring",
+            {
+                "paths": ["recipes/explore/example.yaml"],
+                "summary": "record the decline",
+                "request_boot": False,
+                "verification_recipe": "",
+                "reason": "the finding is declined, not adopted",
+                "members": [],
+            },
+        )
+        self.assertEqual(empty_members["members"], [])
         self.assertEqual(authoring["requires"][0]["package"], "littlecedar-vllm")
         self.assertEqual(authoring["requires"][0]["build_args"], {"KOLIBRI_REF": "bfc3315"})
         for rejected in (
