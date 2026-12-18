@@ -1,4 +1,9 @@
 recipe_version: "2"
+# The top-level model/revision select sparkrun's runtime-cache leaf
+# (runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077) and
+# served metadata; keep them aligned with the staged core. The distribution
+# entry below fetches the published littlecedar core instead of the source
+# checkpoint.
 model: deepseek-ai/DeepSeek-V4.1-Flash-1214
 # Checkpoint revision GLP-L40 was derived against.
 model_revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
@@ -13,8 +18,9 @@ distribution_config:
     enabled: false
   models:
     entries:
-      - name: "{model}"
-        revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
+      # Published signed TP=4 GLP core; see the weightless runbook.
+      - name: littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
+        revision: 94496e4adea3256a4b9f873fb67c5539b202fe20
       - name: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
         revision: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
 min_nodes: 4
@@ -38,11 +44,16 @@ metadata:
   kv_dtype: fp8
   tags: ds4, reasoning, agent, fast, large_context, vision, tools, uncensored
   caveats: >
-    Requires an exported TP=4 GLP Flare core staged under /cache/runtime/flare/core/
-    from littlecedar/hyperflare-recipes with --steering-sidecar /cache/runtime/glp/vector.gguf,
-    plus the GHCR-pinned arm64 serving image built from recipes/ds4/Dockerfile.flare-dsv41-weightless.
-    GLP-L40 is MIT under an access-gated Hugging Face repository staged at
-    revision 6f87d6a0 with sha256 8361f1d1...b633.
+    Requires a signed TP=4 GLP Flare core and trust files staged under
+    /cache/runtime/flare/{core,trust}. The recipe distribution entry fetches
+    littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless at 94496e4a into the
+    shared HF cache, but does not stage it into /cache/runtime. The core is
+    exported from littlecedar/hyperflare-recipes with
+    --steering-sidecar /cache/runtime/glp/vector.gguf, and served with the
+    GHCR-pinned arm64 image built from
+    recipes/ds4/Dockerfile.flare-dsv41-weightless. GLP-L40 is MIT under an
+    access-gated Hugging Face repository staged at revision 6f87d6a0 with sha256
+    8361f1d1...b633.
 mods:
   - "mods/flare-glp-launcher"
   - "mods/glp-vector-stage"

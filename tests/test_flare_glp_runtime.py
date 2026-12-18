@@ -101,7 +101,27 @@ PLUGIN = _load_plugin()
 
 PRIMARY = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
 STEERED = "deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless"
+PUBLISHED_CORE = "littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless"
+PUBLISHED_CORE_REVISION = "94496e4adea3256a4b9f873fb67c5539b202fe20"
 CORE = "/cache/runtime/flare/core/model.safetensors"
+
+
+def _distribution_model_entries(text: str) -> list[dict[str, str]]:
+    """Read the recipe's distribution model entries as sparkrun's model plan does."""
+    block = text.split("\ndistribution_config:\n", 1)[1].split("\nmin_nodes:", 1)[0]
+    entries: list[dict[str, str]] = []
+    current: dict[str, str] | None = None
+    for line in block.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- name:"):
+            if current is not None:
+                entries.append(current)
+            current = {"name": stripped.split("name:", 1)[1].strip().strip('"')}
+        elif current is not None and stripped.startswith("revision:"):
+            current["revision"] = stripped.split("revision:", 1)[1].strip()
+    if current is not None:
+        entries.append(current)
+    return entries
 
 
 class FakeClusterConfig:
@@ -419,10 +439,13 @@ class ConfigValidationTests(unittest.TestCase):
 
 
 class RecipeMigrationTests(unittest.TestCase):
-    def test_weightless_recipe_uses_structured_flare_glp_runtime(self):
+    def _weightless_recipe_text(self) -> str:
         recipe = REPO_ROOT / "recipes" / "ds4" / "zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
         text = recipe.read_text(encoding="utf-8")
-        clean = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+    def test_weightless_recipe_uses_structured_flare_glp_runtime(self):
+        clean = self._weightless_recipe_text()
         self.assertRegex(clean, r"(?m)^runtime: flare-glp$")
         self.assertNotRegex(clean, r"(?m)^command:")
         self.assertNotIn("launch.sh", clean)
@@ -437,6 +460,31 @@ class RecipeMigrationTests(unittest.TestCase):
             "allow_alpha_override: true",
         ):
             self.assertIn(key, clean)
+
+    def test_weightless_recipe_distributes_littlecedar_published_core(self):
+        clean = self._weightless_recipe_text()
+        entries = _distribution_model_entries(clean)
+        self.assertEqual(
+            entries,
+            [
+                {"name": PUBLISHED_CORE, "revision": PUBLISHED_CORE_REVISION},
+                {
+                    "name": "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
+                    "revision": "6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2",
+                },
+            ],
+        )
+        self.assertNotIn('name: "{model}"', clean)
+        self.assertNotIn(PRIMARY, [entry["name"] for entry in entries])
+
+    def test_weightless_recipe_keeps_runtime_cache_identity_and_aliases(self):
+        clean = self._weightless_recipe_text()
+        self.assertIn(f"\nmodel: {PRIMARY}\n", clean)
+        self.assertIn(
+            "\nmodel_revision: 1589ebaad349c28fa53ee02584ff0b48c1728522\n", clean
+        )
+        self.assertIn(f"served_model_name: {PRIMARY}", clean)
+        self.assertIn(f"steered_model_name: {STEERED}", clean)
 
 
 class SupervisorAndShutdownTests(unittest.TestCase):
