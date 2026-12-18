@@ -1035,14 +1035,14 @@ pool snapshot itself through the mod's real-file copy).
 
 ## [unlimited-svg-3.3b-nvfp4-image-to-svg-vllm](unlimited-svg-3.3b-nvfp4-image-to-svg-vllm.yaml)
 
-`IteraCompute/Unlimited-SVG-NVFP4` (pinned `69fc282d…`) · **MIT, ungated** · **1 node** ·
+`zaltahir/Unlimited-SVG-NVFP4` (pinned `d9ca53bd…`) · **MIT, ungated** · **1 node** ·
 **authored 2026-12-16, NOT booted**.
 
 - **Model:** the NVFP4 (`compressed-tensors` W4A16) quantization of `baidu/Unlimited-SVG` at
   upstream commit `b6398465…` (card `license: mit`, `base_model_relation: quantized`). Quantized
-  FFN and routed-expert matrices cut the checkpoint from 6.21 GiB to 2.94 GiB, while the
-  DeepEncoder (CLIP-L + SAM-ViT-B + projector), self-attention, shared experts, routers and
-  `lm_head` stay native BF16. The measured BF16 arm
+  FFN and routed-expert matrices cut the checkpoint from 6.21 GiB to 2.80 GiB (3.01 GB on disk),
+  while the DeepEncoder (CLIP-L + SAM-ViT-B + projector), self-attention, shared experts, routers
+  and `lm_head` stay native BF16. The measured BF16 arm
   (`unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml`) stays the quality-control control.
 - **Engine — the card's serve line, lane-capped.** The model card's serve configuration is:
   `VLLM_USE_V2_MODEL_RUNNER=0 TRITON_ALLOW_NON_CONSTEXPR_GLOBALS=1 vllm serve ... --trust-remote-code
@@ -1050,10 +1050,12 @@ pool snapshot itself through the mod's real-file copy).
   --max-model-len 32768 --max-num-seqs 1 --gpu-memory-utilization 0.85`, plus the upstream
   2048×2048 processor settings (`BASE_SIZE = 2048`, `IMAGE_SIZE = 2048`, `CROP_MODE = False` in
   `vllm/transformers_utils/processors/deepseek_ocr.py`). It names no explicit `--quantization`
-  flags — vLLM auto-detects `compressed-tensors` / `nvfp4-pack-quantized` from `config.json` — so
-  the recipe keeps the pinned vLLM 0.33.0 arm64 digest, reuses the
-  `unlimited-svg-deepseek-ocr-patch` mod, lowers `--gpu-memory-utilization` to the lane's 0.75
-  (≤ 0.78 GB10 cap), and raises `--max-num-seqs` to the C10 floor of 10.
+  flags — vLLM auto-detects `compressed-tensors` / `nvfp4-pack-quantized` from `config.json`. Since
+  GB10 has no native FP4/FP8 compute, the recipe pins `--moe-backend marlin --linear-backend marlin
+  --attention-backend FLASHINFER` to the software fallback path. It keeps the pinned vLLM 0.33.0
+  arm64 digest, reuses the `unlimited-svg-deepseek-ocr-patch` mod, lowers
+  `--gpu-memory-utilization` to the lane's 0.75 (≤ 0.78 GB10 cap), and raises `--max-num-seqs` to
+  the C10 floor of 10.
 - **Not measured:** every cell — no boot, no task rate, no SVG artifact. The BF16 receipt
   (`18.54 s/img`, 0.0539 img/s) belongs to the control arm, not this one.
 
@@ -1119,8 +1121,10 @@ vLLM 0.33.0 · **1 node (TP=1)** · **authored, NOT booted**.
 - **Model:** [`IteraCompute/Unlimited-SVG-MXFP4`](https://huggingface.co/IteraCompute/Unlimited-SVG-MXFP4)
   (pinned `fa34fe78c487d6942a163c4dd22919ca7240447b`) — the 2.87 GiB OCP MXFP4
   (compressed-tensors w4a16) requantisation of `baidu/Unlimited-SVG@b639846504cd82058351bd2db65da17c4a848b6c`,
-  MIT. It is the lane's 4-bit image-to-SVG arm; the `--quantization` flag is
-  omitted so vLLM reads the checkpoint's own compressed-tensors config.
+  MIT. It is one of the lane's two 4-bit image-to-SVG arms (the NVFP4 arm above
+  is the other, with the BF16 arm as the quality-control control); the
+  `--quantization` flag is omitted so vLLM reads the checkpoint's own
+  compressed-tensors config.
 - **Same launch surface as the BF16 arm:** `vllm/vllm-openai:v0.33.0` arm64
   digest `d825baf9…`, the lane-local `mods/unlimited-svg-deepseek-ocr-patch`
   processor patch, `VLLM_USE_V2_MODEL_RUNNER=0` /
@@ -1137,8 +1141,10 @@ vLLM 0.33.0 · **1 node (TP=1)** · **authored, NOT booted**.
 
 vLLM 0.33.0 · **1 node (TP=1)** · **booted 2026-12-08**.
 
-- **Explicit BF16 quality control sibling** beside the 4-bit MXFP4 arm
-  (`unlimited-svg-3.3b-mxfp4-image-to-svg-vllm`), per AGENTS.md §Recipes.
+- **Explicit BF16 quality control sibling** beside the lane's two 4-bit
+  image-to-SVG arms, MXFP4 (`unlimited-svg-3.3b-mxfp4-image-to-svg-vllm`)
+  and NVFP4 (`unlimited-svg-3.3b-nvfp4-image-to-svg-vllm`), per AGENTS.md
+  §Recipes.
 - **Model:** [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG)
   (pinned `b639846504cd82058351bd2db65da17c4a848b6c`), MIT, served as one
   2048 × 2048 global view with no tiling via the lane-local DeepSeek-OCR
@@ -1166,7 +1172,7 @@ to the recipe (`core/mods.py` rule 2):
 | [`pyannote-diarize-server`](mods/pyannote-diarize-server) | the archived pyannote diarization recipe (`attic/media/`) |
 | [`voice-isolator-server`](mods/voice-isolator-server) | the `zz-inworld-voice-isolator-gpu-script` arm (SDK venv + the tracked fixture) |
 | [`vllm-omni-metrics-bridge`](mods/vllm-omni-metrics-bridge) | the Qwen-Image vLLM-OMNI recipe (the wrapper its `command:` runs through) |
-| [`unlimited-svg-deepseek-ocr-patch`](mods/unlimited-svg-deepseek-ocr-patch) | the Unlimited-SVG BF16 and NVFP4 recipes (rewrites vLLM's DeepSeek-OCR image processor to one 2048×2048 global view before launch) |
+| [`unlimited-svg-deepseek-ocr-patch`](mods/unlimited-svg-deepseek-ocr-patch) | the Unlimited-SVG BF16, MXFP4 and NVFP4 recipes (rewrites vLLM's DeepSeek-OCR image processor to one 2048×2048 global view before launch) |
 
 ## Lane notes
 
