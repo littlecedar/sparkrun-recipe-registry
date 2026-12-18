@@ -12,4 +12,5 @@ SPARKRUN_PLUGIN_API_VERSION = 1
 from .aneda_runtime import AnedaRuntime as AnedaRuntime
 from .flare_glp_runtime import FlareGlpDockerExecutor as FlareGlpDockerExecutor
 from .flare_glp_runtime import FlareGlpRuntime as FlareGlpRuntime
+from .flare_glp_runtime import register as register
 from .pooling_bench_framework import PoolingBenchFramework as PoolingBenchFramework

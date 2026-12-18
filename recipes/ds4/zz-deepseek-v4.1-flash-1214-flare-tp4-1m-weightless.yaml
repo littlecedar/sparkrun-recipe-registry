@@ -2,11 +2,18 @@ recipe_version: "2"
 # The top-level model/revision select sparkrun's runtime-cache leaf
 # (runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077) and
 # served metadata; keep them aligned with the staged core. The distribution
-# entry below fetches the published littlecedar core instead of the source
-# checkpoint.
+# entry and flare_glp.source below use the published littlecedar core instead.
 model: deepseek-ai/DeepSeek-V4.1-Flash-1214
 # Checkpoint revision GLP-L40 was derived against.
 model_revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
+flare_glp:
+  source:
+    repository: littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
+    revision: 94496e4adea3256a4b9f873fb67c5539b202fe20
+    publisher_namespace: littlecedar
+    publisher_fingerprint: 1c3f711f02d5e673e593d2f6e4d4f5b357c746bd6f94706aaab54236b38f49f4
+    publisher_public_key: cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce
+    publisher_name: Little Cedar Group
 cluster_config:
   remote_cache_dir: /mnt/beegfs/huggingface
 runtime: flare-glp
@@ -44,14 +51,15 @@ metadata:
   kv_dtype: fp8
   tags: ds4, reasoning, agent, fast, large_context, vision, tools, uncensored
   caveats: >
-    Requires a signed TP=4 GLP Flare core and trust files staged under
-    /cache/runtime/flare/{core,trust}. The recipe distribution entry fetches
-    littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless at 94496e4a into the
-    shared HF cache, but does not stage it into /cache/runtime. The core is
-    exported from littlecedar/hyperflare-recipes with
-    --steering-sidecar /cache/runtime/glp/vector.gguf, and served with the
-    GHCR-pinned arm64 image built from
-    recipes/ds4/Dockerfile.flare-dsv41-weightless. GLP-L40 is MIT under an
+    The recipe distribution entry fetches the published littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
+    core at 94496e4a and the gated GLP repository into the shared HF cache.
+    The flare-glp plugin resolves the littlecedar snapshot, symlinks its
+    core files into /cache/runtime/flare/core, writes and validates the pinned
+    publisher trust files under /cache/runtime/flare/trust, and reuses an
+    already staged local core when present. The littlecedar repository is
+    gated: have the HF token accepted or disable gating on fresh hosts. The
+    GHCR-pinned arm64 image is built from
+    recipes/ds4/Dockerfile.flare-dsv41-weightless; GLP-L40 is MIT under an
     access-gated Hugging Face repository staged at revision 6f87d6a0 with sha256
     8361f1d1...b633.
 mods:
@@ -82,6 +90,7 @@ defaults:
   internal_host: 127.0.0.1
   internal_port: 18000
   rendezvous_port: 29800
+  # Existing local staging wins; otherwise flare_glp.source is symlinked here.
   package_path: /cache/runtime/flare/core/model.safetensors
   offline: true
   prestaged: true

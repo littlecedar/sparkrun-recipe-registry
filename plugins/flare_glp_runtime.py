@@ -14,6 +14,7 @@ and the model-distribution format for this arm without changing serving.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -135,6 +136,210 @@ _GLP_KEYS = (
     "internal_host",
     "internal_port",
 )
+_PUBLISHED_SOURCE_KEYS = (
+    "repository",
+    "revision",
+    "publisher_namespace",
+    "publisher_fingerprint",
+    "publisher_public_key",
+    "publisher_name",
+)
+_REPOSITORY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
+_SHA40_RE = re.compile(r"[0-9a-f]{40}")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_NAMESPACE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def _validate_published_source(value):
+    if not isinstance(value, dict):
+        raise ValueError("flare_glp.source must be a mapping")
+    unknown = sorted(set(value) - set(_PUBLISHED_SOURCE_KEYS))
+    if unknown:
+        raise ValueError("unknown flare_glp.source settings: " + ", ".join(unknown))
+    missing = [key for key in _PUBLISHED_SOURCE_KEYS if key not in value]
+    if missing:
+        raise ValueError("flare_glp.source requires " + ", ".join(missing))
+    repository = _text(value["repository"], "flare_glp.source.repository").strip()
+    if not _REPOSITORY_RE.fullmatch(repository):
+        raise ValueError("flare_glp.source.repository must be a Hugging Face ORG/REPO id")
+    revision = _text(value["revision"], "flare_glp.source.revision").strip()
+    if not _SHA40_RE.fullmatch(revision):
+        raise ValueError("flare_glp.source.revision must be a full lowercase 40-hex commit SHA")
+    namespace = _text(value["publisher_namespace"], "flare_glp.source.publisher_namespace").strip()
+    if not _NAMESPACE_RE.fullmatch(namespace):
+        raise ValueError("flare_glp.source.publisher_namespace must be a publisher namespace name")
+    fingerprint = _text(value["publisher_fingerprint"], "flare_glp.source.publisher_fingerprint").strip()
+    if not _SHA256_RE.fullmatch(fingerprint):
+        raise ValueError("flare_glp.source.publisher_fingerprint must be a lowercase SHA-256 fingerprint")
+    public_key = _text(value["publisher_public_key"], "flare_glp.source.publisher_public_key").strip()
+    if not _SHA256_RE.fullmatch(public_key):
+        raise ValueError("flare_glp.source.publisher_public_key must be 32 bytes of lowercase hex")
+    name = _text(value["publisher_name"], "flare_glp.source.publisher_name").strip()
+    try:
+        actual = hashlib.sha256(bytes.fromhex(public_key)).hexdigest()
+    except ValueError as exc:
+        raise ValueError("flare_glp.source.publisher_public_key is not valid hex") from exc
+    if actual != fingerprint:
+        raise ValueError("flare_glp.source publisher_fingerprint does not match publisher_public_key")
+    return {
+        "repository": repository,
+        "revision": revision,
+        "publisher_namespace": namespace,
+        "publisher_fingerprint": fingerprint,
+        "publisher_public_key": public_key,
+        "publisher_name": name,
+    }
+
+
+def parse_flare_glp_item(value, recipe):
+    if getattr(recipe, "runtime", None) != "flare-glp":
+        raise ValueError("flare_glp is only supported by runtime: flare-glp")
+    if not isinstance(value, dict):
+        raise ValueError("flare_glp must be a mapping")
+    unknown = sorted(set(value) - {"source"})
+    if unknown:
+        raise ValueError("unknown flare_glp settings: " + ", ".join(unknown))
+    if "source" not in value:
+        raise ValueError("flare_glp requires source")
+    return {"source": _validate_published_source(value["source"])}
+
+
+def validate_flare_glp_item(value, recipe):
+    try:
+        parse_flare_glp_item(value, recipe)
+    except (TypeError, ValueError) as exc:
+        return [str(exc)]
+    return []
+
+
+def export_flare_glp_item(value, recipe):
+    if isinstance(value, dict) and isinstance(value.get("source"), dict):
+        return {"source": {key: value["source"][key] for key in _PUBLISHED_SOURCE_KEYS}}
+    return value
+
+
+def register(v):
+    from sparkrun.plugins import FunctionalRecipeItemHandler, register_recipe_item
+
+    register_recipe_item(
+        "flare_glp",
+        FunctionalRecipeItemHandler(
+            parse_item=parse_flare_glp_item,
+            validate_item=validate_flare_glp_item,
+            export_item=export_flare_glp_item,
+        ),
+        owner="sparkrun-recipe-registry-plugins",
+    )
+
+
+def _published_source(recipe):
+    item = None
+    getter = getattr(recipe, "plugin_item", None)
+    if callable(getter):
+        item = getter("flare_glp")
+    if item is None and isinstance(getattr(recipe, "plugin_items", None), dict):
+        item = recipe.plugin_items.get("flare_glp")
+    if item is None:
+        runtime_config = getattr(recipe, "runtime_config", None)
+        if isinstance(runtime_config, dict):
+            item = runtime_config.get("flare_glp")
+    if item is None:
+        return None
+    if not isinstance(item, dict):
+        raise ValueError("flare_glp must be a mapping")
+    if "source" not in item:
+        raise ValueError("flare_glp requires source")
+    return _validate_published_source(item["source"])
+
+
+_PUBLISHED_STAGE_SCRIPT = r'''
+set -euo pipefail
+source_repo="$1"
+source_revision="$2"
+package="$3"
+trust_store="$4"
+publisher_keys="$5"
+publisher_json="$6"
+trust_toml="$7"
+rank="$8"
+if [[ -f "$package" ]]; then
+  exit 0
+fi
+hf_home="${HF_HOME:-/cache/huggingface}"
+snapshot="${hf_home%/}/hub/models--${source_repo//\//--}/snapshots/${source_revision}"
+if [[ ! -d "$snapshot" ]]; then
+  printf '[flare-glp] published core snapshot missing: %s (HF repository is gated; ensure distribution completed with an authorized token)\n' "$snapshot" >&2
+  exit 2
+fi
+for entry in model.safetensors weights deployments; do
+  if [[ ! -e "$snapshot/$entry" ]]; then
+    printf '[flare-glp] published core snapshot incomplete: missing %s\n' "$snapshot/$entry" >&2
+    exit 2
+  fi
+done
+core_dir="$(dirname "$package")"
+trust_dir="$(dirname "$trust_store")"
+pub_dir="$(dirname "$publisher_keys")"
+mkdir -p "$core_dir" "$trust_dir" "$pub_dir"
+for entry in model.safetensors weights deployments; do
+  dest="$core_dir/$entry"
+  if [[ -L "$dest" || -f "$dest" ]]; then
+    rm -f "$dest"
+  elif [[ -e "$dest" ]]; then
+    printf '[flare-glp] refusing to replace existing staged core entry: %s\n' "$dest" >&2
+    exit 2
+  fi
+  ln -s "$snapshot/$entry" "$dest"
+done
+printf '%s' "$publisher_json" > "$publisher_keys"
+printf '%s' "$trust_toml" > "$trust_store"
+chmod 644 "$publisher_keys" "$trust_store"
+if ! flare inspect "$package" --core-cache /tmp/flare-inspect-cores --rank "$rank" --trust-store "$trust_store" --publisher-keys "$publisher_keys" --json >/dev/null; then
+  printf '[flare-glp] published core signature/trust verification failed for rank %s\n' "$rank" >&2
+  exit 2
+fi
+owner="$(stat -c '%u:%g' /cache/runtime 2>/dev/null || true)"
+if [[ -n "$owner" ]]; then
+  chown -h "$owner" "$core_dir/model.safetensors" "$core_dir/weights" "$core_dir/deployments" "$publisher_keys" "$trust_store" 2>/dev/null || true
+fi
+'''
+
+
+def published_source_stage_argv(source, package, trust_store, publisher_keys, rank):
+    key_bytes = bytes.fromhex(source["publisher_public_key"])
+    publisher_json = json.dumps(
+        [
+            {
+                "development": False,
+                "name": source["publisher_name"],
+                "namespace": source["publisher_namespace"],
+                "public_key": list(key_bytes),
+            }
+        ],
+        sort_keys=True,
+    ) + "\n"
+    trust_toml = (
+        "[[trusted]]\n"
+        f'fingerprint = "{source["publisher_fingerprint"]}"\n'
+        f'namespace = {json.dumps(source["publisher_namespace"])}\n'
+        f'public_key = "{source["publisher_public_key"]}"\n'
+        f'name = {json.dumps(source["publisher_name"])}\n'
+        'identity = "profile"\n'
+    )
+    return [
+        "bash",
+        "-c",
+        _PUBLISHED_STAGE_SCRIPT,
+        "flare-glp-published-source",
+        source["repository"],
+        source["revision"],
+        package,
+        trust_store,
+        publisher_keys,
+        publisher_json,
+        trust_toml,
+        str(rank),
+    ]
 
 _SUPERVISOR_SCRIPT = r'''
 set -euo pipefail
@@ -577,6 +782,7 @@ class FlareGlpRuntime(RuntimePlugin):
             if config.get(key) is not None:
                 raise ValueError(f"{key} is unsupported: {reason}")
         self._rendezvous_port(recipe, overrides)
+        published = _published_source(recipe)
 
         package_path = config.get("package_path")
         if package_path is not None:
@@ -585,6 +791,8 @@ class FlareGlpRuntime(RuntimePlugin):
             if not pp.is_absolute() or pp == PurePosixPath("/") or ".." in pp.parts or pp.suffix not in {"", ".safetensors"}:
                 raise ValueError("package_path must be an absolute .safetensors path")
             package = str(pp)
+        elif published is not None:
+            package = "/cache/runtime/flare/core/model.safetensors"
         else:
             if getattr(recipe, "model_revision", None):
                 raise ValueError("model_revision is not used for pre-placed packages; select an immutable package directory")
@@ -710,6 +918,13 @@ class FlareGlpRuntime(RuntimePlugin):
             if not isinstance(publishers, list):
                 raise ValueError("publisher_keys must be a path or list of paths")
             values["publisher_keys"] = [_text(path, "publisher_keys") for path in publishers]
+        if published is not None:
+            if values["trust_store"] is None:
+                values["trust_store"] = "/cache/runtime/flare/trust/trust.toml"
+            if values["publisher_keys"] is None:
+                values["publisher_keys"] = ["/cache/runtime/flare/trust/publisher.json"]
+            if len(values["publisher_keys"]) != 1:
+                raise ValueError("flare_glp published source requires exactly one publisher_keys path")
         for key, value in values.items():
             if (
                 value is not None
@@ -782,6 +997,17 @@ class FlareGlpRuntime(RuntimePlugin):
                 argv.extend([flag, str(value)])
         return argv
 
+    def _with_published_stage(self, command, recipe, package, values, rank):
+        source = _published_source(recipe)
+        if source is None:
+            return command
+        trust_store = values.get("trust_store")
+        publisher_keys = values.get("publisher_keys")
+        if not trust_store or not isinstance(publisher_keys, list) or len(publisher_keys) != 1:
+            raise ValueError("flare_glp published source requires trust_store and one publisher_keys path")
+        stage = shlex.join(published_source_stage_argv(source, package, trust_store, publisher_keys[0], rank))
+        return stage + " && " + command
+
     def _plain_command(self, package, values, skip_keys, *, peer=False):
         argv = self._append_flags(["exec", "flare", "run", package, "--gpus", "0"], values, skip_keys, peer=peer)
         return shlex.join(argv)
@@ -826,9 +1052,10 @@ class FlareGlpRuntime(RuntimePlugin):
                 argv.append("--" + key.replace("_", "-"))
         proxy = [] if peer else self._proxy_argv(values, glp)
         role = "worker" if peer else "head"
-        return shlex.join(
+        command = shlex.join(
             ["exec", "bash", "-c", _SUPERVISOR_SCRIPT, "flare-glp-supervisor", role, str(len(argv)), *argv, *proxy]
         )
+        return self._with_published_stage(command, recipe, package, values, rank)
 
     def generate_node_command(
         self, recipe, overrides, head_ip, num_nodes, node_rank, init_port=25000, skip_keys=frozenset(), hosts=None, placement=None
@@ -862,7 +1089,7 @@ class FlareGlpRuntime(RuntimePlugin):
         for key in ("roce_ring", "roce_chain"):
             if recipe.build_config_chain(overrides).get(key):
                 command += " --" + key.replace("_", "-")
-        return command
+        return self._with_published_stage(command, recipe, package, values, node_rank)
 
     def generate_command(self, recipe, overrides, is_cluster, num_nodes=1, head_ip=None, skip_keys=frozenset()):
         self._validate_topology(recipe, overrides, num_nodes)
@@ -873,7 +1100,9 @@ class FlareGlpRuntime(RuntimePlugin):
         package, values, glp = self._validated_config(recipe, overrides)
         if glp is not None:
             return self._glp_command(package, values, glp, recipe, overrides, skip_keys, peer=False, rank=0, rendezvous=None)
-        return self._plain_command(package, values, skip_keys)
+        return self._with_published_stage(
+            self._plain_command(package, values, skip_keys), recipe, package, values, 0
+        )
 
 
 class FlareGlpDockerExecutor(DockerExecutor):

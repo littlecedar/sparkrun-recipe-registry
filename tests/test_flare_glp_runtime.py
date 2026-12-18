@@ -10,9 +10,12 @@ syntax.
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import shlex
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -103,6 +106,18 @@ PRIMARY = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
 STEERED = "deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless"
 PUBLISHED_CORE = "littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless"
 PUBLISHED_CORE_REVISION = "94496e4adea3256a4b9f873fb67c5539b202fe20"
+PUBLISHER_NAMESPACE = "littlecedar"
+PUBLISHER_FINGERPRINT = "1c3f711f02d5e673e593d2f6e4d4f5b357c746bd6f94706aaab54236b38f49f4"
+PUBLISHER_PUBLIC_KEY = "cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce"
+PUBLISHER_NAME = "Little Cedar Group"
+PUBLISHED_SOURCE = {
+    "repository": PUBLISHED_CORE,
+    "revision": PUBLISHED_CORE_REVISION,
+    "publisher_namespace": PUBLISHER_NAMESPACE,
+    "publisher_fingerprint": PUBLISHER_FINGERPRINT,
+    "publisher_public_key": PUBLISHER_PUBLIC_KEY,
+    "publisher_name": PUBLISHER_NAME,
+}
 CORE = "/cache/runtime/flare/core/model.safetensors"
 
 
@@ -143,6 +158,8 @@ class FakeRecipe:
         mode=None,
         executor=None,
         metadata=None,
+        plugin_items=None,
+        runtime="flare-glp",
     ):
         self.model = model
         self.model_revision = model_revision
@@ -156,7 +173,13 @@ class FakeRecipe:
         self.env = env or {}
         self.defaults = dict(defaults or {})
         self.metadata = metadata or {}
+        self.plugin_items = dict(plugin_items or {})
+        self.runtime = runtime
+        self.runtime_config = {}
         self.cluster_config = FakeClusterConfig()
+
+    def plugin_item(self, key, default=None):
+        return self.plugin_items.get(key, default)
         if self.mode is None:
             self.mode = "cluster" if int(self.defaults.get("tensor_parallel", 1)) > 1 else "solo"
 
@@ -485,6 +508,151 @@ class RecipeMigrationTests(unittest.TestCase):
         )
         self.assertIn(f"served_model_name: {PRIMARY}", clean)
         self.assertIn(f"steered_model_name: {STEERED}", clean)
+
+    def test_weightless_recipe_declares_littlecedar_published_source(self):
+        clean = self._weightless_recipe_text()
+        for line in (
+            "flare_glp:",
+            f"repository: {PUBLISHED_CORE}",
+            f"revision: {PUBLISHED_CORE_REVISION}",
+            f"publisher_namespace: {PUBLISHER_NAMESPACE}",
+            f"publisher_fingerprint: {PUBLISHER_FINGERPRINT}",
+            f"publisher_public_key: {PUBLISHER_PUBLIC_KEY}",
+            f"publisher_name: {PUBLISHER_NAME}",
+        ):
+            self.assertIn(line, clean)
+
+
+class PublishedSourceTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = PLUGIN.FlareGlpRuntime()
+
+    def _with_source(self):
+        return FakeRecipe(
+            defaults=glp_defaults(),
+            mode="cluster",
+            plugin_items={"flare_glp": {"source": dict(PUBLISHED_SOURCE)}},
+        )
+
+    def test_parse_item_validates_pinned_publisher_profile(self):
+        parsed = PLUGIN.parse_flare_glp_item({"source": dict(PUBLISHED_SOURCE)}, FakeRecipe(runtime="flare-glp"))
+        self.assertEqual(parsed, {"source": dict(PUBLISHED_SOURCE)})
+        bad = dict(PUBLISHED_SOURCE, publisher_fingerprint="0" * 64)
+        with self.assertRaisesRegex(ValueError, "does not match publisher_public_key"):
+            PLUGIN.parse_flare_glp_item({"source": bad}, FakeRecipe(runtime="flare-glp"))
+        with self.assertRaisesRegex(ValueError, "only supported by runtime: flare-glp"):
+            PLUGIN.parse_flare_glp_item({"source": dict(PUBLISHED_SOURCE)}, FakeRecipe(runtime="other"))
+
+    def test_published_source_command_stages_snapshot_before_serve(self):
+        recipe = self._with_source()
+        command = self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 2)
+        _, role, flare, proxy = parsed_supervisor(command)
+        self.assertEqual(role, "worker")
+        self.assertEqual(proxy, [])
+        self.assertEqual(flare[2], CORE)
+        self.assertIn("flare-glp-published-source", command)
+        self.assertIn(PUBLISHED_CORE, command)
+        self.assertIn(PUBLISHED_CORE_REVISION, command)
+        self.assertIn(PUBLISHER_FINGERPRINT, command)
+        self.assertIn(PUBLISHER_PUBLIC_KEY, command)
+        self.assertIn("flare inspect", command)
+        self.assertIn("--core-cache", command)
+        self.assertIn("published core snapshot missing", command)
+        self.assertLess(command.index("flare-glp-published-source"), command.index("flare-glp-supervisor"))
+
+    def test_published_source_defaults_trust_paths_when_not_set(self):
+        defaults = glp_defaults()
+        for key in ("package_path", "trust_store", "publisher_keys"):
+            defaults.pop(key, None)
+        recipe = FakeRecipe(
+            defaults=defaults,
+            mode="cluster",
+            plugin_items={"flare_glp": {"source": dict(PUBLISHED_SOURCE)}},
+        )
+        package, values, _ = self.runtime._validated_config(recipe)
+        self.assertEqual(str(package), CORE)
+        self.assertEqual(values["trust_store"], "/cache/runtime/flare/trust/trust.toml")
+        self.assertEqual(values["publisher_keys"], ["/cache/runtime/flare/trust/publisher.json"])
+
+    def test_explicit_package_path_without_source_keeps_legacy_command(self):
+        recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
+        command = self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 0)
+        self.assertTrue(command.startswith("exec bash -c "))
+        self.assertNotIn("flare-glp-published-source", command)
+
+    def _stage(self, root, local_core=None):
+        hf = root / "hf"
+        snapshot = (
+            hf
+            / "hub"
+            / f"models--{PUBLISHED_CORE.replace('/', '--')}"
+            / "snapshots"
+            / PUBLISHED_CORE_REVISION
+        )
+        (snapshot / "weights").mkdir(parents=True)
+        (snapshot / "deployments").mkdir()
+        (snapshot / "model.safetensors").write_text("published-core", encoding="utf-8")
+        core = root / "runtime" / "core"
+        trust = root / "runtime" / "trust"
+        if local_core is not None:
+            core.mkdir(parents=True)
+            (core / "model.safetensors").write_text(local_core, encoding="utf-8")
+        fakebin = root / "bin"
+        fakebin.mkdir()
+        log = root / "inspect.log"
+        flare = fakebin / "flare"
+        flare.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shlex.quote(str(log)) + "\n", encoding="utf-8")
+        flare.chmod(0o755)
+        argv = PLUGIN.published_source_stage_argv(
+            PUBLISHED_SOURCE,
+            str(core / "model.safetensors"),
+            str(trust / "trust.toml"),
+            str(trust / "publisher.json"),
+            2,
+        )
+        env = {**os.environ, "PATH": str(fakebin) + os.pathsep + os.environ.get("PATH", ""), "HF_HOME": str(hf)}
+        result = subprocess.run(argv, env=env, text=True, capture_output=True, check=False)
+        return result, core, trust, snapshot, log
+
+    def test_published_stage_script_links_snapshot_and_verifies(self):
+        with tempfile.TemporaryDirectory() as td:
+            result, core, trust, snapshot, log = self._stage(Path(td))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for entry in ("model.safetensors", "weights", "deployments"):
+                self.assertTrue((core / entry).is_symlink(), entry)
+                self.assertEqual(Path(os.readlink(core / entry)), snapshot / entry)
+            trust_text = (trust / "trust.toml").read_text(encoding="utf-8")
+            self.assertIn(f'fingerprint = "{PUBLISHER_FINGERPRINT}"', trust_text)
+            self.assertIn(f'namespace = "{PUBLISHER_NAMESPACE}"', trust_text)
+            self.assertIn(f'public_key = "{PUBLISHER_PUBLIC_KEY}"', trust_text)
+            self.assertIn(f'name = "{PUBLISHER_NAME}"', trust_text)
+            self.assertIn('identity = "profile"', trust_text)
+            self.assertEqual(
+                json.loads((trust / "publisher.json").read_text(encoding="utf-8")),
+                [
+                    {
+                        "development": False,
+                        "name": PUBLISHER_NAME,
+                        "namespace": PUBLISHER_NAMESPACE,
+                        "public_key": list(bytes.fromhex(PUBLISHER_PUBLIC_KEY)),
+                    }
+                ],
+            )
+            inspect = log.read_text(encoding="utf-8")
+            self.assertIn("inspect", inspect)
+            self.assertIn("--core-cache", inspect)
+            self.assertIn("--rank 2", inspect)
+            self.assertIn(f"--trust-store {trust / 'trust.toml'}", inspect)
+            self.assertIn(f"--publisher-keys {trust / 'publisher.json'}", inspect)
+
+    def test_published_stage_preserves_existing_local_core(self):
+        with tempfile.TemporaryDirectory() as td:
+            result, core, trust, _, log = self._stage(Path(td), local_core="local-core")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((core / "model.safetensors").read_text(encoding="utf-8"), "local-core")
+            self.assertFalse((trust / "trust.toml").exists())
+            self.assertFalse((trust / "publisher.json").exists())
+            self.assertFalse(log.exists())
 
 
 class SupervisorAndShutdownTests(unittest.TestCase):
