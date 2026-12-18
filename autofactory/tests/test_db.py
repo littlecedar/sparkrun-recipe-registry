@@ -699,6 +699,63 @@ CREATE TABLE items (
             ["rcpt-1"],
         )
 
+    def test_replayed_stage_run_id_is_suffixed_while_active_duplicates_conflict(self) -> None:
+        item = self.db.create_item(item_id="arm-replay", kind=ItemKind.MODEL, title="Replay")
+        first = self.db.create_stage_run(
+            run_id="arm-replay-i1",
+            item_id=item.id,
+            stage=Stage.BACKLOG,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        self.db.finish_stage_run(first.id, status="succeeded")
+        second = self.db.create_stage_run(
+            run_id="arm-replay-i1",
+            item_id=item.id,
+            stage=Stage.BACKLOG,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        self.assertEqual(second.id, "arm-replay-i1-2")
+        self.assertEqual(self.db.latest_stage_run_id(item.id), second.id)
+        self.db.finish_stage_run(second.id, status="paused")
+        third = self.db.create_stage_run(
+            run_id="arm-replay-i1",
+            item_id=item.id,
+            stage=Stage.BACKLOG,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        self.assertEqual(third.id, "arm-replay-i1-3")
+
+        self.db.create_stage_run(
+            run_id="arm-replay-open",
+            item_id=item.id,
+            stage=Stage.BACKLOG,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        with self.assertRaises(ConflictError):
+            self.db.create_stage_run(
+                run_id="arm-replay-open",
+                item_id=item.id,
+                stage=Stage.BACKLOG,
+                attempt=1,
+                runner_kind=RunnerKind.OMP,
+            )
+
+        other = self.db.create_item(
+            item_id="arm-replay-other", kind=ItemKind.MODEL, title="Other replay"
+        )
+        with self.assertRaises(ConflictError):
+            self.db.create_stage_run(
+                run_id="arm-replay-i1-2",
+                item_id=other.id,
+                stage=Stage.BACKLOG,
+                attempt=1,
+                runner_kind=RunnerKind.OMP,
+            )
+
     def test_a_receipt_records_the_overrides_that_produced_it(self) -> None:
         """The knob belongs to the receipt: otherwise a leg's citation cannot prove it."""
         item = self.db.create_item(item_id="arm-ovr", kind=ItemKind.MODEL, title="Overrides")
