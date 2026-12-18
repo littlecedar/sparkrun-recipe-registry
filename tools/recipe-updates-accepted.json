@@ -7,6 +7,12 @@
       "since": "2026-12-16"
     },
     {
+      "class": "quant",
+      "ref": "^openmodelkit/LFM3-1\\.7B-Q4_K_M-llamacpp-OMK$",
+      "reason": "Open Model Kit re-packaging of the exact LiquidAI/LFM3-1.7B-GGUF Q4_K_M weights already pinned at revision cd0c74c575b5c416f3011b5b4c298077f26ca8c2; not a newer quantisation",
+      "since": "2026-12-16"
+    },
+    {
       "ref": "^Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed$",
       "class": "quant",
       "reason": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed is an MLX/mtplx Apple-Silicon pack (mlx_affine_with_mtp, verified on macOS arm64), not loadable by this NVIDIA CUDA SGLang lane; the official thinkingmachines/Inkling-2-Mini NVFP4/MXFP8 modelopt release is already pinned at c9d02830.",
