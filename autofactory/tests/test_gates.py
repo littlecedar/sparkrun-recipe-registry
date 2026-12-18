@@ -1526,6 +1526,48 @@ class TechnicalSelfRepairTests(unittest.TestCase):
         self.assertIs(refreshed.status, ItemStatus.QUEUED)
         self.assertEqual(refreshed.spec["support"]["self_repairs"], 4)
 
+    def test_self_repair_leaves_a_delegated_live_support_turn_running(self) -> None:
+        item = self._item()
+        child = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Delegated resolver case",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.RUNNING,
+            spec={"resolver_case": {"state": "new", "iterations": []}},
+        )
+        run = self.db.create_stage_run(
+            run_id=f"{child.id}-i1",
+            item_id=child.id,
+            stage=Stage.BACKLOG,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "performance_assessment failed [class: triage_turn_timeout]",
+            details={
+                "support_class": "technical",
+                "origin": "triage_error",
+                "agent_handling": {
+                    "state": "waiting",
+                    "support_item_id": child.id,
+                },
+            },
+            actor="test",
+            pause_item=False,
+            initial_status=GateStatus.DEFERRED,
+        )
+        gates.self_repair_item(
+            self.db, item, "triage_turn_timeout", actor="watch"
+        )
+        refreshed = self.db.get_item(child.id)
+        self.assertIs(refreshed.status, ItemStatus.RUNNING)
+        self.assertEqual(refreshed.version, child.version)
+        self.assertEqual(self.db.get_stage_run(run.id).finished_at, "")
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.DEFERRED)
+
     def test_declared_budget_exhaustion_retires_with_verdict_not_owner_card(self) -> None:
         item = self._item(track=Track.SUPPORT, stage=Stage.VERIFYING)
         spec = dict(item.spec)
