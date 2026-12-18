@@ -1121,8 +1121,10 @@ vLLM 0.33.0 · **1 node (TP=1)** · **authored, NOT booted**.
 - **Model:** [`IteraCompute/Unlimited-SVG-MXFP4`](https://huggingface.co/IteraCompute/Unlimited-SVG-MXFP4)
   (pinned `fa34fe78c487d6942a163c4dd22919ca7240447b`) — the 2.87 GiB OCP MXFP4
   (compressed-tensors w4a16) requantisation of `baidu/Unlimited-SVG@b639846504cd82058351bd2db65da17c4a848b6c`,
-  MIT. It is the lane's 4-bit image-to-SVG arm; the `--quantization` flag is
-  omitted so vLLM reads the checkpoint's own compressed-tensors config.
+  MIT. It is one of the lane's two 4-bit image-to-SVG arms (the NVFP4 arm above
+  is the other, with the BF16 arm as the quality-control control); the
+  `--quantization` flag is omitted so vLLM reads the checkpoint's own
+  compressed-tensors config.
 - **Same launch surface as the BF16 arm:** `vllm/vllm-openai:v0.33.0` arm64
   digest `d825baf9…`, the lane-local `mods/unlimited-svg-deepseek-ocr-patch`
   processor patch, `VLLM_USE_V2_MODEL_RUNNER=0` /
@@ -1168,7 +1170,7 @@ to the recipe (`core/mods.py` rule 2):
 | [`pyannote-diarize-server`](mods/pyannote-diarize-server) | the archived pyannote diarization recipe (`attic/media/`) |
 | [`voice-isolator-server`](mods/voice-isolator-server) | the `zz-inworld-voice-isolator-gpu-script` arm (SDK venv + the tracked fixture) |
 | [`vllm-omni-metrics-bridge`](mods/vllm-omni-metrics-bridge) | the Qwen-Image vLLM-OMNI recipe (the wrapper its `command:` runs through) |
-| [`unlimited-svg-deepseek-ocr-patch`](mods/unlimited-svg-deepseek-ocr-patch) | the Unlimited-SVG BF16 and NVFP4 recipes (rewrites vLLM's DeepSeek-OCR image processor to one 2048×2048 global view before launch) |
+| [`unlimited-svg-deepseek-ocr-patch`](mods/unlimited-svg-deepseek-ocr-patch) | the Unlimited-SVG BF16, MXFP4 and NVFP4 recipes (rewrites vLLM's DeepSeek-OCR image processor to one 2048×2048 global view before launch) |
 
 ## Lane notes
 
