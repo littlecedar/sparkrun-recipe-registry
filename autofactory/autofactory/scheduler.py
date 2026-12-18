@@ -389,6 +389,7 @@ def _owner_decision(
     *,
     head_sha: str = "",
     pool: Sequence[Item] = (),
+    allow_retired_repair: bool = False,
 ) -> tuple[str, str, dict[str, Any]]:
     """The merge owner for one PR: ``(owner_id, basis, detail)`` or a skip reason.
 
@@ -399,7 +400,9 @@ def _owner_decision(
     whose live head is the commit it authored and validated is final even while
     the item waits on an unrelated gate or a deploy it cannot get without this
     merge. Shared by the queue pass and the blocked-job retry pass so the two
-    can never disagree about who owns a PR.
+    can never disagree about who owns a PR. A blocked job that already has a
+    done repair card on its branch may finish with that card as owner even when
+    the original owner retired after queuing the merge.
     """
     repairs = [item for item in candidates if is_merge_repair(item)]
     active = next((item for item in repairs if _repair_owns_branch(item)), None)
@@ -409,6 +412,14 @@ def _owner_decision(
             "stage": active.stage.value,
             "status": active.status.value,
         }
+    done_fix = next(
+        (
+            item
+            for item in repairs
+            if item.status is ItemStatus.DONE and item.pr_branch == branch
+        ),
+        None,
+    )
     owners = [item for item in candidates if not is_merge_repair(item)]
     if len(owners) > 1:
         return "", "owning_item_ambiguous", {
@@ -416,14 +427,6 @@ def _owner_decision(
         }
     owner = owners[0] if owners else None
     if owner is None:
-        done_fix = next(
-            (
-                item
-                for item in repairs
-                if item.status is ItemStatus.DONE and item.pr_branch == branch
-            ),
-            None,
-        )
         if done_fix is None:
             return "", "owning_item_unknown", {}
         return done_fix.id, "merge_fix", {}
@@ -438,11 +441,14 @@ def _owner_decision(
     if owner.status is ItemStatus.RETIRED:
         # Only the inclusion stage's own retirement PR lands a retirement;
         # an item retired for any other reason (an abandoned turn, a spend
-        # escalation) must not auto-merge what its branch still carries.
+        # escalation) must not auto-merge what its branch still carries,
+        # unless a blocked merge job's repair card already landed the fix.
         owner_spec = owner.spec if isinstance(owner.spec, dict) else {}
         pr_title = str(owner_spec.get("pr_title") or "")
         if owner.pr_branch == branch and pr_title.startswith("Retire "):
             return owner.id, "item_retired", {}
+        if allow_retired_repair and done_fix is not None:
+            return done_fix.id, "merge_fix", {}
         return "", "owning_item_retired", {"item_id": owner.id}
     final, why = _content_final(owner, head_sha) if head_sha else (False, "pr_head_unknown")
     if final and not _authoring_active(owner):
@@ -769,6 +775,7 @@ def auto_retry_blocked_merges(
             branch,
             head_sha=str(view.get("headRefOid") or ""),
             pool=all_items,
+            allow_retired_repair=True,
         )
         if owner_id:
             record_repo = pr_slug(str(view.get("url") or ""))
@@ -1431,13 +1438,16 @@ def _classify_pr(
     candidates = _linked_items(
         items_by_pr, items_by_branch, items_by_id, number, branch, str(view.get("body") or "")
     )
+    job = merge_jobs.get(number)
     owner_id, basis, owner_detail = _owner_decision(
         candidates,
         branch,
         head_sha=str(view.get("headRefOid") or ""),
         pool=all_items,
+        allow_retired_repair=(
+            job is not None and job.status in _MERGE_JOB_WAITING_STATUSES
+        ),
     )
-    job = merge_jobs.get(number)
     if job is not None:
         row["merge_item_id"] = job.id
         row["item_id"] = str(owner_id or _merge_state_source(job))
