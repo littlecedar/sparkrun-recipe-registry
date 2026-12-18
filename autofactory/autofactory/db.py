@@ -6155,6 +6155,67 @@ class FactoryDB:
             )
         return repaired
 
+    def repair_legacy_parked_items(
+        self, *, actor: str = "startup", item_ids: set[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """Re-queue items parked by the retired unknown-class self-repair rule.
+
+        The old rule parked known and unknown technical failures with the same
+        ``support.park_reason``.  Returning them to their stage lets the current
+        failure pipeline classify or escalate them; removing the stale reason
+        keeps it out of the next turn's support context.  Idempotent because a
+        repaired row is queued.
+        """
+        from .gates import items_parked_by_legacy_unknown_class
+
+        repaired: list[dict[str, Any]] = []
+        for item in items_parked_by_legacy_unknown_class(self):
+            if item_ids is not None and item.id not in item_ids:
+                continue
+            spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+            support = spec.get("support")
+            if isinstance(support, dict):
+                support = dict(support)
+                support.pop("park_reason", None)
+                spec["support"] = support
+            reason = "legacy unknown-class park: re-queued for the failure pipeline"
+            try:
+                self.transition_item(
+                    item.id,
+                    to_status=ItemStatus.QUEUED,
+                    expected_version=item.version,
+                    updates={
+                        "spec": spec,
+                        "retry_count": 0,
+                        "last_error_sig": "",
+                        "next_retry_at": 0.0,
+                    },
+                    actor=actor,
+                    reason=reason,
+                )
+            except (ConflictError, InvalidTransitionError, ValueError):
+                continue
+            self.append_event(
+                "item",
+                item.id,
+                "item.legacy_park_repaired",
+                actor=actor,
+                payload={
+                    "reason": reason,
+                    "stage": item.stage.value,
+                    "prior_status": item.status.value,
+                },
+            )
+            repaired.append(
+                {
+                    "item_id": item.id,
+                    "title": item.title,
+                    "stage": item.stage.value,
+                    "reason": reason,
+                }
+            )
+        return repaired
+
     def reassess_item(
         self,
         item_id: str,

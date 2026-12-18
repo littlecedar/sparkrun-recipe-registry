@@ -3181,6 +3181,13 @@ class FactoryRuntime:
                 len(repaired),
                 "; ".join(f"{row['item_id']} ({row['reason']})" for row in repaired),
             )
+        released = self.db.repair_legacy_parked_items(actor="startup")
+        if released:
+            logging.getLogger(__name__).info(
+                "re-queued %d item(s) parked by the legacy unknown-class rule: %s",
+                len(released),
+                "; ".join(f"{row['item_id']} ({row['reason']})" for row in released),
+            )
         violations = health.awaiting_without_owner_gate(self.db)
         if violations:
             logging.getLogger(__name__).warning(

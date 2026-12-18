@@ -1525,6 +1525,47 @@ class TechnicalSelfRepairTests(unittest.TestCase):
         gates.selfresolve_technical_gates(self.db, dry_run=False, actor="test")
         self.assertIs(self.db.get_item(item.id).status, ItemStatus.PARKED)
 
+    def test_legacy_unknown_class_park_returns_to_queue(self) -> None:
+        item = self._item(
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.PARKED,
+        )
+        spec = dict(item.spec)
+        spec["support"] = {
+            "park_reason": gates.LEGACY_UNKNOWN_CLASS_PARK_REASON,
+            "self_repairs": 1,
+        }
+        self.db.update_item(item.id, expected_version=item.version, spec=spec, actor="test")
+        repaired = self.db.repair_legacy_parked_items(actor="test")
+        self.assertEqual([row["item_id"] for row in repaired], [item.id])
+        refreshed = self.db.get_item(item.id)
+        self.assertIs(refreshed.status, ItemStatus.QUEUED)
+        self.assertIs(refreshed.stage, Stage.PRE_PRODUCTION)
+        self.assertNotIn("park_reason", refreshed.spec["support"])
+        self.assertEqual(self.db.repair_legacy_parked_items(actor="test"), [])
+
+    def test_legacy_park_repair_leaves_operator_hold_and_gated_rows_parked(self) -> None:
+        held = self._item(status=ItemStatus.PARKED)
+        spec = dict(held.spec)
+        spec["support"] = {"park_reason": "operator hold"}
+        self.db.update_item(held.id, expected_version=held.version, spec=spec, actor="test")
+        gated = self._item(status=ItemStatus.PARKED)
+        spec = dict(gated.spec)
+        spec["support"] = {"park_reason": gates.LEGACY_UNKNOWN_CLASS_PARK_REASON}
+        self.db.update_item(gated.id, expected_version=gated.version, spec=spec, actor="test")
+        self.db.open_gate(
+            gated.id,
+            GateType.FAILURE_TRIAGE,
+            "still waiting",
+            details={"support_class": "technical", "question": "what next?"},
+            actor="test",
+            pause_item=False,
+        )
+        repaired = self.db.repair_legacy_parked_items(actor="test")
+        self.assertEqual(repaired, [])
+        self.assertIs(self.db.get_item(held.id).status, ItemStatus.PARKED)
+        self.assertIs(self.db.get_item(gated.id).status, ItemStatus.PARKED)
+
     def test_technical_action_still_works_for_legacy_pending_rows(self) -> None:
         item = self._item(status=ItemStatus.AWAITING_APPROVAL)
         gate = self.db.open_gate(

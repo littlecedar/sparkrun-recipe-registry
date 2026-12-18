@@ -351,6 +351,38 @@ def items_awaiting_without_owner_gate(db: Any) -> list[Item]:
     ]
 
 
+LEGACY_UNKNOWN_CLASS_PARK_REASON = (
+    "the failure did not match a known class; a person must name the cause"
+)
+
+
+def items_parked_by_legacy_unknown_class(db: Any) -> list[Item]:
+    """Items the retired self-repair rule parked as an unknown failure class.
+
+    That rule also parked known failures when its caller named the class instead
+    of quoting the failure text.  The current failure pipeline either classifies
+    the failure or routes it to the resolver, so these rows can return to their
+    queue.  An explicit operator park carries no such ``support.park_reason``,
+    and a row still held by a live gate stays put.
+    """
+    parked: list[Item] = []
+    for item in db.list_items(status=ItemStatus.PARKED):
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
+        if (
+            str(support.get("park_reason") or "").strip()
+            != LEGACY_UNKNOWN_CLASS_PARK_REASON
+        ):
+            continue
+        if any(
+            gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
+            for gate in db.list_gates(item_id=item.id)
+        ):
+            continue
+        parked.append(item)
+    return parked
+
+
 def support_items_awaiting_without_owner_gate(db: Any) -> list[Item]:
     """Support items parked in ``awaiting_approval`` with no pending owner gate."""
     return [
