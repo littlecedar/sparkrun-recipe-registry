@@ -236,6 +236,34 @@ def _repair_owns_branch(item: Item) -> bool:
     return item.status is ItemStatus.RUNNING
 
 
+def _repair_finished_on_branch(item: Item, branch: str, head_sha: str) -> bool:
+    """A completed repair card that landed ``head_sha`` on ``branch``.
+
+    A single-PR card records the branch on the item and the validated commit
+    under ``support.artifacts``; a batch card records each member's branch,
+    outcome and pushed commit. Only the exact head the repair validated clears
+    the owner's stale authored commit, so a later unvalidated push still waits.
+    """
+    if not head_sha:
+        return False
+    if item.stage is not Stage.DONE and item.status is not ItemStatus.DONE:
+        return False
+    if item.pr_branch == branch and _content_final(item, head_sha)[0]:
+        return True
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    batch = spec.get("merge_fix_batch")
+    members = batch.get("members") if isinstance(batch, dict) else None
+    if not isinstance(members, list):
+        return False
+    return any(
+        isinstance(member, dict)
+        and str(member.get("head_branch") or "") == branch
+        and str(member.get("outcome") or "") == "fixed"
+        and str(member.get("commit_sha") or "") == head_sha
+        for member in members
+    )
+
+
 def _support_state(item: Item) -> dict[str, Any]:
     spec = item.spec if isinstance(item.spec, dict) else {}
     support = spec.get("support")
@@ -451,8 +479,21 @@ def _owner_decision(
             return done_fix.id, "merge_fix", {}
         return "", "owning_item_retired", {"item_id": owner.id}
     final, why = _content_final(owner, head_sha) if head_sha else (False, "pr_head_unknown")
-    if final and not _authoring_active(owner):
+    authoring = _authoring_active(owner)
+    if final and not authoring:
         return owner.id, "content_final", {}
+    if (
+        why == "head_moved_since_authored"
+        and not authoring
+        and any(
+            _repair_finished_on_branch(item, branch, head_sha)
+            for item in repairs
+        )
+    ):
+        # A completed merge-repair card landed a validated head on this PR;
+        # the owner's authored commit is stale by design and must not pin the
+        # merge job to the pre-repair head forever.
+        return owner.id, "merge_fix", {}
     return "", "owning_item_active", {
         "item_id": owner.id,
         "stage": owner.stage.value,

@@ -4740,6 +4740,7 @@ class FactoryDB:
             "blocked_reason": "",
             "prior_blocked_reason": prior_reason,
             "requester": requester[:80],
+            "conflict_verdict": False,
         }
         with self.transaction() as conn:
             self._insert_event(
