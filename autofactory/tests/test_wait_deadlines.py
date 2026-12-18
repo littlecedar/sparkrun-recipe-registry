@@ -364,11 +364,21 @@ class WaitDeadlineTests(unittest.TestCase):
             },
         )
         self._stamp(blocked.id, 5 * 3600)
-        with mock.patch("autofactory.scheduler._close_pull_request"):
-            report = waits.sweep(self.db, T0, "test")
-        self.assertEqual(len(report["resolved"]), 1)
+        with mock.patch("autofactory.scheduler._close_pull_request",
+                        side_effect=RuntimeError("gh")):
+            failed = waits.sweep(self.db, T0, "test", repo_dir=Path("/tmp"))
+        self.assertEqual(failed["resolved"], [])
+        self.assertFalse(self.db.get_item(job.id).spec["merge"].get("conflict_verdict"))
+        closed: list[int] = []
+        with mock.patch("autofactory.scheduler._close_pull_request",
+                        side_effect=lambda n, c, **_: closed.append(n)):
+            report = waits.sweep(self.db, T0, "test", repo_dir=Path("/tmp"))
+        self.assertEqual((len(report["resolved"]), closed), (1, [41]))
         saved = self.db.get_item(job.id)
         self.assertTrue(saved.spec["merge"]["conflict_verdict"])
+        self.assertEqual(
+            self.db.pull_request("example/repo", 41)["state"], "closed"
+        )
         event = self._events(job.id)[0].payload
         self.assertEqual(event["state"], "merge_blocked")
         self.assertEqual(event["outcome"], "retire")
@@ -380,6 +390,35 @@ class WaitDeadlineTests(unittest.TestCase):
         ]
         self.assertEqual(len(verdicts), 1)
         self.assertEqual(self.db.list_gates(item_id=job.id), [])
+        for number, state, status in (
+            (47, "blocked", ItemStatus.BLOCKED),
+            (48, "armed", ItemStatus.QUEUED),
+            (49, "blocked", ItemStatus.PARKED),
+            (50, "queued", ItemStatus.PARKED),
+            (51, "blocked", ItemStatus.PARKED),
+            (52, "blocked", ItemStatus.PARKED),
+        ):
+            url = f"https://github.com/example/repo/pull/{number}"
+            self.db.create_item(
+                kind=ItemKind.MERGE_PR, title="M", item_id=f"item-merge-pr-{number}",
+                status=status, pr_url=url,
+                spec={"merge": {"pr_number": number, "pr_url": url, "state": state,
+                                "blocked_reason": "conflict" if state == "blocked" else "",
+                                "conflict_verdict": True}},
+            )
+        self.db.upsert_pull_request_state(
+            "example/repo", 51, state="green", item_id="item-merge-pr-51"
+        )
+        self.db.upsert_pull_request_state(
+            "example/repo", 52, state="conflicted", item_id="item-merge-pr-52"
+        )
+        closed = []
+        with mock.patch("autofactory.scheduler._close_pull_request",
+                        side_effect=lambda n, c, **_: closed.append(n)):
+            waits.sweep(self.db, T0, "test", repo_dir=Path("/tmp"))
+        self.assertEqual(sorted(closed), [47, 49, 52])
+        self.assertEqual(self.db.pull_request("example/repo", 51)["state"], "green")
+        self.assertEqual(self.db.pull_request("example/repo", 52)["state"], "closed")
 
     def test_file_and_default_over_ceiling_clamped_unless_operator_override(self) -> None:
         path = Path(self._td.name) / "budget.json"

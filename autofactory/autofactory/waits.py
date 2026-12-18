@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
+from pathlib import Path
 from typing import Any, Mapping
 
 from . import gates as gate_rules
@@ -21,6 +22,7 @@ from .models import (
     ItemStatus,
     Stage,
     TERMINAL_STAGES,
+    pr_slug,
     utc_now_iso,
 )
 
@@ -529,7 +531,13 @@ def _retire(db: Any, item: Item, reason: str, actor: str) -> Item | None:
 
 
 def _resolve_merge_job(
-    db: Any, item: Item, merge: Mapping[str, Any], actor: str
+    db: Any,
+    item: Item,
+    merge: Mapping[str, Any],
+    actor: str,
+    *,
+    repo_dir: Path | None = None,
+    gh_bin: str = "",
 ) -> bool:
     number = int(merge.get("pr_number") or item.pr_url.rsplit("/", 1)[-1] or 0)
     reason = str(merge.get("blocked_reason") or "merge_wait_deadline")
@@ -573,12 +581,19 @@ def _resolve_merge_job(
             evidence,
             owner_id=str(merge.get("source_item_id") or ""),
             actor=actor,
-            repo_dir=None,
-            gh_bin="",
+            repo_dir=repo_dir,
+            gh_bin=gh_bin,
         )
         return True
-    except Exception:  # noqa: BLE001 - no checkout here; still record the verdict
-        pass
+    except Exception:  # noqa: BLE001
+        if repo_dir is not None:
+            LOGGER.exception(
+                "PR close failed for %s; leaving the wait open to retry", item.id
+            )
+            return False
+        LOGGER.exception(
+            "PR close failed for %s; recording the conflict verdict locally", item.id
+        )
     updated_merge = {
         **dict(merge),
         "conflict_verdict": True,
@@ -622,6 +637,8 @@ def _apply(
     row: Mapping[str, Any],
     *,
     actor: str,
+    repo_dir: Path | None = None,
+    gh_bin: str = "",
 ) -> dict[str, Any] | None:
     item = db.get_item(str(row["item_id"]))
     if (
@@ -692,10 +709,78 @@ def _apply(
         return {**dict(row), "outcome": "proceed", "reason": "forced_turn_in_budget"}
     if state == "merge_blocked":
         merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
-        if not _resolve_merge_job(db, item, merge, actor):
+        if not _resolve_merge_job(
+            db, item, merge, actor, repo_dir=repo_dir, gh_bin=gh_bin
+        ):
             return None
         return {**dict(row), "outcome": "retire", "reason": "conflict_verdict"}
     return None
+
+
+def _reconcile_conflict_verdicts(
+    db: Any,
+    *,
+    actor: str,
+    repo_dir: Path | None = None,
+    gh_bin: str = "",
+) -> None:
+    """Close a still-blocked merge job's PR when the verdict predates this sweep.
+
+    Only records that are still ``conflicted`` (or absent) are closed: a repaired
+    PR whose row is green/open/terminal is left open. Re-armed, queued, or armed
+    jobs are left alone even with a stale flag.
+    """
+    if repo_dir is None:
+        return
+    from . import scheduler as scheduler_mod
+
+    for item in db.list_items(include_dismissed=True):
+        if item.kind is not ItemKind.MERGE_PR:
+            continue
+        if item.stage in TERMINAL_STAGES or item.status not in {
+            ItemStatus.BLOCKED,
+            ItemStatus.PARKED,
+        }:
+            continue
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+        if not merge.get("conflict_verdict"):
+            continue
+        if str(merge.get("state") or "") != "blocked":
+            continue
+        if not str(merge.get("blocked_reason") or "").strip():
+            continue
+        try:
+            number = int(merge.get("pr_number") or item.pr_url.rsplit("/", 1)[-1] or 0)
+        except (TypeError, ValueError):
+            continue
+        repo = pr_slug(str(merge.get("pr_url") or item.pr_url or ""))
+        if number <= 0 or not repo:
+            continue
+        record = db.pull_request(repo, number)
+        if record is not None and str(record.get("state") or "") != "conflicted":
+            continue
+        signature = str(
+            merge.get("conflict_signature") or merge.get("signature") or f"wait:{item.id}"
+        )
+        base_sha = str(merge.get("base_sha") or "")
+        comment = (
+            "Closed automatically: the merge wait deadline expired with a conflict "
+            f"verdict (signature `{signature[:12]}`, base `{base_sha[:12]}`)."
+        )
+        try:
+            scheduler_mod._close_pull_request(
+                number, comment, repo_dir=repo_dir, gh_bin=gh_bin
+            )
+        except Exception:  # noqa: BLE001 - the next sweep retries the close
+            LOGGER.exception("PR close failed for %s; leaving record open", item.id)
+            continue
+        try:
+            db.close_pull_request(
+                repo, number, state="closed", reason="conflict_verdict", actor=actor
+            )
+        except Exception:  # noqa: BLE001 - the item verdict still stops the loop
+            LOGGER.exception("PR record could not be closed for %s", item.id)
 
 
 def sweep(
@@ -705,6 +790,8 @@ def sweep(
     *,
     durations: Mapping[str, Any] | None = None,
     document: Mapping[str, Any] | None = None,
+    repo_dir: Path | None = None,
+    gh_bin: str = "",
 ) -> dict[str, Any]:
     """Apply every expired wait outcome and record one ``wait.resolved`` per wait."""
     ts = float(now) if now is not None else datetime.now(timezone.utc).timestamp()
@@ -727,7 +814,9 @@ def sweep(
                 {"item_id": key[0], "state": key[1], "reason": "already_resolved"}
             )
             continue
-        applied = _apply(db, row, actor=actor)
+        applied = _apply(
+            db, row, actor=actor, repo_dir=repo_dir, gh_bin=gh_bin
+        )
         if applied is None:
             skipped.append(
                 {"item_id": key[0], "state": key[1], "reason": "not_applicable"}
@@ -749,4 +838,7 @@ def sweep(
         )
         seen.setdefault(key, set()).add(since)
         resolved.append({"item_id": applied["item_id"], **payload})
+    _reconcile_conflict_verdicts(
+        db, actor=actor, repo_dir=repo_dir, gh_bin=gh_bin
+    )
     return {"resolved": resolved, "skipped": skipped, "rows": rows}

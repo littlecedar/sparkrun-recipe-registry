@@ -1464,6 +1464,16 @@ class RepairTests(_DBTestCase):
             self.db, self._finding("stalled_item", {"item_id": item.id}), snap
         )
         self.assertTrue(applied.applied)
+        merge_job = self.db.create_item(
+            item_id="item-merge-pr-77", kind=ItemKind.MERGE_PR, title="M",
+            track=Track.SUPPORT, stage=Stage.BACKLOG, status=ItemStatus.BLOCKED,
+        )
+        snap["items"] = [row.to_dict() for row in self.db.list_items()]
+        refused_merge = repairs.requeue_item(
+            self.db, self._finding("stalled_item", {"item_id": merge_job.id}), snap
+        )
+        self.assertFalse(refused_merge.applied)
+        self.assertIn("merge job", refused_merge.refusal)
 
     def test_fail_dead_run_refuses_quiet_and_only_fails_dead(self):
         item = self.db.create_item(
