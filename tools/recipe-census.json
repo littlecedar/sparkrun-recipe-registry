@@ -2655,7 +2655,7 @@
   },
   {
    "base_model": "",
-   "container": "littlecedar-flare:dsv41-weightless-a0df39ba",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:1033d89248db827d9e26fe76e321de0ea13e80751902eb3353e28b9ebec9b2ca",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -9114,6 +9114,6 @@
    ]
   }
  ],
- "source_commit": "cf39352bda840c221b6efc96b28a1a829be79a34",
+ "source_commit": "1952364f6ea1c5363989e57963b0aa448f7ea264",
  "version": 1
 }

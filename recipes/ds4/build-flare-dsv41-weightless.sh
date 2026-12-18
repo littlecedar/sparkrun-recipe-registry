@@ -22,7 +22,7 @@ HOSTS_CSV=""
 RENDEZVOUS_IP=""
 RENDEZVOUS_PORT="29630"
 
-SERVE_IMAGE="littlecedar-flare:dsv41-weightless-a0df39ba"
+SERVE_IMAGE="littlecedar-flare:dsv41-weightless-d1010f77"
 PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-a0df39ba"
 FLARE_REPO="https://github.com/littlecedar/hyperflare-inference"
 FLARE_REF="d1010f77395f66ada1de0c38daf23875c30b6568"
@@ -83,7 +83,7 @@ Phase control:
 
 Image build options (Phase 1):
   --serve-image REF          Serving image tag
-                             (default: littlecedar-flare:dsv41-weightless-a0df39ba)
+                             (default: littlecedar-flare:dsv41-weightless-d1010f77)
   --prepare-image REF        Preparation image tag
                              (default: littlecedar-flare-prepare:dsv41-weightless-a0df39ba)
   --flare-repo URL           Hyperflare inference repo URL

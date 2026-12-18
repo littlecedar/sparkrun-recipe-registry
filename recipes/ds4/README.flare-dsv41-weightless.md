@@ -7,11 +7,13 @@ production recipe can be released.
 
 The checked-in recipe,
 `zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`, is an unqualified
-local smoke-test recipe. Its local image tag and `FLARE_AUTH=0` setting are not
-production deployment settings. The build scripts and local tests do not
-establish qualification on four DGX Spark hosts. Do not describe the recipe as
-production-ready until the release gates in this document pass and the recipe
-is promoted from `zz-` to a stable name.
+smoke-test recipe. Its `container:` pins the GHCR digest of the serving image
+built from the pinned Flare and recipe revisions; the package must be public
+for anonymous pulls to work, and `FLARE_AUTH=0` is not a production deployment
+setting. The build scripts and local tests do not establish qualification on
+four DGX Spark hosts. Do not describe the recipe as production-ready until the
+release gates in this document pass and the recipe is promoted from `zz-` to a
+stable name.
 
 Run the steered model only for explicitly authorized security testing. The
 serving proxy listens on all container interfaces and this recipe does not
@@ -143,7 +145,7 @@ RENDEZVOUS_IP='<rank0-reachable-ipv4>'
 RECIPES_SHA='f6d786809b1946fd46e8b32193ffb2a7a96b75a2'
 HF_REPO='littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless'
 HF_HOME='/mnt/beegfs/huggingface'
-SERVE_IMAGE='littlecedar-flare:dsv41-weightless-a0df39ba'
+SERVE_IMAGE='littlecedar-flare:dsv41-weightless-d1010f77'
 PREPARE_IMAGE='littlecedar-flare-prepare:dsv41-weightless-a0df39ba'
 SMOKE_RECIPE="$DS4_DIR/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
 ```
@@ -165,27 +167,31 @@ For a reviewed update, pass the new full commit SHA and rerun the full export
 and qualification sequence.
 
 The scripts' default image tags,
-`littlecedar-flare:dsv41-weightless-a0df39ba` and
+`littlecedar-flare:dsv41-weightless-d1010f77` and
 `littlecedar-flare-prepare:dsv41-weightless-a0df39ba`, are local Docker tags.
-They are suitable for a local cluster build and SSH distribution, but must not
-be passed to `--push-images`: Docker interprets an unqualified image name as a
-Docker Hub `library` image. For a registry release, select approved package
-names and immutable build tags for the serving and preparation images. Follow
-the registry's one-package-per-image-lineage rule; any image package published
-by this registry must be public. Never invent a package name or publish an
+They are suitable for a local cluster build and SSH distribution, but the
+unqualified serving default must not be passed to `--push`: Docker interprets
+an unqualified image name as a Docker Hub `library` image. The serving package
+is `ghcr.io/littlecedar/littlecedar-flare`; the tested serving image was pushed
+as `ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-d1010f77` and the
+recipe pins its immutable digest
+`ghcr.io/littlecedar/littlecedar-flare@sha256:1033d89248db827d9e26fe76e321de0ea13e80751902eb3353e28b9ebec9b2ca`.
+The preparation image remains a local-only tag for export and signing; no
+preparation GHCR package is declared here. Follow the registry's
+one-package-per-image-lineage rule; any image package published by this
+registry must be public. Never invent a package name or publish an
 internal/private GHCR package as a workaround.
 
-For example, set these to the approved package names before using
-`--push-images`:
+For a serving-image registry push, use the qualified serving tag and keep the
+preparation image local:
 
 ```bash
-SERVE_IMAGE='ghcr.io/littlecedar/<approved-serving-package>:dsv41-weightless-a0df39ba'
-PREPARE_IMAGE='ghcr.io/littlecedar/<approved-preparation-package>:dsv41-weightless-a0df39ba'
+SERVE_IMAGE='ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-d1010f77'
+PREPARE_IMAGE='littlecedar-flare-prepare:dsv41-weightless-a0df39ba'
 ```
 
-The angle-bracketed package names are placeholders, not literal values. The
-serving image is a distinct Docker build from the preparation image; confirm
-each package's lineage with the registry maintainer before the first push.
+The serving image is a distinct Docker build from the preparation image; keep
+each package on its own lineage when publishing.
 
 ## Build images and export the development core
 
@@ -216,39 +222,40 @@ then export and stage the development core:
 ```
 
 The `SERVE_IMAGE` and `PREPARE_IMAGE` variables above match those local defaults.
-Keep them set to these values for a local build; replace them with approved
-registry tags before running the registry-build command.
+Keep them set to these values for a local build; for a serving-image registry
+push, use the qualified serving tag shown in the push example below.
 
-For a registry build, add the approved image names and `--push-images`:
+For a serving-image registry push, use the image builder directly with
+`--only serve` and the qualified serving tag; keep the preparation image local:
 
 ```bash
-./build-flare-dsv41-weightless.sh \
-  --hosts "$HOSTS" \
-  --rendezvous-ip "$RENDEZVOUS_IP" \
-  --hf-home "$HF_HOME" \
-  --recipes-ref "$RECIPES_SHA" \
-  --serve-image "$SERVE_IMAGE" \
-  --prepare-image "$PREPARE_IMAGE" \
-  --push-images
+./build-flare-dsv41-weightless-images.sh \
+  --only serve \
+  --flare-ref d1010f77395f66ada1de0c38daf23875c30b6568 \
+  --serve-image 'ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-d1010f77' \
+  --push
 ```
 
-This command builds both arm64 images, distributes them to the four hosts,
-exports the stock checkpoint with the `sparkarena` TP=4 preparation profile,
-verifies each core rank with `flare inspect`, and stages the development core
-and trust files in the model-keyed `sparkrun` runtime cache on every host. The
-export profile includes packed prefill and DSpark speculative decoding. The
-script defaults to the shared cache path and pinned checkpoint and GLP inputs
-listed above.
+For the full local pipeline, run the top-level command above without
+`--push-images`; it builds both arm64 images, distributes them to the four
+hosts, exports the stock checkpoint with the `sparkarena` TP=4 preparation
+profile, verifies each core rank with `flare inspect`, and stages the
+development core and trust files in the model-keyed `sparkrun` runtime cache on
+every host. The export profile includes packed prefill and DSpark speculative
+decoding. The script defaults to the shared cache path and pinned checkpoint
+and GLP inputs listed above.
 
-When using the registry build, record the `sha256:` digest printed by the
-registry push or returned by the registry for the serving image. A mutable tag
-is not a production recipe pin. Verify anonymous access to the exact digest,
-not only from an authenticated fleet host. For a package named
-`<package>`, the anonymous token endpoint must return HTTP `200`:
+When pushing the serving image, record the `sha256:` digest printed by the
+registry push or returned by the registry. A mutable tag is not a production
+recipe pin. Verify anonymous access to the exact digest, not only from an
+authenticated fleet host. The serving package must be public before the checks
+below pass; an HTTP `401` from the token endpoint means visibility has not yet
+been flipped. For the serving package `littlecedar-flare`, the anonymous token
+endpoint must return HTTP `200`:
 
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' \
-  'https://ghcr.io/token?scope=repository:littlecedar/<package>:pull'
+  'https://ghcr.io/token?scope=repository:littlecedar/littlecedar-flare:pull'
 ```
 
 Then verify the digest with a fresh Docker configuration that has no stored
@@ -258,7 +265,7 @@ credentials:
 DOCKER_CONFIG_DIR="$(mktemp -d)"
 trap 'rm -rf "$DOCKER_CONFIG_DIR"' EXIT
 DOCKER_CONFIG="$DOCKER_CONFIG_DIR" docker manifest inspect \
-  'ghcr.io/littlecedar/<package>@sha256:<digest>' >/dev/null
+  'ghcr.io/littlecedar/littlecedar-flare@sha256:1033d89248db827d9e26fe76e321de0ea13e80751902eb3353e28b9ebec9b2ca' >/dev/null
 ```
 
 The package must be public. See the
@@ -396,9 +403,9 @@ requires a reviewed recipe change in this registry:
    `TRIAL PROBE` wording in `description:`. Update `description:`, the lane
    README, and the root README recipe index to describe only behavior and
    configurations that have passed the qualification gates below.
-2. Pin `container:` to the serving image's public immutable
-   `ghcr.io/littlecedar/<package>@sha256:<digest>` reference. Do not ship the
-   local default tag. The
+2. Keep `container:` pinned to the serving image's immutable
+   `ghcr.io/littlecedar/littlecedar-flare@sha256:1033d89248db827d9e26fe76e321de0ea13e80751902eb3353e28b9ebec9b2ca`
+   reference. Do not replace it with the local default tag. The
    [`build-flare-dsv41-weightless-images.sh`](build-flare-dsv41-weightless-images.sh)
    script preloads the selected tag and verifies matching image IDs; if the
    recipe uses a digest reference, confirm that every host resolves that digest
