@@ -109,7 +109,6 @@ _HEAD_ONLY = {"host", "port", "served_model_name", "api_key_file", "no_advertise
 _PARALLELISM = ("tensor_parallel", "pipeline_parallel", "data_parallel", "expert_parallel", "context_parallel", "ep_size")
 _UNSUPPORTED = {
     "prefix_cache_disk_transport": "upstream removed this option; omit it to use native disk cache transport",
-    "max_model_len": "context capacity comes from the prepared package",
     "kv_cache_dtype": "cache precision comes from the prepared package",
     "dtype": "weight precision comes from the prepared package",
     "api_key": "use api_key_file with a mounted key file",
@@ -268,7 +267,7 @@ fi
 hf_home="${HF_HOME:-/cache/huggingface}"
 snapshot="${hf_home%/}/hub/models--${source_repo//\//--}/snapshots/${source_revision}"
 if [[ ! -d "$snapshot" ]]; then
-  printf '[flare-glp] published core snapshot missing: %s (HF repository is gated; ensure distribution completed with an authorized token)\n' "$snapshot" >&2
+  printf '[flare-glp] published core snapshot missing: %s (pre-stage the pinned littlecedar snapshot in the shared HF cache; HF repository is gated)\n' "$snapshot" >&2
   exit 2
 fi
 for entry in model.safetensors weights deployments; do
@@ -694,6 +693,7 @@ class FlareGlpRuntime(RuntimePlugin):
                 "roce_ring",
                 "roce_chain",
                 "gpu_memory_utilization",
+                "max_model_len",
                 "rendezvous_port",
             }
         )
@@ -781,6 +781,9 @@ class FlareGlpRuntime(RuntimePlugin):
         for key, reason in _UNSUPPORTED.items():
             if config.get(key) is not None:
                 raise ValueError(f"{key} is unsupported: {reason}")
+        max_model_len = config.get("max_model_len")
+        if max_model_len is not None:
+            _integer(max_model_len, "max_model_len")
         self._rendezvous_port(recipe, overrides)
         published = _published_source(recipe)
 

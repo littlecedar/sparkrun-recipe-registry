@@ -23,13 +23,13 @@ container: ghcr.io/littlecedar/littlecedar-flare@sha256:1033d89248db827d9e26fe76
 distribution_config:
   containers:
     enabled: false
+  # Staged-core recipe: keep sparkrun's model prefetch off. Enabling model
+  # distribution would fetch the ~481 GiB littlecedar core through the control
+  # host; nodes either have a local staged core or resolve flare_glp.source from
+  # the shared HF cache. The explicit models block also prevents the default
+  # top-level model fallback.
   models:
-    entries:
-      # Published signed TP=4 GLP core; see the weightless runbook.
-      - name: littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
-        revision: 94496e4adea3256a4b9f873fb67c5539b202fe20
-      - name: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
-        revision: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
+    enabled: false
 min_nodes: 4
 max_nodes: 4
 description: >-
@@ -51,15 +51,17 @@ metadata:
   kv_dtype: fp8
   tags: ds4, reasoning, agent, fast, large_context, vision, tools, uncensored
   caveats: >
-    The recipe distribution entry fetches the published littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
-    core at 94496e4a and the gated GLP repository into the shared HF cache.
-    The flare-glp plugin resolves the littlecedar snapshot, symlinks its
-    core files into /cache/runtime/flare/core, writes and validates the pinned
-    publisher trust files under /cache/runtime/flare/trust, and reuses an
-    already staged local core when present. The littlecedar repository is
-    gated: have the HF token accepted or disable gating on fresh hosts. The
-    GHCR-pinned arm64 image is built from
-    recipes/ds4/Dockerfile.flare-dsv41-weightless; GLP-L40 is MIT under an
+    Model distribution is intentionally disabled: this staged-core recipe
+    resolves the published littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
+    core at 94496e4a from /cache/runtime/flare/core when already staged, or from
+    the shared Hugging Face cache snapshot otherwise, instead of prefetching the
+    ~481 GiB repository through sparkrun's control host. The flare-glp plugin
+    symlinks its core files into /cache/runtime/flare/core, writes and validates
+    the pinned publisher trust files under /cache/runtime/flare/trust, and reuses
+    an already staged local core when present. Pre-stage the gated littlecedar
+    and GLP snapshots in the shared HF cache for fresh hosts; accept the HF
+    agreements or disable gating there. The GHCR-pinned arm64 image is built
+    from recipes/ds4/Dockerfile.flare-dsv41-weightless; GLP-L40 is MIT under an
     access-gated Hugging Face repository staged at revision 6f87d6a0 with sha256
     8361f1d1...b633.
 mods:
@@ -85,6 +87,9 @@ env:
   GLP_SHA256: 8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633
 defaults:
   tensor_parallel: 4
+  # Model context limit (text_config.max_position_embeddings = 1048576):
+  # scheduler KV-cache metadata only; Flare's prepared package owns capacity.
+  max_model_len: 1048576
   port: 8000
   host: 0.0.0.0
   internal_host: 127.0.0.1

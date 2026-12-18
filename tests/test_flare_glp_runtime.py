@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -119,24 +120,6 @@ PUBLISHED_SOURCE = {
     "publisher_name": PUBLISHER_NAME,
 }
 CORE = "/cache/runtime/flare/core/model.safetensors"
-
-
-def _distribution_model_entries(text: str) -> list[dict[str, str]]:
-    """Read the recipe's distribution model entries as sparkrun's model plan does."""
-    block = text.split("\ndistribution_config:\n", 1)[1].split("\nmin_nodes:", 1)[0]
-    entries: list[dict[str, str]] = []
-    current: dict[str, str] | None = None
-    for line in block.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("- name:"):
-            if current is not None:
-                entries.append(current)
-            current = {"name": stripped.split("name:", 1)[1].strip().strip('"')}
-        elif current is not None and stripped.startswith("revision:"):
-            current["revision"] = stripped.split("revision:", 1)[1].strip()
-    if current is not None:
-        entries.append(current)
-    return entries
 
 
 class FakeClusterConfig:
@@ -259,7 +242,15 @@ class RuntimeDeclarationTests(unittest.TestCase):
         self.assertEqual(runtime.readiness_styles, ("openai-chat-stream-v1",))
         self.assertEqual(runtime.readiness_health_path, "/health")
         keys = runtime.known_config_keys()
-        for key in ("steered_model_name", "steered_alpha", "package_path", "offline", "prestaged", "internal_port"):
+        for key in (
+            "steered_model_name",
+            "steered_alpha",
+            "package_path",
+            "offline",
+            "prestaged",
+            "internal_port",
+            "max_model_len",
+        ):
             self.assertIn(key, keys)
 
     def test_plugin_api_literal_and_executor_name(self):
@@ -444,6 +435,13 @@ class ConfigValidationTests(unittest.TestCase):
         recipe.model_revision = "1589ebaad349c28fa53ee02584ff0b48c1728522"
         self.runtime._validated_config(recipe)  # explicit package_path permits model_revision
 
+    def test_scheduler_max_model_len_is_validated_but_not_forwarded(self):
+        recipe = FakeRecipe(defaults=glp_defaults(max_model_len=1048576), mode="cluster")
+        command = self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 0)
+        self.assertNotIn("--max-model-len", command)
+        self.assertNotIn("1048576", command)
+        self.assertInvalid("max_model_len must be an integer >= 1", max_model_len=0)
+
     def test_glp_settings_require_steered_model(self):
         defaults = glp_defaults()
         defaults.pop("steered_model_name")
@@ -484,21 +482,18 @@ class RecipeMigrationTests(unittest.TestCase):
         ):
             self.assertIn(key, clean)
 
-    def test_weightless_recipe_distributes_littlecedar_published_core(self):
+    def test_weightless_recipe_disables_model_distribution(self):
         clean = self._weightless_recipe_text()
-        entries = _distribution_model_entries(clean)
-        self.assertEqual(
-            entries,
-            [
-                {"name": PUBLISHED_CORE, "revision": PUBLISHED_CORE_REVISION},
-                {
-                    "name": "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
-                    "revision": "6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2",
-                },
-            ],
-        )
-        self.assertNotIn('name: "{model}"', clean)
-        self.assertNotIn(PRIMARY, [entry["name"] for entry in entries])
+        block = clean.split("\ndistribution_config:\n", 1)[1].split("\nmin_nodes:", 1)[0]
+        self.assertRegex(block, r"(?m)^  models:\n    enabled: false$")
+        self.assertNotIn("- name:", block)
+        self.assertNotIn('name: "{model}"', block)
+        self.assertNotIn(PRIMARY, block)
+
+    def test_weightless_recipe_sets_scheduler_max_model_len(self):
+        clean = self._weightless_recipe_text()
+        self.assertRegex(clean, r"(?m)^  max_model_len: 1048576$")
+        self.assertLess(clean.index("\ndefaults:\n"), clean.index("  max_model_len: 1048576"))
 
     def test_weightless_recipe_keeps_runtime_cache_identity_and_aliases(self):
         clean = self._weightless_recipe_text()
@@ -521,6 +516,47 @@ class RecipeMigrationTests(unittest.TestCase):
             f"publisher_name: {PUBLISHER_NAME}",
         ):
             self.assertIn(line, clean)
+
+
+class SchedulerFitTests(unittest.TestCase):
+    """The recipe's max_model_len reaches sparkrun's VRAM estimator."""
+
+    @classmethod
+    def setUpClass(cls):
+        exe = shutil.which("sparkrun")
+        if exe is None:
+            if os.environ.get("SPARKRUN_REQUIRED") == "true":
+                raise RuntimeError("SPARKRUN_REQUIRED is set but sparkrun is not on PATH")
+            raise unittest.SkipTest("sparkrun not on PATH")
+        first = Path(exe).read_text(encoding="utf-8", errors="replace").splitlines()[0]
+        cls.python = first[2:].strip().split()[0] if first.startswith("#!") else sys.executable
+
+    def test_recipe_sizes_kv_context_without_model_prefetch(self):
+        recipe = REPO_ROOT / "recipes" / "ds4" / "zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
+        script = (
+            "import json, sys\n"
+            "from sparkrun.core.recipe import Recipe\n"
+            "recipe = Recipe.load(sys.argv[1])\n"
+            "estimate = recipe.estimate_vram(auto_detect=False)\n"
+            "print(json.dumps({\n"
+            "  'max_model_len': estimate.max_model_len,\n"
+            "  'gaps': list(estimate.memory_estimate_gaps),\n"
+            "  'models_enabled': recipe.distribution_config.models.enabled,\n"
+            "  'model_entries': len(recipe.distribution_config.models.entries),\n"
+            "}))\n"
+        )
+        result = subprocess.run(
+            [self.python, "-c", script, str(recipe)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["max_model_len"], 1048576)
+        self.assertNotIn("KV cache not sized (no max_model_len)", data["gaps"])
+        self.assertFalse(data["models_enabled"])
+        self.assertEqual(data["model_entries"], 0)
 
 
 class PublishedSourceTests(unittest.TestCase):

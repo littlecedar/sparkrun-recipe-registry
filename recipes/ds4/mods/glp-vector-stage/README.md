@@ -25,9 +25,9 @@ recipes pin [msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40][vector-1214
 1. refuses a `/cache/runtime` that is not sparkrun's runtime-cache bind mount (same
    filesystem as `/` = the container overlay) — the staged vector would otherwise die with
    the container and the next boot would fail after the weights are already loaded;
-2. resolves the file in the node's hub cache under `$HF_HOME` (the recipe's second
-   `distribution_config.models.entries` entry puts it there) — missing → **fails the
-   launch**, printing the exact `hf download … --revision ${GLP_REVISION}` line;
+2. resolves the file in the node's hub cache under `$HF_HOME` (pre-staged there
+   manually or by a recipe's `distribution_config.models.entries` entry) — missing →
+   **fails the launch**, printing the exact `hf download … --revision ${GLP_REVISION}` line;
 3. verifies sha256 against the published digest — mismatch → fails the launch, naming both
    digests (a partial download or another revision is not a steered serve);
 4. stages it to `/cache/runtime/glp/vector.gguf` through a temporary file and a rename, and

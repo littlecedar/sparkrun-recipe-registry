@@ -145,7 +145,7 @@ done
 
 if [[ -z "${SOURCE}" ]]; then
   log "Looked under: ${HUB_ROOT}/${GLP_REPO_DIR}/snapshots/"
-  die "the GLP steering vector is not on this node (${GLP_FILE} @ ${GLP_REVISION}); the recipe's distribution entry must reach every rank before a boot. Accept the gated repository's agreement once, then on this node:
+  die "the GLP steering vector is not on this node (${GLP_FILE} @ ${GLP_REVISION}); pre-stage it in the shared HF cache (or let a recipe distribution entry reach every rank) before a boot. Accept the gated repository's agreement once, then on this node:
 $(download_hint)"
 fi
 log "source: ${SOURCE}"

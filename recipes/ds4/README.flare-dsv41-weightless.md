@@ -80,13 +80,17 @@ Use these pinned inputs for a reproducible release build:
 | GLP file | `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` |
 | GLP SHA-256 | `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633` |
 
-The recipe's `distribution_config.models.entries` distributes the published
-`littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` core at
-`94496e4adea3256a4b9f873fb67c5539b202fe20` and the gated GLP repository; it does
-not distribute the `deepseek-ai/DeepSeek-V4.1-Flash-1214` source checkpoint.
-The recipe's `flare_glp.source` item pins the same published repository and
-revision plus the production publisher profile. On each rank the plugin
-resolves that snapshot from the shared Hugging Face cache
+Model distribution is intentionally disabled in
+`distribution_config.models.enabled: false`: this staged-core recipe must not
+prefetch the ~481 GiB published repository through sparkrun's control host. The
+explicit `models` block also prevents fallback to the top-level
+`deepseek-ai/DeepSeek-V4.1-Flash-1214` checkpoint. The recipe's `flare_glp.source`
+item pins `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` at
+`94496e4adea3256a4b9f873fb67c5539b202fe20` plus the production publisher
+profile; fresh hosts need the pinned littlecedar and GLP snapshots pre-staged in
+the shared Hugging Face cache. On each rank the plugin uses an existing local
+staged core when present, or otherwise resolves that snapshot from the shared
+Hugging Face cache
 (`/cache/huggingface/hub/models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/94496e4adea3256a4b9f873fb67c5539b202fe20`),
 symlinks its `model.safetensors`, `weights/`, and `deployments/` into
 `/cache/runtime/flare/core/`, writes the pinned `publisher.json` and
@@ -356,18 +360,21 @@ or preload that digest on every host and verify matching image IDs before
 launching. For a local build with the default local tag, use a local copy of the
 recipe whose `container:` is `littlecedar-flare:dsv41-weightless-d1010f77` (or
 your custom local tag); leave the checked-in recipe on the GHCR digest. The
-recipe's model distribution downloads the published littlecedar core into the
-shared Hugging Face cache. At serve start, the `flare-glp` plugin resolves the
-snapshot from `flare_glp.source`, symlinks `model.safetensors`, `weights/`, and
-`deployments/` into `/cache/runtime/flare/core`, writes the pinned publisher
-`publisher.json` and `trust.toml` under `/cache/runtime/flare/trust`, and runs
-`flare inspect` per rank to verify the signed core before serving. An existing
-staged core at `/cache/runtime/flare/core/model.safetensors` (for example the
-current WOPR development core) is preserved and used as-is.
-`glp-vector-stage` stages `/cache/runtime/glp/vector.gguf` from the HF cache on
-each host. The littlecedar core repository is `gated:auto`, so a fresh host
-needs an accepted HF token for distribution or gating disabled; do not bypass
-gating.
+The recipe disables sparkrun model distribution
+(`distribution_config.models.enabled: false`), so launching it does not
+prefetch the ~481 GiB littlecedar core through the control host. At serve start,
+the `flare-glp` plugin uses an existing staged core at
+`/cache/runtime/flare/core/model.safetensors` (for example the current WOPR
+development core) as-is; otherwise it resolves the snapshot from
+`flare_glp.source` in the shared Hugging Face cache, symlinks
+`model.safetensors`, `weights/`, and `deployments/` into
+`/cache/runtime/flare/core`, writes the pinned publisher `publisher.json` and
+`trust.toml` under `/cache/runtime/flare/trust`, and runs `flare inspect` per
+rank to verify the signed core before serving. `glp-vector-stage` stages
+`/cache/runtime/glp/vector.gguf` from the HF cache on each host. The littlecedar
+core repository is `gated:auto`, so fresh hosts must pre-stage the pinned
+littlecedar and GLP snapshots in the shared Hugging Face cache with an accepted
+HF token (or disable gating on the repositories); do not bypass gating.
 
 Render the recipe against the reserved hosts before starting containers, then
 launch it:
@@ -503,14 +510,14 @@ requires a reviewed recipe change in this registry:
    with a client suite that omits explicit `core_parameters`. The built-in
    verifier always probes an explicit override and cannot validate the
    override-disabled configuration.
-5. Keep the top-level `model:`/`model_revision:` runtime-cache identity, the
-   littlecedar core distribution entry, the matching `flare_glp.source`
-   repository/revision and pinned publisher profile, the GLP distribution entry
-   and `glp-vector-stage` mod, `min_nodes: 4`, `max_nodes: 4`, switched-RoCE
-   settings, and staged-core requirements consistent. Do not change the
-   top-level model without updating the runtime-cache leaf and restaging the
-   core on every host. Validate the completed recipe and image distribution
-   behavior using the exact `sparkrun` version deployed on the cluster.
+5. Keep the top-level `model:`/`model_revision:` runtime-cache identity,
+   `distribution_config.models.enabled: false`, the matching `flare_glp.source`
+   repository/revision and pinned publisher profile, `glp-vector-stage` mod,
+   `min_nodes: 4`, `max_nodes: 4`, switched-RoCE settings, and staged-core
+   requirements consistent. Do not change the top-level model without updating
+   the runtime-cache leaf and restaging the core on every host. Validate the
+   completed recipe and image distribution behavior using the exact `sparkrun`
+   version deployed on the cluster.
 
 Before deployment, render and validate the promoted recipe:
 
