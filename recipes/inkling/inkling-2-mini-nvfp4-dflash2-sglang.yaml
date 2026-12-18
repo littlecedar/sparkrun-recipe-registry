@@ -1,5 +1,5 @@
 recipe_version: "2"
-model: Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed-FP16
+model: thinkingmachines/Inkling-2-Mini
 model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
 # Vendor day-0 image (SGLang main only); the drafter repo's patch is applied at pre_exec.
 container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
