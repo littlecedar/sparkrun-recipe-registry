@@ -13,6 +13,12 @@
       "since": "2026-12-16"
     },
     {
+      "ref": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed-FP16",
+      "class": "quant",
+      "reason": "MLX/MTPLX Apple-silicon-only 4-bit conversion (library_name mtplx; tags mlx, apple-silicon, mac, macos; mtplx-pack.json/mtplx_runtime.json; 4 shards), not an NVIDIA GB10 SGLang checkpoint; incompatible with thinkingmachines/Inkling-2-Mini@c9d02830 and the IncoAI DFlash2 drafter. Check D matched only its nvfp4/fp16 tags.",
+      "since": "2026-12-16"
+    },
+    {
       "class": "quant",
       "ref": "^Ryuchen/Qwen4-35B-A3B-NVIDIA-NVFP4-IQ4_NL-Basalt$",
       "reason": "Basalt single-file conversion for Stralith/Basalt v0.8.0, not Transformers/SGLang-loadable safetensors: the pinned lmsysorg/sglang:qwen4 recipe serves the upstream nvidia/Qwen4-35B-A3B-NVFP4 snapshot and cannot load it; conversion is lossy and unmeasured",
