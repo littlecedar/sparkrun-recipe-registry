@@ -1171,13 +1171,19 @@ refused `/v1/chat/completions` with 400 and its LOAD REPORT showed the packed sc
   modeling code declares `*.scale` parameters; the fast loader left the former UNEXPECTED and the
   latter MISSING (random init), and the modeling code reshaped q_proj with
   `hidden_size // num_attention_heads` = 7168 // 96 = 74 (losing 64 hidden dims) against a
-  7168-wide checkpoint. `serve.py` now remaps every manifest key (`*.weight.scale` → `*.scale`)
-  into the state dict passed to `from_pretrained`, verifies and binds all scales (refusing to serve
-  if any remains unbound), and overrides `num_attention_heads`/`num_key_value_heads` to 56 at
-  `head_dim` 128 whenever `hidden_size` is not divisible by the configured head count. That
-  56×128 geometry is an unverified instrument shim for the artifact's 7168/96 inconsistency and
-  needs the boot receipt to prove it. The LOAD REPORT must show no MISSING `*.scale` and raw
-  `/v1/completions` must decode at least one token (no prior q_proj shape 500).
+  7168-wide checkpoint. The remote model's own `_load_from_state_dict` expects raw U8 `weight` +
+  `weight.scale` keys, so passing pre-remapped `*.scale` keys into `from_config` +
+  `load_state_dict` reported all 254 scales missing. `serve.py` now builds the model from
+  `_fixed_config`'s config via `from_config`, passes the raw checkpoint state dict (including the
+  paired `*.weight.scale` keys) to `load_state_dict(..., strict=False)` while failing closed on any
+  missing/unexpected non-scale key, binds every raw checkpoint `*.weight.scale` tensor to the
+  model's `*.scale` parameter (reshaping if needed, refusing to serve if any remains unbound), and
+  overrides
+  `num_attention_heads`/`num_key_value_heads` to 56 at `head_dim` 128 whenever `hidden_size` is
+  not divisible by the configured head count. That 56×128 geometry is an unverified instrument
+  shim for the artifact's 7168/96 inconsistency and needs the boot receipt to prove it. A boot
+  must show scales bound (no unbound-scale error) and raw `/v1/completions` must decode at least
+  one token (no prior q_proj shape 500).
 - **Plain-text chat adapter contract.** Because the checkpoint still ships no chat template,
   `/v1/chat/completions` is now an explicit **instrument shim**, not the repo's missing template:
   it renders role-prefixed message content (and serialized `tools`/`tool_choice` schemas when
@@ -1187,9 +1193,9 @@ refused `/v1/chat/completions` with 400 and its LOAD REPORT showed the packed sc
   tool-bearing requests return HTTP 200; the old no-chat-template 400 refusal is gone. The vLLM
   flags `--enable-auto-tool-choice`/`--tool-call-parser` are **not** added: the recipe runs this
   custom launcher, not vLLM's OpenAI server.
-- **Acceptance now.** A boot-proofed run must show scales bound in the LOAD REPORT, a decoded raw
-  completion token, HTTP 200 chat JSON for basic and tool-bearing requests, and a route smoke against
-  `serve.py`'s FastAPI app; re-running `performance_assessment` must then produce non-empty
+- **Acceptance now.** A boot-proofed run must show scales bound (no unbound-scale error), a decoded
+  raw completion token, HTTP 200 chat JSON for basic and tool-bearing requests, and a route smoke
+  against `serve.py`'s FastAPI app; re-running `performance_assessment` must then produce non-empty
   throughput cells and zero transport/HTTP errors, with any remaining quality failure naming a real
   model score rather than `quality_transport_error`.
 - **`ARM_EXTRA_CLIENT` stays out of the row.** Its 2026-11-08 hook wrote a house cell of 0/37 with

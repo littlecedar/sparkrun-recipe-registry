@@ -20,9 +20,14 @@ Loading fixes
 -------------
 The checkpoint stores nibble-packed weights as `*.weight` with per-tensor F16 scales as
 `*.weight.scale`, while the remote modeling code declares `*.scale` parameters. Transformers' fast
-loader would leave those mismatched keys UNEXPECTED/MISSING (random scale init), so `load` remaps
-every manifest key (`*.weight.scale` -> `*.scale`) into the state dict passed to `from_pretrained`,
-then `bind_packed_scales` verifies/copies the scales and refuses to serve if any stays unbound. The
+loader would leave those mismatched keys UNEXPECTED/MISSING (random scale init), and the remote
+model's own `_load_from_state_dict` expects raw `*.weight` + `*.weight.scale` keys, so handing it
+pre-remapped `*.scale` keys leaves every scale parameter missing. `load` therefore builds the model
+from `_fixed_config`'s config and passes the raw checkpoint state dict (including the paired
+`*.weight.scale` keys) to `model.load_state_dict(..., strict=False)` while failing closed on any
+missing/unexpected non-scale key, then `bind_packed_scales` copies every raw checkpoint
+`*.weight.scale` tensor into the model's `*.scale` parameter (reshaping if needed) and refuses to
+serve if any stays unbound. The
 remote modeling code also reshapes q_proj with `hidden_size // num_attention_heads` (7168 // 96 =
 74, losing 64 hidden dims); `_fixed_config` derives a dividing head count (56 heads at head_dim 128)
 before model construction so attention shapes match the 7168-wide checkpoint.
@@ -92,7 +97,11 @@ def _remapped_key(key: str) -> str:
     return key
 
 
-def _load_remapped_state_dict(snapshot: str) -> dict[str, torch.Tensor]:
+def _is_scale_key(key: str) -> bool:
+    return key == "scale" or key.endswith(".scale")
+
+
+def _load_checkpoint_state_dict(snapshot: str) -> dict[str, torch.Tensor]:
     state: dict[str, torch.Tensor] = {}
     files = sorted(glob.glob(os.path.join(snapshot, "*.safetensors")))
     if files:
@@ -101,12 +110,12 @@ def _load_remapped_state_dict(snapshot: str) -> dict[str, torch.Tensor]:
         for path in files:
             with safe_open(path, framework="pt", device="cpu") as handle:
                 for key in handle.keys():
-                    state[_remapped_key(key)] = handle.get_tensor(key)
+                    state[key] = handle.get_tensor(key)
         return state
     for path in sorted(glob.glob(os.path.join(snapshot, "*.bin"))):
         shard = torch.load(path, map_location="cpu", weights_only=True)
         for key, tensor in shard.items():
-            state[_remapped_key(key)] = tensor
+            state[key] = tensor
     return state
 
 
@@ -188,15 +197,23 @@ def load(model_path: str, served_name: str | None = None) -> None:
     tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
     config = _fixed_config(model_path)
     snapshot = _snapshot_dir(model_path)
-    state_dict = _load_remapped_state_dict(snapshot)
+    state_dict = _load_checkpoint_state_dict(snapshot)
     try:
-        model = AutoModelForCausalLM.from_pretrained(
-            model_path,
+        model = AutoModelForCausalLM.from_config(
+            config,
             trust_remote_code=True,
             dtype=torch.float16,
-            config=config,
-            state_dict=state_dict,
-        ).to("cuda").eval()
+        )
+        incompatible = model.load_state_dict(state_dict, strict=False)
+        missing = sorted(k for k in incompatible.missing_keys if not _is_scale_key(k))
+        if missing:
+            sample = ", ".join(missing[:8])
+            raise RuntimeError(f"missing non-scale parameters ({len(missing)}): {sample}")
+        unexpected = sorted(k for k in incompatible.unexpected_keys if not _is_scale_key(k))
+        if unexpected:
+            sample = ", ".join(unexpected[:8])
+            raise RuntimeError(f"unexpected parameters ({len(unexpected)}): {sample}")
+        model = model.to("cuda").eval()
     finally:
         del state_dict
     bind_packed_scales(model_path, model)
