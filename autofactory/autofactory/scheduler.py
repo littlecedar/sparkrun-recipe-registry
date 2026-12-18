@@ -1202,6 +1202,8 @@ def _escalate_exhausted_pr(
     )
     _close_pull_request(number, comment, repo_dir=repo_dir, gh_bin=gh_bin)
     repo = str((record or {}).get("repo") or "")
+    if not repo:
+        repo = pr_slug(str(merge.get("pr_url") or job.pr_url or ""))
     if repo:
         db.close_pull_request(
             repo, number, state="closed", reason="conflict_verdict", actor=actor
@@ -5016,6 +5018,8 @@ class FactoryScheduler:
                 now=now,
                 actor="scheduler",
                 document=document,
+                repo_dir=self._pr_repo_dir,
+                gh_bin=self._pr_gh_bin,
             )
         except Exception:  # noqa: BLE001 - a wait sweep must not stop a tick
             LOGGER.exception("wait deadline sweep failed")

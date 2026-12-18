@@ -3206,11 +3206,14 @@ class FactoryRuntime:
                 ),
             )
         try:
+            github_cfg = getattr(self.cfg.app, "github", None)
             wait_report = waits.sweep(
                 self.db,
                 now=time.time(),
                 actor="startup",
                 document=self.budget_store.document(),
+                repo_dir=Path(self.cfg.app.paths.repo_dir),
+                gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
             )
             self._startup_wait_sweep = wait_report
             if wait_report.get("resolved"):
