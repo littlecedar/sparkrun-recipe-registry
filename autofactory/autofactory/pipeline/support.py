@@ -1585,7 +1585,7 @@ def _gate_for_escalation(
     is_owner = gates.escalation_is_owner(requirements, requested_kind=kind)
     carried = (extra or {}).get("escalation")
     carried = carried if isinstance(carried, Mapping) else None
-    if kind in {"license", "licence"}:
+    if kind in {"license", "license"}:
         summary_kind = "License"
     elif is_owner:
         summary_kind = "Owner"
@@ -1617,7 +1617,7 @@ def _gate_for_escalation(
             if decision is not None
             else (
                 GateType.LICENSE_UNLOCK
-                if kind in {"license", "licence"}
+                if kind in {"license", "license"}
                 else GateType.FAILURE_TRIAGE
             )
         )
@@ -3311,6 +3311,89 @@ def _run_support_boot(
     )
 
 
+def _pending_asset_downloads(
+    support: Mapping[str, Any],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Recorded ``kind: download`` acquisitions that no boot has fetched yet."""
+    recorded = support.get("asset_downloads")
+    recorded = recorded if isinstance(recorded, dict) else {}
+    pending: list[tuple[str, dict[str, Any]]] = []
+    for acquired in support.get("asset_acquisitions") or []:
+        if not isinstance(acquired, dict):
+            continue
+        asset_id = str(acquired.get("id") or "").strip()
+        if not asset_id or asset_id in recorded:
+            continue
+        downloads = [
+            dict(entry)
+            for entry in list(acquired.get("requirements") or [])
+            if isinstance(entry, dict)
+            and str(entry.get("kind") or "").strip().lower() == "download"
+        ]
+        if downloads:
+            pending.append((asset_id, downloads[0]))
+    return pending
+
+
+def _download_command(hub: str, model: str, revision: str) -> str:
+    cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(model)}"
+    if revision:
+        cmd += f" --revision {shlex.quote(revision)}"
+    return cmd
+
+
+def _materialize_asset_downloads(
+    support: Mapping[str, Any],
+    *,
+    recipe_file: Path,
+    fallback_model: str,
+    fallback_revision: str,
+    hub: str,
+    transport: Any,
+) -> tuple[dict[str, Any], str]:
+    """Fetch every declared checkpoint download on head once before the boot.
+
+    The support path has no asset acquirer of its own, so a declared
+    ``kind: download`` that stays unexecuted makes the boot preflight fail
+    ``cache_unhealthy`` and requeue the item forever. The model and revision
+    come from the recipe itself: ``item.model_revision`` is empty on a
+    census-created card. Returns the merged ledger and an error string.
+    """
+    recorded = support.get("asset_downloads")
+    recorded = dict(recorded) if isinstance(recorded, dict) else {}
+    pending = _pending_asset_downloads(support)
+    if not pending:
+        return recorded, ""
+    model = ""
+    revision = ""
+    if recipe_file.is_file():
+        meta = parse_recipe_meta(recipe_file.read_text(encoding="utf-8"))
+        model = str(meta.model or "").strip()
+        revision = str(meta.model_revision or "").strip()
+    model = (model or str(fallback_model or "").strip()).split(":", 1)[0].strip()
+    revision = revision or str(fallback_revision or "").strip()
+    if not model:
+        return recorded, "declared download has no recipe model to fetch"
+    for asset_id, _requirement in pending:
+        cmd = _download_command(hub, model, revision)
+        res = transport.run_head(cmd, timeout=6 * 3600.0)
+        if not res.ok:
+            detail = (
+                getattr(res, "transport_error", "") or res.stderr or res.stdout or ""
+            ).strip()
+            return recorded, (
+                f"hf download failed on head for {model}@{revision or 'default'} "
+                f"(rc={res.returncode}): {detail[-800:]}"
+            )
+        recorded[asset_id] = {
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "model": model,
+            "revision": revision,
+            "command": cmd,
+        }
+    return recorded, ""
+
+
 def _run_support_boot_leg(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -3361,6 +3444,39 @@ def _run_support_boot_leg(
 
     effective_repo = Path(str(support.get("workspace_path") or repo_dir))
     recipe_file = effective_repo / recipe_path
+    transport = getattr(executor, "_transport", None)
+
+    if _pending_asset_downloads(support):
+        if transport is None:
+            return _BootOutcome(
+                status="failed",
+                error_class="download_failed",
+                error="no transport is available to fetch the declared checkpoint download",
+                exec_status="download_failed",
+            )
+        downloads, download_error = _materialize_asset_downloads(
+            support,
+            recipe_file=recipe_file,
+            fallback_model=str(item.model_repo or ""),
+            fallback_revision=str(item.model_revision or ""),
+            hub=cfg.fleet.cluster.beegfs_hf_hub,
+            transport=transport,
+        )
+        if download_error:
+            return _BootOutcome(
+                status="failed",
+                error_class="download_failed",
+                error=download_error,
+                detail=download_error[:2000],
+                exec_status="download_failed",
+            )
+        fresh = db.get_item(item.id) or item
+        item = db.update_item(
+            fresh.id,
+            spec=_support_spec(fresh, {"asset_downloads": downloads}),
+            actor=actor,
+        )
+        support = _support_state(item)
 
     # A live lease that already covers the shape is this item's reservation: boot
     # on it instead of competing. A pair's second leg lands here and reuses the
@@ -3386,7 +3502,6 @@ def _run_support_boot_leg(
         # Exclude nodes whose serving port is already bound (e.g. an
         # infrastructure daemon on :8010) so placement cannot lease a host the
         # boot could never serve on.
-        transport = getattr(executor, "_transport", None)
         port = (
             parse_recipe_meta(recipe_file.read_text(encoding="utf-8")).port
             if recipe_file.is_file()

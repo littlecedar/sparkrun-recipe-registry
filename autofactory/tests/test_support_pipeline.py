@@ -52,6 +52,7 @@ from autofactory.pipeline.support import (
     _memory_growth_rank_stats,
     _memory_growth_serve_cached,
     _memory_growth_serve_log,
+    _materialize_asset_downloads,
     _memory_growth_validity,
     _run_support_boot,
     clear_deploy_prerequisites,
@@ -365,7 +366,7 @@ class SupportPipelineTests(unittest.TestCase):
     def test_support_escalation_kinds_gate_with_decision_kind(self) -> None:
         cfg = _cfg(self.tmp)
         cases = (
-            ("licence", GateType.LICENSE_UNLOCK, "license"),
+            ("license", GateType.LICENSE_UNLOCK, "license"),
             ("spend", GateType.FAILURE_TRIAGE, "spend"),
             ("external_access", GateType.FAILURE_TRIAGE, "license"),
         )
@@ -482,7 +483,7 @@ class SupportPipelineTests(unittest.TestCase):
                 "conclusion": "the license needs an operator ruling",
                 "reason": "license is an operator decision",
                 "escalation": {
-                    "kind": "licence",
+                    "kind": "license",
                     "question": "accept the non-commercial terms?",
                     "options": ["accept", "reject"],
                 },
@@ -3046,6 +3047,68 @@ class SupportPipelineTests(unittest.TestCase):
             _memory_growth_serve_cached(log),
             [(20485, 0), (982805, 20482), (982805, 982804)],
         )
+
+    def test_declared_checkpoint_download_runs_once_on_head(self) -> None:
+        # The support path has no asset acquirer: a declared kind: download must
+        # run before the boot preflight checks the BeeGFS snapshot, or the item
+        # requeues forever on cache_unhealthy.
+        commands: list[str] = []
+
+        class _Transport:
+            def run_head(self, command, *, timeout=30.0):
+                commands.append(command)
+                return SimpleNamespace(ok=True, returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            recipe = Path(tmp) / "arm.yaml"
+            recipe.write_text(
+                "recipe_version: '2'\n"
+                "model: IteraCompute/flung-8b-MXFP4\n"
+                "model_revision: 62d98b133b7cc47304e36813eaa4270be5c0548d\n",
+                encoding="utf-8",
+            )
+            support = {
+                "asset_acquisitions": [
+                    {
+                        "id": "asset-1",
+                        "requirements": [
+                            {"kind": "download", "summary": "hf download IteraCompute/flung-8b-MXFP4"}
+                        ],
+                    }
+                ]
+            }
+            recorded, error = _materialize_asset_downloads(
+                support,
+                recipe_file=recipe,
+                fallback_model="",
+                fallback_revision="",
+                hub="/mnt/beegfs/huggingface/hub",
+                transport=_Transport(),
+            )
+            self.assertEqual(error, "")
+            self.assertEqual(len(commands), 1)
+            self.assertIn(
+                "HF_HUB_CACHE=/mnt/beegfs/huggingface/hub hf download IteraCompute/flung-8b-MXFP4",
+                commands[0],
+            )
+            self.assertIn(
+                "--revision 62d98b133b7cc47304e36813eaa4270be5c0548d", commands[0]
+            )
+            self.assertEqual(
+                recorded["asset-1"]["revision"], "62d98b133b7cc47304e36813eaa4270be5c0548d"
+            )
+            # A second boot pass must not re-download what is already recorded.
+            again, error = _materialize_asset_downloads(
+                {**support, "asset_downloads": recorded},
+                recipe_file=recipe,
+                fallback_model="",
+                fallback_revision="",
+                hub="/mnt/beegfs/huggingface/hub",
+                transport=_Transport(),
+            )
+            self.assertEqual(error, "")
+            self.assertEqual(again, recorded)
+            self.assertEqual(len(commands), 1)
 
     def test_memory_growth_reads_the_harvested_serve_log_path(self) -> None:
         # The container's stdout is not the serve log; the executor harvests
