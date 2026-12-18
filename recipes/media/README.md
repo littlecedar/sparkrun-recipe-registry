@@ -1035,7 +1035,7 @@ pool snapshot itself through the mod's real-file copy).
 
 ## [unlimited-svg-3.3b-nvfp4-image-to-svg-vllm](unlimited-svg-3.3b-nvfp4-image-to-svg-vllm.yaml)
 
-`IteraCompute/Unlimited-SVG-NVFP4` (pinned `69fc282d…`) · **MIT, ungated** · **1 node** ·
+`zaltahir/Unlimited-SVG-NVFP4` (pinned `d9ca53bd…`) · **MIT, ungated** · **1 node** ·
 **authored 2026-12-16, NOT booted**.
 
 - **Model:** the NVFP4 (`compressed-tensors` W4A16) quantization of `baidu/Unlimited-SVG` at

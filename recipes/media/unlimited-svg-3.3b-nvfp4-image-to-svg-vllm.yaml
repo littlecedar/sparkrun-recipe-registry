@@ -1,5 +1,5 @@
-model: IteraCompute/Unlimited-SVG-NVFP4
-model_revision: 69fc282da9174151427b13a2dd80a28cdc8551c8
+model: zaltahir/Unlimited-SVG-NVFP4
+model_revision: d9ca53bd00084217bfd6b623a5ac437f735b1e36
 # The NVFP4 sibling of `unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml`,
 # which stays as the quality-control BF16 control. The card's serve path is
 # stock vLLM with compressed-tensors NVFP4 (W4A16) auto-detected from
@@ -15,7 +15,7 @@ min_nodes: 1
 max_nodes: 1
 
 description: >-
-  IteraCompute/Unlimited-SVG-NVFP4 — the NVFP4 (compressed-tensors W4A16)
+  zaltahir/Unlimited-SVG-NVFP4 — the NVFP4 (compressed-tensors W4A16)
   quantization of baidu/Unlimited-SVG, a 3.3B-parameter MoE (about 0.5B active)
   that redraws a whole image as an editable SVG, served by vLLM 0.33.0 on ONE
   DGX Spark. Quantized FFN/routed-expert weights cut the checkpoint from
@@ -30,10 +30,12 @@ description: >-
   lane's ≤ 0.78 GB10 cap, and its `--max-num-seqs 1` is raised to the C10
   floor of 10. NOT booted. MIT. The BF16 arm stays the quality-control control.
 metadata:
-  model_url: https://huggingface.co/IteraCompute/Unlimited-SVG-NVFP4
+  model_url: https://huggingface.co/zaltahir/Unlimited-SVG-NVFP4
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
   model_params: "3.3B"
   model_dtype: nvfp4
+  quantization: compressed-tensors
+  license: MIT
   tags: media, image, svg, single_user
 
 mods:
