@@ -868,6 +868,7 @@ def resolver_candidates(
     by_item: dict[str, list[Any]] = {}
     for run in runs:
         by_item.setdefault(run.item_id, []).append(run)
+    current_failures: list[Any] = []
     for item_id, item_runs in by_item.items():
         item = by_id.get(item_id)
         if item is None or item.stage in (Stage.DONE, Stage.RETIRED):
@@ -881,6 +882,7 @@ def resolver_candidates(
         for run in item_runs[last_success + 1 :]:
             if run.status != "failed":
                 continue
+            current_failures.append(run)
             sig = _error_signature(run, item)
             groups.setdefault((run.stage.value, run.error_class or "error", sig), []).append(run)
         for (stage, error_class, sig), failed in groups.items():
@@ -909,11 +911,12 @@ def resolver_candidates(
 
     window = ts - _SYSTEMIC_WINDOW_S
     systemic: dict[tuple[str, str], list[Any]] = {}
-    for run in runs:
-        if run.status != "failed" or _epoch(run.started_at) < window:
+    for run in current_failures:
+        if _epoch(run.started_at) < window:
             continue
         systemic.setdefault((run.stage.value, run.error_class or "error"), []).append(run)
     for (stage, error_class), failed in systemic.items():
+        failed.sort(key=lambda run: (run.started_at, run.id))
         distinct: list[str] = []
         for run in failed:
             if run.item_id not in distinct:
