@@ -57,6 +57,12 @@
       "ref": "^BlackwellBoy/Qwen4-35B-A3B-The-Italian-Job$",
       "reason": "Declined finding 42bae19b2ecf: pinned RadixArk/Qwen4-35B-A3B-NVFP4 sha b5e5f103d0413640b83981af5b9cb932fd0e6d53 is unchanged upstream; candidate BlackwellBoy/Qwen4-35B-A3B-The-Italian-Job sha dddca505c573639e6e0c463f314ee2d5d5fe3572 is a modified derivative, not a drop-in NVFP4 refresh: it edits 130 projections (Swift + Spellbreaker, refusal behavior may change), uses OSAQ10 experts with a custom dense QTIP sidecar, FP8 KV and the ALDRISE/vLLM single-Spark TP=1 runtime, so it cannot run on this recipe's unmodified lmsysorg/sglang:qwen4 NVFP4/MTP path and needs its own runtime image, asset acquisition and third-party license review",
       "since": "2026-12-16"
+    },
+    {
+      "ref": "palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4",
+      "class": "quant",
+      "since": "2026-12-16",
+      "reason": "Declined finding dc5902d9bbc2 for recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml: palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4@abc22472 is a refusal-ablated ('heretic'/'abliteration') derivative (six directions removed at 48 layer steps, hacking/cybersecurity-prioritised), not a plain NVFP4 quantisation, with unreviewed quality regressions (MMLU-Pro ~5 points and AIME ~17 points below base) and no measurements on images, agent/tool use, coding or long context. The official thinkingmachines/Inkling-2-Mini checkpoint already ships mixed NVFP4+MXFP8 and the arm is boot-verified at c9d028302cd0f035fdf8e7e91f089a4ce94d2195 with a 2026-12-12 measured receipt paired to rcpt-0adcfab4e41f; swapping to this derivative would change model behaviour and invalidate the receipt and A/B pair. Source: https://huggingface.co/palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4"
     }
   ],
   "lint_baseline": {

@@ -1,0 +1,85 @@
+recipe_version: "2"
+model: palimpsest-ai/Inkling-2-Mini-palimpsest-NVFP4
+model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
+# Vendor day-0 image (SGLang main only); the drafter repo's patch is applied at pre_exec.
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  thinkingmachines/Inkling-2-Mini at TP1/EP1 with IncoAI's
+  Inkling-2-Mini-DFlash2 drafter (495M bf16, 989,975,616 B, block 8, selector
+  rank 256, target taps 5/23/41/48) on the vendor's day-0 SGLang image. DFLASH
+  at 8 draft tokens with FA4 for target and draft; the drafter repo's
+  sglang_inkling_dflash2.py is applied at pre_exec. 26.4B total / 3.4B active
+  looped sparse MoE, NVFP4+MXFP8, Apache-2.0, 131,072 served context.
+  Booted and measured 2026-12-13: C1 54.4, C2 80.6, C5 132.6, C10 191.7 t/s;
+  quality 12/12.
+metadata:
+  model_url: https://huggingface.co/thinkingmachines/Inkling-2-Mini
+  draft_model: incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: nvfp4+mxfp8
+  kv_dtype: bf16
+  model_draft_dtype: bf16
+  tags: inkling, moe, looped, reasoning, fast, speculative-decoding, apache-2.0
+  caveats: >-
+    The `pre_exec` step seeds the drafter's cached `refs/main` and applies the
+    drafter repo's patch in place; it fails closed if the snapshot is missing.
+    Drafting changes exact text versus no drafting. Vision is not wired.
+
+env:
+  # Keeps the draft's Triton/JIT builds inside the node's unified memory.
+  MAX_JOBS: '4'
+  PYTHONUNBUFFERED: '1'
+
+pre_exec:
+  # Seed refs/main (SGLang's offline draft lookup needs it) and apply the drafter patch.
+  - >-
+    set -e; R=/cache/huggingface/hub/models--incoai--Inkling-2-Mini-DFlash2;
+    S=$R/snapshots/{speculative_draft_model_revision};
+    test -f "$S/sglang_inkling_dflash2.py" || { echo "draft snapshot missing: $S" >&2; exit 1; };
+    mkdir -p "$R/refs"; printf %s {speculative_draft_model_revision} > "$R/refs/main";
+    python3 "$S/sglang_inkling_dflash2.py"
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: a launch rebinds it to the prepared snapshot path.
+  served_model_name: thinkingmachines/Inkling-2-Mini
+  gpu_memory_utilization: 0.45
+  max_model_len: 131072
+  attention_backend: fa4
+  draft_attention_backend: fa4
+  speculative_algorithm: DFLASH
+  speculative_draft_model: incoai/Inkling-2-Mini-DFlash2
+  # Distribution-only: not referenced in command, but seeds the refs/main above.
+  speculative_draft_model_revision: 4f9088ea66c21f2b99ed657d1941c306b03e84d2
+  speculative_num_draft_tokens: 8
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --tp-size {tensor_parallel}
+  --ep-size 1
+  --attention-backend {attention_backend}
+  --dtype bfloat16
+  --page-size 128
+  --context-length {max_model_len}
+  --mem-fraction-static {gpu_memory_utilization}
+  --speculative-algorithm {speculative_algorithm}
+  --speculative-draft-model-path {speculative_draft_model}
+  --speculative-num-draft-tokens {speculative_num_draft_tokens}
+  --speculative-draft-attention-backend {draft_attention_backend}
+  --grammar-backend xgrammar
+  --enable-multimodal
+  --reasoning-parser inkling
+  --tool-call-parser inkling2
+  --host {host}
+  --port {port}
+  --enable-metrics
+  --enable-cache-report
