@@ -385,7 +385,7 @@
    "family": "flung",
    "quants": [
     "gptq",
-    "mxfp4"
+    "nvfp4"
    ],
    "runtimes": [
     "vllm"
@@ -2858,14 +2858,14 @@
    "license": "unstated",
    "max_nodes": 1,
    "min_nodes": 1,
-   "model": "IteraCompute/flung-8b-MXFP4",
-   "model_dtype": "mxfp4",
+   "model": "IteraCompute/flung-8b-NVFP4",
+   "model_dtype": "nvfp4",
    "model_params": "9.03B",
-   "model_revision": "62d98b133b7cc47304e36813eaa4270be5c0548d",
+   "model_revision": "84cc09d8bcc3750b34295b3fb960b8490ac1e1d9",
    "path": "recipes/explore/flung-8b-bf16-language-flow-transformers.yaml",
-   "quant": "mxfp4",
+   "quant": "nvfp4",
    "runtime": "vllm",
-   "served": "IteraCompute/flung-8b-MXFP4",
+   "served": "IteraCompute/flung-8b-NVFP4",
    "status": "shipped",
    "tags": [
     "explore",
@@ -2876,7 +2876,7 @@
     "language-flow",
     "non-autoregressive",
     "custom-code",
-    "mxfp4"
+    "nvfp4"
    ]
   },
   {

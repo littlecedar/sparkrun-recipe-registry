@@ -1764,51 +1764,56 @@ frame latency, no real-time factor, no transcript quality.
 
 ## [flung-8b-bf16-language-flow-transformers](flung-8b-bf16-language-flow-transformers.yaml)
 
-**Re-pinned 2026-12-16 to the OCP MXFP4 quantisation `IteraCompute/flung-8b-MXFP4` @
-`62d98b133b7cc47304e36813eaa4270be5c0548d`** (6.05 GiB / 6.50 GB over two shards, compressed-tensors
-`mxfp4-pack-quantized` 4-bit weights with ~2.15 GiB BF16-preserved flow/time/embed/output heads;
-IteraCompute quantiser, Black Forest Labs upstream, quantisation inherits CC BY-NC 4.0 eval-only).
-The carrier is unchanged: vLLM 0.33.0 pins compressed-tensors 0.17.0 and the image pins transformers
-5.13.0. Note the MXFP4 export's `quantization-run.json` records transformers 5.24.1 / safetensors
-0.8.0 (config.json's `transformers_version: 5.13.0` is inherited from the source checkpoint), so the
-boot-proof is the 5.13.0-compatibility check; no receipt exists for the MXFP4 pin yet. The
-measurements below are the **BF16** checkpoint's 2026-12-08 boot.
+**Re-pinned 2026-12-16 to the NVFP4 derivative `IteraCompute/flung-8b-NVFP4` @ `84cc09d8` (TP=1,
+authored + boot requested; NVFP4 boot receipt pending).** The arm now pins an unaffiliated
+community NVFP4 export of Black Forest Labs' FLUNG-8B: 9.03B parameters, 6.28 GiB of safetensors
+(W4A16 `compressed-tensors` `nvfp4-pack-quantized`, group_size=16) versus the 16.82 GiB BF16 base
+(-62.7% weights), with BF16 flow/time heads, embeddings and output head preserved. It keeps the
+same `FlungModel` `auto_map` (`configuration_flung.py`, `modeling_flung.py`, `generation_flung.py`)
+and the same 128-token-block flow-matching reference serve contract. License remains **CC BY-NC
+4.0, non-commercial research/eval only**, preserving Black Forest Labs attribution.
 
-**BF16 checkpoint booted 2026-12-08 on `.34` (TP=1): watchdog healthy at t=173 s, `/v1/models` 200;
-receipt `rcpt-5226856c9749` (`run-71ffe9ae0b02`, serve logs under
+**Historical BF16 receipt (does not describe the NVFP4 pin).** The retired BF16 arm was booted
+2026-12-08 on `.34` (TP=1): watchdog healthy at t=173 s, `/v1/models` 200; receipt
+`rcpt-5226856c9749` (`run-71ffe9ae0b02`, serve logs under
 `~/.local/share/autofactory/receipts/item-323a6ad379e6/`). Prefill only: pp 200.61 / 204.67 tok/s at
 c2 / c5. Decode is unmeasurable by construction on this harness — a 128-token reply is one 128-token
 sampler block, every content delta of that block shares one arrival time, and llama-benchy times
 decode from last-minus-first content-chunk timestamps, so a single block leaves no inter-token gaps
-to time.**
+to time. That receipt is BF16 evidence only and must not be cited for the NVFP4 checkpoint.
 
-The arm is IteraCompute's MXFP4 quantisation of Black Forest Labs' FLUNG-8B, a non-autoregressive
-language-flow model whose text comes from 128-token blocks of a flow-matching sampler in the
-checkpoint's own `modeling_flung.py` (`auto_map`, `trust_remote_code`). No pinned engine loads it
-(vLLM/SGLang have no `FlungModel` architecture, upstream llama.cpp has no `flung` arch), so the arm
-ships a reference FastAPI serve (`mods/flung-8b-ref-launcher`) that streams one content delta per
-token as each sampler block lands. Every number here is a correctness probe, not a serving rate.
-
-**Measured, VERIFIED (receipt `rcpt-5226856c9749`, re-parsed under the throughput evidence guards,
-PR #71 `autofactory/benchmarks/throughput.py`).** Prefill survives only where the first-content-token
-bound admits it: pp **200.61 tok/s at c2** and **204.67 at c5**. Refused with the guard's own
-reasons: c1 pp 760,479 tok/s "came from a pre-generation chunk: prompt 2048 / e2e_ttft 9651.2 ms =
-212.20 tok/s at the first content token (3584x the bound)"; c10 pp 200.39 the same (36.31 tok/s at
-the first content token, 6x the bound); decode on every rung — "decode rate not measurable: no
-content-delta evidence (llama-benchy --emit-progress tokens events absent)", and at c1 also "decode
-rate 6610.85 tok/s exceeds the GB10 physical roof 1000 tok/s". The receipt's raw tg column (4,138 /
-17.1 / 11.7 / 10.0 tok/s at c1/c2/c5/c10) predates those guards and is **not** a decode rate: c1 is
-intra-block emission spread (above the 1,000 tok/s physical roof), and at c2+ the serve's
-single-request lock dominates the window, so the values time queueing, not tokens. The guards are
-`TG_ROOF_TOKENS_PER_SEC` (names FLUNG c1 by value), `PP_ROOF_TOKENS_PER_SEC` (names FLUNG c1's
-760,479), `PP_PREGEN_TOLERANCE` 4x (names FLUNG c2's 200.6 against a 134.8 bound) and
+**Measured, VERIFIED — BF16 only (receipt `rcpt-5226856c9749`, re-parsed under the throughput
+evidence guards, PR #71 `autofactory/benchmarks/throughput.py`).** Prefill survives only where the
+first-content-token bound admits it: pp **200.61 tok/s at c2** and **204.67 at c5**. Refused with
+the guard's own reasons: c1 pp 760,479 tok/s "came from a pre-generation chunk: prompt 2048 /
+e2e_ttft 9651.2 ms = 212.20 tok/s at the first content token (3584x the bound)"; c10 pp 200.39 the
+same (36.31 tok/s at the first content token, 6x the bound); decode on every rung — "decode rate
+not measurable: no content-delta evidence (llama-benchy --emit-progress tokens events absent)", and
+at c1 also "decode rate 6610.85 tok/s exceeds the GB10 physical roof 1000 tok/s". The receipt's raw
+tg column (4,138 / 17.1 / 11.7 / 10.0 tok/s at c1/c2/c5/c10) predates those guards and is **not** a
+decode rate: c1 is intra-block emission spread (above the 1,000 tok/s physical roof), and at c2+
+the serve's single-request lock dominates the window, so the values time queueing, not tokens. The
+guards are `TG_ROOF_TOKENS_PER_SEC` (names FLUNG c1 by value), `PP_ROOF_TOKENS_PER_SEC` (names
+FLUNG c1's 760,479), `PP_PREGEN_TOLERANCE` 4x (names FLUNG c2's 200.6 against a 134.8 bound) and
 `MIN_CONTENT_DELTAS_FOR_DECODE` 3 (a decode rate needs two real emission gaps).
 
-**Record correction (2026-12-08).** The autofactory item (`item-323a6ad379e6`, retired 2026-12-08)
-was assessed by inclusion while only the unguarded receipt existed; its inclusion text calls the
-c2/c5/c10 cells "credible decode". Board item fields are append-only with no supported correction
-path, so this section carries the corrected claim: **pp-only, decode unmeasurable by construction,
-on receipt `rcpt-5226856c9749`**. Do not cite a FLUNG decode or TTFT number.
+The arm is a non-autoregressive language-flow model whose text comes from 128-token blocks of a
+flow-matching sampler in the checkpoint's own `modeling_flung.py` (`auto_map`,
+`trust_remote_code`). No pinned engine loads it (vLLM/SGLang have no `FlungModel` architecture,
+upstream llama.cpp has no `flung` arch), so the arm ships a reference FastAPI serve
+(`mods/flung-8b-ref-launcher`) that streams one content delta per token as each sampler block
+lands. Every number here is a correctness probe, not a serving rate. The boot proof for this NVFP4
+pin (offline serve resolving `84cc09d8`, `/v1/models` reporting `IteraCompute/flung-8b-NVFP4`, and
+a flow-decoded `/v1/chat/completions` response) will replace this pending line; if no image built
+from the lane carrier can load/decode it on sm_121, the pin is reverted and finding `1291d26b747a`
+is declined with the measured error.
+
+**BF16 record correction (2026-12-08, historical).** The autofactory item (`item-323a6ad379e6`,
+retired 2026-12-08) was assessed by inclusion while only the unguarded BF16 receipt existed; its
+inclusion text calls the c2/c5/c10 cells "credible decode". Board item fields are append-only with
+no supported correction path, so this section carries the corrected claim for the retired BF16
+arm: **pp-only, decode unmeasurable by construction, on receipt `rcpt-5226856c9749`**. Do not cite a
+FLUNG decode or TTFT number.
 
 ## [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm.yaml)
 
