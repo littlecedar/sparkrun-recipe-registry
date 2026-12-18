@@ -36,6 +36,12 @@ SEED_SCRIPT = _remote_source(
 TRUST_SCRIPT = _remote_source(
     "\"${HOSTS[$i]}\" \"${HOST_WORK_ROOTS[$i]}\" 3<<'REMOTE'\n"
 )
+POST_EXPORT_VERIFY_SCRIPT = _remote_source(
+    "\"${HOST_WORK_ROOTS[0]}\" \"${EXPORT_CONTAINER_ENTRY}\" \"${WORLD}\" <<'REMOTE'\n"
+)
+POST_STAGE_VERIFY_SCRIPT = _remote_source(
+    "\"${DOCKER_BIN}\" \"${PREPARE_IMAGE}\" \"${sdir}\" \"${i}\" \"${WORLD}\" <<'REMOTE'\n"
+)
 
 
 class ExportSeeding(unittest.TestCase):
@@ -180,6 +186,45 @@ class ExportSeeding(unittest.TestCase):
         proc = self._run_remote(TRUST_SCRIPT, b'{"publisher_json":', self.root)
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse(trust_dir.exists())
+
+    def test_verification_uses_writable_core_cache(self) -> None:
+        arg_log = Path(self.temp.name) / "docker-args"
+        fake_docker = Path(self.temp.name) / "fake-docker"
+        fake_docker.write_text(
+            "#!/bin/sh\n"
+            'printf \'%s\\n\' "$*" >> "$DOCKER_ARG_LOG"\n'
+            'case " $* " in\n'
+            '  *" --core-cache /tmp/flare-inspect-cores "*) ;;\n'
+            '  *) echo "Error: Permission denied (os error 13)" >&2; exit 1 ;;\n'
+            'esac\n'
+            'rank=0; prev=\n'
+            'for arg in "$@"; do\n'
+            '  [ "$prev" = "--rank" ] && rank="$arg"\n'
+            '  prev="$arg"\n'
+            'done\n'
+            'printf \'{"core":{"cluster":{"world":4}},"ranks":[{"rank":%s}]}\\n\' "$rank"\n'
+        )
+        fake_docker.chmod(0o755)
+        env = os.environ.copy()
+        env["DOCKER_ARG_LOG"] = str(arg_log)
+        for script, args in (
+            (POST_EXPORT_VERIFY_SCRIPT, (str(fake_docker), "image", self.root, "/work/entry", "4")),
+            (POST_STAGE_VERIFY_SCRIPT, (str(fake_docker), "image", self.root, "2", "4")),
+        ):
+            with self.subTest(script=script[:24]):
+                proc = subprocess.run(
+                    ["bash", "-s", "--", *args],
+                    input=script.encode(),
+                    capture_output=True,
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        calls = arg_log.read_text().splitlines()
+        self.assertEqual(len(calls), 5)
+        for call in calls:
+            self.assertIn("--core-cache /tmp/flare-inspect-cores", call)
+            self.assertNotIn("--user 0:0", call)
 
 
 if __name__ == "__main__":

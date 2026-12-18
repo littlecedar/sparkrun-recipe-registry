@@ -729,6 +729,7 @@ for rank in $(seq 0 $((WORLD - 1))); do
     --env HOME=/work/home \
     "${IMAGE}" \
     /usr/local/bin/flare inspect "${ENTRY}/model.safetensors" \
+      --core-cache /tmp/flare-inspect-cores \
       --rank "${rank}" \
       --trust-store /work/trust/trust.toml \
       --publisher-keys /work/trust/publisher.json \
@@ -875,6 +876,7 @@ json_out="$("${DOCKER_BIN}" run --rm \
   --mount "type=bind,src=/etc/passwd,dst=/etc/passwd,readonly" \
   "${IMAGE}" \
   /usr/local/bin/flare inspect /staged/core/model.safetensors \
+    --core-cache /tmp/flare-inspect-cores \
     --rank "${RANK}" \
     --trust-store /staged/trust/trust.toml \
     --publisher-keys /staged/trust/publisher.json \
