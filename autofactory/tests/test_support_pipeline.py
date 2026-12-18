@@ -3503,6 +3503,42 @@ class SupportPipelineTests(unittest.TestCase):
         omp.run_stage.assert_not_called()
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RETIRED)
 
+    def test_self_repair_gate_does_not_restart_the_cost_episode(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        for idx in range(3):
+            self._add_spend(item, Stage.RESEARCHING, idx + 1, 4.0)
+        self.db.append_event(
+            "item",
+            item.id,
+            "item.transitioned",
+            actor="operator",
+            payload={"to_status": "queued", "reason": "self-repair: loop_bound"},
+        )
+        self.db.append_event(
+            "gate",
+            "gate-self-repair",
+            "gate.resolved",
+            actor="operator",
+            payload={
+                "item_id": item.id,
+                "decision": "approved",
+                "note": "self-repair: loop_bound",
+            },
+        )
+        omp = mock.Mock()
+        run_support_stage(
+            self.db,
+            cfg,
+            omp,
+            item,
+            repo_dir=self.repo,
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+        )
+        omp.run_stage.assert_not_called()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RETIRED)
+
     def test_operator_transition_restarts_the_cost_episode(self) -> None:
         cfg = _cfg(self.tmp)
         item = self._running(Stage.RESEARCHING)

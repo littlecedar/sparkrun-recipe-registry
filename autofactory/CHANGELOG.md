@@ -568,6 +568,14 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Every stage child inherited the operator's omp `advisor` runtime, whose second
+  model ran full tool loops against the same `--max-cost` as the stage turn. The
+  stage-local `--config` overlay now disables `advisor.enabled` beside
+  `bashInterceptor`, so a bounded triage or pipeline turn cannot be aborted as
+  `budget_exceeded` after spending nearly all of its cap on advisor calls.
+  Technical self-repair gate approvals also no longer count as troubleshooting
+  or support cost-episode boundaries, so a repeated failure cannot restart its
+  attempt and deadline bounds and churn until the item budget is spent.
 - The auto-update completes while the scheduler is paused: untracked files in the served checkout
   (such as a fit run's scratch lane directory) no longer make `deploy-check` raise
   `worktree_dirty` or make `autofactory-deploy` refuse before pausing. Tracked edits still refuse;

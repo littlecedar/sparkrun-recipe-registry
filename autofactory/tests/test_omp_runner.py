@@ -87,7 +87,7 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertIn("write", DEFAULT_STAGE_SPECS["resolver"].tools)
         self.assertNotIn("write", DEFAULT_STAGE_SPECS["resolver_review"].tools)
 
-    def test_stage_command_carries_the_bash_interceptor_overlay(self) -> None:
+    def test_stage_command_carries_the_stage_config_overlay(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             session = root / "session"
@@ -103,12 +103,15 @@ class OmpRunnerTests(unittest.TestCase):
             self.assertTrue(overlay.is_file())
             self.assertEqual(overlay.read_text(encoding="utf-8"), STAGE_CONFIG_TEXT)
             self.assertIn("bashInterceptor:\n  enabled: false", STAGE_CONFIG_TEXT)
+            self.assertIn("advisor:\n  enabled: false", STAGE_CONFIG_TEXT)
 
             # Mutation control: the same command with the overlay pair removed
-            # carries no interceptor override, so the operator config's
-            # bashInterceptor.enabled: true is inherited unchanged.
+            # carries neither override, so the operator config's
+            # bashInterceptor.enabled: true and advisor.enabled: true are
+            # inherited unchanged.
             pre_fix = tuple(arg for i, arg in enumerate(cmd) if i not in {index, index + 1})
             self.assertNotIn("bashInterceptor", " ".join(pre_fix))
+            self.assertNotIn("advisor", " ".join(pre_fix))
 
     def test_runner_has_no_turn_cap_and_records_spend(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
