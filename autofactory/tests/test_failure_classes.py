@@ -86,6 +86,16 @@ class StoragePoolClassTests(unittest.TestCase):
         self.assertIsNotNone(cls)
         self.assertEqual(cls.name, "storage_pool")
 
+    def test_the_class_name_and_over_cap_detail_match(self) -> None:
+        for text in (
+            "storage_pool",
+            "the pool is over its 20000000000000-byte cap; free bytes and re-run the warden",
+        ):
+            with self.subTest(text=text):
+                cls = failure_classes.classify(text)
+                self.assertIsNotNone(cls)
+                self.assertEqual(cls.name, "storage_pool")
+
     def test_the_class_carries_no_code_repair_or_escalation(self) -> None:
         cls = failure_classes.by_name("storage_pool")
         self.assertIsNotNone(cls)
