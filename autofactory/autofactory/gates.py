@@ -1181,6 +1181,18 @@ def _delegate_self_repair(
     origin: str = "self_repair",
 ) -> Item:
     """One delegated support child carries a production item's class instruction."""
+    handling = _details(gate).get("agent_handling")
+    if (
+        isinstance(handling, Mapping)
+        and str(handling.get("support_item_id") or "")
+        and not _needs_retry(gate)
+    ):
+        # The gate already has a live delegated holder (a support turn or a
+        # resolver case).  Re-queueing it would preempt its open stage_run and
+        # collide with its deterministic run id on the next dispatch.
+        existing = support_item_for_gate(db, gate)
+        if existing is not None:
+            return existing
     child = support_item_for_gate(db, gate)
     if child is None:
         child = create_delegated_item(
@@ -1473,6 +1485,13 @@ def self_repair_item(
         refreshed.id, expected_version=refreshed.version, spec=spec
     )
     for gate in _live_technical_gates(db, refreshed.id):
+        handling = _details(gate).get("agent_handling")
+        if (
+            isinstance(handling, Mapping)
+            and str(handling.get("support_item_id") or "")
+            and not _needs_retry(gate)
+        ):
+            continue
         _delegate_self_repair(db, refreshed, gate, text=text, actor=actor, now=now)
     return db.get_item(refreshed.id) or refreshed
 
