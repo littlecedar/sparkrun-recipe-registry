@@ -392,6 +392,10 @@ def _prepare(
             actor=actor,
             step="resolve",
         )
+    # A conflict verdict is terminal only after the PR is closed. A fresh run on
+    # an open PR must re-evaluate the conflict instead of inheriting the flag
+    # that makes wait, retry and auto-retry passes skip the job forever.
+    merge.pop("conflict_verdict", None)
     merge = {
         **merge,
         "state": "running",
