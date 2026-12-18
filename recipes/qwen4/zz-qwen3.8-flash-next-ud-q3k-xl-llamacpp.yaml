@@ -20,7 +20,7 @@ description: >-
   tier loads and serves on one node, not to clear a gate.
 metadata:
   model_url: https://huggingface.co/SC117/Qwen3.8-Flash-Next-abliterated-UD-GGUF
-  base_model: https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF
+  base_model: unsloth/Qwen3.8-Flash-Next-GGUF
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
   model_params: "180B"
   # Dynamic IQ4_XS tier at ~4 bit/weight. The accuracy checker has no dynamic-GGUF label, so int4
