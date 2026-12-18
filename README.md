@@ -214,7 +214,7 @@ Generation and tooling arms, not chat: the rate column is each arm's own task ra
 
 * _`*` Mem% is peak reserved or engine-reported memory, not a configured util._
 * _`📜` Qwen-Image is non-commercial; drama-3 is revenue-gated; Idol is eval-only twice over; Viggle-Remake is eval-only and excluded in the EU, UK, KR and US._
-* _Unlimited-SVG: the BF16 image-to-SVG arm is the quality-control control; the NVFP4 sibling is authored and not booted._
+* _Unlimited-SVG: the BF16 image-to-SVG arm is the quality-control control; the MXFP4 and NVFP4 siblings are authored and not booted._
 
 ## 3D
 
