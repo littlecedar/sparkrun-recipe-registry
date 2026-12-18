@@ -25,11 +25,33 @@ expose port `8000` directly to an untrusted network.
 
 The exported Flare core contains the model and baked GLP directions. Stock
 `flare` serves that single core, while `flare-glp-proxy` maps the model name to a
-per-request `steering_scale` value. The registry's `flare-glp` sparkrun runtime
-plugin (`plugins/flare_glp_runtime.py`; [install it](FLARE-GLP-PLUGIN-INSTALL.md))
-owns the structured Flare argv, the rank-0 proxy sidecar, and coordinated
-shutdown; the `flare-glp-launcher` mod now only prepares the runtime-cache
-directories and optional API key.
+per-request `steering_scale` value. The recipe uses the registry's `flare-glp`
+sparkrun runtime plugin ([`plugins/flare_glp_runtime.py`](../../plugins/flare_glp_runtime.py);
+[install guide](FLARE-GLP-PLUGIN-INSTALL.md)): it owns the structured Flare
+argv, the rank-0 proxy sidecar, and coordinated shutdown. The default-managed
+`flare` runtime plugin is left untouched. The `flare-glp-launcher` mod launches
+nothing: its `run.sh` refuses an overlay-backed `/cache/runtime` mount, creates
+and reowns the per-node Flare cache directories, and writes the optional `0600`
+API key.
+
+Install the `flare-glp` plugin on the host that runs `sparkrun`, using either
+the managed or the editable route, never both (both register runtime `flare-glp`
+and conflict):
+
+```bash
+# Managed install; pass a local clone path instead of the URL when preferred.
+sparkrun plugins add https://github.com/littlecedar/sparkrun-recipe-registry --trust --enable
+
+# Or editable install from this clone.
+python3 tools/ensure-sparkrun-plugins.py
+sparkrun plugins enable flare_glp_runtime
+```
+
+Verify with `sparkrun plugins list --all` that the plugin is listed and enabled;
+`sparkrun recipe validate` on the recipe must not report `unknown-runtime` for
+`flare-glp`, and a dry run must report `Runtime: flare-glp`. See the
+[install guide](FLARE-GLP-PLUGIN-INSTALL.md) for pinning, updates, and
+troubleshooting.
 
 | Request model name | `steering_scale` |
 |---|---:|
@@ -244,11 +266,12 @@ For a serving-image registry push, use the image builder directly with
 For the full local pipeline, run the top-level command above without
 `--push-images`; it builds both arm64 images, distributes them to the four
 hosts, exports the stock checkpoint with the `sparkarena` TP=4 preparation
-profile, verifies each core rank with `flare inspect`, and stages the
-development core and trust files in the model-keyed `sparkrun` runtime cache on
-every host. The export profile includes packed prefill and DSpark speculative
-decoding. The script defaults to the shared cache path and pinned checkpoint
-and GLP inputs listed above.
+profile, verifies each core rank with `flare inspect` (using
+`--core-cache /tmp/flare-inspect-cores`), and stages the development core and
+trust files in the model-keyed `sparkrun` runtime cache on every host. The
+export profile includes packed prefill and DSpark speculative decoding. The
+script defaults to the shared cache path and pinned checkpoint and GLP inputs
+listed above.
 
 When pushing the serving image, record the `sha256:` digest printed by the
 registry push or returned by the registry. A mutable tag is not a production
@@ -283,8 +306,9 @@ the work root available through signing and publication; do not copy its
 private files into a source tree or public artifact. For the pinned checkpoint,
 the core is staged under
 `~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077/flare/`,
-with `core/` and `trust/` subdirectories. The export script prints the resolved
-destination.
+with `core/` and `trust/` subdirectories. The `flare-glp` plugin keeps the
+historical `vllm` runtime-cache family so this staged-core leaf stays valid.
+The export script prints the resolved destination.
 
 The initial staging is a development core. It does not replace production
 signing. A new GLP vector, model revision, preparation profile, or core contract
@@ -297,12 +321,14 @@ or `--allow-non-arm64` for a production build.
 
 The `zz-` recipe is an unqualified candidate for an isolated smoke test. Review
 its YAML and both lane-local mods before launch; `sparkrun` mods are executable
-pre-launch logic. Do not use `--trust` for an unreviewed recipe. The candidate
-references the default local
-serving image tag, expects the exported core and trust files in the runtime
-cache, and stages/verifies the GLP GGUF on each host. If you built with custom
-image names, update the candidate recipe to reference the image you built before
-launching it.
+pre-launch logic. Do not use `--trust` for an unreviewed recipe. The checked-in
+recipe uses `runtime: flare-glp` and pins the published GHCR serving digest; pull
+or preload that digest on every host and verify matching image IDs before
+launching. For a local build with the default local tag, use a local copy of the
+recipe whose `container:` is `littlecedar-flare:dsv41-weightless-d1010f77` (or
+your custom local tag); leave the checked-in recipe on the GHCR digest. The
+recipe expects the exported core and trust files in the runtime cache and
+stages/verifies the GLP GGUF on each host.
 
 Render the recipe against the reserved hosts before starting containers, then
 launch it:
@@ -316,8 +342,8 @@ sparkrun run "$SMOKE_RECIPE" \
 ```
 
 The candidate YAML sets `FLARE_AUTH=0`; run it only on an isolated, access-controlled
-network and with non-sensitive prompts. Install the registry's `flare-glp` runtime
-plugin first ([install guide](FLARE-GLP-PLUGIN-INSTALL.md)). Verify discovery,
+network and with non-sensitive prompts. With the `flare-glp` plugin enabled (see
+[the install guide](FLARE-GLP-PLUGIN-INSTALL.md)), verify discovery,
 tokenization, chat completion in buffered and SSE modes, Responses API, and
 WebSocket Responses on both model names:
 
@@ -326,15 +352,18 @@ WebSocket Responses on both model names:
   --base-url "http://<rank0-reachable-ipv4>:8000"
 ```
 
-The verifier uses short benign prompts, checks the aliases at scales `0.0` and
-`1.0`, and also sends an explicit `1.5` `core_parameters.steering_scale`
-override. The verifier checks that the requests complete; it does not prove the
-effective steering value or validate model quality. It does not exercise tool
-calling, `/v1/completions`, `/v1/messages`, `/v1/messages/count_tokens`, model
-information endpoints, compressed requests, or co-batched cache isolation. Test
-those supported client paths separately with benign fixtures before release.
-The built-in verifier has no option to omit its explicit override probe, so run
-it with `defaults.allow_alpha_override: true`. If production sets
+The verifier uses short benign prompts, checks both model aliases and that the
+advertised `steering_scale` range covers `0.0` and `1.0`, and sends an explicit
+`1.5` `core_parameters.steering_scale` override by default. The verifier checks
+that the requests complete; it does not prove the effective steering value or
+validate model quality. It checks `/v1/models`, `/v1/models/{model}`,
+`/tokenize`, chat completions (non-streaming and SSE), `/v1/responses`, and
+WebSocket `/v1/responses` unless `--skip-ws` is passed. It does not exercise tool
+calling, `/v1/completions`, `/v1/messages`, `/v1/messages/count_tokens`,
+compressed requests, or co-batched cache isolation. Test those supported client
+paths separately with benign fixtures before release. The built-in verifier has
+no option to omit its explicit override probe (`--override-alpha` changes the
+value), so run it with `defaults.allow_alpha_override: true`. If production sets
 `defaults.allow_alpha_override: false`, validate every route with a separate
 client suite that omits `core_parameters`; do not claim the built-in verifier
 passed for that configuration.
@@ -374,8 +403,9 @@ set `PREPARE_IMAGE` to
 After the candidate has passed its functional and numerical checks, stop the candidate
 serve and run the publisher on rank 0. Signing prompts for the key passphrase;
 upload requires Hugging Face write access. The command signs the exported core,
-verifies all four ranks offline, uploads resumably, and stages the production
-signed core and trust files on all four hosts:
+verifies all four ranks offline with `flare inspect` (using
+`--core-cache /tmp/flare-inspect-cores`), uploads resumably, and stages the
+production signed core and trust files on all four hosts:
 
 ```bash
 ./publish-flare-dsv41-weightless-hf.sh \
@@ -547,8 +577,8 @@ revision, GLP digest, recipe commit, and four-host topology being released:
   owner using harmless test tools. Set and meet explicit latency, throughput,
   error-rate, and capacity limits before declaring operational readiness.
 - Confirm API-key rejection, TLS certificate validation, gateway access
-  controls, key custody, and the rollback path. The default launcher is not a
-  TLS gateway and the repository does not supply one.
+  controls, key custody, and the rollback path. The `flare-glp` runtime and proxy
+  are not a TLS gateway and the repository does not supply one.
 
 TP=4 support is the target of this runbook. Do not infer TP6, other checkpoint
 revisions, other GLP vectors, or production workload qualification from these
@@ -568,6 +598,11 @@ recovery controls are:
   before using the publisher.
 - `--force-stage` is for an intentional core replacement; the export and
   publishing scripts move the existing staged core aside before replacing it.
+- `--skip-sign` is a publisher-only option (the top-level driver does not expose
+  it): it uploads an unsigned core as-is unless `--skip-upload` is also set. Use
+  it only for non-production rehearsals; sign the production release.
+- `--skip-upload` is a publisher-only option that signs and verifies locally
+  without uploading to Hugging Face.
 - `--reuse-weights` is for a compatible export with unchanged target-weight
   inputs. It does not remove the need for export when the GLP vector or model
   revision changes.
