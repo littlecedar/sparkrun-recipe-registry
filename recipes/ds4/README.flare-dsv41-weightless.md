@@ -44,7 +44,7 @@ Use these pinned inputs for a reproducible release build:
 | Input | Pinned value |
 |---|---|
 | Flare source | `littlecedar/hyperflare-inference` branch `bugfix/ignition-shared-fs-checkpoint-source` (tip `0cefabbeba32428e677eca273ecba12ae5f524b4`) |
-| Recipe source | `littlecedar/hyperflare-recipes` at `5556e11b9993dfe787840293c2fd9e6003ecb5bb` (`feature/glp-steering-deepseek`) |
+| Recipe source | `littlecedar/hyperflare-recipes` at `f6d786809b1946fd46e8b32193ffb2a7a96b75a2` (`feature/glp-steering-deepseek`) |
 | Model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522` |
 | GLP repository | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` at `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2` |
 | GLP file | `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` |
@@ -140,7 +140,7 @@ SPARKRUN_HOME="$REPO_ROOT/.local/sparkrun-home"
 
 HOSTS='<rank0>,<rank1>,<rank2>,<rank3>'
 RENDEZVOUS_IP='<rank0-reachable-ipv4>'
-RECIPES_SHA='5556e11b9993dfe787840293c2fd9e6003ecb5bb'
+RECIPES_SHA='f6d786809b1946fd46e8b32193ffb2a7a96b75a2'
 HF_REPO='littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless'
 HF_HOME='/mnt/beegfs/huggingface'
 SERVE_IMAGE='littlecedar-flare:dsv41-weightless-a0df39ba'
@@ -149,7 +149,7 @@ SMOKE_RECIPE="$DS4_DIR/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
 ```
 
 The image-build scripts default `--recipes-ref` to the pinned
-`feature/glp-steering-deepseek` commit `5556e11b9993dfe787840293c2fd9e6003ecb5bb`
+`feature/glp-steering-deepseek` commit `f6d786809b1946fd46e8b32193ffb2a7a96b75a2`
 and `--flare-repo` to `https://github.com/littlecedar/hyperflare-inference`
 with `--flare-ref` set to branch
 `bugfix/ignition-shared-fs-checkpoint-source` (tip

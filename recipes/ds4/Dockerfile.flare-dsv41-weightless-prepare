@@ -37,7 +37,7 @@ FROM nvidia/cuda:13.2.0-devel-ubuntu24.04@sha256:f9492f2eea77fbc3d0c14fa8738f359
 ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
 ARG FLARE_REF=bugfix/ignition-shared-fs-checkpoint-source
 ARG RECIPES_REPO=https://github.com/littlecedar/hyperflare-recipes
-ARG RECIPES_REF=5556e11b9993dfe787840293c2fd9e6003ecb5bb
+ARG RECIPES_REF=f6d786809b1946fd46e8b32193ffb2a7a96b75a2
 ARG TARGETARCH
 
 LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \

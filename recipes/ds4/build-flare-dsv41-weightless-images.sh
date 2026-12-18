@@ -17,7 +17,7 @@ DOCKER_BIN="${DOCKER_BIN:-docker}"
 DEFAULT_FLARE_REPO="https://github.com/littlecedar/hyperflare-inference"
 DEFAULT_FLARE_REF="bugfix/ignition-shared-fs-checkpoint-source"
 DEFAULT_RECIPES_REPO="https://github.com/littlecedar/hyperflare-recipes"
-DEFAULT_RECIPES_REF="5556e11b9993dfe787840293c2fd9e6003ecb5bb"
+DEFAULT_RECIPES_REF="f6d786809b1946fd46e8b32193ffb2a7a96b75a2"
 
 FLARE_REPO="${DEFAULT_FLARE_REPO}"
 FLARE_REF="${DEFAULT_FLARE_REF}"
@@ -59,7 +59,7 @@ Options:
   --recipes-repo URL         Hyperflare recipes Git URL
                              (default: https://github.com/littlecedar/hyperflare-recipes)
   --recipes-ref REF          Hyperflare recipes Git SHA or branch
-                             (default: 5556e11b9993dfe787840293c2fd9e6003ecb5bb, feature/glp-steering-deepseek)
+                             (default: f6d786809b1946fd46e8b32193ffb2a7a96b75a2, feature/glp-steering-deepseek)
   --recipes-dir PATH         Build preparation image from a local hyperflare-recipes
                              checkout instead of cloning --recipes-repo@--recipes-ref
   --push                     Push built image(s) to their registry after build
