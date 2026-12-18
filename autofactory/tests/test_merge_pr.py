@@ -531,6 +531,30 @@ class MergePrTests(unittest.TestCase):
         self.assertIn("running", states)
         self.assertIn("merged", states)
 
+    def test_fresh_run_clears_a_stale_conflict_verdict_on_an_open_pr(self) -> None:
+        job = self.db.get_item(self.job_id)
+        spec = {
+            **job.spec,
+            "merge": {**job.spec["merge"], "conflict_verdict": True},
+        }
+        self.db.update_item(self.job_id, actor="test", spec=spec)
+        running = self.db.get_item(self.job_id)
+        fake = _write_fake_gh(
+            self.tmp / "gh-verdict", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), running, actor="test")
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertNotIn("conflict_verdict", item.spec["merge"])
+
     def test_fast_path_merges_a_disjoint_pr_without_rebasing(self) -> None:
         self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
         self._advance_main(path="recipes/other/main-only.yaml", content="other: 1\n")
