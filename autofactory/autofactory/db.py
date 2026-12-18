@@ -5921,14 +5921,43 @@ class FactoryDB:
                 if support is not None and isinstance(support.spec, Mapping)
                 else None
             )
-            reopening_rejected = (
-                isinstance(holder_case, Mapping)
-                and str(holder_case.get("outcome") or "") == "rejected"
+            holder_state = (
+                str(holder_case.get("state") or "").strip()
+                if isinstance(holder_case, Mapping)
+                else ""
             )
-            if (
+            holder_outcome = (
+                str(holder_case.get("outcome") or "").strip()
+                if isinstance(holder_case, Mapping)
+                else ""
+            )
+            holder_affected = (
+                holder_case.get("affected")
+                if isinstance(holder_case, Mapping)
+                else None
+            )
+            technical_deferred = (
                 gate.status is GateStatus.DEFERRED
                 and classify_gate(gate) == "technical"
+            )
+            pending_deploy = {"applied", "merged", "merged_pending_deploy"}
+            covered_by_applied_case = (
+                technical_deferred
+                and isinstance(holder_affected, (list, tuple, set))
+                and any(
+                    str(affected_id) == gate.item_id
+                    for affected_id in holder_affected
+                )
+                and (
+                    holder_state in pending_deploy
+                    or holder_outcome in pending_deploy
+                )
+            )
+            reopening_rejected = holder_outcome == "rejected"
+            if (
+                technical_deferred
                 and not reopening_rejected
+                and not covered_by_applied_case
             ):
                 details = dict(gate.details)
                 if not details.get("technical_redelegated_once"):
@@ -6067,10 +6096,16 @@ class FactoryDB:
                     }
                 )
                 continue
-            reason = (
-                f"delegated support item {holder_id} {state} "
-                "without answering this gate"
-            )
+            if covered_by_applied_case:
+                reason = (
+                    f"delegated support item {holder_id} {state} applied a "
+                    "resolver changeset covering this gate"
+                )
+            else:
+                reason = (
+                    f"delegated support item {holder_id} {state} "
+                    "without answering this gate"
+                )
             self.void_gate(gate.id, reason=reason, actor=actor)
             reconciled.append(
                 {

@@ -744,6 +744,81 @@ class RetiredSupportGateReconcileTests(unittest.TestCase):
         ]
         self.assertEqual(events[-1].payload["action"], "retired")
 
+    def test_applied_resolver_case_clears_a_covered_technical_gate(self) -> None:
+        for state, outcome in (
+            ("applied", "applied"),
+            ("verifying", "merged"),
+            ("applied", "merged_pending_deploy"),
+        ):
+            with self.subTest(state=state, outcome=outcome):
+                self.parent = self.db.create_item(
+                    kind=ItemKind.MODEL,
+                    title=f"Parent {state} {outcome}",
+                    stage=Stage.FIT_ASSESSMENT,
+                    status=ItemStatus.QUEUED,
+                )
+                support = self._support()
+                gate = self._technical_gate(
+                    support, f"gate-covered-{state}-{outcome}"
+                )
+                self.db.transition_item(
+                    self.parent.id,
+                    to_status=ItemStatus.BLOCKED,
+                    actor="test",
+                    reason="waiting on technical gate",
+                )
+                self.db.update_item(
+                    support.id,
+                    expected_version=support.version,
+                    spec={
+                        "resolver_case": {
+                            "state": state,
+                            "outcome": outcome,
+                            "affected": [self.parent.id],
+                        }
+                    },
+                    actor="test",
+                )
+                self._retire(support)
+                current = self.db.get_gate(gate.id)
+                self.assertEqual(current.status, GateStatus.REJECTED)
+                self.assertTrue(current.details.get("voided"))
+                self.assertIn(
+                    "resolver changeset covering this gate",
+                    current.details["void_reason"],
+                )
+                self.assertFalse(current.details.get("technical_redelegated_once"))
+                requeued = self.db.transition_item(
+                    self.parent.id,
+                    to_status=ItemStatus.QUEUED,
+                    actor="test",
+                    reason="gate cleared",
+                )
+                self.assertEqual(requeued.status, ItemStatus.QUEUED)
+
+    def test_applied_resolver_case_does_not_cover_an_unaffected_gate(self) -> None:
+        support = self._support()
+        gate = self._technical_gate(support, "gate-uncovered")
+        self.db.update_item(
+            support.id,
+            expected_version=support.version,
+            spec={
+                "resolver_case": {
+                    "state": "applied",
+                    "outcome": "applied",
+                    "affected": ["item-not-this-host"],
+                }
+            },
+            actor="test",
+        )
+        self._retire(support)
+        current = self.db.get_gate(gate.id)
+        self.assertIs(current.status, GateStatus.DEFERRED)
+        new_holder = gates.support_item_id(current)
+        self.assertTrue(new_holder)
+        self.assertNotEqual(new_holder, support.id)
+        self.assertTrue(current.details.get("technical_redelegated_once"))
+
     def test_legacy_empty_holder_technical_wait_re_delegates_once(self) -> None:
         retired_support = self._support()
         self._retire(retired_support)
