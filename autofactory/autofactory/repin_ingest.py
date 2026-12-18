@@ -702,7 +702,11 @@ def reconcile_untriaged(
         spec = _spec(item)
         code = repin.trigger_error(spec)
         trigger = repin.trigger_of(spec)
-        if code:
+        delegated_support = (
+            item.track is Track.SUPPORT
+            and isinstance(spec.get("delegation"), Mapping)
+        )
+        if code and not delegated_support:
             inferred = _infer_trigger(db, item) if code == repin.NO_TRIGGER else None
             if inferred is None:
                 retire(item, code, repin.trigger_detail(code), trigger,

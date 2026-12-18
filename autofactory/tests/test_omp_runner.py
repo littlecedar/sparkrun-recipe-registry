@@ -415,6 +415,34 @@ class OmpRunnerTests(unittest.TestCase):
             with self.assertRaises(OmpSchemaError, msg=f"{stage} accepted {payload}"):
                 validate_stage_payload(stage, payload)
 
+    def test_authoring_accepts_an_empty_members_list_from_a_non_batch_card(self) -> None:
+        # The output template shows ``members``; a non-batch turn that echoes it
+        # as an empty list names no batch member and must validate.
+        payload = validate_stage_payload(
+            "authoring",
+            {
+                "paths": ["attic/explore/arm.yaml"],
+                "summary": "retire the dead probe",
+                "request_boot": False,
+                "reason": "six empty cells; the arm cannot answer",
+                "members": [],
+                "cost_usd": 0.0,
+                "duration_h": 0.4,
+            },
+        )
+        self.assertEqual(payload["members"], [])
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "authoring",
+                {
+                    "paths": ["recipes/x.yaml"],
+                    "summary": "x",
+                    "request_boot": False,
+                    "reason": "z",
+                    "members": "12",
+                },
+            )
+
     def test_support_payload_truncation_shortens_instead_of_failing(self) -> None:
         long_summary = "The evidence is quoted here. " * 200  # ~5600 chars
         payload = {

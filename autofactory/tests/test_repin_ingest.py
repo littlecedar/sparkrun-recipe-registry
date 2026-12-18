@@ -965,6 +965,56 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(retired.spec["repin"]["outcome"]["verdict"], "retire")
         self.assertEqual(retired.spec["repin"]["outcome"]["code"], "budget_exceeded")
 
+    def test_a_delegated_support_card_is_not_retired_for_a_missing_trigger(self) -> None:
+        item = self.db.create_item(
+            item_id="item-delegated",
+            kind=ItemKind.REPIN,
+            title="Technical support: re-pin",
+            recipe_path="recipes/qwen4/a.yaml",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            source="maintenance",
+            spec={"delegation": {"source_item_id": "item-source", "tier": 1}},
+        )
+        report = reconcile_untriaged(self.db, apply=True, now=NOW)
+        self.assertEqual(report["dispositions"], [])
+        refreshed = self.db.get_item(item.id)
+        self.assertEqual(
+            (refreshed.stage, refreshed.status),
+            (Stage.BACKLOG, ItemStatus.QUEUED),
+        )
+
+    def test_a_delegated_support_card_still_retires_on_budget_overrun(self) -> None:
+        item = self.db.create_item(
+            item_id="item-delegated-budget",
+            kind=ItemKind.REPIN,
+            title="Technical support: re-pin",
+            recipe_path="recipes/qwen4/a.yaml",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+            source="maintenance",
+            spec={
+                "delegation": {"source_item_id": "item-source", "tier": 1},
+                "budget": {"allowed_usd": 1.0, "allowed_h": 24.0},
+            },
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        self.db.finish_stage_run(run.id, status="succeeded", cost_usd=2.0, actor="test")
+        report = reconcile_untriaged(self.db, apply=True, now=NOW)
+        self.assertEqual(
+            [(row["disposition"], row.get("code")) for row in report["dispositions"]],
+            [("retired", "budget_exceeded")],
+        )
+        retired = self.db.get_item(item.id)
+        self.assertEqual((retired.stage, retired.status), (Stage.RETIRED, ItemStatus.RETIRED))
+
     def test_reconcile_is_idempotent(self) -> None:
         self._card()
         first = reconcile_untriaged(self.db, apply=True, now=NOW)
