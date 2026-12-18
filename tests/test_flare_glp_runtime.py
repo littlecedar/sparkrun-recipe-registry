@@ -1,0 +1,455 @@
+"""Focused guards for plugins/flare_glp_runtime.py.
+
+Stdlib-only, like the rest of tests/ (AGENTS.md). The plugin's sparkrun imports
+are stubbed when no sparkrun install is importable; a real install uses the real
+base classes. Tests cover structured validation, plain Flare flag parity,
+rank-0/worker GLP argv, env-template/API-key plumbing, and executable supervisor
+syntax.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import shlex
+import subprocess
+import sys
+import types
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PLUGIN_PATH = REPO_ROOT / "plugins" / "flare_glp_runtime.py"
+
+try:  # a sparkrun install may or may not be present; both must work
+    import sparkrun.runtimes.base  # noqa: F401
+    import sparkrun.orchestration.executors.docker  # noqa: F401
+
+    STUBBED = False
+except ImportError:
+    STUBBED = True
+
+
+def _stub_sparkrun() -> None:
+    def module(name: str) -> types.ModuleType:
+        mod = types.ModuleType(name)
+        sys.modules[name] = mod
+        return mod
+
+    class RuntimePlugin:
+        runtime_name = ""
+        requires_capability = frozenset()
+        readiness_styles = ()
+        readiness_health_path = None
+
+        def __init__(self):
+            self.executor = None
+
+        def validate_recipe(self, recipe):
+            return []
+
+        def recipe_error(self, message):
+            return message
+
+        def native_apis(self, recipe):
+            return ["chat_completions"]
+
+        def default_executor_config(self):
+            return {}
+
+    class DockerExecutor:
+        executor_name = "docker"
+
+        @staticmethod
+        def container_name(cluster_id, role="head"):
+            return f"{cluster_id}_{role}"
+
+        @staticmethod
+        def node_container_name(cluster_id, rank):
+            return f"{cluster_id}_node_{rank}"
+
+    sparkrun = module("sparkrun")
+    plugins = module("sparkrun.plugins")
+    runtime_base = module("sparkrun.runtimes.base")
+    runtimes = module("sparkrun.runtimes")
+    orchestration = module("sparkrun.orchestration")
+    executors = module("sparkrun.orchestration.executors")
+    docker = module("sparkrun.orchestration.executors.docker")
+    plugins.RuntimePlugin = RuntimePlugin
+    runtime_base.RuntimePlugin = RuntimePlugin
+    docker.DockerExecutor = DockerExecutor
+    sparkrun.plugins = plugins
+    sparkrun.runtimes = runtimes
+    sparkrun.orchestration = orchestration
+    runtimes.base = runtime_base
+    orchestration.executors = executors
+    executors.docker = docker
+
+
+if STUBBED:
+    _stub_sparkrun()
+
+
+def _load_plugin():
+    spec = importlib.util.spec_from_file_location("flare_glp_runtime", PLUGIN_PATH)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["flare_glp_runtime"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+PLUGIN = _load_plugin()
+
+PRIMARY = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+STEERED = "deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless"
+CORE = "/cache/runtime/flare/core/model.safetensors"
+
+
+class FakeClusterConfig:
+    resolved_model_path = None
+
+
+class FakeRecipe:
+    def __init__(
+        self,
+        *,
+        defaults=None,
+        env=None,
+        model=PRIMARY,
+        model_revision="1589ebaad349c28fa53ee02584ff0b48c1728522",
+        container="ghcr.io/littlecedar/littlecedar-flare@sha256:1033d89248db827d9e26fe76e321de0ea13e80751902eb3353e28b9ebec9b2ca",
+        command=None,
+        builder="",
+        min_nodes=1,
+        mode=None,
+        executor=None,
+        metadata=None,
+    ):
+        self.model = model
+        self.model_revision = model_revision
+        self.container = container
+        self.command = command
+        self.builder = builder
+        self.builder_config = {}
+        self.min_nodes = min_nodes
+        self.mode = mode
+        self.executor = executor
+        self.env = env or {}
+        self.defaults = dict(defaults or {})
+        self.metadata = metadata or {}
+        self.cluster_config = FakeClusterConfig()
+        if self.mode is None:
+            self.mode = "cluster" if int(self.defaults.get("tensor_parallel", 1)) > 1 else "solo"
+
+    def build_config_chain(self, overrides=None):
+        chain = dict(self.defaults)
+        chain.setdefault("model", self.model)
+        chain.setdefault("model_revision", self.model_revision)
+        chain.update(overrides or {})
+        return chain
+
+    def plugin_item(self, name):
+        return None
+
+
+def glp_defaults(**extra):
+    defaults = {
+        "tensor_parallel": 4,
+        "port": 8000,
+        "host": "0.0.0.0",
+        "internal_host": "127.0.0.1",
+        "internal_port": 18000,
+        "rendezvous_port": 29800,
+        "package_path": CORE,
+        "offline": True,
+        "prestaged": True,
+        "roce_switch_only": True,
+        "no_advertise": True,
+        "embedding_table_storage": "disk",
+        "embedding_table_cache_size": "1GiB",
+        "max_num_seqs": 32,
+        "served_model_name": PRIMARY,
+        "steered_model_name": STEERED,
+        "steered_alpha": 1.0,
+        "steering_param": "steering_scale",
+        "allow_alpha_override": True,
+        "max_body_bytes": 134217728,
+        "proxy_startup_timeout": "1800s",
+        "trust_store": "/cache/runtime/flare/trust/trust.toml",
+        "publisher_keys": "/cache/runtime/flare/trust/publisher.json",
+    }
+    defaults.update(extra)
+    return defaults
+
+
+def plain_defaults(**extra):
+    defaults = {
+        "tensor_parallel": 1,
+        "port": 8000,
+        "max_num_seqs": 2,
+        "package_filename": "prepared/tp1.safetensors",
+        "offline": True,
+    }
+    defaults.update(extra)
+    return defaults
+
+
+def parsed_supervisor(command):
+    tokens = shlex.split(command)
+    marker = tokens.index("flare-glp-supervisor")
+    role = tokens[marker + 1]
+    count = int(tokens[marker + 2])
+    start = marker + 3
+    return tokens, role, tokens[start : start + count], tokens[start + count :]
+
+
+def flag_value(argv, flag):
+    idx = argv.index(flag)
+    return argv[idx + 1]
+
+
+class RuntimeDeclarationTests(unittest.TestCase):
+    def test_runtime_contract(self):
+        runtime = PLUGIN.FlareGlpRuntime()
+        self.assertEqual(runtime.runtime_name, "flare-glp")
+        self.assertEqual(runtime.get_family(), "vllm")
+        self.assertEqual(runtime.default_executor(), "flare-glp-docker")
+        self.assertEqual(runtime.readiness_styles, ("openai-chat-stream-v1",))
+        self.assertEqual(runtime.readiness_health_path, "/health")
+        keys = runtime.known_config_keys()
+        for key in ("steered_model_name", "steered_alpha", "package_path", "offline", "prestaged", "internal_port"):
+            self.assertIn(key, keys)
+
+    def test_plugin_api_literal_and_executor_name(self):
+        self.assertEqual(PLUGIN.SPARKRUN_PLUGIN_API_VERSION, 1)
+        self.assertEqual(PLUGIN.FlareGlpDockerExecutor.executor_name, "flare-glp-docker")
+        self.assertIn('labels.get("sparkrun.runtime") != "flare-glp"', PLUGIN._SHUTDOWN_SCRIPT)
+        self.assertIn("/tmp/sparkrun_serve.pid", PLUGIN._SHUTDOWN_SCRIPT)
+
+
+class PlainFlareParityTests(unittest.TestCase):
+    def test_plain_command_keeps_structured_flare_flags(self):
+        recipe = FakeRecipe(
+            model="/srv/packages/example",
+            model_revision=None,
+            defaults=plain_defaults(
+                trust_store="/srv/flare/trust/trust.toml",
+                publisher_keys=["/srv/flare/trust/publisher.json"],
+                roce_switch_only=False,
+            ),
+        )
+        command = PLUGIN.FlareGlpRuntime().generate_command(recipe, {}, False)
+        argv = shlex.split(command)
+        self.assertEqual(argv[:4], ["exec", "flare", "run", "/srv/packages/example/prepared/tp1.safetensors"])
+        self.assertEqual(flag_value(argv, "--gpus"), "0")
+        self.assertEqual(flag_value(argv, "--port"), "8000")
+        self.assertEqual(flag_value(argv, "--max-concurrency"), "2")
+        self.assertIn("--offline", argv)
+        self.assertEqual(flag_value(argv, "--trust-store"), "/srv/flare/trust/trust.toml")
+        self.assertEqual(flag_value(argv, "--publisher-keys"), "/srv/flare/trust/publisher.json")
+        self.assertNotIn("flare-glp-proxy", command)
+        self.assertNotIn("--steered-model", command)
+
+    def test_plain_worker_skips_head_only_flags(self):
+        recipe = FakeRecipe(
+            model="/srv/packages/example",
+            model_revision=None,
+            defaults=plain_defaults(tensor_parallel=2, mode="cluster", max_num_seqs=2),
+            mode="cluster",
+        )
+        argv = shlex.split(PLUGIN.FlareGlpRuntime().generate_node_command(recipe, {}, "10.0.0.1", 2, 1, init_port=25000))
+        self.assertEqual(flag_value(argv, "--rank"), "1")
+        self.assertEqual(flag_value(argv, "--rendezvous"), "10.0.0.1:25000")
+        self.assertEqual(flag_value(argv, "--gpus"), "0")
+        for head_only in ("--host", "--port", "--served-model-name", "--no-advertise"):
+            self.assertNotIn(head_only, argv)
+
+    def test_plain_rejects_recipe_command_template(self):
+        recipe = FakeRecipe(
+            model="/srv/packages/example",
+            model_revision=None,
+            defaults=plain_defaults(),
+            command="bash /workspace/launch.sh",
+        )
+        with self.assertRaisesRegex(ValueError, "command templates are not supported"):
+            PLUGIN.FlareGlpRuntime()._validated_config(recipe)
+
+    def test_plain_rejects_model_revision_without_package_path(self):
+        recipe = FakeRecipe(
+            model="/srv/packages/example",
+            model_revision="abc",
+            defaults=plain_defaults(),
+        )
+        with self.assertRaisesRegex(ValueError, "model_revision is not used"):
+            PLUGIN.FlareGlpRuntime()._validated_config(recipe)
+
+
+class GlpCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = PLUGIN.FlareGlpRuntime()
+
+    def test_head_command_has_loopback_flare_and_proxy_contract(self):
+        recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
+        _, role, flare, proxy = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 0)
+        )
+        self.assertEqual(role, "head")
+        self.assertEqual(flare[:4], ["flare", "run", CORE, "--gpus"])
+        self.assertEqual(flag_value(flare, "--gpus"), "0")
+        self.assertEqual(flag_value(flare, "--rank"), "0")
+        self.assertEqual(flag_value(flare, "--rendezvous"), "10.0.0.1:29800")
+        self.assertEqual(flag_value(flare, "--host"), "127.0.0.1")
+        self.assertEqual(flag_value(flare, "--port"), "18000")
+        self.assertEqual(flag_value(flare, "--served-model-name"), PRIMARY)
+        self.assertEqual(flag_value(flare, "--max-concurrency"), "32")
+        self.assertEqual(flag_value(flare, "--embedding-table-storage"), "disk")
+        self.assertEqual(flag_value(flare, "--embedding-table-cache-size"), "1GiB")
+        self.assertEqual(flag_value(flare, "--trust-store"), "/cache/runtime/flare/trust/trust.toml")
+        self.assertEqual(flag_value(flare, "--publisher-keys"), "/cache/runtime/flare/trust/publisher.json")
+        for flag in ("--no-advertise", "--offline", "--prestaged", "--roce-switch-only"):
+            self.assertIn(flag, flare)
+
+        self.assertEqual(proxy[0], "flare-glp-proxy")
+        self.assertEqual(flag_value(proxy, "--listen"), "0.0.0.0:8000")
+        self.assertEqual(flag_value(proxy, "--upstream"), "http://127.0.0.1:18000")
+        self.assertEqual(flag_value(proxy, "--primary-model"), PRIMARY)
+        self.assertEqual(flag_value(proxy, "--steered-model"), STEERED)
+        self.assertEqual(flag_value(proxy, "--param-name"), "steering_scale")
+        self.assertEqual(flag_value(proxy, "--steered-alpha"), "1.0")
+        self.assertEqual(flag_value(proxy, "--allow-alpha-override"), "true")
+        self.assertEqual(flag_value(proxy, "--max-body-bytes"), "134217728")
+        self.assertEqual(flag_value(proxy, "--startup-timeout"), "1800s")
+
+    def test_worker_command_has_rank_and_no_proxy(self):
+        recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
+        _, role, flare, proxy = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 2)
+        )
+        self.assertEqual(role, "worker")
+        self.assertEqual(proxy, [])
+        self.assertEqual(flag_value(flare, "--rank"), "2")
+        self.assertEqual(flag_value(flare, "--rendezvous"), "10.0.0.1:29800")
+        for flag in ("--offline", "--prestaged", "--roce-switch-only", "--embedding-table-storage"):
+            self.assertIn(flag, flare)
+        for head_only in ("--host", "--port", "--served-model-name", "--no-advertise", "--api-key-file"):
+            self.assertNotIn(head_only, flare)
+
+    def test_solo_glp_starts_head_without_rank(self):
+        recipe = FakeRecipe(defaults=glp_defaults(tensor_parallel=1, roce_switch_only=False), mode="solo")
+        _, role, flare, proxy = parsed_supervisor(self.runtime.generate_command(recipe, {}, False, num_nodes=1))
+        self.assertEqual(role, "head")
+        self.assertNotIn("--rank", flare)
+        self.assertNotIn("--rendezvous", flare)
+        self.assertEqual(proxy[0], "flare-glp-proxy")
+
+    def test_env_auth_selects_shared_api_key_file(self):
+        recipe = FakeRecipe(defaults=glp_defaults(), env={"FLARE_AUTH": "1"}, mode="cluster")
+        _, _, flare, proxy = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 0)
+        )
+        self.assertEqual(flag_value(flare, "--api-key-file"), "/cache/runtime/flare/run/api-key")
+        self.assertEqual(flag_value(proxy, "--api-key-file"), "/cache/runtime/flare/run/api-key")
+
+        _, _, worker_flare, _ = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 1)
+        )
+        self.assertNotIn("--api-key-file", worker_flare)
+
+    def test_override_alpha_and_custom_proxy_settings(self):
+        recipe = FakeRecipe(
+            defaults=glp_defaults(
+                steered_alpha=1.5,
+                allow_alpha_override=False,
+                max_body_bytes=1024,
+                proxy_startup_timeout="30s",
+                steering_param="custom_scale",
+            ),
+            mode="cluster",
+        )
+        _, _, _, proxy = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 0)
+        )
+        self.assertEqual(flag_value(proxy, "--steered-alpha"), "1.5")
+        self.assertEqual(flag_value(proxy, "--allow-alpha-override"), "false")
+        self.assertEqual(flag_value(proxy, "--max-body-bytes"), "1024")
+        self.assertEqual(flag_value(proxy, "--startup-timeout"), "30s")
+        self.assertEqual(flag_value(proxy, "--param-name"), "custom_scale")
+
+
+class ConfigValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = PLUGIN.FlareGlpRuntime()
+
+    def assertInvalid(self, pattern, **overrides):
+        recipe = FakeRecipe(defaults=glp_defaults(**overrides), mode="cluster")
+        with self.assertRaisesRegex(ValueError, pattern):
+            self.runtime._validated_config(recipe)
+
+    def test_glp_rejects_bad_structured_values(self):
+        self.assertInvalid("must differ", steered_model_name=PRIMARY)
+        self.assertInvalid("steered_alpha", steered_alpha=0)
+        self.assertInvalid("must differ", internal_port=8000)
+        self.assertInvalid("max_body_bytes", max_body_bytes=0)
+        self.assertInvalid("boolean", allow_alpha_override="yes")
+        self.assertInvalid("served_model_name", served_model_name=None)
+
+    def test_package_path_and_revision_rules(self):
+        recipe = FakeRecipe(defaults=glp_defaults(package_path="relative/core.safetensors"), mode="cluster")
+        with self.assertRaisesRegex(ValueError, "package_path must be an absolute"):
+            self.runtime._validated_config(recipe)
+
+        recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
+        recipe.model_revision = "1589ebaad349c28fa53ee02584ff0b48c1728522"
+        self.runtime._validated_config(recipe)  # explicit package_path permits model_revision
+
+    def test_glp_settings_require_steered_model(self):
+        defaults = glp_defaults()
+        defaults.pop("steered_model_name")
+        recipe = FakeRecipe(defaults=defaults, mode="cluster")
+        with self.assertRaisesRegex(ValueError, "steered_model_name is required"):
+            self.runtime._validated_config(recipe)
+
+    def test_external_plain_package_requires_container_and_absolute_model(self):
+        recipe = FakeRecipe(model="org/model", model_revision=None, defaults=plain_defaults())
+        with self.assertRaisesRegex(ValueError, "absolute package directory"):
+            self.runtime._validated_config(recipe)
+
+        recipe = FakeRecipe(container="", model="/srv/packages/example", model_revision=None, defaults=plain_defaults())
+        with self.assertRaisesRegex(ValueError, "explicit container"):
+            self.runtime._validated_config(recipe)
+
+
+class RecipeMigrationTests(unittest.TestCase):
+    def test_weightless_recipe_uses_structured_flare_glp_runtime(self):
+        recipe = REPO_ROOT / "recipes" / "ds4" / "zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
+        text = recipe.read_text(encoding="utf-8")
+        clean = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        self.assertRegex(clean, r"(?m)^runtime: flare-glp$")
+        self.assertNotRegex(clean, r"(?m)^command:")
+        self.assertNotIn("launch.sh", clean)
+        for key in (
+            "tensor_parallel: 4",
+            "package_path: /cache/runtime/flare/core/model.safetensors",
+            "offline: true",
+            "prestaged: true",
+            "roce_switch_only: true",
+            "steered_model_name:",
+            "steered_alpha:",
+            "allow_alpha_override: true",
+        ):
+            self.assertIn(key, clean)
+
+
+class SupervisorAndShutdownTests(unittest.TestCase):
+    def test_supervisor_script_is_valid_bash(self):
+        proc = subprocess.run(
+            ["bash", "-n"], input=PLUGIN._SUPERVISOR_SCRIPT, text=True, capture_output=True, check=False
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_shutdown_helper_is_valid_python(self):
+        compile(PLUGIN._SHUTDOWN_SCRIPT, "flare_glp_shutdown.py", "exec")
+        self.assertIn("SigCgt", PLUGIN._SHUTDOWN_SCRIPT)
+
+
+if __name__ == "__main__":
+    unittest.main()

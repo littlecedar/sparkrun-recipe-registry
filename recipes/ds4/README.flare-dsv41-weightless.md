@@ -25,7 +25,11 @@ expose port `8000` directly to an untrusted network.
 
 The exported Flare core contains the model and baked GLP directions. Stock
 `flare` serves that single core, while `flare-glp-proxy` maps the model name to a
-per-request `steering_scale` value:
+per-request `steering_scale` value. The registry's `flare-glp` sparkrun runtime
+plugin (`plugins/flare_glp_runtime.py`; [install it](FLARE-GLP-PLUGIN-INSTALL.md))
+owns the structured Flare argv, the rank-0 proxy sidecar, and coordinated
+shutdown; the `flare-glp-launcher` mod now only prepares the runtime-cache
+directories and optional API key.
 
 | Request model name | `steering_scale` |
 |---|---:|
@@ -68,7 +72,8 @@ The operator-facing files are [`build-flare-dsv41-weightless.sh`](build-flare-ds
 [`export-flare-dsv41-weightless-core.sh`](export-flare-dsv41-weightless-core.sh),
 [`publish-flare-dsv41-weightless-hf.sh`](publish-flare-dsv41-weightless-hf.sh),
 and [`verify-flare-dsv41-weightless.sh`](verify-flare-dsv41-weightless.sh). The
-rank launcher and vector-integrity check are in
+runtime plugin is [`plugins/flare_glp_runtime.py`](../../plugins/flare_glp_runtime.py);
+the filesystem/API-key staging mod and vector-integrity check are in
 [`mods/flare-glp-launcher/`](mods/flare-glp-launcher/) and
 [`mods/glp-vector-stage/`](mods/glp-vector-stage/).
 
@@ -311,9 +316,10 @@ sparkrun run "$SMOKE_RECIPE" \
 ```
 
 The candidate YAML sets `FLARE_AUTH=0`; run it only on an isolated, access-controlled
-network and with non-sensitive prompts. Verify discovery, tokenization, chat
-completion in buffered and SSE modes, Responses API, and WebSocket Responses on
-both model names:
+network and with non-sensitive prompts. Install the registry's `flare-glp` runtime
+plugin first ([install guide](FLARE-GLP-PLUGIN-INSTALL.md)). Verify discovery,
+tokenization, chat completion in buffered and SSE modes, Responses API, and
+WebSocket Responses on both model names:
 
 ```bash
 ./verify-flare-dsv41-weightless.sh \
@@ -328,8 +334,8 @@ calling, `/v1/completions`, `/v1/messages`, `/v1/messages/count_tokens`, model
 information endpoints, compressed requests, or co-batched cache isolation. Test
 those supported client paths separately with benign fixtures before release.
 The built-in verifier has no option to omit its explicit override probe, so run
-it with `FLARE_ALLOW_ALPHA_OVERRIDE="true"`. If production sets
-`FLARE_ALLOW_ALPHA_OVERRIDE="false"`, validate every route with a separate
+it with `defaults.allow_alpha_override: true`. If production sets
+`defaults.allow_alpha_override: false`, validate every route with a separate
 client suite that omits `core_parameters`; do not claim the built-in verifier
 passed for that configuration.
 
@@ -416,14 +422,15 @@ requires a reviewed recipe change in this registry:
    distribution only after verifying that path for the public digest.
    Preparation images are used for export and signing, not by the serving
    recipe.
-3. Set `env.FLARE_AUTH` to `"1"`. The launcher mod creates a persistent API key
-   with file mode `0600`; deliver it to clients only through the approved
-   secret channel. Put the service behind a private TLS gateway with explicit
-   network access controls. The launcher binds the proxy to `0.0.0.0`, and
-   neither the recipe nor the proxy provides TLS termination.
+3. Set `env.FLARE_AUTH` to `"1"`. The `flare-glp-launcher` staging mod creates a
+   persistent API key with file mode `0600`; deliver it to clients only through
+   the approved secret channel. Put the service behind a private TLS gateway
+   with explicit network access controls. The `flare-glp` runtime plugin binds
+   the proxy to `0.0.0.0`, and neither the recipe nor the proxy provides TLS
+   termination.
 4. Decide whether callers may override `core_parameters.steering_scale`. The
-   candidate sets `env.FLARE_ALLOW_ALPHA_OVERRIDE` to `"true"`; for a fixed
-   model-name-to-scale contract, set it to `"false"` and qualify that behavior
+   candidate sets `defaults.allow_alpha_override` to `true`; for a fixed
+   model-name-to-scale contract, set it to `false` and qualify that behavior
    with a client suite that omits explicit `core_parameters`. The built-in
    verifier always probes an explicit override and cannot validate the
    override-disabled configuration.
@@ -477,7 +484,7 @@ The fence's recipe digest, cluster, node set, and lifecycle requirements are
 described in the [fleet rules](../../AGENTS.md#node-hygiene--clean-up-after-yourself-a-rule).
 After the factory has launched the recipe, verify through the TLS gateway using
 the API key file available to the verifier. With
-`FLARE_ALLOW_ALPHA_OVERRIDE="true"`, run:
+`defaults.allow_alpha_override: true`, run:
 
 ```bash
 ./verify-flare-dsv41-weightless.sh \
@@ -485,7 +492,7 @@ the API key file available to the verifier. With
   --api-key-file '<secure-local-api-key-file>'
 ```
 
-When `FLARE_ALLOW_ALPHA_OVERRIDE="false"`, do not run the built-in verifier:
+When `defaults.allow_alpha_override: false`, do not run the built-in verifier:
 its explicit `1.5` override probe conflicts with that policy. Run a separately
 maintained client suite that omits `core_parameters` and covers every required
 route and both model names.
@@ -524,7 +531,7 @@ revision, GLP digest, recipe commit, and four-host topology being released:
 - The promoted recipe passes `sparkrun recipe validate`, renders the
   intended four hosts and image, launches all ranks, and is ready through the
   protected endpoint.
-- With `FLARE_ALLOW_ALPHA_OVERRIDE="true"`, the built-in live verifier passes
+- With `defaults.allow_alpha_override: true`, the built-in live verifier passes
   on the protected endpoint for both model names, including discovery,
   tokenization, chat non-streaming and SSE, Responses, and WebSocket Responses.
   If overrides are disabled, use a separate client suite that sends no

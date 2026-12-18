@@ -251,6 +251,7 @@
    ],
    "runtimes": [
     "aneda",
+    "flare-glp",
     "sglang",
     "vllm"
    ],
@@ -2670,7 +2671,7 @@
    "model_revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
    "path": "recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml",
    "quant": "mxfp4",
-   "runtime": "vllm",
+   "runtime": "flare-glp",
    "served": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
    "status": "shipped",
    "tags": [
@@ -9114,6 +9115,6 @@
    ]
   }
  ],
- "source_commit": "1952364f6ea1c5363989e57963b0aa448f7ea264",
+ "source_commit": "6759b0f99bb9791c4be7d815d2c21aca1fc9adcc",
  "version": 1
 }

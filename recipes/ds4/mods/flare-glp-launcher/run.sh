@@ -9,16 +9,15 @@ set -euo pipefail
 #####################################################################
 # Pre-exec staging for the Flare + GLP proxy TP=4 arm.
 #
-# Responsibilities:
+# The sparkrun `flare-glp` runtime plugin renders and supervises the Flare and
+# flare-glp-proxy processes. This mod only prepares the container filesystem:
+#
 #   1. Refuse launches where /cache/runtime is container overlay rather than
 #      sparkrun's persistent runtime-cache bind mount.
 #   2. Create per-node runtime directories under /cache/runtime/flare.
-#   3. Persist hook-only sparkrun metadata (SPARKRUN_HEAD_HOST,
-#      SPARKRUN_CLUSTER_ID, HF_HOME) into /cache/runtime/flare/launch.env for
-#      launch.sh to consume during the serve phase.
-#   4. Generate a 0600 API key under /cache/runtime/flare/run/api-key when
+#   3. Generate a 0600 API key under /cache/runtime/flare/run/api-key when
 #      FLARE_AUTH=1 (default 0 serves keyless behind the fleet proxy).
-#   5. Hand directory ownership back to the runtime-cache mount owner.
+#   4. Hand directory ownership back to the runtime-cache mount owner.
 #####################################################################
 
 #####################################################################
@@ -103,19 +102,7 @@ for d in core logs run trust prefix-cache; do
 done
 
 #####################################################################
-# 2. Publish hook-only values for launch.sh (atomic replace)
-#####################################################################
-LAUNCH_ENV="${FLARE_ROOT}/launch.env"
-{
-  printf 'FLARE_HEAD=%q\n' "${SPARKRUN_HEAD_HOST:-}"
-  printf 'FLARE_CLUSTER_ID=%q\n' "${SPARKRUN_CLUSTER_ID:-}"
-  printf 'FLARE_HF_HOME=%q\n' "${HF_HOME:-/cache/huggingface}"
-  printf 'FLARE_MOD_RANK=%q\n' "${FLARE_NODE_RANK}"
-} > "${LAUNCH_ENV}.new"
-mv -f "${LAUNCH_ENV}.new" "${LAUNCH_ENV}"
-
-#####################################################################
-# 3. Optional API key (default keyless behind the fleet proxy)
+# 2. Optional API key (default keyless behind the fleet proxy)
 #####################################################################
 FLARE_AUTH="${FLARE_AUTH:-0}"
 log_var FLARE_AUTH

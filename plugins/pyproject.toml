@@ -11,7 +11,8 @@ dependencies = ["sparkrun>=0.4.2a0,<0.5"]
 
 [project.entry-points."sparkrun.plugins"]
 aneda_runtime = "aneda_runtime"
+flare_glp_runtime = "flare_glp_runtime"
 pooling_bench_framework = "pooling_bench_framework"
 
 [tool.setuptools]
-py-modules = ["aneda_runtime", "pooling_bench_framework"]
+py-modules = ["aneda_runtime", "flare_glp_runtime", "pooling_bench_framework"]

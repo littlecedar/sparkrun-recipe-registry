@@ -61,10 +61,10 @@ class PluginManifestTest(unittest.TestCase):
         self.assertIs(type(version), int, "declare a literal SPARKRUN_PLUGIN_API_VERSION")
         self.assertEqual(version, 1)
 
-    def test_source_holds_both_entry_point_modules(self):
+    def test_source_holds_all_entry_point_modules(self):
         source = ROOT / self.manifest["source"]
         points = load(ENTRY_POINTS)["project"]["entry-points"]["sparkrun.plugins"]
-        self.assertEqual(set(points), {"aneda_runtime", "pooling_bench_framework"})
+        self.assertEqual(set(points), {"aneda_runtime", "flare_glp_runtime", "pooling_bench_framework"})
         for name, target in points.items():
             with self.subTest(name):
                 # Module-only value: the entry-point loader requires a module back.

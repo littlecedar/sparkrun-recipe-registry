@@ -1,25 +1,40 @@
 # `flare-glp-launcher`
 
-Lane-local launcher mod for serving DeepSeek-V4.1-Flash-1214 on 4x DGX Spark
+Lane-local **staging mod** for serving DeepSeek-V4.1-Flash-1214 on 4x DGX Spark
 (GB10, SM121) using the stock Hyperflare Rust runtime (`flare`) behind the Rust
 model-alias proxy (`flare-glp-proxy`).
+
+The runtime process model lives in the registry's `flare-glp` sparkrun plugin
+(`plugins/flare_glp_runtime.py`). The plugin generates the structured Flare and
+proxy argv, starts the rank-0 supervisor, and coordinates shutdown. This mod
+only prepares the persistent container filesystem and optional API key:
+
+- requires `/cache/runtime` to be sparkrun's runtime-cache bind mount;
+- creates `/cache/runtime/flare/{core,logs,run,trust,prefix-cache}`;
+- generates `/cache/runtime/flare/run/api-key` (`0600`) when `FLARE_AUTH=1`;
+- reowns the tree to the runtime-cache mount owner.
+
+The `flare` image is built with the pinned Hyperflare source and
+`flare-glp-proxy` (`recipes/ds4/Dockerfile.flare-dsv41-weightless`). See
+[the Flare weightless runbook](../../README.flare-dsv41-weightless.md) and
+[the plugin install guide](../../FLARE-GLP-PLUGIN-INSTALL.md).
 
 ## Architecture
 
 - **Stock Hyperflare runtime (`flare`):** Built from
   `littlecedar/hyperflare-inference@d1010f77395f66ada1de0c38daf23875c30b6568`
   (checkpoint source fix for shared filesystems and AOT selector-handle guard
-  fix). Rank 0 binds
-  only loopback (`127.0.0.1:18000`) with `--served-model-name
-  deepseek-ai/DeepSeek-V4.1-Flash-1214`; ranks 1–3 join rank 0's TCP rendezvous
-  (`FLARE_RENDEZVOUS_PORT`, default `29800`) over switched ConnectX-7 RoCEv2
-  (`--roce-switch-only`).
+  fix). The `flare-glp` plugin runs rank 0 on loopback (`127.0.0.1:18000`) with
+  `--served-model-name deepseek-ai/DeepSeek-V4.1-Flash-1214`; ranks 1–3 join
+  rank 0's TCP rendezvous (`rendezvous_port`, default `29800`) over switched
+  ConnectX-7 RoCEv2 (`--roce-switch-only`).
 - **Model-alias proxy (`flare-glp-proxy`):** Built in the same Rust 1.94.1 stage
-  (`recipes/ds4/Dockerfile.flare-dsv41-weightless`). Before binding `0.0.0.0:8000`,
-  it probes upstream `GET /v1/models` and fails closed if the loaded Flare core
-  does not declare `steering_scale` or if `--steered-alpha` exceeds the core's
-  declared range. Requests naming `deepseek-ai/DeepSeek-V4.1-Flash-1214` pass
-  through unsteered (`steering_scale = 0.0`); requests naming
+  (`recipes/ds4/Dockerfile.flare-dsv41-weightless`). The plugin starts it beside
+  rank-0 Flare on `0.0.0.0:8000`; before binding, it probes upstream
+  `GET /v1/models` and fails closed if the loaded Flare core does not declare
+  `steering_scale` or if `--steered-alpha` exceeds the core's declared range.
+  Requests naming `deepseek-ai/DeepSeek-V4.1-Flash-1214` pass through unsteered
+  (`steering_scale = 0.0`); requests naming
   `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` inject
   `"core_parameters": {"steering_scale": <alpha>}` via a top-level structural
   JSON splicer without altering strict tool-schema JSON or buffered prompt
@@ -81,24 +96,40 @@ and `build-flare-dsv41-weightless-images.sh` accept `--flare-repo URL` and
 Once the fix lands upstream, steer a build with
 `--flare-repo https://github.com/NVIDIA/hyperflare-inference --flare-ref main`.
 
-## Environment variables
+## Structured recipe defaults
+
+The `flare-glp` runtime plugin consumes these recipe `defaults:` keys (the
+weightless recipe sets them explicitly):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `package_path` | required | Absolute staged core primary file (`/cache/runtime/flare/core/model.safetensors` in the recipe) |
+| `tensor_parallel` | `1` | Total ranks; one Flare process per distinct host |
+| `port` | `8000` | External proxy listen port |
+| `host` | `0.0.0.0` | External proxy listen host |
+| `internal_host` / `internal_port` | `127.0.0.1` / `18000` | Rank-0 Flare loopback listener behind the proxy |
+| `rendezvous_port` | `29800` | Rank-0 TCP rendezvous port |
+| `offline` / `prestaged` | `false` | Pass `--offline` / `--prestaged` to every rank |
+| `roce_switch_only` | `false` | Pass `--roce-switch-only` for switched CX7 fabrics |
+| `embedding_table_storage` / `embedding_table_cache_size` | unset / unset | Engram storage and host RAM cache size |
+| `no_advertise` | `true` with GLP | Keep rank-0 Flare out of discovery behind the proxy |
+| `served_model_name` | required with GLP | Primary unsteered model name |
+| `steered_model_name` | unset | Enables the GLP proxy; steered model alias |
+| `steered_alpha` | `1.0` | Default `core_parameters.<steering_param>` injected for steered requests |
+| `steering_param` | `steering_scale` | Helios `core_parameters` key |
+| `allow_alpha_override` | `true` | Honor caller-supplied `core_parameters.<steering_param>` on steered requests |
+| `max_body_bytes` | `134217728` | Proxy request body limit |
+| `proxy_startup_timeout` | `1800s` | Maximum wait for upstream `/v1/models` steering verification |
+| `trust_store` / `publisher_keys` | unset | Flare trust files under the runtime cache (`/cache/runtime/flare/trust/`) |
+| `api_key_file` | unset (or `/cache/runtime/flare/run/api-key` when `FLARE_AUTH=1`) | Shared 0600 key for Flare and the proxy |
+
+Staging mod variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `FLARE_ROOT` | `/cache/runtime/flare` | Persistent runtime-cache root under `/cache/runtime` |
-| `FLARE_CORE_PATH` | `${FLARE_ROOT}/core/model.safetensors` | Path to the exported TP=4 GLP Flare core primary file |
-| `FLARE_WORLD_SIZE` | `4` | Total tensor-parallel ranks |
-| `FLARE_RENDEZVOUS_HOST` | `SPARKRUN_HEAD_HOST` | Rank 0 rendezvous host (override if management and rail differ) |
-| `FLARE_RENDEZVOUS_PORT` | `29800` | Rank 0 TCP rendezvous port |
-| `FLARE_PRESTAGED` | `1` | Pass `--prestaged` when each rank holds its local core closure |
-| `FLARE_ROCE_SWITCH_ONLY` | `1` | Pass `--roce-switch-only` for switched CX7 fabrics |
-| `FLARE_EMBEDDING_STORAGE` | `disk` | Engram storage backend (`disk`, `ram`, `hybrid`) |
-| `FLARE_EMBEDDING_CACHE_SIZE` | `1GiB` | Host RAM cache for disk-backed Engram rows |
-| `FLARE_INTERNAL_PORT` | `18000` | Loopback port for Helios on rank 0 |
-| `FLARE_STEER_PARAM` | `steering_scale` | Helios `core_parameters` key injected on steered requests |
-| `FLARE_ALLOW_ALPHA_OVERRIDE` | `true` | Honor caller-supplied `core_parameters.steering_scale` on steered requests |
-| `FLARE_AUTH` | `0` | `1` generates a 0600 API key shared by Helios and `flare-glp-proxy` |
-| `FLARE_EXTRA_ARGS` | empty | Additional flags appended to `flare run` on every rank |
+| `FLARE_AUTH` | `0` | `1` generates the shared 0600 API key before serve |
+| `FLARE_NODE_RANK` / `FLARE_NODE_HOST` | recipe template | Hook-only node metadata retained by the recipe |
 
 ## Qualification status
 
