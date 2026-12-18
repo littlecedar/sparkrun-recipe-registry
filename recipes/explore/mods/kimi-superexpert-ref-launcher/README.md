@@ -40,8 +40,9 @@ could add the arch (out of scope for a probe).
 
 ## What a boot would test
 
-1. the 18 shards load with the checkpoint's `*.weight.scale` keys remapped to the model's `*.scale`
-   parameters (no UNEXPECTED/MISSING scales), and the attention head geometry is overridden when
+1. the 18 shards load their non-scale weights into the model built from config and bind every raw
+   checkpoint `*.weight.scale` tensor to the model's `*.scale` parameter (no unbound scales), and
+   the attention head geometry is overridden when
    `hidden_size % num_attention_heads != 0` (56 heads × 128 = 7168, not 96 × 74) — an unverified
    instrument shim for the artifact's 7168/96 inconsistency until a boot receipt confirms it;
 2. a greedy completion returns coherent text at all — i.e. whether the "consolidated" weights are
@@ -50,7 +51,10 @@ could add the arch (out of scope for a probe).
 4. cost of the reference route (Python dequant per forward) — a correctness probe, never a
    serving benchmark.
 
-The 2026-12-18 serving repair binds the scales, fixes the q_proj head shape, and replaces the old
+The 2026-12-18 serving repair loads via `from_config` + `load_state_dict` on the raw checkpoint
+state dict (including paired `*.weight.scale` keys, since the remote model's
+`_load_from_state_dict` expects them rather than pre-remapped `*.scale` keys), binds the scales
+fail-closed from the raw tensors, fixes the q_proj head shape, and replaces the old
 `/v1/chat/completions` 400 refusal with a plain-text instrument shim (see the lane record). A boot
 is no longer accepted from watchdog health alone: it must also show a raw `/v1/completions` token
 and HTTP 200 chat JSON (basic and tool-bearing).
