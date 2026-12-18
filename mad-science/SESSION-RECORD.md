@@ -18008,6 +18008,30 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   storage status --json` reports `unpaired.bytes: 0`, `unpaired.models: 0`, `pool_status: ok`,
   `sentinel: null`, and `over_cap_finding: null`.
 
+## 2026-12-18 — StorageRefused self-repair for LingSante-3.1-air-VL 64B MXFP4
+
+- **Triage.** Delegated `failure_triage` gate `gate-a125af04cf4d` for the pre-production
+  storage-pool refusal on `inclusionAI/LingSante-3.1-air-VL-MXFP4@be6dd27338cdb9677e11418ec62b349dfb48fb2d`:
+  admission requested 69,563,042,912 bytes against 0 unpaired bytes and 0 unpaired model credits.
+  The pool was healthy and under the 19,000,000,000,000-byte target, so the fix is ledger credit
+  from measured unreferenced-asset removals, not a cap edit; `storage-budget.json` was left
+  unchanged.
+- **Recorded removal.** Removed the retired attic arm's whole cached repo
+  `Aleph-Alpha/Kolibri-1.1` (arm `kolibri-1.1-fp8-vllm`, retired in
+  `71ea01b177641c11ac1076fa516deb627c2eed71`) with `HF_HOME=/mnt/beegfs/huggingface hf cache rm
+  model/Aleph-Alpha/Kolibri-1.1 -y` on the head; the repo was absent from active recipes, README
+  tables, factory items, holds, and boot leases. Measured `df -B1 /mnt/beegfs` used delta
+  77,555,302,400 bytes (before 13,900,744,491,008; after 13,823,189,188,608). Recorded free row
+  `storage-2e7c2d8e5868` with `--models 1` and receipt
+  `retire:kolibri-1.1-fp8-vllm@71ea01b177641c11ac1076fa516deb627c2eed71`.
+- **Headroom.** `unpaired.bytes: 77,555,302,400` exceeds the 69,563,042,912-byte request by
+  7,992,259,488 bytes, and `unpaired.models: 1` satisfies the one-model requirement.
+- **Current state.** `./autofactory/bin/autofactory storage status --json` reports
+  `pool_status: ok`, `sentinel: null`, `over_cap_finding: null`, `measured_used:
+  13,823,190,237,184` against the 19,000,000,000,000-byte target and 20,000,000,000,000-byte cap.
+  Source item `item-2dc07f70b3f9` is ready for its `pre_production` admission retry, which
+  consumes the credit and closes `storage:admit:inclusionAI/LingSante-3.1-air-VL-MXFP4`.
+
 ## 2026-12-20 — StorageRefused self-repair for Muse-Glimmer-1.5-30B
 
 - **Triage.** Delegated `failure_triage` gate `gate-19fba5568baa` for source item
