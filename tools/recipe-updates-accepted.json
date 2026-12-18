@@ -87,6 +87,12 @@
       "class": "quant",
       "reason": "Declined candidate SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw-abliterated (sha a6fb48e75d402028642f17506b325bb6aa933ca1) is a weight-only custom pack (inkling-pack.json format inkling2-loop-exl3-experts-v1, required_runtime 'Inkling native ExLlamaV3, not stock Transformers'; stock Transformers and ExLlamaV3 do not load it). No sparkrun lane runtime or in-fleet image (sglang/vllm-distributed/vllm-ray/trtllm/atlas/modular-max/tokenary/llama-cpp/eugr-vllm) loads exl3/inkling2-loop-exl3-experts-v1 on GB10/sm121; public third-party GB10 engines (veloGB10, TensorFold) are not sparkrun runtimes, absent from lane images, and unproven for this pack format/support_format=source. It cannot substitute into the NVFP4 SGLang day-0 image (lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de), its base revision ed40e7da625f594fc9c4990f5f66be24873c22d7 differs from the lane pin c9d028302cd0f035fdf8e7e91f089a4ce94d2195 required for the vLLM/SGLang A/B, the ARA-abliterated layers 2-20 attention o_proj change is a behavior change (plus Thinking Machines' Model Acceptable Use Policy), and its bundled INT8 DSpark draft conflicts with the wired incoai/Inkling-2-Mini-DFlash2 drafter. The older non-abliterated SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw shares the same custom format, runtime requirement and non-lane base revision, so it is also unusable as a lane arm. Finding 0feefecc0d6c does not edit recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml.",
       "since": "2026-12-16"
+    },
+    {
+      "ref": "^SC117/Qwen3[.]8-Flash-Next-abliterated-UD-GGUF$",
+      "class": "quant",
+      "reason": "abliterated 144-tensor derivative of unsloth/Qwen3.8-Flash-Next-GGUF, not a newer quantisation of the same checkpoint; cybersec capability lane, and no matching UD-Q3_K_XL tier (only UD-IQ1_S/IQ2_XS/UD-IQ3_XXS/UD-IQ4_XS)",
+      "since": "2026-12-16"
     }
   ],
   "lint_baseline": {
