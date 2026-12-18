@@ -891,9 +891,18 @@ class IsolatedWorkspace:
             if not dirty.stdout.strip():
                 # The validated artifact is byte-identical to main (for example,
                 # a recipe an earlier run already landed): nothing to commit is
-                # success, and HEAD is the commit to build on.
+                # success, and HEAD is the commit to build on. A clean tree may
+                # still carry commits the agent made itself (a merge-fix
+                # resolution), and _sync_base may have rebased them onto a moved
+                # base; publish that head, but never an empty branch.
                 self._sync_base()
-                return self._run_git(["rev-parse", "HEAD"]).stdout.strip()
+                sha = self._run_git(["rev-parse", "HEAD"]).stdout.strip()
+                base = self._run_git(
+                    ["rev-parse", "--verify", "--quiet", self._base_ref()], check=False
+                )
+                if push and base.returncode == 0 and base.stdout.strip() != sha:
+                    self._push_branch_with_lease()
+                return sha
             raise WorkspaceError("no staged changes to commit")
         # The clone carries the repo's own hook; a message it would refuse is refused here
         # too, so a factory commit cannot land a subject a human's hook rejects.
