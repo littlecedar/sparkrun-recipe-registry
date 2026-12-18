@@ -391,6 +391,7 @@ for rank in 0 1 2 3; do
     --mount "type=bind,src=/etc/passwd,dst=/etc/passwd,readonly" \
     "${PREPARE_IMAGE}" \
     /usr/local/bin/flare inspect /core/model.safetensors \
+      --core-cache /tmp/flare-inspect-cores \
       --rank "${rank}" \
       --trust-store "/vtrust/${vtrust_base}" \
       --publisher-keys "/vpub/${vpub_base}" \

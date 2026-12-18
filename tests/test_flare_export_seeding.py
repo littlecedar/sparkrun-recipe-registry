@@ -14,7 +14,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXPORT_SCRIPT = REPO_ROOT / "recipes" / "ds4" / "export-flare-dsv41-weightless-core.sh"
+PUBLISH_SCRIPT = REPO_ROOT / "recipes" / "ds4" / "publish-flare-dsv41-weightless-hf.sh"
 SOURCE = EXPORT_SCRIPT.read_text()
+PUBLISH_SOURCE = PUBLISH_SCRIPT.read_text()
 
 
 def _function_source(name: str) -> str:
@@ -42,6 +44,9 @@ POST_EXPORT_VERIFY_SCRIPT = _remote_source(
 POST_STAGE_VERIFY_SCRIPT = _remote_source(
     "\"${DOCKER_BIN}\" \"${PREPARE_IMAGE}\" \"${sdir}\" \"${i}\" \"${WORLD}\" <<'REMOTE'\n"
 )
+_publish_start = PUBLISH_SOURCE.index('pub_real="$(cd "${PUBLISH_DIR}" && pwd)"')
+_publish_end = PUBLISH_SOURCE.index("\n#####################################################################\n# 4.", _publish_start)
+PUBLISH_VERIFY_SCRIPT = PUBLISH_SOURCE[_publish_start:_publish_end]
 
 
 class ExportSeeding(unittest.TestCase):
@@ -187,7 +192,7 @@ class ExportSeeding(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse(trust_dir.exists())
 
-    def test_verification_uses_writable_core_cache(self) -> None:
+    def _inspect_docker(self) -> tuple[Path, Path, dict[str, str]]:
         arg_log = Path(self.temp.name) / "docker-args"
         fake_docker = Path(self.temp.name) / "fake-docker"
         fake_docker.write_text(
@@ -207,6 +212,17 @@ class ExportSeeding(unittest.TestCase):
         fake_docker.chmod(0o755)
         env = os.environ.copy()
         env["DOCKER_ARG_LOG"] = str(arg_log)
+        return fake_docker, arg_log, env
+
+    def _assert_non_root_inspect_calls(self, calls: list[str]) -> None:
+        user = f"--user {os.getuid()}:{os.getgid()}"
+        for call in calls:
+            self.assertIn("--core-cache /tmp/flare-inspect-cores", call)
+            self.assertIn(user, call)
+            self.assertNotIn("--user 0:0", call)
+
+    def test_verification_uses_writable_core_cache(self) -> None:
+        fake_docker, arg_log, env = self._inspect_docker()
         for script, args in (
             (POST_EXPORT_VERIFY_SCRIPT, (str(fake_docker), "image", self.root, "/work/entry", "4")),
             (POST_STAGE_VERIFY_SCRIPT, (str(fake_docker), "image", self.root, "2", "4")),
@@ -222,9 +238,35 @@ class ExportSeeding(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr.decode())
         calls = arg_log.read_text().splitlines()
         self.assertEqual(len(calls), 5)
-        for call in calls:
-            self.assertIn("--core-cache /tmp/flare-inspect-cores", call)
-            self.assertNotIn("--user 0:0", call)
+        self._assert_non_root_inspect_calls(calls)
+
+    def test_publish_verification_uses_writable_core_cache(self) -> None:
+        fake_docker, arg_log, env = self._inspect_docker()
+        pub_dir = self.root / "published"
+        vpub_dir = self.root / "vpub"
+        vtrust_dir = self.root / "vtrust"
+        for directory in (pub_dir, vpub_dir, vtrust_dir):
+            directory.mkdir()
+        script = (
+            "set -euo pipefail\n"
+            "log() { :; }\n"
+            f"DOCKER_BIN={shlex.quote(str(fake_docker))}\n"
+            f"PUBLISH_DIR={shlex.quote(str(pub_dir))}\n"
+            f"VERIFY_PUB_JSON={shlex.quote(str(vpub_dir / 'publisher.json'))}\n"
+            f"VERIFY_TRUST_TOML={shlex.quote(str(vtrust_dir / 'trust.toml'))}\n"
+            "PREPARE_IMAGE=image\n"
+            + PUBLISH_VERIFY_SCRIPT
+        )
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        calls = arg_log.read_text().splitlines()
+        self.assertEqual(len(calls), 4)
+        self._assert_non_root_inspect_calls(calls)
 
 
 if __name__ == "__main__":
