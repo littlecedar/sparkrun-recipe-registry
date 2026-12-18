@@ -32,7 +32,7 @@ description: >-
   Greedy decoding (`temperature: 0`) is the card's default for CAD, diagrams
   and charts. The card's 0.85 `--gpu-memory-utilization` is lowered to the
   lane's ≤ 0.78 GB10 cap, and its `--max-num-seqs 1` is raised to the C10
-  floor of 10. MIT. The BF16 arm stays the quality-control control.
+  floor of 10. NOT booted. MIT. The BF16 arm stays the quality-control control.
 metadata:
   model_url: https://huggingface.co/zaltahir/Unlimited-SVG-NVFP4
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
