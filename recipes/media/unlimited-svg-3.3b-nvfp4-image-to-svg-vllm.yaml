@@ -4,8 +4,9 @@ model_revision: d9ca53bd00084217bfd6b623a5ac437f735b1e36
 # which stays as the quality-control BF16 control. The card's serve path is
 # stock vLLM with compressed-tensors NVFP4 (W4A16) auto-detected from
 # config.json (`quant_method: compressed-tensors`, `format:
-# nvfp4-pack-quantized`); it names no explicit `--quantization` or backend
-# flags, so none are added. The card's one required patch (three constants in
+# nvfp4-pack-quantized`). GB10 has no native FP4/FP8 compute, so the serve
+# line pins the Marlin MoE and linear backends and the FLASHINFER attention
+# backend. The card's one required patch (three constants in
 # vLLM's DeepSeek-OCR image processor: BASE_SIZE = 2048, IMAGE_SIZE = 2048,
 # CROP_MODE = False) is applied at launch by the same lane-local mod as the
 # BF16 arm, so no custom image is needed.
@@ -28,7 +29,7 @@ description: >-
   Greedy decoding (`temperature: 0`) is the card's default for CAD, diagrams
   and charts. The card's 0.85 `--gpu-memory-utilization` is lowered to the
   lane's ≤ 0.78 GB10 cap, and its `--max-num-seqs 1` is raised to the C10
-  floor of 10. NOT booted. MIT. The BF16 arm stays the quality-control control.
+  floor of 10. MIT. The BF16 arm stays the quality-control control.
 metadata:
   model_url: https://huggingface.co/zaltahir/Unlimited-SVG-NVFP4
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
@@ -87,6 +88,9 @@ command: >
   --max-model-len {max_model_len}
   --max-num-seqs {max_num_seqs}
   --gpu-memory-utilization {gpu_memory_utilization}
+  --moe-backend marlin
+  --linear-backend marlin
+  --attention-backend FLASHINFER
   --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8,16]}'
   --enable-force-include-usage
   --enable-prompt-tokens-details
