@@ -209,7 +209,7 @@ Generation and tooling arms, not chat: the rate column is each arm's own task ra
 | viggle-remake-h3-lora-v2v-comfyui-script      | 🎥📜1  | —                                    | 46.2GB |    — |   POST /generate |  1 | [Model][Viggle/Viggle-Remake]          |
 | unlimited-svg-3.3b-mxfp4-image-to-svg-vllm | 👀📸🐢1 | — (not booted) | 2.87GB | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/IteraCompute/Unlimited-SVG-MXFP4) |
 | unlimited-svg-3.3b-bf16-image-to-svg-vllm | 👀📸🐢1 (BF16 quality control) | 18.54 s/img → SVG (0.0539 img/s) | — | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/baidu/Unlimited-SVG) |
-| unlimited-svg-3.3b-nvfp4-image-to-svg-vllm | 👀📸🐢1 | — | 3.01GB | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/zaltahir/Unlimited-SVG-NVFP4) |
+| unlimited-svg-3.3b-nvfp4-image-to-svg-vllm | 👀📸🐢1 | — (not booted) | 3.01GB | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/zaltahir/Unlimited-SVG-NVFP4) |
 | paddleocr-vl-1.8-0.9b-bf16-ocr-vllm | 👀🤏1 | 5.29 OCR req/s (0.19 s; 1-task probe) | ~1.8GB | — | /v1/chat/completions | 1 | [Model][PaddlePaddle/PaddleOCR-VL-1.8] |
 
 * _`*` Mem% is peak reserved or engine-reported memory, not a configured util._

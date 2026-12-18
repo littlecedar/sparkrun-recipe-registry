@@ -1141,8 +1141,10 @@ vLLM 0.33.0 · **1 node (TP=1)** · **authored, NOT booted**.
 
 vLLM 0.33.0 · **1 node (TP=1)** · **booted 2026-12-08**.
 
-- **Explicit BF16 quality control sibling** beside the 4-bit MXFP4 arm
-  (`unlimited-svg-3.3b-mxfp4-image-to-svg-vllm`), per AGENTS.md §Recipes.
+- **Explicit BF16 quality control sibling** beside the lane's two 4-bit
+  image-to-SVG arms, MXFP4 (`unlimited-svg-3.3b-mxfp4-image-to-svg-vllm`)
+  and NVFP4 (`unlimited-svg-3.3b-nvfp4-image-to-svg-vllm`), per AGENTS.md
+  §Recipes.
 - **Model:** [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG)
   (pinned `b639846504cd82058351bd2db65da17c4a848b6c`), MIT, served as one
   2048 × 2048 global view with no tiling via the lane-local DeepSeek-OCR
