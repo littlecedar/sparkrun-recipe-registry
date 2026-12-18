@@ -32,6 +32,7 @@ def _remote_source(anchor: str) -> str:
 
 
 RUNNER = _function_source("run_host_script_with_stdin")
+PLAIN_RUNNER = _function_source("run_host_script")
 SEED_SCRIPT = _remote_source(
     "run_host_script_with_stdin \"${host}\" \"${wroot}\" 3<<'REMOTE'\n"
 )
@@ -47,6 +48,11 @@ POST_STAGE_VERIFY_SCRIPT = _remote_source(
 _publish_start = PUBLISH_SOURCE.index('pub_real="$(cd "${PUBLISH_DIR}" && pwd)"')
 _publish_end = PUBLISH_SOURCE.index("\n#####################################################################\n# 4.", _publish_start)
 PUBLISH_VERIFY_SCRIPT = PUBLISH_SOURCE[_publish_start:_publish_end]
+_stage_core_start = SOURCE.index('  if is_local_host "${HOSTS[0]}"; then\n    tar -C "${EXPORT_HOST_DIR}"')
+_stage_trust_start = SOURCE.index('  run_host_script_with_stdin "${peer}" "${peer_stage}" "${peer_trust}"', _stage_core_start)
+STAGING_CORE_SCRIPT = SOURCE[_stage_core_start:_stage_trust_start].rstrip() + "\n"
+_stage_trust_end = SOURCE.index("\nREMOTE", _stage_trust_start) + len("\nREMOTE")
+STAGING_TRUST_SCRIPT = SOURCE[_stage_trust_start:_stage_trust_end] + "\n"
 
 
 class ExportSeeding(unittest.TestCase):
@@ -267,6 +273,68 @@ class ExportSeeding(unittest.TestCase):
         calls = arg_log.read_text().splitlines()
         self.assertEqual(len(calls), 4)
         self._assert_non_root_inspect_calls(calls)
+
+    def test_staging_streams_archive_with_fd_separated_script(self) -> None:
+        source_dir = self.root / "exported-core"
+        source_dir.mkdir()
+        (source_dir / "payload.bin").write_bytes(b"exported payload")
+        for label, source_host, peer_host in (
+            ("local", "local-rank", "local-rank"),
+            ("ssh", "remote-source", "remote-peer"),
+        ):
+            with self.subTest(transport=label):
+                peer_stage = self.root / f"peer-{label}"
+                staging = peer_stage / ".core.staging.run1"
+                staging.mkdir(parents=True)
+                env = os.environ.copy()
+                env["SSH_COMMAND_LOG"] = str(Path(self.temp.name) / f"ssh-{label}.log")
+                shell = (
+                    "set -euo pipefail\n"
+                    'is_local_host() { [[ "$1" == "local-rank" ]]; }\n'
+                    'ssh_target() { printf \'%s\' "$1"; }\n'
+                    + (f"SSH_CMD=({shlex.quote(str(self.fake_ssh))})\n"
+                       if label == "ssh" else "SSH_CMD=(ssh)\n")
+                    + PLAIN_RUNNER + "\n" + RUNNER + "\n"
+                    + f"EXPORT_HOST_DIR={shlex.quote(str(source_dir))}\n"
+                    + f"peer={shlex.quote(peer_host)}\n"
+                    + f"peer_stage={shlex.quote(str(peer_stage))}\n"
+                    + "RUN_ID=run1\n"
+                    + f"HOSTS=({shlex.quote(source_host)})\n"
+                    + STAGING_CORE_SCRIPT
+                )
+                proc = subprocess.run(
+                    ["bash", "-s"], input=shell.encode(), capture_output=True, env=env, check=False
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+                self.assertEqual((staging / "payload.bin").read_bytes(), b"exported payload")
+
+    def test_staging_trust_runs_through_fd_separated_helper(self) -> None:
+        peer_stage = self.root / "trust-peer"
+        staging = peer_stage / ".core.staging.run1"
+        staging.mkdir(parents=True)
+        (peer_stage / "trust").mkdir()
+        (staging / "marker").write_text("core")
+        trust_dir = self.root / "peer-trust"
+        trust_dir.mkdir()
+        (trust_dir / "publisher.json").write_text("pub")
+        (trust_dir / "trust.toml").write_text("trust")
+        shell = (
+            "set -euo pipefail\n"
+            'is_local_host() { [[ "$1" == "local-rank" ]]; }\n'
+            'ssh_target() { printf \'%s\' "$1"; }\n'
+            "SSH_CMD=(ssh)\n"
+            + PLAIN_RUNNER + "\n" + RUNNER + "\n"
+            + "peer=local-rank\n"
+            + f"peer_stage={shlex.quote(str(peer_stage))}\n"
+            + f"peer_trust={shlex.quote(str(trust_dir))}\n"
+            + "RUN_ID=run1\n"
+            + STAGING_TRUST_SCRIPT
+        )
+        proc = subprocess.run(["bash", "-s"], input=shell.encode(), capture_output=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        self.assertEqual((peer_stage / "core" / "marker").read_text(), "core")
+        self.assertEqual((peer_stage / "trust" / "publisher.json").read_text(), "pub")
+        self.assertEqual((peer_stage / "trust" / "trust.toml").read_text(), "trust")
 
 
 if __name__ == "__main__":

@@ -835,20 +835,20 @@ REMOTE
   # Stream archive from rank 0 to peer without buffering full core in RAM.
   if is_local_host "${HOSTS[0]}"; then
     tar -C "${EXPORT_HOST_DIR}" -cf - . \
-      | run_host_script "${peer}" "${peer_stage}/.core.staging.${RUN_ID}" <<'REMOTE'
+      | run_host_script_with_stdin "${peer}" "${peer_stage}/.core.staging.${RUN_ID}" 3<<'REMOTE'
 set -euo pipefail
 tar -C "$1" -xf - --no-same-owner
 REMOTE
   else
     "${SSH_CMD[@]}" "$(ssh_target "${HOSTS[0]}")" \
       "tar -C $(printf '%q' "${EXPORT_HOST_DIR}") -cf - ." \
-      | run_host_script "${peer}" "${peer_stage}/.core.staging.${RUN_ID}" <<'REMOTE'
+      | run_host_script_with_stdin "${peer}" "${peer_stage}/.core.staging.${RUN_ID}" 3<<'REMOTE'
 set -euo pipefail
 tar -C "$1" -xf - --no-same-owner
 REMOTE
   fi
 
-  run_host_script "${peer}" "${peer_stage}" "${peer_trust}" "${RUN_ID}" <<'REMOTE'
+  run_host_script_with_stdin "${peer}" "${peer_stage}" "${peer_trust}" "${RUN_ID}" 3<<'REMOTE'
 set -euo pipefail
 stage="$1"; trust_src="$2"; run_id="$3"
 if [[ -e "${stage}/core" ]]; then
