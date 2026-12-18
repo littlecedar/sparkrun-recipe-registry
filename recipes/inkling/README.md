@@ -160,6 +160,29 @@ text-only, 8k validated — so it is not a fallback today.
 
 ## Declined updates
 
+### Update finding `dde2f0427fa2` — `mkurman/Inkling-2-Mini-llama-prune-38` (declined 2026-12-18)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `mkurman/Inkling-2-Mini-llama-prune-38` (observed
+HF API sha `453fce6330f9f45c6ceaa13a898e2381025a80df`, lastModified 2026-12-18T21:19:09Z, 0
+downloads). It is **not adopted** — it is an expert-pruned derivative, not a newer quantisation of
+the pinned weights:
+
+| item | evidence |
+|---|---|
+| checkpoint kind | a REAP expert-pruned derivative of `thinkingmachines/Inkling-2-Mini`: routed experts cut 128 → 80, total parameters 26.4B → 17.21B, zero-shot pruned via llama-pruning. The native NVFP4/MXFP8 tensors are sliced rather than requantised, so this is a narrower model, not a re-quantisation of the pinned weights. |
+| upstream / pin mismatch | the repo is derived from `thinkingmachines/Inkling-2-Mini`, not the lane's boot-verified pin `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`; adopting it would replace that target pin and invalidate the 2026-12-13 boot and measurement receipt `rcpt-04d307726cb6`. |
+| drafter pairing | the lane's `incoai/Inkling-2-Mini-DFlash2@4f9088ea` drafter is trained and measured against the 128-expert target; swapping in an 80-expert target would break that DFLASH pairing. |
+| evaluation | the card reports only a partial evaluation (MMLU-50 68.0% overall, 34/37 completed), not a full quality comparison against the pinned target. |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed Hugging Face snapshot sha `453fce6330f9f45c6ceaa13a898e2381025a80df` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged and still pins
+`thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. An archival tombstone at
+[`attic/inkling/zz-declined-mkurman-inkling-2-mini-llama-prune-38.yaml`](../../attic/inkling/zz-declined-mkurman-inkling-2-mini-llama-prune-38.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ### Update finding `6f54f81cd9eb` — `SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated` (declined 2026-12-16)
 
 The `D:newer-quantization` finding proposes swapping this lane's NVFP4+MXFP8 target on
