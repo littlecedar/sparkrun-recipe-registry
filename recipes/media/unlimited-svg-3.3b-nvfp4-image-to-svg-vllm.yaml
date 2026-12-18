@@ -22,8 +22,9 @@ description: >-
   quantization of baidu/Unlimited-SVG, a 3.3B-parameter MoE (about 0.5B active)
   that redraws a whole image as an editable SVG, served by vLLM 0.33.0 on ONE
   DGX Spark. Quantized FFN/routed-expert weights cut the checkpoint from
-  6.21 GiB to 2.94 GiB while the DeepEncoder (CLIP-L + SAM-ViT-B + projector),
-  all self-attention, shared experts, routers and `lm_head` stay native BF16.
+  6.21 GiB to 2.80 GiB (3.01 GB on disk) while the DeepEncoder (CLIP-L +
+  SAM-ViT-B + projector), all self-attention, shared experts, routers and
+  `lm_head` stay native BF16.
   Served as one 2048 × 2048 global view with no tiling via the lane-local mod
   that rewrites `BASE_SIZE`/`IMAGE_SIZE`/`CROP_MODE` in vLLM's DeepSeek-OCR
   image processor before the engine execs (the model card's own vLLM patch);
