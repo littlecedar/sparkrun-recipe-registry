@@ -9115,6 +9115,28 @@ class FactoryDB:
         with self.transaction() as conn:
             if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
                 raise NotFoundError(f"cannot create stage run for unknown item: {item_id!r}")
+            base_id = resolved_id
+            existing = conn.execute(
+                "SELECT item_id, finished_at FROM stage_runs WHERE id = ?",
+                (resolved_id,),
+            ).fetchone()
+            if existing is not None:
+                # A finished run's id is deterministic for replayable turns
+                # (resolver iterations, for example).  A re-dispatched turn
+                # reuses its id, so give the replay a fresh suffix instead of
+                # failing on the primary key.
+                if existing["item_id"] != item_id or not existing["finished_at"]:
+                    raise ConflictError(
+                        f"cannot create stage_run {resolved_id!r}: "
+                        "UNIQUE constraint failed: stage_runs.id"
+                    )
+                serial = 2
+                while conn.execute(
+                    "SELECT 1 FROM stage_runs WHERE id = ?",
+                    (f"{base_id}-{serial}",),
+                ).fetchone() is not None:
+                    serial += 1
+                resolved_id = f"{base_id}-{serial}"
             try:
                 conn.execute(
                     """
