@@ -45,6 +45,12 @@
       "class": "quant",
       "ref": "^doth4580/MiniCPM5-15B-A2\\.5B-VeloQ1-4\\.00bpw$",
       "reason": "False positive for the BF16 vLLM arm: VeloQ1-4.00bpw is a custom TFP5 v5 (.tffp5/quant_method asym_tfq5_chalice_v1) 4.00 bpw quant pack for the veloGB10/gb10_inference engine, not a BF16 or vLLM-loadable checkpoint; the pinned vllm/vllm-openai:nightly digest f86e0006 cannot load it, and the lane already ships NVFP4 and GGUF 4-bit siblings, so keep the BF16 openbmb/MiniCPM5-15B-A2.5B@7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6 arm unchanged",      "since": "2026-12-17"
+    },
+    {
+      "class": "quant",
+      "ref": "^BlackwellBoy/Qwen4-35B-A3B-The-Italian-Job$",
+      "reason": "Declined finding 42bae19b2ecf: pinned RadixArk/Qwen4-35B-A3B-NVFP4 sha b5e5f103d0413640b83981af5b9cb932fd0e6d53 is unchanged upstream; candidate BlackwellBoy/Qwen4-35B-A3B-The-Italian-Job sha dddca505c573639e6e0c463f314ee2d5d5fe3572 is a modified derivative, not a drop-in NVFP4 refresh: it edits 130 projections (Swift + Spellbreaker, refusal behavior may change), uses OSAQ10 experts with a custom dense QTIP sidecar, FP8 KV and the ALDRISE/vLLM single-Spark TP=1 runtime, so it cannot run on this recipe's unmodified lmsysorg/sglang:qwen4 NVFP4/MTP path and needs its own runtime image, asset acquisition and third-party license review",
+      "since": "2026-12-16"
     }
   ],
   "lint_baseline": {
