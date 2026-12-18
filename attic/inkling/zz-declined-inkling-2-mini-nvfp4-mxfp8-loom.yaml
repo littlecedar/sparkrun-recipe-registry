@@ -1,0 +1,66 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 845e2b8296e0 for
+# 1bit-MONSTER/Inkling-2-Mini-NVFP4-MXFP8-loom (HF snapshot sha
+# 7428ea156ff95288c079297929cd4c219fbf4ddc, observed 2026-12-17). See
+# recipes/inkling/README.md (Declined updates): the repo is an AMD Loom-format
+# card (library_name hrx-loom, loom-serve, strix-halo, gfx1151, files
+# weights.loom, head_weights.loom, program/*.loom), not a newer vendor
+# NVFP4+MXFP8 safetensors checkpoint for NVIDIA GB10. Its weights are not
+# loadable by the lane's pinned lmsysorg/sglang:inkling-2-mini image, it is not
+# paired with incoai/Inkling-2-Mini-DFlash2@4f9088ea, and swapping it would
+# replace the boot-verified thinkingmachines/Inkling-2-Mini pin
+# c9d028302cd0f035fdf8e7e91f089a4ce94d2195 and invalidate the 2026-12-13 boot
+# and measurement receipt (rcpt-04d307726cb6). The finding carries no resolved
+# 40-character model_revision, so none is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: 1bit-MONSTER/Inkling-2-Mini-NVFP4-MXFP8-loom
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 845e2b8296e0:
+  1bit-MONSTER/Inkling-2-Mini-NVFP4-MXFP8-loom. An AMD Loom-format card
+  (`library_name: hrx-loom`, `loom-serve`, `strix-halo`, `gfx1151`; files
+  weights.loom, head_weights.loom, program/*.loom), not a newer vendor
+  NVFP4+MXFP8 SGLang checkpoint for NVIDIA GB10. Its weights are not
+  safetensors loadable by the lane's pinned SGLang image, it is not paired with
+  incoai/Inkling-2-Mini-DFlash2, and adopting it would replace the
+  boot-verified thinkingmachines/Inkling-2-Mini pin and invalidate the
+  2026-12-13 boot and measurement receipt (rcpt-04d307726cb6). License
+  Apache-2.0 recorded. Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/1bit-MONSTER/Inkling-2-Mini-NVFP4-MXFP8-loom
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: loom
+  kv_dtype: bf16
+  tags: declined, loom, inkling, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: 1bit-MONSTER/Inkling-2-Mini-NVFP4-MXFP8-loom
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}

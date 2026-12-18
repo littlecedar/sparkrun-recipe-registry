@@ -336,6 +336,26 @@ tombstone at [`attic/inkling/zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.ya
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `845e2b8296e0` — `1bit-MONSTER/Inkling-2-Mini-NVFP4-MXFP8-loom` (declined 2026-12-17)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for
+`1bit-MONSTER/Inkling-2-Mini-NVFP4-MXFP8-loom` (observed Hugging Face snapshot sha
+`7428ea156ff95288c079297929cd4c219fbf4ddc`, observed 2026-12-17). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| runtime / format | the repo is an AMD Loom-format card (`library_name: hrx-loom`, `loom-serve`, `strix-halo`, `gfx1151`; files `weights.loom`, `head_weights.loom`, `program/*.loom`), not a newer vendor NVFP4+MXFP8 SGLang checkpoint. Its weights are not safetensors loadable by the lane's pinned `lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de` image. |
+| base revision / drafter pairing | the pack is not paired with the lane's `incoai/Inkling-2-Mini-DFlash2@4f9088ea…` DFLASH drafter; adopting it would replace the boot-verified `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195` pin and invalidate the 2026-12-13 boot and measurement receipt (`rcpt-04d307726cb6`). |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed snapshot sha `7428ea156ff95288c079297929cd4c219fbf4ddc` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged and still pins
+`thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. An archival
+tombstone at [`attic/inkling/zz-declined-inkling-2-mini-nvfp4-mxfp8-loom.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-nvfp4-mxfp8-loom.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -380,6 +400,7 @@ harnesses, prompts and sampling.
 - [`zz-declined-inkling-2-mini-gguf.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-gguf.yaml) — declined update tombstone for the third-party Q4_K_XL GGUF pack, not a runnable arm.
 - [`zz-declined-inkling-2-mini-hadrian-aether.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-hadrian-aether.yaml) — declined update tombstone for the Hadrian Aether `.aether` pack, not a runnable arm.
 - [`zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml`](../../attic/inkling/zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml) — declined update tombstone for the shardiolabs NVFP4+FP8 checkpoint, not a runnable arm.
+- [`zz-declined-inkling-2-mini-nvfp4-mxfp8-loom.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-nvfp4-mxfp8-loom.yaml) — declined update tombstone for the AMD Loom-format 1bit-MONSTER pack, not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small
