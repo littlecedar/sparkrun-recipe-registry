@@ -22,8 +22,8 @@ from autofactory.config import (
     TroubleshootingConfig,
 )
 from autofactory.db import FactoryDB
-from autofactory.executor import ExecutionResult
-from autofactory.fleet import PortConflict
+from autofactory.executor import ExecutionResult, PreflightResult
+from autofactory.fleet import PortConflict, SnapshotCheckResult
 from autofactory.leases import LeaseManager
 from autofactory.models import (
     ConflictError,
@@ -673,6 +673,180 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertIn("artifacts", updated.spec["support"])
         self.assertIn("verification_boot", updated.spec["support"])
         self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
+
+    def test_updates_decline_authoring_leaves_the_recipe_unchanged(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(
+            "model: LiquidAI/LFM3-1.7B-GGUF:Q4_K_M\n"
+            "model_revision: cd0c74c575b5c416f3011b5b4c298077f26ca8c2\n",
+            encoding="utf-8",
+        )
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add recipe")
+        _git(src, "push", "origin", "main")
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.AUTHORING,
+            recipe_path="recipes/explore/example.yaml",
+            model_repo="openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
+            spec={
+                "source": "updates",
+                "updates": {
+                    "evidence": [
+                        {
+                            "pinned": "LiquidAI/LFM3-1.7B-GGUF",
+                            "observed": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
+                        }
+                    ]
+                },
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/explore/example.yaml",
+                        "node_cost": 1,
+                    },
+                    "verification_boot_progress": {"leg_receipts": {"default": "rcpt-old"}},
+                },
+            },
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["tools/recipe-updates-accepted.json"],
+                "summary": "record the declined quant finding",
+                "request_boot": False,
+                "reason": "accepted suppression; the recipe stays pinned",
+            },
+            write_recipe=(
+                "tools/recipe-updates-accepted.json",
+                '{"accepted": [], "lint_baseline": {}}\n',
+            ),
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        support = updated.spec["support"]
+        self.assertEqual(
+            support["artifacts"]["changed_files"],
+            ["tools/recipe-updates-accepted.json"],
+        )
+        self.assertNotIn("verification_boot", support)
+        self.assertNotIn("verification_boot_progress", support)
+        self.assertIn(
+            "model: LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
+            _git(bare, "show", f"autofactory/{item.id}:recipes/explore/example.yaml"),
+        )
+
+    def test_updates_authoring_may_restore_the_pinned_base_recipe(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(
+            "model: LiquidAI/LFM3-1.7B-GGUF:Q4_K_M\n"
+            "model_revision: cd0c74c575b5c416f3011b5b4c298077f26ca8c2\n",
+            encoding="utf-8",
+        )
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add recipe")
+        _git(src, "push", "origin", "main")
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.AUTHORING,
+            recipe_path="recipes/explore/example.yaml",
+            model_repo="openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
+            spec={
+                "source": "updates",
+                "updates": {
+                    "evidence": [
+                        {
+                            "pinned": "LiquidAI/LFM3-1.7B-GGUF",
+                            "observed": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
+                        }
+                    ]
+                },
+            },
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["recipes/explore/example.yaml"],
+                "summary": "restore the pinned base recipe",
+                "request_boot": False,
+                "reason": "the finding is declined",
+            },
+            write_recipe=(
+                "recipes/explore/example.yaml",
+                "model: LiquidAI/LFM3-1.7B-GGUF:Q4_K_M\n"
+                "model_revision: cd0c74c575b5c416f3011b5b4c298077f26ca8c2\n"
+                "# restored base pin\n",
+            ),
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertTrue(self.db.get_item(item.id).spec["support"]["last_validation"]["ok"])
+
+    def test_updates_authoring_still_rejects_an_unrelated_model(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(
+            "model: LiquidAI/LFM3-1.7B-GGUF:Q4_K_M\n"
+            "model_revision: cd0c74c575b5c416f3011b5b4c298077f26ca8c2\n",
+            encoding="utf-8",
+        )
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add recipe")
+        _git(src, "push", "origin", "main")
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.AUTHORING,
+            recipe_path="recipes/explore/example.yaml",
+            model_repo="openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
+            spec={
+                "source": "updates",
+                "updates": {
+                    "evidence": [
+                        {
+                            "pinned": "LiquidAI/LFM3-1.7B-GGUF",
+                            "observed": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
+                        }
+                    ]
+                },
+            },
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["recipes/explore/example.yaml"],
+                "summary": "write an unrelated model",
+                "request_boot": False,
+                "reason": "wrong model",
+            },
+            write_recipe=(
+                "recipes/explore/example.yaml",
+                "model: org/unrelated\n",
+            ),
+        )
+        runs = self.db.list_stage_runs(item_id=item.id)
+        self.assertTrue(
+            any("model-mismatch" in json.dumps(run.output) for run in runs),
+            [run.output for run in runs],
+        )
+        self.assertNotEqual(self.db.get_item(item.id).stage, Stage.VERIFYING)
 
     def test_authoring_with_no_repository_change_records_a_receipt_not_a_branch(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)
@@ -3028,6 +3202,67 @@ class SupportPipelineTests(unittest.TestCase):
         )
         self.db.sync_nodes_from_fleet(make_test_fleet_config())
         return cfg, item
+
+    def test_verifying_boot_missing_checkpoint_returns_to_authoring(self) -> None:
+        cfg, item = self._boot_fixture(node_cost=1)
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+
+        test_db = self.db
+
+        class _MissingCheckpointExecutor:
+            def execute(self, req):
+                # A pair boot persists leg-1 progress before leg 2 runs, bumping
+                # the item version after the dispatch snapshot was read.
+                fresh = test_db.get_item(item.id)
+                test_db.update_item(
+                    fresh.id,
+                    expected_version=fresh.version,
+                    spec=fresh.spec,
+                    actor="test",
+                )
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="preflight_failed",
+                    detail=(
+                        "BeeGFS snapshot preflight failed: node-31 missing "
+                        "(snapshot directory absent)"
+                    ),
+                    preflight=PreflightResult(
+                        ok=False,
+                        status="cache_unhealthy",
+                        detail="BeeGFS snapshot preflight failed",
+                        snapshots=(
+                            SnapshotCheckResult(
+                                node_id="node-31",
+                                host="198.51.100.31",
+                                snapshot_path="/mnt/beegfs/model",
+                                status="missing",
+                                detail="snapshot directory absent",
+                            ),
+                        ),
+                    ),
+                    teardown_clean=True,
+                    oom_verdict="unknown",
+                )
+
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "unused"},
+            lease_manager=lease_manager,
+            executor=_MissingCheckpointExecutor(),
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.AUTHORING, ItemStatus.QUEUED))
+        self.assertEqual(updated.retry_count, 0)
+        self.assertNotIn("verification_boot", updated.spec["support"])
+        self.assertNotIn("verification_boot_progress", updated.spec["support"])
+        lease_manager.release.assert_called_once_with(
+            lease.id, actor="support", reason="support verification finished (preflight_failed)"
+        )
 
     def test_verifying_boot_reserves_free_nodes_without_an_approval(self) -> None:
         cfg, item = self._boot_fixture(node_cost=4)
