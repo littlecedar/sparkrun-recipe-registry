@@ -16,6 +16,7 @@ import unittest
 from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage
+from autofactory.pipeline import merge as merge_mod
 from autofactory.pipeline.merge import (
     MergeError,
     linked_pr_number,
@@ -392,8 +393,17 @@ class RetryTests(unittest.TestCase):
         )
         return job_id
 
-    def _repair_done(self, pr: int, branch: str) -> str:
+    def _repair_done(
+        self, pr: int, branch: str, *, validated_head: str = ""
+    ) -> str:
         item = _repair(self.db, pr, branch)
+        if validated_head:
+            spec = dict(item.spec)
+            spec["support"] = {
+                "artifacts": {"commit_sha": validated_head},
+                "last_validation": {"ok": True},
+            }
+            item = self.db.update_item(item.id, actor="test", spec=spec)
         self.db.transition_item(
             item.id,
             to_stage=Stage.DONE,
@@ -529,6 +539,158 @@ class RetryTests(unittest.TestCase):
         report = auto_retry_blocked_merges(self.db, views=[_view(23, "autofactory/owner-23")])
         self.assertEqual([row["reason"] for row in report["skipped"]], ["owning_item_active"])
         self.assertEqual(self._job(23).status, ItemStatus.BLOCKED)
+
+    def test_repair_head_unblocks_owner_waiting_on_an_unrelated_gate(self) -> None:
+        owner = _owner(
+            self.db,
+            31,
+            stage="verifying",
+            status="blocked",
+            spec={
+                "support": {
+                    "artifacts": {"commit_sha": "a" * 40},
+                    "last_validation": {"ok": True},
+                }
+            },
+        )
+        self._block_job(31, reason="local gate is red: push-gate failed")
+        self._repair_done(31, owner.pr_branch, validated_head="b" * 40)
+        report = auto_retry_blocked_merges(
+            self.db, views=[_view(31, owner.pr_branch)]
+        )
+        self.assertEqual([row["pr_number"] for row in report["retried"]], [31])
+        self.assertEqual(self._job(31).status, ItemStatus.QUEUED)
+
+    def test_unvalidated_later_head_move_does_not_unblock_owner(self) -> None:
+        owner = _owner(
+            self.db,
+            30,
+            stage="verifying",
+            status="blocked",
+            spec={"support": {"artifacts": {"commit_sha": "a" * 40}}},
+        )
+        self._block_job(30, reason="local gate is red: push-gate failed")
+        self._repair_done(30, owner.pr_branch, validated_head="b" * 40)
+        report = auto_retry_blocked_merges(
+            self.db,
+            views=[_view(30, owner.pr_branch, headRefOid="c" * 40)],
+        )
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["owning_item_active"]
+        )
+        self.assertEqual(self._job(30).status, ItemStatus.BLOCKED)
+
+    def test_batch_repair_head_unblocks_non_host_owner(self) -> None:
+        owner = _owner(
+            self.db,
+            32,
+            stage="verifying",
+            status="blocked",
+            spec={"support": {"artifacts": {"commit_sha": "a" * 40}}},
+        )
+        self._block_job(32, reason="local gate is red: push-gate failed")
+        repair = self.db.create_item(
+            kind="maintenance",
+            title="Repair 2 PRs",
+            item_id="item-merge-fix-pr-32",
+            track="support",
+            stage="verifying",
+            status="running",
+            pr_branch="autofactory/other-owner",
+            pr_url="https://github.com/example/repo/pull/30",
+            spec={
+                "merge_fix": {
+                    "pr_number": 30,
+                    "head_branch": "autofactory/other-owner",
+                    "head_sha": "a" * 40,
+                },
+                "merge_fix_batch": {
+                    "class": "stated_counts",
+                    "members": [
+                        {
+                            "pr_number": 30,
+                            "head_branch": "autofactory/other-owner",
+                            "head_sha": "a" * 40,
+                        },
+                        {
+                            "pr_number": 32,
+                            "head_branch": owner.pr_branch,
+                            "head_sha": "a" * 40,
+                            "outcome": "fixed",
+                            "commit_sha": "b" * 40,
+                        },
+                    ],
+                },
+            },
+            actor="test",
+        )
+        self.db.transition_item(
+            repair.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        report = auto_retry_blocked_merges(
+            self.db, views=[_view(32, owner.pr_branch)]
+        )
+        self.assertEqual([row["pr_number"] for row in report["retried"]], [32])
+        self.assertEqual(self._job(32).status, ItemStatus.QUEUED)
+
+    def test_rearm_clears_stale_conflict_verdict(self) -> None:
+        owner = _owner(self.db, 33)
+        job_id = self._block_job(33, reason="conflict")
+        job = self.db.get_item(job_id)
+        spec = dict(job.spec)
+        spec["merge"] = {
+            **spec["merge"],
+            "conflict_verdict": True,
+            "conflict_signature": "f" * 40,
+            "previous_conflict_signature": "f" * 40,
+        }
+        self.db.update_item(job_id, actor="test", spec=spec)
+        state = self.db.request_pr_merge(
+            33,
+            requester="operator",
+            source_item_id=owner.id,
+            pr_url="https://github.com/example/repo/pull/33",
+        )
+        self.assertTrue(state["ok"])
+        merge = self._job(33).spec["merge"]
+        self.assertFalse(merge.get("conflict_verdict"))
+        self.assertEqual(merge.get("conflict_signature"), "f" * 40)
+        self.assertEqual(merge.get("previous_conflict_signature"), "f" * 40)
+
+    def test_direct_requeue_block_clears_stale_conflict_verdict(self) -> None:
+        _owner(self.db, 34)
+        job_id = self._block_job(34, reason="conflict")
+        job = self.db.get_item(job_id)
+        spec = dict(job.spec)
+        spec["merge"] = {**spec["merge"], "conflict_verdict": True}
+        self.db.update_item(job_id, actor="test", spec=spec)
+        self.db.transition_item(
+            job_id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.BLOCKED,
+            actor="test",
+            reason="requeue a parked merge job",
+        )
+        job = self.db.transition_item(
+            job_id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+            reason="run the requeued merge job",
+        )
+        merge_mod._block(
+            self.db,
+            job,
+            dict(job.spec["merge"]),
+            "local gate is red: push-gate failed",
+            actor="test",
+            step="local_gate",
+        )
+        self.assertFalse(self._job(34).spec["merge"].get("conflict_verdict"))
 
     def test_dirty_pr_is_not_retried(self) -> None:
         owner = _owner(self.db, 24)

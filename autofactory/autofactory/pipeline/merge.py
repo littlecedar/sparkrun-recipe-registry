@@ -2484,6 +2484,7 @@ def _block(
     merge = {
         **merge,
         "state": "blocked",
+        "conflict_verdict": False,
         "blocked_reason": reason[:1000],
         "fix_item_id": fix_item_id,
         "base_sha": base_sha or str(merge.get("base_sha") or ""),
