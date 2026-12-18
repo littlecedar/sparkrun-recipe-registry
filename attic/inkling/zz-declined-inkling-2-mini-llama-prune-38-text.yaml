@@ -1,0 +1,71 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 543194136efa for
+# mkurman/Inkling-2-Mini-llama-prune-38-text (HF snapshot sha
+# 0edbb7fc2f107ecfc5125e2649f7464b67b0de62, observed 2026-12-18). See
+# recipes/inkling/README.md (Declined updates): the repo is not a newer
+# quantisation of thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195
+# but a structurally different derived checkpoint — 80/128 experts REAP-pruned
+# (16.89B, pruned/expert-pruning/reap tags), text-only with the vision tower
+# stripped (model.visual.* removed), served via vLLM >= 0.35.0 and
+# transformers >= 5.23.0, still NVFP4/MXFP8. It breaks the lane's arm
+# invariants: the SGLang command passes --enable-multimodal, the 2026-12-13
+# receipt (rcpt-04d307726cb6) and incoai/Inkling-2-Mini-DFlash2@4f9088ea
+# drafter pairing are for the 26.4B full model, and swapping it would replace
+# the boot-verified thinkingmachines/Inkling-2-Mini pin. The finding carries
+# no resolved 40-character model_revision, so none is pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: mkurman/Inkling-2-Mini-llama-prune-38-text
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 543194136efa:
+  mkurman/Inkling-2-Mini-llama-prune-38-text. A structurally different derived
+  checkpoint, not a newer quantisation of the lane's pinned
+  thinkingmachines/Inkling-2-Mini: 80/128 experts REAP-pruned (16.89B,
+  pruned/expert-pruning/reap tags), text-only with the vision tower stripped
+  (model.visual.* removed), served via vLLM >= 0.35.0 and transformers >=
+  5.23.0, still NVFP4/MXFP8. It breaks the lane's arm invariants: the command
+  passes --enable-multimodal, the 2026-12-13 boot and measurement receipt
+  (rcpt-04d307726cb6) and incoai/Inkling-2-Mini-DFlash2 drafter pairing are
+  for the 26.4B full model, and adopting it would replace the boot-verified
+  thinkingmachines/Inkling-2-Mini pin
+  c9d028302cd0f035fdf8e7e91f089a4ce94d2195. Observed HF snapshot sha
+  0edbb7fc2f107ecfc5125e2649f7464b67b0de62. License Apache-2.0 recorded. Not
+  adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/mkurman/Inkling-2-Mini-llama-prune-38-text
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "16.89B pruned (80/128 experts)"
+  model_dtype: nvfp4+mxfp8
+  kv_dtype: bf16
+  tags: declined, nvfp4, mxfp8, inkling, reap, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: mkurman/Inkling-2-Mini-llama-prune-38-text
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}
