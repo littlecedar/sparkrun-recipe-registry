@@ -1040,9 +1040,9 @@ pool snapshot itself through the mod's real-file copy).
 
 - **Model:** the NVFP4 (`compressed-tensors` W4A16) quantization of `baidu/Unlimited-SVG` at
   upstream commit `b6398465…` (card `license: mit`, `base_model_relation: quantized`). Quantized
-  FFN and routed-expert matrices cut the checkpoint from 6.21 GiB to 2.94 GiB, while the
-  DeepEncoder (CLIP-L + SAM-ViT-B + projector), self-attention, shared experts, routers and
-  `lm_head` stay native BF16. The measured BF16 arm
+  FFN and routed-expert matrices cut the checkpoint from 6.21 GiB to 2.80 GiB (3.01 GB on disk),
+  while the DeepEncoder (CLIP-L + SAM-ViT-B + projector), self-attention, shared experts, routers
+  and `lm_head` stay native BF16. The measured BF16 arm
   (`unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml`) stays the quality-control control.
 - **Engine — the card's serve line, lane-capped.** The model card's serve configuration is:
   `VLLM_USE_V2_MODEL_RUNNER=0 TRITON_ALLOW_NON_CONSTEXPR_GLOBALS=1 vllm serve ... --trust-remote-code
@@ -1050,10 +1050,12 @@ pool snapshot itself through the mod's real-file copy).
   --max-model-len 32768 --max-num-seqs 1 --gpu-memory-utilization 0.85`, plus the upstream
   2048×2048 processor settings (`BASE_SIZE = 2048`, `IMAGE_SIZE = 2048`, `CROP_MODE = False` in
   `vllm/transformers_utils/processors/deepseek_ocr.py`). It names no explicit `--quantization`
-  flags — vLLM auto-detects `compressed-tensors` / `nvfp4-pack-quantized` from `config.json` — so
-  the recipe keeps the pinned vLLM 0.33.0 arm64 digest, reuses the
-  `unlimited-svg-deepseek-ocr-patch` mod, lowers `--gpu-memory-utilization` to the lane's 0.75
-  (≤ 0.78 GB10 cap), and raises `--max-num-seqs` to the C10 floor of 10.
+  flags — vLLM auto-detects `compressed-tensors` / `nvfp4-pack-quantized` from `config.json`. Since
+  GB10 has no native FP4/FP8 compute, the recipe pins `--moe-backend marlin --linear-backend marlin
+  --attention-backend FLASHINFER` to the software fallback path. It keeps the pinned vLLM 0.33.0
+  arm64 digest, reuses the `unlimited-svg-deepseek-ocr-patch` mod, lowers
+  `--gpu-memory-utilization` to the lane's 0.75 (≤ 0.78 GB10 cap), and raises `--max-num-seqs` to
+  the C10 floor of 10.
 - **Not measured:** every cell — no boot, no task rate, no SVG artifact. The BF16 receipt
   (`18.54 s/img`, 0.0539 img/s) belongs to the control arm, not this one.
 

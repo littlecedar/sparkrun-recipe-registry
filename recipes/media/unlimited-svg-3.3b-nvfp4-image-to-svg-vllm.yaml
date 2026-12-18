@@ -1,6 +1,7 @@
 model: zaltahir/Unlimited-SVG-NVFP4
 # MIT license (verified on the quant card); revision pinned to the 40-char
-# HF commit from the 2026-12-09 card snapshot.
+# HF commit from the 2026-12-09 card snapshot. The pinned revision's
+# checkpoint is 3,011,050,256 bytes on disk.
 model_revision: d9ca53bd00084217bfd6b623a5ac437f735b1e36
 # The NVFP4 sibling of `unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml`,
 # which stays as the quality-control BF16 control. The card's serve path is
