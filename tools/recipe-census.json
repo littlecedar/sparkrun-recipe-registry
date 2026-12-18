@@ -18,7 +18,7 @@
     "shipped": 11
    },
    "explore": {
-    "attic": 37,
+    "attic": 38,
     "shipped": 24
    },
    "glm": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 156,
+   "attic": 157,
    "shipped": 121
   }
  },
  "counts": {
   "families": 130,
-  "recipes": 277
+  "recipes": 278
  },
  "families": [
   {
@@ -381,9 +381,10 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "flung",
    "quants": [
+    "gptq",
     "mxfp4"
    ],
    "runtimes": [
@@ -392,6 +393,7 @@
    "shipped": 1,
    "shipped_path": "recipes/explore/flung-8b-bf16-language-flow-transformers.yaml",
    "sizes": [
+    "8B",
     "9.03B"
    ]
   },
@@ -6910,6 +6912,34 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-transformers:5.13.0-flung8b@sha256:db83bc7da1c2f2fe4da6cfe21f0231905f5eb6a7c9ca14b6021f8ed1dc3dc6fa",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "flung",
+   "kv_dtype": "",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "ElectricGoal/flung-8b-engine",
+   "model_dtype": "gptq",
+   "model_params": "8B",
+   "model_revision": "",
+   "path": "attic/explore/zz-declined-flung-8b-engine.yaml",
+   "quant": "gptq",
+   "runtime": "vllm",
+   "served": "ElectricGoal/flung-8b-engine",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gptq",
+    "flung",
+    "explore",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:nightly-dev-cu13-20261110-4a5c6b8f@sha256:59197db6ceaca76a7dba64fe10e45a067952ff97f63434c38df3ac149e50c193",
    "draft_model": "",
    "eval_only": false,
@@ -9374,6 +9404,6 @@
    ]
   }
  ],
- "source_commit": "7a01f10f0d0d56d9390f81fd4beab0d65407475c",
+ "source_commit": "76a35ec98cfd538bd2d43290a8b31518f847b9fd",
  "version": 1
 }

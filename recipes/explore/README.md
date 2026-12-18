@@ -1968,3 +1968,18 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 **MiniCPM5-15B-A2.5B VeloQ1-4.00bpw quant update suppressed (2026-12-17).** The D:newer-quantisation finding for `doth4580/MiniCPM5-15B-A2.5B-VeloQ1-4.00bpw` @ `ef87f3b47a6fa6835592ed25b2686494a433db9a` is a false positive for the BF16 vLLM arm: the repo is a 4.00 bpw custom Trellis/TFP5 v5 quant pack (9.04 GiB; `library_name: custom`, `quantization_config: {quant_method: asym_tfq5_chalice_v1, format: tfp5-v5}`, 27 per-layer `.tffp5` MoE files plus a `pw_v5_tables.bin`; Apache-2.0 and ungated) served by the custom `veloGB10`/`gb10_inference` engine with `--minicpm5-dense-dtype bf12`. It is neither BF16 nor loadable by the pinned `vllm/vllm-openai:nightly` digest `sha256:f86e0006…`, and replacing the BF16 quality-control arm with a lossy 4-bit pack would defeat that arm's purpose (the lane already has the NVFP4 and GGUF 4-bit siblings), so the BF16 `openbmb/MiniCPM5-15B-A2.5B` arm is unchanged; suppression recorded in `tools/recipe-updates-accepted.json` (`class: quant`).
 
 **MiniCPM5-15B-A2.5B NVFP4-experts quant update suppressed (2026-12-17).** The D:newer-quantisation finding for `ThinkOff/MiniCPM5-15B-A2.5B-NVFP4-experts` @ `957bde59a6bcebacba1c597597d8c6dffd5dc9d1` is a false positive for the BF16 vLLM quality-control arm and the existing NVFP4 sibling: the repo is an experts-only partial conversion (layers 1-27 experts in ModelOpt NVFP4, all dense weights left in BF16, 10.5 GB) built for the TensorFold engine in LocalFrontier on phones, and its card explicitly states the files have not been tried in Transformers, vLLM or SGLang. It cannot load or replace the BF16 `openbmb/MiniCPM5-15B-A2.5B` arm (`recipes/explore/minicpm5-15b-a2.5b-bf16-longctx-tools-vllm.yaml`, revision `7fb38b9e…`, unchanged), and the lane already ships a compressed-tensors NVFP4 sibling at `recipes/explore/minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm.yaml` (`Xylolabs/MiniCPM5-15B-A2.5B-NVFP4`). Suppression recorded in `tools/recipe-updates-accepted.json` (`class: quant`).
+
+## Declined updates
+
+### Update finding `03395385193e` — `ElectricGoal/flung-8b-engine` (declined 2026-12-16)
+
+The `D:newer-quantisation` finding proposes swapping the FLUNG 8B arm for
+`ElectricGoal/flung-8b-engine`. It is **not adopted**: the repo carries only custom FLUNGENG engine
+binaries (`flung8b_gptq.eng`, `flung8b_w8.eng`), `gptq/*.safetensors` shards and tokenizer files,
+with no `config.json`, `modeling_flung.py` or `FlungModel` auto_map, so the transformers reference
+launcher cannot load it and it is not a newer quantization of the pinned arm. The base license
+matches CC-BY-NC-4.0. `recipes/explore/flung-8b-bf16-language-flow-transformers.yaml` is unchanged.
+An archival tombstone at
+[`attic/explore/zz-declined-flung-8b-engine.yaml`](../../attic/explore/zz-declined-flung-8b-engine.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.

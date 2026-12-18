@@ -162,3 +162,4 @@ gate.
 - `recipes/explore/ling-3.2-air-tp4-sglang.yaml`: Loses the lane's node-count-first tie-break: absolute 56.7 C1 / 195.2 C10 is only 14.2 / 48.8 t/s per node, below the one-node arms, and its quality battery is incomplete (house 2/4; needle only to 8k; 262k configured but not depth-tested). One-node Kolibri-1-apex-24bpw already covers 262k with 37/37 house and 3/3 needle at 262k.
 
 - `recipes/explore/zz-ripple-65b-preview-bf16-tp2-vllm.yaml`: Retired to `attic/explore/` 2026-12-16 under the pool-cap conservation pass; the unquantized Ripple-65B BF16 TP=2 quality-control cell. Receipt `head:~/benchmarks/h2h-20261107/zz-ripple-65b-preview-bf16-tp2-vllm/`.
+- `attic/explore/zz-declined-flung-8b-engine.yaml` — archival tombstone for update finding `03395385193e` (`ElectricGoal/flung-8b-engine`), declined 2026-12-16; not a runnable arm.
