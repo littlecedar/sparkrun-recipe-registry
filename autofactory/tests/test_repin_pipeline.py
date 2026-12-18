@@ -5,6 +5,7 @@ same-window ABBA pair turns a re-pin item into a ship card the class can approve
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -178,6 +179,7 @@ class CardCreationTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.db.close()
+        shutil.rmtree(self.repo, ignore_errors=True)
 
     def _finding(self, proposed: dict, *, check_class: str = "A:container-newer-release") -> dict:
         return {

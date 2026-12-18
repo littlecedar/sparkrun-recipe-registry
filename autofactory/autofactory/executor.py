@@ -68,6 +68,7 @@ from .watchdog import (
     BootWatchdog,
     HttpRequester,
     RankTarget,
+    WatchdogArmError,
     WatchdogResult,
     decide_verdict,
     default_http_call,
@@ -1693,27 +1694,35 @@ class ArmExecutor:
                 sleep_fn=self._sleep,
                 sparkrun_bin=self._sparkrun_bin,
             )
-            watchdog_res = watchdog.wait_until_ready(
-                endpoint=endpoint,
-                task_id=task_id,
-                rank0_node=rank0,
-                rank0_container=rank0_container,
-                peer_ranks=peer_ranks,
-                log_dir=request.local_receipt_dir,
-                interval_s=request.watchdog_interval_s,
-                dead_grace_s=request.dead_grace_s,
-                stall_s=request.stall_s,
-                ready_timeout_s=request.ready_timeout_s,
-                require_inference=request.require_inference,
-                api_key_file=request.api_key_file,
-                launcher_check=lambda: self._poll_launcher(bundle.remote_stage_dir),
-                earlyoom_since_epoch=launch_started_wall,
-                fatal_supplier=(
-                    (lambda: streamer.fatal_line or None) if streamer is not None else None
-                ),
-                wake=streamer.fatal if streamer is not None else None,
-                dead_confirm_s=2.0,
-            )
+            try:
+                watchdog_res = watchdog.wait_until_ready(
+                    endpoint=endpoint,
+                    task_id=task_id,
+                    rank0_node=rank0,
+                    rank0_container=rank0_container,
+                    peer_ranks=peer_ranks,
+                    log_dir=request.local_receipt_dir,
+                    interval_s=request.watchdog_interval_s,
+                    dead_grace_s=request.dead_grace_s,
+                    stall_s=request.stall_s,
+                    ready_timeout_s=request.ready_timeout_s,
+                    require_inference=request.require_inference,
+                    api_key_file=request.api_key_file,
+                    launcher_check=lambda: self._poll_launcher(bundle.remote_stage_dir),
+                    earlyoom_since_epoch=launch_started_wall,
+                    fatal_supplier=(
+                        (lambda: streamer.fatal_line or None) if streamer is not None else None
+                    ),
+                    wake=streamer.fatal if streamer is not None else None,
+                    dead_confirm_s=2.0,
+                )
+            except WatchdogArmError as exc:
+                # A container that exits between appearing and arming is a boot
+                # failure, not an unexpected executor exception: keep the launch
+                # tail so the serve/model error is visible to triage.
+                status = "boot_failed"
+                detail = f"watchdog arm refused: {exc}"
+                raise _AbortExecution() from exc
             harvested_files.extend(watchdog_res.harvested_logs)
 
             if watchdog_res.verdict != "healthy":
