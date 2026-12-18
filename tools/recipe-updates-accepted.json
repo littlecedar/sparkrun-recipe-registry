@@ -2,6 +2,12 @@
   "accepted": [
     {
       "class": "quant",
+      "ref": "^IteraCompute/flung-8b-NVFP4$",
+      "reason": "Declined as superseded: current main pins the same FLUNG 8B arm to IteraCompute/flung-8b-MXFP4@62d98b133b7cc47304e36813eaa4270be5c0548d (3934f98d / 3442ba7c, PR #659); the NVFP4 checkpoint was never materialized or booted and PR #533 is closed unmerged",
+      "since": "2026-12-18"
+    },
+    {
+      "class": "quant",
       "ref": "^openmodelkit/LFM3-1\\.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK$",
       "reason": "Experimental 0xSero Omarchy LoRA kit over the same LiquidAI/LFM3-1.7B-GGUF Q4_K_M revision cd0c74c5; not a newer quantisation, and the recipe is the fixed LiquidAI base-model fleet image smoke vehicle rather than an arm",
       "since": "2026-12-16"
