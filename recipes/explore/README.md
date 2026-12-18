@@ -1156,52 +1156,48 @@ claim-by-claim probe in
   (`kimi-k3.1-pro`), so the license claim is defective. Quality claims (94.8 % retention, the
   benchmark table) have no harness, fixtures or receipt in the repo.
 
-**Two argument-error attempts, then three healthy boots that could not be measured.** Both early
-launches failed in the 2026-11-08 `campaign-queue` window, and the retained attempt's log names the
-cause: `serve.py: error: unrecognized arguments: --served-model-name
+**Flag defect, then serving repair (2026-11-08 → 2026-12-18).** Both early launches failed in the
+2026-11-08 `campaign-queue` window, and the retained attempt's log names the cause:
+`serve.py: error: unrecognized arguments: --served-model-name
 shashanth-27xA9/Kimi-K3.1-Pro-SuperExpert-12GB`. sparkrun's vllm runtime appends that flag to any
 vllm command it renders, and the launcher's argparse did not accept it. `serve.py` now parses it and
-reports it from `/v1/models` (then `SERVED_MODEL_NAME`, then the default). The fix is **retested**:
-receipts `…prev-074303`, `…prev-075452` and the live directory each reached watchdog
-`verdict=healthy` with `/v1/models` 200 (TTR 117.0 / 118.4 / 118.4 s) — and each was then torn down
-**without a measurement**, for the structural reason below.
+reports it from `/v1/models` (then `SERVED_MODEL_NAME`, then the default). Receipts
+`…prev-074303`, `…prev-075452` and the live directory each reached watchdog `verdict=healthy` with
+`/v1/models` 200 (TTR 117.0 / 118.4 / 118.4 s), but those boots could not be scored: the launcher
+refused `/v1/chat/completions` with 400 and its LOAD REPORT showed the packed scales unbound.
 
-**Acceptance contract: this arm cannot carry a marker, by construction.** Recorded 2026-11-08 so the
-next reader does not read the absence as a model defect:
-- **What runs after a healthy serve.** `run-arm.sh` runs llama-benchy against
-  `benchmarking/concurrency-ladder.yaml` and tool-eval-bench against
-  `benchmarking/standard-suite.yaml`, then stops the serve. On these boots the ladder read
-  `[1/4] running d=0 c=1 → [1/4] FAILED (2.5–2.7 s)` and the suite `[1/1] FAILED (1.0 s)`, with the
-  serve log showing `POST /v1/chat/completions … 400` — the launcher's designed refusal. No
-  `ladder.json` and no `house.yaml` are written, so `evidence.done()` reports
-  `no marker and no machine-readable artefact`.
-- **Why no cell is possible.** llama-benchy 0.4.0 speaks `/chat/completions` only
-  (`client.py:177,202,240,267,310`; `--extra-body` merges into chat requests), tool-eval-bench's
-  standard suite is a chat/tool instrument, and every chat cell in `h2h-client` routes to
-  `quality-battery.py`/`needle-haystack.py`/`bfcl-eval.py`, all chat-only. This serve answers chat
-  with 400 **on purpose** (the checkpoint ships no template and the launcher will not fabricate
-  one), so no shipped instrument can measure it. `llama-benchy` also probes `/metrics`, `/version`
-  and `/props` (404 here); none of those is required for the ladder, the chat 400 is what fails it.
-- **The recipe's `command:` shape does not bypass the ladder.** `run-arm.sh` launches through
-  sparkrun and then runs both legs against the live serve; they fail on the endpoint's own 400, not
-  on being skipped. The proof is the two failed leg logs beside a `serve-*.log` carrying the 400s.
-- **`ARM_EXTRA_CLIENT` is supported, was proven here, and is deliberately absent from the row.**
-  The hook runs after the cells and before the unconditional stop (the live attempt's
-  `extra-client.log` shows it ran with `image=sha256:4ceb…`). It wrote `client/client.json` (cell
-  `house4096`, `image_id`, `rc=2`) and `client/house.json` — and that house cell is **0/37 with 37
-  HTTP 400 transport errors**: a chat cell against a completions-only serve is an instrument-gap
-  artifact, never a quality score. Leaving the hook set would only manufacture that log on every
-  boot, so it stays out of the row until a `/v1/completions` client cell exists — do not "restore"
-  it as a fix. A markerless arm therefore *can* get a client measurement attempt, but with the
-  current cells the result is always these 400s.
-- **What acceptance is, then.** A boot-verified probe: watchdog `healthy` + `/v1/models` 200 with
-  the served id + `image.txt` (image id) + the two failed instrument logs. The one run with the
-  hook also left `client/client.json` with `image_id` and `rc` — the receipt shape a future
-  completions cell should reuse. That receipt is the arm's result (the dequant path loads and
-  serves); it is not a quality or throughput cell. To get one, a completions-speaking cell has to
-  exist — the only shipped completions instrument is `humanizer-measure.py` (rewrite-integrity,
-  off-brief here), so that is a tool change, not a recipe knob. Retrying unchanged reproduces
-  healthy → no marker → stopped, forever; do not attribute that loop to the model.
+**Serving repair: scale binding, head geometry, and plain-text chat adapter (2026-12-18).**
+- **Scale and q_proj fixes.** The checkpoint names scales `*.weight.scale`, while the remote
+  modeling code declares `*.scale` parameters; the fast loader left the former UNEXPECTED and the
+  latter MISSING (random init), and the modeling code reshaped q_proj with
+  `hidden_size // num_attention_heads` = 7168 // 96 = 74 (losing 64 hidden dims) against a
+  7168-wide checkpoint. `serve.py` now remaps every manifest key (`*.weight.scale` → `*.scale`)
+  into the state dict passed to `from_pretrained`, verifies and binds all scales (refusing to serve
+  if any remains unbound), and overrides `num_attention_heads`/`num_key_value_heads` to 56 at
+  `head_dim` 128 whenever `hidden_size` is not divisible by the configured head count. That
+  56×128 geometry is an unverified instrument shim for the artifact's 7168/96 inconsistency and
+  needs the boot receipt to prove it. The LOAD REPORT must show no MISSING `*.scale` and raw
+  `/v1/completions` must decode at least one token (no prior q_proj shape 500).
+- **Plain-text chat adapter contract.** Because the checkpoint still ships no chat template,
+  `/v1/chat/completions` is now an explicit **instrument shim**, not the repo's missing template:
+  it renders role-prefixed message content (and serialized `tools`/`tool_choice` schemas when
+  present) into a deterministic plain-text prompt, runs the same locked tokenizer/`model.generate`
+  path as `/v1/completions`, returns OpenAI `chat.completion` JSON, and parses a JSON function call
+  into `tool_calls` only when tools were supplied and the emitted name matches one. Basic and
+  tool-bearing requests return HTTP 200; the old no-chat-template 400 refusal is gone. The vLLM
+  flags `--enable-auto-tool-choice`/`--tool-call-parser` are **not** added: the recipe runs this
+  custom launcher, not vLLM's OpenAI server.
+- **Acceptance now.** A boot-proofed run must show scales bound in the LOAD REPORT, a decoded raw
+  completion token, HTTP 200 chat JSON for basic and tool-bearing requests, and a route smoke against
+  `serve.py`'s FastAPI app; re-running `performance_assessment` must then produce non-empty
+  throughput cells and zero transport/HTTP errors, with any remaining quality failure naming a real
+  model score rather than `quality_transport_error`.
+- **`ARM_EXTRA_CLIENT` stays out of the row.** Its 2026-11-08 hook wrote a house cell of 0/37 with
+  37 HTTP 400 transport errors against the old completions-only refusal — an instrument-gap
+  artifact, never a quality score. Do not "restore" it as a fix without a measured receipt.
+- **What a boot must not be read as.** Whatever the house battery or tools leg reports is the dense
+  ~24 B artifact's number (the weights are dense llama-style, not 2.8 T MoE), never a
+  `moonshotai/Kimi-K3.1-Pro` result.
 
 **Assessment receipt 2026-12-12 (recipe pinned at `3e992f`, receipt `run-b8c80d969fae`).** The
 production `performance_assessment` legs a1/a2 both reached watchdog `verdict=healthy` at
@@ -1209,14 +1205,17 @@ production `performance_assessment` legs a1/a2 both reached watchdog `verdict=he
 `shashanth-27xA9/Kimi-K3.1-Pro-SuperExpert-12GB` (the `models_list` case in `receipt.json`
 passed); `remote-stage/launch.log` records
 `Image: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e`.
-The instruments then failed exactly as above — llama-benchy stopped at `[1/4] running d=0 c=1`,
-and every quality cell returned the designed `HTTP 400` from `/v1/chat/completions` — so this
-boot receipt is the arm's acceptance evidence. It is **not revision-attributed**: `[1/6]
-Preparing` finished in 0.9 s, the serve command passes the repo id, and `serve.py` calls
+The instruments then failed as recorded before the serving repair — llama-benchy stopped at
+`[1/4] running d=0 c=1`, and every quality cell returned the old designed `HTTP 400` from
+`/v1/chat/completions`; that receipt records the pre-repair behavior, not the current contract.
+The same launch log also exposed the scale mismatch (`*.weight.scale` UNEXPECTED, `*.scale`
+MISSING) fixed in the 2026-12-18 serving repair above. The boot is **not revision-attributed**:
+`[1/6] Preparing` finished in 0.9 s, the serve command passes the repo id, and `serve.py` calls
 `from_pretrained(repo_id)` under `HF_HUB_OFFLINE=1`, so transformers loads whatever `refs/main`
-the node cache holds (the validator warning notes a SHA download writes no refs entry). A
-revision-attributed boot needs snapshot-path resolution in the launcher, outside this card.
-Re-running `performance_assessment` unchanged reproduces the same 400s, not a marker.
+the node cache holds (the validator warning notes a SHA download writes no refs entry). The repair
+does not change `model_revision`, `container`, or the launch command; re-running
+`performance_assessment` now exercises the chat adapter and raw completions path and must produce
+non-empty throughput cells with zero transport/HTTP errors.
 
 **Read any future number as the dense ~24 B artifact's, never as a 2.8 T result.** The arm
 registers `tp: 1` because the reference route is the only one constructible on one node; its

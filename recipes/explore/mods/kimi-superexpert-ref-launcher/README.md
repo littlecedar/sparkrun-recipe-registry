@@ -40,16 +40,20 @@ could add the arch (out of scope for a probe).
 
 ## What a boot would test
 
-1. the 18 shards load through the repo's own `_load_from_state_dict` (U8 weight + `weight.scale`);
+1. the 18 shards load with the checkpoint's `*.weight.scale` keys remapped to the model's `*.scale`
+   parameters (no UNEXPECTED/MISSING scales), and the attention head geometry is overridden when
+   `hidden_size % num_attention_heads != 0` (56 heads × 128 = 7168, not 96 × 74) — an unverified
+   instrument shim for the artifact's 7168/96 inconsistency until a boot receipt confirms it;
 2. a greedy completion returns coherent text at all — i.e. whether the "consolidated" weights are
    real or noise;
 3. head/embedding consistency under `lm_head` dequant;
 4. cost of the reference route (Python dequant per forward) — a correctness probe, never a
    serving benchmark.
 
-Until 2026-11-08 this arm is **boot-verified and unmeasured**: the flag defect is fixed, three boots
-have since reached a healthy serve, and no shipped instrument can score the result (see the lane
-record's acceptance contract).
+The 2026-12-18 serving repair binds the scales, fixes the q_proj head shape, and replaces the old
+`/v1/chat/completions` 400 refusal with a plain-text instrument shim (see the lane record). A boot
+is no longer accepted from watchdog health alone: it must also show a raw `/v1/completions` token
+and HTTP 200 chat JSON (basic and tool-bearing).
 
 - **Attempts (flag defect).** Both early launches in the `campaign-queue` window failed; the retained
   attempt's log names the cause: `serve.py: error: unrecognized arguments: --served-model-name
@@ -63,10 +67,15 @@ record's acceptance contract).
   reports it from `/v1/models` (falling back to `SERVED_MODEL_NAME`, then the default). Receipts
   `…prev-074303`, `…prev-075452` and the live directory each reached watchdog `verdict=healthy` and
   `/v1/models` 200 at 117–118 s TTR.
-- **Unmeasured, by construction.** llama-benchy, tool-eval-bench and every `h2h-client` cell speak
-  `/chat/completions`, which this launcher refuses with 400 (the checkpoint ships no template). So
-  no `ladder.json`, no `house.yaml`, and a house client cell of 0/37 with 37 HTTP 400s. The receipt
-  is the evidence; the empty marker is the instrument gap, not a model defect.
+- **Plain-text chat adapter contract (2026-12-18).** The checkpoint still ships no chat template,
+  so `/v1/chat/completions` is explicitly an **instrument shim**, not the repo's missing template:
+  it renders role-prefixed message content (and serialized `tools`/`tool_choice` schemas when
+  present) into a deterministic plain-text prompt, runs the same locked tokenizer/`model.generate`
+  path as `/v1/completions`, returns OpenAI `chat.completion` JSON, and parses a JSON function
+  call into `tool_calls` only when tools were supplied and the emitted name matches one. Basic and
+  tool-bearing requests both return HTTP 200; there is no no-chat-template 400 left. Any
+  llama-benchy, tool-eval-bench or `h2h-client` number produced through this shim is still the
+  dense ~24 B artifact's number.
 - **What a boot must not be read as.** Whatever the house battery says on this arm is a ~24B dense
   artifact's number. It is not a measurement of `moonshotai/Kimi-K3.1-Pro` and must never be quoted
   as a 2.8T result; the probe's job is coherence of the dequant path, not capability ranking.
