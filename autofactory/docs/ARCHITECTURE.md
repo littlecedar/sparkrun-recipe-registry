@@ -532,6 +532,17 @@ cell score minus the stated tolerance (`repin.banded_quality`, `TOLERANCE_PCT`, 
 `spec.repin.tolerance_pct`). A pair that cannot be built or does not complete is an unmeasured run
 that retries the measurement, never a card parked at the gate.
 
+**Two-pass working-condition contract (`benchmarks/working_conditions.py`, `pipeline/perf.py`).**
+Every recipe benchmark runs the same ladder twice on one boot: a cold/first pass immediately
+after readiness, a fixed explicit preheat, then a warm/steady-state pass. `throughput` mirrors
+the warm pass at its top level (primary practical working-condition evidence) and carries
+`working_conditions` with `order: ["cold", "preheat", "warm"]`, separate `cold` and `warm`
+payloads, the recorded preheat spec/result, and cache/row-cache/telemetry context so a
+warmup-order delta cannot be mistaken for a recipe configuration or cache-size effect.
+`benchmarks/receipts.py` refuses cold-only, missing-warm or order-conflated receipts; legacy
+stored receipts keep their recorded verdict and are not re-evaluated. `repin.aggregate_cells`
+means both passes across pair legs and preserves the combined `working_conditions` record.
+
 **Item budget (`estimates.item_budget`, carried in `spec.budget`).** Every card carries its own
 allowance, written at creation (`FactoryDB.create_item`): an explicit `spec.budget.allowed_h` /
 `allowed_usd` wins, else the live `spend-budget.json` `item_default_budget`, else the
@@ -1021,7 +1032,7 @@ is not gated on the dispatch pause (it deletes nothing live).
 | `leases.py` | 2 | Fleet placement policy over `db.py` leases and the reservation priority queue: incremental reservation fulfilment, `.30` exclusion/waiver enforcement, heartbeat renewal, crash-recovery reap ordering | Running benchmarks |
 | `watchdog.py` | 2 | Native Python boot watchdog (`loading`/`dead`/`no_probe`/`stalled`/`earlyoom`), `--require-inference`, pre-stop serve-log harvest | Launching or scheduling items |
 | `executor.py` | 2 | Per-run SSH bundle staging, preflight, `sparkrun run`, exit/OOM capture, watchdog loop, verified all-rank teardown (bounded re-assert of task containers, API port, run-dir holders) + remote stage cleanup | Stage-machine transitions |
-| `benchmarks/*` | 3 | Greenfield throughput (`is_context_prefill_phase == False`), eval (`contract`, `house`, `needle`, `bfcl`, `hard`), pooling, decision, media, and field-verified `receipts.py` | Container lifecycle |
+| `benchmarks/*` | 3 | Greenfield throughput (`is_context_prefill_phase == False`), eval (`contract`, `house`, `needle`, `bfcl`, `hard`), pooling, decision, media, two-pass cold/preheat/warm `working_conditions.py`, and field-verified `receipts.py` | Container lifecycle |
 | `omp_runner.py`, `prompts/*.md` | 4 | Stage-scoped `omp -p --mode=json` invocation with allowlists, cost/time caps, incremental transcript writes, strict JSON schema validation | Git or SSH |
 | `workspace.py` | 4 | Disposable `git clone --no-hardlinks` workspaces, local `sparkrun recipe validate --json` + `run -n` + hygiene checks, branch push, `gh` PR management | Pipeline orchestration |
 | `pipeline/{discovery,fit,preprod,perf,inclusion,updates}.py` | 4 | Stage implementations, gate emission, retry/error-signature backoff, deterministic `perf` orchestration; discovery lands fresh candidates at `Stage.DISCOVERY` / `queued` and emits `discovery.*` stream events; `updates` runs `tools/recipe-updates.py`, one bounded review turn and §3's landing/dedupe into Discovery | HTTP serving |

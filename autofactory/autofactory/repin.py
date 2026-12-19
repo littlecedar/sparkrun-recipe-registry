@@ -698,13 +698,60 @@ def aggregate_cells(payloads: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "legs": len(legs),
             "rungs": 0,
         }
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "cells": mean_cells,
         "aggregate": "mean",
         "legs": len(legs),
         "rungs": len(mean_cells),
     }
+    working = [leg.get("working_conditions") for leg in legs]
+    if working and all(isinstance(wc, Mapping) for wc in working):
+        cold_agg = aggregate_cells([wc.get("cold", {}) for wc in working])  # type: ignore[union-attr]
+        warm_agg = aggregate_cells([wc.get("warm", {}) for wc in working])  # type: ignore[union-attr]
+        preheats = [wc.get("preheat") for wc in working if isinstance(wc.get("preheat"), Mapping)]
+        merged_preheat: dict[str, Any] = {}
+        if preheats and len(preheats) == len(working):
+            first_preheat = dict(preheats[0])
+            total_requests = sum(int(p.get("requests") or 0) for p in preheats)
+            total_completed = sum(int(p.get("completed") or 0) for p in preheats)
+            first_preheat["requests"] = total_requests
+            first_preheat["completed"] = total_completed
+            first_preheat["failed"] = max(0, total_requests - total_completed)
+            first_preheat["ok"] = (
+                total_requests > 0
+                and total_completed == total_requests
+                and all(p.get("ok") is True for p in preheats)
+            )
+            first_preheat["elapsed_s"] = round(
+                sum(float(p.get("elapsed_s") or 0.0) for p in preheats), 4
+            )
+            first_preheat["telemetry"] = {
+                **(first_preheat.get("telemetry") or {}),
+                "legs": [p.get("telemetry") for p in preheats],
+            }
+            merged_preheat = first_preheat
+        first_wc = working[0]
+        context = dict(first_wc.get("context") or {})  # type: ignore[union-attr]
+        telemetry = dict(context.get("telemetry") or {})
+        telemetry["legs"] = len(working)
+        context["telemetry"] = telemetry
+        result["working_conditions"] = {
+            "methodology": first_wc.get("methodology"),  # type: ignore[union-attr]
+            "primary": first_wc.get("primary"),  # type: ignore[union-attr]
+            "order": first_wc.get("order"),  # type: ignore[union-attr]
+            "cold": cold_agg,
+            "warm": warm_agg,
+            "preheat": merged_preheat,
+            "context": context,
+        }
+        result["ok"] = bool(
+            result["ok"]
+            and cold_agg.get("ok")
+            and warm_agg.get("ok")
+            and merged_preheat.get("ok")
+        )
+    return result
 
 
 def banded_quality(

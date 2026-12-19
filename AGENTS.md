@@ -75,6 +75,16 @@ Prefer the deterministic path: pinned digests, the resolved image id in
 the receipt, explicit `env`, receipts that reproduce on the next boot.
 The guards that hold these are [Testing & QA](#testing--qa).
 
+**Every recipe benchmark reports cold and pre-heated working-condition passes (a rule).**
+Run the ladder immediately after readiness (cold/first pass), then run a fixed explicit
+preheat (recorded), then run the same ladder again on the same boot (warm/steady-state
+pass). Warm is primary practical working-condition evidence; store cold and warm
+separately with warmup order, cache/row-cache and telemetry context so a warmup effect is
+never mistaken for a configuration or cache-size change. Autofactory's
+`performance_assessment` enforces this for every lane and `benchmarks/receipts.py`
+refuses cold-only, missing-warm or order-conflated receipts; manual `sparkrun benchmark`
+holdouts follow the same rule (`benchmarking/README.md`).
+
 ## Project Overview
 
 - **Recipes** (`recipes/`, one directory per lane; the tracked recipe count is derived by
@@ -1034,9 +1044,11 @@ explanation, and the next session re-derives work that is already done. Mitigati
 - `mods/mod-template/run.sh` — authoritative mod harness.
 - `README.md` — recipe index and flag taxonomy; `attic/<family>/AGENTS.md` carry lane
   state, constraints, and runbooks (e.g. `attic/qwen4/AGENTS.md`, `attic/ds4/AGENTS.md`).
-- `benchmarking/README.md` — profile index plus two rules learned expensively: printed `tg t/s` is
-  an aggregate across streams, and results must be read from `runs/*.json` (the printed table has no
-  header and shows only the decode row), selecting the phase via `is_context_prefill_phase`.
+- `benchmarking/README.md` — profile index plus the measurement rules learned expensively:
+  printed `tg t/s` is an aggregate across streams, results must be read from `runs/*.json`
+  (the printed table has no header and shows only the decode row), selecting the phase via
+  `is_context_prefill_phase`, and every benchmark requires cold → fixed explicit preheat →
+  warm working-condition passes with warm primary.
 - `tools/README.md` — tool index (`tools/` holds 30 stdlib scripts as of 2026-10-30; `safe_text.py`
   added 2026-10-07, the
   standard-suite trio 2026-10-15, `refresh-sweep.py` 2026-10-22; the three before `safe_text.py`

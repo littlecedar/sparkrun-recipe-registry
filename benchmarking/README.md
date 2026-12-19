@@ -47,6 +47,7 @@ reporting a number, and `--framework pooling-bench` under that category is refus
 ## Contents
 
 - [Rules that matter more than any individual profile](#rules-that-matter-more-than-any-individual-profile)
+- [Working-condition passes (cold and warm)](#working-condition-passes-cold-and-warm)
 - [Smoke / validation](#smoke--validation)
 - [Paired depth control](#paired-depth-control)
 - [Decode measurement](#decode-measurement)
@@ -62,7 +63,7 @@ reporting a number, and `--framework pooling-bench` under that category is refus
 
 ## Rules that matter more than any individual profile
 
-Both were learned expensively here.
+These were learned expensively here.
 
 1. **`tg t/s` in the sparkrun table is an AGGREGATE across concurrent streams, not a per-stream
    rate.** Read the `tg_req_throughput` field in the JSON instead, or the number misstates by a
@@ -142,10 +143,42 @@ inferred from a comparison you already decided is null.
     `/health` returns 200 while generation times out, and killing the client does not cancel the
     in-flight prefill. Distinguish busy from wedged by worker CPU ticks (`/proc/<pid>/stat`),
     serve-log progress, and load average — not by a second request.
+12. **Every recipe benchmark reports a cold/first pass and a pre-heated warm/steady-state pass;
+    warm is the primary practical working-condition evidence (a rule).** A cold boot populates
+    engine caches, compiled paths and disk-backed lookup tables (Engram row caches and similar)
+    while the first ladder runs, so a cold-vs-cold or cold-vs-warm comparison can turn warmup
+    order into a fake configuration or cache-size result. Run the ladder once immediately after
+    readiness (cold), run a fixed explicit preheat (recorded), then run the same ladder again on
+    the same boot (warm). Store both passes separately with order, cache/row-cache state and
+    telemetry context; never quote a cold pass as the practical steady-state number.
+    Autofactory's `performance_assessment` does this for every lane automatically
+    (`autofactory/autofactory/benchmarks/working_conditions.py`, `pipeline/perf.py`) and
+    `benchmarks/receipts.py` rejects cold-only, missing-warm or order-conflated receipts.
 
 **Prometheus gauges scraped during a run are keyed by label set, not metric name**, so the obvious
 nested lookup returns `None` for every row; assert a nonzero before believing a zero.
 `spec_accept_length` is last-written, not a window mean; `cache_hit_rate` is 0 during pure decode.
+
+---
+
+## Working-condition passes (cold and warm)
+
+Autofactory writes the standard record for every lane. A manual `sparkrun benchmark`
+holdout must follow the same shape before it can back a claim:
+
+1. Run the profile immediately after the serve reports ready; save it as the **cold** pass.
+2. Run the fixed explicit preheat through the serving endpoint and record its request
+   shape, completion count, elapsed time and response telemetry. Do not skip it or tune it
+   per arm.
+3. Run the same profile again on the same boot; save it as the **warm** pass. Quote warm as
+   the primary practical working-condition evidence and keep cold separately.
+
+The receipt carries `throughput.working_conditions` with `methodology:
+"two_pass_preheat_v1"`, `primary: "warm"`, `order: ["cold", "preheat", "warm"]`, separate
+`cold`/`warm` pass payloads, the `preheat` record, and `context` fields for `cache`,
+`row_cache` and `telemetry`. A warm-vs-cold delta is never by itself a configuration or
+cache-size effect: compare warm-to-warm on the same boot/window, and read the recorded
+order/cache/row-cache/telemetry context before attributing a difference to a knob.
 
 ---
 

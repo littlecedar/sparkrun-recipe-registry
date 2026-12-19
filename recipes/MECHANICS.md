@@ -36,6 +36,7 @@ it is either plugin-owned or swept into `runtime_config`.
   - [0.4.0 binds {model} to the prepared path](#040-binds-model-to-the-prepared-path)
   - [The served model id](#the-served-model-id)
   - [Dual-name (`-weightless`) recipes](#dual-name--weightless-recipes)
+  - [Working-condition passes (cold and warm)](#working-condition-passes-cold-and-warm)
   - [Placeholders and JSON](#placeholders-and-json)
   - [What recipe validate can see](#what-recipe-validate-can-see)
   - [Pooling (embedding / reranker) recipes](#pooling-embedding--reranker-recipes)
@@ -514,6 +515,27 @@ are exactly the ones the repo's guards enforce.
   document`), and vLLM's `--gpu-memory-utilization` is an absolute cap on total device usage,
   so two engines that sum past the device fail at init. — src:
   `.swival/memory/sparkrun-notes.md:284-288`.
+
+### Working-condition passes (cold and warm)
+
+Every recipe benchmark reports two passes on the same boot:
+
+1. **cold/first pass** — run the ladder immediately after readiness;
+2. **fixed explicit preheat** — run the recorded warm-up workload against the serving
+   endpoint (engine caches, compiled paths and disk-backed row caches such as Engram's are
+   warmed here; the preheat spec and result are stored, not tuned per arm);
+3. **warm/steady-state pass** — run the same ladder again after preheat. This is the
+   primary practical working-condition evidence.
+
+The receipt stores both passes separately under `throughput.working_conditions`
+(`methodology: "two_pass_preheat_v1"`, `primary: "warm"`,
+`order: ["cold", "preheat", "warm"]`) with the preheat record and cache/row-cache/telemetry
+context, so a warm-vs-cold delta cannot be mistaken for a recipe configuration or
+cache-size effect. Autofactory's `performance_assessment` enforces this for every lane
+(`autofactory/autofactory/benchmarks/working_conditions.py`, `pipeline/perf.py`), and
+`benchmarks/receipts.py` refuses cold-only, missing-warm, or order-conflated receipts.
+A manual `sparkrun benchmark` run must also take a cold pass, run the fixed preheat, take
+the warm pass, and quote warm as primary; see `benchmarking/README.md`.
 
 ### CLI mechanics
 

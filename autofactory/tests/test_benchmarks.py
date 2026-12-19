@@ -36,6 +36,12 @@ from autofactory.benchmarks.eval_runner import (
 from autofactory.benchmarks.media import run_media_smoke, verify_artifact_bytes
 from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.receipts import _valid_chat_quality, evaluate_measured
+from autofactory.benchmarks.working_conditions import (
+    PREHEAT_CHAT_MAX_TOKENS,
+    PREHEAT_PROMPT,
+    make_preheat_record,
+    run_preheat,
+)
 from autofactory.benchmarks.throughput import (
     GB10_MEMORY_BANDWIDTH_GB_S,
     LLAMA_BENCHY_CORPUS_PREFLIGHT,
@@ -55,7 +61,13 @@ from autofactory.config import NodeConfig
 from autofactory.executor import ReadyContext, RecipeMeta, StagedBundle, parse_recipe_meta
 from autofactory.pipeline.perf import _default_benchmark_runner, weightless_model_pair
 from autofactory.ssh import SSHResult
-from tests.support import FakeSSHTransport, MockOpenAIServer, MockOpenAIState, make_test_fleet_config
+from tests.support import (
+    FakeSSHTransport,
+    MockOpenAIServer,
+    MockOpenAIState,
+    make_test_fleet_config,
+    with_working_conditions,
+)
 
 
 def _progress_events(concurrency: int, deltas: int) -> str:
@@ -1309,7 +1321,7 @@ class PoolingDecisionMediaTests(unittest.TestCase):
             lane_kind="decision",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput=res.to_dict(),
+            throughput=with_working_conditions(res.to_dict(), lane_kind="decision"),
             quality={"not_applicable": "lane decision has no eval quality axes"},
         )
         self.assertTrue(receipt.measured, receipt.reasons)
@@ -1466,6 +1478,190 @@ class PoolingDecisionMediaTests(unittest.TestCase):
             self.assertEqual(bad_res.tasks_succeeded, 0)
 
 
+class WorkingConditionTests(unittest.TestCase):
+    def test_chat_preheat_is_fixed_recorded_and_fails_closed(self) -> None:
+        state = MockOpenAIState(
+            model_id="org/m",
+            post_responder=lambda _path, _body: (
+                200,
+                {
+                    "choices": [{"message": {"content": "warm"}}],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 8},
+                },
+            ),
+        )
+        with MockOpenAIServer(state) as srv:
+            rec = run_preheat(srv.base_url, lane_kind="chat", model_id="org/m")
+        self.assertTrue(rec["ok"], rec)
+        self.assertEqual(rec["requests"], 2)
+        self.assertEqual(rec["completed"], 2)
+        self.assertEqual(rec["spec"]["max_tokens"], PREHEAT_CHAT_MAX_TOKENS)
+        self.assertEqual(rec["spec"]["prompt_chars"], len(PREHEAT_PROMPT))
+        self.assertEqual(rec["telemetry"]["prompt_tokens"], 240)
+        self.assertEqual(
+            [path for path, _body in state.post_bodies], ["/v1/chat/completions"] * 2
+        )
+
+        bad_state = MockOpenAIState(
+            model_id="org/m",
+            post_responder=lambda _path, _body: (503, {"error": "busy"}),
+        )
+        with MockOpenAIServer(bad_state) as srv:
+            failed = run_preheat(srv.base_url, lane_kind="chat", model_id="org/m")
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["completed"], 0)
+        self.assertEqual(failed["failed"], 2)
+
+    def test_default_chat_runner_runs_cold_preheat_warm_in_order(self) -> None:
+        events: list[str] = []
+
+        def _fake_tp(_ctx, _transport, **kwargs):
+            pass_name = str(kwargs.get("pass_name") or "")
+            events.append(pass_name)
+            rate = 50.0 if pass_name == "cold" else 80.0
+            payload = {
+                "ok": True,
+                "cells": [
+                    {
+                        "concurrency": 1,
+                        "samples": 1,
+                        "tg_ts_mean": rate,
+                        "decode_measurable": True,
+                    }
+                ],
+            }
+            return SimpleNamespace(to_dict=lambda p=payload: dict(p))
+
+        def _fake_preheat(_endpoint, **kwargs):
+            events.append("preheat")
+            return make_preheat_record(
+                lane_kind=str(kwargs.get("lane_kind") or "chat"),
+                spec={"fixture": True, "requests": 2},
+                completed=2,
+                requests=2,
+                elapsed_s=0.01,
+                telemetry={"fixture": True},
+                outcomes=[{"ok": True, "status": 200}, {"ok": True, "status": 200}],
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ready_ctx(Path(td))
+            item = SimpleNamespace(
+                recipe_path="recipes/qwen4/arm.yaml",
+                spec={},
+                target_lane="qwen4",
+            )
+            with mock.patch(
+                "autofactory.pipeline.perf.run_throughput_benchmark", side_effect=_fake_tp
+            ), mock.patch(
+                "autofactory.pipeline.perf.run_preheat", side_effect=_fake_preheat
+            ):
+                tp, quality = _default_benchmark_runner(
+                    item, ctx, mock.Mock(), "chat", text_only=True
+                )
+        self.assertEqual(quality, {})
+        self.assertEqual(events, ["cold", "preheat", "warm"])
+        self.assertEqual(tp["cells"][0]["tg_ts_mean"], 80.0)
+        wc = tp["working_conditions"]
+        self.assertEqual(wc["order"], ["cold", "preheat", "warm"])
+        self.assertEqual(wc["primary"], "warm")
+        self.assertEqual(wc["cold"]["cells"][0]["tg_ts_mean"], 50.0)
+        self.assertEqual(wc["warm"]["cells"][0]["tg_ts_mean"], 80.0)
+        self.assertIn("row_cache", wc["context"])
+        self.assertIn("telemetry", wc["context"])
+        verdict = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=tp,
+            quality={
+                "ok": True,
+                "axes": {"contract": {"ok": True, "passed": 1, "total": 1, "error_count": 0}},
+            },
+        )
+        self.assertTrue(verdict.measured, verdict.reasons)
+
+    def test_default_pooling_and_decision_runners_use_two_passes(self) -> None:
+        calls: list[str] = []
+
+        def _fake_pooling(_endpoint, **kwargs):
+            calls.append(f"pooling:{kwargs.get('mode')}")
+            rate = 10.0 if len(calls) % 2 else 20.0
+            return SimpleNamespace(
+                to_dict=lambda r=rate: {
+                    "ok": True,
+                    "mode": kwargs.get("mode"),
+                    "model_id": "org/m",
+                    "dim_ok": True,
+                    "cells": [
+                        {"concurrency": 1, "succeeded": 1, "failed": 0, "units_per_sec": r}
+                    ],
+                }
+            )
+
+        def _fake_decision(_endpoint, **kwargs):
+            calls.append("decision")
+            rate = 3.0 if calls.count("decision") == 1 else 6.0
+            return SimpleNamespace(
+                to_dict=lambda r=rate: {
+                    "ok": True,
+                    "cells": [
+                        {"concurrency": 1, "succeeded": 1, "failed": 0, "req_per_sec": r}
+                    ],
+                }
+            )
+
+        def _fake_preheat(_endpoint, **kwargs):
+            calls.append(f"preheat:{kwargs.get('lane_kind')}")
+            return make_preheat_record(
+                lane_kind=str(kwargs.get("lane_kind") or "chat"),
+                spec={"fixture": True, "requests": 1},
+                completed=1,
+                requests=1,
+                elapsed_s=0.01,
+                telemetry={"fixture": True},
+                outcomes=[{"ok": True, "status": 200}],
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ready_ctx(Path(td))
+            pooling_item = SimpleNamespace(
+                recipe_path="recipes/rag/embed.yaml", spec={}, target_lane="embed"
+            )
+            decision_item = SimpleNamespace(
+                recipe_path="recipes/decision/arm.yaml", spec={}, target_lane="decision"
+            )
+            with mock.patch(
+                "autofactory.pipeline.perf.run_pooling_ladder", side_effect=_fake_pooling
+            ), mock.patch(
+                "autofactory.pipeline.perf.run_decision_ladder", side_effect=_fake_decision
+            ), mock.patch(
+                "autofactory.pipeline.perf.run_preheat", side_effect=_fake_preheat
+            ):
+                pooling_payload, _ = _default_benchmark_runner(
+                    pooling_item, ctx, mock.Mock(), "pooling"
+                )
+                decision_payload, _ = _default_benchmark_runner(
+                    decision_item, ctx, mock.Mock(), "decision"
+                )
+        self.assertEqual(
+            calls,
+            [
+                "pooling:embeddings",
+                "preheat:pooling",
+                "pooling:embeddings",
+                "decision",
+                "preheat:decision",
+                "decision",
+            ],
+        )
+        for payload, lane in ((pooling_payload, "pooling"), (decision_payload, "decision")):
+            wc = payload["working_conditions"]
+            self.assertEqual(wc["order"], ["cold", "preheat", "warm"])
+            self.assertEqual(wc["primary"], "warm")
+            self.assertEqual(wc["context"]["telemetry"]["lane_kind"], lane)
+
+
 class WeightlessDualNameTests(unittest.TestCase):
     def test_parse_recipe_meta_reads_steered_name_variants(self) -> None:
         flare = parse_recipe_meta(
@@ -1560,14 +1756,19 @@ class WeightlessDualNameTests(unittest.TestCase):
         self.assertTrue(all(c["outcome"] == "error" for c in res["cases"]))
 
     def test_default_runner_measures_both_names_quality_and_refusals(self) -> None:
-        throughput_calls: list[tuple[str, str, str, tuple[str, ...]]] = []
+        throughput_calls: list[tuple[str, str, str, tuple[str, ...], str]] = []
         eval_calls: list[str] = []
         refusal_calls: list[str] = []
 
         def _fake_tp(ctx, _transport, **kwargs):
             extra = tuple(kwargs.get("extra_args") or ())
-            model = next(arg.split("=", 1)[1] for arg in extra if arg.startswith("served_model_name="))
-            throughput_calls.append((model, str(ctx.local_receipt_dir), ctx.bundle.remote_outputs_dir, extra))
+            model = next(
+                arg.split("=", 1)[1] for arg in extra if arg.startswith("served_model_name=")
+            )
+            pass_name = str(kwargs.get("pass_name") or "")
+            throughput_calls.append(
+                (model, str(ctx.local_receipt_dir), ctx.bundle.remote_outputs_dir, extra, pass_name)
+            )
             payload = {
                 "ok": True,
                 "cells": [
@@ -1580,6 +1781,17 @@ class WeightlessDualNameTests(unittest.TestCase):
                 ],
             }
             return SimpleNamespace(to_dict=lambda p=payload: dict(p))
+
+        def _fake_preheat(_endpoint, **kwargs):
+            return make_preheat_record(
+                lane_kind=str(kwargs.get("lane_kind") or "chat"),
+                spec={"fixture": True, "requests": 1},
+                completed=1,
+                requests=1,
+                elapsed_s=0.01,
+                telemetry={"fixture": True},
+                outcomes=[{"ok": True, "status": 200}],
+            )
 
         def _fake_eval(_endpoint, **kwargs):
             model = str(kwargs.get("model_id") or "")
@@ -1634,20 +1846,30 @@ class WeightlessDualNameTests(unittest.TestCase):
                 target_lane="ds4",
             )
             with mock.patch("autofactory.pipeline.perf.run_throughput_benchmark", side_effect=_fake_tp), mock.patch(
+                "autofactory.pipeline.perf.run_preheat", side_effect=_fake_preheat
+            ), mock.patch(
                 "autofactory.pipeline.perf.run_eval_suite", side_effect=_fake_eval
             ), mock.patch("autofactory.pipeline.perf.run_refusal_suite", side_effect=_fake_refusal):
                 tp, ql = _default_benchmark_runner(item, ctx, mock.Mock(), "chat")
 
-        self.assertEqual([c[0] for c in throughput_calls], ["stock-name", "steered-name"])
-        self.assertNotEqual(throughput_calls[0][1], throughput_calls[1][1])
-        self.assertNotEqual(throughput_calls[0][2], throughput_calls[1][2])
-        for model, _local, _remote, extra in throughput_calls:
+        self.assertEqual(
+            [c[0] for c in throughput_calls],
+            ["stock-name", "stock-name", "steered-name", "steered-name"],
+        )
+        self.assertEqual([c[4] for c in throughput_calls], ["cold", "warm", "cold", "warm"])
+        self.assertNotEqual(throughput_calls[0][1], throughput_calls[2][1])
+        self.assertNotEqual(throughput_calls[0][2], throughput_calls[2][2])
+        for model, _local, _remote, extra, _pass in throughput_calls:
             self.assertIn("-b", extra)
             self.assertIn(f"served_model_name={model}", extra)
         self.assertEqual(eval_calls, ["stock-name", "steered-name"])
         self.assertEqual(refusal_calls, ["stock-name", "steered-name"])
         self.assertIn("by_model", tp)
         self.assertEqual(set(tp["by_model"]), {"stock-name", "steered-name"})
+        for model in ("stock-name", "steered-name"):
+            wc = tp["by_model"][model]["working_conditions"]
+            self.assertEqual(wc["order"], ["cold", "preheat", "warm"])
+            self.assertEqual(wc["primary"], "warm")
         self.assertEqual(set(ql["by_model"]), {"stock-name", "steered-name"})
         self.assertEqual(set(ql["refusal_by_model"]), {"stock-name", "steered-name"})
         verdict = evaluate_measured(

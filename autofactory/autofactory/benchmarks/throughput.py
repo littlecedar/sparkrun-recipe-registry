@@ -673,6 +673,10 @@ def run_throughput_benchmark(
     # Repin A/B probes may measure an arm that deliberately serves one slot;
     # the ladder still runs and the waiver is recorded in ``detail``.
     allow_few_slots: bool = False,
+    # Working-condition pass label (``cold`` / ``warm``) so two passes on one
+    # boot keep separate output and log directories. Empty preserves the
+    # historical single-pass layout for direct callers.
+    pass_name: str = "",
 ) -> ThroughputResult:
     """Run ``sparkrun benchmark performance --skip-run --fresh`` on head ``.30`` and harvest outputs.
 
@@ -692,7 +696,8 @@ def run_throughput_benchmark(
     # corpus cache before the ladder so prompts.py cannot divide by zero.
     corpus_detail = clear_stale_llama_benchy_corpus(transport)
 
-    remote_out_dir = f"{ctx.bundle.remote_outputs_dir}/throughput"
+    pass_suffix = f"/{pass_name}" if pass_name else ""
+    remote_out_dir = f"{ctx.bundle.remote_outputs_dir}/throughput{pass_suffix}"
     remote_out_yaml = f"{remote_out_dir}/ladder.yaml"
     env_prefix = pinned_sparkrun_env_prefix(transport.fleet_config)
     cmd = build_benchmark_command(
@@ -726,9 +731,13 @@ def run_throughput_benchmark(
         )
 
     res = transport.run_head(cmd, timeout=timeout)
-    local_dir = ctx.local_receipt_dir / "throughput"
+    local_dir = ctx.local_receipt_dir / "throughput" / pass_name if pass_name else ctx.local_receipt_dir / "throughput"
     local_dir.mkdir(parents=True, exist_ok=True)
-    log_dir = ctx.local_receipt_dir / "throughput-logs"
+    log_dir = (
+        ctx.local_receipt_dir / "throughput-logs" / pass_name
+        if pass_name
+        else ctx.local_receipt_dir / "throughput-logs"
+    )
     task_runs_dir, log_hashes, harvest_detail = _harvest_benchmark_logs(
         transport, res.stdout, res.stderr, log_dir
     )

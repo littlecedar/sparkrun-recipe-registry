@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 import tempfile
@@ -18,9 +19,10 @@ from autofactory.benchmarks.receipts import (
 from autofactory.benchmarks.throughput import parse_throughput_json_records
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind
+from tests.support import with_working_conditions
 
 
-def _valid_chat_tp() -> dict:
+def _chat_pass() -> dict:
     return {
         "ok": True,
         "returncode": 0,
@@ -29,6 +31,10 @@ def _valid_chat_tp() -> dict:
             {"concurrency": 10, "samples": 3, "tg_ts_mean": 340.5, "tg_ts_median": 339.0, "decode_measurable": True},
         ],
     }
+
+
+def _valid_chat_tp() -> dict:
+    return with_working_conditions(_chat_pass())
 
 
 def _valid_chat_quality() -> dict:
@@ -51,6 +57,7 @@ def _dual_chat_tp() -> dict:
     return {
         "ok": True,
         "cells": primary["cells"],
+        "working_conditions": primary["working_conditions"],
         "by_model": {"stock-name": primary, "steered-name": one("steered-name")},
     }
 
@@ -181,10 +188,13 @@ class ReceiptVerificationTests(unittest.TestCase):
             lane_kind="pooling",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput={
-                "dim_ok": True,
-                "cells": [{"concurrency": 1, "succeeded": 4, "failed": 0, "units_per_sec": 120.5}],
-            },
+            throughput=with_working_conditions(
+                {
+                    "dim_ok": True,
+                    "cells": [{"concurrency": 1, "succeeded": 4, "failed": 0, "units_per_sec": 120.5}],
+                },
+                lane_kind="pooling",
+            ),
         )
         self.assertTrue(v_pool.measured, v_pool.reasons)
 
@@ -192,9 +202,12 @@ class ReceiptVerificationTests(unittest.TestCase):
             lane_kind="decision",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput={
-                "cells": [{"concurrency": 4, "succeeded": 8, "failed": 0, "req_per_sec": 45.2, "accuracy": 1.0}],
-            },
+            throughput=with_working_conditions(
+                {
+                    "cells": [{"concurrency": 4, "succeeded": 8, "failed": 0, "req_per_sec": 45.2, "accuracy": 1.0}],
+                },
+                lane_kind="decision",
+            ),
         )
         self.assertTrue(v_dec.measured, v_dec.reasons)
 
@@ -202,29 +215,144 @@ class ReceiptVerificationTests(unittest.TestCase):
             lane_kind="media",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput={
-                "tasks_requested": 2,
-                "tasks_succeeded": 2,
-                "tasks_per_sec": 0.4,
-                "samples": [
-                    {"format_valid": True, "bytes_written": 1024},
-                    {"format_valid": True, "bytes_written": 1024},
-                ],
-            },
+            throughput=with_working_conditions(
+                {
+                    "tasks_requested": 2,
+                    "tasks_succeeded": 2,
+                    "tasks_per_sec": 0.4,
+                    "samples": [
+                        {"format_valid": True, "bytes_written": 1024},
+                        {"format_valid": True, "bytes_written": 1024},
+                    ],
+                },
+                lane_kind="media",
+            ),
         )
         self.assertTrue(v_med.measured, v_med.reasons)
+
+    def test_working_conditions_reject_cold_only_missing_warm_order_and_preheat(self) -> None:
+        """Negative controls: every new receipt must carry cold -> preheat -> warm evidence."""
+        valid = _valid_chat_tp()
+        ok = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=valid,
+            quality=_valid_chat_quality(),
+        )
+        self.assertTrue(ok.measured, ok.reasons)
+
+        # Cold-only / legacy payload without the two-pass block is refused.
+        cold_only = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=_chat_pass(),
+            quality=_valid_chat_quality(),
+        )
+        self.assertFalse(cold_only.measured)
+        self.assertTrue(any("working_conditions" in r for r in cold_only.reasons), cold_only.reasons)
+
+        # A working_conditions block with only the cold pass is refused.
+        missing_warm = copy.deepcopy(valid)
+        del missing_warm["working_conditions"]["warm"]
+        v_missing_warm = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=missing_warm,
+            quality=_valid_chat_quality(),
+        )
+        self.assertFalse(v_missing_warm.measured)
+        self.assertTrue(any("warm pass missing" in r for r in v_missing_warm.reasons), v_missing_warm.reasons)
+
+        # Order conflation (warm before cold, or no preheat between) is refused.
+        wrong_order = copy.deepcopy(valid)
+        wrong_order["working_conditions"]["order"] = ["warm", "cold"]
+        wrong_order["working_conditions"]["context"]["order"] = ["warm", "cold"]
+        v_order = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=wrong_order,
+            quality=_valid_chat_quality(),
+        )
+        self.assertFalse(v_order.measured)
+        self.assertTrue(any("order must be" in r for r in v_order.reasons), v_order.reasons)
+
+        # A preheat that did not complete is not a warmed working condition.
+        bad_preheat = copy.deepcopy(valid)
+        bad_preheat["working_conditions"]["preheat"]["completed"] = 0
+        bad_preheat["working_conditions"]["preheat"]["ok"] = False
+        v_preheat = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=bad_preheat,
+            quality=_valid_chat_quality(),
+        )
+        self.assertFalse(v_preheat.measured)
+        self.assertTrue(any("preheat" in r for r in v_preheat.reasons), v_preheat.reasons)
+
+        # Missing cache/row-cache/telemetry context cannot pass silently.
+        no_context = copy.deepcopy(valid)
+        del no_context["working_conditions"]["context"]["row_cache"]
+        del no_context["working_conditions"]["context"]["telemetry"]
+        v_context = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=no_context,
+            quality=_valid_chat_quality(),
+        )
+        self.assertFalse(v_context.measured)
+        joined = " ".join(v_context.reasons)
+        self.assertIn("context.row_cache", joined)
+        self.assertIn("context.telemetry", joined)
+
+        # The persistence path refuses a cold-only payload and records why.
+        db = FactoryDB(":memory:")
+        db.initialize()
+        try:
+            item = db.create_item(kind=ItemKind.MODEL, title="cold-only model")
+            with tempfile.TemporaryDirectory() as td:
+                receipt, cold_verdict, json_path = record_verified_receipt(
+                    db,
+                    item_id=item.id,
+                    lane_kind="chat",
+                    recipe_path="recipes/qwen4/cold-only.yaml",
+                    hosts=("node-31",),
+                    boot_verdict="healthy",
+                    oom_verdict="clean",
+                    receipt_dir=Path(td) / "rcpt-cold",
+                    throughput=_chat_pass(),
+                    quality=_valid_chat_quality(),
+                )
+                disk = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertFalse(receipt.measured)
+            self.assertFalse(cold_verdict.measured)
+            self.assertTrue(
+                any("working_conditions" in r for r in cold_verdict.reasons),
+                cold_verdict.reasons,
+            )
+            self.assertFalse(disk["measured"])
+        finally:
+            db.close()
 
     def test_pooling_backed_decision_receipt_uses_units_per_sec(self) -> None:
         verdict = evaluate_measured(
             lane_kind="decision",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput={
-                "cells": [
-                    {"concurrency": 1, "succeeded": 8, "failed": 0, "units_per_sec": 120.0},
-                    {"concurrency": 4, "succeeded": 32, "failed": 0, "units_per_sec": 96.5},
-                ]
-            },
+            throughput=with_working_conditions(
+                {
+                    "cells": [
+                        {"concurrency": 1, "succeeded": 8, "failed": 0, "units_per_sec": 120.0},
+                        {"concurrency": 4, "succeeded": 32, "failed": 0, "units_per_sec": 96.5},
+                    ]
+                },
+                lane_kind="decision",
+            ),
         )
         self.assertTrue(verdict.measured, verdict.reasons)
 
@@ -237,13 +365,13 @@ class ReceiptVerificationTests(unittest.TestCase):
                 lane_kind="decision",
                 boot_verdict="healthy",
                 oom_verdict="clean",
-                throughput={"cells": [bad_cell]},
+                throughput=with_working_conditions({"cells": [bad_cell]}, lane_kind="decision"),
             )
             self.assertFalse(bad.measured, bad_cell)
 
     def test_flung_impossible_rates_and_unevidenced_decode_never_measure(self) -> None:
         """rcpt-5226856c9749: c1 tg 4,138 from one sampler block and pp 760,479 from a pre-generation chunk."""
-        fl = {
+        fl_pass = {
             "ok": True,
             "returncode": 0,
             "cells": [
@@ -263,7 +391,7 @@ class ReceiptVerificationTests(unittest.TestCase):
             lane_kind="chat",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput=fl,
+            throughput=with_working_conditions(fl_pass),
             quality=_valid_chat_quality(),
         )
         self.assertFalse(v.measured)
@@ -272,7 +400,7 @@ class ReceiptVerificationTests(unittest.TestCase):
         self.assertIn("GB10 physical roof", joined)
 
         # Mutation proof: dropping the impossible cell makes the same receipt measure.
-        fl["cells"] = [
+        fl_pass["cells"] = [
             {"concurrency": 2, "samples": 5, "tg_ts_mean": 17.12, "decode_measurable": True},
             {"concurrency": 10, "samples": 5, "tg_ts_mean": 9.96, "decode_measurable": True},
         ]
@@ -280,7 +408,7 @@ class ReceiptVerificationTests(unittest.TestCase):
             lane_kind="chat",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput=fl,
+            throughput=with_working_conditions(fl_pass),
             quality=_valid_chat_quality(),
         )
         self.assertTrue(v.measured, v.reasons)
@@ -290,11 +418,11 @@ class ReceiptVerificationTests(unittest.TestCase):
             lane_kind="chat",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput={
+            throughput=with_working_conditions({
                 "ok": True,
                 "returncode": 0,
                 "cells": [{"concurrency": 1, "samples": 5, "tg_ts_mean": 4138.47}],
-            },
+            }),
             quality=_valid_chat_quality(),
         )
         self.assertFalse(v_legacy.measured)
@@ -305,7 +433,7 @@ class ReceiptVerificationTests(unittest.TestCase):
 
     def test_derived_pp_cell_passes_while_unrecorded_pp_still_fails(self) -> None:
         """A derived pp carries a value plus a note and measures; None plus a note is a refusal."""
-        tp = {
+        tp_pass = {
             "ok": True,
             "returncode": 0,
             "cells": [
@@ -328,18 +456,18 @@ class ReceiptVerificationTests(unittest.TestCase):
             lane_kind="chat",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput=tp,
+            throughput=with_working_conditions(tp_pass),
             quality=_valid_chat_quality(),
         )
         self.assertTrue(v.measured, v.reasons)
 
         # Mutation proof: the same note with no pp value is a refusal, not a pass.
-        tp["cells"][0]["pp_ts_mean"] = None
+        tp_pass["cells"][0]["pp_ts_mean"] = None
         v = evaluate_measured(
             lane_kind="chat",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput=tp,
+            throughput=with_working_conditions(tp_pass),
             quality=_valid_chat_quality(),
         )
         self.assertFalse(v.measured)
@@ -382,12 +510,12 @@ class ReceiptVerificationTests(unittest.TestCase):
             lane_kind="chat",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput={
+            throughput=with_working_conditions({
                 "ok": False,
                 "returncode": 0,
                 "artifact_sha256": {"ladder.yaml": "abc123", "runs/empty.json": "def456"},
                 "cells": [],
-            },
+            }),
             quality=_valid_chat_quality(),
         )
         self.assertFalse(v_empty.measured)
@@ -398,10 +526,10 @@ class ReceiptVerificationTests(unittest.TestCase):
             lane_kind="chat",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput={
+            throughput=with_working_conditions({
                 "ok": True,
                 "cells": [{"concurrency": 1, "samples": 1, "tg_ts_mean": 5000.0, "is_context_prefill_phase": True}],
-            },
+            }),
             quality=_valid_chat_quality(),
         )
         self.assertFalse(v_prefill.measured)
@@ -505,6 +633,13 @@ class ReceiptVerificationTests(unittest.TestCase):
             disk = json.loads(json_path.read_text(encoding="utf-8"))
             self.assertEqual(disk["receipt_id"], receipt.id)
             self.assertTrue(disk["measured"])
+            wc = disk["throughput"]["working_conditions"]
+            self.assertEqual(wc["order"], ["cold", "preheat", "warm"])
+            self.assertEqual(wc["primary"], "warm")
+            self.assertIn("cold", wc)
+            self.assertIn("warm", wc)
+            self.assertIn("row_cache", wc["context"])
+            self.assertIn("telemetry", wc["context"])
             stored = db.get_receipt(receipt.id)
             assert stored is not None
             self.assertTrue(stored.measured)
