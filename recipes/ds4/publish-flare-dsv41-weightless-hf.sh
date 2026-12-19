@@ -63,7 +63,8 @@ Run on rank 0 (the Spark host holding the exported Flare core) to:
   4. Optionally (legacy local-copy path) re-stage the production-signed core +
      trust files into each node's local runtime cache (`--stage-hosts
      H0,H1,H2,H3 --force-stage`); not used by published-source serving, which
-     symlinks the published HF snapshot from the configured HF cache.
+     materializes hardlinks to the published HF snapshot in the configured HF
+     cache and serves that tree directly.
 
 Options:
   --hf-repo ORG/REPO         Target Hugging Face model repository (required

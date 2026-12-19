@@ -6,12 +6,17 @@ rank-0 ``flare-glp-proxy`` sidecar as explicit structured config instead of a
 recipe ``command:`` shell wrapper.
 
 The container mounts the existing ``runtime-cache/vllm/<model_key>`` leaf as
-``/cache/runtime``. With ``flare_glp.source`` the plugin symlinks the published
-core snapshot from the configured HF cache into ``/cache/runtime/flare/core``
-and fails closed on a local regular core; without a source, an explicit
-``package_path`` is served directly. ``get_family`` therefore keeps the
-historical ``vllm`` family: changing it would move the runtime cache leaf and
-the model-distribution format for this arm without changing serving.
+``/cache/runtime``. With ``flare_glp.source`` the plugin resolves the core
+directly under the configured HF cache: it materializes a hardlinked
+real-directory tree at
+``<HF_HUB_CACHE>/models--<repo>/flare-glp-materialized/<revision>/`` (no
+symlinks inside, no bulk copy), and Flare serves
+``.../model.safetensors`` from that tree. ``/cache/runtime/flare`` holds only
+local trust files, logs, the optional API key, and prefix-cache state. Without
+a source, an explicit ``package_path`` keeps the historical direct-package
+behavior. ``get_family`` therefore keeps the historical ``vllm`` family:
+changing it would move the runtime cache leaf and the model-distribution format
+for this arm without changing serving.
 """
 
 from __future__ import annotations
@@ -141,7 +146,6 @@ _PUBLISHED_SOURCE_KEYS = (
     "repository",
     "revision",
     "publisher_namespace",
-    "publisher_fingerprint",
     "publisher_public_key",
     "publisher_name",
 )
@@ -169,24 +173,14 @@ def _validate_published_source(value):
     namespace = _text(value["publisher_namespace"], "flare_glp.source.publisher_namespace").strip()
     if not _NAMESPACE_RE.fullmatch(namespace):
         raise ValueError("flare_glp.source.publisher_namespace must be a publisher namespace name")
-    fingerprint = _text(value["publisher_fingerprint"], "flare_glp.source.publisher_fingerprint").strip()
-    if not _SHA256_RE.fullmatch(fingerprint):
-        raise ValueError("flare_glp.source.publisher_fingerprint must be a lowercase SHA-256 fingerprint")
     public_key = _text(value["publisher_public_key"], "flare_glp.source.publisher_public_key").strip()
     if not _SHA256_RE.fullmatch(public_key):
         raise ValueError("flare_glp.source.publisher_public_key must be 32 bytes of lowercase hex")
     name = _text(value["publisher_name"], "flare_glp.source.publisher_name").strip()
-    try:
-        actual = hashlib.sha256(bytes.fromhex(public_key)).hexdigest()
-    except ValueError as exc:
-        raise ValueError("flare_glp.source.publisher_public_key is not valid hex") from exc
-    if actual != fingerprint:
-        raise ValueError("flare_glp.source publisher_fingerprint does not match publisher_public_key")
     return {
         "repository": repository,
         "revision": revision,
         "publisher_namespace": namespace,
-        "publisher_fingerprint": fingerprint,
         "publisher_public_key": public_key,
         "publisher_name": name,
     }
@@ -263,6 +257,14 @@ publisher_keys="$5"
 publisher_json="$6"
 trust_toml="$7"
 rank="$8"
+
+for tool in cp dirname find mkdir mktemp mv readlink rm stat chmod; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    printf '[flare-glp] required utility missing: %s\n' "$tool" >&2
+    exit 2
+  fi
+done
+
 if [[ -n "${HF_HUB_CACHE:-}" ]]; then
   hub_cache="${HF_HUB_CACHE%/}"
 elif [[ -n "${HF_HOME:-}" ]]; then
@@ -272,42 +274,93 @@ elif [[ -n "${HOME:-}" ]]; then
 else
   hub_cache="/cache/huggingface/hub"
 fi
-snapshot="${hub_cache}/models--${source_repo//\//--}/snapshots/${source_revision}"
+case "$hub_cache" in
+  /*) ;;
+  *) hub_cache="$PWD/${hub_cache#./}" ;;
+esac
+repo_dir="models--${source_repo//\//--}"
+snapshot="${hub_cache}/${repo_dir}/snapshots/${source_revision}"
 if [[ ! -d "$snapshot" ]]; then
   printf '[flare-glp] published core snapshot missing: %s (pre-stage %s at revision %s in the configured HF cache; the repository may be gated)\n' "$snapshot" "$source_repo" "$source_revision" >&2
   exit 2
 fi
+if ! resolved_hub="$(readlink -f -- "$hub_cache")"; then
+  printf '[flare-glp] cannot resolve configured HF cache path: %s\n' "$hub_cache" >&2
+  exit 2
+fi
+hub_cache="$resolved_hub"
+snapshot="${hub_cache}/${repo_dir}/snapshots/${source_revision}"
 for entry in model.safetensors weights deployments; do
   if [[ ! -e "$snapshot/$entry" ]]; then
     printf '[flare-glp] published core snapshot incomplete: missing %s\n' "$snapshot/$entry" >&2
     exit 2
   fi
 done
-core_dir="$(dirname "$package")"
-trust_dir="$(dirname "$trust_store")"
-pub_dir="$(dirname "$publisher_keys")"
-for entry in model.safetensors weights deployments; do
-  dest="$core_dir/$entry"
-  if [[ -L "$dest" ]]; then
-    continue
-  elif [[ -e "$dest" ]]; then
-    printf '[flare-glp] local core entry found at %s: move or remove the local core directory %s before using the published-source recipe\n' "$dest" "$core_dir" >&2
+
+materialized="${hub_cache}/${repo_dir}/flare-glp-materialized/${source_revision}"
+if [[ "$package" != "${materialized}/model.safetensors" ]]; then
+  printf '[flare-glp] package path does not match configured HF cache materialized core: expected %s, got %s\n' "${materialized}/model.safetensors" "$package" >&2
+  exit 2
+fi
+
+materialized_ready() {
+  local root="$1" bad
+  [[ -d "$root" && ! -L "$root" ]] || return 1
+  [[ -f "$root/model.safetensors" && ! -L "$root/model.safetensors" ]] || return 1
+  [[ -d "$root/weights" && ! -L "$root/weights" ]] || return 1
+  [[ -d "$root/deployments" && ! -L "$root/deployments" ]] || return 1
+  if ! bad="$(find "$root" ! -type d ! -type f -print -quit 2>/dev/null)"; then
+    return 1
+  fi
+  [[ -z "$bad" ]]
+}
+
+work_dir=""
+cleanup() {
+  if [[ -n "${work_dir:-}" && ( -e "$work_dir" || -L "$work_dir" ) ]]; then rm -rf -- "$work_dir"; fi
+}
+trap cleanup EXIT
+
+if ! materialized_ready "$materialized"; then
+  if [[ -e "$materialized" || -L "$materialized" ]]; then
+    printf '[flare-glp] existing materialized core tree is invalid: %s (move or remove it to rebuild)\n' "$materialized" >&2
     exit 2
   fi
-done
-mkdir -p "$core_dir" "$trust_dir" "$pub_dir"
-for entry in model.safetensors weights deployments; do
-  dest="$core_dir/$entry"
-  target="$snapshot/$entry"
-  if [[ -L "$dest" ]]; then
-    current="$(readlink "$dest" || true)"
-    if [[ "$current" == "$target" ]]; then
-      continue
-    fi
-    rm -f "$dest"
+  materialized_parent="$(dirname "$materialized")"
+  if ! mkdir -p -- "$materialized_parent"; then
+    printf '[flare-glp] cannot create materialized core parent: %s\n' "$materialized_parent" >&2
+    exit 2
   fi
-  ln -s "$target" "$dest"
-done
+  if ! work_dir="$(mktemp -d "${materialized_parent}/.tmp.XXXXXX")"; then
+    printf '[flare-glp] cannot create materialized core work directory under %s\n' "$materialized_parent" >&2
+    exit 2
+  fi
+  for entry in model.safetensors weights deployments; do
+    if ! cp -RLl -- "$snapshot/$entry" "$work_dir/$entry"; then
+      printf '[flare-glp] failed to hardlink published core entry %s into %s (the configured HF cache must be writable and support hardlinks on one filesystem; snapshot/blobs and materialized tree must share a filesystem and ownership must permit hardlinks)\n' "$snapshot/$entry" "$work_dir" >&2
+      exit 2
+    fi
+  done
+  if ! materialized_ready "$work_dir"; then
+    printf '[flare-glp] materialized core tree validation failed at %s (expected real regular files and directories with no symlinks)\n' "$work_dir" >&2
+    exit 2
+  fi
+  if mv -T -- "$work_dir" "$materialized" 2>/dev/null; then
+    work_dir=""
+  elif materialized_ready "$materialized"; then
+    :
+  else
+    printf '[flare-glp] failed to publish materialized core tree at %s\n' "$materialized" >&2
+    exit 2
+  fi
+fi
+
+trust_dir="$(dirname "$trust_store")"
+pub_dir="$(dirname "$publisher_keys")"
+if ! mkdir -p -- "$trust_dir" "$pub_dir"; then
+  printf '[flare-glp] cannot create local trust directory under %s\n' "$trust_dir" >&2
+  exit 2
+fi
 printf '%s' "$publisher_json" > "$publisher_keys"
 printf '%s' "$trust_toml" > "$trust_store"
 chmod 644 "$publisher_keys" "$trust_store"
@@ -317,7 +370,7 @@ if ! flare inspect "$package" --core-cache /tmp/flare-inspect-cores --rank "$ran
 fi
 owner="$(stat -c '%u:%g' /cache/runtime 2>/dev/null || true)"
 if [[ -n "$owner" ]]; then
-  chown -h "$owner" "$core_dir/model.safetensors" "$core_dir/weights" "$core_dir/deployments" "$publisher_keys" "$trust_store" 2>/dev/null || true
+  chown "$owner" "$publisher_keys" "$trust_store" 2>/dev/null || true
 fi
 '''
 
@@ -335,9 +388,10 @@ def published_source_stage_argv(source, package, trust_store, publisher_keys, ra
         ],
         sort_keys=True,
     ) + "\n"
+    fingerprint = hashlib.sha256(key_bytes).hexdigest()
     trust_toml = (
         "[[trusted]]\n"
-        f'fingerprint = "{source["publisher_fingerprint"]}"\n'
+        f'fingerprint = "{fingerprint}"\n'
         f'namespace = {json.dumps(source["publisher_namespace"])}\n'
         f'public_key = "{source["publisher_public_key"]}"\n'
         f'name = {json.dumps(source["publisher_name"])}\n'
@@ -760,6 +814,28 @@ class FlareGlpRuntime(RuntimePlugin):
             raise ValueError("rendezvous_port must be between 1 and 65535")
         return port
 
+    def _container_hf_hub_cache(self):
+        get_env = getattr(self, "get_extra_env", None)
+        env = get_env() if callable(get_env) else {}
+        if isinstance(env, dict):
+            hub = env.get("HF_HUB_CACHE")
+            if isinstance(hub, str) and hub.startswith("/") and hub.strip("/"):
+                return hub.rstrip("/")
+            home = env.get("HF_HOME")
+            if isinstance(home, str) and home.startswith("/") and home.strip("/"):
+                return home.rstrip("/") + "/hub"
+        return "/cache/huggingface/hub"
+
+    def _published_package(self, source):
+        repo_dir = "models--" + source["repository"].replace("/", "--")
+        return str(
+            PurePosixPath(self._container_hf_hub_cache())
+            / repo_dir
+            / "flare-glp-materialized"
+            / source["revision"]
+            / "model.safetensors"
+        )
+
     def _validated_config(self, recipe, overrides=None):
         config = recipe.build_config_chain(overrides)
         if not recipe.container:
@@ -802,14 +878,16 @@ class FlareGlpRuntime(RuntimePlugin):
         published = _published_source(recipe)
 
         package_path = config.get("package_path")
-        if package_path is not None:
+        if published is not None:
+            if package_path is not None:
+                raise ValueError("flare_glp.source resolves package_path from the configured HF cache; remove package_path")
+            package = self._published_package(published)
+        elif package_path is not None:
             package_path = _text(package_path, "package_path")
             pp = PurePosixPath(package_path)
             if not pp.is_absolute() or pp == PurePosixPath("/") or ".." in pp.parts or pp.suffix not in {"", ".safetensors"}:
                 raise ValueError("package_path must be an absolute .safetensors path")
             package = str(pp)
-        elif published is not None:
-            package = "/cache/runtime/flare/core/model.safetensors"
         else:
             if getattr(recipe, "model_revision", None):
                 raise ValueError("model_revision is not used for pre-placed packages; select an immutable package directory")

@@ -115,10 +115,13 @@ PUBLISHED_SOURCE = {
     "repository": PUBLISHED_CORE,
     "revision": PUBLISHED_CORE_REVISION,
     "publisher_namespace": PUBLISHER_NAMESPACE,
-    "publisher_fingerprint": PUBLISHER_FINGERPRINT,
     "publisher_public_key": PUBLISHER_PUBLIC_KEY,
     "publisher_name": PUBLISHER_NAME,
 }
+PUBLISHED_PACKAGE = (
+    f"/cache/huggingface/hub/models--{PUBLISHED_CORE.replace('/', '--')}"
+    f"/flare-glp-materialized/{PUBLISHED_CORE_REVISION}/model.safetensors"
+)
 CORE = "/cache/runtime/flare/core/model.safetensors"
 
 
@@ -473,7 +476,6 @@ class RecipeMigrationTests(unittest.TestCase):
         self.assertNotIn("launch.sh", clean)
         for key in (
             "tensor_parallel: 4",
-            "package_path: /cache/runtime/flare/core/model.safetensors",
             "offline: true",
             "prestaged: true",
             "roce_switch_only: true",
@@ -482,6 +484,8 @@ class RecipeMigrationTests(unittest.TestCase):
             "allow_alpha_override: true",
         ):
             self.assertIn(key, clean)
+        self.assertNotIn("package_path", clean)
+        self.assertNotIn("publisher_fingerprint", clean)
 
     def test_weightless_recipe_disables_model_distribution(self):
         clean = self._weightless_recipe_text()
@@ -512,7 +516,6 @@ class RecipeMigrationTests(unittest.TestCase):
             f"repository: {PUBLISHED_CORE}",
             f"revision: {PUBLISHED_CORE_REVISION}",
             f"publisher_namespace: {PUBLISHER_NAMESPACE}",
-            f"publisher_fingerprint: {PUBLISHER_FINGERPRINT}",
             f"publisher_public_key: {PUBLISHER_PUBLIC_KEY}",
             f"publisher_name: {PUBLISHER_NAME}",
         ):
@@ -565,8 +568,10 @@ class PublishedSourceTests(unittest.TestCase):
         self.runtime = PLUGIN.FlareGlpRuntime()
 
     def _with_source(self):
+        defaults = glp_defaults()
+        defaults.pop("package_path", None)
         return FakeRecipe(
-            defaults=glp_defaults(),
+            defaults=defaults,
             mode="cluster",
             plugin_items={"flare_glp": {"source": dict(PUBLISHED_SOURCE)}},
         )
@@ -575,7 +580,10 @@ class PublishedSourceTests(unittest.TestCase):
         parsed = PLUGIN.parse_flare_glp_item({"source": dict(PUBLISHED_SOURCE)}, FakeRecipe(runtime="flare-glp"))
         self.assertEqual(parsed, {"source": dict(PUBLISHED_SOURCE)})
         bad = dict(PUBLISHED_SOURCE, publisher_fingerprint="0" * 64)
-        with self.assertRaisesRegex(ValueError, "does not match publisher_public_key"):
+        with self.assertRaisesRegex(ValueError, "unknown flare_glp.source settings"):
+            PLUGIN.parse_flare_glp_item({"source": bad}, FakeRecipe(runtime="flare-glp"))
+        bad = dict(PUBLISHED_SOURCE, publisher_public_key="bad")
+        with self.assertRaisesRegex(ValueError, "32 bytes of lowercase hex"):
             PLUGIN.parse_flare_glp_item({"source": bad}, FakeRecipe(runtime="flare-glp"))
         with self.assertRaisesRegex(ValueError, "only supported by runtime: flare-glp"):
             PLUGIN.parse_flare_glp_item({"source": dict(PUBLISHED_SOURCE)}, FakeRecipe(runtime="other"))
@@ -586,15 +594,17 @@ class PublishedSourceTests(unittest.TestCase):
         _, role, flare, proxy = parsed_supervisor(command)
         self.assertEqual(role, "worker")
         self.assertEqual(proxy, [])
-        self.assertEqual(flare[2], CORE)
+        self.assertEqual(flare[2], PUBLISHED_PACKAGE)
         self.assertIn("flare-glp-published-source", command)
         self.assertIn(PUBLISHED_CORE, command)
         self.assertIn(PUBLISHED_CORE_REVISION, command)
+        self.assertIn("flare-glp-materialized", command)
         self.assertIn(PUBLISHER_FINGERPRINT, command)
         self.assertIn(PUBLISHER_PUBLIC_KEY, command)
         self.assertIn("flare inspect", command)
         self.assertIn("--core-cache", command)
         self.assertIn("published core snapshot missing", command)
+        self.assertNotIn("/cache/runtime/flare/core", command)
         self.assertLess(command.index("flare-glp-published-source"), command.index("flare-glp-supervisor"))
 
     def test_published_source_defaults_trust_paths_when_not_set(self):
@@ -607,9 +617,28 @@ class PublishedSourceTests(unittest.TestCase):
             plugin_items={"flare_glp": {"source": dict(PUBLISHED_SOURCE)}},
         )
         package, values, _ = self.runtime._validated_config(recipe)
-        self.assertEqual(str(package), CORE)
+        self.assertEqual(str(package), PUBLISHED_PACKAGE)
         self.assertEqual(values["trust_store"], "/cache/runtime/flare/trust/trust.toml")
         self.assertEqual(values["publisher_keys"], ["/cache/runtime/flare/trust/publisher.json"])
+
+    def test_published_source_uses_runtime_hf_hub_cache_path(self):
+        self.runtime.get_extra_env = lambda: {"HF_HUB_CACHE": "/mnt/shared/hub"}
+        package, _, _ = self.runtime._validated_config(self._with_source())
+        self.assertEqual(
+            str(package),
+            f"/mnt/shared/hub/models--{PUBLISHED_CORE.replace('/', '--')}"
+            f"/flare-glp-materialized/{PUBLISHED_CORE_REVISION}/model.safetensors",
+        )
+
+    def test_published_source_rejects_package_path_override(self):
+        defaults = glp_defaults(package_path="/cache/runtime/flare/core/model.safetensors")
+        recipe = FakeRecipe(
+            defaults=defaults,
+            mode="cluster",
+            plugin_items={"flare_glp": {"source": dict(PUBLISHED_SOURCE)}},
+        )
+        with self.assertRaisesRegex(ValueError, "remove package_path"):
+            self.runtime._validated_config(recipe)
 
     def test_explicit_package_path_without_source_keeps_legacy_command(self):
         recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
@@ -617,46 +646,32 @@ class PublishedSourceTests(unittest.TestCase):
         self.assertTrue(command.startswith("exec bash -c "))
         self.assertNotIn("flare-glp-published-source", command)
 
-    def _stage(self, root, local_core=None, *, use_hf_hub_cache=False, use_home_cache=False):
+    def _stage(self, root, *, use_hf_hub_cache=False, use_home_cache=False, source=None):
+        source = dict(source or PUBLISHED_SOURCE)
         if use_hf_hub_cache:
             hf = root / "ignored-home"
             hub_cache = root / "custom" / "hf-hub"
-            snapshot = (
-                hub_cache
-                / f"models--{PUBLISHED_CORE.replace('/', '--')}"
-                / "snapshots"
-                / PUBLISHED_CORE_REVISION
-            )
         elif use_home_cache:
             hf = root / "home"
-            snapshot = (
-                hf
-                / ".cache"
-                / "huggingface"
-                / "hub"
-                / f"models--{PUBLISHED_CORE.replace('/', '--')}"
-                / "snapshots"
-                / PUBLISHED_CORE_REVISION
-            )
+            hub_cache = hf / ".cache" / "huggingface" / "hub"
         else:
             hf = root / "hf"
-            snapshot = (
-                hf
-                / "hub"
-                / f"models--{PUBLISHED_CORE.replace('/', '--')}"
-                / "snapshots"
-                / PUBLISHED_CORE_REVISION
-            )
+            hub_cache = hf / "hub"
+        repo_dir = hub_cache / f"models--{source['repository'].replace('/', '--')}"
+        blobs = repo_dir / "blobs"
+        blobs.mkdir(parents=True)
+        snapshot = repo_dir / "snapshots" / source["revision"]
         (snapshot / "weights").mkdir(parents=True)
         (snapshot / "deployments").mkdir()
-        (snapshot / "model.safetensors").write_text("published-core", encoding="utf-8")
-        core = root / "runtime" / "core"
+        for blob_name, relative in (
+            ("model.blob", snapshot / "model.safetensors"),
+            ("weights.blob", snapshot / "weights" / "weights.bin"),
+            ("deployments.blob", snapshot / "deployments" / "deployment.json"),
+        ):
+            blob_path = blobs / blob_name
+            blob_path.write_text(f"published-{blob_name}", encoding="utf-8")
+            relative.symlink_to(os.path.relpath(blob_path, relative.parent))
         trust = root / "runtime" / "trust"
-        if local_core is not None:
-            core.mkdir(parents=True)
-            (core / "model.safetensors").write_text(local_core, encoding="utf-8")
-            (core / "weights").mkdir()
-            (core / "deployments").mkdir()
         fakebin = root / "bin"
         fakebin.mkdir(exist_ok=True)
         log = root / "inspect.log"
@@ -664,8 +679,8 @@ class PublishedSourceTests(unittest.TestCase):
         flare.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shlex.quote(str(log)) + "\n", encoding="utf-8")
         flare.chmod(0o755)
         argv = PLUGIN.published_source_stage_argv(
-            PUBLISHED_SOURCE,
-            str(core / "model.safetensors"),
+            source,
+            str(repo_dir / "flare-glp-materialized" / source["revision"] / "model.safetensors"),
             str(trust / "trust.toml"),
             str(trust / "publisher.json"),
             2,
@@ -679,12 +694,40 @@ class PublishedSourceTests(unittest.TestCase):
         if use_hf_hub_cache:
             env["HF_HUB_CACHE"] = str(hub_cache)
         result = subprocess.run(argv, env=env, text=True, capture_output=True, check=False)
-        return result, core, trust, snapshot, log
+        return result, trust, snapshot, log
 
-    def _run_stage(self, root, core, trust, hf):
+    def _materialized_path(self, snapshot):
+        return snapshot.parent.parent / "flare-glp-materialized" / snapshot.name
+
+    def _assert_materialized(self, snapshot):
+        materialized = self._materialized_path(snapshot)
+        for entry in ("model.safetensors", "weights", "deployments"):
+            self.assertFalse((materialized / entry).is_symlink(), entry)
+            self.assertTrue((materialized / entry).exists(), entry)
+        for path in materialized.rglob("*"):
+            self.assertFalse(path.is_symlink(), path)
+        blobs = snapshot.parent.parent / "blobs"
+        for relative, blob_name in (
+            ("model.safetensors", "model.blob"),
+            ("weights/weights.bin", "weights.blob"),
+            ("deployments/deployment.json", "deployments.blob"),
+        ):
+            self.assertEqual(
+                os.stat(materialized / relative).st_ino,
+                os.stat(blobs / blob_name).st_ino,
+                relative,
+            )
+            self.assertGreaterEqual(os.stat(materialized / relative).st_nlink, 2, relative)
+        return materialized
+
+    def _run_stage(self, root, trust, hf):
+        package = (
+            hf / "hub" / f"models--{PUBLISHED_CORE.replace('/', '--')}"
+            / "flare-glp-materialized" / PUBLISHED_CORE_REVISION / "model.safetensors"
+        )
         argv = PLUGIN.published_source_stage_argv(
             PUBLISHED_SOURCE,
-            str(core / "model.safetensors"),
+            str(package),
             str(trust / "trust.toml"),
             str(trust / "publisher.json"),
             2,
@@ -694,13 +737,15 @@ class PublishedSourceTests(unittest.TestCase):
         env["HF_HOME"] = str(hf)
         return subprocess.run(argv, env=env, text=True, capture_output=True, check=False)
 
-    def test_published_stage_script_links_snapshot_and_verifies(self):
+    def test_published_stage_materializes_hardlinks_and_verifies(self):
         with tempfile.TemporaryDirectory() as td:
-            result, core, trust, snapshot, log = self._stage(Path(td))
+            root = Path(td)
+            result, trust, snapshot, log = self._stage(root)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for entry in ("model.safetensors", "weights", "deployments"):
-                self.assertTrue((core / entry).is_symlink(), entry)
-                self.assertEqual(Path(os.readlink(core / entry)), snapshot / entry)
+            materialized = self._assert_materialized(snapshot)
+            package = materialized / "model.safetensors"
+            self.assertFalse((root / "runtime" / "core").exists())
+            self.assertFalse((root / "runtime" / "core").is_symlink())
             trust_text = (trust / "trust.toml").read_text(encoding="utf-8")
             self.assertIn(f'fingerprint = "{PUBLISHER_FINGERPRINT}"', trust_text)
             self.assertIn(f'namespace = "{PUBLISHER_NAMESPACE}"', trust_text)
@@ -719,32 +764,43 @@ class PublishedSourceTests(unittest.TestCase):
                 ],
             )
             inspect = log.read_text(encoding="utf-8")
-            self.assertIn("inspect", inspect)
+            self.assertIn(f"inspect {package}", inspect)
             self.assertIn("--core-cache", inspect)
             self.assertIn("--rank 2", inspect)
             self.assertIn(f"--trust-store {trust / 'trust.toml'}", inspect)
             self.assertIn(f"--publisher-keys {trust / 'publisher.json'}", inspect)
+            self.assertNotIn("/cache/runtime/flare/core", inspect)
+
+    def test_published_stage_materializes_generic_repository(self):
+        source = dict(PUBLISHED_SOURCE, repository="example/other-core", revision="a" * 40)
+        with tempfile.TemporaryDirectory() as td:
+            result, trust, snapshot, log = self._stage(Path(td), source=source)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            materialized = self._assert_materialized(snapshot)
+            self.assertIn("models--example--other-core", str(materialized))
+            self.assertIn("a" * 40, str(materialized))
+            self.assertNotIn("/rank-", str(materialized))
+            self.assertIn(f"inspect {materialized / 'model.safetensors'}", log.read_text(encoding="utf-8"))
 
     def test_published_stage_honors_custom_hf_hub_cache(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            result, core, trust, snapshot, log = self._stage(root, use_hf_hub_cache=True)
+            result, trust, snapshot, log = self._stage(root, use_hf_hub_cache=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(snapshot.is_relative_to(root / "custom" / "hf-hub"))
-            for entry in ("model.safetensors", "weights", "deployments"):
-                self.assertTrue((core / entry).is_symlink(), entry)
-                self.assertEqual(Path(os.readlink(core / entry)), snapshot / entry)
+            materialized = self._assert_materialized(snapshot)
+            self.assertTrue(materialized.is_relative_to(root / "custom" / "hf-hub"))
             self.assertFalse((root / "ignored-home").exists())
-            self.assertIn("inspect", log.read_text(encoding="utf-8"))
+            self.assertIn(f"inspect {materialized / 'model.safetensors'}", log.read_text(encoding="utf-8"))
 
     def test_published_stage_falls_back_to_home_cache(self):
         with tempfile.TemporaryDirectory() as td:
-            result, core, trust, snapshot, log = self._stage(Path(td), use_home_cache=True)
+            root = Path(td)
+            result, trust, snapshot, log = self._stage(root, use_home_cache=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for entry in ("model.safetensors", "weights", "deployments"):
-                self.assertTrue((core / entry).is_symlink(), entry)
-                self.assertEqual(Path(os.readlink(core / entry)), snapshot / entry)
-            self.assertIn("inspect", log.read_text(encoding="utf-8"))
+            materialized = self._assert_materialized(snapshot)
+            self.assertTrue(materialized.is_relative_to(root / "home" / ".cache" / "huggingface" / "hub"))
+            self.assertIn(f"inspect {materialized / 'model.safetensors'}", log.read_text(encoding="utf-8"))
 
     def test_published_stage_reports_missing_snapshot_generically(self):
         with tempfile.TemporaryDirectory() as td:
@@ -752,7 +808,10 @@ class PublishedSourceTests(unittest.TestCase):
             source = dict(PUBLISHED_SOURCE, repository="example/other-core")
             argv = PLUGIN.published_source_stage_argv(
                 source,
-                str(root / "core" / "model.safetensors"),
+                str(
+                    root / "cache" / "hub" / "models--example--other-core"
+                    / "flare-glp-materialized" / source["revision"] / "model.safetensors"
+                ),
                 str(root / "trust" / "trust.toml"),
                 str(root / "trust" / "publisher.json"),
                 0,
@@ -765,45 +824,31 @@ class PublishedSourceTests(unittest.TestCase):
             self.assertIn("configured HF cache", result.stderr)
             self.assertIn("example/other-core", result.stderr)
 
-    def test_published_stage_replaces_symlinks_idempotently(self):
+    def test_published_stage_reuses_materialized_core_idempotently(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            result, core, trust, snapshot, log = self._stage(root)
+            result, trust, snapshot, log = self._stage(root)
             self.assertEqual(result.returncode, 0, result.stderr)
-            (core / "model.safetensors").unlink()
-            (core / "model.safetensors").symlink_to(root / "stale.safetensors")
-            (core / "weights").unlink()
-            (core / "weights").symlink_to(root / "stale-weights")
+            materialized = self._assert_materialized(snapshot)
+            sentinel = materialized / "reuse.sentinel"
+            sentinel.write_text("keep", encoding="utf-8")
+            inode = os.stat(materialized / "model.safetensors").st_ino
             (trust / "publisher.json").write_text("stale", encoding="utf-8")
             (trust / "trust.toml").write_text("stale", encoding="utf-8")
             log.unlink()
             hf = root / "hf"
-            result = self._run_stage(root, core, trust, hf)
+            result = self._run_stage(root, trust, hf)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue((core / "model.safetensors").is_symlink())
-            self.assertEqual(Path(os.readlink(core / "model.safetensors")), snapshot / "model.safetensors")
-            self.assertEqual(Path(os.readlink(core / "weights")), snapshot / "weights")
-            self.assertEqual(Path(os.readlink(core / "deployments")), snapshot / "deployments")
+            self.assertTrue(sentinel.exists(), "materialized tree was recreated instead of reused")
+            self.assertEqual(os.stat(materialized / "model.safetensors").st_ino, inode)
             self.assertIn(f'fingerprint = "{PUBLISHER_FINGERPRINT}"', (trust / "trust.toml").read_text(encoding="utf-8"))
             self.assertIn(PUBLISHER_PUBLIC_KEY, (trust / "trust.toml").read_text(encoding="utf-8"))
+            self.assertFalse((root / "runtime" / "core").exists())
+            self.assertFalse((root / "runtime" / "core").is_symlink())
             inspect = log.read_text(encoding="utf-8")
-            self.assertIn("inspect", inspect)
+            self.assertIn(f"inspect {materialized / 'model.safetensors'}", inspect)
             self.assertIn("--trust-store", inspect)
             self.assertIn("--publisher-keys", inspect)
-
-    def test_published_stage_fails_closed_on_local_core(self):
-        with tempfile.TemporaryDirectory() as td:
-            result, core, trust, _, log = self._stage(Path(td), local_core="local-core")
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("move or remove the local core directory", result.stderr)
-            self.assertIn(str(core), result.stderr)
-            self.assertEqual((core / "model.safetensors").read_text(encoding="utf-8"), "local-core")
-            self.assertTrue((core / "weights").is_dir())
-            self.assertTrue((core / "deployments").is_dir())
-            self.assertFalse((core / "model.safetensors").is_symlink())
-            self.assertFalse((trust / "trust.toml").exists())
-            self.assertFalse((trust / "publisher.json").exists())
-            self.assertFalse(log.exists())
 
 
 class SupervisorAndShutdownTests(unittest.TestCase):

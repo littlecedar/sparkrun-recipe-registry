@@ -10,7 +10,8 @@
 # files into sparkrun's model-keyed local `/cache/runtime/flare/{core,trust}`
 # directory on every rank. Local core staging is legacy/development-only;
 # published-source serving resolves the published HF snapshot through
-# `flare_glp.source` and symlinks it instead.
+# `flare_glp.source` and materializes a hardlinked core tree in the configured
+# HF cache that Flare serves directly.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -907,6 +908,5 @@ log "SUCCESS: exported, verified, and staged local development TP=${WORLD} GLP F
 log "Next:"
 log "  - To sign and push to Hugging Face from ${HOSTS[0]}:"
 log "      ${SCRIPT_DIR}/publish-flare-dsv41-weightless-hf.sh --hf-repo <ORG>/<REPO>"
-log "  - For published-source serving, move or remove the local /cache/runtime/flare/core"
-log "    first (or rerun export with --no-stage), then launch with sparkrun:"
+log "  - For published-source serving, rerun export with --no-stage if you staged a local core, then launch with sparkrun:"
 log "      sparkrun run recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"

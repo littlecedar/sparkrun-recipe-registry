@@ -15,9 +15,10 @@
 #
 # Not in this image: the TP=4 Flare core, source checkpoint, and GLP GGUF file.
 # The serving recipe resolves the core from the configured HF cache snapshot
-# (Sparkrun mounts it at /cache/huggingface) and symlinks it under local
-# /cache/runtime/flare/core (with production trust under
-# /cache/runtime/flare/trust); the GLP vector is staged under /cache/runtime/glp/.
+# (Sparkrun mounts it at /cache/huggingface), materializes a hardlinked real-
+# directory core tree there, and serves its model.safetensors directly
+# (production trust under /cache/runtime/flare/trust); the GLP vector is staged
+# under /cache/runtime/glp/.
 # See recipes/ds4/mods/flare-glp-launcher/README.md for Ignition export and join
 # commands.
 # ===========================================================================

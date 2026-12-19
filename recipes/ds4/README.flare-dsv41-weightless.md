@@ -75,7 +75,7 @@ Use these pinned inputs for a reproducible release build:
 | Recipe source | `littlecedar/hyperflare-recipes` at `f6d786809b1946fd46e8b32193ffb2a7a96b75a2` (`feature/glp-steering-deepseek`) |
 | Model checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `1589ebaad349c28fa53ee02584ff0b48c1728522` |
 | Published serving core | `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` at `94496e4adea3256a4b9f873fb67c5539b202fe20` |
-| Published publisher | `littlecedar` (`Little Cedar Group`), fingerprint `1c3f711f02d5e673e593d2f6e4d4f5b357c746bd6f94706aaab54236b38f49f4` |
+| Published publisher | `littlecedar` (`Little Cedar Group`), pinned Ed25519 public key `cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce` |
 | GLP repository | `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` at `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2` |
 | GLP file | `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` |
 | GLP SHA-256 | `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633` |
@@ -90,19 +90,21 @@ item pins `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` at
 profile; fresh hosts need the pinned littlecedar and GLP snapshots pre-staged in
 the configured Hugging Face cache. Sparkrun's cluster profile or cache probe
 supplies the configured cache at `/cache/huggingface` (WOPR uses a BeeGFS-backed
-cache; NFS or local caches work too). On each rank the plugin resolves the hub
-cache from `HF_HUB_CACHE`, then `HF_HOME/hub`, then
+cache; NFS or local writable caches work too). On each rank the plugin resolves
+the hub cache from `HF_HUB_CACHE`, then `HF_HOME/hub`, then
 `$HOME/.cache/huggingface/hub`, defaulting to `/cache/huggingface/hub`, and looks
 for the snapshot
-(`/cache/huggingface/hub/models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/94496e4adea3256a4b9f873fb67c5539b202fe20`),
-symlinks its `model.safetensors`, `weights/`, and `deployments/` into the local
-`/cache/runtime/flare/core/` directory, writes and validates the production
-`publisher.json` and `trust.toml` under `/cache/runtime/flare/trust/` from
-`flare_glp.source`, and runs `flare inspect` per rank. The payload is served
-from the configured Hugging Face cache; local runtime-cache storage holds only
-the symlinks and trust files, not a core copy. A local regular core at
-`/cache/runtime/flare/core/` is legacy and fails closed: move or remove it
-before launching this published-source recipe. The `flare_glp` item is
+(`/cache/huggingface/hub/models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/94496e4adea3256a4b9f873fb67c5539b202fe20`).
+It materializes a real-directory core tree under the configured HF cache
+(`.../flare-glp-materialized/94496...`) using hardlinks to the snapshot/blob
+files on that same filesystem — no symlinks inside the tree and no bulk data
+copy — and Flare serves `.../model.safetensors` directly from that tree. It
+writes and validates the production `publisher.json` and `trust.toml` under
+`/cache/runtime/flare/trust/` from `flare_glp.source`, and runs `flare inspect`
+per rank. Local runtime-cache storage holds only trust files, logs, the
+optional API key, and prefix-cache state, not a core copy. Hardlinks require a
+writable configured HF cache that supports hardlinks on one filesystem (BeeGFS,
+NFS, or local caches that support them). The `flare_glp` item is
 intentionally distinct from the plain plugin's `flare` and `ignition` recipe
 items because that plugin owns those keys and rejects `runtime: flare-glp`.
 
@@ -110,8 +112,8 @@ The top-level `model:` and `model_revision:` intentionally stay at
 `deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522`
 because sparkrun derives the runtime-cache leaf
 (`~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077`)
-from them; changing them would move `/cache/runtime` and orphan the local
-symlinks, trust files, and plugin state for this arm.
+from them; changing them would move `/cache/runtime` and orphan the local trust
+files and plugin state for this arm.
 The served aliases come from `defaults.served_model_name` and
 `defaults.steered_model_name`, not the top-level `model:`.
 
@@ -350,9 +352,10 @@ the legacy development staging path is
 `~/.cache/sparkrun/runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077/flare/`,
 with `core/` and `trust/` subdirectories. The `flare-glp` plugin keeps the
 historical `vllm` runtime-cache family for this per-node runtime state.
-Published-source serving does not populate `core/` with copies: it puts symlinks
-to the configured Hugging Face cache snapshot there and writes production trust
-from `flare_glp.source`. The export script prints the resolved local staging
+Published-source serving does not populate `core/` with copies: it materializes
+a hardlinked real-directory core tree in the configured Hugging Face cache and
+serves that tree directly, while writing production trust from
+`flare_glp.source`. The export script prints the resolved local staging
 destination.
 
 The export script's default local staging is a development core used for
@@ -378,12 +381,10 @@ recipe disables sparkrun model distribution
 (`distribution_config.models.enabled: false`), so launching it does not
 prefetch the ~481 GiB littlecedar core through the control host. At serve start,
 the `flare-glp` plugin resolves the pinned `flare_glp.source` snapshot from the
-configured Hugging Face cache, symlinks `model.safetensors`, `weights/`, and
-`deployments/` into local `/cache/runtime/flare/core`, writes the production
-`publisher.json` and `trust.toml` under `/cache/runtime/flare/trust`, and runs
-`flare inspect` per rank before serving. A local regular core at
-`/cache/runtime/flare/core` is legacy and fails closed: move or remove the local
-core before launching this published-source recipe. `glp-vector-stage` stages
+configured Hugging Face cache, materializes a hardlinked real-directory core
+tree on that filesystem, serves its `model.safetensors` directly, writes
+production `publisher.json` and `trust.toml` under `/cache/runtime/flare/trust`,
+and runs `flare inspect` per rank before serving. `glp-vector-stage` stages
 the small `/cache/runtime/glp/vector.gguf` from the configured cache on each
 host. The littlecedar core repository is `gated:auto`, so fresh hosts must
 pre-stage the pinned littlecedar and GLP snapshots in the configured Hugging
@@ -533,7 +534,7 @@ requires a reviewed recipe change in this registry:
    `distribution_config.models.enabled: false`, the matching `flare_glp.source`
    repository/revision and pinned publisher profile, `glp-vector-stage` mod,
    `min_nodes: 4`, `max_nodes: 4`, switched-RoCE settings, and configured-cache
-   staged-core requirements consistent; a local regular core must be absent.
+   materialized-core requirements consistent.
    Do not change the top-level model without updating the runtime-cache leaf
    and the published-source staging state on every host. Validate the completed
    recipe and image distribution behavior using the exact `sparkrun` version
@@ -628,11 +629,10 @@ revision, GLP digest, recipe commit, and four-host topology being released:
   and runs `flare inspect --json` for ranks 0–3. The production-signed core
   passes offline inspection against its trust files on every rank. On a fresh
   node, confirm the plugin resolves the pre-staged littlecedar snapshot from
-  the configured Hugging Face cache (on WOPR, the BeeGFS pool), creates symlinks
-  under local `/cache/runtime/flare/core`, writes production trust from
-  `flare_glp.source`, and `flare inspect` passes. On existing nodes, confirm no
-  regular local core remains and the core entries are symlinks to the configured
-  cache snapshot.
+  the configured Hugging Face cache (on WOPR, the BeeGFS pool), materializes a
+  hardlinked real-directory core tree there, serves its `model.safetensors`
+  directly, writes production trust from `flare_glp.source`, and `flare inspect`
+  passes.
 - The promoted recipe passes `sparkrun recipe validate`, renders the
   intended four hosts and image, launches all ranks, and is ready through the
   protected endpoint.
@@ -673,9 +673,7 @@ recovery controls are:
   before using the publisher.
 - `--force-stage` is for an intentional legacy local-copy replacement; the
   export and publishing scripts move the existing local staged core aside before
-  replacing it. It is not used by the published-source serving path, and the
-  plugin fails closed if a regular local core remains when serving from
-  `flare_glp.source`.
+  replacing it. It is not used by the published-source serving path.
 - `--skip-sign` is a publisher-only option (the top-level driver does not expose
   it): it uploads an unsigned core as-is unless `--skip-upload` is also set. Use
   it only for non-production rehearsals; sign the production release.

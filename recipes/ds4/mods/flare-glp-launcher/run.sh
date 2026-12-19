@@ -97,7 +97,7 @@ log_var SPARKRUN_HEAD_HOST
 log_var SPARKRUN_CLUSTER_ID
 log_var HF_HOME
 
-for d in core logs run trust prefix-cache; do
+for d in logs run trust prefix-cache; do
   mkdir -p "${FLARE_ROOT}/${d}"
 done
 

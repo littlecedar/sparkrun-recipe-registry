@@ -10,10 +10,10 @@ proxy argv, starts the rank-0 supervisor, and coordinates shutdown. This mod
 only prepares the persistent container filesystem and optional API key:
 
 - requires `/cache/runtime` to be sparkrun's runtime-cache bind mount;
-- creates `/cache/runtime/flare/{core,logs,run,trust,prefix-cache}`; the
-  `flare-glp` plugin populates `core/` with symlinks into the configured
-  Hugging Face cache snapshot when `flare_glp.source` is configured, and fails
-  closed if a regular local core is present;
+- creates `/cache/runtime/flare/{logs,run,trust,prefix-cache}`; the
+  `flare-glp` plugin materializes a hardlinked real-directory core tree in the
+  configured Hugging Face cache when `flare_glp.source` is configured and
+  serves its `model.safetensors` directly;
 - generates `/cache/runtime/flare/run/api-key` (`0600`) when `FLARE_AUTH=1`;
 - reowns the tree to the runtime-cache mount owner.
 
@@ -106,7 +106,7 @@ weightless recipe sets them explicitly):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `package_path` | required | Absolute core primary path (`/cache/runtime/flare/core/model.safetensors` in the recipe); with `flare_glp.source`, entries are symlinks to the configured cache snapshot and a regular local core fails closed |
+| `package_path` | required without `flare_glp.source` | Explicit absolute core primary path for legacy direct-package recipes; recipes with `flare_glp.source` reject it and resolve the materialized core path from the configured HF cache |
 | `tensor_parallel` | `1` | Total ranks; one Flare process per distinct host |
 | `port` | `8000` | External proxy listen port |
 | `host` | `0.0.0.0` | External proxy listen host |

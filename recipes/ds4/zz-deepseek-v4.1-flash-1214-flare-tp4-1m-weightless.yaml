@@ -2,7 +2,7 @@ recipe_version: "2"
 # The top-level model/revision select sparkrun's runtime-cache leaf
 # (runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077) and
 # served metadata; keep them aligned with the runtime-cache state. The
-# flare_glp.source below stages the published littlecedar core from the
+# flare_glp.source below materializes the published littlecedar core from the
 # configured HF cache instead of using a local core copy.
 model: deepseek-ai/DeepSeek-V4.1-Flash-1214
 # Checkpoint revision GLP-L40 was derived against.
@@ -12,7 +12,6 @@ flare_glp:
     repository: littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
     revision: 94496e4adea3256a4b9f873fb67c5539b202fe20
     publisher_namespace: littlecedar
-    publisher_fingerprint: 1c3f711f02d5e673e593d2f6e4d4f5b357c746bd6f94706aaab54236b38f49f4
     publisher_public_key: cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce
     publisher_name: Little Cedar Group
 runtime: flare-glp
@@ -52,14 +51,15 @@ metadata:
     Model distribution is intentionally disabled: this published-source recipe
     resolves the published littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
     core at 94496e4a from the configured Hugging Face cache snapshot (WOPR uses
-    a BeeGFS-backed cache; NFS or local caches work too) and symlinks its core
-    entries into local /cache/runtime/flare/core, instead of prefetching the
-    ~481 GiB repository through sparkrun's control host or serving a local core
-    copy. The flare-glp plugin always writes and validates the production
-    publisher trust files from flare_glp.source under /cache/runtime/flare/trust
-    and runs flare inspect per rank. A local regular core at
-    /cache/runtime/flare/core is legacy and fails closed; move or remove it
-    before using the published-source recipe. Pre-stage the gated littlecedar
+    a BeeGFS-backed cache; NFS or local writable caches work too). The
+    flare-glp plugin materializes a real-directory core tree under
+    <HF_HUB_CACHE>/models--.../flare-glp-materialized/<revision>/
+    using hardlinks to snapshot/blob files on that same filesystem (no symlinks
+    inside the tree, no bulk copy), serves .../model.safetensors directly,
+    writes and validates production publisher trust files from flare_glp.source
+    under /cache/runtime/flare/trust, and runs flare inspect per rank. Hardlinks
+    require the configured HF cache to be writable and on one filesystem.
+    Pre-stage the gated littlecedar
     and GLP snapshots in the configured HF cache for fresh hosts; accept the HF
     agreements or disable gating there. The GHCR-pinned arm64 image is built
     from recipes/ds4/Dockerfile.flare-dsv41-weightless; GLP-L40 is MIT under an
@@ -96,8 +96,6 @@ defaults:
   internal_host: 127.0.0.1
   internal_port: 18000
   rendezvous_port: 29800
-  # Shared snapshot entries are symlinked here; local regular core fails closed.
-  package_path: /cache/runtime/flare/core/model.safetensors
   offline: true
   prestaged: true
   roce_switch_only: true
@@ -112,8 +110,6 @@ defaults:
   allow_alpha_override: true
   max_body_bytes: 134217728
   proxy_startup_timeout: 1800s
-  trust_store: /cache/runtime/flare/trust/trust.toml
-  publisher_keys: /cache/runtime/flare/trust/publisher.json
 readiness:
   # The flare-glp runtime plugin binds flare on loopback 18000 and starts
   # flare-glp-proxy on port 8000; the proxy binds 8000 only after Helios loads
