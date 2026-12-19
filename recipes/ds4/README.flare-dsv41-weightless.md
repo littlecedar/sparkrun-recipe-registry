@@ -25,8 +25,9 @@ expose port `8000` directly to an untrusted network.
 
 The exported Flare core contains the model and baked GLP directions. Stock
 `flare` serves that single core, while `flare-glp-proxy` maps the model name to a
-per-request `steering_scale` value. The recipe uses the registry's `flare-glp`
-sparkrun runtime plugin ([`plugins/flare_glp_runtime.py`](../../plugins/flare_glp_runtime.py);
+per-request `steering_scale` value and normalizes legacy `thinking` keys in
+`/v1/chat/completions` requests to `enable_thinking`. The recipe uses the
+registry's `flare-glp` sparkrun runtime plugin ([`plugins/flare_glp_runtime.py`](../../plugins/flare_glp_runtime.py);
 [install guide](FLARE-GLP-PLUGIN-INSTALL.md)): it owns the structured Flare
 argv, the rank-0 proxy sidecar, and coordinated shutdown. The default-managed
 `flare` runtime plugin is left untouched. The `flare-glp-launcher` mod launches
@@ -215,7 +216,7 @@ RENDEZVOUS_IP='<rank0-reachable-ipv4>'
 RECIPES_SHA='f6d786809b1946fd46e8b32193ffb2a7a96b75a2'
 HF_REPO='littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless'
 HF_HOME='/path/to/configured-hf-cache'
-SERVE_IMAGE='littlecedar-flare:dsv41-weightless-d1010f77'
+SERVE_IMAGE='littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias'
 PREPARE_IMAGE='littlecedar-flare-prepare:dsv41-weightless-a0df39ba'
 SMOKE_RECIPE="$DS4_DIR/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
 ```
@@ -237,15 +238,15 @@ For a reviewed update, pass the new full commit SHA and rerun the full export
 and qualification sequence.
 
 The scripts' default image tags,
-`littlecedar-flare:dsv41-weightless-d1010f77` and
+`littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias` and
 `littlecedar-flare-prepare:dsv41-weightless-a0df39ba`, are local Docker tags.
 They are suitable for a local cluster build and SSH distribution, but the
 unqualified serving default must not be passed to `--push`: Docker interprets
 an unqualified image name as a Docker Hub `library` image. The serving package
 is `ghcr.io/littlecedar/littlecedar-flare`; the tested serving image was pushed
-as `ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-d1010f77` and the
+as `ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias` and the
 recipe pins its immutable digest
-`ghcr.io/littlecedar/littlecedar-flare@sha256:1033d89248db827d9e26fe76e321de0ea13e80751902eb3353e28b9ebec9b2ca`.
+`ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc`.
 The preparation image remains a local-only tag for export and signing; no
 preparation GHCR package is declared here. Follow the registry's
 one-package-per-image-lineage rule; any image package published by this
@@ -256,7 +257,7 @@ For a serving-image registry push, use the qualified serving tag and keep the
 preparation image local:
 
 ```bash
-SERVE_IMAGE='ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-d1010f77'
+SERVE_IMAGE='ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias'
 PREPARE_IMAGE='littlecedar-flare-prepare:dsv41-weightless-a0df39ba'
 ```
 
@@ -301,7 +302,7 @@ For a serving-image registry push, use the image builder directly with
 ./build-flare-dsv41-weightless-images.sh \
   --only serve \
   --flare-ref d1010f77395f66ada1de0c38daf23875c30b6568 \
-  --serve-image 'ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-d1010f77' \
+  --serve-image 'ghcr.io/littlecedar/littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias' \
   --push
 ```
 
@@ -338,7 +339,7 @@ credentials:
 DOCKER_CONFIG_DIR="$(mktemp -d)"
 trap 'rm -rf "$DOCKER_CONFIG_DIR"' EXIT
 DOCKER_CONFIG="$DOCKER_CONFIG_DIR" docker manifest inspect \
-  'ghcr.io/littlecedar/littlecedar-flare@sha256:1033d89248db827d9e26fe76e321de0ea13e80751902eb3353e28b9ebec9b2ca' >/dev/null
+  'ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc' >/dev/null
 ```
 
 The package must be public. See the
@@ -376,7 +377,7 @@ pre-launch logic. Do not use `--trust` for an unreviewed recipe. The checked-in
 recipe uses `runtime: flare-glp` and pins the published GHCR serving digest; pull
 or preload that digest on every host and verify matching image IDs before
 launching. For a local build with the default local tag, use a local copy of the
-recipe whose `container:` is `littlecedar-flare:dsv41-weightless-d1010f77` (or
+recipe whose `container:` is `littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias` (or
 your custom local tag); leave the checked-in recipe on the GHCR digest. The
 recipe disables sparkrun model distribution
 (`distribution_config.models.enabled: false`), so launching it does not
@@ -507,7 +508,7 @@ requires a reviewed recipe change in this registry:
    README, and the root README recipe index to describe only behavior and
    configurations that have passed the qualification gates below.
 2. Keep `container:` pinned to the serving image's immutable
-   `ghcr.io/littlecedar/littlecedar-flare@sha256:1033d89248db827d9e26fe76e321de0ea13e80751902eb3353e28b9ebec9b2ca`
+   `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc`
    reference. Do not replace it with the local default tag. The
    [`build-flare-dsv41-weightless-images.sh`](build-flare-dsv41-weightless-images.sh)
    script preloads the selected tag and verifies matching image IDs; if the

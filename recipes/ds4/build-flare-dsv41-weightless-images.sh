@@ -26,7 +26,7 @@ RECIPES_REF="${DEFAULT_RECIPES_REF}"
 RECIPES_DIR=""
 
 ONLY="all"
-SERVE_IMAGE="littlecedar-flare:dsv41-weightless-d1010f77"
+SERVE_IMAGE="littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias"
 PREPARE_IMAGE="littlecedar-flare-prepare:dsv41-weightless-a0df39ba"
 NO_CACHE=0
 PUSH=0
@@ -47,7 +47,7 @@ DeepSeek-V4.1-Flash-1214 with GLP v3 steering.
 Options:
   --only MODE                all | serve | prepare (default: all)
   --serve-image REF          Serving image tag
-                             (default: littlecedar-flare:dsv41-weightless-d1010f77)
+                             (default: littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias)
   --prepare-image REF        Preparation image tag
                              (default: littlecedar-flare-prepare:dsv41-weightless-a0df39ba)
   --flare-repo URL           Hyperflare inference Git URL

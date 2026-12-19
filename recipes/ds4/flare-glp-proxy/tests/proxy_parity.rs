@@ -216,6 +216,14 @@ impl MockHelios {
                 self.record(&path, &headers, &body);
                 json_resp(StatusCode::OK, json!({"input_tokens": 42}))
             }
+            (Method::POST, "/v1/tokenize") => {
+                let body = req.into_body().collect().await.unwrap().to_bytes();
+                self.record(&path, &headers, &body);
+                Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .body(full_body(Bytes::from_static(b"not found")))
+                    .unwrap()
+            }
             (Method::GET, "/v1/responses") => {
                 if !is_websocket_upgrade(&Method::GET, &headers) {
                     return json_resp(
@@ -523,6 +531,33 @@ async fn send_req(
     (status, headers, body)
 }
 
+async fn post_json(
+    client: &Client<HttpConnector, Full<Bytes>>,
+    url: String,
+    body: &str,
+) -> (StatusCode, HeaderMap, Bytes) {
+    send_req(
+        client,
+        Request::builder()
+            .method(Method::POST)
+            .uri(url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(body.to_owned())))
+            .unwrap(),
+    )
+    .await
+}
+
+fn has_key_recursive(value: &Value, key: &str) -> bool {
+    match value {
+        Value::Object(map) => {
+            map.contains_key(key) || map.values().any(|v| has_key_recursive(v, key))
+        }
+        Value::Array(items) => items.iter().any(|v| has_key_recursive(v, key)),
+        _ => false,
+    }
+}
+
 #[tokio::test]
 async fn test_verify_upstream_steering_fail_closed() {
     // 1. Accepts GLP core with Bearer auth.
@@ -817,6 +852,167 @@ async fn test_generation_non_streaming_and_strict_tool_preservation() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn test_chat_thinking_alias_normalization_and_scope() {
+    let mock = MockHelios::new(true, 4.0, None);
+    let stack = start_test_stack(Arc::clone(&mock), true, 0).await;
+    let client = http_client();
+    let base = stack.base_url();
+
+    // 1. Primary Chat: top-level thinking remaps without injection or response alias.
+    let primary_body = format!(
+        r#"{{"model":"{TEST_PRIMARY}","thinking":false,"messages":[{{"role":"user","content":"hi"}}]}}"#
+    );
+    let (st, _, body) = post_json(
+        &client,
+        format!("{base}/v1/chat/completions"),
+        &primary_body,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sent: Value = serde_json::from_slice(&mock.last().body).unwrap();
+    assert_eq!(sent["model"], TEST_PRIMARY);
+    assert_eq!(sent["enable_thinking"], false);
+    assert!(sent.get("core_parameters").is_none());
+    assert!(!has_key_recursive(&sent, "thinking"));
+    let resp: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(resp["model"], TEST_PRIMARY);
+
+    // 2. Steered Chat: nested thinking remaps while model/core injection and response alias remain.
+    let steered_body = format!(
+        r#"{{"model":"{TEST_STEERED}","chat_template_kwargs":{{"thinking":true,"other":1}},"messages":[]}}"#
+    );
+    let (st, _, body) = post_json(
+        &client,
+        format!("{base}/v1/chat/completions"),
+        &steered_body,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sent: Value = serde_json::from_slice(&mock.last().body).unwrap();
+    assert_eq!(sent["model"], TEST_PRIMARY);
+    assert_eq!(sent["core_parameters"]["steering_scale"], 1.0);
+    assert_eq!(sent["chat_template_kwargs"]["enable_thinking"], true);
+    assert_eq!(sent["chat_template_kwargs"]["other"], 1);
+    assert!(!has_key_recursive(&sent, "thinking"));
+    let resp: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(resp["model"], TEST_STEERED);
+
+    // 3. enable_thinking wins across levels and removes every thinking key.
+    let conflict_body = format!(
+        r#"{{"model":"{TEST_PRIMARY}","enable_thinking":false,"thinking":true,"chat_template_kwargs":{{"thinking":"yes","keep":1}}}}"#
+    );
+    let (st, _, _) = post_json(
+        &client,
+        format!("{base}/v1/chat/completions"),
+        &conflict_body,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sent: Value = serde_json::from_slice(&mock.last().body).unwrap();
+    assert_eq!(sent["enable_thinking"], false);
+    assert_eq!(sent["chat_template_kwargs"]["keep"], 1);
+    assert!(!has_key_recursive(&sent, "thinking"));
+
+    // 4. Both levels remap when no enable_thinking exists; nested still wins.
+    let nested_body = format!(
+        r#"{{"model":"{TEST_PRIMARY}","thinking":true,"chat_template_kwargs":{{"thinking":false}}}}"#
+    );
+    let (st, _, _) = post_json(
+        &client,
+        format!("{base}/v1/chat/completions"),
+        &nested_body,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sent: Value = serde_json::from_slice(&mock.last().body).unwrap();
+    assert_eq!(sent["enable_thinking"], true);
+    assert_eq!(sent["chat_template_kwargs"]["enable_thinking"], false);
+    assert!(!has_key_recursive(&sent, "thinking"));
+
+    // 5. Streaming uses the same rewrite and preserves response model behavior.
+    for (model, expected_response_model, expect_core) in [
+        (TEST_PRIMARY, TEST_PRIMARY, false),
+        (TEST_STEERED, TEST_STEERED, true),
+    ] {
+        let payload = format!(
+            r#"{{"model":"{model}","stream":true,"thinking":true,"messages":[]}}"#
+        );
+        let (st, _, body) = post_json(&client, format!("{base}/v1/chat/completions"), &payload).await;
+        assert_eq!(st, StatusCode::OK);
+        let sent: Value = serde_json::from_slice(&mock.last().body).unwrap();
+        assert_eq!(sent["model"], TEST_PRIMARY);
+        assert_eq!(sent["enable_thinking"], true);
+        assert!(!has_key_recursive(&sent, "thinking"));
+        if expect_core {
+            assert_eq!(sent["core_parameters"]["steering_scale"], 1.0);
+        } else {
+            assert!(sent.get("core_parameters").is_none());
+        }
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            text.contains(&format!(r#""model":"{expected_response_model}""#)),
+            "streaming model missing for {model}:\n{text}"
+        );
+        if model == TEST_STEERED {
+            assert!(
+                text.contains(&format!(r#"\"model\":\"{TEST_PRIMARY}\""#)),
+                "streaming content string was corrupted:\n{text}"
+            );
+        }
+    }
+
+    // 6. Non-Chat paths keep thinking fields untouched.
+    let msg_body = format!(
+        r#"{{"model":"{TEST_PRIMARY}","max_tokens":16,"thinking":{{"type":"disabled"}},"chat_template_kwargs":{{"thinking":true}},"messages":[{{"role":"user","content":"hi"}}]}}"#
+    );
+    let (st, _, _) = post_json(&client, format!("{base}/v1/messages"), &msg_body).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mock.last().body, msg_body.as_bytes());
+
+    let resp_body = format!(
+        r#"{{"model":"{TEST_PRIMARY}","thinking":true,"chat_template_kwargs":{{"thinking":false}},"input":"hi"}}"#
+    );
+    let (st, _, _) = post_json(&client, format!("{base}/v1/responses"), &resp_body).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mock.last().body, resp_body.as_bytes());
+
+    let comp_body = format!(r#"{{"model":"{TEST_PRIMARY}","thinking":true}}"#);
+    let (st, _, _) = post_json(&client, format!("{base}/v1/completions"), &comp_body).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mock.last().body, comp_body.as_bytes());
+
+    let tok_body = format!(
+        r#"{{"model":"{TEST_STEERED}","thinking":true,"chat_template_kwargs":{{"thinking":false}}}}"#
+    );
+    let (st, _, _) = post_json(&client, format!("{base}/tokenize"), &tok_body).await;
+    assert_eq!(st, StatusCode::OK);
+    let sent: Value = serde_json::from_slice(&mock.last().body).unwrap();
+    assert_eq!(sent["model"], TEST_PRIMARY);
+    assert!(sent.get("core_parameters").is_none());
+    assert_eq!(sent["thinking"], true);
+    assert_eq!(sent["chat_template_kwargs"]["thinking"], false);
+    assert!(!sent.to_string().contains("enable_thinking"));
+
+    let count_body = format!(
+        r#"{{"model":"{TEST_PRIMARY}","thinking":true,"messages":[{{"role":"user","content":"hi"}}]}}"#
+    );
+    let (st, _, _) = post_json(
+        &client,
+        format!("{base}/v1/messages/count_tokens"),
+        &count_body,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mock.last().body, count_body.as_bytes());
+
+    let v1_tok_body = format!(r#"{{"model":"{TEST_PRIMARY}","thinking":true}}"#);
+    let (st, _, _) = post_json(&client, format!("{base}/v1/tokenize"), &v1_tok_body).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(mock.last().path, "/v1/tokenize");
+    assert_eq!(mock.last().body, v1_tok_body.as_bytes());
 }
 
 #[tokio::test]
@@ -1226,8 +1422,10 @@ fn test_1mb_rewrite_latency_smoke() {
             1.0,
             true,
             true,
+            true,
         );
         assert!(!flag);
+        assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
         assert_eq!(out.len(), unsteered.len());
     }
     let unsteered_us = t0.elapsed().as_micros() / iters;
@@ -1240,6 +1438,7 @@ fn test_1mb_rewrite_latency_smoke() {
             TEST_STEERED,
             "steering_scale",
             1.0,
+            true,
             true,
             true,
         );
