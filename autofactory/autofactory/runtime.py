@@ -3145,12 +3145,14 @@ class FactoryRuntime:
                 if run.status != "failed" or "143" not in run.error_detail:
                     break
                 try:
-                    self.db.finish_stage_run(
+                    self.db.reclassify_stage_run(
                         run.id,
+                        expected_status="failed",
                         status="interrupted",
                         error_class="daemon_shutdown",
                         error_detail="daemon shutdown interrupted the turn",
                         actor="runtime",
+                        reason="shutdown SIGTERM run",
                     )
                 except Exception:  # noqa: BLE001 - relabeling is cosmetic evidence
                     logging.getLogger(__name__).exception(

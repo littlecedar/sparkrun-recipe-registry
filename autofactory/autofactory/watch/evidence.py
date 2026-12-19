@@ -60,6 +60,13 @@ from autofactory.watchdog import RankTarget, probe_earlyoom_syslog, probe_rank_s
 
 # One frame a minute; a tailer silent for ten minutes is itself the evidence.
 HEARTBEAT_STALL_S = 600.0
+# A frame older than this may not supply current container/serve state.
+# Configurable: ``watch.heartbeat_fresh_s``.
+HEARTBEAT_FRESH_S = 180.0
+# Deliberate teardown (finalizing marker or own receipt) is expected for this
+# long before a stuck finalizer is called dead. Configurable:
+# ``watch.finalize_grace_s``.
+FINALIZE_GRACE_S = 600.0
 # A log this quiet is "silent"; it never means dead, only quiet.
 LOG_QUIET_S = 900.0
 # Forward progress this recent keeps a run alive even with a stale heartbeat.
@@ -120,6 +127,9 @@ class RunEvidence:
     receipt_id: str = ""
     engine: str = ""
     silence_band_s: float | None = None
+    finalize_grace_s: float | None = None
+    finalizing_age_s: float | None = None
+    receipt_age_s: float | None = None
     oom_verdict: str = "unknown"  # "earlyoom" | "unknown"
     earlyoom_line: str = ""
 
@@ -160,6 +170,15 @@ class RunEvidence:
             "silence_band_s": None
             if self.silence_band_s is None
             else int(self.silence_band_s),
+            "finalize_grace_s": None
+            if self.finalize_grace_s is None
+            else int(self.finalize_grace_s),
+            "finalizing_age_s": None
+            if self.finalizing_age_s is None
+            else int(self.finalizing_age_s),
+            "receipt_age_s": None
+            if self.receipt_age_s is None
+            else int(self.receipt_age_s),
             "oom_verdict": self.oom_verdict,
             "earlyoom_line": self.earlyoom_line,
         }
@@ -394,6 +413,35 @@ def container_scan_text(state: str, absent_scans: int, node_ids: tuple[str, ...]
     )
 
 
+def prior_container_scan(db: Any, run_id: str) -> tuple[str, int, str]:
+    """The last recorded container scan for a run: ``(state, absent_scans, seen_at)``.
+
+    ``seen_at`` is the run's first sighting of its container, empty when it was
+    never seen.  History is best-effort: an unreadable event log returns
+    ``("", 0, "")``, which starts a fresh absence run rather than inventing one.
+    """
+    try:
+        rows = db.list_recent_events(
+            entity_type="stage_run",
+            entity_id=run_id,
+            event_type=CONTAINER_SCAN_EVENT,
+            limit=1,
+        )
+    except Exception:  # noqa: BLE001 - history is best-effort, never a crash
+        return "", 0, ""
+    if not rows:
+        return "", 0, ""
+    payload = rows[-1].payload if isinstance(rows[-1].payload, dict) else {}
+    try:
+        return (
+            str(payload.get("state") or ""),
+            max(0, int(payload.get("absent_scans") or 0)),
+            str(payload.get("seen_at") or ""),
+        )
+    except (TypeError, ValueError):
+        return str(payload.get("state") or ""), 0, str(payload.get("seen_at") or "")
+
+
 def probe_container_states(
     transport: Any, node_ids: list[str], task_id: str
 ) -> dict[str, Any]:
@@ -544,17 +592,30 @@ def _heartbeat_view(frames: list[dict[str, Any]], now: float) -> dict[str, Any] 
     if stamp:
         age = max(0.0, now - stamp)
     sources = last.get("sources") if isinstance(last.get("sources"), list) else []
-    log_age = None
-    ages = [
-        float(src["age_s"])
-        for src in sources
-        if isinstance(src, dict) and src.get("age_s") is not None
-    ]
-    if ages:
-        log_age = min(ages)
+    ages: list[float] = []
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        stamped = epoch(src.get("at_t"))
+        if stamped:
+            ages.append(max(0.0, now - stamped))
+        elif src.get("age_s") is not None:
+            # A frame's age_s is relative to the frame's own timestamp; age it
+            # to now so a stale frame cannot report a fresh log.
+            base = float(src["age_s"])
+            ages.append(base + age if age is not None else base)
+    log_age = min(ages) if ages else None
+    probe_t = str(last.get("probe_t") or "")
+    if not probe_t:
+        node_ev = last.get("node_ev") if isinstance(last.get("node_ev"), dict) else {}
+        probe_t = str(node_ev.get("ts") or "")
+    probe_stamp = epoch(probe_t)
+    probe_age = max(0.0, now - probe_stamp) if probe_stamp else None
     return {
         "frame": last,
         "age_s": age,
+        "probe_t": probe_t,
+        "probe_age_s": probe_age,
         "log_age_s": log_age,
         "task": str(last.get("task") or ""),
         # The frame's own order is the lease order (the tailer builds it from
@@ -649,6 +710,8 @@ def collect_run_evidence(
     prior_scan_state: str = "",
     prior_seen_at: str = "",
     absence_grace_s: float = ABSENCE_GRACE_S,
+    finalize_grace_s: float = FINALIZE_GRACE_S,
+    heartbeat_fresh_s: float = HEARTBEAT_FRESH_S,
 ) -> RunEvidence:
     """Run the ladder for one open stage run and classify it.
 
@@ -664,6 +727,34 @@ def collect_run_evidence(
     receipt_dir = Path(log_path).parent if log_path else None
     if receipt is not None and getattr(receipt, "receipt_dir", ""):
         receipt_dir = Path(receipt.receipt_dir)
+    finalizing_at = str(getattr(run, "finalizing_at", "") or "")
+    finalizing_age_s = (
+        max(0.0, now - epoch(finalizing_at)) if finalizing_at else None
+    )
+    receipt_age_s: float | None = None
+    if receipt is not None and str(
+        getattr(receipt, "stage_run_id", "") or ""
+    ) == str(getattr(run, "id", "")):
+        created = epoch(getattr(receipt, "created_at", ""))
+        if created > 0:
+            receipt_age_s = max(0.0, now - created)
+    if finalizing_age_s is not None:
+        ladder.append(
+            _rung(
+                "finalizing",
+                "active",
+                f"deliberate teardown since {finalizing_at} "
+                f"({int(finalizing_age_s)}s ago)",
+            )
+        )
+    elif receipt_age_s is not None:
+        ladder.append(
+            _rung(
+                "finalizing",
+                "receipt",
+                f"own receipt recorded {int(receipt_age_s)}s ago",
+            )
+        )
     if log_path and Path(log_path).parent.parent.name == "legs":
         ladder.append(_leg_rung(Path(log_path).parent))
 
@@ -766,6 +857,10 @@ def collect_run_evidence(
         seen=bool(seen_at),
         run_age_s=run_age_s,
         absence_grace_s=float(absence_grace_s),
+        finalizing_age_s=finalizing_age_s,
+        receipt_age_s=receipt_age_s,
+        finalize_grace_s=float(finalize_grace_s),
+        heartbeat_fresh_s=float(heartbeat_fresh_s),
     )
     # earlyoom is the one rung that outranks a keep-alive's "health": read it only
     # when the run is not already clearly alive, so a healthy boot costs no probe.
@@ -809,6 +904,9 @@ def collect_run_evidence(
         prior_seen_at=str(prior_seen_at or ""),
         run_age_s=run_age_s,
         absence_grace_s=float(absence_grace_s),
+        finalize_grace_s=float(finalize_grace_s),
+        finalizing_age_s=finalizing_age_s,
+        receipt_age_s=receipt_age_s,
         receipt_id=str(getattr(receipt, "id", "") or "") if receipt is not None else "",
         engine=str(getattr(item, "runtime_name", "") or ""),
         silence_band_s=float(silence_s),
@@ -845,6 +943,10 @@ def _classify(
     seen: bool = False,
     run_age_s: float | None = None,
     absence_grace_s: float = ABSENCE_GRACE_S,
+    finalizing_age_s: float | None = None,
+    receipt_age_s: float | None = None,
+    finalize_grace_s: float = FINALIZE_GRACE_S,
+    heartbeat_fresh_s: float = HEARTBEAT_FRESH_S,
 ) -> tuple[str, str]:
     """The verdict rules, in order: silence is never death on its own.
 
@@ -855,6 +957,21 @@ def _classify(
     silence = "log silent"
     if log_age is not None:
         silence = f"log silent {int(log_age)}s"
+
+    # 0. Deliberate teardown or its own receipt: the runner is finishing.  Keep
+    # it quiet for the grace band, then catch a stuck finalizer as dead.
+    settle_age = finalizing_age_s if finalizing_age_s is not None else receipt_age_s
+    if settle_age is not None:
+        if settle_age <= float(finalize_grace_s):
+            return "quiet", (
+                f"run is finalizing ({int(settle_age)}s since teardown/receipt; "
+                f"grace {int(finalize_grace_s)}s): deliberate teardown, "
+                "containers may be gone"
+            )
+        return "dead", (
+            f"run finalizing {int(settle_age)}s past grace {int(finalize_grace_s)}s; "
+            "finalizer never finished"
+        )
 
     # Two successful scans with no container on any reserved node are death on
     # their own, but only once the container has actually been seen: the exact
@@ -868,22 +985,105 @@ def _classify(
             f"consecutive scans"
         )
 
+    # The live container probe is the current container truth when it ran.
+    container_verdict = str(container.get("verdict") or "")
+    if container_verdict == "exited":
+        return "dead", "container exited on every rank"
+    if container_verdict == "partial":
+        return "unresolvable", "the run's container is running on only some ranks"
+    if container_verdict == "absent":
+        where = ", ".join(str(node) for node in node_ids) or "no recorded node"
+        if not seen:
+            return never_seen(where, absent_scans, run_age_s, absence_grace_s)
+        if launcher_alive is False:
+            return "dead", "container gone on every rank and the launcher is dead"
+        if launcher_alive is True:
+            return "quiet", f"launcher alive; {silence}"
+        return "quiet", (
+            f"container absent on {absent_scans} scan(s); awaiting a second "
+            f"consecutive scan; {silence}"
+        )
+
+    age_val: float | None = None
+    if heart is not None and heart.get("age_s") is not None:
+        try:
+            age_val = float(heart.get("age_s"))
+        except (TypeError, ValueError):
+            age_val = None
+    heart_fresh = age_val is not None and age_val <= float(heartbeat_fresh_s)
+
+    if container_verdict == "running":
+        # A live container cannot be dead from absence or a stale frame. Only
+        # fresh heartbeat facts may qualify the verdict (serve gone / stalled).
+        if heart is not None and heart_fresh:
+            ctr = str(heart.get("ctr") or "")
+            serve = str(heart.get("serve") or "")
+            active = (
+                progress_age is not None and progress_age <= PROGRESS_ALIVE_S
+            ) or (log_age is not None and log_age < float(silence_s))
+            if (
+                ctr == "up"
+                and serve in {"gone", "absent"}
+                and serve_alive is not True
+            ):
+                if active:
+                    return "quiet", (
+                        f"container running on every rank; serve child is {serve} "
+                        f"but the run is active ({silence})"
+                    )
+                if heart.get("exit") is None:
+                    return "quiet", (
+                        f"container running on every rank; serve child is {serve} "
+                        f"but no launch exit agrees; {silence}"
+                    )
+                return "dead", (
+                    f"keep-alive container up but the serve child is {serve}; "
+                    f"no forward progress ({silence})"
+                )
+            if (
+                ctr == "up"
+                and serve == "alive"
+                and io_flat is True
+                and log_age is not None
+                and log_age >= float(silence_s)
+                and progress_age is not None
+                and progress_age >= float(silence_s)
+            ):
+                return "stalled", (
+                    f"serve child alive but no log or io movement for {int(log_age)}s "
+                    f"(boot silence band {int(silence_s)}s)"
+                )
+        return "quiet", (
+            "container running on every rank; "
+            f"{'heartbeat fresh' if heart_fresh else 'heartbeat stale or absent'}; "
+            f"{silence}"
+        )
+
     if heart is not None:
-        age = float(heart.get("age_s") or 0.0)
-        if age > HEARTBEAT_STALL_S:
-            if progress_age is not None and progress_age <= PROGRESS_ALIVE_S:
+        if age_val is None:
+            return "quiet", f"heartbeat frame has no timestamp; {silence}"
+        if age_val > HEARTBEAT_STALL_S:
+            live_owner = (
+                launcher_alive is True
+                or (log_age is not None and log_age < float(silence_s))
+                or (progress_age is not None and progress_age <= PROGRESS_ALIVE_S)
+            )
+            if live_owner:
                 return "quiet", (
-                    f"heartbeat stopped {int(age)}s ago but the run progressed "
-                    f"{int(progress_age)}s ago"
+                    f"heartbeat stopped {int(age_val)}s ago but the run has live "
+                    f"evidence ({silence})"
                 )
             return "dead", (
-                f"heartbeat stopped {int(age)}s ago and no forward progress for "
+                f"heartbeat stopped {int(age_val)}s ago and no forward progress for "
                 f"{'unknown' if progress_age is None else int(progress_age)}s"
+            )
+        if not heart_fresh:
+            return "quiet", (
+                f"heartbeat {int(age_val)}s old (stale past {int(heartbeat_fresh_s)}s); "
+                f"no live-state conclusion; {silence}"
             )
         ctr = str(heart.get("ctr") or "")
         serve = str(heart.get("serve") or "")
-        tail = str(heart.get("tail") or "")
-        state = str(heart.get("state") or "")
         reason = str(heart.get("reason") or "")
         if ctr in {"absent", "exited", "dead"}:
             if not seen:
@@ -891,14 +1091,19 @@ def _classify(
                 return never_seen(where, absent_scans, run_age_s, absence_grace_s)
             return "dead", f"container {ctr} on every rank ({reason or 'heartbeat'})"
         if ctr == "up" and serve in {"gone", "absent"}:
-            watchdog_agrees = tail in {"ended", "killed"} or state in {"ended", "failed"}
-            if watchdog_agrees:
-                return "dead", f"keep-alive container up but the serve child is {serve}; tail {tail}"
-            return "quiet", f"serve child is {serve} but the watchdog has not agreed yet"
-        if tail in {"ended", "killed"} or state in {"ended", "failed"}:
-            if progress_age is not None and progress_age <= PROGRESS_ALIVE_S:
-                return "quiet", f"tailer {tail or state} but the run progressed recently"
-            return "dead", f"tailer {tail or state} with no forward progress ({silence})"
+            active = (
+                progress_age is not None and progress_age <= PROGRESS_ALIVE_S
+            ) or (log_age is not None and log_age < float(silence_s))
+            if active:
+                return "quiet", f"serve child is {serve} but the run is active ({silence})"
+            if heart.get("exit") is None:
+                return "quiet", (
+                    f"serve child is {serve} but no launch exit agrees; {silence}"
+                )
+            return "dead", (
+                f"keep-alive container up but the serve child is {serve}; "
+                f"no forward progress ({silence})"
+            )
         # A live child that moved neither log nor io past the recorded boot-silence
         # band is frozen, not loading: no healthy boot was silent this long. The
         # io half fails closed — an unmeasured counter never stalls a run.
@@ -919,7 +1124,7 @@ def _classify(
             return "quiet", f"container up, serve {serve or 'unprobed'}; {silence}"
         if str(heart.get("node") or "") == "down":
             return "unresolvable", "the run's node is down; the heartbeat cannot probe it"
-        return "quiet", f"heartbeat alive ({tail}, {serve or 'serve unprobed'}); {silence}"
+        return "quiet", f"heartbeat alive ({serve or 'serve unprobed'}); {silence}"
 
     # No heartbeat: evidence-only mode. Only observed absence may be dead.
     if container.get("verdict") == "running":

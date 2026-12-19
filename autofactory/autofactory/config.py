@@ -123,6 +123,8 @@ _WATCH_KEYS = frozenset(
         "shared_checkout_path",
         "boot_silence_s",
         "absence_grace_s",
+        "finalize_grace_s",
+        "heartbeat_fresh_s",
         "decisions",
         "gap_drain_alert_s",
         "pr_stale_s",
@@ -594,6 +596,12 @@ class WatchConfig:
     # A run whose container was never seen is not dead on absent scans; past
     # this much running time the absence becomes a warning finding instead.
     absence_grace_s: float = 900.0
+    # Deliberate teardown (the run's finalizing marker or receipt) is expected
+    # for this long before a stuck finalizer becomes a dead run.
+    finalize_grace_s: float = 600.0
+    # A heartbeat frame older than this is stale: it may not supply current
+    # container/serve state; only a fresh frame is a live-state oracle.
+    heartbeat_fresh_s: float = 180.0
     decisions: WatchDecisionsConfig = field(default_factory=WatchDecisionsConfig)
     # A gap closing while a loaned job drains is informational; only past this
     # generous bound (six hours) does the drain become a warning.
@@ -1560,6 +1568,12 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
         absence_grace_s=_optional_float(
             watch_tbl, "absence_grace_s", 900.0, "watch", min_value=1.0
+        ),
+        finalize_grace_s=_optional_float(
+            watch_tbl, "finalize_grace_s", 600.0, "watch", min_value=1.0
+        ),
+        heartbeat_fresh_s=_optional_float(
+            watch_tbl, "heartbeat_fresh_s", 180.0, "watch", min_value=1.0
         ),
         decisions=watch_decisions,
         gap_drain_alert_s=_optional_float(

@@ -40,7 +40,10 @@ node_ids}` and returns a channel id plus a 256-bit key (stored only as `sha256`,
 `<remote_stage_dir>/launch.log` and each rank's `/tmp/sparkrun_serve.log`; when the executor learns the
 rank-0 task id it posts it to the same channel, the daemon stops the boot tailers and starts
 `sparkrun logs <job_id> -f -a --tail 0` (capability-probed; unsupported flags degrade with
-`sparkrun_flag_unsupported`), emitting a `source` frame. `sparkrun` is used **read-only** through its
+`sparkrun_flag_unsupported`), emitting a `source` frame. A transient job-stream `remote_error` sets
+the channel `unreachable` and keeps retrying with capped backoff while the boot tailers, probes and
+heartbeat frames stay alive; the boot tailers stop only once the job stream opens (or the channel
+ends). `sparkrun` is used **read-only** through its
 installed CLI; no sparkrun changes are part of this system. Consumers upgrade at
 `GET /ws/<channel>?since=<seq>` (browser key in `Sec-WebSocket-Protocol: af.logs.v1, key.<token>`;
 CLI/executor via `Authorization: Bearer`), receive JSON text frames (`hello`, `line`, `state`, `source`,
@@ -53,8 +56,9 @@ by sequence. The daemon only observes: it broadcasts a `fatal` state when a line
 `[logs].heartbeat_s`, default 60 s) and `run.log.owner` (one tailer per receipt) beside it. A heartbeat
 frame carries per-source bytes/lines/offset/age, `tail` (`attached|retrying|ended|killed|refused`), the
 fleet's own node verdict (`sparkrun cluster status --json` — the `ClusterStatus.errors` map, never a
-tailer's ssh failure), container and serve-child state, the launcher rc and the rotation count; a
-terminal frame carries `state`/`reason`. Reconnects resume with `tail -q -c +<off+1> -F`, rotation renames
+tailer's ssh failure), container and serve-child state, the probe timestamp (`probe_t`), the
+launcher rc and the rotation count; `state`/`tail` describe this log channel, never the boot's
+liveness, and a terminal frame carries `state`/`reason`. Reconnects resume with `tail -q -c +<off+1> -F`, rotation renames
 to `run.log.1`, and a live claim refuses a second tailer. The bash path's equivalent is
 `tools/run-log-tail.py`, the verdict reader is `tools/run-log-state.py`, and the terminal viewer (the
 sparkrun monitor has no arbitrary-file option) is `tools/run-log-view.py` — a receipt's `run.log`, or
@@ -705,11 +709,18 @@ schema: `<state_dir>/watch-suppressions.json` maps a finding key to
 auto-extends, keeps the key out of severity, counts it as `suppressed: operator_ack`, and keeps
 the candidate's evidence in `report.json`. A pause fences watch-created work too: `escalate_finding` still opens the resolver pair, queued with a `watch.escalation_deferred` reason `scheduler_paused`, and a pause that lands mid-turn defers triage with `troubleshooting.deferred` instead of starting it.
 
-`watch/evidence.py` reads a run strongest-first: the run's `run.heartbeat.jsonl` (node, container,
-serve, io, tail, exit; a stalled heartbeat is the tailer's own death), exact-name container state per
-rank, the serve-child probe, the launcher pid (only with no container and no serve child),
-non-log forward progress (item transition, run row, receipt), and the node's own earlyoom syslog for
-the boot window. A stage row names its receipt's `run.log` even when the live artifacts sit one level
+`watch/evidence.py` reads a run strongest-first: the live exact-name container probe, the run's
+`run.heartbeat.jsonl` (node, container, serve, io, tail, exit, `probe_t`; `state`/`tail` are the log
+channel, not boot death), the serve-child probe, the launcher pid (only with no container and no
+serve child), non-log forward progress (item transition, run row, receipt), and the node's own
+earlyoom syslog for the boot window. A live container running on every rank is never death from
+absence or a stale heartbeat frame; heartbeat `ctr`/`serve` state is used only when the frame is
+fresh (`[watch] heartbeat_fresh_s`, default 180 s) and the live probe cannot contradict it. A
+deliberate teardown (`stage_runs.finalizing_at`, set by the executor before teardown, or the run's
+own receipt) is `quiet` for `[watch] finalize_grace_s` (default 600 s), then `dead` if the finalizer
+never finished. Two consecutive live-probe scans with no container on any reserved node are `dead`
+only once the container has been seen; `exited` containers on every rank are `dead`; a run never
+seen is `unknown` and after `[watch] absence_grace_s` (default 900 s) becomes `never_appeared`. A stage row names its receipt's `run.log` even when the live artifacts sit one level
 deeper — `legs/<leg>/` for a perf boot (the newest leg is the one read), beside a `receipt.json` for
 a verification boot — and the row's own path may never exist. A silent log with a live probe is
 `quiet`; a live child that moved neither log nor any rank's io across the 150 s boot-silence band
@@ -746,10 +757,17 @@ signature opens a new key. `watch/repairs.py` is a closed list — `requeue_item
 run, not already queued), `fail_dead_run` (evidence `dead` or `stalled` only), `fail_fatal_run` (an
 open run whose own log carries a fatal line), `clear_orphan_lease` (item terminal/missing, or
 expired with no workload; never a fence) and `fail_cadence` (next run before the recorded failure).
-The two run-failing repairs first stop the run's recorded boot through the executor's own
-launcher-stop plus scoped `sparkrun stop` and zero-survivor re-probe, then release the lease only
-when no container survived; a stop they cannot verify leaves the lease to the orphan-lease repair
-and rides the failed run's `output.teardown`. Every applied repair writes its evidence to the event
+Before acting, the two run-failing repairs re-read the fresh run and item, require the run still
+open and owning a running item, re-run the evidence ladder (`fail_dead_run` accepts only `dead` or
+`stalled`), and use a fresh held lease. A finished stage run is immutable (`finish_stage_run`
+refuses a status change; same status is idempotent), so a repair racing the runner refuses instead
+of overwriting a `succeeded` run; the only correction is an explicit audited `reclassify_stage_run`
+(`failed` to `interrupted` for shutdown or interruption repair). Requeue is a CAS transition on
+the fresh item. They stop the
+recorded boot through the executor's own launcher-stop plus scoped `sparkrun stop` and
+zero-survivor re-probe, then release the lease only when no container survived; a stop they cannot
+verify leaves the lease to the orphan-lease repair and rides the failed run's `output.teardown`.
+Every applied repair writes its evidence to the event
 log. Repairs are off in the scheduled task until a live report-only pass is
 compared with the thread that motivated it. On an explicit acting pass with an `omp` runner, the
 four repairable detectors instead get one bounded decision turn each (`watch/decisions.py`, prompt

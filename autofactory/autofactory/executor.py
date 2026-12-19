@@ -369,6 +369,7 @@ class ExecutionRequest:
     lease_id: str = ""
     on_launch_recorded: Callable[[dict[str, Any]], None] | None = None
     on_ready: Callable[[ReadyContext], Any] | None = None
+    on_teardown: Callable[[], None] | None = None
     logs_url: str = ""
 
 
@@ -1797,6 +1798,13 @@ class ArmExecutor:
                     except Exception:
                         pass
         finally:
+            # The runner is entering deliberate teardown: publish it before any
+            # container stops so the watch never mistakes the gap for a dead run.
+            if request.on_teardown is not None:
+                try:
+                    request.on_teardown()
+                except Exception:  # noqa: BLE001 - teardown must never be blocked
+                    logger.exception("on_teardown callback failed")
             # 0. Stop the log subscription first: no channel thread outlives teardown.
             if streamer is not None:
                 streamer.stop()

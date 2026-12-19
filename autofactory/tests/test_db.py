@@ -2651,7 +2651,7 @@ class PullRequestsMigrationTests(unittest.TestCase):
         db.initialize()
         try:
             self.assertEqual(db.pragma_info()["schema_version"], SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 37)
+            self.assertEqual(SCHEMA_VERSION, 38)
             row = db._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 34"
             ).fetchone()
@@ -2893,7 +2893,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 37)
+            self.assertEqual(SCHEMA_VERSION, 38)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -3255,7 +3255,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 37)
+        self.assertEqual(SCHEMA_VERSION, 38)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -3350,7 +3350,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 37)
+            self.assertEqual(SCHEMA_VERSION, 38)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
@@ -3429,7 +3429,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 37)
+            self.assertEqual(SCHEMA_VERSION, 38)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
@@ -3507,7 +3507,7 @@ class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 37)
+        self.assertEqual(SCHEMA_VERSION, 38)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -3562,7 +3562,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 37)
+            self.assertEqual(SCHEMA_VERSION, 38)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"
@@ -3864,6 +3864,148 @@ class FenceGapSchemaTests(FactoryDBTestBase):
             )
             .fetchone()["last_retryable"],
             1,
+        )
+
+
+class StageRunLifecycleTests(FactoryDBTestBase):
+    """Finalizing marker, terminal immutability, and atomic requeue gates."""
+
+    def _item_run(self, item_id="item-life"):
+        item = self.db.create_item(
+            item_id=item_id, kind=ItemKind.MODEL, title="Lifecycle",
+            stage=Stage.PERFORMANCE_ASSESSMENT, status=ItemStatus.RUNNING,
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        return item, run
+
+    def test_finalizing_marker_only_touches_open_runs_and_is_idempotent(self) -> None:
+        item, run = self._item_run()
+        marked = self.db.set_stage_run_finalizing(run.id, True, actor="perf")
+        self.assertTrue(marked.finalizing_at)
+        events = self.db.list_recent_events(
+            entity_type="stage_run", entity_id=run.id,
+            event_type="stage_run.finalizing", limit=10,
+        )
+        self.assertEqual(len(events), 1)
+        again = self.db.set_stage_run_finalizing(run.id, True, actor="perf")
+        self.assertEqual(again.finalizing_at, marked.finalizing_at)
+        self.assertEqual(
+            len(self.db.list_recent_events(
+                entity_type="stage_run", entity_id=run.id,
+                event_type="stage_run.finalizing", limit=10,
+            )),
+            1,
+        )
+        cleared = self.db.set_stage_run_finalizing(run.id, False, actor="perf")
+        self.assertEqual(cleared.finalizing_at, "")
+        self.db.finish_stage_run(run.id, status="succeeded", actor="perf")
+        terminal = self.db.set_stage_run_finalizing(run.id, True, actor="perf")
+        self.assertEqual(terminal.finalizing_at, "")
+
+    def test_finish_stage_run_refuses_to_overwrite_a_different_terminal_status(self) -> None:
+        item, run = self._item_run()
+        finished = self.db.finish_stage_run(
+            run.id, status="succeeded", output={"measured": True}, actor="operator"
+        )
+        self.assertEqual(finished.status, "succeeded")
+        before = len(self.db.list_recent_events(
+            entity_type="stage_run", entity_id=run.id,
+            event_type="stage_run.finished", limit=10,
+        ))
+        with self.assertRaises(ConflictError):
+            self.db.finish_stage_run(
+                run.id, status="failed", error_class="watch_dead_run", actor="watch"
+            )
+        self.assertEqual(self.db.get_stage_run(run.id).status, "succeeded")
+        self.assertEqual(
+            len(self.db.list_recent_events(
+                entity_type="stage_run", entity_id=run.id,
+                event_type="stage_run.finished", limit=10,
+            )),
+            before,
+        )
+        # Same-status replay is idempotent and writes no extra event.
+        replay = self.db.finish_stage_run(run.id, status="succeeded", actor="operator")
+        self.assertEqual(replay.status, "succeeded")
+        self.assertEqual(
+            len(self.db.list_recent_events(
+                entity_type="stage_run", entity_id=run.id,
+                event_type="stage_run.finished", limit=10,
+            )),
+            before,
+        )
+
+    def test_transition_item_refused_cas_does_not_void_gates(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="CAS gate requeue", track=Track.SUPPORT,
+            stage=Stage.AUTHORING, status=ItemStatus.BLOCKED,
+        )
+        gate = self.db.open_gate(
+            item.id, GateType.FAILURE_TRIAGE, "authoring failed",
+            details={"stage": "authoring", "support_class": "technical"},
+            pause_item=False, actor="support",
+        )
+        with self.assertRaises(ConflictError):
+            self.db.transition_item(
+                item.id, to_status=ItemStatus.QUEUED, expected_version=item.version + 5,
+                actor="director",
+            )
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        requeued = self.db.transition_item(
+            item.id, to_status=ItemStatus.QUEUED, expected_version=item.version,
+            actor="director",
+        )
+        self.assertIs(requeued.status, ItemStatus.QUEUED)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.REJECTED)
+
+    def test_reclassify_stage_run_changes_only_the_expected_terminal_status(self) -> None:
+        _item, run = self._item_run()
+        with self.assertRaises(ConflictError):
+            self.db.reclassify_stage_run(
+                run.id, expected_status="failed", status="interrupted"
+            )
+        self.db.finish_stage_run(run.id, status="succeeded", actor="perf")
+        with self.assertRaises(ConflictError):
+            self.db.reclassify_stage_run(
+                run.id, expected_status="failed", status="interrupted"
+            )
+        self.assertEqual(self.db.get_stage_run(run.id).status, "succeeded")
+        failed_item, failed = self._item_run("item-reclass")
+        self.db.finish_stage_run(failed.id, status="failed", error_class="nonzero_exit")
+        finished_at = self.db.get_stage_run(failed.id).finished_at
+        fixed = self.db.reclassify_stage_run(
+            failed.id,
+            expected_status="failed",
+            status="interrupted",
+            error_class="daemon_shutdown",
+            error_detail="daemon shutdown interrupted the turn",
+            actor="runtime",
+            reason="test",
+        )
+        self.assertEqual((fixed.status, fixed.error_class), ("interrupted", "daemon_shutdown"))
+        self.assertEqual(fixed.finished_at, finished_at)
+        events = self.db.list_recent_events(
+            entity_type="stage_run", entity_id=failed.id,
+            event_type="stage_run.reclassified", limit=10,
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["prior_status"], "failed")
+        self.assertEqual(events[0].payload["status"], "interrupted")
+
+    def test_migration_38_adds_finalizing_at(self) -> None:
+        columns = {
+            str(row["name"])
+            for row in self.db._conn().execute("PRAGMA table_info(stage_runs)").fetchall()
+        }
+        self.assertIn("finalizing_at", columns)
+        row = self.db._conn().execute(
+            "SELECT description FROM schema_migrations WHERE version = 38"
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(
+            row["description"], "add stage_runs.finalizing_at for watch finalization grace"
         )
 
 

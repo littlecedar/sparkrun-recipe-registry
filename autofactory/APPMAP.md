@@ -636,6 +636,8 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[watch]` | `shared_checkout_path` | `~/src/sparkrun-recipe-registry` | Shared clone the off-main detector reads |
 | `[watch]` | `boot_silence_s` | `150.0` | Boot silence that marks a child stalled |
 | `[watch]` | `absence_grace_s` | `900.0` | Never-seen run before the warning |
+| `[watch]` | `finalize_grace_s` | `600.0` | Deliberate teardown accepted before a stuck finalizer is dead |
+| `[watch]` | `heartbeat_fresh_s` | `180.0` | Heartbeat frame age after which its state is stale |
 | `[watch]` | `gap_drain_alert_s` | `21600.0` | Drain time before a gap warning |
 | `[watch]` | `pr_stale_s` | `21600.0` | Unobserved-PR record age before the drain finding |
 | `[watch.decisions]` | `timeout_s` | `900` | One watch decision's wall clock |

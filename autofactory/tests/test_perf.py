@@ -182,6 +182,33 @@ class PerfStorageGateTests(unittest.TestCase):
         self.assertEqual(len(self.executor.requests), 1)
         self.lease_manager.acquire_for_shape.assert_called_once()
 
+    def test_leg_request_publishes_teardown_and_clears_only_on_confirmed_container(self) -> None:
+        observed: dict[str, str] = {}
+        db = self.db
+
+        class _Exec(_RecordingExecutor):
+            def execute(self, request):
+                self.requests.append(request)
+                parent = request.run_id.rsplit("-", 1)[0]
+                request.on_teardown()
+                observed["teardown"] = db.get_stage_run(parent).finalizing_at
+                request.on_launch_recorded({"sparkrun_task_id": ""})
+                observed["empty"] = db.get_stage_run(parent).finalizing_at
+                request.on_launch_recorded({"sparkrun_task_id": "abc123"})
+                observed["launch"] = db.get_stage_run(parent).finalizing_at
+                return ExecutionResult(
+                    run_id=request.run_id, status="preflight_failed",
+                    detail="stub", teardown_clean=True,
+                )
+
+        self.executor = _Exec()
+        self._policy()
+        self.transport.pool_used_bytes = 100
+        self._run()
+        self.assertTrue(observed["teardown"])
+        self.assertEqual(observed["empty"], observed["teardown"])
+        self.assertEqual(observed["launch"], "")
+
 
 class LaneKindTests(unittest.TestCase):
     def test_liquidai_d1_arms_use_the_decision_ladder(self) -> None:

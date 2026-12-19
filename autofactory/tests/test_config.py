@@ -1113,6 +1113,21 @@ class RolesAndWatchConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "watch.absence_grace_s"):
             self._load("[watch]\nabsence_grace_s = 0\n")
 
+    def test_watch_timing_knobs_default_configurable_and_validated(self) -> None:
+        watch = self._load().watch
+        self.assertEqual((watch.finalize_grace_s, watch.heartbeat_fresh_s), (600.0, 180.0))
+        overridden = self._load(
+            "[watch]\nfinalize_grace_s = 42\nheartbeat_fresh_s = 24\n"
+        ).watch
+        self.assertEqual(
+            (overridden.finalize_grace_s, overridden.heartbeat_fresh_s), (42.0, 24.0)
+        )
+        for key in ("finalize_grace_s", "heartbeat_fresh_s"):
+            for bad in ("0", "-3", '"nope"'):
+                with self.subTest(key=key, bad=bad):
+                    with self.assertRaisesRegex(ConfigError, f"watch.{key}"):
+                        self._load(f"[watch]\n{key} = {bad}\n")
+
     def test_a_misspelled_decision_key_refuses_start(self) -> None:
         with self.assertRaisesRegex(ConfigError, "watch.decisions"):
             self._load("[watch.decisions]\nturns = 5\n")

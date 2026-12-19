@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import time
 from typing import Any, Iterable
 
 from autofactory import failure_classes, gates
@@ -21,13 +22,22 @@ from autofactory.models import (
     TERMINAL_STAGES,
     ConflictError,
     GateStatus,
+    GateViolationError,
     InvalidTransitionError,
     ItemKind,
     ItemStatus,
     Stage,
 )
 from autofactory.watch.detectors import Finding
-from autofactory.watch.evidence import epoch
+from autofactory.watch.evidence import (
+    ABSENCE_GRACE_S,
+    BOOT_SILENCE_S,
+    FINALIZE_GRACE_S,
+    HEARTBEAT_FRESH_S,
+    collect_run_evidence,
+    epoch,
+    prior_container_scan,
+)
 
 REPAIRS = (
     "requeue_item",
@@ -156,6 +166,106 @@ def _run_lease(snapshot: dict[str, Any], run_id: str) -> dict[str, Any] | None:
     return run_lease(snapshot.get("leases", []), run_id)
 
 
+def _fresh_lease(db: Any, snapshot: dict[str, Any], run_id: str) -> dict[str, Any] | None:
+    lister = getattr(db, "list_leases", None)
+    if callable(lister):
+        try:
+            return run_lease([lease.to_dict() for lease in lister()], run_id)
+        except Exception:  # noqa: BLE001 - fall back to the snapshot below
+            pass
+    return _run_lease(snapshot, run_id)
+
+
+def _fresh_evidence(
+    db: Any,
+    run: Any,
+    snapshot: dict[str, Any],
+    *,
+    transport: Any,
+) -> Any:
+    """Re-run the ladder on the fresh run row; never repair on a stale snapshot."""
+    item = db.get_item(run.item_id)
+    if item is None:
+        return None
+    thresholds = snapshot.get("thresholds")
+    limits = thresholds if isinstance(thresholds, dict) else {}
+
+    def _limit(key: str, default: float) -> float:
+        try:
+            return float(limits.get(key, default))
+        except (TypeError, ValueError):
+            return float(default)
+
+    head_node_id = ""
+    fleet = getattr(transport, "fleet_config", None) if transport is not None else None
+    try:
+        head_node_id = str(fleet.head_node.node_id)
+    except Exception:  # noqa: BLE001 - no head node means an unprobed launcher rung
+        head_node_id = ""
+    prior_state, prior_absent, prior_seen_at = prior_container_scan(db, run.id)
+    now = snapshot.get("now")
+    return collect_run_evidence(
+        db,
+        run,
+        item,
+        now=float(now) if now is not None else time.time(),
+        transport=transport,
+        head_node_id=head_node_id,
+        silence_s=_limit("boot_silence_s", BOOT_SILENCE_S),
+        prior_absent=prior_absent,
+        prior_scan_state=prior_state,
+        prior_seen_at=prior_seen_at,
+        absence_grace_s=_limit("absence_grace_s", ABSENCE_GRACE_S),
+        finalize_grace_s=_limit("finalize_grace_s", FINALIZE_GRACE_S),
+        heartbeat_fresh_s=_limit("heartbeat_fresh_s", HEARTBEAT_FRESH_S),
+    )
+
+
+def _fresh_open_run(db: Any, snapshot: dict[str, Any], run_id: str) -> Any:
+    getter = getattr(db, "get_stage_run", None)
+    if callable(getter):
+        return getter(run_id)
+    return next(
+        (r for r in snapshot.get("runs", []) if str(r.get("id") or "") == run_id), None
+    )
+
+
+def _run_still_current(db: Any, run: Any) -> bool:
+    checker = getattr(db, "stage_run_is_current", None)
+    if not callable(checker):
+        return True
+    try:
+        return bool(checker(run.item_id, run.id))
+    except Exception:  # noqa: BLE001 - an unreadable current check refuses later
+        return False
+
+
+def _requeue_fresh_item(
+    db: Any, run: Any, *, reason: str
+) -> bool:
+    """Re-queue only the fresh RUNNING item at this run's stage, with CAS."""
+    getter = getattr(db, "get_item", None)
+    item = getter(run.item_id) if callable(getter) else None
+    if item is None:
+        return False
+    if item.status is not ItemStatus.RUNNING or item.stage is not run.stage:
+        return False
+    try:
+        db.transition_item(
+            run.item_id,
+            to_stage=run.stage,
+            to_status=ItemStatus.QUEUED,
+            expected_stage=run.stage,
+            expected_status=ItemStatus.RUNNING,
+            expected_version=item.version,
+            actor="watch",
+            reason=reason,
+        )
+    except (ConflictError, InvalidTransitionError, GateViolationError):
+        return False
+    return True
+
+
 def _stop_dead_boot(lease: dict[str, Any], transport: Any) -> tuple[bool, str, str]:
     """Stop a dead run's boot through the executor's own teardown path.
 
@@ -259,18 +369,6 @@ def stop_run_boot(
     return teardown
 
 
-def _stop_run_boot(
-    db: Any, snapshot: dict[str, Any], run_id: str, *, transport: Any, why: str
-) -> dict[str, Any]:
-    """Stop a failed run's recorded boot; release its lease only when provably gone."""
-    lease = _run_lease(snapshot, run_id)
-    if lease is None:
-        return {}
-    return stop_run_boot(
-        db, lease, transport=transport, actor="watch", why=why, run_id=run_id
-    )
-
-
 def teardown_note(teardown: dict[str, Any]) -> str:
     """The failed-run detail's sentence for a stopped or left-behind boot."""
     if not teardown:
@@ -306,42 +404,69 @@ def fail_dead_run(
             "fail_dead_run",
             f"run {run_id} is {finding.evidence.get('verdict')!r}, not dead or stalled",
         )
-    run = next(
-        (r for r in snapshot.get("runs", []) if str(r.get("id") or "") == run_id), None
-    )
-    if run is None or run.get("finished_at"):
+    run = _fresh_open_run(db, snapshot, run_id)
+    if run is None or getattr(run, "finished_at", ""):
         return _refuse("fail_dead_run", f"run {run_id} is not open")
-    item_id = str(run.get("item_id") or "")
-    reason = str(finding.evidence.get("reason") or "watch: run has no live owner")[:300]
-    oom = str(finding.evidence.get("oom_verdict") or "")
+    if not _run_still_current(db, run):
+        return _refuse(
+            "fail_dead_run", f"run {run_id} no longer owns a running item"
+        )
+    proof = _fresh_evidence(db, run, snapshot, transport=transport)
+    if proof is None:
+        return _refuse(
+            "fail_dead_run", f"run {run_id} has no item to revalidate against"
+        )
+    if proof.verdict not in {"dead", "stalled"}:
+        return _refuse(
+            "fail_dead_run",
+            f"fresh evidence for run {run_id} is {proof.verdict!r}: "
+            f"{str(proof.reason or '')[:240]}",
+        )
+    reason = str(proof.reason or finding.evidence.get("reason") or "watch: run has no live owner")[:300]
+    proof_oom = str(proof.oom_verdict or "")
+    oom = (
+        proof_oom
+        if proof_oom and proof_oom != "unknown"
+        else str(finding.evidence.get("oom_verdict") or "")
+    )
     if oom and oom != "unknown":
         reason = f"oom_verdict={oom}: {reason}"[:300]
-    teardown = _stop_run_boot(db, snapshot, run_id, transport=transport, why="dead run")
-    db.finish_stage_run(
-        run_id,
-        status="failed",
-        error_class="watch_stalled_run" if verdict == "stalled" else "watch_dead_run",
-        error_detail=reason,
-        output={"teardown": teardown} if teardown else None,
-        actor="watch",
+    lease = _fresh_lease(db, snapshot, run_id)
+    teardown: dict[str, Any] = {}
+    if lease is not None:
+        teardown = stop_run_boot(
+            db,
+            lease,
+            transport=transport,
+            actor="watch",
+            why="dead run",
+            run_id=run_id,
+        )
+    try:
+        db.finish_stage_run(
+            run_id,
+            status="failed",
+            error_class=(
+                "watch_stalled_run" if proof.verdict == "stalled" else "watch_dead_run"
+            ),
+            error_detail=reason,
+            output={"teardown": teardown} if teardown else None,
+            actor="watch",
+        )
+    except ConflictError:
+        return _refuse(
+            "fail_dead_run",
+            f"run {run_id} finished while the repair ran; refusing to overwrite",
+        )
+    _requeue_fresh_item(
+        db,
+        run,
+        reason=(
+            f"watch: run {run_id} was {proof.verdict}; "
+            f"re-queued at {getattr(run.stage, 'value', run.stage)}"
+        ),
     )
-    item = _item_row(snapshot, item_id)
-    if (
-        item is not None
-        and str(item.get("status")) == "running"
-        and str(item.get("stage")) not in TERMINAL_STAGES
-    ):
-        try:
-            db.transition_item(
-                item_id,
-                to_stage=Stage(str(item.get("stage"))),
-                to_status=ItemStatus.QUEUED,
-                actor="watch",
-                reason=f"watch: run {run_id} was {verdict}; re-queued at {item.get('stage')}",
-            )
-        except (ConflictError, InvalidTransitionError):
-            pass
-    detail = f"run {run_id} failed as {verdict}: {reason}"
+    detail = f"run {run_id} failed as {proof.verdict}: {reason}"
     detail += teardown_note(teardown)
     _record(db, finding, "fail_dead_run", detail)
     return RepairResult("fail_dead_run", True, detail)
@@ -445,53 +570,54 @@ def fail_fatal_run(
     line = str(finding.evidence.get("line") or "").strip()
     if not line:
         return _refuse("fail_fatal_run", f"finding on {run_id or '?'} carries no fatal line")
-    run = next(
-        (row for row in snapshot.get("runs", []) if str(row.get("id") or "") == run_id), None
-    )
-    getter = getattr(db, "get_stage_run", None)
-    current = getter(run_id) if callable(getter) else None
-    if (
-        run is None
-        or run.get("finished_at")
-        or (current is not None and current.finished_at)
-    ):
+    run = _fresh_open_run(db, snapshot, run_id)
+    if run is None or getattr(run, "finished_at", ""):
         return _refuse("fail_fatal_run", f"run {run_id} is not open")
+    if not _run_still_current(db, run):
+        return _refuse(
+            "fail_fatal_run", f"run {run_id} no longer owns a running item"
+        )
     artifact = str(finding.evidence.get("artifact") or "")
     offset = finding.evidence.get("offset")
     where = f"{artifact}+{offset}" if artifact else f"offset {offset}"
     reason = tail_capped(f"fatal line at {where}: {line}", max_lines=4, max_chars=2000)
-    item_id = str(run.get("item_id") or "")
-    teardown = _stop_run_boot(
-        db, snapshot, run_id, transport=transport, why="fatal run"
-    )
-    db.finish_stage_run(
-        run_id,
-        status="failed",
-        error_class="watch_fatal_line",
-        error_detail=reason,
-        output={"teardown": teardown} if teardown else None,
-        actor="watch",
-    )
+    lease = _fresh_lease(db, snapshot, run_id)
+    teardown: dict[str, Any] = {}
+    if lease is not None:
+        teardown = stop_run_boot(
+            db,
+            lease,
+            transport=transport,
+            actor="watch",
+            why="fatal run",
+            run_id=run_id,
+        )
+    try:
+        db.finish_stage_run(
+            run_id,
+            status="failed",
+            error_class="watch_fatal_line",
+            error_detail=reason,
+            output={"teardown": teardown} if teardown else None,
+            actor="watch",
+        )
+    except ConflictError:
+        return _refuse(
+            "fail_fatal_run",
+            f"run {run_id} finished while the repair ran; refusing to overwrite",
+        )
     logs = snapshot.get("logs") if isinstance(snapshot.get("logs"), dict) else {}
     run_dir = str(((logs.get("runs") or {}).get(run_id) or {}).get("path") or "")
     if run_dir:
         _stamp_receipt(run_dir, line=line, offset=offset)
-    item = _item_row(snapshot, item_id)
-    if (
-        item is not None
-        and str(item.get("status")) == "running"
-        and str(item.get("stage")) not in TERMINAL_STAGES
-    ):
-        try:
-            db.transition_item(
-                item_id,
-                to_stage=Stage(str(item.get("stage"))),
-                to_status=ItemStatus.QUEUED,
-                actor="watch",
-                reason=f"watch: run {run_id} carried a fatal line; re-queued at {item.get('stage')}",
-            )
-        except (ConflictError, InvalidTransitionError):
-            pass
+    _requeue_fresh_item(
+        db,
+        run,
+        reason=(
+            f"watch: run {run_id} carried a fatal line; "
+            f"re-queued at {getattr(run.stage, 'value', run.stage)}"
+        ),
+    )
     detail = f"run {run_id} failed on a fatal line: {line[:300]}"
     detail += teardown_note(teardown)
     _record(db, finding, "fail_fatal_run", detail)

@@ -1980,8 +1980,9 @@ def repair_interrupted_escalation(
         entry = escalation_evidence.run_interruption(run)
         if not entry["cause"]:
             continue
-        db.finish_stage_run(
+        db.reclassify_stage_run(
             run.id,
+            expected_status="failed",
             status="interrupted",
             output=run.output,
             log_path=run.log_path,
@@ -1990,6 +1991,7 @@ def repair_interrupted_escalation(
                 f"interrupted: {entry['cause']}; {entry.get('key_line') or 'external termination'}"
             )[:2000],
             actor=actor,
+            reason="repair interrupted escalation",
         )
     for entry in interruptions:
         escalation_evidence.record_interruption(db, item, entry, actor=actor)
