@@ -191,6 +191,7 @@ _SCHEDULER_KEYS = frozenset(
         "merge_lane_cap",
         "merge_queue_fill",
         "merge_queue_depth",
+        "merge_batch",
         "max_retries",
         "retry_backoff_s",
         "lease_ttl_s",
@@ -225,6 +226,16 @@ _INTAKE_KEYS = frozenset(
     }
 )
 _REPAIR_BATCH_KEYS = frozenset({"enabled", "batch_size"})
+_MERGE_BATCH_KEYS = frozenset(
+    {
+        "enabled",
+        "batch_size",
+        "max_gate_runs",
+        "queue_retries",
+        "drain_drift_ratio",
+        "drain_sample",
+    }
+)
 _SPARKRUN_KEYS = frozenset({"binary", "home_override"})
 _GITHUB_KEYS = frozenset({"remote", "base_branch", "branch_prefix", "gh_binary"})
 
@@ -363,6 +374,22 @@ class RepairBatchConfig:
 
 
 @dataclass(frozen=True)
+class MergeBatchConfig:
+    """Intelligent merge-queue batches (default on; kill-switchable).
+
+    ``batch_size=0`` derives the cap from GitHub's queue
+    ``maximumEntriesToMerge``; a positive value is an optional explicit cap.
+    """
+
+    enabled: bool = True
+    batch_size: int = 0
+    max_gate_runs: int = 4
+    queue_retries: int = 2
+    drain_drift_ratio: float = 0.5
+    drain_sample: int = 5
+
+
+@dataclass(frozen=True)
 class SchedulerConfig:
     poll_interval_s: float = 10.0
     fleet_probe_ttl_s: float = 20.0
@@ -426,6 +453,8 @@ class SchedulerConfig:
     self_deploy: SelfDeployConfig = field(default_factory=SelfDeployConfig)
     # Mechanical merge repairs share one card per failure class.
     repair_batch: RepairBatchConfig = field(default_factory=RepairBatchConfig)
+    # Intelligent merge-queue batches: default on, queue-derived max batch size.
+    merge_batch: MergeBatchConfig = field(default_factory=MergeBatchConfig)
 
 
 @dataclass(frozen=True)
@@ -955,6 +984,29 @@ def _parse_repair_batch(table: dict[str, Any]) -> RepairBatchConfig:
     )
 
 
+def _parse_merge_batch(table: dict[str, Any]) -> MergeBatchConfig:
+    """Validate ``[scheduler.merge_batch]``; default on, queue-derived size."""
+    _check_keys(table, _MERGE_BATCH_KEYS, "scheduler.merge_batch")
+    return MergeBatchConfig(
+        enabled=_optional_bool(table, "enabled", True, "scheduler.merge_batch"),
+        batch_size=_optional_int(
+            table, "batch_size", 0, "scheduler.merge_batch", min_value=0
+        ),
+        max_gate_runs=_optional_int(
+            table, "max_gate_runs", 4, "scheduler.merge_batch", min_value=1
+        ),
+        queue_retries=_optional_int(
+            table, "queue_retries", 2, "scheduler.merge_batch", min_value=0
+        ),
+        drain_drift_ratio=_optional_float(
+            table, "drain_drift_ratio", 0.5, "scheduler.merge_batch", min_value=0.0
+        ),
+        drain_sample=_optional_int(
+            table, "drain_sample", 5, "scheduler.merge_batch", min_value=1
+        ),
+    )
+
+
 def _parse_repin(table: dict[str, Any]) -> RepinLimits:
     """Validate ``[scheduler.repin]`` and its env overrides; never clamp a value.
 
@@ -1278,6 +1330,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         repin=_parse_repin(_optional_table(sched_tbl, "repin", "scheduler.repin")),
         repair_batch=_parse_repair_batch(
             _optional_table(sched_tbl, "repair_batch", "scheduler.repair_batch")
+        ),
+        merge_batch=_parse_merge_batch(
+            _optional_table(sched_tbl, "merge_batch", "scheduler.merge_batch")
         ),
         resume_grant=ResumeGrantConfig(
             ttl_s=_optional_float(

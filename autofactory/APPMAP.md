@@ -579,6 +579,12 @@ files, unknown keys and unsafe paths. Loader-internal fields are omitted.
 | `[scheduler.self_deploy]` | `retry_after_s` | `900.0` | Wait after a failed deploy |
 | `[scheduler.self_deploy]` | `max_attempts_per_head` | `3` | Deploy attempts per head |
 | `[scheduler.self_deploy]` | `deploy_script` | `bin/autofactory-deploy` | Deploy entry point |
+| `[scheduler.merge_batch]` | `enabled` | `True` | Intelligent merge-queue batching (false restores legacy fill) |
+| `[scheduler.merge_batch]` | `batch_size` | `0` | Optional batch cap; 0 derives from GitHub maximumEntriesToMerge |
+| `[scheduler.merge_batch]` | `max_gate_runs` | `4` | Combined-gate runs allowed while bisecting a red batch |
+| `[scheduler.merge_batch]` | `queue_retries` | `2` | Queue ejection retries before a resolver case |
+| `[scheduler.merge_batch]` | `drain_drift_ratio` | `0.5` | Budget drift ratio that rebases the queue wait deadline |
+| `[scheduler.merge_batch]` | `drain_sample` | `5` | Recent merge-group runs sampled for the drain median |
 | `[scheduler.repair_batch]` | `enabled` | `True` | One merge-repair card per failure class |
 | `[scheduler.repair_batch]` | `batch_size` | `4` | Failures per repair card |
 | `[sparkrun]` | `binary` | `sparkrun` | sparkrun executable |

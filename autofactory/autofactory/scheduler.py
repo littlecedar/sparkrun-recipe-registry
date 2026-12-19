@@ -47,7 +47,7 @@ from typing import Any, Callable, Mapping, Sequence
 from autofactory import failure_classes
 from autofactory import gates
 from autofactory import repin_ingest
-from autofactory.config import RepairBatchConfig
+from autofactory.config import MergeBatchConfig, RepairBatchConfig
 from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
 from autofactory.db import PR_TERMINAL_STATES, FactoryDB
 from autofactory.budgets import BudgetStore
@@ -62,6 +62,8 @@ from autofactory.leases import LeaseManager
 from autofactory.limits import MAX_LIMIT, CapsView, SchedulerLimits
 from autofactory.intake import IntakePolicy, IntakeReport, run_intake
 from autofactory.trackpolicy import TrackPolicies, resolve_track_policies
+from autofactory.pipeline import merge_queue as mq
+from autofactory.pipeline.merge_queue import PullRequestListError
 from autofactory.pipeline.merge import (
     arm_mode,
     check_rollup_verdict,
@@ -171,10 +173,6 @@ _PR_BODY_ITEM_RE = re.compile(r"Support-track work for `([^`]+)`")
 _ARM_TIMEOUT_BLOCK_RE = re.compile(
     r"was not merged within \d+ minutes of (?:auto|queue)-arming; the arm was stopped"
 )
-
-
-class PullRequestListError(RuntimeError):
-    """The live open-PR listing could not be read; the pass skips, never guesses."""
 
 
 def list_open_pull_requests(
@@ -1135,6 +1133,10 @@ def _retry_block_reason(
     if merge.get("escalated"):
         # The owner holds the choice: never re-arm, never open another card.
         return "wait", "escalated_to_owner"
+    if merge.get("queue_resolver_case") or merge.get("queue_state") == "exhausted":
+        # The resolver case owns an exhausted queue ejection; reconcile must
+        # neither spawn a repair card nor re-queue the PR.
+        return "wait", "queue_resolver_case"
     if repair is not None and _repair_owns_branch(repair):
         return "repair", "repair_active"
     reason = str(merge.get("blocked_reason") or "")
@@ -1641,41 +1643,14 @@ def _slug_repo(url: str) -> str:
 def _merge_queue_membership(
     gh_bin: str, slug: str, gh_run: Callable[[Sequence[str]], tuple[int, str, str]]
 ) -> set[int]:
-    """PR numbers GitHub reports inside its merge queue; raises when unreadable.
+    """PR numbers GitHub reports inside its merge queue; raises when unreadable."""
+    return _merge_queue_snapshot(gh_bin, slug, "main", gh_run)["queued"]
 
-    ``gh pr view``/``gh pr list`` cannot see queue membership (the installed
-    gh 2.106.1 rejects ``isInMergeQueue``), so this is the one GraphQL read:
-    the open-PR page with each entry's queue flag.
-    """
-    if not slug:
-        raise PullRequestListError("no repository slug on any open PR; the queue depth is unknown")
-    owner, name = slug.split("/", 1)
-    query = (
-        "query{repository(owner:\"%s\",name:\"%s\")"
-        "{pullRequests(first:100,states:OPEN){nodes{number isInMergeQueue}}}}"
-        % (owner, name)
-    )
-    rc, out, err = gh_run([_gh_cmd(gh_bin), "api", "graphql", "-f", f"query={query}"])
-    if rc != 0:
-        raise PullRequestListError(
-            f"merge queue probe failed (rc={rc}): {(err or out).strip()[:300]}"
-        )
-    try:
-        data = json.loads(out or "{}")
-    except ValueError as exc:
-        raise PullRequestListError(f"merge queue probe returned non-JSON: {exc}") from exc
-    repo = data.get("data", {}).get("repository") if isinstance(data, dict) else None
-    page = repo.get("pullRequests") if isinstance(repo, dict) else None
-    nodes = page.get("nodes") if isinstance(page, dict) else None
-    queued: set[int] = set()
-    for node in nodes if isinstance(nodes, list) else []:
-        if not isinstance(node, dict) or node.get("isInMergeQueue") is not True:
-            continue
-        try:
-            queued.add(int(node.get("number")))
-        except (TypeError, ValueError):
-            continue
-    return queued
+
+def _merge_queue_snapshot(
+    gh_bin: str, slug: str, base: str, gh_run: Callable[[Sequence[str]], tuple[int, str, str]]
+) -> dict[str, Any]:
+    return mq.queue_snapshot(gh_bin, slug, base=base, gh_run=gh_run)
 
 
 def _queue_arm_mode(
@@ -1701,95 +1676,15 @@ def _queue_arm_mode(
 def _last_merge_group_seconds(
     gh_bin: str, slug: str, gh_run: Callable[[Sequence[str]], tuple[int, str, str]]
 ) -> int | None:
-    """Duration of the most recent completed merge-group run, or None if unreadable.
-
-    Observable, not assumed: GitHub still builds and merges one merge group at
-    a time, so ``depth * this`` is the honest drain estimate the surface can
-    show instead of claiming parallel merges.
-    """
-    rc, out, _err = gh_run(
-        [
-            _gh_cmd(gh_bin),
-            "api",
-            f"repos/{slug}/actions/runs?event=merge_group&status=completed&per_page=1",
-        ]
-    )
-    if rc != 0:
-        return None
-    try:
-        data = json.loads(out or "{}")
-    except ValueError:
-        return None
-    runs = data.get("workflow_runs") if isinstance(data, dict) else None
-    if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
-        return None
-    start = str(runs[0].get("run_started_at") or runs[0].get("created_at") or "")
-    end = str(runs[0].get("updated_at") or "")
-    try:
-        seconds = (
-            datetime.fromisoformat(end.replace("Z", "+00:00")).timestamp()
-            - datetime.fromisoformat(start.replace("Z", "+00:00")).timestamp()
-        )
-    except ValueError:
-        return None
-    return int(seconds) if seconds >= 0 else None
+    """Median duration of recent completed merge-group runs, or None if unreadable."""
+    return mq.last_merge_group_seconds(gh_bin, slug, gh_run=gh_run)
 
 
 def merge_queue_states(
     db: FactoryDB, numbers: Sequence[int] | None = None, *, now: float | None = None
 ) -> dict[int, dict[str, Any]]:
-    """Per-PR merge-queue state folded from the append-only ``pr.merge_queue_*`` events.
-
-    One query per caller, newest fact last: ``armed`` (request placed), ``queued``
-    (GitHub shows it in the queue), ``ejected`` (the queue removed it, reason
-    recorded). ``waited_s`` is the time since the latest enqueue/re-arm.
-    """
-    wanted = {int(number) for number in numbers} if numbers is not None else None
-    moment = time.time() if now is None else float(now)
-    states: dict[int, dict[str, Any]] = {}
-    for event in db.list_recent_events(
-        entity_type="pr", search=_MERGE_QUEUE_EVENT_PREFIX, limit=1000
-    ):
-        if not str(event.event_type).startswith(_MERGE_QUEUE_EVENT_PREFIX):
-            continue
-        payload = event.payload if isinstance(event.payload, dict) else {}
-        try:
-            number = int(payload.get("pr_number") or event.entity_id)
-        except (TypeError, ValueError):
-            continue
-        if wanted is not None and number not in wanted:
-            continue
-        record = states.setdefault(
-            number,
-            {
-                "state": "",
-                "head_sha": "",
-                "entered_head": "",
-                "ejection_head": "",
-                "ejections": 0,
-                "ejection_reason": "",
-                "enqueued_at": 0.0,
-                "waited_s": 0,
-            },
-        )
-        at = float(payload.get("at") or 0.0)
-        head = str(payload.get("head_sha") or "")
-        if event.event_type == "pr.merge_queue_enqueued":
-            record.update(state="armed", head_sha=head, enqueued_at=at, entered_head="")
-        elif event.event_type == "pr.merge_queue_entered":
-            record.update(state="queued", entered_head=head or record["head_sha"])
-        elif event.event_type == "pr.merge_queue_ejected":
-            record.update(
-                state="ejected",
-                ejections=record["ejections"] + 1,
-                ejection_head=head,
-                ejection_reason=str(payload.get("reason") or ""),
-            )
-        elif event.event_type == "pr.merge_queue_rearmed":
-            record.update(state="armed", head_sha=head, enqueued_at=at, entered_head="")
-    for record in states.values():
-        record["waited_s"] = int(max(0.0, moment - float(record["enqueued_at"] or 0.0)))
-    return states
+    """Per-PR merge-queue state folded from the append-only ``pr.merge_queue_*`` events."""
+    return mq.merge_queue_states(db, numbers, now=now)
 
 
 def fill_merge_queue(
@@ -1801,6 +1696,7 @@ def fill_merge_queue(
     repo_dir: Path | None,
     gh_bin: str = "",
     dry_run: bool = False,
+    enqueue_enabled: bool = True,
     gh_run: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
     actor: str = "policy",
 ) -> dict[str, Any]:
@@ -1831,6 +1727,8 @@ def fill_merge_queue(
         "errors": [],
         "merge_group_seconds": None,
         "drain_minutes": None,
+        "queue_entries": [],
+        "queue_config": {},
     }
     view_by_number: dict[int, Mapping[str, Any]] = {}
     for view in views:
@@ -1863,6 +1761,12 @@ def fill_merge_queue(
         report["errors"].append(str(exc)[:300])
         return report
     report["queued_before"] = len(queued)
+    try:
+        snapshot = _merge_queue_snapshot(gh_bin, slug, base, run)
+    except PullRequestListError:
+        snapshot = {"entries": [], "configuration": {}}
+    report["queue_entries"] = list(snapshot.get("entries") or [])
+    report["queue_config"] = dict(snapshot.get("configuration") or {})
     report["merge_group_seconds"] = _last_merge_group_seconds(gh_bin, slug, run)
     report["drain_minutes"] = (
         round(int(depth) * report["merge_group_seconds"] / 60.0, 1)
@@ -1878,12 +1782,28 @@ def fill_merge_queue(
     free = max(0, int(depth) - len(queued) - len(armed_pending))
     report["free_slots"] = free
     states = merge_queue_states(db, list(view_by_number))
+    active_job_prs: set[int] = set()
+    for item in db.list_items():
+        if item.kind is not ItemKind.MERGE_PR or item.status in {
+            ItemStatus.DONE,
+            ItemStatus.RETIRED,
+        }:
+            continue
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+        try:
+            number = int(merge.get("pr_number") or 0)
+        except (TypeError, ValueError):
+            number = 0
+        if number > 0:
+            active_job_prs.add(number)
 
     # Observe queue entries we armed: the only reliable ejection signal is
     # "was inside the queue at this head, is not any more, and the PR is open".
+    # PRs with an active merge job own their events in the merge worker.
     for number, view in sorted(view_by_number.items()):
         record = states.get(number)
-        if record is None or number not in queued:
+        if record is None or number not in queued or number in active_job_prs:
             continue
         head = str(view.get("headRefOid") or record["head_sha"])
         if record["entered_head"] == head:
@@ -1910,6 +1830,8 @@ def fill_merge_queue(
             number = int(row.get("pr_number") or 0)
         except (TypeError, ValueError):
             continue
+        if number in active_job_prs:
+            continue
         view = view_by_number.get(number)
         if view is None:
             continue
@@ -1918,7 +1840,12 @@ def fill_merge_queue(
         record = states.get(number)
         # An ejection this pass observed is recorded once; a re-arm needs the
         # branch to have moved since, and only once ever.
-        if record is not None and record["entered_head"] and number not in queued:
+        if (
+            record is not None
+            and record["entered_head"]
+            and number not in queued
+            and number not in active_job_prs
+        ):
             if record["ejection_head"] != record["entered_head"]:
                 verdict, detail = check_rollup_verdict(view.get("statusCheckRollup"))
                 reason = (
@@ -1986,6 +1913,9 @@ def fill_merge_queue(
                 )
                 continue
             rearm = True
+        if not enqueue_enabled:
+            skip(number, "batching_enabled", branch)
+            continue
         if free <= 0:
             skip(number, "merge_queue_full", branch)
             continue
@@ -3056,6 +2986,7 @@ def reconcile_open_pull_requests(
     actor: str = "policy",
     merge_queue_fill: bool = True,
     merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
+    merge_batch: MergeBatchConfig | None = None,
     gh_run: Callable[[Sequence[str]], tuple[int, str, str]] | None = None,
     repair_batch: RepairBatchConfig | None = None,
     refresh_views: Callable[[], Sequence[Mapping[str, Any]] | None] | None = None,
@@ -3228,6 +3159,8 @@ def reconcile_open_pull_requests(
     report["by_merge_state"] = plan["by_merge_state"]
     report["lane"] = plan["lane"]
 
+    batch_enabled = bool(merge_batch and merge_batch.enabled)
+    report["merge_batch"] = {"enabled": batch_enabled}
     if not merge_queue_fill:
         queue_report: dict[str, Any] = {
             "enabled": False,
@@ -3257,6 +3190,7 @@ def reconcile_open_pull_requests(
             repo_dir=repo_dir,
             gh_bin=gh_bin,
             dry_run=dry_run,
+            enqueue_enabled=not batch_enabled,
             gh_run=gh_run,
             actor=actor,
         )
@@ -3721,6 +3655,7 @@ class FactoryScheduler:
         merge_lane_cap: int | None = MERGE_LANE_CAP_DEFAULT,
         merge_queue_fill: bool = True,
         merge_queue_depth: int = MERGE_QUEUE_DEPTH_DEFAULT,
+        merge_batch: MergeBatchConfig | None = None,
         state_path: Path | None = None,
         deploy_pending_path: Path | None = None,
         lease_manager: LeaseManager | None = None,
@@ -3764,6 +3699,7 @@ class FactoryScheduler:
         )
         self._merge_queue_fill = bool(merge_queue_fill)
         self._merge_queue_depth = max(1, int(merge_queue_depth))
+        self._merge_batch = merge_batch
         self._state_path = state_path
         self._deploy_pending_path = (
             Path(deploy_pending_path) if deploy_pending_path is not None else None
@@ -4334,6 +4270,7 @@ class FactoryScheduler:
                 gh_bin=self._pr_gh_bin,
                 merge_queue_fill=self._merge_queue_fill,
                 merge_queue_depth=self._merge_queue_depth,
+                merge_batch=self._merge_batch,
                 repair_batch=self._repair_batch,
                 refresh_views=lambda: self._live_pr_list(refresh=True),
             )

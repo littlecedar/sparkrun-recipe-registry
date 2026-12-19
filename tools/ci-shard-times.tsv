@@ -292,9 +292,11 @@ ms	tests	kind	unit
 17551	34	module	tests.test_media_tasks
 16539	32	class	tests.test_media_tasks.MediaTaskRunnerTests
 1413	2	class	tests.test_media_tasks.SvgArtifactContractTests
+6500	12	module	tests.test_merge_batch
 62638	56	module	tests.test_merge_pr
 6103	6	class	tests.test_merge_pr.MergeLockSafetyTests
 54528	50	class	tests.test_merge_pr.MergePrTests
+300	7	module	tests.test_merge_queue
 92	15	module	tests.test_merge_queue_fill
 238	25	module	tests.test_omp_runner
 350	4	module	tests.test_perf

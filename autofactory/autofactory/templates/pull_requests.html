@@ -77,6 +77,12 @@
     {% elif row.queue.state == "merged" %}
     <p class="merge-state"><span class="badge ok status-indicator">merged from the queue{% if row.queue.waited_s %} · waited {{ row.queue.waited_s }} s{% endif %}</span></p>
     {% endif %}
+    {% if row.merge.batch_id %}
+    <p class="merge-state"><span class="badge warn status-indicator">batch {{ row.merge.batch_id|truncatechars:24 }}{% if row.merge.batch_position %} · position {{ row.merge.batch_position }}{% endif %}</span>{% if row.merge.queue_retries %} <span class="meta">queue retries {{ row.merge.queue_retries }}</span>{% endif %}</p>
+    {% endif %}
+    {% if row.merge.queue_resolver_case and row.merge.queue_resolver_case != "unavailable" %}
+    <p class="merge-state"><a href="/board/items/{{ row.merge.queue_resolver_case }}/detail/">resolver case {{ row.merge.queue_resolver_case }}</a></p>
+    {% endif %}
   </article>
   {% empty %}
   <p class="meta">No pull requests recorded.</p>

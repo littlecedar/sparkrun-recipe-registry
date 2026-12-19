@@ -9,6 +9,21 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Merge-queue truth and intelligent batching. Merge jobs arm with `--auto`, poll GitHub's
+  GraphQL queue membership (fail-closed on probe errors), record entered/ejected/rearmed events,
+  use an adaptive wait budget from depth × measured merge-group duration that rebases on drift,
+  recover ejections by class under `scheduler.merge_batch.queue_retries` (conflict re-prepares,
+  red opens a repair card, flake re-arms the same gated head without regating, exhaustion opens a
+  `merge_queue_ejection` resolver case and leaves the PR open), and dequeue on retirement.
+  `[scheduler.merge_batch]` defaults on: merge jobs select compatible queued jobs including
+  operator Merge-button PRs (same origin only; forks refused), rebase a predicted chain, gate the
+  combined tree with bounded bisect (single red culprit gets a repair card; an interaction opens a
+  resolver case), push with `--force-with-lease`, wait lock-free for checks, and enqueue in order
+  with `--match-head-commit`. Batch size derives from GitHub's `maximumEntriesToMerge` and free
+  slots when `batch_size=0`; batch state is append-only `merge_batch.*` events plus member merge
+  specs; `enabled=false` restores the legacy fill. Fill/reconcile guards skip job-owned PRs and
+  report `queue_entries`/`queue_config`; the PR board/API expose queue retries, batch position and
+  resolver case; exhausted queue blocks are not requeued or given repair cards by reconcile.
 - The operator's Axe action retires a work card without deleting audit history or receipts:
   `POST /api/items/<id>/kill` requires a reason, records `item.axe`, and routes only a
   discovery-sourced holding card through the shared decline path (`discovery_refusals`

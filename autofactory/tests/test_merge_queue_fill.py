@@ -74,12 +74,23 @@ def _owner(db: FactoryDB, pr: int, *, status: str = "done"):
 class Gh:
     """A gh stub: records argv, answers the rules/queue probes, refuses nothing."""
 
-    def __init__(self, *, queued=(), views=(), rules=None, arm_rc=0):
+    def __init__(
+        self,
+        *,
+        queued=(),
+        views=(),
+        rules=None,
+        arm_rc=0,
+        queue_configuration=None,
+        queue_entries=(),
+    ):
         self.calls: list[list[str]] = []
         self.queued = set(queued)
         self.numbers = sorted({int(view["number"]) for view in views} | self.queued)
         self.rules = GATE_RULES if rules is None else rules
         self.arm_rc = arm_rc
+        self.queue_configuration = queue_configuration or {}
+        self.queue_entries = list(queue_entries)
 
     def arm_calls(self) -> list[list[str]]:
         return [call for call in self.calls if call[1:3] == ["pr", "merge"]]
@@ -98,11 +109,15 @@ class Gh:
                     {"number": number, "isInMergeQueue": number in self.queued}
                     for number in self.numbers
                 ]
+                repository = {"pullRequests": {"nodes": nodes}}
+                if self.queue_configuration or self.queue_entries:
+                    repository["mergeQueue"] = {
+                        "configuration": self.queue_configuration,
+                        "entries": {"nodes": self.queue_entries},
+                    }
                 return (
                     0,
-                    json.dumps(
-                        {"data": {"repository": {"pullRequests": {"nodes": nodes}}}}
-                    ),
+                    json.dumps({"data": {"repository": repository}}),
                     "",
                 )
             if target.startswith("repos/"):
@@ -178,6 +193,80 @@ class MergeQueueFillTests(unittest.TestCase):
             [row["reason"] for row in report["rows"]],
             ["merge_queue_armed", "merge_queue_armed", "merge_queue_armed"],
         )
+
+    def test_report_carries_queue_entries_and_configuration(self) -> None:
+        _owner(self.db, 5)
+        views = [_view(5, "autofactory/owner-5")]
+        gh = Gh(
+            views=views,
+            queued={5},
+            queue_configuration={
+                "maximumEntriesToMerge": 4,
+                "minimumEntriesToMerge": 2,
+            },
+            queue_entries=[
+                {
+                    "position": 1,
+                    "state": "AWAITING_CHECKS",
+                    "pullRequest": {"number": 5},
+                }
+            ],
+        )
+        report = self._fill(views, gh)
+        self.assertEqual(
+            report["queue_config"],
+            {"maximum_entries_to_merge": 4, "minimum_entries_to_merge": 2},
+        )
+        self.assertEqual(len(report["queue_entries"]), 1)
+        self.assertEqual(report["queue_entries"][0]["pr_number"], 5)
+        self.assertEqual(report["queued_before"], 1)
+
+    def test_job_owned_pr_gets_no_observer_events_or_enqueue(self) -> None:
+        owner = _owner(self.db, 5)
+        self.db.request_pr_merge(5, requester="operator", source_item_id=owner.id)
+        # The job already recorded its entry; fill must not duplicate or re-arm.
+        self.db.append_event(
+            "pr", "5", "pr.merge_queue_entered", actor="test",
+            payload={"pr_number": 5, "head_sha": "a" * 40, "at": time.time() - 60},
+        )
+        before = len(self.db.list_recent_events(entity_type="pr", limit=1000))
+        views = [_view(5, "autofactory/owner-5")]
+        gh = Gh(views=views, queued={5})
+        report = self._fill(views, gh)
+        self.assertEqual(report["enqueued_count"], 0)
+        self.assertEqual(gh.arm_calls(), [])
+        after = self.db.list_recent_events(entity_type="pr", limit=1000)
+        self.assertEqual(len(after), before, "job-owned PR emits no fill events")
+
+    def test_batching_enabled_reconcile_queues_jobs_not_enqueue(self) -> None:
+        from autofactory.config import MergeBatchConfig
+
+        for number in (5, 6):
+            _owner(self.db, number)
+        views = [_view(n, f"autofactory/owner-{n}") for n in (5, 6)]
+        gh = Gh(views=views)
+        report = self._reconcile(
+            views, gh, merge_batch=MergeBatchConfig(enabled=True)
+        )
+        self.assertTrue(report["merge_batch"]["enabled"])
+        self.assertEqual(gh.arm_calls(), [])
+        reasons = [row["reason"] for row in report["merge_queue"]["skipped"]]
+        self.assertIn("batching_enabled", reasons)
+        self.assertIsNotNone(self.db.get_item("item-merge-pr-5"))
+        self.assertTrue(report["queued"])
+
+    def test_batching_disabled_reconcile_keeps_legacy_fill(self) -> None:
+        from autofactory.config import MergeBatchConfig
+
+        _owner(self.db, 5)
+        views = [_view(5, "autofactory/owner-5")]
+        gh = Gh(views=views)
+        report = self._reconcile(
+            views, gh, merge_batch=MergeBatchConfig(enabled=False)
+        )
+        self.assertFalse(report["merge_batch"]["enabled"])
+        self.assertEqual(len(gh.arm_calls()), 1)
+        self.assertIsNone(self.db.get_item("item-merge-pr-5"))
 
     def test_mutation_control_without_the_queue_read_nothing_enqueues(self) -> None:
         _owner(self.db, 5)

@@ -113,6 +113,55 @@ def _write_schema_gh(
     return path
 
 
+def _queue_repo(
+    *,
+    in_queue: bool = False,
+    entry_state: str = "AWAITING_CHECKS",
+    position: int | None = 1,
+    group_head: str = "",
+    pr_id: str = "PR_node_1",
+    auto_merge: bool = False,
+    configuration: dict | None = None,
+    entries: list | None = None,
+    head: str = "",
+) -> dict:
+    entry = (
+        {
+            "state": entry_state,
+            "position": position,
+            "enqueuedAt": "2026-12-19T00:00:00Z",
+            "estimatedTimeToMerge": 60,
+            "solo": False,
+            "headCommit": {"oid": group_head},
+            "baseCommit": {"oid": ""},
+        }
+        if in_queue
+        else None
+    )
+    return {
+        "pullRequest": {
+            "id": pr_id,
+            "isInMergeQueue": bool(in_queue),
+            "headRefOid": head,
+            "autoMergeRequest": {"enabledAt": "x"} if auto_merge else None,
+            "mergeQueueEntry": entry,
+        },
+        "mergeQueue": {
+            "configuration": configuration or {},
+            "entries": {
+                "nodes": [
+                    {
+                        **entry_row,
+                        "pullRequest": {"number": entry_row.get("pr_number")},
+                    }
+                    for entry_row in (entries or [])
+                ]
+            },
+        },
+        "pullRequests": {"nodes": []},
+    }
+
+
 def _write_fake_gh(
     path: Path,
     payload: dict,
@@ -126,14 +175,16 @@ def _write_fake_gh(
     rules: list | None = None,
     refuse_auto: bool = False,
     trace: Path | None = None,
+    queue_repo: dict | None = None,
+    check_runs: list | None = None,
+    timeline: list | None = None,
+    workflow_runs: list | None = None,
 ) -> Path:
     """Python gh stub: `pr view` prints ``payload``; `pr merge` records its argv.
 
-    ``later`` overrides payload fields from the ``later_from``-th view on
-    (zero-based), so a test can move the head or redden the rollup between the
-    eligibility read and the pre-merge re-read. ``rules`` answers the branch
-    rules endpoint (absent: the probe fails, so nothing arms); ``refuse_auto``
-    fails any ``--auto`` arm; ``trace`` appends every raw argv line.
+    ``rules`` answers the branch rules endpoint; ``queue_repo`` answers GraphQL
+    (``pullRequest``/``mergeQueue``); check-runs/timeline/actions-runs answer
+    their REST probes. Absent rules fail the rules probe so nothing arms.
     """
     head_line = ""
     if bare is not None and branch:
@@ -156,11 +207,31 @@ def _write_fake_gh(
         "        sys.exit(1)\n"
         if refuse_auto else ""
     )
+    queue_repo = queue_repo or _queue_repo()
     rules_line = (
-        "if args[:1] == ['api']:\n"
-        f"    print(json.dumps({rules!r}))\n"
+        f"rules = {rules!r}\n"
+        f"queue_repo = {queue_repo!r}\n"
+        f"check_runs = {check_runs or []!r}\n"
+        f"timeline = {timeline or []!r}\n"
+        f"workflow_runs = {workflow_runs or []!r}\n"
+        "if args[:2] == ['api', 'graphql']:\n"
+        "    print(json.dumps({'data': {'repository': queue_repo}}))\n"
         "    sys.exit(0)\n"
-        if rules is not None else ""
+        "if args[:1] == ['api']:\n"
+        "    target = args[1] if len(args) > 1 else ''\n"
+        "    if 'actions/runs' in target:\n"
+        "        print(json.dumps({'workflow_runs': workflow_runs}))\n"
+        "        sys.exit(0)\n"
+        "    if 'check-runs' in target:\n"
+        "        print(json.dumps({'check_runs': check_runs}))\n"
+        "        sys.exit(0)\n"
+        "    if 'timeline' in target:\n"
+        "        print(json.dumps(timeline))\n"
+        "        sys.exit(0)\n"
+        "    if rules is not None and 'rules' in target:\n"
+        "        print(json.dumps(rules))\n"
+        "        sys.exit(0)\n"
+        "    sys.exit(1)\n"
     )
     counter = path.with_name(path.name + ".views")
     later_line = (
@@ -1672,6 +1743,10 @@ class MergePrTests(unittest.TestCase):
         rules: list | None,
         payload: dict | None = None,
         refuse_auto: bool = False,
+        queue_repo: dict | None = None,
+        check_runs: list | None = None,
+        timeline: list | None = None,
+        workflow_runs: list | None = None,
     ) -> tuple[Path, Path]:
         trace = self.tmp / f"{name}.trace"
         stub = _write_fake_gh(
@@ -1683,6 +1758,10 @@ class MergePrTests(unittest.TestCase):
             rules=rules,
             refuse_auto=refuse_auto,
             trace=trace,
+            queue_repo=queue_repo,
+            check_runs=check_runs,
+            timeline=timeline,
+            workflow_runs=workflow_runs,
         )
         return stub, trace
 
@@ -1695,7 +1774,12 @@ class MergePrTests(unittest.TestCase):
         ]
 
     def _seed_armed(
-        self, *, head_sha: str = "", armed_at: float | None = None, mode: str = "auto"
+        self,
+        *,
+        head_sha: str = "",
+        armed_at: float | None = None,
+        mode: str = "auto",
+        **extra,
     ) -> None:
         item = self._item()
         merge = dict(item.spec["merge"])
@@ -1708,6 +1792,7 @@ class MergePrTests(unittest.TestCase):
                 "armed_at": time.time() if armed_at is None else armed_at,
             }
         )
+        merge.update(extra)
         self.db.update_item(
             self.job_id, actor="test", spec={**item.spec, "merge": merge}
         )
@@ -1742,7 +1827,7 @@ class MergePrTests(unittest.TestCase):
             self.db.merge_lock_holder(), "", "an armed job releases its lock on the way out"
         )
 
-    def test_queue_mode_arms_without_auto(self) -> None:
+    def test_queue_mode_arms_with_auto_and_emits_queue_event(self) -> None:
         stub, trace = self._arm_stub("gh-queue", rules=_QUEUE_RULES)
         with mock.patch(
             "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
@@ -1751,12 +1836,20 @@ class MergePrTests(unittest.TestCase):
 
         self.assertTrue(outcome.ok)
         self.assertTrue(outcome.deferred)
-        self.assertEqual(self._item().spec["merge"]["mode"], "queue")
+        item = self._item()
+        self.assertEqual(item.spec["merge"]["mode"], "queue")
+        self.assertGreater(item.spec["merge"]["queue_wait_budget_s"], 0)
+        self.assertGreater(item.spec["merge"]["queue_deadline_at"], time.time())
         merges = self._trace_merges(trace)
         self.assertEqual(len(merges), 1)
-        self.assertNotIn("--auto", merges[0])
+        self.assertIn("--auto", merges[0])
         self.assertIn("--merge", merges[0])
         self.assertIn(f"--match-head-commit {self.head_sha}", merges[0])
+        events = self.db.list_recent_events(
+            entity_type="pr", entity_id="1", event_type="pr.merge_queue_enqueued"
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["head_sha"], self.head_sha)
 
     def test_a_refused_arm_falls_back_and_merges(self) -> None:
         stub, trace = self._arm_stub(
@@ -1873,12 +1966,171 @@ class MergePrTests(unittest.TestCase):
         self.assertEqual(self._maintenance(), [], "a timeout is tooling, not agent work")
         self.assertTrue(any("--disable-auto" in line for line in self._trace_merges(trace)))
 
-    def test_a_queue_mode_arm_past_the_window_keeps_polling(self) -> None:
-        self._seed_armed(armed_at=time.time() - (31 * 60), mode="queue")
-        stub, trace = self._arm_stub(
-            "gh-queue-window",
-            rules=_AUTO_RULES,
+    def test_queue_mode_entered_poll_emits_entered_and_defers(self) -> None:
+        self._seed_armed(mode="queue")
+        stub, _trace = self._arm_stub(
+            "gh-queue-entered",
+            rules=_QUEUE_RULES,
             payload=self._payload(mergeStateStatus="CLEAN"),
+            queue_repo=_queue_repo(
+                in_queue=True,
+                entry_state="AWAITING_CHECKS",
+                position=2,
+                group_head="g" * 40,
+                auto_merge=True,
+            ),
+        )
+        outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.deferred)
+        merge = self._item().spec["merge"]
+        self.assertEqual(merge["state"], "armed")
+        self.assertEqual(merge["queue_state"], "queued")
+        self.assertEqual(merge["queue_entered_head"], self.head_sha)
+        self.assertEqual(merge["queue_group_head"], "g" * 40)
+        entered = self.db.list_recent_events(
+            entity_type="pr", entity_id="1", event_type="pr.merge_queue_entered"
+        )
+        self.assertEqual(len(entered), 1)
+        self.assertEqual(entered[0].payload["head_sha"], self.head_sha)
+
+    def test_queue_ejection_conflict_re_prepares_and_re_arms(self) -> None:
+        self._seed_armed(
+            mode="queue",
+            queue_entered_head=self.head_sha,
+            queue_group_head="g" * 40,
+        )
+        stub, trace = self._arm_stub(
+            "gh-queue-conflict",
+            rules=_QUEUE_RULES,
+            payload=self._payload(mergeStateStatus="BEHIND"),
+            queue_repo=_queue_repo(in_queue=False, auto_merge=False),
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            side_effect=AssertionError("a re-armed queue entry owns the check wait"),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.deferred)
+        item = self._item()
+        merge = item.spec["merge"]
+        self.assertEqual(merge["state"], "armed")
+        self.assertEqual(merge["queue_ejections"], 1)
+        self.assertEqual(merge["queue_ejection_class"], "conflict")
+        self.assertEqual(merge["queue_retries"] if "queue_retries" in merge else 0, 0)
+        ejected = self.db.list_recent_events(
+            entity_type="pr", entity_id="1", event_type="pr.merge_queue_ejected"
+        )
+        self.assertEqual(len(ejected), 1)
+        self.assertEqual(ejected[0].payload["class"], "conflict")
+        merges = self._trace_merges(trace)
+        self.assertTrue(any("--disable-auto" in line for line in merges))
+        self.assertTrue(
+            any("--merge" in line and "--auto" in line and "--disable-auto" not in line for line in merges)
+        )
+
+    def test_queue_ejection_flake_retries_bounded_then_opens_resolver_case(self) -> None:
+        self._seed_armed(
+            mode="queue",
+            queue_entered_head=self.head_sha,
+            queue_group_head="g" * 40,
+            queue_retries=2,
+        )
+        stub, trace = self._arm_stub(
+            "gh-queue-flake",
+            rules=_QUEUE_RULES,
+            payload=self._payload(mergeStateStatus="CLEAN"),
+            queue_repo=_queue_repo(in_queue=False, auto_merge=False),
+            check_runs=[
+                {
+                    "name": "gate",
+                    "status": "COMPLETED",
+                    "conclusion": "CANCELLED",
+                }
+            ],
+        )
+        outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        merge = item.spec["merge"]
+        self.assertEqual(merge["queue_state"], "exhausted")
+        self.assertTrue(merge["queue_resolver_case"])
+        self.assertIn("PR stays open", merge["blocked_reason"])
+        cases = [
+            row for row in self.db.list_items()
+            if row.id == merge["queue_resolver_case"]
+        ]
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(
+            cases[0].spec.get("resolver_case", {}).get("family"),
+            "merge_queue_ejection",
+        )
+        self.assertEqual(self.db.list_pull_requests(), [])
+        self.assertFalse(
+            any("pr merge 1 --merge --auto" in line for line in self._trace_merges(trace)),
+            "exhausted flake never re-arms; it leaves the PR open",
+        )
+
+    def test_queue_ejection_red_blocks_with_a_repair_card(self) -> None:
+        self._seed_armed(
+            mode="queue",
+            queue_entered_head=self.head_sha,
+            queue_group_head="g" * 40,
+        )
+        stub, trace = self._arm_stub(
+            "gh-queue-red",
+            rules=_QUEUE_RULES,
+            payload=self._payload(mergeStateStatus="CLEAN"),
+            queue_repo=_queue_repo(in_queue=False, auto_merge=False),
+            check_runs=[
+                {
+                    "name": "gate",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                }
+            ],
+        )
+        outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        merge = item.spec["merge"]
+        self.assertEqual(merge["queue_ejection_class"], "red")
+        self.assertTrue(merge["fix_item_id"])
+        fix = self.db.get_item(merge["fix_item_id"])
+        self.assertIsNotNone(fix)
+        self.assertIn("merge queue check", merge["blocked_reason"])
+        self.assertTrue(any("--disable-auto" in line for line in self._trace_merges(trace)))
+        self.assertEqual(self.db.list_pull_requests(), [])
+
+    def test_queue_ejection_flake_retry_defers_then_rearms_same_head(self) -> None:
+        main_sha = _git(self.bare, "rev-parse", "refs/heads/main")
+        self._seed_armed(
+            mode="queue",
+            queue_entered_head=self.head_sha,
+            queue_group_head="g" * 40,
+            gated_base=main_sha,
+        )
+        stub, trace = self._arm_stub(
+            "gh-queue-flake-retry",
+            rules=_QUEUE_RULES,
+            payload=self._payload(mergeStateStatus="CLEAN"),
+            queue_repo=_queue_repo(in_queue=False, auto_merge=False),
+            check_runs=[
+                {
+                    "name": "gate",
+                    "status": "COMPLETED",
+                    "conclusion": "TIMED_OUT",
+                }
+            ],
         )
         outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
 
@@ -1886,10 +2138,132 @@ class MergePrTests(unittest.TestCase):
         self.assertTrue(outcome.deferred)
         item = self._item()
         self.assertIsNot(item.status, ItemStatus.BLOCKED)
-        self.assertEqual(item.spec["merge"]["state"], "armed")
-        self.assertFalse(
-            any("--disable-auto" in line for line in self._trace_merges(trace)),
-            "a queue entry is GitHub's to land; the auto window does not disarm it",
+        merge = item.spec["merge"]
+        self.assertEqual(merge["state"], "queued")
+        self.assertEqual(merge["queue_retries"], 1)
+        self.assertEqual(merge["queue_rearm_head"], self.head_sha)
+        self.assertGreater(item.next_retry_at, time.time() + 60)
+        self.assertEqual(self._maintenance(), [])
+        self.assertFalse(any("--auto" in line for line in self._trace_merges(trace)))
+
+        # The retry re-arms the same gated head without re-running the gate.
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate",
+            side_effect=AssertionError("same-head flake retry must not re-gate"),
+        ):
+            retry = run_merge_stage(
+                self.db, self._cfg(stub), self._item(), actor="test"
+            )
+        self.assertTrue(retry.ok)
+        self.assertTrue(retry.deferred)
+        rearmed = self._item().spec["merge"]
+        self.assertEqual(rearmed["state"], "armed")
+        self.assertEqual(rearmed["armed_head"], self.head_sha)
+        self.assertEqual(rearmed["queue_retries"], 1)
+        self.assertTrue(any("--auto" in line for line in self._trace_merges(trace)))
+        rearm_events = self.db.list_recent_events(
+            entity_type="pr", entity_id="1", event_type="pr.merge_queue_rearmed"
+        )
+        self.assertEqual(len(rearm_events), 1)
+
+    def test_queue_wait_deadline_rebases_when_measured_drain_drifts(self) -> None:
+        now = time.time()
+        self._seed_armed(
+            mode="queue",
+            armed_at=now,
+            queue_entered_head=self.head_sha,
+            queue_group_head="g" * 40,
+            queue_wait_budget_s=100,
+            queue_depth=20,
+            queue_deadline_at=now + 10,
+        )
+        stub, _trace = self._arm_stub(
+            "gh-queue-drift",
+            rules=_QUEUE_RULES,
+            payload=self._payload(mergeStateStatus="CLEAN"),
+            queue_repo=_queue_repo(in_queue=True, auto_merge=True),
+            workflow_runs=[
+                {
+                    "run_started_at": "2026-12-19T00:00:00Z",
+                    "updated_at": "2026-12-19T00:10:00Z",
+                }
+            ],
+        )
+        outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.deferred)
+        merge = self._item().spec["merge"]
+        self.assertEqual(merge["queue_group_seconds"], 600)
+        self.assertGreater(merge["queue_wait_budget_s"], 100)
+        self.assertGreater(merge["queue_deadline_at"], now + 600)
+        rebased = self.db.list_recent_events(
+            entity_type="pr", entity_id="1", event_type="pr.merge_queue_wait_rebased"
+        )
+        self.assertEqual(len(rebased), 1)
+        self.assertEqual(rebased[0].payload["group_seconds"], 600)
+
+    def test_queue_wait_timeout_dequeues_and_defers_retry(self) -> None:
+        now = time.time()
+        self._seed_armed(
+            mode="queue",
+            armed_at=now - 4000,
+            queue_entered_head=self.head_sha,
+            queue_group_head="g" * 40,
+            queue_wait_budget_s=3720,
+            queue_depth=20,
+            queue_deadline_at=now - 10,
+            queue_pr_id="PR_node_1",
+        )
+        stub, trace = self._arm_stub(
+            "gh-queue-timeout",
+            rules=_QUEUE_RULES,
+            payload=self._payload(mergeStateStatus="CLEAN"),
+            queue_repo=_queue_repo(in_queue=True, auto_merge=True),
+            workflow_runs=[],
+        )
+        outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.deferred)
+        item = self._item()
+        merge = item.spec["merge"]
+        self.assertEqual(merge["queue_state"], "ejected")
+        self.assertEqual(merge["queue_ejection_class"], "timeout")
+        self.assertEqual(merge["queue_retries"], 1)
+        self.assertEqual(merge["state"], "queued")
+        merges = self._trace_merges(trace)
+        self.assertTrue(any("--disable-auto" in line for line in merges))
+        graphql = trace.read_text(encoding="utf-8")
+        self.assertIn("dequeuePullRequest", graphql)
+
+    def test_fast_path_skips_a_queue_base(self) -> None:
+        self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
+        fake = _write_fake_gh(
+            self.tmp / "gh-fast-queue",
+            self._fast_payload(),
+            bare=self.bare,
+            branch="autofactory/item-1",
+            marker=self.marker,
+            rules=_QUEUE_RULES,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            side_effect=AssertionError("a queue arm owns the check wait"),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.deferred)
+        self.assertEqual(self._item().spec["merge"]["state"], "armed")
+        self.assertTrue(
+            any(
+                step == "fast_path" and "requires the merge queue" in detail
+                for step, _, detail in self._steps()
+            ),
+            self._steps(),
         )
 
     def test_a_pr_armed_by_someone_else_blocks(self) -> None:
@@ -1963,6 +2337,116 @@ class MergePrTests(unittest.TestCase):
         self.assertIn("stopped", note)
         self.assertEqual(self._item().spec["merge"]["state"], "cancelled")
         self.assertTrue(any("--disable-auto" in line for line in self._trace_merges(trace)))
+
+    def test_retiring_a_queued_job_dequeues_it(self) -> None:
+        self._seed_armed(
+            mode="queue", queue_pr_id="PR_node_1", queue_entered_head=self.head_sha
+        )
+        stub, trace = self._arm_stub(
+            "gh-retire-queue",
+            rules=_QUEUE_RULES,
+            queue_repo=_queue_repo(in_queue=True, auto_merge=True),
+        )
+        note = retire_armed_item(
+            self.db, self._item(), gh_bin=str(stub), repo_dir=self.repo, actor="test"
+        )
+        self.assertIn("stopped", note)
+        self.assertEqual(self._item().spec["merge"]["state"], "cancelled")
+        lines = trace.read_text(encoding="utf-8")
+        self.assertIn("--disable-auto", lines)
+        self.assertIn("dequeuePullRequest", lines)
+
+    def test_admit_queue_open_after_enqueue_arms_instead_of_merged(self) -> None:
+        from autofactory.pipeline.merge import _admit
+
+        main_sha = _git(self.bare, "rev-parse", "refs/heads/main")
+        stub, trace = self._arm_stub(
+            "gh-admit-queue",
+            rules=_QUEUE_RULES,
+            payload=self._payload(mergeStateStatus="CLEAN", mergeCommit=None),
+            queue_repo=_queue_repo(in_queue=True, auto_merge=True),
+        )
+        item = self._item()
+        merge = {
+            **item.spec["merge"],
+            "state": "running",
+            "head_sha": self.head_sha,
+            "head_branch": "autofactory/item-1",
+            "gated_base": main_sha,
+            "pr_url": self.pr_url,
+        }
+        item = self.db.update_item(
+            item.id, expected_version=item.version,
+            spec={**item.spec, "merge": merge}, actor="test",
+        )
+        admitted = _admit(
+            self.db,
+            self._cfg(stub),
+            item,
+            merge,
+            pr_number=1,
+            head_sha=self.head_sha,
+            ci_urls=[],
+            actor="test",
+        )
+        self.assertIsNotNone(admitted.outcome)
+        self.assertTrue(admitted.outcome.deferred)
+        fresh = self._item()
+        self.assertIsNot(fresh.status, ItemStatus.DONE)
+        spec = fresh.spec["merge"]
+        self.assertEqual(spec["state"], "armed")
+        self.assertEqual(spec["mode"], "queue")
+        self.assertEqual(spec["armed_head"], self.head_sha)
+        self.assertNotEqual(spec.get("merge_commit"), "merged")
+        lines = [line for line in self._trace_merges(trace) if "--auto" in line]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("--match-head-commit " + self.head_sha, lines[0])
+        events = self.db.list_recent_events(
+            entity_type="pr", entity_id="1",
+            event_type="pr.merge_queue_enqueued",
+        )
+        self.assertEqual(len(events), 1)
+
+    def test_own_retained_queue_arm_is_stopped_then_rearmed(self) -> None:
+        from autofactory.pipeline.merge import _arm_github_merge
+
+        self._seed_armed(
+            mode="queue",
+            queue_retries=1,
+            queue_pr_id="PR_node_1",
+            queue_entered_head=self.head_sha,
+        )
+        stub, trace = self._arm_stub(
+            "gh-own-queue",
+            rules=_QUEUE_RULES,
+            payload=self._payload(
+                autoMergeRequest={"enabledBy": {"login": "autofactory"}}
+            ),
+            queue_repo=_queue_repo(in_queue=True, auto_merge=True),
+        )
+        item = self._item()
+        outcome = _arm_github_merge(
+            self.db,
+            item,
+            item.spec["merge"],
+            gh_bin=str(stub),
+            base="main",
+            repo_dir=self.repo,
+            pr_number=1,
+            head_sha=self.head_sha,
+            cfg=self._cfg(stub),
+            actor="test",
+        )
+        self.assertIsNotNone(outcome)
+        self.assertTrue(outcome.deferred)
+        item = self._item()
+        self.assertEqual(item.spec["merge"]["state"], "armed")
+        self.assertEqual(item.spec["merge"]["owner"], "github")
+        lines = trace.read_text(encoding="utf-8")
+        self.assertIn("--disable-auto", lines)
+        self.assertIn("dequeuePullRequest", lines)
+        self.assertIn("--auto", lines)
+        self.assertNotIn("already has auto-merge set", item.spec["merge"].get("blocked_reason", ""))
 
     def test_already_red_checks_are_not_armed(self) -> None:
         stub, trace = self._arm_stub(

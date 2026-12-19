@@ -341,6 +341,10 @@ def wait_rows(
         if item.kind is ItemKind.MERGE_PR and (
             item.status is ItemStatus.BLOCKED or bool(merge.get("escalated"))
         ):
+            if merge.get("queue_resolver_case"):
+                # A resolver case owns this ejection; the wait sweep must not
+                # retire or close the PR underneath the case.
+                continue
             if not merge.get("conflict_verdict"):
                 started = _parse_ts(item.updated_at) or ts
                 rows.append(
