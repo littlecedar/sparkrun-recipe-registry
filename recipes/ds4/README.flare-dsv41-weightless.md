@@ -380,8 +380,11 @@ its YAML and both lane-local mods before launch; `sparkrun` mods are executable
 pre-launch logic. Do not use `--trust` for an unreviewed recipe. The checked-in
 recipe uses `runtime: flare-glp` and pins the published GHCR serving digest; pull
 or preload that digest on every host and verify matching image IDs before
-launching. For a local build with the default local tag, use a local copy of the
-recipe whose `container:` is `littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias` (or
+launching. It also declares `executor: flare-glp-docker`; the WOPR cluster
+profile selects `executor: docker`, so a `--cluster WOPR` launch (including the
+Autofactory `performance_assessment` stage) needs this recipe-level override for
+coordinated shutdown. For a local build with the default local tag, use a local
+copy of the recipe whose `container:` is `littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias` (or
 your custom local tag); leave the checked-in recipe on the GHCR digest. The
 recipe enables sparkrun model distribution for its two pinned published
 repositories: a launch pulls any missing snapshot into the configured Hugging
