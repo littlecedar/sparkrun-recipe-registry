@@ -39,7 +39,7 @@ class RetirementStoreTestBase(unittest.TestCase):
 
 class ReceiptHistorySchemaTests(RetirementStoreTestBase):
     def test_the_tables_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 36)
+        self.assertEqual(SCHEMA_VERSION, 37)
         self.assertEqual(self.db.pragma_info()["schema_version"], SCHEMA_VERSION)
         row = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 35"

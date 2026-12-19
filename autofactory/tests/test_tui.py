@@ -582,7 +582,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         positions = [body.index(label) for label in labels]
         self.assertEqual(positions, sorted(positions), body)
         # The decision block comes before the stage bars and facts.
-        self.assertLess(body.index("What this decides"), body.index("0 of 4 stages done"))
+        self.assertLess(body.index("What this decides"), body.index("0 of 5 stages done"))
         self.assertIn("No agent may commit fleet resources on its own", body)
         self.assertIn("docker build --platform linux/arm64", body)
         self.assertIn("no new spending · 0.75 h of fleet time", body)
@@ -648,7 +648,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: isinstance(app.screen, LimitsScreen))
             screen = app.screen
             table = screen.query_one(DataTable)
-            self.assertEqual(table.row_count, 18)
+            self.assertEqual(table.row_count, 19)
             self.assertEqual(self._rows(table)[0][:2], ["Overall", "4"])
             self.assertEqual(self._rows(table)[0][3], "config default")
             self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "unlimited"])

@@ -2929,7 +2929,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("Owner approval needed", article)
         self.assertIn('role="progressbar"', details)
         self.assertRegex(details, r'aria-valuenow="0"')
-        self.assertIn("0 of 4 stages done", details)
+        self.assertIn("0 of 5 stages done", details)
 
     def test_pending_decision_card_names_the_boundary_and_the_exact_build(self) -> None:
         self.store.create_item(
@@ -3319,7 +3319,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         data = response.json()
         card = data["card"]
         self.assertTrue(card["ask"].startswith("Your decision"), card["ask"])
-        self.assertEqual(card["progress"]["total"], 4)
+        self.assertEqual(card["progress"]["total"], 5)
         self.assertTrue(card["tone"])
         self.assertTrue(data["gate_cards"])
         for gate_card in data["gate_cards"]:

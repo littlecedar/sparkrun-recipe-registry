@@ -501,6 +501,10 @@ def admit_item(
     if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
         size = checkpoint.get("used_storage_bytes")
     if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+        spec = item.spec if isinstance(getattr(item, "spec", None), dict) else {}
+        asset = spec.get("asset") if isinstance(spec.get("asset"), dict) else {}
+        size = asset.get("total_size_bytes")
+    if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
         size = None
     return admit(
         db,

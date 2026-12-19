@@ -52,7 +52,6 @@ from autofactory.pipeline.support import (
     _memory_growth_rank_stats,
     _memory_growth_serve_cached,
     _memory_growth_serve_log,
-    _materialize_asset_downloads,
     _memory_growth_validity,
     _run_support_boot,
     clear_deploy_prerequisites,
@@ -182,6 +181,7 @@ class SupportPipelineTests(unittest.TestCase):
         lease_manager=None,
         executor=None,
         is_paused=None,
+        asset_probe=None,
     ):
         omp = OmpRunner(omp_bin=str(_make_scripted_omp(self.tmp / "omp", payload, write_recipe=write_recipe)))
         return run_support_stage(
@@ -192,6 +192,7 @@ class SupportPipelineTests(unittest.TestCase):
             lease_manager=lease_manager,
             executor=executor,
             is_paused=is_paused,
+            asset_probe=asset_probe,
             repo_dir=Path(cfg.app.paths.repo_dir),
             receipts_root=self.tmp / "state" / "receipts",
             transcript_dir=self.tmp / "state" / "sessions" / "support",
@@ -1050,25 +1051,43 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(len(updated.spec["support"]["artifacts"]["commit_sha"]), 40)
         self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
 
-    def test_authoring_build_need_records_asset_acquired_in_budget(self) -> None:
+    def test_authoring_build_need_creates_consumer_bound_asset_card(self) -> None:
         bare, src, cfg, item, res = self._authoring_run(
-            requires=[{"kind": "build", "summary": "build the fork image"}],
+            requires=[
+                {
+                    "kind": "build",
+                    "package": "demo-image",
+                    "dockerfile": "recipes/explore/Dockerfile.demo",
+                    "tag": "v1",
+                    "recipe_path": "recipes/explore/example.yaml",
+                    "summary": "build the fork image",
+                }
+            ],
             request_boot=False,
         )
         self.assertTrue(res.ok, res.error)
         updated = self.db.get_item(item.id)
         self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
-        gates = self.db.list_gates(item_id=item.id)
-        self.assertEqual(gates, [])
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertNotIn("asset_acquisitions", updated.spec.get("support") or {})
         acquired = [
             event
             for event in self.db.list_events(entity_type="item", entity_id=item.id)
             if event.event_type == "asset.acquired"
         ]
-        self.assertEqual(len(acquired), 1)
-        self.assertEqual(acquired[0].payload["requirements"][0]["kind"], "build")
-        self.assertEqual(len(updated.spec["support"]["asset_acquisitions"]), 1)
-
+        self.assertEqual(acquired, [])
+        cards = [
+            asset
+            for asset in self.db.list_items(kind=ItemKind.ASSET)
+            if asset.stage not in (Stage.DONE, Stage.RETIRED)
+        ]
+        self.assertEqual(len(cards), 1)
+        asset = cards[0]
+        self.assertEqual(asset.spec["asset"]["kind"], "build")
+        self.assertEqual(asset.spec["asset"]["consumer_item_id"], item.id)
+        self.assertIn(item.id, self.db.get_blocked(asset.id))
+        self.assertEqual(self.db.get_blockers(item.id), [asset.id])
+        # The verifying stage waits on the dependency instead of dispatching.
         handler = mock.Mock()
         sched = FactoryScheduler(
             self.db,
@@ -1078,33 +1097,78 @@ class SupportPipelineTests(unittest.TestCase):
             dispatch_slots_fn=lambda: 4,
         )
         tick = sched.tick(max_dispatches=4)
-        self.assertEqual(len(tick.support_dispatched), 1)
-        handler.assert_called_once()
+        self.assertEqual(tick.support_dispatched, ())
+        self.assertIn(f"blocked_by:{asset.id}", tick.skipped_reasons.get(item.id, ""))
+        handler.assert_not_called()
 
-    def test_authoring_requires_derive_asset_kinds_not_spend(self) -> None:
-        """A download/build requirement set acquires in budget, never an owner card."""
+    def test_authoring_requires_create_asset_cards_not_spend(self) -> None:
+        """Download/build requirements become asset cards, never a consumer gate."""
+        revision = "a" * 40
         bare, src, cfg, item, res = self._authoring_run(
             requires=[
-                {"kind": "download", "summary": "hf download Org/Model@abc123"},
-                {"kind": "build", "summary": "build and push ghcr.io/org/image:tag"},
+                {
+                    "kind": "download",
+                    "model_repo": "Org/Model",
+                    "model_revision": revision,
+                    "summary": "hf download Org/Model",
+                },
+                {
+                    "kind": "build",
+                    "package": "demo-image",
+                    "dockerfile": "recipes/explore/Dockerfile.demo",
+                    "tag": "v1",
+                    "recipe_path": "recipes/explore/example.yaml",
+                    "summary": "build and push ghcr.io/org/demo-image:v1",
+                },
             ],
             request_boot=False,
         )
         self.assertTrue(res.ok, res.error)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
-        acquired = [
-            event
-            for event in self.db.list_events(entity_type="item", entity_id=item.id)
-            if event.event_type == "asset.acquired"
+        cards = [
+            asset
+            for asset in self.db.list_items(kind=ItemKind.ASSET)
+            if asset.stage not in (Stage.DONE, Stage.RETIRED)
         ]
-        self.assertEqual(len(acquired), 1)
+        self.assertEqual(len(cards), 2)
         self.assertEqual(
-            [req["kind"] for req in acquired[0].payload["requirements"]],
-            ["download", "build"],
+            sorted(card.spec["asset"]["kind"] for card in cards),
+            ["build", "download"],
         )
-        visible = json.dumps(acquired[0].payload)
-        self.assertIn("hf download Org/Model@abc123", visible)
-        self.assertIn("ghcr.io/org/image:tag", visible)
+        download = next(c for c in cards if c.spec["asset"]["kind"] == "download")
+        self.assertEqual(
+            download.spec["asset"]["key"], f"download:Org/Model@{revision}"
+        )
+        self.assertTrue(download.model_repo == "Org/Model")
+        self.assertEqual(download.model_revision, revision)
+        self.assertEqual(
+            sorted(self.db.get_blockers(item.id)), sorted(card.id for card in cards)
+        )
+        events = [
+            event
+            for event in self.db.list_events(entity_id=item.id)
+            if event.event_type == "asset.acquisition_required"
+        ]
+        self.assertEqual(len(events), 2)
+
+    def test_authoring_download_identity_must_resolve(self) -> None:
+        root = Path(self.tmp) / "identity-ws"
+        (root / "recipes").mkdir(parents=True)
+        (root / "recipes" / "arm.yaml").write_text(
+            "model: org/example\n", encoding="utf-8"
+        )
+        item = self.db.create_item(kind=ItemKind.MODEL, title="No pin")
+        with self.assertRaises(SupportStageError):
+            support_mod._support_download_identity_for_authoring(
+                item,
+                root,
+                "recipes/arm.yaml",
+                {"verification_recipe": "recipes/arm.yaml"},
+                {"kind": "download", "summary": "pull it"},
+            )
+        self.assertFalse(
+            support_mod._executable_build({"kind": "build", "summary": "build it"})
+        )
 
     def test_authoring_retry_need_requeues_in_budget(self) -> None:
         bare, src, cfg, item, res = self._authoring_run(
@@ -1474,11 +1538,24 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(correction["old"]["support_item_id"], holder.id)
         self.assertFalse(correction["holder_kept"])
 
-    def test_authoring_asset_requirements_record_acquired(self) -> None:
+    def test_authoring_asset_requirements_create_cards_without_false_acquired(self) -> None:
+        revision = "b" * 40
         bare, src, cfg, item, res = self._authoring_run(
             requires=[
-                {"kind": "build", "summary": "build the fork image"},
-                {"kind": "download", "summary": "pull the 41 GiB checkpoint"},
+                {
+                    "kind": "build",
+                    "package": "demo-image",
+                    "dockerfile": "recipes/explore/Dockerfile.demo",
+                    "tag": "v1",
+                    "recipe_path": "recipes/explore/example.yaml",
+                    "summary": "build the fork image",
+                },
+                {
+                    "kind": "download",
+                    "model_repo": "Org/Model",
+                    "model_revision": revision,
+                    "summary": "pull the 41 GiB checkpoint",
+                },
             ],
             request_boot=False,
             cost_usd=0.0,
@@ -1491,18 +1568,17 @@ class SupportPipelineTests(unittest.TestCase):
             for event in self.db.list_events(entity_type="item", entity_id=item.id)
             if event.event_type == "asset.acquired"
         ]
-        self.assertEqual(len(acquired), 1)
-        details = acquired[0].payload
-        self.assertEqual(
-            [req["kind"] for req in details["requirements"]],
-            ["build", "download"],
-        )
-        self.assertEqual(details["duration_h"], 1.5)
-        self.assertIn("cost_usd", details)
+        self.assertEqual(acquired, [])
         updated = self.db.get_item(item.id)
+        self.assertNotIn("asset_acquisitions", updated.spec.get("support") or {})
+        cards = [
+            asset
+            for asset in self.db.list_items(kind=ItemKind.ASSET)
+            if asset.stage not in (Stage.DONE, Stage.RETIRED)
+        ]
+        self.assertEqual(len(cards), 2)
         self.assertEqual(
-            [req["kind"] for req in updated.spec["support"]["asset_acquisitions"][0]["requirements"]],
-            ["build", "download"],
+            sorted(self.db.get_blockers(item.id)), sorted(card.id for card in cards)
         )
 
     def test_operational_escalation_records_a_deploy_wait_not_an_owner_question(self) -> None:
@@ -3048,67 +3124,57 @@ class SupportPipelineTests(unittest.TestCase):
             [(20485, 0), (982805, 20482), (982805, 982804)],
         )
 
-    def test_declared_checkpoint_download_runs_once_on_head(self) -> None:
-        # The support path has no asset acquirer: a declared kind: download must
-        # run before the boot preflight checks the BeeGFS snapshot, or the item
-        # requeues forever on cache_unhealthy.
-        commands: list[str] = []
-
-        class _Transport:
-            def run_head(self, command, *, timeout=30.0):
-                commands.append(command)
-                return SimpleNamespace(ok=True, returncode=0, stdout="", stderr="")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            recipe = Path(tmp) / "arm.yaml"
-            recipe.write_text(
-                "recipe_version: '2'\n"
-                "model: IteraCompute/flung-8b-MXFP4\n"
-                "model_revision: 62d98b133b7cc47304e36813eaa4270be5c0548d\n",
-                encoding="utf-8",
-            )
-            support = {
-                "asset_acquisitions": [
-                    {
-                        "id": "asset-1",
-                        "requirements": [
-                            {"kind": "download", "summary": "hf download IteraCompute/flung-8b-MXFP4"}
-                        ],
-                    }
-                ]
-            }
-            recorded, error = _materialize_asset_downloads(
-                support,
-                recipe_file=recipe,
-                fallback_model="",
-                fallback_revision="",
-                hub="/mnt/beegfs/huggingface/hub",
-                transport=_Transport(),
-            )
-            self.assertEqual(error, "")
-            self.assertEqual(len(commands), 1)
-            self.assertIn(
-                "HF_HUB_CACHE=/mnt/beegfs/huggingface/hub hf download IteraCompute/flung-8b-MXFP4",
-                commands[0],
-            )
-            self.assertIn(
-                "--revision 62d98b133b7cc47304e36813eaa4270be5c0548d", commands[0]
-            )
-            self.assertEqual(
-                recorded["asset-1"]["revision"], "62d98b133b7cc47304e36813eaa4270be5c0548d"
-            )
-            # A second boot pass must not re-download what is already recorded.
-            again, error = _materialize_asset_downloads(
-                {**support, "asset_downloads": recorded},
-                recipe_file=recipe,
-                fallback_model="",
-                fallback_revision="",
-                hub="/mnt/beegfs/huggingface/hub",
-                transport=_Transport(),
-            )
-            self.assertEqual(error, "")
-            self.assertEqual(again, recorded)
-            self.assertEqual(len(commands), 1)
+    def test_prelease_asset_probe_waits_on_deduped_download_card(self) -> None:
+        recipe = Path(self.tmp) / "arm.yaml"
+        recipe.write_text(
+            "recipe_version: '2'\n"
+            "model: IteraCompute/flung-8b-MXFP4\n"
+            "model_revision: 62d98b133b7cc47304e36813eaa4270be5c0548d\n",
+            encoding="utf-8",
+        )
+        item = self._running(Stage.VERIFYING)
+        probe = lambda _repo, _rev: SnapshotCheckResult(
+            node_id="node-31",
+            host="spark-31",
+            snapshot_path="/mnt/beegfs/huggingface/hub/models--IteraCompute--flung-8b-MXFP4/snapshots/x",
+            status="missing",
+            detail="snapshot directory absent",
+        )
+        outcome = support_mod._waiting_asset_outcome(
+            self.db,
+            _cfg(self.tmp),
+            item,
+            recipe_file=recipe,
+            asset_probe=probe,
+            actor="support",
+        )
+        assert outcome is not None
+        self.assertEqual(outcome.status, "waiting_asset")
+        self.assertIn("asset acquisition", outcome.detail)
+        asset = self.db.find_live_asset_item(
+            "download:IteraCompute/flung-8b-MXFP4@62d98b133b7cc47304e36813eaa4270be5c0548d"
+        )
+        assert asset is not None
+        self.assertEqual(asset.kind, ItemKind.ASSET)
+        self.assertEqual(outcome.asset_item_id, asset.id)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.get_item(item.id).retry_count, 0)
+        # A second consumer/leg reuses the same card.
+        again = support_mod._waiting_asset_outcome(
+            self.db,
+            _cfg(self.tmp),
+            item,
+            recipe_file=recipe,
+            asset_probe=probe,
+            actor="support",
+        )
+        assert again is not None
+        live = [
+            it
+            for it in self.db.list_items(kind=ItemKind.ASSET)
+            if it.stage not in (Stage.DONE, Stage.RETIRED)
+        ]
+        self.assertEqual(len(live), 1)
 
     def test_memory_growth_reads_the_harvested_serve_log_path(self) -> None:
         # The container's stdout is not the serve log; the executor harvests
@@ -3326,6 +3392,155 @@ class SupportPipelineTests(unittest.TestCase):
         lease_manager.release.assert_called_once_with(
             lease.id, actor="support", reason="support verification finished (preflight_failed)"
         )
+
+    def _asset_probe(self, status: str = "missing"):
+        return lambda _repo, _rev: SnapshotCheckResult(
+            node_id="node-31",
+            host="spark-31",
+            snapshot_path="/mnt/beegfs/model",
+            status=status,
+            detail="snapshot directory absent",
+        )
+
+    def _waiting_boot_fixture(self):
+        bare, src = _init_bare_and_source(self.tmp)
+        revision = "d" * 40
+        recipe = src / "recipes" / "explore" / "asset-wait.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(
+            "model: org/asset-wait\n"
+            f"model_revision: {revision}\n",
+            encoding="utf-8",
+        )
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add asset recipe")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path="recipes/explore/asset-wait.yaml",
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/explore/asset-wait.yaml",
+                        "node_cost": 1,
+                    }
+                }
+            },
+        )
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        return cfg, item, revision
+
+    def test_prelease_probe_waits_on_asset_card_without_lease_or_attempt(self) -> None:
+        cfg, item, revision = self._waiting_boot_fixture()
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.side_effect = AssertionError("leased before asset probe")
+        executor = mock.Mock()
+        executor.execute.side_effect = AssertionError("executed after asset probe miss")
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "unused"},
+            lease_manager=lease_manager,
+            executor=executor,
+            asset_probe=self._asset_probe("missing"),
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(res.exec_status, "waiting_asset")
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        self.assertEqual(updated.retry_count, 0)
+        lease_manager.acquire_for_shape.assert_not_called()
+        executor.execute.assert_not_called()
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
+        asset = self.db.find_live_asset_item(
+            f"download:org/asset-wait@{revision}"
+        )
+        assert asset is not None
+        self.assertIn(item.id, self.db.get_blocked(asset.id))
+        # Dedup: a second dispatch reuses the same live card.
+        self.db.transition_item(
+            updated.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        self._run(
+            cfg,
+            self.db.get_item(item.id),
+            {"verdict": "pass", "checks": [], "reason": "unused"},
+            lease_manager=lease_manager,
+            executor=executor,
+            asset_probe=self._asset_probe("missing"),
+        )
+        live = [
+            it
+            for it in self.db.list_items(kind=ItemKind.ASSET)
+            if it.stage not in (Stage.DONE, Stage.RETIRED)
+        ]
+        self.assertEqual(len(live), 1)
+
+    def test_post_preflight_missing_checkpoint_waits_on_asset_card(self) -> None:
+        cfg, item, revision = self._waiting_boot_fixture()
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+
+        class _MissingCheckpointExecutor:
+            def execute(self, req):
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="preflight_failed",
+                    detail="BeeGFS snapshot preflight failed: missing",
+                    preflight=PreflightResult(
+                        ok=False,
+                        status="cache_unhealthy",
+                        detail="BeeGFS snapshot preflight failed",
+                        snapshots=(
+                            SnapshotCheckResult(
+                                node_id="node-31",
+                                host="198.51.100.31",
+                                snapshot_path="/mnt/beegfs/model",
+                                status="missing",
+                                detail="snapshot directory absent",
+                            ),
+                        ),
+                    ),
+                    teardown_clean=True,
+                    oom_verdict="unknown",
+                )
+
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "unused"},
+            lease_manager=lease_manager,
+            executor=_MissingCheckpointExecutor(),
+            # The probe misses only when called; force_missing handles the rest.
+            asset_probe=self._asset_probe("pool_unhealthy"),
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        self.assertEqual(updated.retry_count, 0)
+        self.assertIn("verification_boot", updated.spec["support"])
+        asset = self.db.find_live_asset_item(
+            f"download:org/asset-wait@{revision}"
+        )
+        assert asset is not None
+        lease_manager.release.assert_called_once_with(
+            lease.id, actor="support", reason="support verification finished (preflight_failed)"
+        )
+
+    def test_prelease_pool_unhealthy_keeps_environment_path(self) -> None:
+        cfg, item, _revision = self._waiting_boot_fixture()
+        outcome = support_mod._waiting_asset_outcome(
+            self.db,
+            cfg,
+            item,
+            recipe_file=Path(cfg.app.paths.repo_dir) / "recipes/explore/asset-wait.yaml",
+            asset_probe=self._asset_probe("pool_unhealthy"),
+            actor="support",
+        )
+        self.assertIsNone(outcome)
+        self.assertEqual(self.db.list_items(kind=ItemKind.ASSET), [])
 
     def test_verifying_boot_reserves_free_nodes_without_an_approval(self) -> None:
         cfg, item = self._boot_fixture(node_cost=4)

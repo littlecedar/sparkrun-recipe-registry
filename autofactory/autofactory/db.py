@@ -97,7 +97,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 36
+SCHEMA_VERSION = 37
 # A pull request's record state: the reconcile pass's last observation of it.
 # ``merged``/``closed`` are terminal and never regress to a live state.
 PR_STATES: frozenset[str] = frozenset({"open", "conflicted", "green", "merged", "closed"})
@@ -194,7 +194,7 @@ CREATE TABLE IF NOT EXISTS {table} (
   track TEXT NOT NULL DEFAULT 'production'
     CHECK(track IN ('production','support','discovery')),
   source TEXT NOT NULL DEFAULT 'operator' CHECK(source IN ('discovery','operator','maintenance')),
-  kind TEXT NOT NULL CHECK(kind IN ('model','runtime','combo','repin','maintenance','merge_pr')),
+  kind TEXT NOT NULL CHECK(kind IN ('model','runtime','combo','repin','maintenance','merge_pr','asset')),
   title TEXT NOT NULL CHECK(length(trim(title)) > 0),
   model_repo TEXT NOT NULL DEFAULT '',
   model_revision TEXT NOT NULL DEFAULT '',
@@ -211,7 +211,7 @@ CREATE TABLE IF NOT EXISTS {table} (
   estimate_h REAL NOT NULL DEFAULT 1.0 CHECK(estimate_h > 0),
   stage TEXT NOT NULL CHECK(stage IN (
     'intake_new','intake_repin','fit_assessment','pre_production',
-    'performance_assessment','inclusion_assessment',
+    'performance_assessment','inclusion_assessment','asset_acquisition',
     'backlog','researching','authoring','verifying','done','retired')),
   status TEXT NOT NULL CHECK(status IN (
     'queued','running','troubleshooting','awaiting_approval','blocked','parked','done','retired')),
@@ -232,7 +232,7 @@ CREATE TABLE IF NOT EXISTS {table} (
   CHECK (
     (track = 'production' AND stage IN (
       'fit_assessment','pre_production','performance_assessment',
-      'inclusion_assessment','done','retired'))
+      'inclusion_assessment','asset_acquisition','done','retired'))
     OR
     (track = 'support' AND stage IN (
       'backlog','researching','authoring','verifying','done','retired'))
@@ -253,7 +253,7 @@ CREATE TABLE IF NOT EXISTS {table} (
   item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
   stage TEXT NOT NULL CHECK(stage IN (
     'discovery','intake_new','intake_repin','fit_assessment','pre_production',
-    'performance_assessment','inclusion_assessment',
+    'performance_assessment','inclusion_assessment','asset_acquisition',
     'backlog','researching','authoring','verifying','done','retired','watch')),
   attempt INTEGER NOT NULL CHECK(attempt >= 1),
   runner_kind TEXT NOT NULL CHECK(runner_kind IN ('omp','ssh_exec','git_pr')),
@@ -335,6 +335,9 @@ CREATE INDEX IF NOT EXISTS idx_items_stage_status ON items(stage, status);
 CREATE INDEX IF NOT EXISTS idx_items_model_repo ON items(model_repo);
 CREATE INDEX IF NOT EXISTS idx_items_delegated_gate
   ON items(json_extract(spec_json, '$.delegation.source_gate_id'));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_items_live_asset_key
+  ON items(json_extract(spec_json, '$.asset.key'))
+  WHERE kind = 'asset' AND stage NOT IN ('done','retired');
 
 CREATE TABLE IF NOT EXISTS dependencies (
   blocker_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -1731,6 +1734,40 @@ class FactoryDB:
         finally:
             conn.execute("PRAGMA foreign_keys = ON")
 
+    def _migrate_items_asset_acquisition(self, conn: sqlite3.Connection) -> None:
+        """Rebuild items to admit the asset kind and asset_acquisition stage (migration 37)."""
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'items'"
+        ).fetchone()
+        sql = str(row["sql"]) if row is not None else ""
+        if row is None or ("'asset'" in sql and "'asset_acquisition'" in sql):
+            return
+        old_columns = [
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()
+        ]
+        if not old_columns:
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.transaction() as c:
+                c.execute("DROP TRIGGER IF EXISTS trg_gates_no_id_collision_with_items")
+                c.execute(_ITEMS_TABLE_DDL.replace("{table}", "items_new"))
+                new_columns = [
+                    str(r["name"])
+                    for r in c.execute("PRAGMA table_info(items_new)").fetchall()
+                ]
+                c.execute(_items_copy_sql("items_new", old_columns, new_columns))
+                c.execute("DROP TABLE items")
+                c.execute("ALTER TABLE items_new RENAME TO items")
+                violations = c.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise DatabaseError(
+                        "items asset-acquisition migration left "
+                        f"{len(violations)} foreign-key violation(s)"
+                    )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
     def _migrate_orphaned_intake_cards(self, conn: sqlite3.Connection) -> int:
         """Route every non-terminal card with no stage consumer (migration 36)."""
         rows = conn.execute(
@@ -1834,7 +1871,12 @@ class FactoryDB:
         # Every widened value must be present: a v8 table already carries the
         # support stages, and migration 33 adds the discovery intake stages
         # while keeping ``discovery`` for historical rows.
-        if row is None or ("'backlog'" in sql and "'watch'" in sql and "'intake_new'" in sql):
+        if row is None or (
+            "'backlog'" in sql
+            and "'watch'" in sql
+            and "'intake_new'" in sql
+            and "'asset_acquisition'" in sql
+        ):
             return
         old_columns = [
             str(r["name"]) for r in conn.execute("PRAGMA table_info(stage_runs)").fetchall()
@@ -1958,6 +2000,7 @@ class FactoryDB:
         self._migrate_items_status_domain(conn)
         self._migrate_items_kind_merge_pr(conn)
         self._migrate_items_discovery_track(conn)
+        self._migrate_items_asset_acquisition(conn)
         self._migrate_stage_runs_support_stages(conn)
         self._migrate_fence_audit_edits(conn)
         conn.executescript(_SCHEMA_SQL)
@@ -2414,6 +2457,17 @@ class FactoryDB:
                     36,
                     now_iso,
                     "route orphaned intake cards to their stage consumer",
+                ),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    37,
+                    now_iso,
+                    "add asset acquisition items, stage and live-key index",
                 ),
             )
 
@@ -2932,6 +2986,8 @@ class FactoryDB:
         stage_enum = (
             Stage(stage)
             if stage is not None
+            else Stage.ASSET_ACQUISITION
+            if kind_enum is ItemKind.ASSET
             else Stage.BACKLOG
             if track_enum is Track.SUPPORT
             else Stage.FIT_ASSESSMENT
@@ -6608,6 +6664,148 @@ class FactoryDB:
             (item_id,),
         ).fetchall()
         return [_row_to_item(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Asset acquisition items (DAG cards keyed by content)
+    # ------------------------------------------------------------------
+
+    def find_live_asset_item(self, key: str) -> Item | None:
+        """Return the live (not done/retired) asset card for ``key``, if any."""
+        row = self._conn().execute(
+            """
+            SELECT * FROM items
+            WHERE kind = 'asset'
+              AND stage NOT IN ('done', 'retired')
+              AND json_extract(spec_json, '$.asset.key') = ?
+            ORDER BY created_at ASC, rowid ASC
+            LIMIT 1
+            """,
+            (key,),
+        ).fetchone()
+        return _row_to_item(row) if row is not None else None
+
+    def find_latest_asset_item(self, key: str) -> Item | None:
+        """Return the newest asset card for ``key`` regardless of stage."""
+        row = self._conn().execute(
+            """
+            SELECT * FROM items
+            WHERE kind = 'asset'
+              AND json_extract(spec_json, '$.asset.key') = ?
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT 1
+            """,
+            (key,),
+        ).fetchone()
+        return _row_to_item(row) if row is not None else None
+
+    def list_asset_consumers(self, asset_id: str) -> list[Item]:
+        """Return items that depend on the given asset card."""
+        rows = self._conn().execute(
+            """
+            SELECT i.*
+            FROM items i
+            JOIN dependencies d ON d.blocked_id = i.id
+            WHERE d.blocker_id = ?
+            ORDER BY i.priority_tier ASC, i.id ASC
+            """,
+            (asset_id,),
+        ).fetchall()
+        return [_row_to_item(r) for r in rows]
+
+    def ensure_asset_acquisition(
+        self,
+        consumer_id: str,
+        *,
+        key: str,
+        title: str,
+        spec: dict[str, Any] | None = None,
+        model_repo: str = "",
+        model_revision: str = "",
+        priority_tier: int = 5,
+        estimate_h: float = 1.0,
+        actor: str = "system",
+    ) -> tuple[Item, bool]:
+        """Find or open the live asset card for ``key`` and link it as a blocker.
+
+        Returns ``(asset_item, created)``. The dependency and both link events
+        are written only when the edge is new, so repeated calls for the same
+        consumer are idempotent.
+        """
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            raise ValueError("asset key must be non-empty")
+        with self.transaction() as conn:
+            consumer = conn.execute(
+                "SELECT * FROM items WHERE id = ?", (consumer_id,)
+            ).fetchone()
+            if consumer is None:
+                raise NotFoundError(f"item {consumer_id!r} not found")
+            row = conn.execute(
+                """
+                SELECT * FROM items
+                WHERE kind = 'asset'
+                  AND stage NOT IN ('done', 'retired')
+                  AND json_extract(spec_json, '$.asset.key') = ?
+                ORDER BY created_at ASC, rowid ASC
+                LIMIT 1
+                """,
+                (clean_key,),
+            ).fetchone()
+            created = False
+            if row is None:
+                raw_spec = dict(spec) if spec else {}
+                raw_asset = dict(raw_spec.get("asset") or {})
+                raw_asset["key"] = clean_key
+                raw_spec["asset"] = raw_asset
+                raw_spec.setdefault(
+                    "no_pr_reason", "asset acquisition; no repository change"
+                )
+                asset = self.create_item(
+                    kind=ItemKind.ASSET,
+                    title=title,
+                    track=Track.PRODUCTION,
+                    source=ItemSource.MAINTENANCE,
+                    stage=Stage.ASSET_ACQUISITION,
+                    status=ItemStatus.QUEUED,
+                    priority_tier=priority_tier,
+                    estimate_h=estimate_h,
+                    model_repo=model_repo,
+                    model_revision=model_revision,
+                    spec=raw_spec,
+                    actor=actor,
+                )
+                created = True
+            else:
+                asset = _row_to_item(row)
+            edge = conn.execute(
+                "SELECT 1 FROM dependencies WHERE blocker_id = ? AND blocked_id = ?",
+                (asset.id, consumer_id),
+            ).fetchone()
+            if edge is None:
+                self.add_dependency(asset.id, consumer_id, actor=actor)
+                self._insert_event(
+                    conn,
+                    "item",
+                    consumer_id,
+                    "asset.acquisition_required",
+                    actor,
+                    {
+                        "asset_item_id": asset.id,
+                        "asset_key": clean_key,
+                        "title": asset.title,
+                        "model_repo": model_repo,
+                        "model_revision": model_revision,
+                    },
+                )
+                self._insert_event(
+                    conn,
+                    "item",
+                    asset.id,
+                    "asset.acquisition_linked",
+                    actor,
+                    {"consumer_item_id": consumer_id, "asset_key": clean_key},
+                )
+            return asset, created
 
     # ------------------------------------------------------------------
     # Gates (isolated from items/dependencies; recursion impossible)

@@ -195,6 +195,7 @@ ms	tests	kind	unit
 423	10	class	tests.test_api.RecipeFenceAPITests
 393	5	class	tests.test_api.RepinProposalAPI
 8593	6	module	tests.test_appmap
+633	22	module	tests.test_asset_pipeline
 5305	58	module	tests.test_autonomy
 6652	4	module	tests.test_autonomy_parity
 226	6	module	tests.test_backfill

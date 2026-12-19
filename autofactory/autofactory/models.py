@@ -141,6 +141,7 @@ class ItemKind(str, Enum):
     REPIN = "repin"
     MAINTENANCE = "maintenance"
     MERGE_PR = "merge_pr"
+    ASSET = "asset"
 
 
 class ItemSource(str, Enum):
@@ -331,6 +332,7 @@ class Stage(str, Enum):
     PRE_PRODUCTION = "pre_production"
     PERFORMANCE_ASSESSMENT = "performance_assessment"
     INCLUSION_ASSESSMENT = "inclusion_assessment"
+    ASSET_ACQUISITION = "asset_acquisition"
     BACKLOG = "backlog"
     RESEARCHING = "researching"
     AUTHORING = "authoring"
@@ -450,6 +452,7 @@ TRACK_STAGES: dict[Track, tuple[Stage, ...]] = {
         Stage.PRE_PRODUCTION,
         Stage.PERFORMANCE_ASSESSMENT,
         Stage.INCLUSION_ASSESSMENT,
+        Stage.ASSET_ACQUISITION,
         Stage.DONE,
         Stage.RETIRED,
     ),
@@ -506,6 +509,11 @@ STAGE_CONSUMERS: dict[tuple[Track, Stage], tuple[str, frozenset[str], frozenset[
         _ALL_ITEM_KINDS,
         _ALL_ITEM_SOURCES,
     ),
+    (Track.PRODUCTION, Stage.ASSET_ACQUISITION): (
+        "runtime",
+        frozenset({"asset"}),
+        _ALL_ITEM_SOURCES,
+    ),
     (Track.SUPPORT, Stage.BACKLOG): ("handle_support", _ALL_ITEM_KINDS, _ALL_ITEM_SOURCES),
     (Track.SUPPORT, Stage.RESEARCHING): ("handle_support", _ALL_ITEM_KINDS, _ALL_ITEM_SOURCES),
     (Track.SUPPORT, Stage.AUTHORING): ("handle_support", _ALL_ITEM_KINDS, _ALL_ITEM_SOURCES),
@@ -541,6 +549,7 @@ TRACK_TRANSITIONS: dict[Track, dict[Stage, frozenset[Stage]]] = {
         Stage.INCLUSION_ASSESSMENT: frozenset(
             {Stage.DONE, Stage.RETIRED, Stage.PERFORMANCE_ASSESSMENT, Stage.FIT_ASSESSMENT}
         ),
+        Stage.ASSET_ACQUISITION: frozenset({Stage.DONE, Stage.RETIRED}),
         Stage.DONE: frozenset({Stage.PERFORMANCE_ASSESSMENT}),
         Stage.RETIRED: frozenset(),
     },

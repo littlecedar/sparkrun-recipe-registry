@@ -200,10 +200,27 @@ def make_head_storage_admitter(
     return _admit
 
 
+def make_head_asset_probe(
+    cfg: FactoryConfig, transport: SSHTransport
+) -> Callable[[str, str], Any]:
+    """Probe the BeeGFS hub snapshot on head ``.30`` for one model identity."""
+
+    def _probe(model_repo: str, model_revision: str) -> Any:
+        return check_beegfs_snapshot(
+            cfg.fleet.head_node,
+            _hf_repo_id(model_repo),
+            str(model_revision or "").strip(),
+            transport,
+        )
+
+    return _probe
+
+
 def make_head_asset_checker(
     cfg: FactoryConfig, transport: SSHTransport
 ) -> Callable[[Item], AssetCheckResult]:
     """Probe the BeeGFS hub snapshot on head ``.30`` rather than trusting fit's hint."""
+    probe = make_head_asset_probe(cfg, transport)
 
     def _check(item: Item) -> AssetCheckResult:
         # A container build is never inferable from a head probe: pass the fit
@@ -237,9 +254,7 @@ def make_head_asset_checker(
         snap_path = snapshot_dir_for_model(
             cfg.fleet.cluster.beegfs_hf_hub, model_repo, model_revision
         )
-        snap = check_beegfs_snapshot(
-            cfg.fleet.head_node, model_repo, model_revision, transport
-        )
+        snap = probe(model_repo, model_revision)
         # Only an absent or corrupt snapshot is fixed by downloading it. A sick
         # pool or an unprobeable host must not turn into a download approval.
         needs_download = snap.status in {"missing", "corrupt"}
@@ -381,6 +396,65 @@ def _branch_checkout(cfg: FactoryConfig, item: Item) -> IsolatedWorkspace:
     return workspace
 
 
+def run_head_checkpoint_download(
+    cfg: FactoryConfig,
+    transport: SSHTransport,
+    model_repo: str,
+    model_revision: str,
+) -> None:
+    """Fetch one checkpoint snapshot into the head BeeGFS HF hub."""
+    hub = cfg.fleet.cluster.beegfs_hf_hub
+    cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(_hf_repo_id(model_repo))}"
+    revision = str(model_revision or "").strip()
+    if revision:
+        cmd += f" --revision {shlex.quote(revision)}"
+    res = transport.run_head(cmd, timeout=6 * 3600.0)
+    if not res.ok:
+        detail = (res.transport_error or res.stderr or res.stdout).strip()
+        raise AssetAcquisitionError(
+            f"hf download failed on head (rc={res.returncode}): {detail[-800:]}",
+            returncode=res.returncode,
+            detail=detail[-4000:],
+        )
+
+
+def _consumer_build_workspace(
+    cfg: FactoryConfig,
+    item: Item,
+    consumer: Item,
+    checkout: Callable[[Item], IsolatedWorkspace] | None,
+) -> tuple[IsolatedWorkspace, bool]:
+    """The consumer's checkout/workspace for a build; True when we may delete it."""
+    if consumer.track is Track.SUPPORT:
+        support = consumer.spec.get("support") if isinstance(consumer.spec, dict) else {}
+        support = support if isinstance(support, dict) else {}
+        workspace_path = str(support.get("workspace_path") or "").strip()
+        if not workspace_path or not Path(workspace_path).is_dir():
+            raise ContainerBuildError(
+                f"support consumer {consumer.id} has no retained authoring workspace to build from"
+            )
+        merge_fix = consumer.spec.get("merge_fix") if isinstance(consumer.spec, dict) else None
+        branch = (
+            str(merge_fix.get("head_branch") or "").strip()
+            if isinstance(merge_fix, dict)
+            else ""
+        )
+        ws = IsolatedWorkspace(
+            source_repo=cfg.app.paths.repo_dir,
+            workspaces_root=cfg.app.paths.workspaces_dir,
+            item_id=consumer.id,
+            run_id=f"asset-{item.id}",
+            path=Path(workspace_path),
+            branch_name=branch,
+            resume_branch=bool(branch),
+            gh_bin=cfg.app.github.gh_binary,
+        )
+        return ws, False
+    if checkout is not None:
+        return checkout(consumer), True
+    return _branch_checkout(cfg, consumer), True
+
+
 def make_head_asset_acquirer(
     cfg: FactoryConfig,
     transport: SSHTransport,
@@ -390,10 +464,11 @@ def make_head_asset_acquirer(
     builder: ContainerImageBuilder | None = None,
     checkout: Callable[[Item], IsolatedWorkspace] | None = None,
     org: str = DEFAULT_ORG,
-) -> Callable[[Item, AssetCheckResult], None]:
+) -> Callable[[Item, AssetCheckResult], Any]:
     """Download approved checkpoints, and build approved container images on a free node."""
 
-    def _acquire(item: Item, info: AssetCheckResult) -> None:
+    def _acquire(item: Item, info: AssetCheckResult) -> Any:
+        evidence: list[dict[str, Any]] = []
         if info.needs_container_build:
             if db is None or lease_manager is None:
                 raise ContainerBuildError(
@@ -407,55 +482,63 @@ def make_head_asset_acquirer(
                 org=org,
                 gh_bin=cfg.app.github.gh_binary,
             )
-            workspace = (checkout or (lambda it: _branch_checkout(cfg, it)))(item)
+            consumer = item
+            if item.kind is ItemKind.ASSET:
+                asset_block = item.spec.get("asset") if isinstance(item.spec, dict) else {}
+                consumer_id = str((asset_block or {}).get("consumer_item_id") or "")
+                target = db.get_item(consumer_id) if consumer_id else None
+                if target is None:
+                    raise ContainerBuildError(
+                        f"asset build card {item.id} names no live consumer item"
+                    )
+                consumer = target
+            workspace, disposable = _consumer_build_workspace(
+                cfg, item, consumer, checkout
+            )
             try:
                 for requirement in build_requirements(info, item):
                     spec = BuildSpec.from_requirement(requirement, org=org)
                     outcome = image_builder.build(
-                        item,
+                        consumer,
                         spec,
                         source_dir=workspace.path,
                         workspace=workspace,
                         actor="asset-acquirer",
                     )
+                    entry = {
+                        "package": spec.package,
+                        "tag": spec.tag,
+                        "digest": outcome.digest,
+                        "node": outcome.node_id,
+                        "reused": outcome.reused,
+                        "log_path": outcome.log_path,
+                        "receipt_id": outcome.receipt_id,
+                        "pinned_paths": list(outcome.pinned_paths),
+                        "pin_commit": outcome.pin_commit,
+                    }
+                    evidence.append(entry)
                     db.append_event(
                         "item",
                         item.id,
                         "asset.container_build",
                         actor="asset-acquirer",
-                        payload={
-                            "package": spec.package,
-                            "tag": spec.tag,
-                            "digest": outcome.digest,
-                            "node": outcome.node_id,
-                            "reused": outcome.reused,
-                            "log_path": outcome.log_path,
-                            "receipt_id": outcome.receipt_id,
-                            "pinned_paths": list(outcome.pinned_paths),
-                        },
+                        payload=entry,
                     )
             finally:
-                workspace.cleanup()
+                if disposable:
+                    workspace.cleanup()
         if not info.needs_download:
-            return
+            return evidence
         if not item.model_repo.strip():
             raise AssetAcquisitionError("asset download approved but item has no model_repo")
         if db is not None:
             # The same receipt as the preprod seam: a replay returns the first
-            # row, so the bytes are reserved exactly once per item.
+            # row, so the bytes are reserved exactly once per asset.
             storage_mod.admit_item(db, item, info, cfg=cfg, transport=transport)
-        hub = cfg.fleet.cluster.beegfs_hf_hub
-        cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(_hf_repo_id(item.model_repo))}"
-        if item.model_revision.strip():
-            cmd += f" --revision {shlex.quote(item.model_revision)}"
-        res = transport.run_head(cmd, timeout=6 * 3600.0)
-        if not res.ok:
-            detail = (res.transport_error or res.stderr or res.stdout).strip()
-            raise AssetAcquisitionError(
-                f"hf download failed on head (rc={res.returncode}): {detail[-800:]}",
-                returncode=res.returncode,
-                detail=detail[-4000:],
-            )
+        run_head_checkpoint_download(
+            cfg, transport, item.model_repo, item.model_revision
+        )
+        return evidence
 
     return _acquire
 
@@ -752,6 +835,7 @@ class FactoryRuntime:
             Stage.PRE_PRODUCTION: self._async(self.handle_preprod),
             Stage.PERFORMANCE_ASSESSMENT: self._async(self.handle_perf),
             Stage.INCLUSION_ASSESSMENT: self._async(self.handle_inclusion),
+            Stage.ASSET_ACQUISITION: self._async(self.handle_asset),
         }
         support_dispatch = bool(
             getattr(self.cfg.app.scheduler, "support_dispatch", True)
@@ -2391,6 +2475,17 @@ class FactoryRuntime:
             gh_bin=self.cfg.app.github.gh_binary,
             sparkrun_home=self.cfg.app.sparkrun.home_override,
             asset_checker=make_head_asset_checker(self.cfg, self.transport),
+            max_retries=self.cfg.app.scheduler.max_retries,
+        )
+
+    def handle_asset(self, item: Item) -> Any:
+        self._admit_stage_dispatch(item)
+        from autofactory.pipeline.asset import run_asset_stage
+
+        return run_asset_stage(
+            self.db,
+            item,
+            asset_checker=make_head_asset_checker(self.cfg, self.transport),
             storage_admitter=make_head_storage_admitter(
                 self.cfg, self.transport, self.db
             ),
@@ -2437,6 +2532,7 @@ class FactoryRuntime:
             is_paused=lambda: self.scheduler.paused,
             pause_identity=lambda: self.scheduler.pause_identity,
             asset_build=self.support_asset_build,
+            asset_probe=make_head_asset_probe(self.cfg, self.transport),
         )
 
     def support_asset_build(self, item: Item, requirement: dict[str, Any], workspace: Any) -> dict[str, Any]:

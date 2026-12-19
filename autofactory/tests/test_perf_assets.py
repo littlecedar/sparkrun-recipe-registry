@@ -259,7 +259,7 @@ class PerfMissingAssetRequeueTests(unittest.TestCase):
                 port_prober=lambda _nodes, _port: [],
             )
 
-    def test_missing_checkpoint_requeues_to_pre_production(self) -> None:
+    def test_missing_checkpoint_requeues_same_stage_with_asset_card(self) -> None:
         item = self._item()
         res = self._run(
             item, [_snapshot("missing", detail="snapshot directory absent")]
@@ -267,7 +267,7 @@ class PerfMissingAssetRequeueTests(unittest.TestCase):
         self.assertTrue(res.ok)
         self.assertEqual(res.exec_status, "preflight_failed")
         current = self.db.get_item(item.id)
-        self.assertEqual(current.stage, Stage.PRE_PRODUCTION)
+        self.assertEqual(current.stage, Stage.PERFORMANCE_ASSESSMENT)
         self.assertEqual(current.status, ItemStatus.QUEUED)
         self.assertEqual(current.retry_count, 0)
         self.assertEqual(current.last_error_sig, "")
@@ -276,16 +276,28 @@ class PerfMissingAssetRequeueTests(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertEqual(runs[0].status, "failed")
         self.assertEqual(runs[0].error_class, "cache_unhealthy")
+        self.assertEqual(runs[0].output.get("requeue"), "asset_acquisition")
+        asset = self.db.find_live_asset_item(
+            f"download:{item.model_repo}@{item.model_revision}"
+        )
+        assert asset is not None
+        self.assertEqual(asset.stage, Stage.ASSET_ACQUISITION)
+        self.assertIn(item.id, self.db.get_blocked(asset.id))
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
-    def test_corrupt_checkpoint_requeues_to_pre_production(self) -> None:
+    def test_corrupt_checkpoint_requeues_same_stage_with_asset_card(self) -> None:
         item = self._item()
         res = self._run(item, [_snapshot("corrupt", detail="missing=1 zero_byte=0")])
         self.assertTrue(res.ok)
         current = self.db.get_item(item.id)
-        self.assertEqual(current.stage, Stage.PRE_PRODUCTION)
+        self.assertEqual(current.stage, Stage.PERFORMANCE_ASSESSMENT)
         self.assertEqual(current.status, ItemStatus.QUEUED)
         self.assertEqual(current.retry_count, 0)
+        asset = self.db.find_live_asset_item(
+            f"download:{item.model_repo}@{item.model_revision}"
+        )
+        assert asset is not None
+        self.assertEqual(asset.stage, Stage.ASSET_ACQUISITION)
 
     def test_pool_unhealthy_keeps_the_retry_path(self) -> None:
         item = self._item()

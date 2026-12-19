@@ -3255,6 +3255,7 @@ REQUIRED_PIPELINE_STAGES: tuple[Stage, ...] = (
     Stage.PRE_PRODUCTION,
     Stage.PERFORMANCE_ASSESSMENT,
     Stage.INCLUSION_ASSESSMENT,
+    Stage.ASSET_ACQUISITION,
 )
 
 PRODUCTION_DISPATCH_STAGES: tuple[Stage, ...] = REQUIRED_PIPELINE_STAGES
@@ -3492,7 +3493,11 @@ def _rank_track(
             # its repair cards come next, ahead of ordinary agent work.
             0
             if r.item.kind is ItemKind.MERGE_PR
-            else (1 if is_merge_repair(r.item) else 2),
+            else (
+                1
+                if r.item.kind is ItemKind.ASSET
+                else (2 if is_merge_repair(r.item) else 3)
+            ),
             r.item.priority_tier,
             r.weight,
             _queue_entry_epoch(r.item),
@@ -3553,12 +3558,13 @@ def order_dispatch_candidates(
     mechanical = [
         entry
         for entry in entries
-        if entry[1].item.kind is ItemKind.MERGE_PR or is_merge_repair(entry[1].item)
+        if entry[1].item.kind in (ItemKind.MERGE_PR, ItemKind.ASSET)
+        or is_merge_repair(entry[1].item)
     ]
     agent: list[tuple[int, Track, RankedItem]] = [
         (index, kind, entry)
         for index, (kind, entry) in enumerate(entries)
-        if entry.item.kind is not ItemKind.MERGE_PR
+        if entry.item.kind not in (ItemKind.MERGE_PR, ItemKind.ASSET)
         and not is_merge_repair(entry.item)
     ]
 
@@ -3611,6 +3617,10 @@ def active_run_counts(
                 merge += 1
                 continue
             total += 1
+            if item.kind is ItemKind.ASSET:
+                # Mechanical acquisition cards consume no track or stage cap;
+                # they are bounded only by the global max_parallel_runs cap.
+                continue
             if is_merge_repair(item):
                 repair += 1
                 continue
@@ -5014,6 +5024,10 @@ class FactoryScheduler:
             if cap is not None and repair_active >= cap:
                 return "at_repair_limit"
             return ""
+        if item.kind is ItemKind.ASSET:
+            # Acquisition cards are mechanical: exempt from the spend hard stop
+            # and production track/stage caps, bounded by the global cap only.
+            return ""
         if budget:
             # A spend hard stop refuses only new agent work; the two mechanical
             # lanes above stay eligible, and running work is never cancelled.
@@ -5145,6 +5159,16 @@ class FactoryScheduler:
             for entry in support_ranked
             if is_merge_repair(entry.item)
         ]
+        assets: list[tuple[Track, RankedItem]] = [
+            (Track.PRODUCTION, entry)
+            for entry in ranked
+            if entry.item.kind is ItemKind.ASSET
+        ]
+        production_agent: list[tuple[Track, RankedItem]] = [
+            (Track.PRODUCTION, entry)
+            for entry in ranked
+            if entry.item.kind is not ItemKind.ASSET
+        ]
         agent_support: list[tuple[Track, RankedItem]] = [
             (Track.SUPPORT, entry)
             for entry in support_ranked
@@ -5158,8 +5182,9 @@ class FactoryScheduler:
         # support, so a repair slot cannot starve production.
         sequence = (
             merges
+            + assets
             + repairs
-            + [(Track.PRODUCTION, entry) for entry in ranked]
+            + production_agent
             + agent_support
         )
         # The operator's largest_fit_first rule is a dispatch concern: free
@@ -5217,6 +5242,8 @@ class FactoryScheduler:
             ):
                 if is_merge:
                     merge_active += 1
+                elif entry.item.kind is ItemKind.ASSET:
+                    total_active += 1
                 elif is_repair:
                     repair_active += 1
                     total_active += 1

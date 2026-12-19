@@ -826,8 +826,9 @@ def _ships(items: list[Any], start: str, end: str) -> list[dict[str, Any]]:
     """Merge jobs whose ``shipped_at`` falls in the day, then the cached fallback.
 
     A production item's own ``shipped_at`` is the inclusion transition, so only
-    a ``merge_pr`` job's shipped_at is a merge. ``spec.pr_merged_at`` is the
-    cache the Pull Requests page refreshes; it can lag and is labelled.
+    a ``merge_pr`` job's shipped_at is a merge; a done ``asset`` card is also a
+    completed acquisition. ``spec.pr_merged_at`` is the cache the Pull
+    Requests page refreshes; it can lag and is labelled.
     """
     by_id = {item.id: item for item in items}
     ships: dict[str, dict[str, Any]] = {}
@@ -843,6 +844,17 @@ def _ships(items: list[Any], start: str, end: str) -> list[dict[str, Any]]:
         source = by_id.get(source_id)
         ships[source_id or item.id] = _ship_row(
             item, source, {**merge, "shipped_at": item.shipped_at}, cached=False
+        )
+    for item in items:
+        if item.kind is not ItemKind.ASSET or item.stage is not Stage.DONE:
+            continue
+        if not _in_window(item.shipped_at, start, end):
+            continue
+        ships[item.id] = _ship_row(
+            None,
+            item,
+            {"shipped_at": item.shipped_at},
+            cached=False,
         )
     for item in items:
         if item.kind is ItemKind.MERGE_PR or item.id in ships:

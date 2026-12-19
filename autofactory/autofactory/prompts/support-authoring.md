@@ -19,10 +19,16 @@ the git work yourself (see `## Merge-repair items`).
   holds it for the operator (access, credentials, licenses).
 - A `build` requirement must be executable as written: name `package`,
   `dockerfile` (repo-relative), `tag` and `recipe_path`, and copy the exact
-  build arguments the lane's Dockerfile header documents. The factory leases a
-  free node, runs `docker build --platform linux/arm64`, pushes, makes a new
-  package public, proves it anonymously pullable and pins the captured digest;
-  you never run docker.
+  build arguments the lane's Dockerfile header documents. The factory opens a
+  consumer-bound asset card, leases a free node, runs
+  `docker build --platform linux/arm64`, pushes, makes a new package public,
+  proves it anonymously pullable and pins the captured digest into the
+  consumer's checkout; you never run docker.
+- A `download` requirement must name the checkpoint identity: `model_repo` and
+  the exact 40-char `model_revision` (or leave one out only when the verified
+  recipe carries both). The factory creates or reuses one live download asset
+  card keyed `download:<normalized repo>@<revision>`; the item's verifying stage
+  waits on that card, so never record an acquisition as done yourself.
 - If the daemon must run your new code before the result can be checked (merge
   the support branch into the daemon checkout, restart `autofactory.service`),
   report it as a `requires` entry with `kind: "deploy"`. That is an operational
@@ -142,7 +148,9 @@ not a fresh one.
     {"kind": "build", "package": "<ghcr package>", "dockerfile": "recipes/<lane>/Dockerfile.<image>",
      "tag": "<image tag>", "recipe_path": "recipes/<lane>/<file>.yaml",
      "build_args": {"<NAME>": "<value>"}, "summary": "what is built and why"},
-    {"kind": "download" | "deploy" | "retry" | "verify", "summary": "the exact step and where it runs"}
+    {"kind": "download", "model_repo": "<owner/repo>", "model_revision": "<40-char sha>",
+     "summary": "what checkpoint is fetched and why"},
+    {"kind": "deploy" | "retry" | "verify", "summary": "the exact step and where it runs"}
   ],
   "members": [],
   "cost_usd": 0.0,

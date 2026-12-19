@@ -94,6 +94,8 @@ graph LR
   OMP -->|read-only MCP| MCP
   OMP -->|isolated clone| GIT
   GIT -->|autofactory/item PR| GH
+  SCH -->|Asset Acquisition - deterministic| ACQ[Asset pipeline: probe / gate / hf download / container build]
+  ACQ -->|SSH/head or build lease| HEAD
   SCH -->|Performance Assessment - zero LLM| PERF
   PERF -->|SSH stage bundle + sparkrun + harvest| HEAD
   HEAD -->|200GbE CX7 RoCE| WOPR
@@ -125,7 +127,29 @@ stateDiagram-v2
   inclusion_assessment --> retired : ship_or_retire approved (attic PR)
   inclusion_assessment --> performance_assessment : retest
   done --> performance_assessment : operator retest
+
+  state "asset acquisition (asset card)" as asset_acquisition
+  asset_acquisition --> done : probe ok or acquisition verified
+  asset_acquisition --> retired : owner rejected acquisition
 ```
+
+Missing checkpoints and container images are separate deterministic production cards
+(`kind=asset`, stage `asset_acquisition`): consumers call `ensure_asset_for_consumer`, which
+creates or reuses the card keyed by `download:<repo>@<revision>` (shared across consumers) or
+`build:<consumer id>:<sha256(BuildSpec)>` (consumer-bound), and adds the dependency
+`asset -> consumer`. Consumer stages (preprod/perf preflight, support authoring requires and
+support verifying pre-lease probe) requeue `queued` at their current stage; the scheduler skips
+them `blocked_by:<asset>` until the card reaches `done` or `retired`. The asset stage runs
+deterministically: probe the head snapshot, open the owner `asset_acquisition` gate on the asset
+card (autonomy may approve at creation), acquire (head `hf download` after storage admission, or
+`ContainerImageBuilder` on the consumer checkout/workspace), verify the post-probe or builder
+digest, then `done`. Transient failures retry with backoff to `max_retries`; exhaustion opens a
+technical `failure_triage` gate on the card; auth failures open `license_unlock`. Owner rejection
+retires the card and the next consumer hook opens one deduped pending owner `failure_triage` gate
+per live consumer with the root-cause message, never recreating the card. Done asset cards appear
+on Shipped and the daily report (`no_pr_reason` records the empty PR contract). Asset cards run
+in the scheduler's mechanical prefix and are exempt from the spend hard stop and production
+track/stage caps, bounded by `max_parallel_runs` only.
 
 Support stages:
 
@@ -256,7 +280,9 @@ past `queue_starve_s` (default 900 s) is boosted above larger non-starved work. 
 repair cards reserve no nodes and keep their prefix. Support runs under the single track cap, and
 no support stage leases a node unless a `verifying` item carries an explicit
 `spec.support.verification_boot`. The merge queue is the first exception to the
-support caps: a `merge_pr` job (the board's Merge button, `POST /api/prs/{n}/merge`) runs in a lane
+support caps; asset cards (`kind=asset`, stage `asset_acquisition`) also run in the mechanical
+prefix, exempt from the spend hard stop and production track/stage caps but bounded by the global
+cap: a `merge_pr` job (the board's Merge button, `POST /api/prs/{n}/merge`) runs in a lane
 of its own — its cap is the optional `merge_lane_cap` (`scheduler` config or
 `scheduler-limits.json`; absent or null = unlimited, the shipped default; a positive integer caps
 with skip reason `at_merge_lane_limit`; 0 is refused) — and it never consumes the support track or a
@@ -390,7 +416,7 @@ creation. The Work DAG roots each card under its source node.
 |---|---|---|
 | `post_fit` | Fit Assessment completes with viable GB10 fit | Operator approves progression to `pre_production`, defers, or rejects/retires |
 | `license_unlock` | Candidate carries a gated HF repo, non-commercial license, or restricted/unknown license | Operator accepts terms or records policy ruling before weight download or shipping |
-| `asset_acquisition` | Pre-Production needs a BeeGFS HF checkpoint download or an arm64 GHCR container build | Owner approves the plan; autonomy approves it when every requirement is a download or build the factory can execute, while access/credentials/licenses stay owner-held |
+| `asset_acquisition` | An asset card needs a BeeGFS HF checkpoint download or an arm64 GHCR container build | Lives on the asset card, not the consumer; owner approves the plan, autonomy approves it when every requirement is a download or build the factory can execute, while access/credentials/licenses stay owner-held |
 | `ship_or_retire` | Inclusion Assessment produces side-by-side lane metrics and draft promotion/retirement diffs | Operator approves root/lane `README.md` promotion PR, `attic/<lane>/` archival PR, or retest |
 | `unknown_exception` | Unhandled internal, tool, or SSH exception, or a daemon restart leaves an item `running`/`troubleshooting` | Releases held fleet lease after verified teardown, waits the item in `blocked` (technical card, never the owner's `awaiting_approval` queue), surfaces traceback |
 | `failure_triage` | Bounded troubleshooting chooses escalation, exhausts 3 attempts / 2 reassessments / 2 h, or its triage turn fails; a support item also uses it for a strategy/spend/external-access decision (`decision_kind`) and for the 6-run/$10 support episode bound (`decision_kind: loop`) | Operator inspects the attempt log and evidence manifest and chooses retry, repair, park, or retire. An approved decision returns the support item to its stage; a rejected one retires it |

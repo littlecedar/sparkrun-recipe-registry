@@ -9,6 +9,22 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Asset acquisition is now one dependency-linked DAG card per asset: schema 37 adds
+  `ItemKind.ASSET`, production `Stage.ASSET_ACQUISITION`, the live-key partial unique index and
+  `db.ensure_asset_acquisition`. Downloads key on `download:<repo>@<revision>` (shared consumers),
+  builds/pulls on `build:<consumer id>:<sha256(BuildSpec)>`; consumers link `asset -> consumer`,
+  requeue queued at their current stage and resume after `done`. Deterministic `pipeline/asset.py`
+  probes the head snapshot, opens the owner `asset_acquisition` gate on the asset card, admits
+  bytes and downloads on head or builds through `ContainerImageBuilder` from the consumer checkout,
+  verifies the post-probe/digest, retries with backoff, opens `license_unlock` on auth failure and a
+  technical `failure_triage` gate on exhaustion. Owner rejection retires the card and gives every
+  live consumer one deduped pending owner `failure_triage` gate with the root-cause text, without
+  recreating the card. Production preprod/perf hooks, support authoring `requires` (with download
+  `model_repo`/`model_revision` fields) and the support boot pre-lease probe create cards instead of
+  inline acquisition, phantom `asset_acquisitions` records or false `asset.acquired` events. Asset
+  cards dispatch in the mechanical prefix, exempt from spend/track/stage caps but bounded by the
+  global cap; done asset cards appear on Shipped and the daily report. API, labels, card ladder,
+  board JS, prompts and docs carry the new kind/stage.
 - Merge-queue truth and intelligent batching. Merge jobs arm with `--auto`, poll GitHub's
   GraphQL queue membership (fail-closed on probe errors), record entered/ejected/rearmed events,
   use an adaptive wait budget from depth × measured merge-group duration that rebases on drift,

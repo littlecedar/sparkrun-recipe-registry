@@ -17,29 +17,26 @@ import re
 import time
 from typing import Any, Callable
 
-from autofactory import gates
 from autofactory import recipe_index
 from autofactory import repin
 from autofactory.commit_message import authoring_commit
-from autofactory.escalation import clean_line
 from autofactory.pipeline import stage_run_progress
+from autofactory.pipeline.asset import (
+    MissingAssetIdentity,
+    build_requirements_for_asset,
+    ensure_asset_for_consumer,
+    requeue_consumer_for_asset,
+)
 from autofactory.pipeline.fit import HFCheckpointInfo, default_hf_inspector
 from autofactory.db import FactoryDB
-from autofactory.storage import StorageRefused
 from autofactory.models import (
-    AssetAcquisitionError,
     Gate,
-    GateStatus,
-    GateType,
     Item,
     ItemKind,
     ItemSource,
     ItemStatus,
-    LicenseStatus,
     RunnerKind,
     Stage,
-    classify_download_failure,
-    redact_secrets,
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.workspace import (
@@ -192,38 +189,6 @@ def _split_payload_mods(
     return tuple(dict.fromkeys(accepted)), tuple(dict.fromkeys(phantom))
 
 
-def _asset_failure_reason(item: Item, exc: AssetAcquisitionError, verdict: Any) -> str:
-    """One actionable line for the triage turn: which repo failed and why."""
-    first = clean_line(getattr(exc, "detail", "") or str(exc), limit=200)
-    repo = item.model_repo or "the item model"
-    revision = f"@{item.model_revision}" if item.model_revision else ""
-    signature = f" [{verdict.signature}]" if getattr(verdict, "signature", "") else ""
-    return (
-        f"asset acquisition failed for {repo}{revision}{signature}: {first} "
-        "The upstream repo may be renamed, private or absent: correct the item's "
-        "model_repo or retire the item."
-    )
-
-
-def _has_approved_gate(db: FactoryDB, item_id: str, gate_type: GateType) -> bool:
-    gates = db.list_gates(item_id=item_id, gate_type=gate_type, status=GateStatus.APPROVED)
-    return len(gates) > 0
-
-
-def _storage_refused_result(
-    db: FactoryDB, item: Item, exc: StorageRefused
-) -> PreProdStageResult:
-    """A pool refusal is a clean stage failure, never a crash or an open gate."""
-    return PreProdStageResult(
-        ok=False,
-        item=db.get_item(item.id) or item,
-        error=f"storage-refused: {exc.reason}",
-        detail=redact_secrets(exc.detail or str(exc)),
-        exec_status="storage_refused",
-        error_class="StorageRefused",
-    )
-
-
 def run_preprod_stage(
     db: FactoryDB,
     omp: OmpRunner,
@@ -236,8 +201,6 @@ def run_preprod_stage(
     gh_bin: str = "gh",
     sparkrun_home: Path | None = None,
     asset_checker: Callable[[Item], AssetCheckResult] | None = None,
-    asset_acquirer: Callable[[Item, AssetCheckResult], None] | None = None,
-    storage_admitter: Callable[[Item, AssetCheckResult], Any] | None = None,
     hf_inspector: Callable[[str, str], HFCheckpointInfo] = default_hf_inspector,
     max_retries: int = 3,
     push_branch: bool = False,
@@ -291,142 +254,72 @@ def run_preprod_stage(
             item.id, expected_version=item.version, actor=actor, **pair_updates
         )
 
-    # 1b. The pool budget: reserve the bytes before a download gate opens, so a
-    # refused pool never leaves an approved acquisition with nowhere to land.
-    if asset_info.needs_download and storage_admitter is not None:
-        try:
-            storage_admitter(item, asset_info)
-        except StorageRefused as exc:
-            return _storage_refused_result(db, item, exc)
-
-    if (asset_info.needs_download or asset_info.needs_container_build) and not _has_approved_gate(
-        db, item.id, GateType.ASSET_ACQUISITION
-    ):
-        requirements: list[dict[str, str]] = []
+    # 1b. Missing assets become dependency-linked acquisition cards; the
+    # consumer requeues at the same stage and resumes once the cards finish.
+    if asset_info.needs_download or asset_info.needs_container_build:
+        details = asset_info.details or {}
+        repo = str(details.get("model_repo") or item.model_repo or "").strip()
+        revision = str(details.get("model_revision") or item.model_revision or "").strip()
+        snapshot_path = str(details.get("snapshot_path") or "").strip()
+        extra_spec: dict[str, Any] | None = None
+        if link is not None:
+            extra_spec = {"asset": {"supersede": supersede_gate_detail(link)}}
+        results = []
         if asset_info.needs_download:
-            revision = f"@{item.model_revision}" if item.model_revision else ""
-            snapshot = str((asset_info.details or {}).get("snapshot_path") or "")
-            requirements.append(
-                {
-                    "kind": "download",
-                    "summary": f"download {item.model_repo or 'the item model'}{revision}"
-                    + (f" into {snapshot}" if snapshot else ""),
-                }
-            )
-        if asset_info.needs_container_build:
-            requirements.append(
-                {
-                    "kind": "build",
-                    "summary": f"build the container image for "
-                    f"{item.recipe_path or item.title}",
-                }
-            )
-        decision = gates.requirement_decision(requirements)
-        supersede_note = (
-            f" Supersedes `{link['recipe_path']}` (served `{link['served_model_name']}`)."
-            if link is not None
-            else ""
-        )
-        gate = gates.open_technical_gate(
-            db,
-            item,
-            GateType.ASSET_ACQUISITION,
-            (
-                f"Approve asset acquisition for {item.title}: {asset_info.summary}"
-                + supersede_note
-            ),
-            details={
-                "needs_download": asset_info.needs_download,
-                "needs_container_build": asset_info.needs_container_build,
-                "model_repo": item.model_repo,
-                "model_revision": item.model_revision,
-                "decision_kind": decision.decision_kind if decision is not None else "download",
-                "requirements": requirements,
-                "question": gates.owner_question(
-                    kind=decision.decision_kind if decision is not None else "download",
-                    requirements=requirements,
-                ),
-                **({"supersede": supersede_gate_detail(link)} if link is not None else {}),
-                **(asset_info.details or {}),
-            },
-            actor=actor,
-        )
-        return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
-
-    if (asset_info.needs_download or asset_info.needs_container_build) and asset_acquirer is not None:
-        try:
-            asset_acquirer(item, asset_info)
-        except StorageRefused as exc:
-            return _storage_refused_result(db, item, exc)
-        except AssetAcquisitionError as exc:
-            verdict = classify_download_failure(
-                type(exc).__name__,
-                getattr(exc, "returncode", None),
-                getattr(exc, "detail", "") or str(exc),
-            )
-            if verdict.kind != "license":
-                # A missing/renamed/inaccessible upstream repo (or any other
-                # acquisition failure) is not a crash: it must reach failure
-                # triage with the reason, exactly like a validation failure.
+            try:
+                results.append(
+                    ensure_asset_for_consumer(
+                        db,
+                        item,
+                        kind="download",
+                        model_repo=repo,
+                        model_revision=revision,
+                        snapshot_path=snapshot_path,
+                        extra_spec=extra_spec,
+                        actor=actor,
+                    )
+                )
+            except MissingAssetIdentity as exc:
                 return PreProdStageResult(
                     ok=False,
                     item=db.get_item(item.id) or item,
-                    error=_asset_failure_reason(item, exc, verdict),
-                    detail=redact_secrets(getattr(exc, "detail", "") or str(exc)),
-                    exec_status="asset_acquisition_failed",
-                    error_class=type(exc).__name__,
+                    error=f"asset download identity unresolved: {exc}",
+                    detail=str(exc),
+                    exec_status="asset_identity_missing",
+                    error_class="MissingAssetIdentity",
                 )
-            pending = [
-                gate
-                for gate in db.list_gates(
-                    item_id=item.id, gate_type=GateType.LICENSE_UNLOCK
+        if asset_info.needs_container_build:
+            for requirement in build_requirements_for_asset(asset_info, item):
+                results.append(
+                    ensure_asset_for_consumer(
+                        db,
+                        item,
+                        kind="build",
+                        requirements=[requirement],
+                        extra_spec=extra_spec,
+                        actor=actor,
+                    )
                 )
-                if gate.status in {GateStatus.PENDING, GateStatus.DEFERRED}
-            ]
-            if pending:
-                return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=pending[0])
-            spec = item.spec if isinstance(item.spec, dict) else {}
-            hf = item.fit.get("hf_checkpoint") if isinstance(item.fit.get("hf_checkpoint"), dict) else {}
-            license_name = str(
-                hf.get("license_name") or spec.get("license") or "unknown"
-            )
-            license_status = verdict.license_status or item.license_status
-            error_detail = redact_secrets(
-                getattr(exc, "detail", "") or str(exc)
-            )
-            first_line = error_detail.strip().splitlines()[0][:160] if error_detail.strip() else ""
-            gate = db.open_gate(
-                item.id,
-                GateType.LICENSE_UNLOCK,
-                summary=(
-                    "License unlock required: Hugging Face download authorization failed "
-                    f"({verdict.signature}) for {item.model_repo}"
-                )[:300],
-                details={
-                    "license_status": license_status.value,
-                    "license_name": license_name,
-                    "gated": license_status is LicenseStatus.GATED,
-                    "license_notes": (
-                        f"hf download authorization failure ({verdict.signature}): {first_line}"
-                    ),
-                    "decision_kind": "license",
-                    "boundary": "license",
-                    "requires_owner_authority": True,
-                    "question": "Accept the license terms for this model?",
-                    "signature": verdict.signature,
-                    "signature_detail": error_detail,
-                    "error_class": type(exc).__name__,
-                    "returncode": getattr(exc, "returncode", None),
-                    **({"supersede": supersede_gate_detail(link)} if link is not None else {}),
-                },
-                actor=actor,
-                pause_item=True,
-            )
-            return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
-
-    # The acquirer records its build/download through db.update_item, which
-    # bumps item.version. Re-read so the transition and next_spec below are
-    # based on the post-acquisition row instead of the stale pre-acquisition one.
+        if results:
+            fresh = db.get_item(item.id) or item
+            rejected = [res for res in results if res.rejected]
+            if rejected:
+                return PreProdStageResult(
+                    ok=True, item=fresh, gate=rejected[0].gate
+                )
+            waiting = [res for res in results if not res.satisfied]
+            if waiting:
+                asset = waiting[0].asset
+                requeued = requeue_consumer_for_asset(
+                    db,
+                    fresh,
+                    asset_id=asset.id,
+                    stage=Stage.PRE_PRODUCTION,
+                    actor=actor,
+                )
+                return PreProdStageResult(
+                    ok=True, item=requeued, exec_status="waiting_asset"
+                )
     item = db.get_item(item.id) or item
 
     # 2. Isolated disposable clone (`git clone --no-hardlinks`).

@@ -1,0 +1,1106 @@
+"""Asset acquisition pipeline: schema, dedup, lifecycle, rejection, scheduler, reporting."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sqlite3
+import tempfile
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from autofactory import daily, gates
+from autofactory.api import FactoryAPI
+from autofactory.autonomy import AutonomyStore, GatePolicySnapshot
+from autofactory.db import FactoryDB, SCHEMA_VERSION
+from autofactory.leases import LeaseManager
+from autofactory.limits import SchedulerLimits
+from autofactory.models import (
+    AssetAcquisitionError,
+    GateStatus,
+    GateType,
+    ItemKind,
+    ItemStatus,
+    Stage,
+    Track,
+)
+from autofactory.pipeline.asset import (
+    MissingAssetIdentity,
+    build_key,
+    download_key,
+    ensure_asset_for_consumer,
+    missing_asset_from_preflight,
+    run_asset_stage,
+)
+from autofactory.pipeline.preprod import AssetCheckResult
+from autofactory.runtime import make_head_asset_acquirer
+from autofactory.scheduler import (
+    FactoryScheduler,
+    active_run_counts,
+    order_dispatch_candidates,
+    rank_queued_items,
+)
+from tests.support import make_test_fleet_config
+from tests.test_db import _V32_ITEMS_DDL, _V32_STAGE_RUNS_DDL
+
+REVISION = "a" * 40
+
+
+def _checker(states):
+    """A checker returning each provided AssetCheckResult in order."""
+    queue = list(states)
+
+    def _check(_item):
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    return _check
+
+
+def _missing(summary="head snapshot missing"):
+    return AssetCheckResult(
+        True,
+        False,
+        summary,
+        details={"snapshot_status": "missing", "model_repo": "Org/Model", "model_revision": REVISION},
+    )
+
+
+def _ok():
+    return AssetCheckResult(
+        False,
+        False,
+        "head snapshot ok",
+        details={"snapshot_status": "ok"},
+    )
+
+
+class AssetKeyAndPreflightTests(unittest.TestCase):
+    def test_download_key_normalizes_tier_and_requires_revision(self) -> None:
+        self.assertEqual(
+            download_key("Org/Model:Mix-15.7G", REVISION),
+            f"download:Org/Model@{REVISION}",
+        )
+        with self.assertRaises(MissingAssetIdentity):
+            download_key("Org/Model", "")
+        with self.assertRaises(MissingAssetIdentity):
+            download_key("", REVISION)
+
+    def test_build_key_is_consumer_bound_and_canonical(self) -> None:
+        requirement = {
+            "kind": "build",
+            "package": "demo-image",
+            "dockerfile": "recipes/x/Dockerfile",
+            "tag": "v1",
+            "recipe_path": "recipes/x/arm.yaml",
+            "summary": "build it",
+        }
+        first = build_key("item-a", requirement)
+        same = build_key("item-a", {**requirement, "summary": "different prose"})
+        other = build_key("item-b", requirement)
+        self.assertEqual(first, same)
+        self.assertNotEqual(first, other)
+        self.assertTrue(first.startswith("build:item-a:"))
+
+    def test_missing_asset_from_preflight_only_for_downloadable_snapshots(self) -> None:
+        def result(status: str, preflight_status: str, snaps: list[str]):
+            return SimpleNamespace(
+                status=status,
+                preflight=SimpleNamespace(
+                    status=preflight_status,
+                    snapshots=[SimpleNamespace(status=s, ok=s == "ok") for s in snaps],
+                ),
+            )
+
+        self.assertTrue(
+            missing_asset_from_preflight(result("preflight_failed", "cache_unhealthy", ["missing"]))
+        )
+        self.assertTrue(
+            missing_asset_from_preflight(result("preflight_failed", "cache_unhealthy", ["corrupt"]))
+        )
+        self.assertFalse(
+            missing_asset_from_preflight(
+                result("preflight_failed", "cache_unhealthy", ["pool_unhealthy"])
+            )
+        )
+        self.assertFalse(missing_asset_from_preflight(result("healthy", "ok", [])))
+
+
+class AssetSchemaAndDbTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _consumer(self, title="Consumer") -> object:
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title=title,
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.QUEUED,
+        )
+
+    def test_schema_37_and_live_asset_unique_index(self) -> None:
+        conn = self.db._conn()
+        row = conn.execute(
+            "SELECT description FROM schema_migrations WHERE version = 37"
+        ).fetchone()
+        assert row is not None
+        index = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_items_live_asset_key'"
+        ).fetchone()
+        assert index is not None
+
+        one = self._consumer("one")
+        two = self._consumer("two")
+        key = download_key("Org/Model", REVISION)
+        first, created = self.db.ensure_asset_acquisition(
+            one.id,
+            key=key,
+            title="Download checkpoint",
+            spec={"asset": {"key": key, "kind": "download"}},
+            model_repo="Org/Model",
+            model_revision=REVISION,
+        )
+        self.assertTrue(created)
+        same, created_again = self.db.ensure_asset_acquisition(
+            two.id,
+            key=key,
+            title="Duplicate",
+            spec={"asset": {"key": key, "kind": "download"}},
+        )
+        self.assertFalse(created_again)
+        self.assertEqual(same.id, first.id)
+        self.assertEqual(sorted(self.db.get_blocked(first.id)), sorted([one.id, two.id]))
+        self.assertEqual(self.db.get_blockers(one.id), [first.id])
+        self.assertEqual(self.db.get_blockers(two.id), [first.id])
+        # A second live card for the same key violates the partial unique index.
+        with self.assertRaises(Exception):
+            self.db.create_item(
+                kind=ItemKind.ASSET,
+                title="Duplicate live",
+                spec={"asset": {"key": key, "kind": "download"}},
+            )
+        self.assertEqual(
+            len(
+                [
+                    event
+                    for event in self.db.list_events(entity_id=one.id)
+                    if event.event_type == "asset.acquisition_required"
+                ]
+            ),
+            1,
+        )
+        self.assertEqual(
+            len(
+                [
+                    event
+                    for event in self.db.list_events(entity_id=first.id)
+                    if event.event_type == "asset.acquisition_linked"
+                ]
+            ),
+            2,
+        )
+        # Retiring the card frees the key for a new live card.
+        self.db.transition_item(
+            first.id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+        self.db.transition_item(
+            first.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_status=ItemStatus.RUNNING,
+            reason="test retire",
+        )
+        replacement, created_third = self.db.ensure_asset_acquisition(
+            one.id,
+            key=key,
+            title="Replacement",
+            spec={"asset": {"key": key, "kind": "download"}},
+        )
+        self.assertTrue(created_third)
+        self.assertNotEqual(replacement.id, first.id)
+
+    def test_download_asset_carries_consumer_checkpoint_size(self) -> None:
+        sized = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Sized consumer",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            fit={"hf_checkpoint": {"total_size_bytes": 12345}},
+        )
+        ensured = ensure_asset_for_consumer(
+            self.db,
+            sized,
+            kind="download",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            actor="test",
+        )
+        self.assertEqual(
+            ensured.asset.spec["asset"]["total_size_bytes"], 12345
+        )
+
+    def test_asset_spec_done_guard(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.ASSET,
+            title="No reason card",
+            spec={"asset": {"key": "download:x@y", "kind": "download"}},
+        )
+        self.assertEqual(item.stage, Stage.ASSET_ACQUISITION)
+        self.db.transition_item(item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED)
+        with self.assertRaises(Exception):
+            self.db.transition_item(
+                item.id,
+                to_stage=Stage.DONE,
+                to_status=ItemStatus.DONE,
+                expected_status=ItemStatus.RUNNING,
+                reason="no reason",
+            )
+        consumer = self._consumer()
+        live = ensure_asset_for_consumer(
+            self.db,
+            consumer,
+            kind="download",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            actor="test",
+        ).asset
+        self.assertEqual(live.spec["no_pr_reason"], "asset acquisition; no repository change")
+
+    def test_v36_database_migrates_items_and_stage_runs_to_schema_37(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "v36.db"
+            raw = sqlite3.connect(str(path))
+            try:
+                raw.execute(_V32_ITEMS_DDL)
+                raw.execute(_V32_STAGE_RUNS_DDL)
+                raw.execute(
+                    "INSERT INTO items (id, kind, title, source, stage, status, spec_json, "
+                    "created_at, updated_at) VALUES "
+                    "('v36-model', 'model', 'Old model', 'operator', 'fit_assessment', "
+                    "'queued', '{}', '2026-12-01T00:00:00.000000Z', "
+                    "'2026-12-01T00:00:00.000000Z')"
+                )
+                raw.commit()
+            finally:
+                raw.close()
+            migrated = FactoryDB(path)
+            migrated.initialize()
+            try:
+                self.assertEqual(SCHEMA_VERSION, 37)
+                self.assertEqual(migrated.pragma_info()["schema_version"], 37)
+                self.assertEqual(
+                    migrated._conn()
+                    .execute("SELECT MAX(version) FROM schema_migrations")
+                    .fetchone()[0],
+                    37,
+                )
+                asset = migrated.create_item(
+                    kind=ItemKind.ASSET,
+                    title="Acquired card",
+                    spec={"asset": {"key": "download:x@y", "kind": "download"}},
+                )
+                self.assertEqual(asset.stage, Stage.ASSET_ACQUISITION)
+                run = migrated.create_stage_run(
+                    item_id=asset.id,
+                    stage=Stage.ASSET_ACQUISITION,
+                    attempt=1,
+                    runner_kind="ssh_exec",
+                )
+                self.assertEqual(run.stage, Stage.ASSET_ACQUISITION)
+                index = migrated._conn().execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' "
+                    "AND name='idx_items_live_asset_key'"
+                ).fetchone()
+                assert index is not None
+                self.assertEqual(migrated.get_item("v36-model").title, "Old model")
+            finally:
+                migrated.close()
+
+
+class AssetStageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        consumer = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Consumer",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.QUEUED,
+        )
+        self.consumer = consumer
+        ensured = ensure_asset_for_consumer(
+            self.db,
+            consumer,
+            kind="download",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            snapshot_path="/mnt/beegfs/huggingface/hub/models--Org--Model/snapshots/" + REVISION,
+            actor="test",
+        )
+        self.asset = ensured.asset
+        self.asset = self.db.transition_item(
+            self.asset.id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _enable_autonomy(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        path = Path(self._td.name) / "gate-autonomy.json"
+        store = AutonomyStore(path)
+        self.db.gate_creation_policy = lambda: GatePolicySnapshot(
+            store.resolve(), store.resolve_classes(), None
+        )
+        self.addCleanup(self._td.cleanup)
+
+    def _run(self, **kwargs):
+        return run_asset_stage(
+            self.db,
+            self.db.get_item(self.asset.id),
+            actor="test",
+            **kwargs,
+        )
+
+    def test_probe_ok_completes_card_without_gate_or_acquire(self) -> None:
+        acquirer = mock.Mock(side_effect=AssertionError("acquire must not run"))
+        result = self._run(asset_checker=_checker([_ok()]), asset_acquirer=acquirer)
+        self.assertTrue(result.ok)
+        done = self.db.get_item(self.asset.id)
+        self.assertEqual((done.stage, done.status), (Stage.DONE, ItemStatus.DONE))
+        self.assertTrue(done.shipped_at)
+        acquirer.assert_not_called()
+        self.assertEqual(self.db.list_gates(item_id=self.asset.id), [])
+        events = [e.event_type for e in self.db.list_events(entity_id=self.asset.id)]
+        self.assertIn("asset.probe", events)
+        self.assertIn("asset.acquired", events)
+        self.assertNotIn(
+            "asset.acquired",
+            [e.event_type for e in self.db.list_events(entity_id=self.consumer.id)],
+        )
+
+    def test_pending_owner_gate_lives_on_asset_card(self) -> None:
+        result = self._run(asset_checker=_checker([_missing()]))
+        self.assertTrue(result.ok)
+        assert result.gate is not None
+        self.assertIs(result.gate.gate_type, GateType.ASSET_ACQUISITION)
+        self.assertEqual(result.gate.item_id, self.asset.id)
+        self.assertIs(result.gate.status, GateStatus.PENDING)
+        details = result.gate.details
+        self.assertEqual(details["boundary"], "spend")
+        self.assertEqual(details["decision_kind"], "download")
+        self.assertTrue(details["requirements"])
+        self.assertTrue(details["items"])
+        self.assertTrue(details["question"])
+        self.assertEqual(self.db.get_item(self.asset.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.db.list_gates(item_id=self.consumer.id), [])
+
+        # Owner approves; the next dispatch acquires and verifies before done.
+        stage, status = gates.default_transition(
+            GateType.ASSET_ACQUISITION, GateStatus.APPROVED
+        )
+        self.db.resolve_gate(
+            result.gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            next_item_stage=stage,
+            next_item_status=status,
+        )
+        self.db.transition_item(
+            self.asset.id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+        acquired: list[str] = []
+        result2 = self._run(
+            asset_checker=_checker([_missing(), _ok()]),
+            asset_acquirer=lambda item, info: acquired.append(item.id),
+        )
+        self.assertTrue(result2.ok)
+        self.assertEqual(acquired, [self.asset.id])
+        self.assertEqual(self.db.get_item(self.asset.id).stage, Stage.DONE)
+
+    def test_autonomy_auto_approval_records_approval_and_continues(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "gate-autonomy.json"
+            store = AutonomyStore(path)
+            self.db.gate_creation_policy = lambda: GatePolicySnapshot(
+                store.resolve(), store.resolve_classes(), None
+            )
+            acquired: list[str] = []
+            result = self._run(
+                asset_checker=_checker([_missing(), _ok()]),
+                asset_acquirer=lambda item, info: acquired.append(item.id),
+            )
+        self.assertTrue(result.ok)
+        self.assertEqual(self.db.list_gates(item_id=self.asset.id), [])
+        self.assertEqual(acquired, [self.asset.id])
+        self.assertEqual(self.db.get_item(self.asset.id).stage, Stage.DONE)
+        events = [
+            e
+            for e in self.db.list_events(entity_id=self.asset.id)
+            if e.event_type == "asset.approval"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertTrue(events[0].payload["autonomy"])
+
+    def test_download_auth_failure_opens_license_gate_with_redaction(self) -> None:
+        self._enable_autonomy()
+
+        def deny(_item, _info):
+            raise AssetAcquisitionError(
+                "hf download failed: 403 Client Error: Forbidden",
+                returncode=255,
+                detail=(
+                    "hf download failed: 403 Client Error: Forbidden for url: "
+                    "https://huggingface.co/Org/Model?token=super-secret\n"
+                    "Authorization: Bearer super-secret"
+                ),
+            )
+
+        result = self._run(asset_checker=_checker([_missing()]), asset_acquirer=deny)
+        self.assertTrue(result.ok)
+        assert result.gate is not None
+        self.assertIs(result.gate.gate_type, GateType.LICENSE_UNLOCK)
+        self.assertEqual(result.gate.item_id, self.asset.id)
+        self.assertEqual(result.gate.details["signature"], "http-403")
+        self.assertEqual(result.gate.details["model_repo"], "Org/Model")
+        self.assertEqual(result.gate.details["model_revision"], REVISION)
+        self.assertEqual(
+            result.gate.details["model_card_url"], "https://huggingface.co/Org/Model"
+        )
+        self.assertNotIn("super-secret", result.gate.details["signature_detail"])
+        self.assertNotIn("super-secret", result.gate.details["license_notes"])
+        self.assertEqual(
+            self.db.list_gates(item_id=self.asset.id, gate_type=GateType.FAILURE_TRIAGE),
+            [],
+        )
+
+    def test_transient_failures_retry_then_exhaust_to_technical_gate(self) -> None:
+        self._enable_autonomy()
+
+        def deny(_item, _info):
+            raise AssetAcquisitionError(
+                "500 Server Error", returncode=1, detail="500 Server Error"
+            )
+
+        clock = lambda: 1000.0
+        result = self._run(
+            asset_checker=_checker([_missing()]),
+            asset_acquirer=deny,
+            max_retries=3,
+            clock=clock,
+        )
+        self.assertTrue(result.ok)
+        current = self.db.get_item(self.asset.id)
+        self.assertEqual((current.stage, current.status), (Stage.ASSET_ACQUISITION, ItemStatus.QUEUED))
+        self.assertEqual(current.retry_count, 1)
+        self.assertEqual(current.next_retry_at, 1060.0)
+        self.assertEqual(self.db.list_gates(item_id=self.asset.id), [])
+        run = self.db.list_stage_runs(item_id=self.asset.id)[-1]
+        self.assertEqual(run.status, "failed")
+        self.assertEqual(run.error_class, "asset_retry")
+
+        # Exhaustion on the final attempt opens a technical failure_triage gate.
+        current = self.db.update_item(
+            current.id,
+            expected_version=current.version,
+            retry_count=2,
+            actor="test",
+        )
+        current = self.db.transition_item(
+            current.id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+            expected_version=current.version,
+            actor="test",
+        )
+        result2 = self._run(
+            asset_checker=_checker([_missing()]),
+            asset_acquirer=deny,
+            max_retries=3,
+            clock=clock,
+        )
+        self.assertTrue(result2.ok)
+        assert result2.gate is not None
+        self.assertIs(result2.gate.gate_type, GateType.FAILURE_TRIAGE)
+        self.assertEqual(result2.gate.item_id, self.asset.id)
+        self.assertEqual(result2.gate.status, GateStatus.DEFERRED)
+        self.assertEqual(result2.gate.details["asset_key"], self.asset.spec["asset"]["key"])
+        self.assertIs(self.db.get_item(self.asset.id).status, ItemStatus.BLOCKED)
+        self.assertIs(self.db.get_item(self.consumer.id).status, ItemStatus.QUEUED)
+
+    def test_owner_rejection_opens_one_deduped_root_cause_gate_per_live_consumer(self) -> None:
+        second = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Second consumer",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.QUEUED,
+        )
+        ensure_asset_for_consumer(
+            self.db,
+            second,
+            kind="download",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            actor="test",
+        )
+        result = self._run(asset_checker=_checker([_missing()]))
+        assert result.gate is not None
+        stage, status = gates.rejection_transition(self.db, result.gate)
+        self.db.resolve_gate(
+            result.gate.id,
+            GateStatus.REJECTED,
+            actor="operator",
+            note="license denied by legal",
+            next_item_stage=stage,
+            next_item_status=status,
+        )
+        retired = self.db.get_item(self.asset.id)
+        self.assertEqual((retired.stage, retired.status), (Stage.RETIRED, ItemStatus.RETIRED))
+
+        ensured = ensure_asset_for_consumer(
+            self.db,
+            self.db.get_item(self.consumer.id),
+            kind="download",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            actor="test",
+        )
+        self.assertTrue(ensured.rejected)
+        self.assertIsNone(self.db.find_live_asset_item(self.asset.spec["asset"]["key"]))
+        for consumer_id in (self.consumer.id, second.id):
+            consumer_gates = [
+                gate
+                for gate in self.db.list_gates(item_id=consumer_id)
+                if gate.gate_type is GateType.FAILURE_TRIAGE
+            ]
+            self.assertEqual(len(consumer_gates), 1)
+            gate = consumer_gates[0]
+            self.assertIs(gate.status, GateStatus.PENDING)
+            self.assertEqual(gates.classify_gate(gate), "owner")
+            self.assertEqual(gate.details["asset_item_id"], self.asset.id)
+            self.assertEqual(gate.details["rejected_kind"], "download")
+            self.assertIn(self.asset.spec["asset"]["key"], gate.details["root_cause"])
+            self.assertIn(self.asset.id, gate.details["root_cause"])
+            self.assertIn("license denied by legal", gate.details["root_cause"])
+            self.assertIs(
+                self.db.get_item(consumer_id).status, ItemStatus.AWAITING_APPROVAL
+            )
+        # A repeated ensure never duplicates the owner gate or recreates the card.
+        ensure_asset_for_consumer(
+            self.db,
+            self.db.get_item(self.consumer.id),
+            kind="download",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            actor="test",
+        )
+        self.assertEqual(
+            len(
+                [
+                    gate
+                    for gate in self.db.list_gates(item_id=self.consumer.id)
+                    if gate.gate_type is GateType.FAILURE_TRIAGE
+                ]
+            ),
+            1,
+        )
+        self.assertEqual(
+            [it for it in self.db.list_items(kind=ItemKind.ASSET) if it.stage is not Stage.RETIRED],
+            [],
+        )
+
+    def test_build_card_runs_builder_and_dedups_per_consumer(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "gate-autonomy.json"
+            store = AutonomyStore(path)
+            self.db.gate_creation_policy = lambda: GatePolicySnapshot(
+                store.resolve(), store.resolve_classes(), None
+            )
+        requirement = {
+            "kind": "build",
+            "package": "demo-image",
+            "dockerfile": "recipes/x/Dockerfile",
+            "tag": "v1",
+            "recipe_path": "recipes/x/arm.yaml",
+            "summary": "build it",
+        }
+        consumer = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Build consumer",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.QUEUED,
+        )
+        ensured = ensure_asset_for_consumer(
+            self.db,
+            consumer,
+            kind="build",
+            requirements=[requirement],
+            actor="test",
+        )
+        build = ensured.asset
+        self.assertEqual(build.kind, ItemKind.ASSET)
+        self.assertEqual(build.spec["asset"]["kind"], "build")
+        self.assertEqual(build.spec["asset"]["consumer_item_id"], consumer.id)
+        # Live-build dedup per consumer; another consumer gets its own card.
+        again = ensure_asset_for_consumer(
+            self.db, consumer, kind="build", requirements=[requirement], actor="test"
+        )
+        self.assertEqual(again.asset.id, build.id)
+        other = self.db.create_item(
+            kind=ItemKind.MODEL, title="Other build consumer"
+        )
+        other_card = ensure_asset_for_consumer(
+            self.db, other, kind="build", requirements=[requirement], actor="test"
+        )
+        self.assertNotEqual(other_card.asset.id, build.id)
+
+        build = self.db.transition_item(
+            build.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        digest = "sha256:" + "b" * 64
+        result = run_asset_stage(
+            self.db,
+            self.db.get_item(build.id),
+            asset_checker=None,
+            asset_acquirer=lambda item, info: [{"package": "demo-image", "digest": digest}],
+            actor="test",
+        )
+        self.assertTrue(result.ok)
+        done = self.db.get_item(build.id)
+        self.assertEqual(done.stage, Stage.DONE)
+        self.assertEqual(done.spec["asset"]["result"]["builds"][0]["digest"], digest)
+        # Done consumer-bound build is satisfied on the next preprod hook.
+        satisfied = ensure_asset_for_consumer(
+            self.db, consumer, kind="build", requirements=[requirement], actor="test"
+        )
+        self.assertTrue(satisfied.satisfied)
+        self.assertEqual(satisfied.asset.id, build.id)
+
+    def test_runtime_build_acquirer_uses_consumer_checkout_and_pins(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "state" / "workspaces").mkdir(parents=True)
+            (root / "state" / "receipts").mkdir(parents=True)
+            (root / "repo").mkdir()
+            paths = SimpleNamespace(
+                repo_dir=root / "repo",
+                state_dir=root / "state",
+                workspaces_dir=root / "state" / "workspaces",
+                receipts_dir=root / "state" / "receipts",
+            )
+            cfg = SimpleNamespace(
+                app=SimpleNamespace(
+                    paths=paths,
+                    sparkrun=SimpleNamespace(binary="sparkrun", home_override=None),
+                    github=SimpleNamespace(gh_binary="gh"),
+                ),
+                fleet=make_test_fleet_config(),
+            )
+            requirement = {
+                "kind": "build",
+                "package": "demo-image",
+                "dockerfile": "Dockerfile",
+                "tag": "v1",
+                "recipe_path": "recipes/x/arm.yaml",
+            }
+            consumer = self.db.create_item(
+                kind=ItemKind.MODEL, title="Build consumer", stage=Stage.PRE_PRODUCTION
+            )
+            asset = ensure_asset_for_consumer(
+                self.db, consumer, kind="build", requirements=[requirement], actor="test"
+            ).asset
+            digest = "sha256:" + "c" * 64
+            calls = []
+
+            class _Builder:
+                def build(self, item, spec, *, source_dir, workspace, actor):
+                    calls.append((item.id, spec.package, actor))
+                    return SimpleNamespace(
+                        digest=digest,
+                        node_id="node-31",
+                        reused=False,
+                        log_path="/tmp/build.log",
+                        receipt_id="rcpt-1",
+                        pinned_paths=("recipes/x/arm.yaml",),
+                        pin_commit="f" * 40,
+                    )
+
+            class _Workspace:
+                def __init__(self) -> None:
+                    self.path = root / "checkout"
+                    self.path.mkdir()
+                    self.cleaned = False
+
+                def cleanup(self) -> None:
+                    self.cleaned = True
+
+            workspace = _Workspace()
+            acquirer = make_head_asset_acquirer(
+                cfg,
+                mock.Mock(),
+                db=self.db,
+                lease_manager=LeaseManager(self.db, make_test_fleet_config()),
+                builder=_Builder(),
+                checkout=lambda item: workspace,
+            )
+            info = AssetCheckResult(
+                False,
+                True,
+                details={"requirements": [requirement], "build": requirement},
+            )
+            evidence = acquirer(asset, info)
+        self.assertEqual(calls, [(consumer.id, "demo-image", "asset-acquirer")])
+        self.assertEqual(evidence[0]["digest"], digest)
+        self.assertTrue(workspace.cleaned)
+        events = self.db.list_recent_events(
+            entity_type="item", entity_id=asset.id, event_type="asset.container_build"
+        )
+        self.assertEqual(events[-1].payload["digest"], digest)
+
+
+    def test_runtime_build_acquirer_reuses_support_workspace_without_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            support_workspace = root / "support-workspace"
+            support_workspace.mkdir()
+            paths = SimpleNamespace(
+                repo_dir=root / "repo",
+                state_dir=root / "state",
+                workspaces_dir=root / "state" / "workspaces",
+                receipts_dir=root / "state" / "receipts",
+            )
+            cfg = SimpleNamespace(
+                app=SimpleNamespace(
+                    paths=paths,
+                    sparkrun=SimpleNamespace(binary="sparkrun", home_override=None),
+                    github=SimpleNamespace(gh_binary="gh"),
+                ),
+                fleet=make_test_fleet_config(),
+            )
+            requirement = {
+                "kind": "build",
+                "package": "demo-image",
+                "dockerfile": "Dockerfile",
+                "tag": "v1",
+                "recipe_path": "recipes/x/arm.yaml",
+            }
+            consumer = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="Support build consumer",
+                track=Track.SUPPORT,
+                stage=Stage.VERIFYING,
+                spec={"support": {"workspace_path": str(support_workspace)}},
+            )
+            asset = ensure_asset_for_consumer(
+                self.db, consumer, kind="build", requirements=[requirement], actor="test"
+            ).asset
+            seen = {}
+
+            class _Builder:
+                def build(self, item, spec, *, source_dir, workspace, actor):
+                    seen.update(
+                        item_id=item.id,
+                        source_dir=Path(source_dir),
+                        workspace_path=Path(workspace.path),
+                        actor=actor,
+                    )
+                    return SimpleNamespace(
+                        digest="sha256:" + "e" * 64,
+                        node_id="node-31",
+                        reused=False,
+                        log_path="/tmp/build.log",
+                        receipt_id="rcpt-1",
+                        pinned_paths=(),
+                        pin_commit="",
+                    )
+
+            acquirer = make_head_asset_acquirer(
+                cfg,
+                mock.Mock(),
+                db=self.db,
+                lease_manager=LeaseManager(self.db, make_test_fleet_config()),
+                builder=_Builder(),
+                checkout=lambda item: (_ for _ in ()).throw(
+                    AssertionError("support build cloned a new checkout")
+                ),
+            )
+            info = AssetCheckResult(
+                False,
+                True,
+                details={"requirements": [requirement], "build": requirement},
+            )
+            acquirer(asset, info)
+            self.assertEqual(seen["item_id"], consumer.id)
+            self.assertEqual(seen["source_dir"], support_workspace)
+            self.assertEqual(seen["workspace_path"], support_workspace)
+            self.assertTrue(support_workspace.is_dir())
+
+
+class AssetSchedulerAndReportingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.consumer = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Consumer",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.QUEUED,
+        )
+        self.asset = ensure_asset_for_consumer(
+            self.db,
+            self.consumer,
+            kind="download",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            actor="test",
+        ).asset
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def test_consumer_is_blocked_by_asset_and_resumes_after_done(self) -> None:
+        ranked, skipped = rank_queued_items(self.db)
+        self.assertEqual([entry.item.id for entry in ranked], [self.asset.id])
+        self.assertEqual(skipped[self.consumer.id], f"blocked_by:{self.asset.id}")
+
+        calls: list[str] = []
+
+        def asset_handler(item):
+            calls.append(f"asset:{item.id}")
+            self.db.transition_item(
+                item.id,
+                to_stage=Stage.DONE,
+                to_status=ItemStatus.DONE,
+                expected_stage=Stage.ASSET_ACQUISITION,
+                expected_status=ItemStatus.RUNNING,
+                reason="acquired",
+            )
+
+        def consumer_handler(item):
+            calls.append(f"consumer:{item.id}")
+
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={
+                Stage.ASSET_ACQUISITION: asset_handler,
+                Stage.PRE_PRODUCTION: consumer_handler,
+            },
+            dispatch_slots_fn=lambda: 4,
+            clock=lambda: time.time() + 10.0,
+        )
+        tick1 = sched.tick(max_dispatches=4)
+        self.assertEqual(list(tick1.dispatched), [self.asset.id])
+        self.assertEqual(calls, [f"asset:{self.asset.id}"])
+        tick2 = sched.tick(max_dispatches=4)
+        self.assertEqual(list(tick2.dispatched), [self.consumer.id])
+        self.assertEqual(calls[-1], f"consumer:{self.consumer.id}")
+
+    def test_asset_is_exempt_from_spend_and_caps_but_globally_capped(self) -> None:
+        second = ensure_asset_for_consumer(
+            self.db,
+            self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="Second",
+                model_repo="Org/Other",
+                model_revision=REVISION,
+                stage=Stage.PRE_PRODUCTION,
+            ),
+            kind="download",
+            model_repo="Org/Other",
+            model_revision=REVISION,
+            actor="test",
+        ).asset
+        limits = SchedulerLimits(
+            global_total=1,
+            tracks={"production": 0, "support": 0, "discovery": 0},
+            stages={"asset_acquisition": 0},
+        )
+        caps = mock.Mock()
+        caps.resolve.return_value = limits
+        calls: list[str] = []
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={
+                Stage.ASSET_ACQUISITION: lambda it: calls.append(it.id),
+                Stage.PRE_PRODUCTION: lambda it: calls.append(it.id),
+            },
+            caps_view=caps,
+            dispatch_slots_fn=lambda: 4,
+        )
+        sched.budget_state = lambda: {
+            "status": "stop",
+            "scopes": {"track:production": {"spent_usd": 100.0, "limit_usd": 1.0}},
+        }
+        # Direct cap check: asset returns "" even with every cap at zero/stop.
+        self.assertEqual(
+            sched._limit_skip(
+                Track.PRODUCTION,
+                self.asset,
+                limits,
+                stage_active={"asset_acquisition": 99},
+                track_active={"production": 99},
+                trouble_active=99,
+                budget=sched.budget_state(),
+            ),
+            "",
+        )
+        ordinary = self.db.create_item(
+            kind=ItemKind.MODEL, title="Ordinary", stage=Stage.FIT_ASSESSMENT
+        )
+        self.assertEqual(
+            sched._limit_skip(
+                Track.PRODUCTION,
+                ordinary,
+                limits,
+                stage_active={},
+                track_active={},
+                trouble_active=0,
+                budget=sched.budget_state(),
+            ),
+            "at_spend_budget",
+        )
+        report = sched.tick(max_dispatches=4)
+        self.assertEqual(len(report.dispatched), 1)
+        self.assertIn(report.dispatched[0], {self.asset.id, second.id})
+        self.assertEqual(len(calls), 1)
+        stage_counts, track_counts, total, *_rest = active_run_counts(self.db)
+        self.assertEqual(stage_counts.get("asset_acquisition", 0), 0)
+        self.assertEqual(track_counts.get("production", 0), 0)
+        self.assertEqual(total, 1)
+
+    def test_asset_cards_order_in_mechanical_prefix(self) -> None:
+        ordinary = self.db.create_item(
+            kind=ItemKind.MODEL, title="Ordinary", stage=Stage.FIT_ASSESSMENT
+        )
+        order: list[str] = []
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={
+                Stage.ASSET_ACQUISITION: lambda it: order.append(it.id),
+                Stage.FIT_ASSESSMENT: lambda it: order.append(it.id),
+            },
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = sched.tick(max_dispatches=4)
+        # Mechanical prefix places the asset before ordinary production work,
+        # independent of dispatch order within the sequence.
+        self.assertIn(self.asset.id, report.dispatched)
+        self.assertIn(ordinary.id, report.dispatched)
+        self.assertEqual(order[0], self.asset.id)
+
+    def test_done_asset_counts_in_shipped_and_daily_ships(self) -> None:
+        from autofactory.pipeline.asset import run_asset_stage
+
+        self.db.transition_item(
+            self.asset.id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+        run_asset_stage(
+            self.db,
+            self.db.get_item(self.asset.id),
+            asset_checker=lambda _item: AssetCheckResult(
+                False, False, "ok", details={"snapshot_status": "ok"}
+            ),
+            actor="test",
+        )
+        done = self.db.get_item(self.asset.id)
+        self.assertEqual(done.stage, Stage.DONE)
+        shipped = [item.id for item in self.db.list_shipped(within_days=1.0)]
+        self.assertIn(done.id, shipped)
+        self.assertGreaterEqual(self.db.count_shipped(within_days=1.0), 1)
+        start = (datetime.now(timezone.utc) - timedelta(days=1)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        end = (datetime.now(timezone.utc) + timedelta(days=1)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        rows = daily._ships([done], start, end)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["kind"], "asset")
+        self.assertEqual(rows[0]["item_id"], done.id)
+        self.assertFalse(rows[0]["cached"])
+
+    def test_graph_links_asset_to_consumer_and_drain(self) -> None:
+        graph = FactoryAPI(self.db).handle("GET", "/api/graph").body
+        node_ids = {node["id"] for node in graph["nodes"]}
+        self.assertIn(self.asset.id, node_ids)
+        self.assertIn(self.consumer.id, node_ids)
+        edges = {(edge["blocker_id"], edge["blocked_id"]) for edge in graph["edges"]}
+        self.assertIn((self.asset.id, self.consumer.id), edges)
+        self.assertIn((self.consumer.id, "drain:shipped"), edges)
+
+
+class AssetApiLabelsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.api = FactoryAPI(self.db)
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def test_post_asset_defaults_stage_and_validates_spec(self) -> None:
+        response = self.api.handle(
+            "POST",
+            "/api/items",
+            {
+                "kind": "asset",
+                "title": "Download Org/Model",
+                "model_repo": "Org/Model",
+                "model_revision": REVISION,
+                "spec": {
+                    "asset": {
+                        "kind": "download",
+                        "model_repo": "Org/Model",
+                        "model_revision": REVISION,
+                    }
+                },
+            },
+        )
+        self.assertEqual(response.status, 201)
+        item = self.db.get_item(response.body["item"]["id"])
+        self.assertEqual(item.stage, Stage.ASSET_ACQUISITION)
+        self.assertEqual(
+            item.spec["asset"]["key"], f"download:Org/Model@{REVISION}"
+        )
+        self.assertEqual(
+            item.spec["no_pr_reason"], "asset acquisition; no repository change"
+        )
+        bad = self.api.handle(
+            "POST",
+            "/api/items",
+            {
+                "kind": "asset",
+                "title": "Bad key",
+                "spec": {
+                    "asset": {
+                        "kind": "download",
+                        "key": "download:other@x",
+                        "model_repo": "Org/Model",
+                        "model_revision": REVISION,
+                    }
+                },
+            },
+        )
+        self.assertGreaterEqual(bad.status, 400)

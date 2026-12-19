@@ -79,6 +79,7 @@ PIPELINE_STAGES = {
         "pre_production",
         "performance_assessment",
         "inclusion_assessment",
+        "asset_acquisition",
     ),
     "support": ("backlog", "researching", "authoring", "verifying"),
 }

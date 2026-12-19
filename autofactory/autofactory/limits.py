@@ -35,6 +35,7 @@ DISPATCHABLE_STAGES: tuple[str, ...] = (
     Stage.PRE_PRODUCTION.value,
     Stage.PERFORMANCE_ASSESSMENT.value,
     Stage.INCLUSION_ASSESSMENT.value,
+    Stage.ASSET_ACQUISITION.value,
     Stage.BACKLOG.value,
     Stage.RESEARCHING.value,
     Stage.AUTHORING.value,
