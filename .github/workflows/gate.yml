@@ -215,8 +215,9 @@ jobs:
 
   # The repo suite: 16 duration-balanced shards over the tracked test modules (a slow
   # module is split by class — see tools/ci-shard-times.tsv). The sparkrun tool install
-  # runs only in the two shards whose units read it (tests/test_mechanics_cites.py and
-  # tests/test_qwen3_vl_embeddings.TestSparkrunValidation); it is ~15 s per job, so
+  # runs only in the shards whose units read it (tests/test_mechanics_cites.py,
+  # tests/test_flare_glp_runtime.py, and tests/test_qwen3_vl_embeddings.TestSparkrunValidation);
+  # it is ~15 s per job, so
   # paying it in all sixteen would be most of the shards' setup.
   repo:
     needs: select
@@ -254,17 +255,17 @@ jobs:
       # The shard's unit list, computed once: the tool-install predicate reads it and
       # the suite step runs it. Splitting it out also means a shard that asks for the
       # tool cannot quietly pass by skipping (`SPARKRUN_REQUIRED` turns that skip into a
-      # failure in the two modules that read the binary).
+      # failure in the modules that read the binary).
       - name: Units for shard ${{ matrix.shard }}
         id: units
         run: |
           set -e
           ids=$(python3 tools/ci-shards.py shard --suite repo --shard "$SHARD" --shards 16)
           printf '%s\n' "$ids" > "$RUNNER_TEMP/units.txt"
-          # Only the units that read the binary: the mechanics-cites module, and the one
-          # qwen3-vl class that shells out to the recipe validator. That module is
+          # Only the units that read the binary: mechanics-cites, flare-glp runtime, and
+          # the one qwen3-vl class that shells out to the recipe validator. That module is
           # class-split, so its other twelve classes must not pay the install.
-          if grep -Eq '^tests\.(test_mechanics_cites|test_qwen3_vl_embeddings(\.TestSparkrunValidation)?)$' "$RUNNER_TEMP/units.txt"; then
+          if grep -Eq '^tests\.(test_mechanics_cites|test_flare_glp_runtime|test_qwen3_vl_embeddings(\.TestSparkrunValidation)?)$' "$RUNNER_TEMP/units.txt"; then
             echo "tool=true" >> "$GITHUB_OUTPUT"
           else
             echo "tool=false" >> "$GITHUB_OUTPUT"

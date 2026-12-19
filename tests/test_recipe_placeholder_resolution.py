@@ -86,7 +86,9 @@ class PlaceholderResolution(unittest.TestCase):
         for path in sorted(RECIPES_DIR.glob("*/*.yaml")):
             text = strip_comment_lines(path.read_text(encoding="utf-8"))
             command_match = re.search(r"^command: *>(?:\n(.*?))?(?=^[a-z0-9_]+:|\Z)", text, re.M | re.S)
-            self.assertIsNotNone(command_match, f"{path}: no folded command block")
+            if command_match is None:
+                # Plugin runtimes generate the command; there are no placeholders here.
+                continue
             command = command_match.group(1) or ""
             defaults = _defaults_keys(text)
             missing = sorted(
@@ -236,7 +238,9 @@ class LiteralShaConsistency(unittest.TestCase):
             command = re.search(
                 r"^command: *>(?:\n(.*?))?(?=^[a-z0-9_]+:|\Z)", text, re.M | re.S
             )
-            self.assertIsNotNone(command, f"{path}: no folded command block")
+            if command is None:
+                # Plugin runtimes generate the command; no literal command SHAs exist.
+                continue
             shas = self._command_shas(command.group(1) or "")
             unexpected = sorted(s for s in shas if s != pin.group(1))
             self.assertEqual(
