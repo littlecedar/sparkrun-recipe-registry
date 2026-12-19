@@ -113,6 +113,7 @@ class RecipeMeta:
     max_num_seqs: int | None = None
     mods: tuple[str, ...] = ()
     served_model_name: str = ""
+    steered_model_name: str = ""
     command: str = ""
     env: tuple[tuple[str, str], ...] = ()
 
@@ -458,6 +459,7 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
     max_num_seqs: int | None = None
     mods: list[str] = []
     served_model_name = ""
+    steered_model_name = ""
     command = ""
     env: dict[str, str] = {}
     env_pending = ""
@@ -536,6 +538,8 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
                 port = int(val)
             elif k == "served_model_name":
                 served_model_name = val
+            elif k in {"steered_model_name", "weightless_model_name"}:
+                steered_model_name = val
             elif k == "parallel" and val.isdigit():
                 # llama.cpp grants slots with `parallel`; vLLM's `max_num_seqs`
                 # is a serving cap recorded separately, not a launch grant.
@@ -554,6 +558,9 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
                 if entry:
                     mods.append(entry)
 
+    if not steered_model_name:
+        steered_model_name = env.get("WEIGHTLESS_STEER_MODEL", "")
+
     return RecipeMeta(
         model=model,
         model_revision=model_revision,
@@ -564,6 +571,7 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
         max_num_seqs=max_num_seqs,
         mods=tuple(mods),
         served_model_name=served_model_name,
+        steered_model_name=steered_model_name,
         command=command,
         env=tuple(env.items()),
     )

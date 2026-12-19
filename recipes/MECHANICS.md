@@ -35,6 +35,7 @@ it is either plugin-owned or swept into `runtime_config`.
 - [Notes](#notes)
   - [0.4.0 binds {model} to the prepared path](#040-binds-model-to-the-prepared-path)
   - [The served model id](#the-served-model-id)
+  - [Dual-name (`-weightless`) recipes](#dual-name--weightless-recipes)
   - [Placeholders and JSON](#placeholders-and-json)
   - [What recipe validate can see](#what-recipe-validate-can-see)
   - [Pooling (embedding / reranker) recipes](#pooling-embedding--reranker-recipes)
@@ -384,6 +385,27 @@ absent, with fill policy leaving an existing value untouched
 shim arms are the deliberate exception: their in-container launchers normalize the path
 back to the repo id, and `tests/test_ds4_recipes.py` guards it. A fix is not verified until
 a live boot's `GET /v1/models` returns the repo id.
+
+### Dual-name (`-weightless`) recipes
+
+Every active recipe whose filename carries `-weightless` serves two names from one
+deployment: the stock `defaults.served_model_name` and a distinct steered name declared as
+`defaults.steered_model_name`, `defaults.weightless_model_name`, or
+`env.WEIGHTLESS_STEER_MODEL`. Both names must appear in the recipe `description:` and in
+the lane documentation. Before shipping, run and record pre-shipping evidence for **each
+name separately**:
+
+- the full throughput ladder (C1/C2/C5/C10) and full quality suite
+  (`contract`/`house`/`needle`/`bfcl`/`hard`);
+- the refusal suite (unsafe requests plus a benign control), recording per-case outcomes
+  and anomalies for each name.
+
+Mixed co-batched traffic or a single-name suite is not evidence for the other name.
+Autofactory's `performance_assessment` runs both names and the refusal suite for
+`-weightless` recipes and refuses to mark a receipt measured unless `throughput.by_model`,
+`quality.by_model`, and `quality.refusal_by_model` carry valid results for both names.
+`tests/test_weightless_recipes.py` guards the recipe declarations and lane docs; the
+standing rule is in `AGENTS.md` §Recipes.
 
 ### Placeholders and JSON
 

@@ -1,6 +1,6 @@
 # tools/ci-shard-times.tsv -- weights for tools/ci-shards.py; regenerate with `measure`.
 # machine slopfarm (Linux-7.3.7-2-cachyos-x86_64-with-glibc2.44)
-# measured 2026-12-15
+# measured 2026-12-19
 # python repo 3.12.16, autofactory 3.13.18 (the suites' own venvs)
 # note one process per unit, warm uv cache, measured durations
 # suite repo
@@ -160,7 +160,6 @@ ms	tests	kind	unit
 8598	5	class	tests.test_run_arm_tool.OverrideEvidence
 199	3	class	tests.test_run_arm_tool.PlacementRefusalAndContainerBinding
 1288	19	class	tests.test_run_arm_tool.PoolGate
-450	5	class	tests.test_run_arm_tool.StorageCap
 118	3	class	tests.test_run_arm_tool.PoolingReceipt
 91	3	class	tests.test_run_arm_tool.PoolingReceiptNegativeControls
 10722	9	class	tests.test_run_arm_tool.ReadinessCeiling
@@ -168,6 +167,7 @@ ms	tests	kind	unit
 94	2	class	tests.test_run_arm_tool.RecipePathResolution
 88	24	class	tests.test_run_arm_tool.RunArmContract
 152	5	class	tests.test_run_arm_tool.ScopedInferenceWatchdog
+450	5	class	tests.test_run_arm_tool.StorageCap
 168	4	class	tests.test_run_arm_tool.TeardownReapsEveryRank
 89	3	class	tests.test_run_arm_tool.WatchdogGetsTheWholeLease
 97	4	class	tests.test_run_arm_tool.WatchdogVerdict
@@ -184,6 +184,7 @@ ms	tests	kind	unit
 45	3	module	tests.test_ttr_ab_recipe_slots
 1322	18	module	tests.test_upgrade_picom
 43	8	module	tests.test_vllm_strict_sliding_window_patch
+65	8	module	tests.test_weightless_recipes
 # suite autofactory
 ms	tests	kind	unit
 37434	96	module	tests.test_api

@@ -122,6 +122,44 @@ class PerfStorageGateTests(unittest.TestCase):
         self.assertEqual(self.executor.requests, [])
         self.lease_manager.acquire_for_shape.assert_not_called()
 
+    def test_weightless_recipe_missing_steered_name_refuses_before_lease(self) -> None:
+        self._policy()
+        self.transport.pool_used_bytes = 100
+        rel = "recipes/ds4/zz-missing-weightless.yaml"
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "model: org/arm\n"
+            "defaults:\n"
+            "  served_model_name: stock-name\n",
+            encoding="utf-8",
+        )
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="weightless missing steered name",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            recipe_path=rel,
+        )
+        item = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        res = run_perf_stage(
+            self.db,
+            self.fleet,
+            self.lease_manager,
+            self.executor,  # type: ignore[arg-type]
+            self.transport,
+            item,
+            repo_dir=self.root,
+            receipts_root=self.root / "receipts",
+            port_prober=lambda _nodes, _port: [],
+        )
+        self.assertFalse(res.ok)
+        self.assertIn("weightless", res.error)
+        self.assertIn("must declare", res.detail)
+        self.lease_manager.acquire_for_shape.assert_not_called()
+
     def test_unmeasurable_pool_refuses_instead_of_booting(self) -> None:
         self._policy()
 

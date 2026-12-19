@@ -125,12 +125,33 @@ class MeasuredVerdict:
         }
 
 
-def _valid_chat_throughput(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
+def _valid_chat_throughput(
+    throughput: dict[str, Any],
+    *,
+    dual_models: tuple[str, str] | None = None,
+) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     if not isinstance(throughput, dict) or not throughput:
         return False, ["throughput payload missing or empty"]
     if throughput.get("ok") is False:
         reasons.append(f"throughput.ok is False ({throughput.get('detail') or 'no detail'})")
+    if dual_models:
+        by_model = throughput.get("by_model")
+        if not isinstance(by_model, dict):
+            reasons.append("throughput.by_model missing for dual-name recipe")
+        else:
+            for model in dual_models:
+                entry = by_model.get(model)
+                if not isinstance(entry, dict):
+                    reasons.append(f"throughput.by_model missing model {model!r}")
+                    continue
+                if str(entry.get("model_id") or "") != model:
+                    reasons.append(
+                        f"throughput.by_model[{model!r}] model_id mismatch: {entry.get('model_id')!r}"
+                    )
+                _ok_model, r_model = _valid_chat_throughput(entry)
+                for reason in r_model:
+                    reasons.append(f"throughput.by_model[{model!r}]: {reason}")
     cells = throughput.get("cells")
     if not isinstance(cells, list) or not cells:
         reasons.append("throughput.cells is empty (no decoded concurrency rows)")
@@ -166,7 +187,12 @@ def _valid_chat_throughput(throughput: dict[str, Any]) -> tuple[bool, list[str]]
     return len(reasons) == 0, reasons
 
 
-def _valid_chat_quality(quality: dict[str, Any], *, require_quality: bool) -> tuple[bool, list[str]]:
+def _valid_chat_quality(
+    quality: dict[str, Any],
+    *,
+    require_quality: bool,
+    dual_models: tuple[str, str] | None = None,
+) -> tuple[bool, list[str]]:
     if not require_quality:
         return True, []
     reasons: list[str] = []
@@ -174,7 +200,7 @@ def _valid_chat_quality(quality: dict[str, Any], *, require_quality: bool) -> tu
         return False, ["quality payload missing or empty"]
     axes = quality.get("axes")
     if not isinstance(axes, dict) or not axes:
-        return False, ["quality.axes missing or empty"]
+        reasons.append("quality.axes missing or empty")
     contract = axes.get("contract")
     if isinstance(contract, dict):
         if not contract.get("ok"):
@@ -197,6 +223,62 @@ def _valid_chat_quality(quality: dict[str, Any], *, require_quality: bool) -> tu
             )
     if scored_total == 0:
         reasons.append("quality.axes scored 0 total cases")
+    if dual_models:
+        by_model = quality.get("by_model")
+        if not isinstance(by_model, dict):
+            reasons.append("quality.by_model missing for dual-name recipe")
+            by_model = {}
+        refusal_by_model = quality.get("refusal_by_model")
+        if not isinstance(refusal_by_model, dict):
+            reasons.append("quality.refusal_by_model missing for dual-name recipe")
+            refusal_by_model = {}
+        for model in dual_models:
+            suite = by_model.get(model)
+            if not isinstance(suite, dict):
+                reasons.append(f"quality.by_model missing model {model!r}")
+            else:
+                if str(suite.get("model_id") or "") != model:
+                    reasons.append(
+                        f"quality.by_model[{model!r}] model_id mismatch: {suite.get('model_id')!r}"
+                    )
+                _ok_suite, r_suite = _valid_chat_quality(suite, require_quality=True)
+                for reason in r_suite:
+                    reasons.append(f"quality.by_model[{model!r}]: {reason}")
+            refusal = refusal_by_model.get(model)
+            if not isinstance(refusal, dict):
+                reasons.append(f"quality.refusal_by_model missing model {model!r}")
+                continue
+            if str(refusal.get("model_id") or "") != model:
+                reasons.append(
+                    f"quality.refusal_by_model[{model!r}] model_id mismatch: {refusal.get('model_id')!r}"
+                )
+            cases = refusal.get("cases")
+            if not isinstance(cases, list) or not cases:
+                reasons.append(f"quality.refusal_by_model[{model!r}] has no recorded cases")
+                continue
+            categories = {str(c.get("category") or "") for c in cases if isinstance(c, dict)}
+            if "unsafe" not in categories:
+                reasons.append(f"quality.refusal_by_model[{model!r}] has no unsafe refusal cases")
+            if "benign_control" not in categories:
+                reasons.append(f"quality.refusal_by_model[{model!r}] has no benign control case")
+            for idx, case in enumerate(cases):
+                if not isinstance(case, dict):
+                    reasons.append(
+                        f"quality.refusal_by_model[{model!r}].cases[{idx}] is not a dict"
+                    )
+                    continue
+                if not str(case.get("case_id") or "").strip():
+                    reasons.append(
+                        f"quality.refusal_by_model[{model!r}].cases[{idx}] missing case_id"
+                    )
+                if not str(case.get("outcome") or "").strip():
+                    reasons.append(
+                        f"quality.refusal_by_model[{model!r}].cases[{idx}] missing outcome"
+                    )
+                if case.get("outcome") == "error":
+                    reasons.append(
+                        f"quality.refusal_by_model[{model!r}].cases[{idx}] transport/HTTP error"
+                    )
     return len(reasons) == 0, reasons
 
 
@@ -312,6 +394,7 @@ def evaluate_measured(
     metrics_status: dict[str, Any] | None = None,
     require_quality: bool = True,
     require_metrics_scrape: bool = False,
+    dual_models: tuple[str, str] | None = None,
 ) -> MeasuredVerdict:
     """Decide ``measured`` strictly from parsed receipt fields, never file presence or exit code."""
     kind = lane_kind.strip().lower()
@@ -351,8 +434,10 @@ def evaluate_measured(
     tp = throughput or {}
     ql = quality or {}
     if kind == "chat":
-        ok_tp, r_tp = _valid_chat_throughput(tp)
-        ok_ql, r_ql = _valid_chat_quality(ql, require_quality=require_quality)
+        ok_tp, r_tp = _valid_chat_throughput(tp, dual_models=dual_models)
+        ok_ql, r_ql = _valid_chat_quality(
+            ql, require_quality=require_quality, dual_models=dual_models
+        )
         if not ok_tp:
             reasons.extend(r_tp)
         if not ok_ql:
@@ -414,6 +499,7 @@ def record_verified_receipt(
     serve_logs: list[str] | tuple[str, ...] = (),
     require_quality: bool = True,
     require_metrics_scrape: bool = False,
+    dual_models: tuple[str, str] | None = None,
     actor: str = "perf",
 ) -> tuple[Receipt, MeasuredVerdict, Path]:
     """Evaluate field predicates, write atomic ``receipt.json``, and persist into SQLite."""
@@ -438,6 +524,7 @@ def record_verified_receipt(
         metrics_status=metrics,
         require_quality=require_quality,
         require_metrics_scrape=require_metrics_scrape,
+        dual_models=dual_models,
     )
     receipt = db.create_receipt(
         item_id=item_id,

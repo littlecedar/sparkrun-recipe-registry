@@ -10,9 +10,10 @@ field-based receipt predicates, and advances measured arms to
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 from pathlib import Path
+import re
 import time
 import traceback
 from typing import Any, Callable, Mapping
@@ -23,6 +24,7 @@ from autofactory.benchmarks.eval_runner import (
     parse_needle_depths,
     quality_request_timeout,
     run_eval_suite,
+    run_refusal_suite,
 )
 from autofactory.benchmarks.media import (
     MEDIA_TASK_TIMEOUT_S,
@@ -45,6 +47,7 @@ from autofactory.executor import (
     ExecutionRequest,
     ExecutionResult,
     ReadyContext,
+    RecipeMeta,
     parse_recipe_meta,
 )
 from autofactory.fleet import PortConflict, check_port_conflicts
@@ -75,6 +78,49 @@ LANE_KIND_MAP: dict[str, str] = {
     "media": "media",
     "3d": "media",
 }
+
+_WEIGHTLESS_RECIPE_RE = re.compile(r"(?:^|-)weightless(?:-|$)")
+
+
+def is_weightless_recipe(recipe_path: str) -> bool:
+    """True for every active recipe whose filename carries the ``-weightless`` marker."""
+    return bool(_WEIGHTLESS_RECIPE_RE.search(Path(recipe_path).stem))
+
+
+def weightless_model_pair(recipe_path: str, recipe_meta: RecipeMeta | None) -> tuple[str, str] | None:
+    """Return ``(unsteered, steered)`` for a ``-weightless`` recipe; ``None`` otherwise.
+
+    The pair is required, distinct, and declared by the recipe before any lease or
+    boot: ``served_model_name`` is the stock name, the steered name comes from
+    ``steered_model_name``, ``weightless_model_name`` or ``WEIGHTLESS_STEER_MODEL``.
+    """
+    if not is_weightless_recipe(recipe_path):
+        return None
+    primary = (recipe_meta.served_model_name if recipe_meta else "").strip()
+    steered = (recipe_meta.steered_model_name if recipe_meta else "").strip()
+    if not primary or not steered:
+        raise ValueError(
+            f"-weightless recipe {recipe_path!r} must declare served_model_name and a "
+            f"distinct steered name; got served={primary!r} steered={steered!r}"
+        )
+    if primary == steered:
+        raise ValueError(
+            f"-weightless recipe {recipe_path!r} must serve distinct unsteered and steered "
+            f"names; both are {primary!r}"
+        )
+    return primary, steered
+
+
+def _named_throughput_ctx(ctx: ReadyContext, slug: str) -> ReadyContext:
+    """A per-model throughput context with isolated local and head output dirs."""
+    return replace(
+        ctx,
+        local_receipt_dir=ctx.local_receipt_dir / slug,
+        bundle=replace(
+            ctx.bundle,
+            remote_outputs_dir=f"{ctx.bundle.remote_outputs_dir}/{slug}",
+        ),
+    )
 
 
 def infer_lane_kind(target_lane: str, recipe_path: str = "") -> str:
@@ -217,25 +263,59 @@ def _default_benchmark_runner(
             payload["task_errors"] = list(plan.attempt_errors)
         return payload, {}
 
-    # Chat lane: throughput ladder + eval suite
-    tp = run_throughput_benchmark(
-        ctx,
-        transport,
-        granted_slots=ctx.bundle.recipe_meta.parallel,
-        # vLLM declares its slot grant as defaults.max_num_seqs; the record
-        # parser needs it to scale the pre-generation pp bound even when the
-        # recipe sets no `parallel`. It never feeds the launch refusal.
-        slot_cap=ctx.bundle.recipe_meta.parallel or ctx.bundle.recipe_meta.max_num_seqs,
-        runtime_name=ctx.bundle.recipe_meta.runtime,
-        # Explicit perf-stage budget: the 4x5 chat ladder can exceed 30 minutes on an
-        # arm whose n-gram table is read from disk each step. Under the 7200 s lease.
-        timeout=4800.0,
-        # A repin A/B probe compares pin digests on an arm that may deliberately
-        # serve one slot; the waived ladder records the limit in its detail
-        # instead of refusing before launch. Non-repin cards keep the refusal.
-        allow_few_slots=repin.pin_of(item) is not None,
-    )
-    tp_payload = tp.to_dict()
+    # Chat lane: throughput ladder + eval suite. A `-weightless` recipe serves
+    # two names, so both must be measured and refusal-tested separately.
+    dual_models = weightless_model_pair(item.recipe_path, ctx.bundle.recipe_meta)
+    throughput_by_model: dict[str, dict[str, Any]] = {}
+    if dual_models is not None:
+        for model, slug in zip(dual_models, ("primary", "steered")):
+            sub_ctx = _named_throughput_ctx(ctx, slug)
+            sub_ctx.local_receipt_dir.mkdir(parents=True, exist_ok=True)
+            named_tp = run_throughput_benchmark(
+                sub_ctx,
+                transport,
+                granted_slots=ctx.bundle.recipe_meta.parallel,
+                slot_cap=ctx.bundle.recipe_meta.parallel or ctx.bundle.recipe_meta.max_num_seqs,
+                runtime_name=ctx.bundle.recipe_meta.runtime,
+                timeout=4800.0,
+                # llama-benchy's request model is the served name; `-b` wins over
+                # the recipe default without changing the rendered launch.
+                extra_args=("-b", f"served_model_name={model}"),
+                allow_few_slots=repin.pin_of(item) is not None,
+            )
+            payload = named_tp.to_dict()
+            payload["model_id"] = model
+            throughput_by_model[model] = payload
+        primary_payload = dict(throughput_by_model[dual_models[0]])
+        primary_payload["by_model"] = {
+            dual_models[0]: {k: v for k, v in primary_payload.items() if k != "by_model"},
+            dual_models[1]: throughput_by_model[dual_models[1]],
+        }
+        primary_payload["ok"] = bool(throughput_by_model[dual_models[0]].get("ok")) and bool(
+            throughput_by_model[dual_models[1]].get("ok")
+        )
+        if primary_payload["ok"] is False and not primary_payload.get("detail"):
+            primary_payload["detail"] = "unsteered and/or steered throughput ladder failed"
+        tp_payload = primary_payload
+    else:
+        tp = run_throughput_benchmark(
+            ctx,
+            transport,
+            granted_slots=ctx.bundle.recipe_meta.parallel,
+            # vLLM declares its slot grant as defaults.max_num_seqs; the record
+            # parser needs it to scale the pre-generation pp bound even when the
+            # recipe sets no `parallel`. It never feeds the launch refusal.
+            slot_cap=ctx.bundle.recipe_meta.parallel or ctx.bundle.recipe_meta.max_num_seqs,
+            runtime_name=ctx.bundle.recipe_meta.runtime,
+            # Explicit perf-stage budget: the 4x5 chat ladder can exceed 30 minutes on an
+            # arm whose n-gram table is read from disk each step. Under the 7200 s lease.
+            timeout=4800.0,
+            # A repin A/B probe compares pin digests on an arm that may deliberately
+            # serve one slot; the waived ladder records the limit in its detail
+            # instead of refusing before launch. Non-repin cards keep the refusal.
+            allow_few_slots=repin.pin_of(item) is not None,
+        )
+        tp_payload = tp.to_dict()
     # The token budget is fixed; the deadline follows this arm's own measured
     # decode rate (or its last receipt's) so the same task can complete.
     if text_only:
@@ -244,14 +324,56 @@ def _default_benchmark_runner(
         # receipt carries the lane's exemption instead.
         return tp_payload, {}
     decode_tps = measured_decode_tps(tp_payload) or prior_decode_tps
+    if dual_models is not None:
+        rates = [
+            rate
+            for rate in (measured_decode_tps(throughput_by_model[m]) for m in dual_models)
+            if rate
+        ]
+        if rates:
+            decode_tps = min(rates)
+    timeout = quality_request_timeout(DEFAULT_MAX_TOKENS, decode_tps)
+    needle_depths = parse_needle_depths(
+        item.spec.get("needle_depths") if isinstance(item.spec, dict) else None
+    )
+    if dual_models is not None:
+        quality_by_model: dict[str, dict[str, Any]] = {}
+        refusal_by_model: dict[str, dict[str, Any]] = {}
+        for model in dual_models:
+            ev = run_eval_suite(
+                ctx.endpoint,
+                model_id=model,
+                timeout=timeout,
+                needle_depths=needle_depths,
+            )
+            quality_by_model[model] = ev.to_dict()
+            refusal_by_model[model] = run_refusal_suite(
+                ctx.endpoint,
+                model,
+                timeout=timeout,
+            )
+        primary = dual_models[0]
+        steered = dual_models[1]
+        ql = dict(quality_by_model[primary])
+        ql["ok"] = (
+            bool(quality_by_model[primary].get("ok"))
+            and bool(quality_by_model[steered].get("ok"))
+            and all(int(entry.get("error_count") or 0) == 0 for entry in refusal_by_model.values())
+        )
+        ql["by_model"] = quality_by_model
+        ql["refusal_by_model"] = refusal_by_model
+        ql["dual_name_policy"] = {
+            "unsteered_model": primary,
+            "steered_model": steered,
+            "required": ["throughput.by_model", "quality.by_model", "quality.refusal_by_model"],
+        }
+        return tp_payload, ql
     ev = run_eval_suite(
         ctx.endpoint,
-        timeout=quality_request_timeout(DEFAULT_MAX_TOKENS, decode_tps),
+        timeout=timeout,
         # A deep-context cell is a per-run request (`spec.needle_depths`), never
         # a code change; absent, the frozen (2048, 8192) ladder is sent.
-        needle_depths=parse_needle_depths(
-            item.spec.get("needle_depths") if isinstance(item.spec, dict) else None
-        ),
+        needle_depths=needle_depths,
     )
     return tp_payload, ev.to_dict()
 
@@ -366,6 +488,15 @@ def run_perf_stage(
         if recipe_file.is_file()
         else None
     )
+    try:
+        weightless_models = weightless_model_pair(item.recipe_path, recipe_meta)
+    except ValueError as exc:
+        return PerfStageResult(
+            ok=False,
+            item=item,
+            error="invalid --weightless recipe dual-name declaration",
+            detail=str(exc),
+        )
     port = recipe_meta.port if recipe_meta is not None else 8000
     runtime_name = recipe_meta.runtime if recipe_meta is not None else ""
     held_ids = {
@@ -678,6 +809,7 @@ def run_perf_stage(
         # A media-lane arm measured as text has no axes by the lane's own rule;
         # every other chat receipt still has to carry a scored contract axis.
         require_quality=(measure_kind == lane_kind),
+        dual_models=weightless_models,
         # A zz- probe is workspace-only: the receipt names the shipped file it
         # proves, never the probe path, so the merge job's join finds it.
         recipe_path=str(retest.get("original") or item.recipe_path),

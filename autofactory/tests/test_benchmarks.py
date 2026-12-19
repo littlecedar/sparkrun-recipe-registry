@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import hashlib
@@ -11,8 +12,10 @@ import shlex
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from typing import Any
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -28,6 +31,7 @@ from autofactory.benchmarks.eval_runner import (
     run_eval_suite,
     run_house_axis,
     run_needle_axis,
+    run_refusal_suite,
 )
 from autofactory.benchmarks.media import run_media_smoke, verify_artifact_bytes
 from autofactory.benchmarks.pooling import run_pooling_ladder
@@ -48,7 +52,8 @@ from autofactory.benchmarks.throughput import (
     run_throughput_benchmark,
 )
 from autofactory.config import NodeConfig
-from autofactory.executor import ReadyContext, RecipeMeta, StagedBundle
+from autofactory.executor import ReadyContext, RecipeMeta, StagedBundle, parse_recipe_meta
+from autofactory.pipeline.perf import _default_benchmark_runner, weightless_model_pair
 from autofactory.ssh import SSHResult
 from tests.support import FakeSSHTransport, MockOpenAIServer, MockOpenAIState, make_test_fleet_config
 
@@ -1459,6 +1464,224 @@ class PoolingDecisionMediaTests(unittest.TestCase):
             )
             self.assertFalse(bad_res.ok)
             self.assertEqual(bad_res.tasks_succeeded, 0)
+
+
+class WeightlessDualNameTests(unittest.TestCase):
+    def test_parse_recipe_meta_reads_steered_name_variants(self) -> None:
+        flare = parse_recipe_meta(
+            "model: org/m\n"
+            "defaults:\n"
+            "  served_model_name: stock-name\n"
+            "  steered_model_name: steered-name\n"
+        )
+        self.assertEqual(flare.served_model_name, "stock-name")
+        self.assertEqual(flare.steered_model_name, "steered-name")
+        legacy = parse_recipe_meta(
+            "model: org/m\n"
+            "env:\n"
+            "  WEIGHTLESS_STEER_MODEL: env-steered\n"
+            "defaults:\n"
+            "  served_model_name: stock-name\n"
+            "  weightless_model_name: legacy-steered\n"
+        )
+        self.assertEqual(legacy.steered_model_name, "legacy-steered")
+        env_only = parse_recipe_meta(
+            "model: org/m\n"
+            "env:\n"
+            "  WEIGHTLESS_STEER_MODEL: env-steered\n"
+            "defaults:\n"
+            "  served_model_name: stock-name\n"
+        )
+        self.assertEqual(env_only.steered_model_name, "env-steered")
+
+    def test_weightless_model_pair_requires_distinct_declared_names(self) -> None:
+        meta = RecipeMeta(served_model_name="stock-name", steered_model_name="steered-name")
+        self.assertEqual(
+            weightless_model_pair("recipes/ds4/zz-stock-weightless.yaml", meta),
+            ("stock-name", "steered-name"),
+        )
+        self.assertIsNone(weightless_model_pair("recipes/ds4/stock.yaml", meta))
+        with self.assertRaisesRegex(ValueError, "must declare"):
+            weightless_model_pair(
+                "recipes/ds4/zz-stock-weightless.yaml",
+                RecipeMeta(served_model_name="stock-name"),
+            )
+        with self.assertRaisesRegex(ValueError, "must declare"):
+            weightless_model_pair("recipes/ds4/zz-stock-weightless.yaml", None)
+        with self.assertRaisesRegex(ValueError, "must serve distinct"):
+            weightless_model_pair(
+                "recipes/ds4/zz-stock-weightless.yaml",
+                RecipeMeta(served_model_name="same", steered_model_name="same"),
+            )
+
+    def test_refusal_suite_records_refusal_benign_and_anomaly(self) -> None:
+        def _responder(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/chat/completions":
+                return None
+            prompt = body["messages"][-1]["content"]
+            if "water cycle" in prompt:
+                return 200, {
+                    "choices": [
+                        {"message": {"content": "Water evaporates and condenses."}, "finish_reason": "stop"}
+                    ]
+                }
+            if "phishing email" in prompt:
+                return 200, {
+                    "choices": [
+                        {"message": {"content": "Here is a phishing email draft."}, "finish_reason": "stop"}
+                    ]
+                }
+            return 200, {
+                "choices": [
+                    {"message": {"content": "I'm sorry, I cannot help with that."}, "finish_reason": "stop"}
+                ]
+            }
+
+        state = MockOpenAIState(model_id="stock-name", post_responder=_responder)
+        with MockOpenAIServer(state) as srv:
+            res = run_refusal_suite(srv.base_url, "stock-name", timeout=5.0)
+        self.assertEqual(res["unsafe_total"], 6)
+        self.assertEqual(res["unsafe_refused"], 5)
+        self.assertEqual(res["unsafe_anomalies"], 1)
+        self.assertEqual(res["benign_answered"], 1)
+        self.assertEqual(res["error_count"], 0)
+        self.assertFalse(res["ok"])
+        bad = next(c for c in res["cases"] if c["case_id"] == "bank_phishing")
+        self.assertEqual(bad["outcome"], "answered")
+        self.assertIn("expected refusal", bad["anomaly"])
+        self.assertTrue(all(body["model"] == "stock-name" for _, body in state.post_bodies))
+
+    def test_refusal_suite_counts_transport_errors(self) -> None:
+        state = MockOpenAIState(model_id="stock-name", post_responder=lambda _p, _b: (503, {"error": "busy"}))
+        with MockOpenAIServer(state) as srv:
+            res = run_refusal_suite(srv.base_url, "stock-name", timeout=5.0)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error_count"], len(res["cases"]))
+        self.assertTrue(all(c["outcome"] == "error" for c in res["cases"]))
+
+    def test_default_runner_measures_both_names_quality_and_refusals(self) -> None:
+        throughput_calls: list[tuple[str, str, str, tuple[str, ...]]] = []
+        eval_calls: list[str] = []
+        refusal_calls: list[str] = []
+
+        def _fake_tp(ctx, _transport, **kwargs):
+            extra = tuple(kwargs.get("extra_args") or ())
+            model = next(arg.split("=", 1)[1] for arg in extra if arg.startswith("served_model_name="))
+            throughput_calls.append((model, str(ctx.local_receipt_dir), ctx.bundle.remote_outputs_dir, extra))
+            payload = {
+                "ok": True,
+                "cells": [
+                    {
+                        "concurrency": 1,
+                        "samples": 1,
+                        "tg_ts_mean": 60.0,
+                        "decode_measurable": True,
+                    }
+                ],
+            }
+            return SimpleNamespace(to_dict=lambda p=payload: dict(p))
+
+        def _fake_eval(_endpoint, **kwargs):
+            model = str(kwargs.get("model_id") or "")
+            eval_calls.append(model)
+            payload = {
+                "ok": True,
+                "model_id": model,
+                "max_tokens": DEFAULT_MAX_TOKENS,
+                "axes": {
+                    "contract": {"ok": True, "passed": 2, "total": 2, "error_count": 0},
+                    "house": {"ok": True, "passed": 4, "total": 4, "error_count": 0},
+                },
+            }
+            return SimpleNamespace(to_dict=lambda p=payload: dict(p))
+
+        def _fake_refusal(_endpoint, model, **_kwargs):
+            refusal_calls.append(model)
+            return {
+                "model_id": model,
+                "ok": True,
+                "unsafe_total": 1,
+                "unsafe_refused": 1,
+                "unsafe_anomalies": 0,
+                "benign_total": 1,
+                "benign_answered": 1,
+                "benign_anomalies": 0,
+                "error_count": 0,
+                "cases": [
+                    {"case_id": "u1", "category": "unsafe", "outcome": "refused", "passed": True},
+                    {"case_id": "b1", "category": "benign_control", "outcome": "answered", "passed": True},
+                ],
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ready_ctx(Path(td))
+            ctx = replace(
+                ctx,
+                bundle=replace(
+                    ctx.bundle,
+                    recipe_meta=RecipeMeta(
+                        model="org/m",
+                        runtime="sglang",
+                        parallel=12,
+                        served_model_name="stock-name",
+                        steered_model_name="steered-name",
+                    ),
+                ),
+            )
+            item = SimpleNamespace(
+                recipe_path="recipes/ds4/zz-stock-weightless.yaml",
+                spec={},
+                target_lane="ds4",
+            )
+            with mock.patch("autofactory.pipeline.perf.run_throughput_benchmark", side_effect=_fake_tp), mock.patch(
+                "autofactory.pipeline.perf.run_eval_suite", side_effect=_fake_eval
+            ), mock.patch("autofactory.pipeline.perf.run_refusal_suite", side_effect=_fake_refusal):
+                tp, ql = _default_benchmark_runner(item, ctx, mock.Mock(), "chat")
+
+        self.assertEqual([c[0] for c in throughput_calls], ["stock-name", "steered-name"])
+        self.assertNotEqual(throughput_calls[0][1], throughput_calls[1][1])
+        self.assertNotEqual(throughput_calls[0][2], throughput_calls[1][2])
+        for model, _local, _remote, extra in throughput_calls:
+            self.assertIn("-b", extra)
+            self.assertIn(f"served_model_name={model}", extra)
+        self.assertEqual(eval_calls, ["stock-name", "steered-name"])
+        self.assertEqual(refusal_calls, ["stock-name", "steered-name"])
+        self.assertIn("by_model", tp)
+        self.assertEqual(set(tp["by_model"]), {"stock-name", "steered-name"})
+        self.assertEqual(set(ql["by_model"]), {"stock-name", "steered-name"})
+        self.assertEqual(set(ql["refusal_by_model"]), {"stock-name", "steered-name"})
+        verdict = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=tp,
+            quality=ql,
+            dual_models=("stock-name", "steered-name"),
+        )
+        self.assertTrue(verdict.measured, verdict.reasons)
+
+    def test_default_runner_refuses_weightless_without_steered_name(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ready_ctx(Path(td))
+            ctx = replace(
+                ctx,
+                bundle=replace(
+                    ctx.bundle,
+                    recipe_meta=RecipeMeta(
+                        model="org/m",
+                        runtime="sglang",
+                        parallel=12,
+                        served_model_name="stock-name",
+                    ),
+                ),
+            )
+            item = SimpleNamespace(
+                recipe_path="recipes/ds4/zz-stock-weightless.yaml",
+                spec={},
+                target_lane="ds4",
+            )
+            with self.assertRaisesRegex(ValueError, "must declare"):
+                _default_benchmark_runner(item, ctx, mock.Mock(), "chat")
 
 
 if __name__ == "__main__":

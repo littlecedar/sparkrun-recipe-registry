@@ -2925,6 +2925,18 @@ prompts at 13 answered stock against 266 steered, and calls it a cyber-refusal a
 a general uncensored model. Beam search is refused on the steered name (HTTP 400) because
 the steering is per-token-schedule, not per-beam.
 
+**Pre-shipping dual-name rule.** This `-weightless` recipe must serve both
+`deepseek-v4.1-flash` and `deepseek-v4.1-flash-weightless` and, before it is promoted out
+of `zz-`, carry recorded pre-shipping evidence separately for **each** name: the full
+C1/C2/C5/C10 throughput ladder, the full `contract`/`house`/`needle`/`bfcl`/`hard`
+quality suite, and the refusal suite (unsafe requests plus a benign control) with
+outcomes and anomalies. Mixed co-batched traffic or a single-name suite does not cover
+the other name. Autofactory's `performance_assessment` enforces both names and the
+refusal suite for `-weightless` recipes; `tests/test_weightless_recipes.py` guards the
+declarations and lane docs. The standing rule is in `AGENTS.md` §Recipes and
+`recipes/MECHANICS.md` §Dual-name (`-weightless`) recipes. This arm has not been booted;
+no dual-name evidence exists yet.
+
 **The gated vector.** The file rides the checkpoint's distribution path as a second
 `distribution_config.models.entries` entry, and the lane mod `mods/glp-vector-stage` resolves
 it in each node's hub cache, checks its sha256 and stages it at `/cache/runtime/glp/vector.gguf`
