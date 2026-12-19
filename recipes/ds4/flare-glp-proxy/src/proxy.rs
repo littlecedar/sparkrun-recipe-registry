@@ -4,7 +4,8 @@
 
 //! Fail-closed HTTP/1.1 + SSE reverse proxy exposing both the primary unsteered
 //! model and a GLP-steered alias backed by Helios's per-request FP32
-//! `core_parameters`.
+//! `core_parameters`. Chat Completions requests also normalize legacy
+//! `thinking` aliases to `enable_thinking`; other protocols pass unchanged.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -635,6 +636,7 @@ impl Proxy {
             self.steered_alpha,
             false,
             false,
+            false,
         );
         let out_bytes = match rewritten {
             Cow::Borrowed(_) => body,
@@ -704,6 +706,7 @@ impl Proxy {
             self.steered_alpha,
             inject_param,
             self.allow_alpha_override,
+            path == "/v1/chat/completions",
         );
         let out_bytes = match rewritten {
             Cow::Borrowed(_) => body,

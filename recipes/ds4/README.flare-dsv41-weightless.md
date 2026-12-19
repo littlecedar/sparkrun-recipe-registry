@@ -25,8 +25,9 @@ expose port `8000` directly to an untrusted network.
 
 The exported Flare core contains the model and baked GLP directions. Stock
 `flare` serves that single core, while `flare-glp-proxy` maps the model name to a
-per-request `steering_scale` value. The recipe uses the registry's `flare-glp`
-sparkrun runtime plugin ([`plugins/flare_glp_runtime.py`](../../plugins/flare_glp_runtime.py);
+per-request `steering_scale` value and normalizes legacy `thinking` keys in
+`/v1/chat/completions` requests to `enable_thinking`. The recipe uses the
+registry's `flare-glp` sparkrun runtime plugin ([`plugins/flare_glp_runtime.py`](../../plugins/flare_glp_runtime.py);
 [install guide](FLARE-GLP-PLUGIN-INSTALL.md)): it owns the structured Flare
 argv, the rank-0 proxy sidecar, and coordinated shutdown. The default-managed
 `flare` runtime plugin is left untouched. The `flare-glp-launcher` mod launches
