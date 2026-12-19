@@ -10,10 +10,12 @@ proxy argv, starts the rank-0 supervisor, and coordinates shutdown. This mod
 only prepares the persistent container filesystem and optional API key:
 
 - requires `/cache/runtime` to be sparkrun's runtime-cache bind mount;
-- creates `/cache/runtime/flare/{logs,run,trust,prefix-cache}`; the
+- creates `/cache/runtime/flare/{cores,logs,run,trust,prefix-cache}`; the
   `flare-glp` plugin materializes a hardlinked real-directory core tree in the
   configured Hugging Face cache when `flare_glp.source` is configured and
-  serves its `model.safetensors` directly;
+  serves its `model.safetensors` directly, passing
+  `--core-cache /cache/runtime/flare/cores` to every `flare run` unless the
+  recipe overrides `core_cache`;
 - generates `/cache/runtime/flare/run/api-key` (`0600`) when `FLARE_AUTH=1`;
 - reowns the tree to the runtime-cache mount owner.
 

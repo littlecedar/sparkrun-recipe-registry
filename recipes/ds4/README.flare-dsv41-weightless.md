@@ -102,7 +102,8 @@ copy — and Flare serves `.../model.safetensors` directly from that tree. It
 writes and validates the production `publisher.json` and `trust.toml` under
 `/cache/runtime/flare/trust/` from `flare_glp.source`, and runs `flare inspect`
 per rank. Local runtime-cache storage holds only trust files, logs, the
-optional API key, and prefix-cache state, not a core copy. Hardlinks require a
+optional API key, prefix-cache state, and Flare core-cache state
+(`/cache/runtime/flare/cores`), not a core copy. Hardlinks require a
 writable configured HF cache that supports hardlinks on one filesystem (BeeGFS,
 NFS, or local caches that support them). The `flare_glp` item is
 intentionally distinct from the plain plugin's `flare` and `ignition` recipe

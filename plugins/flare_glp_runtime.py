@@ -78,7 +78,9 @@ _FLAGS = {
     "prefix_cache_pool_ca": "--prefix-cache-pool-ca",
     "offline": "--offline",
     "prestaged": "--prestaged",
+    "core_cache": "--core-cache",
 }
+_DEFAULT_CORE_CACHE = "/cache/runtime/flare/cores"
 _BOOLS = frozenset(
     {
         "verify_weights",
@@ -905,6 +907,8 @@ class FlareGlpRuntime(RuntimePlugin):
             package = str(root / relative)
 
         values = {key: config.get(key) for key in _FLAGS}
+        if values["core_cache"] is None:
+            values["core_cache"] = _DEFAULT_CORE_CACHE
         glp_requested = config.get("steered_model_name") is not None
         if glp_requested:
             glp = {}

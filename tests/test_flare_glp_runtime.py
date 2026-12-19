@@ -283,6 +283,8 @@ class PlainFlareParityTests(unittest.TestCase):
         self.assertIn("--offline", argv)
         self.assertEqual(flag_value(argv, "--trust-store"), "/srv/flare/trust/trust.toml")
         self.assertEqual(flag_value(argv, "--publisher-keys"), "/srv/flare/trust/publisher.json")
+        self.assertEqual(flag_value(argv, "--core-cache"), "/cache/runtime/flare/cores")
+        self.assertEqual(argv.count("--core-cache"), 1)
         self.assertNotIn("flare-glp-proxy", command)
         self.assertNotIn("--steered-model", command)
 
@@ -297,6 +299,8 @@ class PlainFlareParityTests(unittest.TestCase):
         self.assertEqual(flag_value(argv, "--rank"), "1")
         self.assertEqual(flag_value(argv, "--rendezvous"), "10.0.0.1:25000")
         self.assertEqual(flag_value(argv, "--gpus"), "0")
+        self.assertEqual(flag_value(argv, "--core-cache"), "/cache/runtime/flare/cores")
+        self.assertEqual(argv.count("--core-cache"), 1)
         for head_only in ("--host", "--port", "--served-model-name", "--no-advertise"):
             self.assertNotIn(head_only, argv)
 
@@ -342,6 +346,8 @@ class GlpCommandTests(unittest.TestCase):
         self.assertEqual(flag_value(flare, "--embedding-table-cache-size"), "1GiB")
         self.assertEqual(flag_value(flare, "--trust-store"), "/cache/runtime/flare/trust/trust.toml")
         self.assertEqual(flag_value(flare, "--publisher-keys"), "/cache/runtime/flare/trust/publisher.json")
+        self.assertEqual(flag_value(flare, "--core-cache"), "/cache/runtime/flare/cores")
+        self.assertEqual(flare.count("--core-cache"), 1)
         for flag in ("--no-advertise", "--offline", "--prestaged", "--roce-switch-only"):
             self.assertIn(flag, flare)
 
@@ -365,10 +371,29 @@ class GlpCommandTests(unittest.TestCase):
         self.assertEqual(proxy, [])
         self.assertEqual(flag_value(flare, "--rank"), "2")
         self.assertEqual(flag_value(flare, "--rendezvous"), "10.0.0.1:29800")
+        self.assertEqual(flag_value(flare, "--core-cache"), "/cache/runtime/flare/cores")
+        self.assertEqual(flare.count("--core-cache"), 1)
         for flag in ("--offline", "--prestaged", "--roce-switch-only", "--embedding-table-storage"):
             self.assertIn(flag, flare)
         for head_only in ("--host", "--port", "--served-model-name", "--no-advertise", "--api-key-file"):
             self.assertNotIn(head_only, flare)
+
+    def test_core_cache_override_replaces_default_without_duplicates(self):
+        recipe = FakeRecipe(defaults=glp_defaults(core_cache="/mnt/flare-cores"), mode="cluster")
+        for rank in (0, 1):
+            _, _, flare, _ = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, rank)
+            )
+            self.assertEqual(flag_value(flare, "--core-cache"), "/mnt/flare-cores")
+            self.assertEqual(flare.count("--core-cache"), 1)
+        plain = FakeRecipe(
+            model="/srv/packages/example",
+            model_revision=None,
+            defaults=plain_defaults(core_cache="/mnt/flare-cores"),
+        )
+        argv = shlex.split(self.runtime.generate_command(plain, {}, False))
+        self.assertEqual(flag_value(argv, "--core-cache"), "/mnt/flare-cores")
+        self.assertEqual(argv.count("--core-cache"), 1)
 
     def test_solo_glp_starts_head_without_rank(self):
         recipe = FakeRecipe(defaults=glp_defaults(tensor_parallel=1, roce_switch_only=False), mode="solo")
@@ -604,7 +629,7 @@ class PublishedSourceTests(unittest.TestCase):
         self.assertIn("flare inspect", command)
         self.assertIn("--core-cache", command)
         self.assertIn("published core snapshot missing", command)
-        self.assertNotIn("/cache/runtime/flare/core", command)
+        self.assertNotIn("/cache/runtime/flare/core/", command)
         self.assertLess(command.index("flare-glp-published-source"), command.index("flare-glp-supervisor"))
 
     def test_published_source_defaults_trust_paths_when_not_set(self):
@@ -769,7 +794,7 @@ class PublishedSourceTests(unittest.TestCase):
             self.assertIn("--rank 2", inspect)
             self.assertIn(f"--trust-store {trust / 'trust.toml'}", inspect)
             self.assertIn(f"--publisher-keys {trust / 'publisher.json'}", inspect)
-            self.assertNotIn("/cache/runtime/flare/core", inspect)
+            self.assertNotIn("/cache/runtime/flare/core/", inspect)
 
     def test_published_stage_materializes_generic_repository(self):
         source = dict(PUBLISHED_SOURCE, repository="example/other-core", revision="a" * 40)
