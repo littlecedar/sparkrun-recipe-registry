@@ -295,9 +295,9 @@ class PlainFlareParityTests(unittest.TestCase):
             defaults=plain_defaults(tensor_parallel=2, mode="cluster", max_num_seqs=2),
             mode="cluster",
         )
-        argv = shlex.split(PLUGIN.FlareGlpRuntime().generate_node_command(recipe, {}, "10.0.0.1", 2, 1, init_port=25000))
+        argv = shlex.split(PLUGIN.FlareGlpRuntime().generate_node_command(recipe, {}, "192.0.2.1", 2, 1, init_port=25000))
         self.assertEqual(flag_value(argv, "--rank"), "1")
-        self.assertEqual(flag_value(argv, "--rendezvous"), "10.0.0.1:25000")
+        self.assertEqual(flag_value(argv, "--rendezvous"), "192.0.2.1:25000")
         self.assertEqual(flag_value(argv, "--gpus"), "0")
         self.assertEqual(flag_value(argv, "--core-cache"), "/cache/runtime/flare/cores")
         self.assertEqual(argv.count("--core-cache"), 1)
@@ -331,13 +331,13 @@ class GlpCommandTests(unittest.TestCase):
     def test_head_command_has_loopback_flare_and_proxy_contract(self):
         recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
         _, role, flare, proxy = parsed_supervisor(
-            self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 0)
+            self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
         )
         self.assertEqual(role, "head")
         self.assertEqual(flare[:4], ["flare", "run", CORE, "--gpus"])
         self.assertEqual(flag_value(flare, "--gpus"), "0")
         self.assertEqual(flag_value(flare, "--rank"), "0")
-        self.assertEqual(flag_value(flare, "--rendezvous"), "10.0.0.1:29800")
+        self.assertEqual(flag_value(flare, "--rendezvous"), "192.0.2.1:29800")
         self.assertEqual(flag_value(flare, "--host"), "127.0.0.1")
         self.assertEqual(flag_value(flare, "--port"), "18000")
         self.assertEqual(flag_value(flare, "--served-model-name"), PRIMARY)
@@ -365,12 +365,12 @@ class GlpCommandTests(unittest.TestCase):
     def test_worker_command_has_rank_and_no_proxy(self):
         recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
         _, role, flare, proxy = parsed_supervisor(
-            self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 2)
+            self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 2)
         )
         self.assertEqual(role, "worker")
         self.assertEqual(proxy, [])
         self.assertEqual(flag_value(flare, "--rank"), "2")
-        self.assertEqual(flag_value(flare, "--rendezvous"), "10.0.0.1:29800")
+        self.assertEqual(flag_value(flare, "--rendezvous"), "192.0.2.1:29800")
         self.assertEqual(flag_value(flare, "--core-cache"), "/cache/runtime/flare/cores")
         self.assertEqual(flare.count("--core-cache"), 1)
         for flag in ("--offline", "--prestaged", "--roce-switch-only", "--embedding-table-storage"):
@@ -382,7 +382,7 @@ class GlpCommandTests(unittest.TestCase):
         recipe = FakeRecipe(defaults=glp_defaults(core_cache="/mnt/flare-cores"), mode="cluster")
         for rank in (0, 1):
             _, _, flare, _ = parsed_supervisor(
-                self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, rank)
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, rank)
             )
             self.assertEqual(flag_value(flare, "--core-cache"), "/mnt/flare-cores")
             self.assertEqual(flare.count("--core-cache"), 1)
@@ -406,13 +406,13 @@ class GlpCommandTests(unittest.TestCase):
     def test_env_auth_selects_shared_api_key_file(self):
         recipe = FakeRecipe(defaults=glp_defaults(), env={"FLARE_AUTH": "1"}, mode="cluster")
         _, _, flare, proxy = parsed_supervisor(
-            self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 0)
+            self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
         )
         self.assertEqual(flag_value(flare, "--api-key-file"), "/cache/runtime/flare/run/api-key")
         self.assertEqual(flag_value(proxy, "--api-key-file"), "/cache/runtime/flare/run/api-key")
 
         _, _, worker_flare, _ = parsed_supervisor(
-            self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 1)
+            self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 1)
         )
         self.assertNotIn("--api-key-file", worker_flare)
 
@@ -428,7 +428,7 @@ class GlpCommandTests(unittest.TestCase):
             mode="cluster",
         )
         _, _, _, proxy = parsed_supervisor(
-            self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 0)
+            self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
         )
         self.assertEqual(flag_value(proxy, "--steered-alpha"), "1.5")
         self.assertEqual(flag_value(proxy, "--allow-alpha-override"), "false")
@@ -465,7 +465,7 @@ class ConfigValidationTests(unittest.TestCase):
 
     def test_scheduler_max_model_len_is_validated_but_not_forwarded(self):
         recipe = FakeRecipe(defaults=glp_defaults(max_model_len=1048576), mode="cluster")
-        command = self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 0)
+        command = self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
         self.assertNotIn("--max-model-len", command)
         self.assertNotIn("1048576", command)
         self.assertInvalid("max_model_len must be an integer >= 1", max_model_len=0)
@@ -615,7 +615,7 @@ class PublishedSourceTests(unittest.TestCase):
 
     def test_published_source_command_stages_snapshot_before_serve(self):
         recipe = self._with_source()
-        command = self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 2)
+        command = self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 2)
         _, role, flare, proxy = parsed_supervisor(command)
         self.assertEqual(role, "worker")
         self.assertEqual(proxy, [])
@@ -667,7 +667,7 @@ class PublishedSourceTests(unittest.TestCase):
 
     def test_explicit_package_path_without_source_keeps_legacy_command(self):
         recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
-        command = self.runtime.generate_node_command(recipe, {}, "10.0.0.1", 4, 0)
+        command = self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
         self.assertTrue(command.startswith("exec bash -c "))
         self.assertNotIn("flare-glp-published-source", command)
 
