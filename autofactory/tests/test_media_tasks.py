@@ -35,6 +35,7 @@ from autofactory.benchmarks.media import (
     verify_artifact_bytes,
 )
 from autofactory.benchmarks.receipts import evaluate_measured
+from autofactory.benchmarks.working_conditions import make_preheat_record
 from autofactory.db import FactoryDB
 from autofactory.executor import ReadyContext, RecipeMeta, StagedBundle
 from autofactory.models import ItemKind, ItemStatus, Stage
@@ -387,6 +388,12 @@ class MediaTaskRunnerTests(unittest.TestCase):
         self.assertEqual(payload["task_surface"], "script_generate")
         self.assertEqual(payload["tasks_succeeded"], 1)
         self.assertTrue(payload["samples"][0]["format_valid"])
+        wc = payload["working_conditions"]
+        self.assertEqual(wc["order"], ["cold", "preheat", "warm"])
+        self.assertEqual(wc["primary"], "warm")
+        self.assertTrue(wc["preheat"]["ok"])
+        self.assertEqual(wc["preheat"]["requests"], 1)
+        self.assertIn("row_cache", wc["context"])
         self.assertTrue(evaluate_measured(
             lane_kind="media",
             boot_verdict="healthy",
@@ -405,12 +412,17 @@ class MediaTaskRunnerTests(unittest.TestCase):
             )
         self.assertFalse(old.ok)
         self.assertIn("0 bytes", old.detail)
-        self.assertFalse(evaluate_measured(
+        empty_verdict = evaluate_measured(
             lane_kind="media",
             boot_verdict="healthy",
             oom_verdict="clean",
             throughput=old.to_dict(),
-        ).measured)
+        )
+        self.assertFalse(empty_verdict.measured)
+        self.assertTrue(
+            any("working_conditions" in r for r in empty_verdict.reasons),
+            empty_verdict.reasons,
+        )
 
     def test_media_lane_unknown_runtime_raises_for_the_callback_error_path(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -656,9 +668,15 @@ class MediaTaskRunnerTests(unittest.TestCase):
                     decision_item, ctx, mock.Mock(), "decision"
                 )
         self.assertEqual(payload["mode"], "score")
-        pooling.assert_called_once_with(
-            self.stub.base_url, mode="score", model_id="org/media-arm"
+        self.assertEqual(pooling.call_count, 2)
+        self.assertEqual(
+            pooling.call_args_list,
+            [
+                mock.call(self.stub.base_url, mode="score", model_id="org/media-arm"),
+                mock.call(self.stub.base_url, mode="score", model_id="org/media-arm"),
+            ],
         )
+        self.assertEqual(payload["working_conditions"]["order"], ["cold", "preheat", "warm"])
 
     def test_non_media_lanes_unchanged(self) -> None:
         embed_item = self.db.create_item(
@@ -685,6 +703,17 @@ class MediaTaskRunnerTests(unittest.TestCase):
             ), mock.patch(
                 "autofactory.pipeline.perf.run_eval_suite",
                 return_value=mock.Mock(to_dict=lambda: {"ok": True}),
+            ), mock.patch(
+                "autofactory.pipeline.perf.run_preheat",
+                side_effect=lambda _endpoint, **kwargs: make_preheat_record(
+                    lane_kind=str(kwargs.get("lane_kind") or "chat"),
+                    spec={"fixture": True, "requests": 1},
+                    completed=1,
+                    requests=1,
+                    elapsed_s=0.01,
+                    telemetry={"fixture": True},
+                    outcomes=[{"ok": True, "status": 200}],
+                ),
             ):
                 self.assertEqual(
                     _default_benchmark_runner(embed_item, ctx, mock.Mock(), "pooling")[0]["mode"],

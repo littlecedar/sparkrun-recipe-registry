@@ -15,6 +15,11 @@ return code alone.  Every lane checks parsed numeric/structured fields:
 - ``decision``: non-empty cells with ``req_per_sec > 0`` (or ``units_per_sec > 0``
   for a pooling-backed decision arm) and ``failed == 0``.
 - ``media``: ``tasks_succeeded == tasks_requested > 0`` with valid artifacts.
+- all lanes: ``throughput.working_conditions`` carries distinct cold and
+  pre-heated/warm passes in order ``cold -> preheat -> warm`` with a recorded
+  fixed explicit preheat and cache/row-cache/telemetry context; the warm pass is
+  primary.  Cold-only, missing-warm or order-conflated payloads are refused.
+  Pre-existing stored receipts keep their recorded verdict and are not re-evaluated.
 
 A re-pin ship card's evidence is read from these same payloads, never inferred
 (``repin.py``): a quality axis carries the arm's ``band`` beside its ``score``
@@ -30,8 +35,9 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from autofactory.benchmarks.working_conditions import working_conditions_problems
 from autofactory.db import FactoryDB
 from autofactory.models import Receipt, utc_now_iso
 
@@ -125,33 +131,12 @@ class MeasuredVerdict:
         }
 
 
-def _valid_chat_throughput(
-    throughput: dict[str, Any],
-    *,
-    dual_models: tuple[str, str] | None = None,
-) -> tuple[bool, list[str]]:
+def _valid_chat_throughput_pass(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     if not isinstance(throughput, dict) or not throughput:
         return False, ["throughput payload missing or empty"]
     if throughput.get("ok") is False:
         reasons.append(f"throughput.ok is False ({throughput.get('detail') or 'no detail'})")
-    if dual_models:
-        by_model = throughput.get("by_model")
-        if not isinstance(by_model, dict):
-            reasons.append("throughput.by_model missing for dual-name recipe")
-        else:
-            for model in dual_models:
-                entry = by_model.get(model)
-                if not isinstance(entry, dict):
-                    reasons.append(f"throughput.by_model missing model {model!r}")
-                    continue
-                if str(entry.get("model_id") or "") != model:
-                    reasons.append(
-                        f"throughput.by_model[{model!r}] model_id mismatch: {entry.get('model_id')!r}"
-                    )
-                _ok_model, r_model = _valid_chat_throughput(entry)
-                for reason in r_model:
-                    reasons.append(f"throughput.by_model[{model!r}]: {reason}")
     cells = throughput.get("cells")
     if not isinstance(cells, list) or not cells:
         reasons.append("throughput.cells is empty (no decoded concurrency rows)")
@@ -184,6 +169,72 @@ def _valid_chat_throughput(
         valid_cells += 1
     if valid_cells == 0:
         reasons.append("zero valid decode cells in throughput payload")
+    return len(reasons) == 0, reasons
+
+
+def _valid_working_conditions(
+    throughput: dict[str, Any],
+    pass_validator: Callable[[dict[str, Any]], tuple[bool, list[str]]],
+) -> tuple[bool, list[str]]:
+    reasons = working_conditions_problems(throughput)
+    wc = throughput.get("working_conditions") if isinstance(throughput, dict) else None
+    if isinstance(wc, dict):
+        for label in ("cold", "warm"):
+            payload = wc.get(label)
+            if isinstance(payload, dict):
+                ok_pass, pass_reasons = pass_validator(payload)
+                if not ok_pass:
+                    reasons.extend(
+                        f"working_conditions.{label}: {reason}" for reason in pass_reasons
+                    )
+    return len(reasons) == 0, reasons
+
+
+def _valid_lane_with_working_conditions(
+    throughput: dict[str, Any],
+    pass_validator: Callable[[dict[str, Any]], tuple[bool, list[str]]],
+) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    ok_pass, pass_reasons = pass_validator(throughput)
+    if not ok_pass:
+        reasons.extend(pass_reasons)
+    ok_wc, wc_reasons = _valid_working_conditions(throughput, pass_validator)
+    if not ok_wc:
+        reasons.extend(wc_reasons)
+    return len(reasons) == 0, reasons
+
+
+def _valid_chat_throughput(
+    throughput: dict[str, Any],
+    *,
+    dual_models: tuple[str, str] | None = None,
+) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    if not isinstance(throughput, dict) or not throughput:
+        return False, ["throughput payload missing or empty"]
+    ok_pass, pass_reasons = _valid_chat_throughput_pass(throughput)
+    if not ok_pass:
+        reasons.extend(pass_reasons)
+    ok_wc, wc_reasons = _valid_working_conditions(throughput, _valid_chat_throughput_pass)
+    if not ok_wc:
+        reasons.extend(wc_reasons)
+    if dual_models:
+        by_model = throughput.get("by_model")
+        if not isinstance(by_model, dict):
+            reasons.append("throughput.by_model missing for dual-name recipe")
+        else:
+            for model in dual_models:
+                entry = by_model.get(model)
+                if not isinstance(entry, dict):
+                    reasons.append(f"throughput.by_model missing model {model!r}")
+                    continue
+                if str(entry.get("model_id") or "") != model:
+                    reasons.append(
+                        f"throughput.by_model[{model!r}] model_id mismatch: {entry.get('model_id')!r}"
+                    )
+                _ok_model, r_model = _valid_chat_throughput(entry)
+                for reason in r_model:
+                    reasons.append(f"throughput.by_model[{model!r}]: {reason}")
     return len(reasons) == 0, reasons
 
 
@@ -282,7 +333,7 @@ def _valid_chat_quality(
     return len(reasons) == 0, reasons
 
 
-def _valid_pooling(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
+def _valid_pooling_pass(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     if not isinstance(throughput, dict) or not throughput:
         return False, ["pooling payload missing or empty"]
@@ -303,7 +354,11 @@ def _valid_pooling(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     return len(reasons) == 0, reasons
 
 
-def _valid_decision(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
+def _valid_pooling(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
+    return _valid_lane_with_working_conditions(throughput, _valid_pooling_pass)
+
+
+def _valid_decision_pass(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     if not isinstance(throughput, dict) or not throughput:
         return False, ["decision payload missing or empty"]
@@ -336,7 +391,11 @@ def _valid_decision(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     return len(reasons) == 0, reasons
 
 
-def _valid_media(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
+def _valid_decision(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
+    return _valid_lane_with_working_conditions(throughput, _valid_decision_pass)
+
+
+def _valid_media_pass(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     if not isinstance(throughput, dict) or not throughput:
         return False, ["media payload missing or empty"]
@@ -353,6 +412,10 @@ def _valid_media(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     elif any(not isinstance(s, dict) or not s.get("format_valid") or s.get("bytes_written", 0) <= 0 for s in samples):
         reasons.append("one or more media samples failed artifact validation")
     return len(reasons) == 0, reasons
+
+
+def _valid_media(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
+    return _valid_lane_with_working_conditions(throughput, _valid_media_pass)
 
 
 # Runtime OOM capability is a declaration keyed by the recipe's ``runtime:``,

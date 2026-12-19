@@ -21,6 +21,10 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from autofactory.api import FactoryAPI
+from autofactory.benchmarks.working_conditions import (
+    combine_working_conditions,
+    make_preheat_record,
+)
 from autofactory.config import ClusterConfig, FleetConfig, NodeConfig
 from autofactory.logs import MAX_LINES, LogFollower
 from autofactory.models import NodeRole
@@ -609,6 +613,35 @@ class FactoryTestServer:
 
     def __exit__(self, *_exc: Any) -> None:
         self.stop()
+
+
+def with_working_conditions(
+    payload: dict[str, Any],
+    *,
+    lane_kind: str = "chat",
+    cold: dict[str, Any] | None = None,
+    warm: dict[str, Any] | None = None,
+    preheat: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Attach a valid cold/preheat/warm block for receipt/unit-test fixtures."""
+    record = preheat or make_preheat_record(
+        lane_kind=lane_kind,
+        spec={"fixture": True, "requests": 1},
+        completed=1,
+        requests=1,
+        elapsed_s=0.01,
+        telemetry={"fixture": True},
+        outcomes=[{"ok": True, "status": 200}],
+    )
+    return combine_working_conditions(
+        lane_kind=lane_kind,
+        cold=payload if cold is None else cold,
+        warm=payload if warm is None else warm,
+        preheat=record,
+        cold_elapsed_s=0.1,
+        warm_elapsed_s=0.1,
+        preheat_elapsed_s=0.01,
+    )
 
 
 def valid_guardrail_handler(

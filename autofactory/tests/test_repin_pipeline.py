@@ -29,7 +29,7 @@ from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
 from autofactory.pipeline.updates import land_findings
 from autofactory.workspace import WorkspaceError
-from tests.support import FakeSSHTransport, make_test_fleet_config
+from tests.support import FakeSSHTransport, make_test_fleet_config, with_working_conditions
 from tests.test_pipeline import _make_scripted_omp
 from tests.test_workspace import _init_bare_and_source, _write_fake_sparkrun
 
@@ -109,6 +109,25 @@ class PinHelperTests(unittest.TestCase):
         self.assertEqual(payload["cells"][0]["tg_ts_mean"], 102.0)
         self.assertEqual(payload["cells"][0]["samples"], 6)
 
+    def test_aggregate_cells_preserves_two_pass_working_conditions(self) -> None:
+        first = with_working_conditions({"ok": True, "cells": [_cell(100.0)]})
+        second = with_working_conditions({"ok": True, "cells": [_cell(104.0)]})
+        payload = repin.aggregate_cells([first, second])
+        wc = payload["working_conditions"]
+        self.assertEqual(wc["order"], ["cold", "preheat", "warm"])
+        self.assertEqual(wc["primary"], "warm")
+        self.assertEqual(wc["preheat"]["requests"], 2)
+        self.assertTrue(wc["preheat"]["ok"])
+        self.assertEqual(wc["cold"]["cells"][0]["tg_ts_mean"], 102.0)
+        verdict = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=payload,
+            quality=QUALITY,
+        )
+        self.assertTrue(verdict.measured, verdict.reasons)
+
     def test_aggregate_cells_carries_leg_failures_when_no_rung_was_measured(self) -> None:
         detail = "POST http://node.lan:8000/v1/systemone -> HTTP 503: model still loading"
         payload = repin.aggregate_cells(
@@ -156,7 +175,7 @@ class PinHelperTests(unittest.TestCase):
             lane_kind="decision",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput=payload,
+            throughput=with_working_conditions(payload, lane_kind="decision"),
         )
         self.assertTrue(verdict.measured, verdict.reasons)
         self.assertEqual(repin.pair_cell({"cells": [cell]}, {"cells": [other]}), 1)
@@ -678,7 +697,7 @@ class PerfPairTests(unittest.TestCase):
                     },
                 }
             }
-            return {"ok": True, "cells": [_cell(tg_by_leg[label])]}, quality
+            return with_working_conditions({"ok": True, "cells": [_cell(tg_by_leg[label])]}), quality
 
         return run
 
@@ -774,7 +793,7 @@ class PerfPairTests(unittest.TestCase):
 
         def bench(_it, _ctx, _tr, lane):
             lanes.append(lane)
-            return {"ok": True, "cells": [_cell(98.0)]}, {}
+            return with_working_conditions({"ok": True, "cells": [_cell(98.0)]}), {}
 
         item = self._item()
         self.db.update_item(
@@ -813,7 +832,7 @@ class PerfPairTests(unittest.TestCase):
 
         def bench(_it, _ctx, _tr, lane):
             self.assertEqual(lane, "decision")
-            return {
+            return with_working_conditions({
                 "ok": True,
                 "cells": [
                     {
@@ -827,7 +846,7 @@ class PerfPairTests(unittest.TestCase):
                         "accuracy": 1.0,
                     }
                 ],
-            }, {}
+            }, lane_kind="decision"), {}
 
         item = self._item()
         self.db.update_item(
@@ -945,7 +964,7 @@ class RetestProbeTests(unittest.TestCase):
         def run(_it, _ctx, _tr, _lk):
             label = order[min(calls["n"], 3)]
             calls["n"] += 1
-            return {"ok": True, "cells": [_cell(tg)]}, {
+            return with_working_conditions({"ok": True, "cells": [_cell(tg)]}), {
                 "axes": {
                     "contract": QUALITY["axes"]["contract"],
                     "house": {

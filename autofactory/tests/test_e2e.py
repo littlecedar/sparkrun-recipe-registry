@@ -22,7 +22,7 @@ from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
 from autofactory.runtime import FactoryRuntime
 from autofactory.watchdog import WatchdogResult
-from tests.support import FakeSSHTransport, make_test_fleet_config
+from tests.support import FakeSSHTransport, make_test_fleet_config, with_working_conditions
 from tests.test_pipeline import _make_scripted_omp
 from tests.test_workspace import _git, _init_bare_and_source, _write_fake_gh, _write_fake_sparkrun
 
@@ -240,7 +240,10 @@ class EndToEndFiveStageTests(unittest.TestCase):
                 repo_dir=src,
                 receipts_root=root / "receipts",
                 benchmark_runner=lambda _it, _ctx, _tr, _lk: (
-                    {"ok": True, "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 92.4, "decode_measurable": True}]},
+                    with_working_conditions({
+                        "ok": True,
+                        "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 92.4, "decode_measurable": True}],
+                    }),
                     {"ok": True, "axes": {"contract": {"ok": True, "passed": 2, "total": 2, "error_count": 0}}},
                 ),
             )

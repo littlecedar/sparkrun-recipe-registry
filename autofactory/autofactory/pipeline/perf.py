@@ -39,6 +39,11 @@ from autofactory.benchmarks.receipts import (
     record_verified_receipt,
 )
 from autofactory.benchmarks.throughput import measured_decode_tps, run_throughput_benchmark
+from autofactory.benchmarks.working_conditions import (
+    make_preheat_record,
+    run_preheat,
+    run_two_pass,
+)
 from autofactory.config import FleetConfig, NodeConfig
 from autofactory import gates, repin, security, storage
 from autofactory.db import FactoryDB
@@ -206,6 +211,136 @@ class PerfStageResult:
     exec_status: str = ""
 
 
+def _run_chat_throughput_two_pass(
+    ctx: ReadyContext,
+    transport: SSHTransport,
+    *,
+    model_id: str,
+    granted_slots: int | None,
+    slot_cap: int | None,
+    runtime_name: str,
+    timeout: float,
+    extra_args: tuple[str, ...],
+    allow_few_slots: bool,
+) -> dict[str, Any]:
+    def _pass(pass_name: str) -> dict[str, Any]:
+        return run_throughput_benchmark(
+            ctx,
+            transport,
+            granted_slots=granted_slots,
+            slot_cap=slot_cap,
+            runtime_name=runtime_name,
+            timeout=timeout,
+            extra_args=extra_args,
+            allow_few_slots=allow_few_slots,
+            pass_name=pass_name,
+        ).to_dict()
+
+    def _preheat(_cold: dict[str, Any]) -> dict[str, Any]:
+        return run_preheat(
+            ctx.endpoint,
+            lane_kind="chat",
+            model_id=model_id,
+            timeout=60.0,
+        )
+
+    return run_two_pass(lane_kind="chat", run_pass=_pass, preheat=_preheat)
+
+
+def _run_decision_two_pass(ctx: ReadyContext, *, pooling_backed: bool = False) -> dict[str, Any]:
+    if pooling_backed:
+        def _pass(_name: str) -> dict[str, Any]:
+            return run_pooling_ladder(
+                ctx.endpoint,
+                mode="score",
+                model_id=ctx.bundle.recipe_meta.model,
+            ).to_dict()
+
+        def _preheat(cold: dict[str, Any]) -> dict[str, Any]:
+            return run_preheat(
+                ctx.endpoint,
+                lane_kind="pooling",
+                mode="score",
+                model_id=str(cold.get("model_id") or ctx.bundle.recipe_meta.model),
+                timeout=60.0,
+            )
+
+        return run_two_pass(lane_kind="decision", run_pass=_pass, preheat=_preheat)
+
+    def _pass(_name: str) -> dict[str, Any]:
+        return run_decision_ladder(ctx.endpoint).to_dict()
+
+    def _preheat(cold: dict[str, Any]) -> dict[str, Any]:
+        return run_preheat(
+            ctx.endpoint,
+            lane_kind="decision",
+            model_id=str(cold.get("model_id") or ""),
+            timeout=60.0,
+        )
+
+    return run_two_pass(lane_kind="decision", run_pass=_pass, preheat=_preheat)
+
+
+def _run_media_two_pass(item: Item, ctx: ReadyContext) -> dict[str, Any]:
+    plan = plan_media_task(
+        runtime=ctx.bundle.recipe_meta.runtime,
+        endpoint=ctx.endpoint,
+        model_id=ctx.bundle.recipe_meta.model,
+        timeout_s=MEDIA_TASK_TIMEOUT_S,
+    )
+    media_kind = item.target_lane or "media"
+
+    def _run(pass_name: str) -> dict[str, Any]:
+        res = run_media_smoke(
+            media_kind=media_kind,
+            task_runner=plan,
+            output_dir=ctx.local_receipt_dir / "media" / pass_name,
+            num_tasks=1,
+            expected_format=plan.expected_format,
+        )
+        payload = res.to_dict()
+        payload["task_surface"] = plan.surface or "(no media surface answered)"
+        if plan.attempt_errors and not plan.surface:
+            payload["task_errors"] = list(plan.attempt_errors)
+        return payload
+
+    def _preheat(_cold: dict[str, Any]) -> dict[str, Any]:
+        started = time.monotonic()
+        res = run_media_smoke(
+            media_kind=media_kind,
+            task_runner=plan,
+            output_dir=ctx.local_receipt_dir / "media" / "preheat",
+            num_tasks=1,
+            expected_format=plan.expected_format,
+        )
+        return make_preheat_record(
+            lane_kind="media",
+            spec={
+                "surface": plan.surface or "(no media surface answered)",
+                "expected_format": plan.expected_format,
+                "tasks": 1,
+            },
+            completed=1 if res.ok else 0,
+            requests=1,
+            elapsed_s=time.monotonic() - started,
+            telemetry={
+                "tasks_requested": res.tasks_requested,
+                "tasks_succeeded": res.tasks_succeeded,
+                "detail": res.detail,
+            },
+            outcomes=[
+                {
+                    "ok": res.ok,
+                    "status": 200 if res.ok else 0,
+                    "elapsed_s": round(res.total_wall_s, 4),
+                    "detail": res.detail,
+                }
+            ],
+        )
+
+    return run_two_pass(lane_kind="media", run_pass=_run, preheat=_preheat)
+
+
 def _default_benchmark_runner(
     item: Item,
     ctx: ReadyContext,
@@ -217,44 +352,35 @@ def _default_benchmark_runner(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if lane_kind == "pooling":
         mode = "score" if item.target_lane.strip().lower() == "rerank" else "embeddings"
-        res = run_pooling_ladder(ctx.endpoint, mode=mode)
-        return res.to_dict(), {}
+
+        def _pooling_pass(_pass_name: str) -> dict[str, Any]:
+            return run_pooling_ladder(ctx.endpoint, mode=mode).to_dict()
+
+        def _pooling_preheat(cold: dict[str, Any]) -> dict[str, Any]:
+            return run_preheat(
+                ctx.endpoint,
+                lane_kind="pooling",
+                mode=mode,
+                model_id=str(cold.get("model_id") or ""),
+                timeout=60.0,
+            )
+
+        return run_two_pass(
+            lane_kind="pooling",
+            run_pass=_pooling_pass,
+            preheat=_pooling_preheat,
+        ), {}
     if lane_kind == "decision":
         command = ctx.bundle.recipe_meta.command or ""
-        if "--runner pooling" in command or "--runner=pooling" in command:
-            # A pooling-backed decision arm (scalar reward/classifier model)
-            # serves /v1/score, not /v1/systemone; its cells report
-            # units_per_sec across the pooling ladder.
-            res = run_pooling_ladder(
-                ctx.endpoint,
-                mode="score",
-                model_id=ctx.bundle.recipe_meta.model,
-            )
-            return res.to_dict(), {}
-        # The lane's arms answer /v1/systemone in one prefill pass; a chat probe
-        # is refused (HTTP 501) and measures nothing. The runner reports the
-        # first request's status and body when the surface does not answer.
-        res = run_decision_ladder(ctx.endpoint)
-        return res.to_dict(), {}
+        pooling_backed = "--runner pooling" in command or "--runner=pooling" in command
+        # A pooling-backed decision arm (scalar reward/classifier model) serves
+        # /v1/score, not /v1/systemone; its cells report units_per_sec across
+        # the pooling ladder. Other decision arms answer /v1/systemone in one
+        # prefill pass; a chat probe is refused (HTTP 501). Both still run the
+        # cold/preheat/warm working-condition methodology.
+        return _run_decision_two_pass(ctx, pooling_backed=pooling_backed), {}
     if lane_kind == "media":
-        plan = plan_media_task(
-            runtime=ctx.bundle.recipe_meta.runtime,
-            endpoint=ctx.endpoint,
-            model_id=ctx.bundle.recipe_meta.model,
-            timeout_s=MEDIA_TASK_TIMEOUT_S,
-        )
-        res = run_media_smoke(
-            media_kind=item.target_lane or "media",
-            task_runner=plan,
-            output_dir=ctx.local_receipt_dir / "media",
-            num_tasks=1,
-            expected_format=plan.expected_format,
-        )
-        payload = res.to_dict()
-        payload["task_surface"] = plan.surface or "(no media surface answered)"
-        if plan.attempt_errors and not plan.surface:
-            payload["task_errors"] = list(plan.attempt_errors)
-        return payload, {}
+        return _run_media_two_pass(item, ctx), {}
 
     # Chat lane: throughput ladder + eval suite. A `-weightless` recipe serves
     # two names, so both must be measured and refusal-tested separately.
@@ -264,9 +390,10 @@ def _default_benchmark_runner(
         for model, slug in zip(dual_models, ("primary", "steered")):
             sub_ctx = _named_throughput_ctx(ctx, slug)
             sub_ctx.local_receipt_dir.mkdir(parents=True, exist_ok=True)
-            named_tp = run_throughput_benchmark(
+            payload = _run_chat_throughput_two_pass(
                 sub_ctx,
                 transport,
+                model_id=model,
                 granted_slots=ctx.bundle.recipe_meta.parallel,
                 slot_cap=ctx.bundle.recipe_meta.parallel or ctx.bundle.recipe_meta.max_num_seqs,
                 runtime_name=ctx.bundle.recipe_meta.runtime,
@@ -276,7 +403,6 @@ def _default_benchmark_runner(
                 extra_args=("-b", f"served_model_name={model}"),
                 allow_few_slots=repin.pin_of(item) is not None,
             )
-            payload = named_tp.to_dict()
             payload["model_id"] = model
             throughput_by_model[model] = payload
         primary_payload = dict(throughput_by_model[dual_models[0]])
@@ -291,9 +417,10 @@ def _default_benchmark_runner(
             primary_payload["detail"] = "unsteered and/or steered throughput ladder failed"
         tp_payload = primary_payload
     else:
-        tp = run_throughput_benchmark(
+        tp_payload = _run_chat_throughput_two_pass(
             ctx,
             transport,
+            model_id=(ctx.bundle.recipe_meta.served_model_name or "").strip(),
             granted_slots=ctx.bundle.recipe_meta.parallel,
             # vLLM declares its slot grant as defaults.max_num_seqs; the record
             # parser needs it to scale the pre-generation pp bound even when the
@@ -303,12 +430,12 @@ def _default_benchmark_runner(
             # Explicit perf-stage budget: the 4x5 chat ladder can exceed 30 minutes on an
             # arm whose n-gram table is read from disk each step. Under the 7200 s lease.
             timeout=4800.0,
+            extra_args=(),
             # A repin A/B probe compares pin digests on an arm that may deliberately
             # serve one slot; the waived ladder records the limit in its detail
             # instead of refusing before launch. Non-repin cards keep the refusal.
             allow_few_slots=repin.pin_of(item) is not None,
         )
-        tp_payload = tp.to_dict()
     # The token budget is fixed; the deadline follows this arm's own measured
     # decode rate (or its last receipt's) so the same task can complete.
     if text_only:
