@@ -81,20 +81,23 @@ Use these pinned inputs for a reproducible release build:
 | GLP file | `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` |
 | GLP SHA-256 | `8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633` |
 
-Model distribution is intentionally disabled in
-`distribution_config.models.enabled: false`: this published-source recipe must
-not prefetch the ~481 GiB published repository through sparkrun's control host.
-The explicit `models` block also prevents fallback to the top-level
-`deepseek-ai/DeepSeek-V4.1-Flash-1214` checkpoint. The recipe's `flare_glp.source`
-item pins `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` at
-`94496e4adea3256a4b9f873fb67c5539b202fe20` plus the production publisher
-profile; fresh hosts need the pinned littlecedar and GLP snapshots pre-staged in
-the configured Hugging Face cache. Sparkrun's cluster profile or cache probe
-supplies the configured cache at `/cache/huggingface` (WOPR uses a BeeGFS-backed
-cache; NFS or local writable caches work too). On each rank the plugin resolves
-the hub cache from `HF_HUB_CACHE`, then `HF_HOME/hub`, then
-`$HOME/.cache/huggingface/hub`, defaulting to `/cache/huggingface/hub`, and looks
-for the snapshot
+The recipe's `distribution_config.models.entries` list the two pinned
+repositories to acquire: the published
+`littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` core at
+`94496e4adea3256a4b9f873fb67c5539b202fe20` and the GLP repository at
+`6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`. Sparkrun's model distribution pulls
+a missing snapshot into the configured Hugging Face cache, and validates and
+reuses a complete existing one. The explicit entries also prevent fallback to
+the top-level `deepseek-ai/DeepSeek-V4.1-Flash-1214` checkpoint. The WOPR
+cluster profile disables per-launch model distribution because the shared
+BeeGFS cache already holds the snapshots. Sparkrun's cluster profile or cache
+probe supplies the configured cache at `/cache/huggingface` (NFS or local
+writable caches work too). Both repositories are access-gated, so a host that
+must pull them needs `HF_TOKEN` with accepted access terms. The recipe's
+`flare_glp.source` item also pins the production publisher profile. On each
+rank the plugin resolves the hub cache from `HF_HUB_CACHE`, then `HF_HOME/hub`,
+then `$HOME/.cache/huggingface/hub`, defaulting to `/cache/huggingface/hub`, and
+looks for the snapshot
 (`/cache/huggingface/hub/models--littlecedar--DeepSeek-V4.1-Flash-1214-FLARE-Weightless/snapshots/94496e4adea3256a4b9f873fb67c5539b202fe20`).
 It materializes a real-directory core tree under the configured HF cache
 (`.../flare-glp-materialized/94496...`) using hardlinks to the snapshot/blob
@@ -313,11 +316,12 @@ profile, verifies each core rank with `flare inspect` (using
 `--core-cache /tmp/flare-inspect-cores`). By default the export script also
 stages a local development core copy into the model-keyed `sparkrun` runtime
 cache on every host; that local staging is legacy/development-only. For the
-published-source serving path, pass `--no-stage` and pre-stage or publish the
-littlecedar snapshot in the configured Hugging Face cache instead. The export
-profile includes packed prefill and DSpark speculative decoding. The script
-defaults to the configured cache path and pinned checkpoint and GLP inputs
-listed above.
+published-source serving path, pass `--no-stage`; the recipe's model
+distribution entries pull the pinned littlecedar and GLP snapshots into the
+configured Hugging Face cache when missing and reuse a complete existing
+snapshot. The export profile includes packed prefill and DSpark speculative
+decoding. The script defaults to the configured cache path and pinned checkpoint
+and GLP inputs listed above.
 
 When pushing the serving image, record the `sha256:` digest printed by the
 registry push or returned by the registry. A mutable tag is not a production
@@ -379,19 +383,19 @@ or preload that digest on every host and verify matching image IDs before
 launching. For a local build with the default local tag, use a local copy of the
 recipe whose `container:` is `littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias` (or
 your custom local tag); leave the checked-in recipe on the GHCR digest. The
-recipe disables sparkrun model distribution
-(`distribution_config.models.enabled: false`), so launching it does not
-prefetch the ~481 GiB littlecedar core through the control host. At serve start,
-the `flare-glp` plugin resolves the pinned `flare_glp.source` snapshot from the
-configured Hugging Face cache, materializes a hardlinked real-directory core
-tree on that filesystem, serves its `model.safetensors` directly, writes
-production `publisher.json` and `trust.toml` under `/cache/runtime/flare/trust`,
-and runs `flare inspect` per rank before serving. `glp-vector-stage` stages
-the small `/cache/runtime/glp/vector.gguf` from the configured cache on each
-host. The littlecedar core repository is `gated:auto`, so fresh hosts must
-pre-stage the pinned littlecedar and GLP snapshots in the configured Hugging
-Face cache with an accepted HF token (or disable gating on the repositories);
-do not bypass gating.
+recipe enables sparkrun model distribution for its two pinned published
+repositories: a launch pulls any missing snapshot into the configured Hugging
+Face cache with the control host's `HF_TOKEN` and reuses a complete cached
+snapshot, while the WOPR cluster profile leaves the shared BeeGFS cache in
+charge. At serve start, the `flare-glp` plugin resolves the pinned
+`flare_glp.source` snapshot from the configured Hugging Face cache, materializes
+a hardlinked real-directory core tree on that filesystem, serves its
+`model.safetensors` directly, writes production `publisher.json` and `trust.toml`
+under `/cache/runtime/flare/trust`, and runs `flare inspect` per rank before
+serving. `glp-vector-stage` stages the small `/cache/runtime/glp/vector.gguf`
+from the configured cache on each host. Both published repositories are
+access-gated: accept their access terms for the HF account whose token the
+launch uses; do not bypass gating.
 
 Render the recipe against the reserved hosts before starting containers, then
 launch it:
@@ -483,8 +487,9 @@ GLP file and digest, TP topology, and runtime parameter range against the
 artifacts and their redistribution terms. Add `--private` if the Hugging Face
 repository must remain private. Do not use `--skip-sign` for a production
 release. Uploading the production-signed core to the littlecedar HF repository
-is what feeds the published-source serving path; fresh hosts pre-stage that
-snapshot in the configured Hugging Face cache. The legacy `--stage-hosts
+is what feeds the published-source serving path; fresh hosts pull that snapshot
+through sparkrun's model distribution (or receive it through a shared cache such
+as WOPR's BeeGFS pool). The legacy `--stage-hosts
 "$HOSTS" --force-stage` option still copies the production-signed core into
 each node's local runtime cache and is not the published-source serving path;
 avoid it for this recipe. If used for an offline fallback, it moves the existing
@@ -532,8 +537,8 @@ requires a reviewed recipe change in this registry:
    with a client suite that omits explicit `core_parameters`. The built-in
    verifier always probes an explicit override and cannot validate the
    override-disabled configuration.
-5. Keep the top-level `model:`/`model_revision:` runtime-cache identity,
-   `distribution_config.models.enabled: false`, the matching `flare_glp.source`
+5. Keep the top-level `model:`/`model_revision:` runtime-cache identity, the
+   explicit `distribution_config.models` entries matching the `flare_glp.source`
    repository/revision and pinned publisher profile, `glp-vector-stage` mod,
    `min_nodes: 4`, `max_nodes: 4`, switched-RoCE settings, and configured-cache
    materialized-core requirements consistent.
@@ -630,11 +635,12 @@ revision, GLP digest, recipe commit, and four-host topology being released:
   ConnectX-7 fabric. The export script verifies the GLP digest on every rank
   and runs `flare inspect --json` for ranks 0–3. The production-signed core
   passes offline inspection against its trust files on every rank. On a fresh
-  node, confirm the plugin resolves the pre-staged littlecedar snapshot from
-  the configured Hugging Face cache (on WOPR, the BeeGFS pool), materializes a
-  hardlinked real-directory core tree there, serves its `model.safetensors`
-  directly, writes production trust from `flare_glp.source`, and `flare inspect`
-  passes.
+  node, confirm sparkrun model distribution pulls the pinned littlecedar and
+  GLP snapshots when missing or reuses complete cached ones, and that the plugin
+  resolves the littlecedar snapshot from the configured Hugging Face cache (on
+  WOPR, the BeeGFS pool), materializes a hardlinked real-directory core tree
+  there, serves its `model.safetensors` directly, writes production trust from
+  `flare_glp.source`, and `flare inspect` passes.
 - The promoted recipe passes `sparkrun recipe validate`, renders the
   intended four hosts and image, launches all ranks, and is ready through the
   protected endpoint.

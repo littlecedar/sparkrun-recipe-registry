@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -107,6 +108,8 @@ PRIMARY = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
 STEERED = "deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless"
 PUBLISHED_CORE = "littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless"
 PUBLISHED_CORE_REVISION = "94496e4adea3256a4b9f873fb67c5539b202fe20"
+GLP_REPO = "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40"
+GLP_REVISION = "6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2"
 PUBLISHER_NAMESPACE = "littlecedar"
 PUBLISHER_FINGERPRINT = "1c3f711f02d5e673e593d2f6e4d4f5b357c746bd6f94706aaab54236b38f49f4"
 PUBLISHER_PUBLIC_KEY = "cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce"
@@ -512,11 +515,14 @@ class RecipeMigrationTests(unittest.TestCase):
         self.assertNotIn("package_path", clean)
         self.assertNotIn("publisher_fingerprint", clean)
 
-    def test_weightless_recipe_disables_model_distribution(self):
+    def test_weightless_recipe_distributes_published_core_and_glp_vector(self):
         clean = self._weightless_recipe_text()
         block = clean.split("\ndistribution_config:\n", 1)[1].split("\nmin_nodes:", 1)[0]
-        self.assertRegex(block, r"(?m)^  models:\n    enabled: false$")
-        self.assertNotIn("- name:", block)
+        self.assertEqual(
+            re.findall(r"(?m)^      - name: (\S+)\n        revision: ([0-9a-f]{40})$", block),
+            [(PUBLISHED_CORE, PUBLISHED_CORE_REVISION), (GLP_REPO, GLP_REVISION)],
+        )
+        self.assertNotRegex(block, r"(?m)^  models:\n    enabled: false$")
         self.assertNotIn('name: "{model}"', block)
         self.assertNotIn(PRIMARY, block)
 
@@ -560,7 +566,7 @@ class SchedulerFitTests(unittest.TestCase):
         first = Path(exe).read_text(encoding="utf-8", errors="replace").splitlines()[0]
         cls.python = first[2:].strip().split()[0] if first.startswith("#!") else sys.executable
 
-    def test_recipe_sizes_kv_context_without_model_prefetch(self):
+    def test_recipe_sizes_kv_context_with_model_distribution(self):
         recipe = REPO_ROOT / "recipes" / "ds4" / "zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml"
         script = (
             "import json, sys\n"
@@ -571,7 +577,7 @@ class SchedulerFitTests(unittest.TestCase):
             "  'max_model_len': estimate.max_model_len,\n"
             "  'gaps': list(estimate.memory_estimate_gaps),\n"
             "  'models_enabled': recipe.distribution_config.models.enabled,\n"
-            "  'model_entries': len(recipe.distribution_config.models.entries),\n"
+            "  'models': [[e.name, e.revision] for e in recipe.distribution_config.models.entries],\n"
             "}))\n"
         )
         result = subprocess.run(
@@ -584,8 +590,11 @@ class SchedulerFitTests(unittest.TestCase):
         data = json.loads(result.stdout)
         self.assertEqual(data["max_model_len"], 1048576)
         self.assertNotIn("KV cache not sized (no max_model_len)", data["gaps"])
-        self.assertFalse(data["models_enabled"])
-        self.assertEqual(data["model_entries"], 0)
+        self.assertTrue(data["models_enabled"])
+        self.assertEqual(
+            data["models"],
+            [[PUBLISHED_CORE, PUBLISHED_CORE_REVISION], [GLP_REPO, GLP_REVISION]],
+        )
 
 
 class PublishedSourceTests(unittest.TestCase):
