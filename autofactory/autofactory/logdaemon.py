@@ -195,6 +195,7 @@ class LogChannel:
         self._open_sources: set[str] = set()
         self._source_errors: dict[str, str] = {}
         self._last_probe: dict[str, Any] = {}
+        self._probe_t = ""
         self._tail_override = ""
         self._terminal_written = False
         self._hb_stop = threading.Event()
@@ -617,6 +618,7 @@ class LogChannel:
         if cache:
             with self._state_lock:
                 self._last_probe = cache
+                self._probe_t = _utc_now()
 
     def _heartbeat_frame(self, tail: str) -> dict[str, Any]:
         now = time.monotonic()
@@ -633,11 +635,13 @@ class LogChannel:
                 for src, state in sorted(self._source_state.items())
             ]
             probe = dict(self._last_probe)
+            probe_t = self._probe_t
             last_src = self._last_src
         primary = probe.get(self.node_ids[0], {}) if self.node_ids else {}
         return {
             "v": 1,
             "t": _utc_now(),
+            "probe_t": probe_t,
             "mono": round(now, 3),
             "run": self.run_id,
             "task": self.job_id,
@@ -666,6 +670,7 @@ class LogChannel:
                 self._tail_override = terminal.split(":", 1)[0]
         tail = self._tail_override if terminal else self._tail()
         frame = self._heartbeat_frame(tail)
+        # state/tail describe this log channel, never the boot's liveness.
         frame["state"] = self.state
         if terminal:
             frame["reason"] = terminal
@@ -707,7 +712,6 @@ class LogChannel:
                         self._set_state("failed", "max channel lifetime exceeded")
                         self.stop("max lifetime")
                         return
-                self._stop_boot_sources()
             if self._stop.is_set():
                 return
             self._run_job_loop()
@@ -715,6 +719,7 @@ class LogChannel:
             logger.exception("channel %s supervision failed", self.id)
             self._set_state("failed", f"{type(exc).__name__}: {exc}")
         finally:
+            self._stop_boot_sources()
             with self.lock:
                 if self.state not in {"ended", "failed"}:
                     self.state = "ended"
@@ -875,6 +880,9 @@ class LogChannel:
                     self._source_state.setdefault("job", {"bytes": 0, "lines": 0, "at": 0.0, "at_t": ""})
                     self._open_sources.add("job")
                     self._source_errors.pop("job", None)
+                if self.state != "running":
+                    self._set_state("running")
+                backoff = 0.5
                 if first and self._boot_used:
                     self._source_frame("job")
                 for item in stream:
@@ -882,6 +890,8 @@ class LogChannel:
                         return
                     if first:
                         self.emit("job", item.text, nbytes=item.nbytes)
+                        if self._boot_used:
+                            self._stop_boot_sources()
                     else:
                         buffered.append(item.text)
                         if len(buffered) >= _STREAM_OVERLAP:
@@ -889,21 +899,27 @@ class LogChannel:
                             buffered = []
                 if buffered:
                     self._flush_overlap(buffered)
+                if self._boot_used:
+                    self._stop_boot_sources()
                 self._set_state("ended")
                 return
             except SSHStreamError as exc:
                 if self._stop.is_set():
                     return
-                self.warn(f"job_{exc.kind}", exc.detail or exc.kind)
-                self._set_state("unreachable", exc.detail or exc.kind)
                 detail = (exc.detail or "").strip()
+                if detail != last_error:
+                    self.warn(f"job_{exc.kind}", detail or exc.kind)
+                    self._set_state("unreachable", detail[:500] or exc.kind)
                 repeated_errors = repeated_errors + 1 if detail == last_error else 1
                 last_error = detail
-                if repeated_errors >= 3 and exc.kind == "remote_error":
-                    self._set_state("failed", detail[:500])
-                    return
+                if repeated_errors == 3 and exc.kind == "remote_error":
+                    self.warn(
+                        "job_unreachable",
+                        f"sparkrun logs still failing after {repeated_errors} attempts: "
+                        f"{detail[:300] or exc.kind}",
+                    )
                 if exc.kind == "remote_error" and any(
-                    token in (exc.detail or "").lower()
+                    token in detail.lower()
                     for token in ("no such option", "unexpected extra argument", "invalid option")
                 ):
                     self.warn("sparkrun_flag_unsupported", "runtime:dropping unsupported flags")
@@ -914,6 +930,7 @@ class LogChannel:
                 if self._stop.is_set():
                     return
                 self.warn("job_error", f"{type(exc).__name__}: {exc}")
+                self._set_state("unreachable", f"{type(exc).__name__}: {exc}"[:500])
             finally:
                 if stream is not None:
                     stream.close()
@@ -922,6 +939,10 @@ class LogChannel:
                 self._flush_offsets(force=True)
                 if buffered and not self._stop.is_set() and not first:
                     self._flush_overlap(buffered)
+            if time.monotonic() - self.created_at > self.cfg.max_channel_s:
+                self._set_state("failed", "max channel lifetime exceeded")
+                self.stop("max lifetime")
+                return
             first = False
             if self._stop.wait(backoff):
                 return

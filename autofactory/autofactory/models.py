@@ -1077,6 +1077,7 @@ class StageRun:
     status: str
     started_at: str
     finished_at: str = ""
+    finalizing_at: str = ""
     cost_usd: float = 0.0
     tokens_in: int = 0
     tokens_out: int = 0
@@ -1098,6 +1099,7 @@ class StageRun:
             "status": self.status,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
+            "finalizing_at": self.finalizing_at,
             "cost_usd": self.cost_usd,
             "tokens_in": self.tokens_in,
             "tokens_out": self.tokens_out,

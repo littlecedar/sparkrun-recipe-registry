@@ -595,6 +595,14 @@ def run_perf_stage(
     ]:
         tp: dict[str, Any] = {}
         ql: dict[str, Any] = {}
+
+        def _launch_recorded(meta: dict[str, Any]) -> None:
+            lease_manager.record_launch(lease.id, meta, actor=actor)
+            # Only a confirmed container reopens the run; the pre-launch record
+            # has no task id and leaves the previous leg's teardown marker set.
+            if str(meta.get("sparkrun_task_id") or "").strip():
+                db.set_stage_run_finalizing(run.id, False, actor=actor)
+
         req = ExecutionRequest(
             run_id=f"{run.id}-{label}",
             repo_dir=effective_repo,
@@ -605,8 +613,9 @@ def run_perf_stage(
             memory_risky=item.memory_risky,
             window_name=window_name,
             waive_excluded_nodes=waive_excluded_nodes,
-            on_launch_recorded=lambda meta: lease_manager.record_launch(lease.id, meta, actor=actor),
+            on_launch_recorded=_launch_recorded,
             on_ready=_bench_into(tp, ql),
+            on_teardown=lambda: db.set_stage_run_finalizing(run.id, True, actor=actor),
             logs_url=logs_url,
         )
         return executor.execute(req), tp, ql

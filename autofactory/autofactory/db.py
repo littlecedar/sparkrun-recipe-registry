@@ -97,7 +97,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 # A pull request's record state: the reconcile pass's last observation of it.
 # ``merged``/``closed`` are terminal and never regress to a live state.
 PR_STATES: frozenset[str] = frozenset({"open", "conflicted", "green", "merged", "closed"})
@@ -261,6 +261,7 @@ CREATE TABLE IF NOT EXISTS {table} (
   status TEXT NOT NULL CHECK(length(trim(status)) > 0),
   started_at TEXT NOT NULL,
   finished_at TEXT NOT NULL DEFAULT '',
+  finalizing_at TEXT NOT NULL DEFAULT '',
   cost_usd REAL NOT NULL DEFAULT 0.0 CHECK(cost_usd >= 0.0),
   tokens_in INTEGER NOT NULL DEFAULT 0 CHECK(tokens_in >= 0),
   tokens_out INTEGER NOT NULL DEFAULT 0 CHECK(tokens_out >= 0),
@@ -1209,6 +1210,9 @@ def _row_to_stage_run(row: sqlite3.Row) -> StageRun:
         status=row["status"],
         started_at=row["started_at"],
         finished_at=row["finished_at"],
+        finalizing_at=str(
+            row["finalizing_at"] if "finalizing_at" in row.keys() else ""
+        ),
         cost_usd=float(row["cost_usd"]),
         tokens_in=int(row["tokens_in"]),
         tokens_out=int(row["tokens_out"]),
@@ -2045,6 +2049,10 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE stage_runs ADD COLUMN provider TEXT NOT NULL DEFAULT ''"
                 )
+            if "finalizing_at" not in stage_cols:
+                c.execute(
+                    "ALTER TABLE stage_runs ADD COLUMN finalizing_at TEXT NOT NULL DEFAULT ''"
+                )
             lock_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(merge_lock)").fetchall()
             }
@@ -2468,6 +2476,17 @@ class FactoryDB:
                     37,
                     now_iso,
                     "add asset acquisition items, stage and live-key index",
+                ),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    38,
+                    now_iso,
+                    "add stage_runs.finalizing_at for watch finalization grace",
                 ),
             )
 
@@ -5262,19 +5281,6 @@ class FactoryDB:
         exp_stage = Stage(expected_stage) if expected_stage is not None else None
         exp_status = ItemStatus(expected_status) if expected_status is not None else None
 
-        if target_status is ItemStatus.QUEUED:
-            current_item = self.get_item(item_id)
-            if current_item is not None:
-                requeue_stage = Stage(to_stage) if to_stage is not None else current_item.stage
-                # Re-dispatching the stage supersedes its factory-handled
-                # escalation; an owner boundary gate still holds the item.
-                self.void_stage_technical_gates(
-                    item_id,
-                    requeue_stage,
-                    reason=f"superseded by requeue of {requeue_stage.value}",
-                    actor=actor,
-                )
-
         with self.transaction() as conn:
             row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             if row is None:
@@ -5395,6 +5401,16 @@ class FactoryDB:
                 raise InvalidTransitionError(
                     f"troubleshooting may only exit to queued/awaiting_approval/blocked/retired; "
                     f"got {target_status.value}"
+                )
+
+            if target_status is ItemStatus.QUEUED:
+                # Re-dispatching the stage supersedes its factory-handled
+                # escalation; an owner boundary gate still holds the item.
+                self.void_stage_technical_gates(
+                    item_id,
+                    target_stage,
+                    reason=f"superseded by requeue of {target_stage.value}",
+                    actor=actor,
                 )
 
             if not allow_pending_gates:
@@ -9461,6 +9477,16 @@ class FactoryDB:
             row = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (run_id,)).fetchone()
             if row is None:
                 raise NotFoundError(f"stage_run not found: {run_id!r}")
+            if str(row["finished_at"] or ""):
+                if (
+                    str(row["status"]) == str(status)
+                    and str(row["error_class"] or "") == str(error_class or "")
+                ):
+                    return _row_to_stage_run(row)
+                raise ConflictError(
+                    f"stage_run {run_id!r} is already finished as {row['status']!r} "
+                    f"at {row['finished_at']}; refusing to overwrite it with {status!r}"
+                )
             resolved_log = row["log_path"] if log_path is None else log_path
             conn.execute(
                 """
@@ -9499,6 +9525,105 @@ class FactoryDB:
                 },
             )
             updated = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (run_id,)).fetchone()
+            return _row_to_stage_run(updated)
+
+    def reclassify_stage_run(
+        self,
+        run_id: str,
+        *,
+        expected_status: str,
+        status: str,
+        output: dict[str, Any] | None = None,
+        log_path: str | None = None,
+        error_class: str = "",
+        error_detail: str = "",
+        actor: str = "system",
+        reason: str = "",
+    ) -> StageRun:
+        """Explicit audited correction of a finished run's verdict (not completion)."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"stage_run not found: {run_id!r}")
+            if not str(row["finished_at"] or ""):
+                raise ConflictError(f"stage_run {run_id!r} is still open")
+            if str(row["status"]) != expected_status:
+                raise ConflictError(
+                    f"stage_run {run_id!r} is {row['status']!r}, expected {expected_status!r}"
+                )
+            resolved_log = row["log_path"] if log_path is None else log_path
+            resolved_output = row["output_json"] if output is None else _dump_json(output)
+            conn.execute(
+                """
+                UPDATE stage_runs
+                SET status = ?, output_json = ?, log_path = ?, error_class = ?, error_detail = ?
+                WHERE id = ? AND status = ?
+                """,
+                (status, resolved_output, resolved_log, error_class, error_detail, run_id, expected_status),
+            )
+            self._insert_event(
+                conn,
+                "stage_run",
+                run_id,
+                "stage_run.reclassified",
+                actor,
+                {
+                    "item_id": row["item_id"],
+                    "prior_status": expected_status,
+                    "prior_error_class": str(row["error_class"] or ""),
+                    "prior_error_detail": str(row["error_detail"] or ""),
+                    "status": status,
+                    "error_class": error_class,
+                    "reason": reason,
+                },
+            )
+            updated = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (run_id,)).fetchone()
+            return _row_to_stage_run(updated)
+
+    def set_stage_run_finalizing(
+        self, run_id: str, active: bool, *, actor: str = "system"
+    ) -> StageRun | None:
+        """Publish deliberate teardown (``active``) or the next boot on an open run."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"stage_run not found: {run_id!r}")
+            if str(row["finished_at"] or ""):
+                return _row_to_stage_run(row)
+            current = str(row["finalizing_at"] or "")
+            if active:
+                if not current:
+                    now = utc_now_iso()
+                    conn.execute(
+                        "UPDATE stage_runs SET finalizing_at = ? "
+                        "WHERE id = ? AND finished_at = ''",
+                        (now, run_id),
+                    )
+                    self._insert_event(
+                        conn,
+                        "stage_run",
+                        run_id,
+                        "stage_run.finalizing",
+                        actor,
+                        {"item_id": row["item_id"], "finalizing_at": now},
+                    )
+            elif current:
+                conn.execute(
+                    "UPDATE stage_runs SET finalizing_at = '' "
+                    "WHERE id = ? AND finished_at = ''",
+                    (run_id,),
+                )
+                self._insert_event(
+                    conn,
+                    "stage_run",
+                    run_id,
+                    "stage_run.booting",
+                    actor,
+                    {"item_id": row["item_id"]},
+                )
+            updated = conn.execute(
+                "SELECT * FROM stage_runs WHERE id = ?", (run_id,)
+            ).fetchone()
             return _row_to_stage_run(updated)
 
     def get_stage_run(self, run_id: str) -> StageRun | None:

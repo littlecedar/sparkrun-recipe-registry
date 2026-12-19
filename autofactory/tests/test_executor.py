@@ -508,6 +508,7 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
         ssh, clock, state = self._build_cluster_harness(claims=[dead_claim])
         recorded_events: list[dict] = []
         ready_seen: dict = {}
+        teardown_seen: dict = {}
 
         def _http(url, _payload, _headers, _timeout):
             if url.endswith("/health"):
@@ -535,6 +536,9 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
                 local_receipt_dir=receipt_dir,
                 min_parallel_slots=10,
                 on_launch_recorded=recorded_events.append,
+                on_teardown=lambda: teardown_seen.update(
+                    {"containers": {k: list(v) for k, v in state["containers"].items()}}
+                ),
                 on_ready=lambda ctx: ready_seen.update(
                     {
                         "endpoint": ctx.endpoint,
@@ -546,6 +550,8 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
             )
             res = ex.execute(req)
 
+            # The teardown hook fires before the reap removes the containers.
+            self.assertTrue(teardown_seen["containers"]["node-32"])
             self.assertEqual(res.status, "healthy")
             self.assertEqual(res.task_id, "boot42")  # Ignored foreign peer001!
             self.assertEqual(res.oom_verdict, "clean")
@@ -814,6 +820,7 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
 
         ssh.handlers.insert(0, _override)
         ex = ArmExecutor(self.fleet, ssh, clock=clock.monotonic, wall_clock=clock.time, sleep_fn=clock.sleep)
+        teardown_hook: list[bool] = []
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td) / "repo"
             _make_sample_workspace(ws)
@@ -824,8 +831,10 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
                     recipe_rel_path="recipes/qwen4/test-arm.yaml",
                     target_nodes=(self.fleet.node_by_id("node-31"), self.fleet.node_by_id("node-32")),
                     local_receipt_dir=Path(td) / "r-refused",
+                    on_teardown=lambda: teardown_hook.append(True),
                 )
             )
+        self.assertEqual(teardown_hook, [True])
         self.assertEqual(res.status, "placement_refused")
         self.assertIsNone(res.watchdog)
         self.assertEqual(res.task_id, "")

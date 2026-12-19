@@ -1293,6 +1293,18 @@ named in `AGENTS.md`; PATCH releases do not.
   reads, never a critical and never a repair. The scan's node list now keeps the heartbeat frame's
   own lease order instead of sorting it, so an ordered or partial rank set can no longer swap
   node↔rank and fake an absence.
+- The watch no longer fails a healthy run from a stale log-channel heartbeat frame: the live
+  container probe is authoritative, channel `state`/`tail` never prove boot death, heartbeat frames
+  carry `probe_t` and contribute only while fresh (`[watch] heartbeat_fresh_s`, default 180 s), and
+  log source ages are aged from `at_t`/frame time. Deliberate teardown is a first-class open-run
+  state (`stage_runs.finalizing_at`, schema 38) set before the executor's `finally` teardown and
+  cleared only when the next leg's container is confirmed; the run is `quiet` for
+  `[watch] finalize_grace_s` (default 600 s, then dead) and its own receipt covers the post-receipt
+  window. `fail_dead_run`/`fail_fatal_run` revalidate against the fresh run, item, evidence and
+  lease, finished stage runs are immutable (shutdown relabel and interruption repair use the
+  explicit audited `reclassify_stage_run`), and item requeue is a CAS transition. The log channel
+  keeps retrying transient `sparkrun logs` remote errors as `unreachable` instead of killing the
+  channel and its heartbeat, and keeps its boot tailers until the job stream opens.
 - A support item that recorded a deploy wait under one build is no longer
   stranded after that deploy: each wait carries the build identity (`git
   HEAD`), startup clears every wait whose build differs from the running one

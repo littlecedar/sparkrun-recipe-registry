@@ -419,6 +419,7 @@ class HeartbeatTransport(StreamTransport):
         self.serve = serve
         self.io: int | None = None
         self.head_commands: list[str] = []
+        self.job_failures = 0
 
     def run_head(self, command, *, timeout=60.0, stdin_text=None):
         self.head_commands.append(command)
@@ -437,6 +438,15 @@ class HeartbeatTransport(StreamTransport):
         return super().run(node, command, timeout=timeout, stdin_text=stdin_text)
 
     def stream_lines(self, node, command, *, timeout_s=None, idle_timeout_s=300.0):
+        if (
+            self.job_failures > 0
+            and " logs " in command
+            and "launch.log" not in command
+            and "serve.log" not in command
+        ):
+            self.job_failures -= 1
+            self.stream_calls.append(command)
+            raise SSHStreamError("remote_error", "task not registered")
         self.stream_calls.append(command)
         if "sparkrun_serve.log" in command and not BreaksOnce.failed:
             return BreaksOnce(["serve ready"])
@@ -515,7 +525,10 @@ class RunLogHeartbeatTests(unittest.TestCase):
         self.fleet = make_test_fleet_config()
         self.transport = HeartbeatTransport(self.fleet, HELP_FULL)
         app = SimpleNamespace(
-            logs=LogsConfig(port=0, idle_ttl_s=30.0, persist_bytes=1 << 20, grace_s=0.05, heartbeat_s=0.15),
+            logs=LogsConfig(
+                port=0, idle_ttl_s=30.0, persist_bytes=1 << 20, grace_s=0.05,
+                heartbeat_s=0.15, reconnect_max_s=0.05,
+            ),
             paths=SimpleNamespace(state_dir=self.root, logs_dir=self.root / "logs"),
             sparkrun=SimpleNamespace(binary="sparkrun"),
         )
@@ -583,6 +596,58 @@ class RunLogHeartbeatTests(unittest.TestCase):
         self.assertTrue(info["key"])
         # A served task id is absent from the report body, so the container is absent.
         self.assertEqual(frame["ctr"], "absent")
+        self.assertTrue(frame.get("probe_t"))
+
+    def test_job_stream_remote_errors_keep_the_channel_and_heartbeat_alive(self) -> None:
+        self.transport.job_failures = 40
+        receipt = self.root / "receipt"
+        info = self._boot(receipt / "run.log")
+        heartbeat = receipt / "run.heartbeat.jsonl"
+        self._await(lambda: self._frames(heartbeat) or None)
+        self._post({"run_id": "run-abc", "job_id": "abc123"})
+        channel = self.daemon.channels[info["channel"]]
+        self._await(lambda: channel.state == "unreachable" or None)
+        self.assertIsNone(channel.ended_at)
+        self.assertFalse(channel._boot_stop.is_set())
+        frames = self._await(
+            lambda: [f for f in self._frames(heartbeat) if f.get("state") == "unreachable"]
+            or None
+        )
+        self.assertTrue(frames[-1].get("probe_t"))
+        count = len(self._frames(heartbeat))
+        later = self._await(
+            lambda: (lambda all_frames: all_frames if len(all_frames) > count else None)(
+                self._frames(heartbeat)
+            )
+        )
+        self.assertNotEqual(later[-1]["t"], frames[-1]["t"])
+        self.assertNotIn("failed", [f.get("state") for f in later])
+        self.transport.job_failures = 0
+        self._await(
+            lambda: (receipt / "run.log").is_file()
+            and "job line 1" in (receipt / "run.log").read_text()
+        )
+        self._await(lambda: channel.ended_at or None)
+        self.assertEqual(channel.state, "ended")
+        terminal = [f for f in self._frames(heartbeat) if f.get("state") == "ended"]
+        self.assertEqual(len(terminal), 1)
+        self.assertNotIn("failed", [f.get("state") for f in self._frames(heartbeat)])
+
+    def test_permanent_job_failure_is_bounded_by_max_channel_lifetime(self) -> None:
+        self.transport.job_failures = 1000
+        receipt = self.root / "receipt"
+        info = self._boot(receipt / "run.log")
+        heartbeat = receipt / "run.heartbeat.jsonl"
+        self._await(lambda: self._frames(heartbeat) or None)
+        channel = self.daemon.channels[info["channel"]]
+        channel.cfg = dataclasses.replace(channel.cfg, max_channel_s=0.2, reconnect_max_s=0.05)
+        self._post({"run_id": "run-abc", "job_id": "abc123"})
+        self._await(lambda: channel.ended_at or None)
+        self.assertEqual(channel.state, "failed")
+        self.assertGreaterEqual(time.monotonic() - channel.created_at, 0.2)
+        frames = self._frames(heartbeat)
+        self.assertTrue(frames[-1].get("probe_t"))
+        self.assertEqual(frames[-1].get("state"), "failed")
 
     def test_terminal_frame_on_stop(self) -> None:
         receipt = self.root / "receipt"

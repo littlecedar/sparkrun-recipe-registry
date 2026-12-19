@@ -335,6 +335,8 @@ CONFIG_INFO = {
     ("watch", "shared_checkout_path"): "Shared clone the off-main detector reads",
     ("watch", "boot_silence_s"): "Boot silence that marks a child stalled",
     ("watch", "absence_grace_s"): "Never-seen run before the warning",
+    ("watch", "finalize_grace_s"): "Deliberate teardown accepted before a stuck finalizer is dead",
+    ("watch", "heartbeat_fresh_s"): "Heartbeat frame age after which its state is stale",
     ("watch", "gap_drain_alert_s"): "Drain time before a gap warning",
     ("watch", "pr_stale_s"): "Unobserved-PR record age before the drain finding",
     ("watch.decisions", "timeout_s"): "One watch decision's wall clock",

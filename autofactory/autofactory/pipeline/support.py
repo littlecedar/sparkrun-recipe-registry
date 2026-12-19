@@ -3728,6 +3728,7 @@ def _run_support_boot_leg(
             sparkrun_opts=boot.get("opts") or (),
             on_launch_recorded=lambda meta: lease_manager.record_launch(lease.id, meta, actor=actor),
             on_ready=on_ready,
+            on_teardown=lambda: db.set_stage_run_finalizing(run.id, True, actor=actor),
             require_inference=True,
             logs_url=logs_url,
         )

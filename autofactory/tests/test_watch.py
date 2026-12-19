@@ -61,17 +61,18 @@ from autofactory.watch.detectors import (
 from autofactory.watch import evidence, suppressions
 from autofactory.watch.evidence import (
     ABSENCE_GRACE_S,
+    FINALIZE_GRACE_S,
     collect_run_evidence,
     classify_flakes,
     epoch,
     github_flakes,
     next_absent_scans,
+    prior_container_scan,
     run_log_path,
 )
 from autofactory.watch.handler import (
     INERT_DETECTORS,
     escalate_finding,
-    prior_container_scan,
     record_container_scans,
     run_watch,
     shared_clone_dirty_since,
@@ -660,11 +661,12 @@ class SharedCloneAgeTests(unittest.TestCase):
 
 
 class _StubDB:
-    def __init__(self):
+    def __init__(self, receipts=None):
         self.item = types.SimpleNamespace(id="item-1", updated_at=iso(NOW - 3600))
+        self.receipts = list(receipts or [])
 
     def list_receipts(self, *, item_id):
-        return []
+        return list(self.receipts)
 
 
 class _RunStub:
@@ -787,7 +789,7 @@ class DeadRunEvidenceFixtures(unittest.TestCase):
         run_row = self._run_with_heartbeat(self._live_frames(io_from=[10, 20], io_to=[10, 20]))
         proof = collect_run_evidence(self.db, run_row, self.db.item, now=NOW)
         self.assertEqual(proof.verdict, "stalled")
-        self.assertIn("no log or io movement for 1500s", proof.reason)
+        self.assertIn("no log or io movement for 1530s", proof.reason)
         self.assertEqual(proof.silence_band_s, 150)
         self.assertIn("band 150s", proof.reason)
         # Negative control: io moved between the two frames, so the child is working.
@@ -1234,6 +1236,135 @@ class ContainerAbsenceTests(unittest.TestCase):
         self.assertNotEqual(proof.verdict, "dead")
 
 
+class WatchRaceRegressionTests(unittest.TestCase):
+    """The race that marked a healthy perf run dead from a stale log-channel frame."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        self.db = _StubDB()
+
+    def _incident_run(self, *, frame_age=205, ctr="absent", state="failed", tail="ended",
+                      finalizing_at="", log_age=211, frames=None):
+        receipt_dir = self.root / "receipts" / "item-1" / "run-1"
+        leg = receipt_dir / "legs" / "a1"
+        leg.mkdir(parents=True, exist_ok=True)
+        log = leg / "run.log"
+        log.write_text("boot message\n", encoding="utf-8")
+        os.utime(log, (NOW - log_age, NOW - log_age))
+        (leg / "receipt.json").write_text(
+            json.dumps({"run_id": "run-1-a1", "written_at": iso(NOW - 300)}),
+            encoding="utf-8",
+        )
+        if frames is None:
+            frames = [
+                {
+                    "t": iso(NOW - frame_age),
+                    "task": "abc123",
+                    "nodes": {
+                        "node-30": {"node": "up"},
+                        "node-35": {"node": "up"},
+                    },
+                    "ctr": ctr,
+                    "serve": "unprobed",
+                    "tail": tail,
+                    "state": state,
+                    "reason": "ended",
+                    "sources": [
+                        {"src": "launch", "age_s": 6, "at_t": iso(NOW - log_age)}
+                    ],
+                }
+            ]
+        (leg / "run.heartbeat.jsonl").write_text(
+            "\n".join(json.dumps(frame) for frame in frames) + "\n", encoding="utf-8"
+        )
+        run = _RunStub(str(receipt_dir / "run.log"))
+        run.finalizing_at = finalizing_at
+        return run
+
+    def _running_transport(self):
+        return _ContainerTransport({
+            "node-30": "sparkrun_abc123_node_0|running|Up 10 minutes\n",
+            "node-35": "sparkrun_abc123_node_1|running|Up 10 minutes\n",
+        })
+
+    def test_stale_terminal_heartbeat_does_not_override_a_running_container(self):
+        run = self._incident_run(frame_age=205)
+        proof = collect_run_evidence(
+            self.db, run, self.db.item, now=NOW, transport=self._running_transport()
+        )
+        # Current code returned dead here from the stale frame's ctr=absent.
+        self.assertEqual(proof.verdict, "quiet")
+        self.assertIn("container running on every rank", proof.reason)
+        self.assertIn("heartbeat stale", proof.reason)
+        container = next(rung for rung in proof.ladder if rung["rung"] == "container")
+        self.assertIn("2 running, 0 absent", container["detail"])
+        # The frame's source age_s=6 was at frame time; it is ~211 s old now.
+        self.assertGreaterEqual(proof.log_age_s, 205)
+        self.assertLessEqual(proof.log_age_s, 220)
+
+    def test_fresh_channel_failure_frame_cannot_kill_a_running_container(self):
+        run = self._incident_run(frame_age=30, state="failed", tail="ended")
+        proof = collect_run_evidence(
+            self.db, run, self.db.item, now=NOW, transport=self._running_transport()
+        )
+        self.assertEqual(proof.verdict, "quiet")
+        self.assertIn("container running on every rank", proof.reason)
+
+    def test_finalizing_grace_is_quiet_within_and_dead_past_grace(self):
+        run = self._incident_run(finalizing_at=iso(NOW - 60))
+        quiet = collect_run_evidence(self.db, run, self.db.item, now=NOW)
+        self.assertEqual(quiet.verdict, "quiet")
+        self.assertIn("finalizing", quiet.reason)
+        run.finalizing_at = iso(NOW - 601)
+        dead = collect_run_evidence(self.db, run, self.db.item, now=NOW)
+        self.assertEqual(dead.verdict, "dead")
+        self.assertIn("past grace", dead.reason)
+        # A configurable grace shifts the boundary.
+        run.finalizing_at = iso(NOW - 60)
+        tight = collect_run_evidence(
+            self.db, run, self.db.item, now=NOW, finalize_grace_s=30.0
+        )
+        self.assertEqual(tight.verdict, "dead")
+
+    def test_own_receipt_fallback_covers_the_finalizing_window(self):
+        self.db.receipts = [
+            types.SimpleNamespace(
+                id="rcpt-1",
+                stage_run_id="run-1",
+                created_at=iso(NOW - 30),
+                receipt_dir="",
+                boot_verdict="healthy",
+                sparkrun_task_id="",
+                hosts=(),
+                oom_verdict="unknown",
+            )
+        ]
+        run = self._incident_run(finalizing_at="")
+        quiet = collect_run_evidence(self.db, run, self.db.item, now=NOW)
+        self.assertEqual(quiet.verdict, "quiet")
+        self.assertIn("finalizing", quiet.reason)
+        self.db.receipts[0].created_at = iso(NOW - 601)
+        dead = collect_run_evidence(self.db, run, self.db.item, now=NOW)
+        self.assertEqual(dead.verdict, "dead")
+        self.assertIn("past grace", dead.reason)
+
+    def test_heartbeat_fresh_threshold_is_configurable(self):
+        run = self._incident_run(frame_age=250)
+        # Seen earlier so the heartbeat's ctr=absent can reach a death verdict.
+        proof_default = collect_run_evidence(
+            self.db, run, self.db.item, now=NOW,
+            prior_seen_at=iso(NOW - 500),
+        )
+        self.assertEqual(proof_default.verdict, "quiet")
+        proof_longer = collect_run_evidence(
+            self.db, run, self.db.item, now=NOW,
+            prior_seen_at=iso(NOW - 500), heartbeat_fresh_s=300.0,
+        )
+        self.assertEqual(proof_longer.verdict, "dead")
+
+
 class _CFG:
     def __init__(self, root: Path):
         self.app = types.SimpleNamespace(
@@ -1353,6 +1484,89 @@ class _DBTestCase(unittest.TestCase):
         )
         self._age_item(item.id)
         return item
+
+    def _install_dead_evidence(
+        self,
+        item,
+        run_row,
+        *,
+        task="abc123",
+        node="node-35",
+        stalled=False,
+    ):
+        """Give an open run real files so fresh evidence revalidation can read it."""
+        run_dir = self.root / "runs" / run_row.id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        log_path = run_dir / "run.log"
+        log_path.write_text("launch\n", encoding="utf-8")
+        now = time.time()
+        if stalled:
+            frames = [
+                {
+                    "t": iso(now - 240),
+                    "task": task,
+                    "nodes": {
+                        node: {"node": "up", "ctr": "up", "serve": "alive", "io": [10, 20]}
+                    },
+                    "ctr": "up",
+                    "serve": "alive",
+                    "tail": "attached",
+                    "state": "running",
+                    "sources": [{"src": "serve.log", "age_s": 1500}],
+                },
+                {
+                    "t": iso(now - 30),
+                    "task": task,
+                    "nodes": {
+                        node: {"node": "up", "ctr": "up", "serve": "alive", "io": [10, 20]}
+                    },
+                    "ctr": "up",
+                    "serve": "alive",
+                    "tail": "attached",
+                    "state": "running",
+                    "sources": [{"src": "serve.log", "age_s": 1500}],
+                },
+            ]
+            self._age_item(item.id, 3600)
+        else:
+            frames = [
+                {
+                    "t": iso(now - 5),
+                    "task": task,
+                    "nodes": {node: {"node": "up"}},
+                    "ctr": "absent",
+                    "serve": "unprobed",
+                    "tail": "attached",
+                    "state": "running",
+                    "sources": [{"src": "launch.log", "age_s": 5}],
+                }
+            ]
+        (run_dir / "run.heartbeat.jsonl").write_text(
+            "\n".join(json.dumps(frame) for frame in frames) + "\n", encoding="utf-8"
+        )
+        self.db.append_event(
+            "stage_run",
+            run_row.id,
+            "watch.container_scan",
+            actor="test",
+            payload={
+                "state": "absent" if not stalled else "found",
+                "absent_scans": 1 if not stalled else 0,
+                "seen": True,
+                "seen_at": iso(now - 60),
+                "task_id": task,
+                "nodes": [node],
+            },
+        )
+        raw = sqlite3.connect(str(self.db.db_path))
+        try:
+            raw.execute(
+                "UPDATE stage_runs SET log_path = ?, started_at = ? WHERE id = ?",
+                (str(log_path), iso(now - 3600), run_row.id),
+            )
+            raw.commit()
+        finally:
+            raw.close()
 
 
 class ContainerScanRecordTests(_DBTestCase):
@@ -1483,6 +1697,7 @@ class RepairTests(_DBTestCase):
         run_row = self.db.create_stage_run(
             item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
         )
+        self._install_dead_evidence(item, run_row)
         snap = self._snapshot()
         snap["open_runs"] = [run_row.to_dict()]
         quiet = self._finding(
@@ -1505,6 +1720,7 @@ class RepairTests(_DBTestCase):
         run_row = self.db.create_stage_run(
             item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
         )
+        self._install_dead_evidence(item, run_row)
         snap = self._snapshot()
         snap["open_runs"] = [run_row.to_dict()]
         snap["scheduler"] = {"paused": True, "reason": "deploy drain"}
@@ -1541,6 +1757,7 @@ class RepairTests(_DBTestCase):
         run_row = self.db.create_stage_run(
             item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
         )
+        self._install_dead_evidence(item, run_row, stalled=True)
         self.db.create_lease(
             lease_id="lease-stall", item_id=item.id, holder="perf:item-stall",
             purpose=LeasePurpose.BENCHMARK, node_ids=["node-31"],
@@ -1563,20 +1780,109 @@ class RepairTests(_DBTestCase):
         self.assertEqual(reopened, [])
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
         # An earlyoom verdict rides the row's detail so the cause is never "unknown".
+        early_item = self.db.create_item(
+            item_id="item-early", kind=ItemKind.MODEL, title="Earlyoom boot",
+            stage=Stage.PERFORMANCE_ASSESSMENT, status=ItemStatus.RUNNING,
+        )
+        early_run = self.db.create_stage_run(
+            item_id=early_item.id, stage=early_item.stage, attempt=1,
+            runner_kind="ssh_exec",
+        )
+        self._install_dead_evidence(early_item, early_run)
         early = self._finding(
             "dead_run",
-            {"run_id": self.db.create_stage_run(
-                item_id=item.id, stage=item.stage, attempt=2, runner_kind="ssh_exec"
-            ).id, "verdict": "dead", "oom_verdict": "earlyoom",
+            {"run_id": early_run.id, "verdict": "dead", "oom_verdict": "earlyoom",
              "reason": "earlyoom SIGTERM'd VLLM::EngineCor"},
             severity="critical",
         )
-        snap["open_runs"] = [r.to_dict() for r in self.db.list_stage_runs(item_id=item.id)]
         snap["runs"] = [r.to_dict() for r in self.db.list_stage_runs()]
         self.assertTrue(repairs.fail_dead_run(self.db, early, snap).applied)
         self.assertIn("oom_verdict=earlyoom", self.db.get_stage_run(
             early.evidence["run_id"]
         ).error_detail)
+
+    def test_fail_dead_run_refuses_a_run_that_finalized_during_the_pass(self):
+        item = self.db.create_item(
+            item_id="item-raced", kind=ItemKind.MODEL, title="Finished run",
+            stage=Stage.PERFORMANCE_ASSESSMENT, status=ItemStatus.RUNNING,
+        )
+        run_row = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        self._install_dead_evidence(item, run_row)
+        snap = self._snapshot()
+        snap["open_runs"] = [run_row.to_dict()]
+        finding = self._finding(
+            "dead_run",
+            {"run_id": run_row.id, "verdict": "dead", "reason": "stale snapshot"},
+            severity="critical",
+        )
+        # The runner finishes after the pass snapshot, before the repair acts.
+        self.db.finish_stage_run(
+            run_row.id,
+            status="succeeded",
+            output={"receipt_id": "rcpt-valid", "measured": True},
+            actor="operator",
+        )
+        self.db.transition_item(
+            item.id,
+            to_stage=Stage.INCLUSION_ASSESSMENT,
+            to_status=ItemStatus.QUEUED,
+            expected_version=item.version,
+            actor="operator",
+            reason="measured receipt verified",
+        )
+        before_events = len(
+            self.db.list_events(entity_type="stage_run", entity_id=run_row.id)
+        )
+        result = repairs.fail_dead_run(self.db, finding, snap)
+        self.assertFalse(result.applied)
+        self.assertIn("not open", result.refusal)
+        self.assertEqual(self.db.get_stage_run(run_row.id).status, "succeeded")
+        after = self.db.get_item(item.id)
+        self.assertEqual((after.stage, after.status), (
+            Stage.INCLUSION_ASSESSMENT, ItemStatus.QUEUED
+        ))
+        self.assertEqual(
+            len(self.db.list_events(entity_type="stage_run", entity_id=run_row.id)),
+            before_events,
+        )
+
+    def test_fail_dead_run_refuses_a_finalizing_run_and_rejects_after_grace(self):
+        item = self.db.create_item(
+            item_id="item-final", kind=ItemKind.MODEL, title="Finalizing run",
+            stage=Stage.PERFORMANCE_ASSESSMENT, status=ItemStatus.RUNNING,
+        )
+        run_row = self.db.create_stage_run(
+            item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        self._install_dead_evidence(item, run_row)
+        self.db.set_stage_run_finalizing(run_row.id, True, actor="perf")
+        snap = self._snapshot()
+        snap["open_runs"] = [run_row.to_dict()]
+        finding = self._finding(
+            "dead_run",
+            {"run_id": run_row.id, "verdict": "dead", "reason": "stale snapshot"},
+            severity="critical",
+        )
+        refused = repairs.fail_dead_run(self.db, finding, snap)
+        self.assertFalse(refused.applied)
+        self.assertIn("fresh evidence", refused.refusal)
+        self.assertEqual(self.db.get_stage_run(run_row.id).status, "running")
+        # Past the grace band a stuck finalizer is dead and repairable.
+        raw = sqlite3.connect(str(self.db.db_path))
+        try:
+            raw.execute(
+                "UPDATE stage_runs SET finalizing_at = ? WHERE id = ?",
+                (iso(time.time() - FINALIZE_GRACE_S - 60), run_row.id),
+            )
+            raw.commit()
+        finally:
+            raw.close()
+        self.assertTrue(repairs.fail_dead_run(self.db, finding, snap).applied)
+        failed = self.db.get_stage_run(run_row.id)
+        self.assertEqual(failed.status, "failed")
+        self.assertIn("past grace", failed.error_detail)
 
     def test_clear_orphan_lease_refuses_a_live_lease(self):
         item = self.db.create_item(
@@ -1655,6 +1961,9 @@ class _RunTeardownFixture(_DBTestCase):
         )
         run_row = self.db.create_stage_run(
             item_id=item.id, stage=item.stage, attempt=1, runner_kind="ssh_exec"
+        )
+        self._install_dead_evidence(
+            item, run_row, task=self.TASK_ID, node="node-35"
         )
         self.db.create_lease(
             lease_id="lease-dead", item_id=item.id, holder=f"perf:{item.id}",
