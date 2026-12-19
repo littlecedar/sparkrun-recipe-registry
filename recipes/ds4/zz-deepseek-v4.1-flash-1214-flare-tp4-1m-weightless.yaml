@@ -14,8 +14,6 @@ runtime: flare-glp
 executor: flare-glp-docker
 container: ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc
 distribution_config:
-  containers:
-    enabled: false
   models:
     entries:
       # Published TP=4 GLP core and steering vector; the top-level model is
@@ -80,7 +78,7 @@ defaults:
   no_advertise: true
   embedding_table_storage: disk
   embedding_table_cache_size: 1GiB
-  max_num_seqs: 32
+  max_num_seqs: 10
   served_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214
   steered_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless
   steered_alpha: 1.0

@@ -198,7 +198,7 @@ def glp_defaults(**extra):
         "no_advertise": True,
         "embedding_table_storage": "disk",
         "embedding_table_cache_size": "1GiB",
-        "max_num_seqs": 32,
+        "max_num_seqs": 10,
         "served_model_name": PRIMARY,
         "steered_model_name": STEERED,
         "steered_alpha": 1.0,
@@ -344,7 +344,7 @@ class GlpCommandTests(unittest.TestCase):
         self.assertEqual(flag_value(flare, "--host"), "127.0.0.1")
         self.assertEqual(flag_value(flare, "--port"), "18000")
         self.assertEqual(flag_value(flare, "--served-model-name"), PRIMARY)
-        self.assertEqual(flag_value(flare, "--max-concurrency"), "32")
+        self.assertEqual(flag_value(flare, "--max-concurrency"), "10")
         self.assertEqual(flag_value(flare, "--embedding-table-storage"), "disk")
         self.assertEqual(flag_value(flare, "--embedding-table-cache-size"), "1GiB")
         self.assertEqual(flag_value(flare, "--trust-store"), "/cache/runtime/flare/trust/trust.toml")
@@ -514,6 +514,7 @@ class RecipeMigrationTests(unittest.TestCase):
         self.assertNotIn("launch.sh", clean)
         for key in (
             "tensor_parallel: 4",
+            "max_num_seqs: 10",
             "offline: true",
             "prestaged: true",
             "roce_switch_only: true",
@@ -533,6 +534,7 @@ class RecipeMigrationTests(unittest.TestCase):
             [(PUBLISHED_CORE, PUBLISHED_CORE_REVISION), (GLP_REPO, GLP_REVISION)],
         )
         self.assertNotRegex(block, r"(?m)^  models:\n    enabled: false$")
+        self.assertNotIn("containers:", block)
         self.assertNotIn('name: "{model}"', block)
         self.assertNotIn(PRIMARY, block)
 
@@ -588,6 +590,8 @@ class SchedulerFitTests(unittest.TestCase):
             "  'gaps': list(estimate.memory_estimate_gaps),\n"
             "  'models_enabled': recipe.distribution_config.models.enabled,\n"
             "  'models': [[e.name, e.revision] for e in recipe.distribution_config.models.entries],\n"
+            "  'containers_enabled': recipe.distribution_config.containers.enabled,\n"
+            "  'containers_explicit': recipe.distribution_config.containers.explicit,\n"
             "}))\n"
         )
         result = subprocess.run(
@@ -601,6 +605,8 @@ class SchedulerFitTests(unittest.TestCase):
         self.assertEqual(data["max_model_len"], 1048576)
         self.assertNotIn("KV cache not sized (no max_model_len)", data["gaps"])
         self.assertTrue(data["models_enabled"])
+        self.assertTrue(data["containers_enabled"])
+        self.assertFalse(data["containers_explicit"])
         self.assertEqual(
             data["models"],
             [[PUBLISHED_CORE, PUBLISHED_CORE_REVISION], [GLP_REPO, GLP_REVISION]],
