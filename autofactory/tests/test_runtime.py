@@ -140,6 +140,49 @@ class RuntimeTests(unittest.TestCase):
         info = make_head_asset_checker(self.cfg, FakeSSHTransport(self.cfg.fleet))(item)
         self.assertTrue(info.needs_container_build)
         self.assertEqual(info.details["container_build"], block)
+
+    def test_handle_asset_wires_hf_metadata_size_resolver(self) -> None:
+        from autofactory.pipeline.asset import ensure_asset_for_consumer
+
+        self.rt.scheduler.resume(actor="operator", reason="test")
+        consumer = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Support size consumer",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+        )
+        asset = ensure_asset_for_consumer(
+            self.db,
+            consumer,
+            kind="download",
+            model_repo="Org/Model",
+            model_revision="c" * 40,
+            actor="test",
+        ).asset
+        asset = self.db.transition_item(
+            asset.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        captured: dict = {}
+
+        def fake_run(_db, item, **kwargs):
+            captured["item"] = item
+            captured.update(kwargs)
+            return SimpleNamespace(ok=True, exec_status="asset_done")
+
+        with mock.patch(
+            "autofactory.pipeline.asset.run_asset_stage", side_effect=fake_run
+        ):
+            with mock.patch(
+                "autofactory.pipeline.fit.default_hf_inspector",
+                return_value=SimpleNamespace(
+                    total_size_bytes=321, used_storage_bytes=None
+                ),
+            ) as inspector:
+                self.rt.handle_asset(asset)
+                size = captured["size_resolver"]("Org/Model:tier", "c" * 40)
+        self.assertEqual(size, 321)
+        inspector.assert_called_once_with("Org/Model", "c" * 40)
+
     def test_scheduled_discovery_is_the_single_driver(self) -> None:
         # The interval hook only re-materialises inherited budgets; the legacy
         # discovery sweep must not run a second time from it.

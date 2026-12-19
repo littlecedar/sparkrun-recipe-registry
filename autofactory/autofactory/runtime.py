@@ -2480,7 +2480,8 @@ class FactoryRuntime:
 
     def handle_asset(self, item: Item) -> Any:
         self._admit_stage_dispatch(item)
-        from autofactory.pipeline.asset import run_asset_stage
+        from autofactory.pipeline.asset import resolve_download_size, run_asset_stage
+        from autofactory.pipeline.fit import default_hf_inspector
 
         return run_asset_stage(
             self.db,
@@ -2494,6 +2495,9 @@ class FactoryRuntime:
                 self.transport,
                 db=self.db,
                 lease_manager=self.lease_manager,
+            ),
+            size_resolver=lambda repo, revision: resolve_download_size(
+                repo, revision, default_hf_inspector
             ),
             max_retries=self.cfg.app.scheduler.max_retries,
         )

@@ -12,7 +12,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from autofactory import daily, gates
+from autofactory import daily, gates, storage
 from autofactory.api import FactoryAPI
 from autofactory.autonomy import AutonomyStore, GatePolicySnapshot
 from autofactory.db import FactoryDB, SCHEMA_VERSION
@@ -27,16 +27,19 @@ from autofactory.models import (
     Stage,
     Track,
 )
+import autofactory.pipeline.support as support_mod
 from autofactory.pipeline.asset import (
     MissingAssetIdentity,
     build_key,
     download_key,
     ensure_asset_for_consumer,
     missing_asset_from_preflight,
+    resolve_download_size,
     run_asset_stage,
 )
 from autofactory.pipeline.preprod import AssetCheckResult
 from autofactory.runtime import make_head_asset_acquirer
+from autofactory.ssh import SSHResult
 from autofactory.scheduler import (
     FactoryScheduler,
     active_run_counts,
@@ -126,6 +129,44 @@ class AssetKeyAndPreflightTests(unittest.TestCase):
             )
         )
         self.assertFalse(missing_asset_from_preflight(result("healthy", "ok", [])))
+
+    def test_resolve_download_size_uses_hf_metadata_and_fails_closed(self) -> None:
+        seen: list[tuple[str, str]] = []
+
+        def inspector(model_repo: str, revision: str):
+            seen.append((model_repo, revision))
+            return SimpleNamespace(total_size_bytes=1234, used_storage_bytes=9999)
+
+        self.assertEqual(
+            resolve_download_size("Org/Model:mxfp4", REVISION, inspector), 1234
+        )
+        self.assertEqual(seen, [("Org/Model", REVISION)])
+        self.assertEqual(
+            resolve_download_size(
+                "Org/Model",
+                REVISION,
+                lambda _repo, _rev: SimpleNamespace(
+                    total_size_bytes=True, used_storage_bytes=5678
+                ),
+            ),
+            5678,
+        )
+
+        def boom(_repo: str, _rev: str):
+            raise RuntimeError("HF metadata unavailable")
+
+        self.assertIsNone(resolve_download_size("Org/Model", REVISION, boom))
+        self.assertIsNone(
+            resolve_download_size(
+                "Org/Model",
+                REVISION,
+                lambda _repo, _rev: SimpleNamespace(
+                    total_size_bytes=0, used_storage_bytes=None
+                ),
+            )
+        )
+        self.assertIsNone(resolve_download_size("Org/Model", REVISION, None))
+        self.assertIsNone(resolve_download_size("", REVISION, inspector))
 
 
 class AssetSchemaAndDbTests(unittest.TestCase):
@@ -852,6 +893,201 @@ class AssetStageTests(unittest.TestCase):
             self.assertEqual(seen["source_dir"], support_workspace)
             self.assertEqual(seen["workspace_path"], support_workspace)
             self.assertTrue(support_workspace.is_dir())
+
+
+class AssetDownloadSizeTests(unittest.TestCase):
+    """Size comes from HF metadata when a support card has no fit checkpoint."""
+
+    class _PoolTransport:
+        def __init__(self) -> None:
+            self.fleet_config = make_test_fleet_config()
+
+        def run_head(self, command: str, *, timeout: float = 60.0, stdin_text=None):
+            if "df -B1 --output=used" in command:
+                return SSHResult("head", command, 0, "1000\n", "")
+            return SSHResult("head", command, 0, "", "")
+
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.addCleanup(self._td.cleanup)
+        self.addCleanup(self.db.close)
+        (self.root / "storage-budget.json").write_text(
+            json.dumps(
+                {
+                    "cap_bytes": 10_000_000,
+                    "buffer_bytes": 1000,
+                    "mount": str(self.root),
+                    "probe_host": "node-30",
+                    "node_target_path": "/srv/beegfs/storage",
+                    "node_floor_free_bytes": 1000,
+                    "sentinel": ".local/share/autofactory/storage-blocked.json",
+                    "preauthorized": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.cfg = SimpleNamespace(
+            app=SimpleNamespace(paths=SimpleNamespace(repo_dir=self.root)),
+            fleet=make_test_fleet_config(),
+        )
+        store = AutonomyStore(self.root / "gate-autonomy.json")
+        self.db.gate_creation_policy = lambda: GatePolicySnapshot(
+            store.resolve(), store.resolve_classes(), None
+        )
+        self.db.append_storage_entry(
+            kind="free",
+            bytes=1_000_000,
+            models=1,
+            subject="scratch-seed",
+            receipt="scratch-seed",
+            actor="test",
+        )
+
+    def _support_asset(self):
+        recipe = self.root / "arm.yaml"
+        recipe.write_text(
+            f"model: Org/Model\nmodel_revision: {REVISION}\n", encoding="utf-8"
+        )
+        support = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Support verifying card",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+        )
+        support = self.db.transition_item(
+            support.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        outcome = support_mod._waiting_asset_outcome(
+            self.db,
+            self.cfg,
+            support,
+            recipe_file=recipe,
+            asset_probe=lambda _repo, _rev: SimpleNamespace(ok=False, status="missing"),
+            actor="support",
+        )
+        assert outcome is not None
+        asset = self.db.get_item(outcome.asset_item_id)
+        assert asset is not None
+        return support, asset
+
+    def _admit(self):
+        transport = self._PoolTransport()
+
+        def admit(item, info):
+            return storage.admit_item(
+                self.db, item, info, cfg=self.cfg, transport=transport
+            )
+
+        return admit
+
+    def test_support_card_with_empty_fit_resolves_size_and_admits(self) -> None:
+        support, asset = self._support_asset()
+        self.assertEqual(asset.fit, {})
+        self.assertNotIn("total_size_bytes", asset.spec["asset"])
+        asset = self.db.transition_item(
+            asset.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        acquired: list[tuple[str, str]] = []
+        result = run_asset_stage(
+            self.db,
+            asset,
+            asset_checker=_checker([_missing(), _ok()]),
+            storage_admitter=self._admit(),
+            asset_acquirer=lambda item, info: acquired.append(
+                (item.id, str((info.details or {}).get("model_repo") or ""))
+            ),
+            size_resolver=lambda repo, rev: (
+                424_242 if (repo, rev) == ("Org/Model", REVISION) else None
+            ),
+            actor="test",
+        )
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.exec_status, "asset_done")
+        done = self.db.get_item(asset.id)
+        self.assertEqual((done.stage, done.status), (Stage.DONE, ItemStatus.DONE))
+        self.assertEqual(done.spec["asset"]["total_size_bytes"], 424_242)
+        self.assertEqual(acquired, [(asset.id, "Org/Model")])
+        admitted = self.db.get_storage_entry(
+            kind="admit", subject="Org/Model", receipt=asset.id
+        )
+        assert admitted is not None
+        self.assertEqual(admitted.bytes, 424_242)
+        self.assertEqual(admitted.models, 1)
+        self.assertEqual(self.db.get_item(support.id).status, ItemStatus.QUEUED)
+
+    def test_support_card_unknown_size_fails_closed_at_storage(self) -> None:
+        _support, asset = self._support_asset()
+        asset = self.db.transition_item(
+            asset.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        acquired: list[str] = []
+        result = run_asset_stage(
+            self.db,
+            asset,
+            asset_checker=_checker([_missing()]),
+            storage_admitter=self._admit(),
+            asset_acquirer=lambda item, _info: acquired.append(item.id),
+            size_resolver=lambda _repo, _rev: None,
+            actor="test",
+        )
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.exec_status, "asset_failed")
+        self.assertIn("storage-refused: size-unknown", result.error)
+        blocked = self.db.get_item(asset.id)
+        self.assertEqual(blocked.status, ItemStatus.BLOCKED)
+        self.assertNotIn("total_size_bytes", blocked.spec["asset"])
+        self.assertEqual(acquired, [])
+        self.assertIsNone(
+            self.db.get_storage_entry(
+                kind="admit", subject="Org/Model", receipt=asset.id
+            )
+        )
+
+    def test_preprod_fit_size_is_used_without_the_resolver(self) -> None:
+        consumer = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Preprod consumer",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            stage=Stage.PRE_PRODUCTION,
+            fit={"hf_checkpoint": {"total_size_bytes": 7_777}},
+        )
+        asset = ensure_asset_for_consumer(
+            self.db,
+            consumer,
+            kind="download",
+            model_repo="Org/Model",
+            model_revision=REVISION,
+            actor="test",
+        ).asset
+        self.assertEqual(asset.spec["asset"]["total_size_bytes"], 7_777)
+        asset = self.db.transition_item(
+            asset.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        admitted: list[int | None] = []
+        acquired: list[str] = []
+
+        def forbidden_resolver(_repo: str, _rev: str) -> int | None:
+            raise AssertionError("preprod fit size must not call the HF resolver")
+
+        result = run_asset_stage(
+            self.db,
+            asset,
+            asset_checker=_checker([_missing(), _ok()]),
+            storage_admitter=lambda item, _info: admitted.append(
+                item.spec["asset"].get("total_size_bytes")
+            ),
+            asset_acquirer=lambda item, _info: acquired.append(item.id),
+            size_resolver=forbidden_resolver,
+            actor="test",
+        )
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.exec_status, "asset_done")
+        self.assertEqual(admitted, [7_777])
+        self.assertEqual(acquired, [asset.id])
 
 
 class AssetSchedulerAndReportingTests(unittest.TestCase):
