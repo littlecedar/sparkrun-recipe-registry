@@ -177,6 +177,12 @@ class BuildSpec:
                 + ". Name package, dockerfile, tag and recipe_path."
             )
         if not _PACKAGE_RE.match(raw_package):
+            # A full image ref (e.g. one stored by an older fit payload) is not a
+            # package name; the factory prepends ghcr.io/<org>/, so normalize it.
+            parsed = parse_image_ref(raw_package)
+            if parsed is not None:
+                raw_package = parsed.package
+        if not _PACKAGE_RE.match(raw_package):
             raise ContainerBuildError(f"invalid container package name: {raw_package!r}")
         if not _DOCKERFILE_RE.match(dockerfile) or ".." in dockerfile.split("/"):
             raise ContainerBuildError(f"invalid dockerfile path: {dockerfile!r}")

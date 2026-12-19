@@ -20,6 +20,7 @@ import time
 from typing import Any, Callable
 
 from .config import OMP_STAGE_DEFAULTS
+from .containerbuild import _PACKAGE_RE as CONTAINER_PACKAGE_RE, parse_image_ref
 from .models import VALID_NODE_COSTS
 
 
@@ -35,11 +36,13 @@ FINISH_PROMPT = (
 )
 
 # A stage child inherits the operator's own omp config, including its bash
-# interceptor, which refuses the read/grep calls the stage prompts teach.  The
-# overlay disables exactly that one setting for the child and leaves everything
-# else inherited; stage payloads are validated either way.
+# interceptor, which refuses the read/grep calls the stage prompts teach, and
+# its advisor runtime, whose second model spends the stage's --max-cost on
+# headless one-shot turns.  The overlay disables exactly those two settings for
+# the child and leaves everything else inherited; stage payloads are validated
+# either way.
 STAGE_CONFIG_NAME = "stage-config.yml"
-STAGE_CONFIG_TEXT = "bashInterceptor:\n  enabled: false\n"
+STAGE_CONFIG_TEXT = "bashInterceptor:\n  enabled: false\nadvisor:\n  enabled: false\n"
 
 
 def stage_config_overlay(session_dir: Path) -> Path:
@@ -494,6 +497,18 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
                     raise OmpSchemaError(
                         f"fit container_build requires non-empty {key!r}"
                     )
+            package = block["package"].strip()
+            if not CONTAINER_PACKAGE_RE.match(package):
+                # Accept a parseable image ref only because stored fits may carry one;
+                # BuildSpec normalizes it to the bare package name, which must itself
+                # satisfy the bare-package rule.
+                parsed = parse_image_ref(package)
+                if parsed is None or not CONTAINER_PACKAGE_RE.match(parsed.package):
+                    raise OmpSchemaError(
+                        "fit container_build 'package' must be the bare package name "
+                        "(e.g. 'littlecedar-llamacpp'), not a registry/org ref; the "
+                        f"factory prepends ghcr.io/<org>/: {block['package']!r}"
+                    )
             if "context" in block and (
                 not isinstance(block["context"], str) or not block["context"].strip()
             ):
@@ -674,8 +689,12 @@ def _support_members(payload: dict[str, Any]) -> list[dict[str, Any]]:
     raw = payload.get("members")
     if raw is None:
         return []
-    if not isinstance(raw, list) or not raw:
-        raise OmpSchemaError("authoring payload 'members' must be a non-empty list")
+    if not isinstance(raw, list):
+        raise OmpSchemaError("authoring payload 'members' must be a list")
+    if not raw:
+        # The output template shows ``members``; a non-batch turn that echoes it
+        # as an empty list names no batch member, exactly like omitting it.
+        return []
     if len(raw) > 8:
         raise OmpSchemaError("authoring payload 'members' exceeds 8 entries")
     members: list[dict[str, Any]] = []
@@ -736,10 +755,10 @@ _SUPPORT_VERIFY_KEYS = frozenset(
     {"verdict", "checks", "next_stage", "reason", "gate_outcome", "escalation"}
 )
 _SUPPORT_ESCALATION_KINDS = frozenset(
-    {"licence", "spend", "external_access", "deploy"}
+    {"licence", "license", "spend", "external_access", "deploy"}
 )
 _SUPPORT_OWNER_BOUNDARIES = frozenset(
-    {"licence", "spend", "external_access"}
+    {"licence", "license", "spend", "external_access"}
 )
 _SUPPORT_AFTER_BACKLOG = frozenset({"researching", "authoring", "verifying"})
 _SUPPORT_AFTER_RESEARCH = frozenset({"authoring", "verifying", "backlog"})

@@ -744,6 +744,81 @@ class RetiredSupportGateReconcileTests(unittest.TestCase):
         ]
         self.assertEqual(events[-1].payload["action"], "retired")
 
+    def test_applied_resolver_case_clears_a_covered_technical_gate(self) -> None:
+        for state, outcome in (
+            ("applied", "applied"),
+            ("verifying", "merged"),
+            ("applied", "merged_pending_deploy"),
+        ):
+            with self.subTest(state=state, outcome=outcome):
+                self.parent = self.db.create_item(
+                    kind=ItemKind.MODEL,
+                    title=f"Parent {state} {outcome}",
+                    stage=Stage.FIT_ASSESSMENT,
+                    status=ItemStatus.QUEUED,
+                )
+                support = self._support()
+                gate = self._technical_gate(
+                    support, f"gate-covered-{state}-{outcome}"
+                )
+                self.db.transition_item(
+                    self.parent.id,
+                    to_status=ItemStatus.BLOCKED,
+                    actor="test",
+                    reason="waiting on technical gate",
+                )
+                self.db.update_item(
+                    support.id,
+                    expected_version=support.version,
+                    spec={
+                        "resolver_case": {
+                            "state": state,
+                            "outcome": outcome,
+                            "affected": [self.parent.id],
+                        }
+                    },
+                    actor="test",
+                )
+                self._retire(support)
+                current = self.db.get_gate(gate.id)
+                self.assertEqual(current.status, GateStatus.REJECTED)
+                self.assertTrue(current.details.get("voided"))
+                self.assertIn(
+                    "resolver changeset covering this gate",
+                    current.details["void_reason"],
+                )
+                self.assertFalse(current.details.get("technical_redelegated_once"))
+                requeued = self.db.transition_item(
+                    self.parent.id,
+                    to_status=ItemStatus.QUEUED,
+                    actor="test",
+                    reason="gate cleared",
+                )
+                self.assertEqual(requeued.status, ItemStatus.QUEUED)
+
+    def test_applied_resolver_case_does_not_cover_an_unaffected_gate(self) -> None:
+        support = self._support()
+        gate = self._technical_gate(support, "gate-uncovered")
+        self.db.update_item(
+            support.id,
+            expected_version=support.version,
+            spec={
+                "resolver_case": {
+                    "state": "applied",
+                    "outcome": "applied",
+                    "affected": ["item-not-this-host"],
+                }
+            },
+            actor="test",
+        )
+        self._retire(support)
+        current = self.db.get_gate(gate.id)
+        self.assertIs(current.status, GateStatus.DEFERRED)
+        new_holder = gates.support_item_id(current)
+        self.assertTrue(new_holder)
+        self.assertNotEqual(new_holder, support.id)
+        self.assertTrue(current.details.get("technical_redelegated_once"))
+
     def test_legacy_empty_holder_technical_wait_re_delegates_once(self) -> None:
         retired_support = self._support()
         self._retire(retired_support)
@@ -1451,6 +1526,48 @@ class TechnicalSelfRepairTests(unittest.TestCase):
         self.assertIs(refreshed.status, ItemStatus.QUEUED)
         self.assertEqual(refreshed.spec["support"]["self_repairs"], 4)
 
+    def test_self_repair_leaves_a_delegated_live_support_turn_running(self) -> None:
+        item = self._item()
+        child = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Delegated resolver case",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.RUNNING,
+            spec={"resolver_case": {"state": "new", "iterations": []}},
+        )
+        run = self.db.create_stage_run(
+            run_id=f"{child.id}-i1",
+            item_id=child.id,
+            stage=Stage.BACKLOG,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "performance_assessment failed [class: triage_turn_timeout]",
+            details={
+                "support_class": "technical",
+                "origin": "triage_error",
+                "agent_handling": {
+                    "state": "waiting",
+                    "support_item_id": child.id,
+                },
+            },
+            actor="test",
+            pause_item=False,
+            initial_status=GateStatus.DEFERRED,
+        )
+        gates.self_repair_item(
+            self.db, item, "triage_turn_timeout", actor="watch"
+        )
+        refreshed = self.db.get_item(child.id)
+        self.assertIs(refreshed.status, ItemStatus.RUNNING)
+        self.assertEqual(refreshed.version, child.version)
+        self.assertEqual(self.db.get_stage_run(run.id).finished_at, "")
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.DEFERRED)
+
     def test_declared_budget_exhaustion_retires_with_verdict_not_owner_card(self) -> None:
         item = self._item(track=Track.SUPPORT, stage=Stage.VERIFYING)
         spec = dict(item.spec)
@@ -1524,6 +1641,47 @@ class TechnicalSelfRepairTests(unittest.TestCase):
         self.assertIs(parked.status, ItemStatus.PARKED)
         gates.selfresolve_technical_gates(self.db, dry_run=False, actor="test")
         self.assertIs(self.db.get_item(item.id).status, ItemStatus.PARKED)
+
+    def test_legacy_unknown_class_park_returns_to_queue(self) -> None:
+        item = self._item(
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.PARKED,
+        )
+        spec = dict(item.spec)
+        spec["support"] = {
+            "park_reason": gates.LEGACY_UNKNOWN_CLASS_PARK_REASON,
+            "self_repairs": 1,
+        }
+        self.db.update_item(item.id, expected_version=item.version, spec=spec, actor="test")
+        repaired = self.db.repair_legacy_parked_items(actor="test")
+        self.assertEqual([row["item_id"] for row in repaired], [item.id])
+        refreshed = self.db.get_item(item.id)
+        self.assertIs(refreshed.status, ItemStatus.QUEUED)
+        self.assertIs(refreshed.stage, Stage.PRE_PRODUCTION)
+        self.assertNotIn("park_reason", refreshed.spec["support"])
+        self.assertEqual(self.db.repair_legacy_parked_items(actor="test"), [])
+
+    def test_legacy_park_repair_leaves_operator_hold_and_gated_rows_parked(self) -> None:
+        held = self._item(status=ItemStatus.PARKED)
+        spec = dict(held.spec)
+        spec["support"] = {"park_reason": "operator hold"}
+        self.db.update_item(held.id, expected_version=held.version, spec=spec, actor="test")
+        gated = self._item(status=ItemStatus.PARKED)
+        spec = dict(gated.spec)
+        spec["support"] = {"park_reason": gates.LEGACY_UNKNOWN_CLASS_PARK_REASON}
+        self.db.update_item(gated.id, expected_version=gated.version, spec=spec, actor="test")
+        self.db.open_gate(
+            gated.id,
+            GateType.FAILURE_TRIAGE,
+            "still waiting",
+            details={"support_class": "technical", "question": "what next?"},
+            actor="test",
+            pause_item=False,
+        )
+        repaired = self.db.repair_legacy_parked_items(actor="test")
+        self.assertEqual(repaired, [])
+        self.assertIs(self.db.get_item(held.id).status, ItemStatus.PARKED)
+        self.assertIs(self.db.get_item(gated.id).status, ItemStatus.PARKED)
 
     def test_technical_action_still_works_for_legacy_pending_rows(self) -> None:
         item = self._item(status=ItemStatus.AWAITING_APPROVAL)

@@ -1,0 +1,64 @@
+recipe_version: "2"
+# Separate llama.cpp sibling for the GGUF-only MiniCPM5-15B-A2.5B artefact.
+# NOT YET BOOTED: requires the littlecedar-llamacpp image built at LLAMA_REF
+# e18d1b21505423004e48b85403e3c699407e97c1, the llama.cpp commit that merged
+# MiniCPM5 MoE support (#32644). The shipped b80ec40 digest predates it.
+model: Ninnix96/MiniCPM5-15B-A2.5B-GGUF:Q4K-MXFP4-Q8
+model_revision: 629f6321c8b7a2bc6a01b1288233809232ebe3c1
+runtime: llama-cpp
+max_nodes: 1
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-e18d1b2-20261216
+description: >-
+  Ninnix96/MiniCPM5-15B-A2.5B-GGUF — mixed Q4_K/MXFP4/Q8_0 GGUF quant
+  (MiniCPM5-15B-A2.5B-Q4K-MXFP4-Q8.gguf, 8.41 GiB, 4.82 bpw) of the
+  15B-parameter MoE with 2.5B active, quantized with llama.cpp v1.2.0 from
+  bartowski's BF16. Routed experts use Q4_K gate/up and MXFP4 down; the rest
+  is Q8_0/F32. Served through llama.cpp on one DGX Spark; the card reports
+  KL 0.03343, 91.52% top-token match and PPL 9.6649 vs BF16 9.4668. This is
+  a separate sibling arm: the shipped BF16 vLLM arm remains
+  openbmb/MiniCPM5-15B-A2.5B. The image must carry minicpm5_moe (llama.cpp
+  e18d1b2 or newer); the existing littlecedar-llamacpp digest b80ec40 cannot
+  load this architecture.
+metadata:
+  model_url: https://huggingface.co/Ninnix96/MiniCPM5-15B-A2.5B-GGUF
+  base_model: https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "15B"
+  model_dtype: int4
+  kv_dtype: fp16
+  model_type: minicpm5_moe
+  tags: explore, moe, gguf, long-context, tools, apache-2.0
+executor_config:
+  # ENTRYPOINT ["/usr/local/bin/llama-server"]: clear it, or sparkrun's appended
+  # `bash -c <cmd>` is parsed by llama-server as its own flags.
+  entrypoint: ""
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: Ninnix96/MiniCPM5-15B-A2.5B-GGUF
+  ctx_size: 524288
+  parallel: 10
+  n_gpu_layers: 999
+  flash_attn: auto
+  temperature: 1.0
+  top_p: 0.95
+  top_k: 20
+command: >
+  llama-server -hf {model}
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  --parallel {parallel}
+  --kv-unified
+  --n-gpu-layers {n_gpu_layers}
+  --temp {temperature}
+  --top-p {top_p}
+  --top-k {top_k}
+  --flash-attn {flash_attn}
+  --jinja
+  --no-webui
+  --load-mode none
+  --cont-batching
+  --metrics

@@ -22,6 +22,7 @@ from autofactory.models import (
     ConflictError,
     GateStatus,
     InvalidTransitionError,
+    ItemKind,
     ItemStatus,
     Stage,
 )
@@ -119,6 +120,11 @@ def requeue_item(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairR
     current = db.get_item(item_id)
     if current is None:
         return _refuse("requeue_item", f"item {item_id} is not in the store")
+    if current.kind is ItemKind.MERGE_PR:
+        return _refuse(
+            "requeue_item",
+            f"item {item_id} is a merge job; its own retry path owns it",
+        )
     try:
         db.transition_item(
             item_id,

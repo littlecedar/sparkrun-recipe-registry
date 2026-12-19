@@ -68,9 +68,10 @@ class ModsResolveAdjacent(unittest.TestCase):
             referenced.update(e.rsplit("/", 1)[-1]
                               for e in mod_entries(path.read_text(encoding="utf-8")))
         # qwen-image-sigmas is the prior 4-step server, kept with the arm it was
-        # written for though no recipe lists it (README §Mods).
+        # written for though no recipe lists it (README §Mods). pyannote-diarize-server
+        # stays beside its archived recipe at attic/media/ for a one-step restore.
         self.assertEqual({p.name for p in (MEDIA / "mods").iterdir()},
-                         referenced | {"qwen-image-sigmas"})
+                         referenced | {"qwen-image-sigmas", "pyannote-diarize-server"})
 
     def test_scoped_reference_is_caught(self):
         raw = (MEDIA / "qwen-image-2.1-turbo-7b-bf16-diffusers-script.yaml").read_text(

@@ -241,6 +241,43 @@ class WorkspaceTests(unittest.TestCase):
                 "main is untouched by the in-place repair",
             )
 
+    def test_resume_branch_publishes_rebased_clean_head(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, src = _init_bare_and_source(root)
+            other = root / "other"
+            _git(root, "clone", str(bare), str(other))
+            _git(other, "checkout", "-b", "autofactory/item-sync")
+            (other / "fix.txt").write_text("fix\n", encoding="utf-8")
+            _git(other, "add", "fix.txt")
+            _git(other, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "fix")
+            _git(other, "push", "origin", "autofactory/item-sync")
+            old_tip = _git(bare, "rev-parse", "refs/heads/autofactory/item-sync")
+
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-merge-fix-pr-sync",
+                run_id="r-sync",
+                branch_name="autofactory/item-sync",
+                resume_branch=True,
+            )
+            ws.clone()
+            # The agent already committed the fix; main moves before publish.
+            _git(other, "checkout", "main")
+            new_main = self._move_main(root, bare, "main.txt", "main\n")
+
+            sha = ws.commit_and_push(
+                paths=["fix.txt"], message="republish the synced branch", push=True
+            )
+            self.assertNotEqual(sha, old_tip)
+            self.assertEqual(
+                _git(bare, "rev-parse", "refs/heads/autofactory/item-sync"), sha
+            )
+            self.assertEqual(
+                _git(ws.path, "rev-list", "--count", f"{new_main}..HEAD"), "1"
+            )
+
     def test_push_refreshes_stale_lease_for_existing_branch(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -647,7 +684,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_commit_allows_an_artifact_already_on_main(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            _, src = _init_bare_and_source(root)
+            bare, src = _init_bare_and_source(root)
             rel = "recipes/rag/already-here.yaml"
             (src / "recipes" / "rag").mkdir(parents=True)
             (src / rel).write_text("model: org/embed\n", encoding="utf-8")
@@ -663,8 +700,9 @@ class WorkspaceTests(unittest.TestCase):
             )
             ws.clone()
             head = _git(ws.path, "rev-parse", "HEAD")
-            sha = ws.commit_and_push(paths=[rel], message="Author embed arm", push=False)
+            sha = ws.commit_and_push(paths=[rel], message="Author embed arm", push=True)
             self.assertEqual(sha, head)
+            self.assertEqual(_git(bare, "branch", "--list", ws.branch_name), "")
 
             # Negative control: a modified artifact outside the paths still fails.
             (ws.path / rel).write_text("model: org/embed-changed\n", encoding="utf-8")

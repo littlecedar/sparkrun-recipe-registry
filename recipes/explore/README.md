@@ -72,6 +72,7 @@ lane.
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
 - [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](#nemotron-35-super-vl-120b-a12b-nvfp4-vllm)
 - [minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm](#minicpm5-15b-a25b-nvfp4-longctx-tools-vllm)
+- [Lumine2 — retired 2026-12-17](#lumine2--retired-2026-12-17)
 - [Attic index](#attic-index)
 
 ## Easy-traffic selection (2026-10-22)
@@ -151,7 +152,6 @@ one is set.
 | `zz-spark-x2.6-4b-int8-sglang` | — (never served) | — (never served) | — | — | 5.47 GB resident (4.47 GB checkpoint) · loaded in 28.08 s, died 57 s in | `~/benchmarks/spark-x26-20261022/` (`boot-int8.log`, `serve-int8.log`) | **measured-rejected at the kernel level — `int8_scaled_mm` unimplemented for sm_121**; [retired to `attic/explore/`](../../attic/explore/zz-spark-x2.6-4b-int8-sglang.yaml) 2026-11-20 |
 | `zz-ripple-65b-preview-nvfp4-tp1-vllm` | **4.0** | 4.0 / 7.7 / 17.2 / 25.3 (still rising at c10) | — (KV grant not captured on the 2026-11-20 boot; `max_model_len` 524288 configured) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB weights (~53.3 GiB) · util 0.90 · TTR 375 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the TP=1 reference: 4.0 t/s decode at c1, 25.3 at c10** |
 | `zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm` | **9.9** | 9.9 / 16.5 / 24.2 / 34.5 (still rising at c10) | — (KV grant not captured; same 524288 window, draft capped 131072) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB + 8.07 GB draft · util 0.90 · TTR 520 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the drafter roughly doubles c1 decode and adds ~36 % at c10 against the plain TP=1 cell** |
-| `zz-ripple-65b-preview-bf16-tp2-vllm` | **3.6** | 3.6 / 6.9 / 15.0 / 14.0 (dips at c10) | — (KV grant not captured; `max_model_len` 1048576; the 2026-11-08 boot measured 1,281,286 tok at 1,048,576) | **15/15** house4096 · — · — · — · — · — | TP=2 · 2 nodes · 129.57 GB (120.67 GiB) · util 0.85 · TTR 354 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-bf16-tp2-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **quality control — unquantized, 2 nodes, slowest c10; not a selection candidate** |
 
 **Memory column read-out:** for vLLM arms it is the shipped `gpu_memory_utilization` cap plus the
 engine's own KV grant (a util is a cap, not a peak); for the llama.cpp arms it is the resident pack
@@ -1156,52 +1156,48 @@ claim-by-claim probe in
   (`kimi-k3.1-pro`), so the license claim is defective. Quality claims (94.8 % retention, the
   benchmark table) have no harness, fixtures or receipt in the repo.
 
-**Two argument-error attempts, then three healthy boots that could not be measured.** Both early
-launches failed in the 2026-11-08 `campaign-queue` window, and the retained attempt's log names the
-cause: `serve.py: error: unrecognized arguments: --served-model-name
+**Flag defect, then serving repair (2026-11-08 → 2026-12-18).** Both early launches failed in the
+2026-11-08 `campaign-queue` window, and the retained attempt's log names the cause:
+`serve.py: error: unrecognized arguments: --served-model-name
 shashanth-27xA9/Kimi-K3.1-Pro-SuperExpert-12GB`. sparkrun's vllm runtime appends that flag to any
 vllm command it renders, and the launcher's argparse did not accept it. `serve.py` now parses it and
-reports it from `/v1/models` (then `SERVED_MODEL_NAME`, then the default). The fix is **retested**:
-receipts `…prev-074303`, `…prev-075452` and the live directory each reached watchdog
-`verdict=healthy` with `/v1/models` 200 (TTR 117.0 / 118.4 / 118.4 s) — and each was then torn down
-**without a measurement**, for the structural reason below.
+reports it from `/v1/models` (then `SERVED_MODEL_NAME`, then the default). Receipts
+`…prev-074303`, `…prev-075452` and the live directory each reached watchdog `verdict=healthy` with
+`/v1/models` 200 (TTR 117.0 / 118.4 / 118.4 s), but those boots could not be scored: the launcher
+refused `/v1/chat/completions` with 400 and its LOAD REPORT showed the packed scales unbound.
 
-**Acceptance contract: this arm cannot carry a marker, by construction.** Recorded 2026-11-08 so the
-next reader does not read the absence as a model defect:
-- **What runs after a healthy serve.** `run-arm.sh` runs llama-benchy against
-  `benchmarking/concurrency-ladder.yaml` and tool-eval-bench against
-  `benchmarking/standard-suite.yaml`, then stops the serve. On these boots the ladder read
-  `[1/4] running d=0 c=1 → [1/4] FAILED (2.5–2.7 s)` and the suite `[1/1] FAILED (1.0 s)`, with the
-  serve log showing `POST /v1/chat/completions … 400` — the launcher's designed refusal. No
-  `ladder.json` and no `house.yaml` are written, so `evidence.done()` reports
-  `no marker and no machine-readable artefact`.
-- **Why no cell is possible.** llama-benchy 0.4.0 speaks `/chat/completions` only
-  (`client.py:177,202,240,267,310`; `--extra-body` merges into chat requests), tool-eval-bench's
-  standard suite is a chat/tool instrument, and every chat cell in `h2h-client` routes to
-  `quality-battery.py`/`needle-haystack.py`/`bfcl-eval.py`, all chat-only. This serve answers chat
-  with 400 **on purpose** (the checkpoint ships no template and the launcher will not fabricate
-  one), so no shipped instrument can measure it. `llama-benchy` also probes `/metrics`, `/version`
-  and `/props` (404 here); none of those is required for the ladder, the chat 400 is what fails it.
-- **The recipe's `command:` shape does not bypass the ladder.** `run-arm.sh` launches through
-  sparkrun and then runs both legs against the live serve; they fail on the endpoint's own 400, not
-  on being skipped. The proof is the two failed leg logs beside a `serve-*.log` carrying the 400s.
-- **`ARM_EXTRA_CLIENT` is supported, was proven here, and is deliberately absent from the row.**
-  The hook runs after the cells and before the unconditional stop (the live attempt's
-  `extra-client.log` shows it ran with `image=sha256:4ceb…`). It wrote `client/client.json` (cell
-  `house4096`, `image_id`, `rc=2`) and `client/house.json` — and that house cell is **0/37 with 37
-  HTTP 400 transport errors**: a chat cell against a completions-only serve is an instrument-gap
-  artifact, never a quality score. Leaving the hook set would only manufacture that log on every
-  boot, so it stays out of the row until a `/v1/completions` client cell exists — do not "restore"
-  it as a fix. A markerless arm therefore *can* get a client measurement attempt, but with the
-  current cells the result is always these 400s.
-- **What acceptance is, then.** A boot-verified probe: watchdog `healthy` + `/v1/models` 200 with
-  the served id + `image.txt` (image id) + the two failed instrument logs. The one run with the
-  hook also left `client/client.json` with `image_id` and `rc` — the receipt shape a future
-  completions cell should reuse. That receipt is the arm's result (the dequant path loads and
-  serves); it is not a quality or throughput cell. To get one, a completions-speaking cell has to
-  exist — the only shipped completions instrument is `humanizer-measure.py` (rewrite-integrity,
-  off-brief here), so that is a tool change, not a recipe knob. Retrying unchanged reproduces
-  healthy → no marker → stopped, forever; do not attribute that loop to the model.
+**Serving repair: scale binding, head geometry, and plain-text chat adapter (2026-12-18).**
+- **Scale and q_proj fixes.** The checkpoint names scales `*.weight.scale`, while the remote
+  modeling code declares `*.scale` parameters; the fast loader left the former UNEXPECTED and the
+  latter MISSING (random init), and the modeling code reshaped q_proj with
+  `hidden_size // num_attention_heads` = 7168 // 96 = 74 (losing 64 hidden dims) against a
+  7168-wide checkpoint. `serve.py` now remaps every manifest key (`*.weight.scale` → `*.scale`)
+  into the state dict passed to `from_pretrained`, verifies and binds all scales (refusing to serve
+  if any remains unbound), and overrides `num_attention_heads`/`num_key_value_heads` to 56 at
+  `head_dim` 128 whenever `hidden_size` is not divisible by the configured head count. That
+  56×128 geometry is an unverified instrument shim for the artifact's 7168/96 inconsistency and
+  needs the boot receipt to prove it. The LOAD REPORT must show no MISSING `*.scale` and raw
+  `/v1/completions` must decode at least one token (no prior q_proj shape 500).
+- **Plain-text chat adapter contract.** Because the checkpoint still ships no chat template,
+  `/v1/chat/completions` is now an explicit **instrument shim**, not the repo's missing template:
+  it renders role-prefixed message content (and serialized `tools`/`tool_choice` schemas when
+  present) into a deterministic plain-text prompt, runs the same locked tokenizer/`model.generate`
+  path as `/v1/completions`, returns OpenAI `chat.completion` JSON, and parses a JSON function call
+  into `tool_calls` only when tools were supplied and the emitted name matches one. Basic and
+  tool-bearing requests return HTTP 200; the old no-chat-template 400 refusal is gone. The vLLM
+  flags `--enable-auto-tool-choice`/`--tool-call-parser` are **not** added: the recipe runs this
+  custom launcher, not vLLM's OpenAI server.
+- **Acceptance now.** A boot-proofed run must show scales bound in the LOAD REPORT, a decoded raw
+  completion token, HTTP 200 chat JSON for basic and tool-bearing requests, and a route smoke against
+  `serve.py`'s FastAPI app; re-running `performance_assessment` must then produce non-empty
+  throughput cells and zero transport/HTTP errors, with any remaining quality failure naming a real
+  model score rather than `quality_transport_error`.
+- **`ARM_EXTRA_CLIENT` stays out of the row.** Its 2026-11-08 hook wrote a house cell of 0/37 with
+  37 HTTP 400 transport errors against the old completions-only refusal — an instrument-gap
+  artifact, never a quality score. Do not "restore" it as a fix without a measured receipt.
+- **What a boot must not be read as.** Whatever the house battery or tools leg reports is the dense
+  ~24 B artifact's number (the weights are dense llama-style, not 2.8 T MoE), never a
+  `moonshotai/Kimi-K3.1-Pro` result.
 
 **Assessment receipt 2026-12-12 (recipe pinned at `3e992f`, receipt `run-b8c80d969fae`).** The
 production `performance_assessment` legs a1/a2 both reached watchdog `verdict=healthy` at
@@ -1209,14 +1205,17 @@ production `performance_assessment` legs a1/a2 both reached watchdog `verdict=he
 `shashanth-27xA9/Kimi-K3.1-Pro-SuperExpert-12GB` (the `models_list` case in `receipt.json`
 passed); `remote-stage/launch.log` records
 `Image: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e`.
-The instruments then failed exactly as above — llama-benchy stopped at `[1/4] running d=0 c=1`,
-and every quality cell returned the designed `HTTP 400` from `/v1/chat/completions` — so this
-boot receipt is the arm's acceptance evidence. It is **not revision-attributed**: `[1/6]
-Preparing` finished in 0.9 s, the serve command passes the repo id, and `serve.py` calls
+The instruments then failed as recorded before the serving repair — llama-benchy stopped at
+`[1/4] running d=0 c=1`, and every quality cell returned the old designed `HTTP 400` from
+`/v1/chat/completions`; that receipt records the pre-repair behavior, not the current contract.
+The same launch log also exposed the scale mismatch (`*.weight.scale` UNEXPECTED, `*.scale`
+MISSING) fixed in the 2026-12-18 serving repair above. The boot is **not revision-attributed**:
+`[1/6] Preparing` finished in 0.9 s, the serve command passes the repo id, and `serve.py` calls
 `from_pretrained(repo_id)` under `HF_HUB_OFFLINE=1`, so transformers loads whatever `refs/main`
-the node cache holds (the validator warning notes a SHA download writes no refs entry). A
-revision-attributed boot needs snapshot-path resolution in the launcher, outside this card.
-Re-running `performance_assessment` unchanged reproduces the same 400s, not a marker.
+the node cache holds (the validator warning notes a SHA download writes no refs entry). The repair
+does not change `model_revision`, `container`, or the launch command; re-running
+`performance_assessment` now exercises the chat adapter and raw completions path and must produce
+non-empty throughput cells with zero transport/HTTP errors.
 
 **Read any future number as the dense ~24 B artifact's, never as a 2.8 T result.** The arm
 registers `tp: 1` because the reference route is the only one constructible on one node; its
@@ -1362,7 +1361,6 @@ would be a fork plus a mod, so vLLM wins on evidence, not on the card.
 |---|---|---|---|---|---|
 | NVFP4 | `zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml` | 57.2 GB (6 shards) → ~53.3 GiB | 1 | vLLM nightly, `modelopt` NVFP4 | the card's own local-serving suggestion; the smallest footprint that fits one Spark |
 | NVFP4 + DFlash2 | `zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml` | 57.2 GB + 8.07 GB draft | 1 | same, `speculative_config.method: dflash` | drafting is where TP=1 bandwidth-bound decode can gain most |
-| BF16 | `zz-ripple-65b-preview-bf16-tp2-vllm.yaml` | 129.57 GB → 120.67 GiB | 2 | same, no quant method | unquantized 6-month quality control, and the only cell that can hold 1M tokens |
 
 **Staged bytes, verified 2026-11-08:** snapshot `da94cc01` holds **27 files, 129,572,840,679 B =
 129.57 GB = 120.67 GiB** — the BF16 cell is fully pool-ready. The NVFP4 repos
@@ -1855,12 +1853,31 @@ vLLM · **1 node (TP=1)** · **authored 2026-12-16 — the 4-bit arm of MiniCPM5
 - **Not yet measured:** the NVFP4 arm is authored, not booted; it needs a first
   boot and concurrency/quality ladder before any throughput number is quoted.
 
+## Lumine2 — retired 2026-12-17
+
+**Retired 2026-12-17** to
+[`attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml`](../../attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml)
+— **deterministic llama-benchy coherence-gate failure, not transient and not an engine fault**:
+four healthy boots (`perf:healthy:clean`, oom clean, TTR ~260 s, quality battery mostly passing)
+all failed llama-benchy v0.4.0's hard coherence gate at the first cell (d0 c1) with
+`Coherence test FAILED: Expected 'Paris'. Got: The capital of France反过来...`, leaving
+`throughput.cells` empty. The checkpoint's BC `chat_template.jinja` adds no implicit thinking
+prefix (it emits a think marker only when `enable_thinking` is truthy, and the config sets no
+default), so the mixed-language answer is the model's direct content rather than an unparsed
+reasoning channel — a reasoning parser or `enable_thinking: false` does not change it, and
+llama-benchy grades `content` + `reasoning` + `reasoning_content` anyway. No recipe knob reaches
+the behavior, so the arm is retired rather than re-booted or bounced to the owner. Full outcome:
+[`LUMINE2-SNAPSHOT.md` §Assessment outcome — retired 2026-12-17](LUMINE2-SNAPSHOT.md#assessment-outcome--retired-2026-12-17);
+receipt `run-fd509c81bcb8` (source item `item-99b0aca74d73`). The recipe was never present under
+`recipes/explore/` at `main` HEAD; it is archived in `attic/explore/` with revision
+`64536d015fde3c5b519b05b314ada4c64beb646f` and Apache-2.0 provenance.
+
 ## Attic index
 
 Everything that is not a shipped recipe lives in [`attic/explore/`](../../attic/explore/) — lane working
-state, measured histories, selection receipts, serving traps, the candidate research, and the 22
+state, measured histories, selection receipts, serving traps, the candidate research, and the
 archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe, 4 retired probes
-2026-11-19 and 4 retired 2026-11-20).
+2026-11-19, 4 retired 2026-11-20 and 1 retired 2026-12-17).
 
 
 
@@ -1899,6 +1916,7 @@ archived recipes (3 Nemotron, 10 from the 2026-10-19 sweep, the main-image probe
 | [`zz-spark-x2.6-4b-int8-sglang.yaml`](../../attic/explore/zz-spark-x2.6-4b-int8-sglang.yaml) | Retired 2026-11-20 — **kernel refusal**: loads (5.47 GB in 28.08 s), dies 57 s in during prefill CUDA-graph capture, `NotImplementedError: No implemented int8_scaled_mm for current compute capability` (GB10 is sm_121, the pinned `v0.5.22-cu130` has no INT8 GEMM). No ladder or quality cell. Receipt `head:~/benchmarks/spark-x26-20261022/` (`boot-int8.log`, `serve-int8.log`). |
 | [`zz-spark-x2.6-4b-fp8-ngram-sglang.yaml`](../../attic/explore/zz-spark-x2.6-4b-fp8-ngram-sglang.yaml) | Retired 2026-11-20 — **measured-rejected 2026-10-25**: NGRAM **38.0 / 69.6 / 134.7 / 189.0** vs plain **40.3 / 75.7 / 143.8 / 214.8** t/s at c1/2/5/10, same node and window, n=5 (−5.7 % C1 to −12.0 % C10). Receipt `head:~/benchmarks/tplt4-20261024/sparkx26/` (`ladder-ngram.yaml`, `ladder-plain-ctl30.yaml`). |
 | [`zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap-loadmode.yaml`](../../attic/explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mmap-loadmode.yaml) | Retired 2026-11-20 — the maintained copy of the mmap A side (revision `4159d684`, `--load-mode none` spelling); mmap ON vs the shipped OFF: **108.80 vs 110.64 / 151.78 vs 151.87 / 196.48 vs 208.28 / 143.45 vs 144.82** t/s, worst cell C5 −5.7 %. Receipt `~/benchmarks/mellum-mmap-20261019/`. |
+| [`lumine2-9.65b-bf16-vision-tools-vllm.yaml`](../../attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml) | Retired 2026-12-17 — **deterministic llama-benchy coherence-gate failure**: four healthy boots (`perf:healthy:clean`, oom clean, TTR ~260 s, quality battery mostly passing) all failed at d0 c1 with `Coherence test FAILED: Expected 'Paris'. Got: The capital of France反过来...`, leaving `throughput.cells` empty; the BC chat template adds no implicit thinking prefix and no recipe knob changes the answer. Evidence: [`LUMINE2-SNAPSHOT.md`](LUMINE2-SNAPSHOT.md#assessment-outcome--retired-2026-12-17); receipt `run-fd509c81bcb8`. |
 
 
 ---
@@ -1943,3 +1961,24 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 **2026-12-11 digest re-pin (`sha256:a1b09d85…` → `sha256:72ff107b…`).** An ABBA pair (`a1 → b1 → b2 → a2`, all four legs healthy, `oom_verdict: clean`) compared container tag `kolibri1-0.4.0-68fa28b-cu135` at the old digest against the resolved newer digest. Throughput is flat within ±1% at every rung — C1 64.54 vs 64.63, C2 111.87 vs 111.63, C5 173.61 vs 175.15, C10 113.06 vs 112.50 t/s — and the five quick axes score identically (BFCL 1.0, contract 1.0, hard 1.0, house 0.75, needle 1.0); the house reverse cell truncates at 4,096 tokens on both legs, which the 0.7125 paired band tolerates. The c5/c10 cells sit well above the shipped 4-slot ladder (98.30/78.62), but the old-digest baseline leg reproduces the same lift (175.15/112.50), so it is a harness/ladder difference, not a digest effect; the shipped row keeps its 2026-10-18 five-run ladder. Single-boot TTR 49.6 s (the 2026-10-18 boot's 22.2 s is not a paired control). Receipts `rcpt-36343a4594d6` (candidate) and `rcpt-e0eeb52ae19a` (baseline).
 
 **MiniCPM5-15B-A2.5B long-context/tools measurement (2026-12-14).** One boot on one node, `vllm/vllm-openai:nightly` pinned at digest `sha256:f86e0006…`, model revision `7fb38b9e…`, `oom_verdict: clean`, TTR 220 s. Ladder at d0 pp2048/tg128, 5 samples per cell: **37.82 / 55.96 / 82.14 / 109.60 t/s** decode at C1/C2/C5/C10 (still rising at C10) against ~5.9k t/s prefill at every rung. Contract, hard, house (4/4), needle (2/2 at 2,048/8,192; `max_model_len` 524,288) and BFCL (2/2) are perfect, every axis 1.0. The separate 2026-12-13 deep-context run (`rcpt-1ae224e1ffa5`) passed the 32k, 131k, 262k and 524k-target needle rungs. Receipt `rcpt-1074b4a64fe9`; recipe `recipes/explore/minicpm5-15b-a2.5b-bf16-longctx-tools-vllm.yaml` (Apache-2.0, ungated).
+
+**MiniCPM5-15B-A2.5B GGUF quant update suppressed (2026-12-16).** The D:newer-quantisation finding for `Ninnix96/MiniCPM5-15B-A2.5B-GGUF` @ `629f6321c8b7a2bc6a01b1288233809232ebe3c1` is a false positive for the BF16 vLLM arm: the repo's sole artifact is `MiniCPM5-15B-A2.5B-Q4K-MXFP4-Q8.gguf` (8.41 GiB, mixed Q4_K/MXFP4/Q8_0 for mainline llama.cpp; card KL 0.03343, 91.52% top-token match), not a vLLM-loadable checkpoint. The pinned `vllm/vllm-openai:nightly` digest `sha256:f86e0006…` has no in-tree GGUF loader (GGUF support is the OOT `vllm-gguf-plugin`, absent from the image, and it does not dequantize MXFP4 tensors), so the BF16 `openbmb/MiniCPM5-15B-A2.5B` arm is unchanged; suppression recorded in `tools/recipe-updates-accepted.json` (`class: quant`). The separate llama.cpp sibling is `recipes/explore/minicpm5-15b-a2.5b-q4k-mxfp4-q8-llamacpp.yaml`; it requires a new `littlecedar-llamacpp` image built at llama.cpp `e18d1b21505423004e48b85403e3c699407e97c1` (MiniCPM5 MoE support), because every existing digest predates it.
+
+**MiniCPM5-15B-A2.5B VeloQ1-4.00bpw quant update suppressed (2026-12-17).** The D:newer-quantisation finding for `doth4580/MiniCPM5-15B-A2.5B-VeloQ1-4.00bpw` @ `ef87f3b47a6fa6835592ed25b2686494a433db9a` is a false positive for the BF16 vLLM arm: the repo is a 4.00 bpw custom Trellis/TFP5 v5 quant pack (9.04 GiB; `library_name: custom`, `quantization_config: {quant_method: asym_tfq5_chalice_v1, format: tfp5-v5}`, 27 per-layer `.tffp5` MoE files plus a `pw_v5_tables.bin`; Apache-2.0 and ungated) served by the custom `veloGB10`/`gb10_inference` engine with `--minicpm5-dense-dtype bf12`. It is neither BF16 nor loadable by the pinned `vllm/vllm-openai:nightly` digest `sha256:f86e0006…`, and replacing the BF16 quality-control arm with a lossy 4-bit pack would defeat that arm's purpose (the lane already has the NVFP4 and GGUF 4-bit siblings), so the BF16 `openbmb/MiniCPM5-15B-A2.5B` arm is unchanged; suppression recorded in `tools/recipe-updates-accepted.json` (`class: quant`).
+
+**MiniCPM5-15B-A2.5B NVFP4-experts quant update suppressed (2026-12-17).** The D:newer-quantisation finding for `ThinkOff/MiniCPM5-15B-A2.5B-NVFP4-experts` @ `957bde59a6bcebacba1c597597d8c6dffd5dc9d1` is a false positive for the BF16 vLLM quality-control arm and the existing NVFP4 sibling: the repo is an experts-only partial conversion (layers 1-27 experts in ModelOpt NVFP4, all dense weights left in BF16, 10.5 GB) built for the TensorFold engine in LocalFrontier on phones, and its card explicitly states the files have not been tried in Transformers, vLLM or SGLang. It cannot load or replace the BF16 `openbmb/MiniCPM5-15B-A2.5B` arm (`recipes/explore/minicpm5-15b-a2.5b-bf16-longctx-tools-vllm.yaml`, revision `7fb38b9e…`, unchanged), and the lane already ships a compressed-tensors NVFP4 sibling at `recipes/explore/minicpm5-15b-a2.5b-nvfp4-longctx-tools-vllm.yaml` (`Xylolabs/MiniCPM5-15B-A2.5B-NVFP4`). Suppression recorded in `tools/recipe-updates-accepted.json` (`class: quant`).
+
+## Declined updates
+
+### Update finding `03395385193e` — `ElectricGoal/flung-8b-engine` (declined 2026-12-16)
+
+The `D:newer-quantisation` finding proposes swapping the FLUNG 8B arm for
+`ElectricGoal/flung-8b-engine`. It is **not adopted**: the repo carries only custom FLUNGENG engine
+binaries (`flung8b_gptq.eng`, `flung8b_w8.eng`), `gptq/*.safetensors` shards and tokenizer files,
+with no `config.json`, `modeling_flung.py` or `FlungModel` auto_map, so the transformers reference
+launcher cannot load it and it is not a newer quantization of the pinned arm. The base license
+matches CC-BY-NC-4.0. `recipes/explore/flung-8b-bf16-language-flow-transformers.yaml` is unchanged.
+An archival tombstone at
+[`attic/explore/zz-declined-flung-8b-engine.yaml`](../../attic/explore/zz-declined-flung-8b-engine.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.

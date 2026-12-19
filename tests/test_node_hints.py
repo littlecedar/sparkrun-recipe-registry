@@ -27,7 +27,6 @@ EXEMPT = {
     "recipes/decision/timestral-209m-forecast-cpu.yaml": "CPU forecast lane",
     "recipes/media/kokoro-82m-tts-cpu.yaml": "CPU TTS lane",
     "recipes/media/phonon-31m-tts-cpu.yaml": "CPU TTS lane",
-    "recipes/media/zz-pyannote-community-1-diarization-cpu.yaml": "CPU diarization lane",
     # Script/diffusion lanes: one process, no engine rank world.
     "recipes/media/audio8-realistic-air-0.6b-bf16-transformers-tts.yaml": "transformers script",
     "recipes/media/idol-1.8b-bf16-3dgs-script.yaml": "3DGS script",

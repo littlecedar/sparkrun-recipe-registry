@@ -18,7 +18,7 @@
     "shipped": 11
    },
    "explore": {
-    "attic": 35,
+    "attic": 38,
     "shipped": 24
    },
    "glm": {
@@ -34,7 +34,7 @@
     "shipped": 3
    },
    "inkling": {
-    "attic": 9,
+    "attic": 17,
     "shipped": 3
    },
    "ling": {
@@ -46,7 +46,7 @@
     "shipped": 8
    },
    "media": {
-    "attic": 1,
+    "attic": 2,
     "shipped": 21
    },
    "ornith": {
@@ -58,7 +58,7 @@
     "shipped": 2
    },
    "qwen4": {
-    "attic": 37,
+    "attic": 38,
     "shipped": 10
    },
    "rag": {
@@ -67,13 +67,13 @@
    }
   },
   "by_status": {
-   "attic": 149,
+   "attic": 162,
    "shipped": 121
   }
  },
  "counts": {
-  "families": 126,
-  "recipes": 270
+  "families": 134,
+  "recipes": 283
  },
  "families": [
   {
@@ -382,9 +382,10 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "flung",
    "quants": [
+    "gptq",
     "mxfp4"
    ],
    "runtimes": [
@@ -393,6 +394,7 @@
    "shipped": 1,
    "shipped_path": "recipes/explore/flung-8b-bf16-language-flow-transformers.yaml",
    "sizes": [
+    "8B",
     "9.03B"
    ]
   },
@@ -454,6 +456,21 @@
    "shipped_path": "recipes/explore/zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml",
    "sizes": [
     "5.27B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "hemma-inkling-2-mini-v0.5",
+   "quants": [
+    "nvfp4"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
    ]
   },
   {
@@ -563,12 +580,14 @@
    ]
   },
   {
-   "attic": 4,
+   "attic": 6,
    "family": "inkling-2-mini",
    "quants": [
     "mlx",
     "nvfp4",
-    "nvfp4+mxfp8"
+    "nvfp4+fp8",
+    "nvfp4+mxfp8",
+    "q4_k_xl"
    ],
    "runtimes": [
     "sglang",
@@ -598,9 +617,39 @@
   },
   {
    "attic": 1,
+   "family": "inkling-2-mini-8.6bpw-abliterated",
+   "quants": [
+    "exl3"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
    "family": "inkling-2-mini-8q-rco-gptq",
    "quants": [
     "q8_0"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-hadrian-aether",
+   "quants": [
+    "nvfp4"
    ],
    "runtimes": [
     "sglang"
@@ -627,6 +676,21 @@
    ]
   },
   {
+   "attic": 1,
+   "family": "inkling-2-mini-loom",
+   "quants": [
+    "loom"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "26.4B total / 3.4B active"
+   ]
+  },
+  {
    "attic": 0,
    "family": "inkling-2-mini-pi-adapted-0",
    "quants": [
@@ -639,6 +703,36 @@
    "shipped_path": "recipes/inkling/inkling-2-mini-pi-adapted-lora.yaml",
    "sizes": [
     "26.4B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-prune-38",
+   "quants": [
+    "nvfp4+mxfp8"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "17.21B total / pruned from 26.4B"
+   ]
+  },
+  {
+   "attic": 1,
+   "family": "inkling-2-mini-prune-38-text",
+   "quants": [
+    "nvfp4+mxfp8"
+   ],
+   "runtimes": [
+    "sglang"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "16.89B pruned (80/128 experts)"
    ]
   },
   {
@@ -1024,7 +1118,7 @@
   },
   {
    "attic": 0,
-   "family": "lfm3-omarchy-lora-k-m-omk-k-m",
+   "family": "lfm3-k-m-omk-k-m",
    "quants": [
     "q4_k_m"
    ],
@@ -1129,6 +1223,21 @@
   },
   {
    "attic": 1,
+   "family": "lumine2",
+   "quants": [
+    "bf16"
+   ],
+   "runtimes": [
+    "vllm"
+   ],
+   "shipped": 0,
+   "shipped_path": "",
+   "sizes": [
+    "9.65B"
+   ]
+  },
+  {
+   "attic": 1,
    "family": "mellum2.1-thinking",
    "quants": [
     "bf16"
@@ -1184,6 +1293,21 @@
    ],
    "shipped": 2,
    "shipped_path": "recipes/explore/minicpm5-15b-a2.5b-bf16-longctx-tools-vllm.yaml",
+   "sizes": [
+    "15B"
+   ]
+  },
+  {
+   "attic": 0,
+   "family": "minicpm5-q4k",
+   "quants": [
+    "int4"
+   ],
+   "runtimes": [
+    "llama-cpp"
+   ],
+   "shipped": 1,
+   "shipped_path": "recipes/explore/minicpm5-15b-a2.5b-q4k-mxfp4-q8-llamacpp.yaml",
    "sizes": [
     "15B"
    ]
@@ -1680,7 +1804,7 @@
    ]
   },
   {
-   "attic": 2,
+   "attic": 3,
    "family": "qwen4",
    "quants": [
     "bf16",
@@ -1757,7 +1881,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "ripple-preview",
    "quants": [
     "bfloat16",
@@ -1766,8 +1890,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 3,
-   "shipped_path": "recipes/explore/zz-ripple-65b-preview-bf16-tp2-vllm.yaml",
+   "shipped": 2,
+   "shipped_path": "recipes/explore/zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
    "sizes": [
     "65B"
    ]
@@ -1833,7 +1957,7 @@
    ]
   },
   {
-   "attic": 0,
+   "attic": 1,
    "family": "speaker-diarization-1",
    "quants": [
     "fp32"
@@ -1841,8 +1965,8 @@
    "runtimes": [
     "vllm"
    ],
-   "shipped": 1,
-   "shipped_path": "recipes/media/zz-pyannote-community-1-diarization-cpu.yaml",
+   "shipped": 0,
+   "shipped_path": "",
    "sizes": [
     "8.1M"
    ]
@@ -1912,12 +2036,13 @@
    "family": "unlimited-svg",
    "quants": [
     "bf16",
+    "compressed-tensors",
     "mxfp4"
    ],
    "runtimes": [
     "vllm"
    ],
-   "shipped": 3,
+   "shipped": 4,
    "shipped_path": "recipes/media/unlimited-svg-3.3b-bf16-image-to-svg-vllm.yaml",
    "sizes": [
     "3.3B"
@@ -2955,6 +3080,35 @@
    ]
   },
   {
+   "base_model": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B",
+   "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-e18d1b2-20261216",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "minicpm5-q4k",
+   "kv_dtype": "fp16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 0,
+   "model": "Ninnix96/MiniCPM5-15B-A2.5B-GGUF:Q4K-MXFP4-Q8",
+   "model_dtype": "int4",
+   "model_params": "15B",
+   "model_revision": "629f6321c8b7a2bc6a01b1288233809232ebe3c1",
+   "path": "recipes/explore/minicpm5-15b-a2.5b-q4k-mxfp4-q8-llamacpp.yaml",
+   "quant": "int4",
+   "runtime": "llama-cpp",
+   "served": "Ninnix96/MiniCPM5-15B-A2.5B-GGUF",
+   "status": "shipped",
+   "tags": [
+    "explore",
+    "moe",
+    "gguf",
+    "long-context",
+    "tools",
+    "apache-2.0"
+   ]
+  },
+  {
    "base_model": "",
    "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-a37cc46-cu130@sha256:ef2d4bc8983f1cfa5d097ec0c3d57e1a0214450ec7c2e2dd7bc454b5d6ca2d93",
    "draft_model": "",
@@ -3255,34 +3409,6 @@
     "reasoning",
     "tools",
     "fast"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "oci-relay/pinned:4856ba8c07d52fa0df316413a70d8a14ea8e75a9e9590962bd80a71c4cc7d16f",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "ripple-preview",
-   "kv_dtype": "bfloat16",
-   "lane": "explore",
-   "license": "unstated",
-   "max_nodes": 2,
-   "min_nodes": 2,
-   "model": "ricursiveAI/Ripple-65B-Preview",
-   "model_dtype": "bfloat16",
-   "model_params": "65B",
-   "model_revision": "da94cc013a8fda04a502f0a185083c7099ea06c1",
-   "path": "recipes/explore/zz-ripple-65b-preview-bf16-tp2-vllm.yaml",
-   "quant": "bfloat16",
-   "runtime": "vllm",
-   "served": "ricursiveAI/Ripple-65B-Preview",
-   "status": "shipped",
-   "tags": [
-    "explore",
-    "reasoning",
-    "tools",
-    "large_context",
-    "agent"
    ]
   },
   {
@@ -3898,20 +4024,20 @@
    "container": "ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261209@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b",
    "draft_model": "",
    "eval_only": false,
-   "family": "lfm3-omarchy-lora-k-m-omk-k-m",
+   "family": "lfm3-k-m-omk-k-m",
    "kv_dtype": "fp16",
    "lane": "liquidai",
    "license": "unstated",
    "max_nodes": 1,
    "min_nodes": 1,
-   "model": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK:Q4_K_M",
+   "model": "openmodelkit/LFM3-1.7B-Q4_K_M-llamacpp-OMK:Q4_K_M",
    "model_dtype": "q4_k_m",
    "model_params": "1.7B",
-   "model_revision": "081e348961b8e3b8e018d70fff101da909835477",
+   "model_revision": "fc7c656b72f4984b0745849fafbaae8606e917f2",
    "path": "recipes/liquidai/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml",
    "quant": "q4_k_m",
    "runtime": "llama-cpp",
-   "served": "openmodelkit/LFM3-1.7B-Omarchy-LoRA-Q4_K_M-llamacpp-OMK",
+   "served": "openmodelkit/LFM3-1.7B-Q4_K_M-llamacpp-OMK",
    "status": "shipped",
    "tags": [
     "explore",
@@ -4457,6 +4583,33 @@
    "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
    "draft_model": "",
    "eval_only": false,
+   "family": "unlimited-svg",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "MIT",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "zaltahir/Unlimited-SVG-NVFP4",
+   "model_dtype": "nvfp4",
+   "model_params": "3.3B",
+   "model_revision": "d9ca53bd00084217bfd6b623a5ac437f735b1e36",
+   "path": "recipes/media/unlimited-svg-3.3b-nvfp4-image-to-svg-vllm.yaml",
+   "quant": "compressed-tensors",
+   "runtime": "vllm",
+   "served": "Unlimited-SVG",
+   "status": "shipped",
+   "tags": [
+    "media",
+    "image",
+    "svg",
+    "single_user"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
    "family": "viggle-remake",
    "kv_dtype": "",
    "lane": "media",
@@ -4564,34 +4717,6 @@
     "video",
     "audio",
     "single_user"
-   ]
-  },
-  {
-   "base_model": "",
-   "container": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
-   "draft_model": "",
-   "eval_only": false,
-   "family": "speaker-diarization-1",
-   "kv_dtype": "",
-   "lane": "media",
-   "license": "unstated",
-   "max_nodes": 1,
-   "min_nodes": 1,
-   "model": "pyannote/speaker-diarization-community-1",
-   "model_dtype": "fp32",
-   "model_params": "8.1M",
-   "model_revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
-   "path": "recipes/media/zz-pyannote-community-1-diarization-cpu.yaml",
-   "quant": "fp32",
-   "runtime": "vllm",
-   "served": "",
-   "status": "shipped",
-   "tags": [
-    "media",
-    "diarization",
-    "audio",
-    "cpu",
-    "draft"
    ]
   },
   {
@@ -6495,6 +6620,34 @@
   },
   {
    "base_model": "",
+   "container": "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "lumine2",
+   "kv_dtype": "",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "LumineResearch/Lumine2",
+   "model_dtype": "bf16",
+   "model_params": "9.65B",
+   "model_revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+   "path": "attic/explore/lumine2-9.65b-bf16-vision-tools-vllm.yaml",
+   "quant": "bf16",
+   "runtime": "vllm",
+   "served": "LumineResearch/Lumine2",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "vision",
+    "tools",
+    "game-agent",
+    "apache-2.0"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "vllm/vllm-openai:v0.29.0@sha256:c2914767605584b6d8f45686b82de173ecc99e781897aa3d0a66dacd72c51ae1",
    "draft_model": "",
    "eval_only": false,
@@ -6820,6 +6973,34 @@
   },
   {
    "base_model": "",
+   "container": "ghcr.io/littlecedar/littlecedar-transformers:5.13.0-flung8b@sha256:db83bc7da1c2f2fe4da6cfe21f0231905f5eb6a7c9ca14b6021f8ed1dc3dc6fa",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "flung",
+   "kv_dtype": "",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "ElectricGoal/flung-8b-engine",
+   "model_dtype": "gptq",
+   "model_params": "8B",
+   "model_revision": "",
+   "path": "attic/explore/zz-declined-flung-8b-engine.yaml",
+   "quant": "gptq",
+   "runtime": "vllm",
+   "served": "ElectricGoal/flung-8b-engine",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gptq",
+    "flung",
+    "explore",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
    "container": "lmsysorg/sglang:nightly-dev-cu13-20261110-4a5c6b8f@sha256:59197db6ceaca76a7dba64fe10e45a067952ff97f63434c38df3ac149e50c193",
    "draft_model": "",
    "eval_only": false,
@@ -6945,6 +7126,34 @@
     "reasoning",
     "tools",
     "fast"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "oci-relay/pinned:4856ba8c07d52fa0df316413a70d8a14ea8e75a9e9590962bd80a71c4cc7d16f",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "ripple-preview",
+   "kv_dtype": "bfloat16",
+   "lane": "explore",
+   "license": "unstated",
+   "max_nodes": 2,
+   "min_nodes": 2,
+   "model": "ricursiveAI/Ripple-65B-Preview",
+   "model_dtype": "bfloat16",
+   "model_params": "65B",
+   "model_revision": "da94cc013a8fda04a502f0a185083c7099ea06c1",
+   "path": "attic/explore/zz-ripple-65b-preview-bf16-tp2-vllm.yaml",
+   "quant": "bfloat16",
+   "runtime": "vllm",
+   "served": "ricursiveAI/Ripple-65B-Preview",
+   "status": "attic",
+   "tags": [
+    "explore",
+    "reasoning",
+    "tools",
+    "large_context",
+    "agent"
    ]
   },
   {
@@ -7495,6 +7704,34 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "hemma-inkling-2-mini-v0.5",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "naiss-se/hemma-inkling-2-mini-v0.5",
+   "model_dtype": "nvfp4",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-hemma-inkling-2-mini-v0.5.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "naiss-se/hemma-inkling-2-mini-v0.5",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
+    "inkling",
+    "dspark",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "hemma-inkling-2-mini-v0.6",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -7577,6 +7814,62 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "inkling-2-mini",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "johnlockejrr/Inkling-2-Mini-GGUF",
+   "model_dtype": "q4_k_xl",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "6426df8aee9418e291d1251748eff93c505ccf36",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-gguf.yaml",
+   "quant": "q4_k_xl",
+   "runtime": "sglang",
+   "served": "johnlockejrr/Inkling-2-Mini-GGUF",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gguf",
+    "q4_k_xl",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-hadrian-aether",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "HadrianLabs/Inkling-2-Mini-Hadrian-Aether",
+   "model_dtype": "nvfp4",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-hadrian-aether.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "HadrianLabs/Inkling-2-Mini-Hadrian-Aether",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
+    "inkling",
+    "aether",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "inkling-2-mini-lexisuite-aio-image",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -7606,6 +7899,35 @@
    "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
    "draft_model": "",
    "eval_only": false,
+   "family": "inkling-2-mini-prune-38-text",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "mkurman/Inkling-2-Mini-llama-prune-38-text",
+   "model_dtype": "nvfp4+mxfp8",
+   "model_params": "16.89B pruned (80/128 experts)",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-llama-prune-38-text.yaml",
+   "quant": "nvfp4+mxfp8",
+   "runtime": "sglang",
+   "served": "mkurman/Inkling-2-Mini-llama-prune-38-text",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
+    "mxfp8",
+    "inkling",
+    "reap",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
    "family": "inkling-2-mini",
    "kv_dtype": "bf16",
    "lane": "inkling",
@@ -7625,6 +7947,118 @@
     "declined",
     "mlx",
     "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-loom",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "1bit-MONSTER/Inkling-2-Mini-NVFP4-MXFP8-loom",
+   "model_dtype": "loom",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-inkling-2-mini-nvfp4-mxfp8-loom.yaml",
+   "quant": "loom",
+   "runtime": "sglang",
+   "served": "1bit-MONSTER/Inkling-2-Mini-NVFP4-MXFP8-loom",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "loom",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-prune-38",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "mkurman/Inkling-2-Mini-llama-prune-38",
+   "model_dtype": "nvfp4+mxfp8",
+   "model_params": "17.21B total / pruned from 26.4B",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-mkurman-inkling-2-mini-llama-prune-38.yaml",
+   "quant": "nvfp4+mxfp8",
+   "runtime": "sglang",
+   "served": "mkurman/Inkling-2-Mini-llama-prune-38",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "pruned",
+    "nvfp4",
+    "mxfp8",
+    "inkling",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "shardiolabs/Inkling-2-Mini-NVFP4-FP8",
+   "model_dtype": "nvfp4+fp8",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml",
+   "quant": "nvfp4+fp8",
+   "runtime": "sglang",
+   "served": "shardiolabs/Inkling-2-Mini-NVFP4-FP8",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "nvfp4",
+    "fp8",
+    "inkling",
+    "dspark",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "inkling-2-mini-8.6bpw-abliterated",
+   "kv_dtype": "bf16",
+   "lane": "inkling",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw-abliterated",
+   "model_dtype": "exl3",
+   "model_params": "26.4B total / 3.4B active",
+   "model_revision": "",
+   "path": "attic/inkling/zz-declined-sourcehat-inkling-2-mini-exl3-8.6bpw-abliterated.yaml",
+   "quant": "exl3",
+   "runtime": "sglang",
+   "served": "SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw-abliterated",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "inkling",
+    "exl3",
     "do-not-boot"
    ]
   },
@@ -7701,6 +8135,34 @@
     "video",
     "audio",
     "large_context"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "speaker-diarization-1",
+   "kv_dtype": "",
+   "lane": "media",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "pyannote/speaker-diarization-community-1",
+   "model_dtype": "fp32",
+   "model_params": "8.1M",
+   "model_revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+   "path": "attic/media/zz-pyannote-community-1-diarization-cpu.yaml",
+   "quant": "fp32",
+   "runtime": "vllm",
+   "served": "",
+   "status": "attic",
+   "tags": [
+    "media",
+    "diarization",
+    "audio",
+    "cpu",
+    "draft"
    ]
   },
   {
@@ -9035,6 +9497,35 @@
    "draft_model": "",
    "eval_only": false,
    "family": "qwen4",
+   "kv_dtype": "",
+   "lane": "qwen4",
+   "license": "unstated",
+   "max_nodes": 1,
+   "min_nodes": 1,
+   "model": "Hugme06/Qwen4-35B-A3B-NVFP4-GGUF",
+   "model_dtype": "nvfp4",
+   "model_params": "35B",
+   "model_revision": "",
+   "path": "attic/qwen4/zz-declined-hugme06-qwen4-35b-a3b-nvfp4-gguf.yaml",
+   "quant": "nvfp4",
+   "runtime": "sglang",
+   "served": "Hugme06/Qwen4-35B-A3B-NVFP4-GGUF",
+   "status": "attic",
+   "tags": [
+    "declined",
+    "gguf",
+    "llama.cpp",
+    "nvfp4",
+    "qwen4",
+    "do-not-boot"
+   ]
+  },
+  {
+   "base_model": "",
+   "container": "lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd",
+   "draft_model": "",
+   "eval_only": false,
+   "family": "qwen4",
    "kv_dtype": "bf16",
    "lane": "qwen4",
    "license": "unstated",
@@ -9115,6 +9606,6 @@
    ]
   }
  ],
- "source_commit": "6759b0f99bb9791c4be7d815d2c21aca1fc9adcc",
+ "source_commit": "bfdb15b770fbf933c6cfaf09822e5a2f60624ada",
  "version": 1
 }

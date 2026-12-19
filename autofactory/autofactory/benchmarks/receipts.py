@@ -12,7 +12,8 @@ return code alone.  Every lane checks parsed numeric/structured fields:
   refusal (``pp_ts_mean`` is None with a ``pp_reason``) still fails it.
 - ``pooling``: non-empty cells with ``units_per_sec > 0``, ``failed == 0``,
   and ``dim_ok == True``.
-- ``decision``: non-empty cells with ``req_per_sec > 0`` and ``failed == 0``.
+- ``decision``: non-empty cells with ``req_per_sec > 0`` (or ``units_per_sec > 0``
+  for a pooling-backed decision arm) and ``failed == 0``.
 - ``media``: ``tasks_succeeded == tasks_requested > 0`` with valid artifacts.
 
 A re-pin ship card's evidence is read from these same payloads, never inferred
@@ -236,10 +237,20 @@ def _valid_decision(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
             reasons.append(f"decision.cells[{idx}] is not a dict")
             continue
         rps = c.get("req_per_sec", 0)
+        units = c.get("units_per_sec", 0)
+        rate = rps if isinstance(rps, (int, float)) and not isinstance(rps, bool) and float(rps) > 0.0 else units
         failed = c.get("failed", 0)
         succeeded = c.get("succeeded", 0)
-        if not isinstance(rps, (int, float)) or float(rps) <= 0.0 or succeeded <= 0 or failed != 0:
-            reasons.append(f"decision.cells[{idx}] invalid (succeeded={succeeded}, failed={failed}, req/s={rps})")
+        if (
+            not isinstance(rate, (int, float))
+            or isinstance(rate, bool)
+            or float(rate) <= 0.0
+            or succeeded <= 0
+            or failed != 0
+        ):
+            reasons.append(
+                f"decision.cells[{idx}] invalid (succeeded={succeeded}, failed={failed}, req/s={rate})"
+            )
     return len(reasons) == 0, reasons
 
 

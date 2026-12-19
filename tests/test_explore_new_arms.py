@@ -52,13 +52,13 @@ from tests.test_ornith_recipes import parse_text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPLORE = REPO_ROOT / "recipes" / "explore"
+ATTIC_EXPLORE = REPO_ROOT / "attic" / "explore"
 
 ARMS = (
     "kolibri-1-apex-24bpw-llamacpp.yaml",
     "poolside-laguna-m1-nvfp4-vllm-tp2.yaml",
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
     "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
-    "zz-ripple-65b-preview-bf16-tp2-vllm.yaml",
 )
 
 GGUF_ARMS = ("kolibri-1-apex-24bpw-llamacpp.yaml",)
@@ -75,7 +75,6 @@ LAGUNA_M1 = "poolside-laguna-m1-nvfp4-vllm-tp2.yaml"
 RIPPLE_ARMS = (
     "zz-ripple-65b-preview-nvfp4-tp1-vllm.yaml",
     "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml",
-    "zz-ripple-65b-preview-bf16-tp2-vllm.yaml",
 )
 RIPPLE_DFLASH = "zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm.yaml"
 RIPPLE_BF16 = "zz-ripple-65b-preview-bf16-tp2-vllm.yaml"
@@ -98,7 +97,7 @@ RIPPLE_ENGINES = {
 }
 
 # The arms allowed to declare two nodes (min/max 2, TP=2).
-TWO_NODE = (LAGUNA_M1, "zz-ripple-65b-preview-bf16-tp2-vllm.yaml")
+TWO_NODE = (LAGUNA_M1,)
 
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}\b")
@@ -389,7 +388,7 @@ class NegativeControls(unittest.TestCase):
     def test_local_tag_without_distribution_disabled_fails_the_guard(self):
         # The local-only exemption is the explicit block, not the tag shape:
         # drop the block and the same local tag becomes a violation.
-        raw = (EXPLORE / RIPPLE_BF16).read_text(encoding="utf-8")
+        raw = (ATTIC_EXPLORE / RIPPLE_BF16).read_text(encoding="utf-8")
         raw = mutate(raw, "distribution_config:", "distribution_disabled:")
         self.assertTrue(digest_violations(parse_text(raw)))
 

@@ -160,6 +160,29 @@ text-only, 8k validated — so it is not a fallback today.
 
 ## Declined updates
 
+### Update finding `dde2f0427fa2` — `mkurman/Inkling-2-Mini-llama-prune-38` (declined 2026-12-18)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `mkurman/Inkling-2-Mini-llama-prune-38` (observed
+HF API sha `453fce6330f9f45c6ceaa13a898e2381025a80df`, lastModified 2026-12-18T21:19:09Z, 0
+downloads). It is **not adopted** — it is an expert-pruned derivative, not a newer quantisation of
+the pinned weights:
+
+| item | evidence |
+|---|---|
+| checkpoint kind | a REAP expert-pruned derivative of `thinkingmachines/Inkling-2-Mini`: routed experts cut 128 → 80, total parameters 26.4B → 17.21B, zero-shot pruned via llama-pruning. The native NVFP4/MXFP8 tensors are sliced rather than requantised, so this is a narrower model, not a re-quantisation of the pinned weights. |
+| upstream / pin mismatch | the repo is derived from `thinkingmachines/Inkling-2-Mini`, not the lane's boot-verified pin `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`; adopting it would replace that target pin and invalidate the 2026-12-13 boot and measurement receipt `rcpt-04d307726cb6`. |
+| drafter pairing | the lane's `incoai/Inkling-2-Mini-DFlash2@4f9088ea` drafter is trained and measured against the 128-expert target; swapping in an 80-expert target would break that DFLASH pairing. |
+| evaluation | the card reports only a partial evaluation (MMLU-50 68.0% overall, 34/37 completed), not a full quality comparison against the pinned target. |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed Hugging Face snapshot sha `453fce6330f9f45c6ceaa13a898e2381025a80df` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged and still pins
+`thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. An archival tombstone at
+[`attic/inkling/zz-declined-mkurman-inkling-2-mini-llama-prune-38.yaml`](../../attic/inkling/zz-declined-mkurman-inkling-2-mini-llama-prune-38.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ### Update finding `6f54f81cd9eb` — `SourceHat-Labs/Inkling-2-Mini-EXL3-3.03bpw-abliterated` (declined 2026-12-16)
 
 The `D:newer-quantization` finding proposes swapping this lane's NVFP4+MXFP8 target on
@@ -257,6 +280,125 @@ tombstone at [`attic/inkling/zz-declined-hemma-inkling-2-mini-v0.6.yaml`](../../
 records the declined repo so the update census skips it; it is not a runnable arm and must not be
 booted.
 
+### Update finding `e3720b866dd5` — `naiss-se/hemma-inkling-2-mini-v0.5` (declined 2026-12-16)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `naiss-se/hemma-inkling-2-mini-v0.5`. It is **not
+adopted**:
+
+| item | evidence |
+|---|---|
+| behavior change | the repo is not a newer quantization of the lane's target but a Swedish post-trained GRPO derivative that merges/retrains the 162 attention projections (q/k/v/o) of `thinkingmachines/Inkling-2-Mini` while preserving its NVFP4/MXFP8 experts, so it changes model behavior and serving language rather than refreshing bytes for the same model. |
+| base revision | the card carries no pinned base revision (a `base_model` tag only), so it cannot be tied to the lane's boot-verified pin `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195` and would invalidate the `incoai/Inkling-2-Mini-DFlash2` drafter pairing (`4f9088ea66c21f2b99ed657d1941c306b03e84d2`) and the 2026-12-13 measurement and quality receipts. |
+| runtime | it serves via vLLM with `--trust-remote-code` and a native 7-token DSpark `mtp.safetensors` drafter (single-shard weights layout), incompatible with this lane's SGLang day-0 image and DFlash2 pairing. |
+| revision pin | the finding carries no resolved 40-character `model_revision`. |
+| license | Apache-2.0, recorded (not a blocker); observed repo sha `e68f894f41ce8938abd32f0170cb22a9b5fffef7` of 2026-12-16. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-hemma-inkling-2-mini-v0.5.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.5.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
+### Update finding 38f0faf6a012 — `johnlockejrr/Inkling-2-Mini-GGUF` (declined 2026-12-17)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `johnlockejrr/Inkling-2-Mini-GGUF`. It is **not
+adopted**; it is a tag false positive:
+
+| item | evidence |
+|---|---|
+| runtime / format | a third-party GGUF pack whose siblings are `Inkling-2-Mini-UD-Q4_K_XL.gguf` (main), `dspark-Inkling-2-Mini-Q8_0.gguf` and `mmproj-F16.gguf`, with a `gguf` tag and the llama.cpp/Loom conversion path. It is a Q4_K_XL GGUF, not an NVFP4 SGLang weight pack; the `nvfp4`/`modelopt` tags are inherited from the base model, and it cannot load under the lane's SGLang arm. |
+| base revision / drafter pairing | it is a derivative of `thinkingmachines/Inkling-2-Mini`, not the lane's boot-verified pin `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`; adopting it would break the `incoai/Inkling-2-Mini-DFlash2` drafter pairing (`4f9088ea66c21f2b99ed657d1941c306b03e84d2`) and orphan the 2026-12-13 boot and measurement receipt (`rcpt-0adcfab4e41f`). |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed snapshot sha `6426df8aee9418e291d1251748eff93c505ccf36` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-inkling-2-mini-gguf.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-gguf.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
+### Update finding `3ef84ef3cb66` — `HadrianLabs/Inkling-2-Mini-Hadrian-Aether` (declined 2026-12-17)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for
+`HadrianLabs/Inkling-2-Mini-Hadrian-Aether` (observed repo sha
+`35aa566d2cb2e096b100d0bfeca3256494da0736`, 2026-12-17). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| format / engine | the repo ships custom `.aether` (AETHERMF v2) packs (`Hadrian-Inkling-2-Mini-NVFP4.aether`, 17,681,192,731 B, sha256 `2516d3cad3196b51e0cf1b112c1093c1fefc626b5e04b2836c525432e74a200e`) for the separate Hadrian Aether engine (MIT, built with `-DAETHER_MODELS="qwen4exp;deepseek41;inkling2"`), not safetensors loadable by this lane's pinned `lmsysorg/sglang:inkling-2-mini` image. The card says it will not run in llama.cpp/SGLang and requires Blackwell sm_120/sm_121. |
+| quantization | not a byte-equivalent requantisation: L0-L19 stay release-native NVFP4 while the L20-L23 BF16 coda is re-quantised with 3-pass Hessian-weighted NVFP4 (activation-weighted MSE changed), with the DFlash2 drafter and vision tower embedded inside one pack. |
+| base revision / drafter pairing | `base_model` is pinned only by tag, carrying no upstream `thinkingmachines/Inkling-2-Mini` revision matching the lane's pin `c9d028302cd0f035fdf8e7e91f089a4ce94d2195`; adopting it would replace the vendor NVFP4+MXFP8 target, invalidate the `incoai/Inkling-2-Mini-DFlash2` drafter pairing (`4f9088ea66c21f2b99ed657d1941c306b03e84d2`), and orphan the 2026-12-13 boot and measurement receipt (`rcpt-04d307726cb6`). |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed repo sha `35aa566d2cb2e096b100d0bfeca3256494da0736` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged. An archival
+tombstone at [`attic/inkling/zz-declined-inkling-2-mini-hadrian-aether.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-hadrian-aether.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
+### Update finding `0f0bfe0c3300` — `shardiolabs/Inkling-2-Mini-NVFP4-FP8` (declined 2026-12-17)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for `shardiolabs/Inkling-2-Mini-NVFP4-FP8`
+(observed Hugging Face API head sha `c10f4071be987fb638a5363bdc48f4f01b10a309`, last modified
+2026-12-17; its card's download example cites `f3a7d6f69777e2713adaffbda1460581b1dabf60`, which
+is not adopted). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| runtime / patch | the card states it modifies 144 attention matrices to E4M3FN with 144 new FP32 dequantisation scales and requires a three-file SGLang patch (`+81/-13`). The lane's pinned vendor image `lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de` does not carry that patch, so the checkpoint is not a drop-in swap on this arm. |
+| drafter pairing | the card supports the pack only with its own DSpark gamma-7/block-8 drafter, not the lane's `incoai/Inkling-2-Mini-DFlash2@4f9088ea…` DFLASH pairing (receipt `rcpt-04d307726cb6`). |
+| quality | the card reports lower HumanEval than original-weight SGLang, so the swap regresses quality on the lane's measured axes. |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed API sha `c10f4071be987fb638a5363bdc48f4f01b10a309` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged and still pins
+`thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. An archival
+tombstone at [`attic/inkling/zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml`](../../attic/inkling/zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
+### Update finding `845e2b8296e0` — `1bit-MONSTER/Inkling-2-Mini-NVFP4-MXFP8-loom` (declined 2026-12-17)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for
+`1bit-MONSTER/Inkling-2-Mini-NVFP4-MXFP8-loom` (observed Hugging Face snapshot sha
+`7428ea156ff95288c079297929cd4c219fbf4ddc`, observed 2026-12-17). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| runtime / format | the repo is an AMD Loom-format card (`library_name: hrx-loom`, `loom-serve`, `strix-halo`, `gfx1151`; files `weights.loom`, `head_weights.loom`, `program/*.loom`), not a newer vendor NVFP4+MXFP8 SGLang checkpoint. Its weights are not safetensors loadable by the lane's pinned `lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de` image. |
+| base revision / drafter pairing | the pack is not paired with the lane's `incoai/Inkling-2-Mini-DFlash2@4f9088ea…` DFLASH drafter; adopting it would replace the boot-verified `thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195` pin and invalidate the 2026-12-13 boot and measurement receipt (`rcpt-04d307726cb6`). |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed snapshot sha `7428ea156ff95288c079297929cd4c219fbf4ddc` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged and still pins
+`thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. An archival
+tombstone at [`attic/inkling/zz-declined-inkling-2-mini-nvfp4-mxfp8-loom.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-nvfp4-mxfp8-loom.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
+### Update finding `543194136efa` — `mkurman/Inkling-2-Mini-llama-prune-38-text` (declined 2026-12-18)
+
+The `D:newer-quantisation` finding proposes swapping this lane's NVFP4+MXFP8 target on
+`inkling-2-mini-nvfp4-dflash2-sglang.yaml` for
+`mkurman/Inkling-2-Mini-llama-prune-38-text` (observed Hugging Face snapshot sha
+`0edbb7fc2f107ecfc5125e2649f7464b67b0de62`, observed 2026-12-18). It is **not adopted**:
+
+| item | evidence |
+|---|---|
+| format / architecture | not a newer quantisation of the pinned 26.4B model but a structurally different derived checkpoint: 80/128 experts REAP-pruned (16.89B, `pruned`/`expert-pruning`/`reap` tags), text-only with the vision tower stripped (`model.visual.*` removed), served via vLLM >= 0.35.0 / transformers >= 5.23.0, and still NVFP4/MXFP8. |
+| drafter / receipt incompatibility | the lane's SGLang command passes `--enable-multimodal`, and the 2026-12-13 boot and measurement receipt (`rcpt-04d307726cb6`) plus the `incoai/Inkling-2-Mini-DFlash2@4f9088ea…` DFLASH drafter pairing are for the 26.4B full model; swapping in the pruned text-only vLLM checkpoint would break serving and orphan that receipt. |
+| revision pin | the finding carries no resolved 40-character `model_revision`; the observed snapshot sha `0edbb7fc2f107ecfc5125e2649f7464b67b0de62` is recorded on the tombstone only. |
+| license | Apache-2.0 — recorded, not a blocker. |
+
+`recipes/inkling/inkling-2-mini-nvfp4-dflash2-sglang.yaml` is unchanged and still pins
+`thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`. An archival
+tombstone at [`attic/inkling/zz-declined-inkling-2-mini-llama-prune-38-text.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-llama-prune-38-text.yaml)
+records the declined repo so the update census skips it; it is not a runnable arm and must not be
+booted.
+
 ## Caveats
 
 **Thinking tokens can consume a short `max_tokens` entirely.** Both Mini arms default thinking on. A
@@ -293,10 +435,16 @@ harnesses, prompts and sampling.
 - [`inkling-2-mini-rightnow-dflash2-vllm.yaml`](../../attic/inkling/inkling-2-mini-rightnow-dflash2-vllm.yaml) — retired 2026-12-16: RightNow config wrapper with a prepared DFlash2 drafter on vLLM.
 - [`mods/rightnow-drafter-prep/`](../../attic/inkling/mods/rightnow-drafter-prep/README.md) — archived lane-local drafter-prep mod (README.md, build_drafter.py, clamp_drafter_vocab.py, run.sh) for the retired RightNow arm.
 - [`zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-exl3-3.03bpw-abliterated.yaml) — declined update tombstone for the EXL3 pack, not a runnable arm.
+- [`zz-declined-hemma-inkling-2-mini-v0.5.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.5.yaml) — declined update tombstone for the Swedish GRPO derivative, not a runnable arm.
 - [`zz-declined-inkling-2-mini-8q-rco-gptq.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-8q-rco-gptq.yaml) — declined update tombstone for the LexiSuite Q8_0 GGUF pack, not a runnable arm.
 - [`zz-declined-inkling-2-mini-mlx.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-mlx.yaml) — declined update tombstone for the Apple MLX build, not a runnable arm.
 - [`zz-declined-inkling-2-mini-lexisuite-aio-image.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-lexisuite-aio-image.yaml) — declined update tombstone for the LexiSuite USB OS image, not a model checkpoint and not a runnable arm.
 - [`zz-declined-hemma-inkling-2-mini-v0.6.yaml`](../../attic/inkling/zz-declined-hemma-inkling-2-mini-v0.6.yaml) — declined update tombstone for the hemma RL checkpoint, not a runnable arm.
+- [`zz-declined-inkling-2-mini-gguf.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-gguf.yaml) — declined update tombstone for the third-party Q4_K_XL GGUF pack, not a runnable arm.
+- [`zz-declined-inkling-2-mini-hadrian-aether.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-hadrian-aether.yaml) — declined update tombstone for the Hadrian Aether `.aether` pack, not a runnable arm.
+- [`zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml`](../../attic/inkling/zz-declined-shardiolabs-inkling-2-mini-nvfp4-fp8.yaml) — declined update tombstone for the shardiolabs NVFP4+FP8 checkpoint, not a runnable arm.
+- [`zz-declined-inkling-2-mini-nvfp4-mxfp8-loom.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-nvfp4-mxfp8-loom.yaml) — declined update tombstone for the AMD Loom-format 1bit-MONSTER pack, not a runnable arm.
+- [`zz-declined-inkling-2-mini-llama-prune-38-text.yaml`](../../attic/inkling/zz-declined-inkling-2-mini-llama-prune-38-text.yaml) — declined update tombstone for the 80/128-expert REAP-pruned text-only `mkurman` checkpoint, not a runnable arm.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
 [thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small

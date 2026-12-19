@@ -568,6 +568,14 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Every stage child inherited the operator's omp `advisor` runtime, whose second
+  model ran full tool loops against the same `--max-cost` as the stage turn. The
+  stage-local `--config` overlay now disables `advisor.enabled` beside
+  `bashInterceptor`, so a bounded triage or pipeline turn cannot be aborted as
+  `budget_exceeded` after spending nearly all of its cap on advisor calls.
+  Technical self-repair gate approvals also no longer count as troubleshooting
+  or support cost-episode boundaries, so a repeated failure cannot restart its
+  attempt and deadline bounds and churn until the item budget is spent.
 - The auto-update completes while the scheduler is paused: untracked files in the served checkout
   (such as a fit run's scratch lane directory) no longer make `deploy-check` raise
   `worktree_dirty` or make `autofactory-deploy` refuse before pausing. Tracked edits still refuse;
@@ -709,6 +717,17 @@ named in `AGENTS.md`; PATCH releases do not.
 - The `gc-sweep` task records `failed`, naming the leg and its error, when any sweep leg throws:
   per-leg verdicts ride in the report's `legs` block, counts still report in `last_detail`, and a
   sweep that merely refused to delete something stays `ok` (the refusal is the safe outcome).
+- A support authoring payload's empty `members` list names no batch member, exactly like an absent
+  key. The authoring template always shows `members`, so a non-batch turn that echoed it as `[]`
+  was rejected after its edits were already made, costing the stage every attempt; a non-list, more
+  than eight entries and a repeated PR number still fail, and a repair batch still requires one
+  outcome per member.
+- `repin reconcile` no longer applies the re-pin `no_trigger` policy to a delegated support card.
+  Those cards inherit `kind: repin` from the card that opened their gate and carry `spec.delegation`
+  with no re-pin block, so the policy retired each one within a tick of creation, before any support
+  turn could run and while the card that proposes the pin kept its own verdict. A card without a
+  delegation block still retires on `no_trigger`, and a delegated card that overruns its declared
+  budget still retires on `budget_exceeded`.
 
 ### Added
 

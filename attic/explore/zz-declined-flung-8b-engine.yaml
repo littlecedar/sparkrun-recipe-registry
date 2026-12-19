@@ -1,0 +1,53 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 03395385193e for
+# ElectricGoal/flung-8b-engine (proposed quantisation of
+# black-forest-labs/flung-8b). The repo carries only custom FLUNGENG engine
+# binaries (flung8b_gptq.eng, flung8b_w8.eng), gptq/*.safetensors shards and
+# tokenizer files — no config.json, modeling_flung.py or FlungModel auto_map —
+# so neither the lane's transformers reference launcher nor a stock engine can
+# load it. The base license matches CC-BY-NC-4.0, which is not the blocker.
+# The shipped arm stays on its own pin; this repo was never a valid swap.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: ElectricGoal/flung-8b-engine
+container: ghcr.io/littlecedar/littlecedar-transformers:5.13.0-flung8b@sha256:db83bc7da1c2f2fe4da6cfe21f0231905f5eb6a7c9ca14b6021f8ed1dc3dc6fa
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 03395385193e:
+  ElectricGoal/flung-8b-engine. A FLUNGENG engine package (flung8b_gptq.eng,
+  flung8b_w8.eng, gptq/*.safetensors shards, tokenizer files) with no
+  config.json, modeling_flung.py or FlungModel auto_map, so it is not a
+  transformers-loadable checkpoint and cannot replace the lane's arm.
+  Not adopted; archival only.
+
+metadata:
+  model_url: https://huggingface.co/ElectricGoal/flung-8b-engine
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "8B"
+  model_dtype: gptq
+  tags: declined, gptq, flung, explore, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: ElectricGoal/flung-8b-engine
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.65
+
+command: >
+  vllm serve
+  {model}
+  --served-model-name {served_model_name}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}

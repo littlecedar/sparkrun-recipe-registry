@@ -351,6 +351,38 @@ def items_awaiting_without_owner_gate(db: Any) -> list[Item]:
     ]
 
 
+LEGACY_UNKNOWN_CLASS_PARK_REASON = (
+    "the failure did not match a known class; a person must name the cause"
+)
+
+
+def items_parked_by_legacy_unknown_class(db: Any) -> list[Item]:
+    """Items the retired self-repair rule parked as an unknown failure class.
+
+    That rule also parked known failures when its caller named the class instead
+    of quoting the failure text.  The current failure pipeline either classifies
+    the failure or routes it to the resolver, so these rows can return to their
+    queue.  An explicit operator park carries no such ``support.park_reason``,
+    and a row still held by a live gate stays put.
+    """
+    parked: list[Item] = []
+    for item in db.list_items(status=ItemStatus.PARKED):
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
+        if (
+            str(support.get("park_reason") or "").strip()
+            != LEGACY_UNKNOWN_CLASS_PARK_REASON
+        ):
+            continue
+        if any(
+            gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
+            for gate in db.list_gates(item_id=item.id)
+        ):
+            continue
+        parked.append(item)
+    return parked
+
+
 def support_items_awaiting_without_owner_gate(db: Any) -> list[Item]:
     """Support items parked in ``awaiting_approval`` with no pending owner gate."""
     return [
@@ -1149,6 +1181,18 @@ def _delegate_self_repair(
     origin: str = "self_repair",
 ) -> Item:
     """One delegated support child carries a production item's class instruction."""
+    handling = _details(gate).get("agent_handling")
+    if (
+        isinstance(handling, Mapping)
+        and str(handling.get("support_item_id") or "")
+        and not _needs_retry(gate)
+    ):
+        # The gate already has a live delegated holder (a support turn or a
+        # resolver case).  Re-queueing it would preempt its open stage_run and
+        # collide with its deterministic run id on the next dispatch.
+        existing = support_item_for_gate(db, gate)
+        if existing is not None:
+            return existing
     child = support_item_for_gate(db, gate)
     if child is None:
         child = create_delegated_item(
@@ -1371,7 +1415,9 @@ def self_repair_item(
     """
     from . import estimates
 
-    cls = failure_classes.classify(failure, instruction)
+    cls = failure_classes.by_name(str(failure or "").strip()) or failure_classes.classify(
+        failure, instruction
+    )
     now = utc_now_iso()
     text = _self_repair_text(cls, instruction)
     item = db.get_item(item.id) or item
@@ -1439,6 +1485,13 @@ def self_repair_item(
         refreshed.id, expected_version=refreshed.version, spec=spec
     )
     for gate in _live_technical_gates(db, refreshed.id):
+        handling = _details(gate).get("agent_handling")
+        if (
+            isinstance(handling, Mapping)
+            and str(handling.get("support_item_id") or "")
+            and not _needs_retry(gate)
+        ):
+            continue
         _delegate_self_repair(db, refreshed, gate, text=text, actor=actor, now=now)
     return db.get_item(refreshed.id) or refreshed
 

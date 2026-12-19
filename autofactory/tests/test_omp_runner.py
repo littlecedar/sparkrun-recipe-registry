@@ -87,7 +87,7 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertIn("write", DEFAULT_STAGE_SPECS["resolver"].tools)
         self.assertNotIn("write", DEFAULT_STAGE_SPECS["resolver_review"].tools)
 
-    def test_stage_command_carries_the_bash_interceptor_overlay(self) -> None:
+    def test_stage_command_carries_the_stage_config_overlay(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             session = root / "session"
@@ -103,12 +103,15 @@ class OmpRunnerTests(unittest.TestCase):
             self.assertTrue(overlay.is_file())
             self.assertEqual(overlay.read_text(encoding="utf-8"), STAGE_CONFIG_TEXT)
             self.assertIn("bashInterceptor:\n  enabled: false", STAGE_CONFIG_TEXT)
+            self.assertIn("advisor:\n  enabled: false", STAGE_CONFIG_TEXT)
 
             # Mutation control: the same command with the overlay pair removed
-            # carries no interceptor override, so the operator config's
-            # bashInterceptor.enabled: true is inherited unchanged.
+            # carries neither override, so the operator config's
+            # bashInterceptor.enabled: true and advisor.enabled: true are
+            # inherited unchanged.
             pre_fix = tuple(arg for i, arg in enumerate(cmd) if i not in {index, index + 1})
             self.assertNotIn("bashInterceptor", " ".join(pre_fix))
+            self.assertNotIn("advisor", " ".join(pre_fix))
 
     def test_runner_has_no_turn_cap_and_records_spend(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -327,6 +330,19 @@ class OmpRunnerTests(unittest.TestCase):
             },
         )
         self.assertTrue(authoring["request_boot"])
+        # A non-batch turn may spell the absent members list explicitly.
+        empty_members = validate_stage_payload(
+            "authoring",
+            {
+                "paths": ["recipes/explore/example.yaml"],
+                "summary": "record the decline",
+                "request_boot": False,
+                "verification_recipe": "",
+                "reason": "the finding is declined, not adopted",
+                "members": [],
+            },
+        )
+        self.assertEqual(empty_members["members"], [])
         self.assertEqual(authoring["requires"][0]["package"], "littlecedar-vllm")
         self.assertEqual(authoring["requires"][0]["build_args"], {"KOLIBRI_REF": "bfc3315"})
         for rejected in (
@@ -414,6 +430,34 @@ class OmpRunnerTests(unittest.TestCase):
         for stage, payload in bad:
             with self.assertRaises(OmpSchemaError, msg=f"{stage} accepted {payload}"):
                 validate_stage_payload(stage, payload)
+
+    def test_authoring_accepts_an_empty_members_list_from_a_non_batch_card(self) -> None:
+        # The output template shows ``members``; a non-batch turn that echoes it
+        # as an empty list names no batch member and must validate.
+        payload = validate_stage_payload(
+            "authoring",
+            {
+                "paths": ["attic/explore/arm.yaml"],
+                "summary": "retire the dead probe",
+                "request_boot": False,
+                "reason": "six empty cells; the arm cannot answer",
+                "members": [],
+                "cost_usd": 0.0,
+                "duration_h": 0.4,
+            },
+        )
+        self.assertEqual(payload["members"], [])
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "authoring",
+                {
+                    "paths": ["recipes/x.yaml"],
+                    "summary": "x",
+                    "request_boot": False,
+                    "reason": "z",
+                    "members": "12",
+                },
+            )
 
     def test_support_payload_truncation_shortens_instead_of_failing(self) -> None:
         long_summary = "The evidence is quoted here. " * 200  # ~5600 chars
@@ -1271,8 +1315,22 @@ class OmpRunnerTests(unittest.TestCase):
             validate_stage_payload(
                 "fit", {**payload, "container_build": {**block, "build_args": ["A=1"]}}
             )
+        with self.assertRaises(OmpSchemaError) as bad_package:
+            validate_stage_payload(
+                "fit", {**payload, "container_build": {**block, "package": "not a package!"}}
+            )
+        self.assertIn("bare package name", str(bad_package.exception))
+        self.assertIn("not a package!", str(bad_package.exception))
+        for bad_ref in ("ghcr.io/org/Foo", "ghcr.io/org/a/b"):
+            with self.assertRaises(OmpSchemaError):
+                validate_stage_payload(
+                    "fit", {**payload, "container_build": {**block, "package": bad_ref}}
+                )
         accepted = validate_stage_payload("fit", {**payload, "container_build": block})
         self.assertEqual(accepted["container_build"], block)
+        full_ref = {**block, "package": "ghcr.io/littlecedar/littlecedar-llamacpp"}
+        accepted_ref = validate_stage_payload("fit", {**payload, "container_build": full_ref})
+        self.assertEqual(accepted_ref["container_build"]["package"], full_ref["package"])
         # A no-build verdict ignores the block entirely (even a malformed one).
         ignored = validate_stage_payload(
             "fit",

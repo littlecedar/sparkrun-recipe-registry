@@ -1939,6 +1939,40 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
+    def test_self_repair_gate_approval_does_not_restart_the_episode(self) -> None:
+        item = self._running()
+        for n in range(3):
+            self.db.append_event(
+                "item",
+                item.id,
+                "troubleshooting.started",
+                actor="triage-agent",
+                payload={"attempt": n + 1},
+            )
+        self.db.append_event(
+            "item",
+            item.id,
+            "item.transitioned",
+            actor="operator",
+            payload={"to_status": "queued", "reason": "self-repair: bounds"},
+        )
+        self.db.append_event(
+            "gate",
+            "gate-self-repair",
+            "gate.resolved",
+            actor="operator",
+            payload={
+                "item_id": item.id,
+                "decision": "approved",
+                "note": "self-repair: triage turn failed",
+            },
+        )
+        with mock.patch.object(self.rt, "_run_triage_turn") as turn:
+            self.rt._run_guarded(lambda _it: SimpleNamespace(ok=False, error="boom"), item)
+            turn.assert_not_called()
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual(gates[0].details["origin"], "bounds")
+
     def _interrupted_launch_lease(self, item) -> object:
         return self.db.create_lease(
             holder=f"perf:{item.id}",

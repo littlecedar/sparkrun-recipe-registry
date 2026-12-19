@@ -1,0 +1,43 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+# Scratch validation target for finding 0feefecc0d6c.
+model: SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw-abliterated
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 0feefecc0d6c:
+  SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw-abliterated. Weight-only custom
+  EXL3 pack (inkling-pack.json format inkling2-loop-exl3-experts-v1) with no
+  lane runtime on GB10/sm121. Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw-abliterated
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: exl3
+  kv_dtype: bf16
+  tags: declined, inkling, exl3, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: SourceHat-Labs/Inkling-2-Mini-EXL3-8.6bpw-abliterated
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}

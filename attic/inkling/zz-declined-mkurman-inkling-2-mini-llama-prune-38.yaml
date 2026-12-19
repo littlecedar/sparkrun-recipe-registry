@@ -1,0 +1,69 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding dde2f0427fa2 for
+# mkurman/Inkling-2-Mini-llama-prune-38 (observed HF API head sha
+# 453fce6330f9f45c6ceaa13a898e2381025a80df, lastModified 2026-12-18T21:19:09Z,
+# 0 downloads). See recipes/inkling/README.md (Declined updates): the repo is a
+# REAP expert-pruned derivative of thinkingmachines/Inkling-2-Mini, not a newer
+# quantisation of the pinned weights. Routed experts are cut 128 -> 80 and total
+# parameters 26.4B -> 17.21B; zero-shot pruned via llama-pruning and the native
+# NVFP4/MXFP8 tensors are sliced rather than requantised. Adopting it would
+# replace the boot-verified target pin
+# thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195,
+# invalidate the 2026-12-13 boot and measurement receipt rcpt-04d307726cb6 and
+# break the incoai/Inkling-2-Mini-DFlash2@4f9088ea drafter pairing
+# (trained/measured against the 128-expert target), and rests on a partial card
+# evaluation (MMLU-50 68.0% overall, 34/37 completed). License Apache-2.0
+# recorded. No model_revision is pinned for this non-runnable tombstone.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: mkurman/Inkling-2-Mini-llama-prune-38
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding dde2f0427fa2:
+  mkurman/Inkling-2-Mini-llama-prune-38. A REAP expert-pruned derivative of
+  thinkingmachines/Inkling-2-Mini (routed experts 128 -> 80, total params
+  26.4B -> 17.21B, zero-shot pruned via llama-pruning, native NVFP4/MXFP8
+  tensors sliced rather than requantised), not a newer quantisation of the
+  pinned weights. Adopting it would replace the boot-verified target pin
+  thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195,
+  invalidate the 2026-12-13 boot and measurement receipt rcpt-04d307726cb6 and
+  break the incoai/Inkling-2-Mini-DFlash2@4f9088ea drafter pairing, and rests on
+  a partial card evaluation (MMLU-50 68.0% overall, 34/37 completed). Observed
+  HF API sha 453fce6330f9f45c6ceaa13a898e2381025a80df. License Apache-2.0
+  recorded. Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/mkurman/Inkling-2-Mini-llama-prune-38
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "17.21B total / pruned from 26.4B"
+  model_dtype: nvfp4+mxfp8
+  kv_dtype: bf16
+  tags: declined, pruned, nvfp4, mxfp8, inkling, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: mkurman/Inkling-2-Mini-llama-prune-38
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}

@@ -4740,7 +4740,9 @@ class FactoryDB:
             "blocked_reason": "",
             "prior_blocked_reason": prior_reason,
             "requester": requester[:80],
+            "conflict_verdict": False,
         }
+        merge.pop("conflict_verdict", None)
         with self.transaction() as conn:
             self._insert_event(
                 conn,
@@ -5920,14 +5922,43 @@ class FactoryDB:
                 if support is not None and isinstance(support.spec, Mapping)
                 else None
             )
-            reopening_rejected = (
-                isinstance(holder_case, Mapping)
-                and str(holder_case.get("outcome") or "") == "rejected"
+            holder_state = (
+                str(holder_case.get("state") or "").strip()
+                if isinstance(holder_case, Mapping)
+                else ""
             )
-            if (
+            holder_outcome = (
+                str(holder_case.get("outcome") or "").strip()
+                if isinstance(holder_case, Mapping)
+                else ""
+            )
+            holder_affected = (
+                holder_case.get("affected")
+                if isinstance(holder_case, Mapping)
+                else None
+            )
+            technical_deferred = (
                 gate.status is GateStatus.DEFERRED
                 and classify_gate(gate) == "technical"
+            )
+            pending_deploy = {"applied", "merged", "merged_pending_deploy"}
+            covered_by_applied_case = (
+                technical_deferred
+                and isinstance(holder_affected, (list, tuple, set))
+                and any(
+                    str(affected_id) == gate.item_id
+                    for affected_id in holder_affected
+                )
+                and (
+                    holder_state in pending_deploy
+                    or holder_outcome in pending_deploy
+                )
+            )
+            reopening_rejected = holder_outcome == "rejected"
+            if (
+                technical_deferred
                 and not reopening_rejected
+                and not covered_by_applied_case
             ):
                 details = dict(gate.details)
                 if not details.get("technical_redelegated_once"):
@@ -6066,10 +6097,16 @@ class FactoryDB:
                     }
                 )
                 continue
-            reason = (
-                f"delegated support item {holder_id} {state} "
-                "without answering this gate"
-            )
+            if covered_by_applied_case:
+                reason = (
+                    f"delegated support item {holder_id} {state} applied a "
+                    "resolver changeset covering this gate"
+                )
+            else:
+                reason = (
+                    f"delegated support item {holder_id} {state} "
+                    "without answering this gate"
+                )
             self.void_gate(gate.id, reason=reason, actor=actor)
             reconciled.append(
                 {
@@ -6143,6 +6180,67 @@ class FactoryDB:
                     "reason": reason,
                     "stage": item.stage.value,
                     "gate_ids": [gate.id for gate in item_gates],
+                },
+            )
+            repaired.append(
+                {
+                    "item_id": item.id,
+                    "title": item.title,
+                    "stage": item.stage.value,
+                    "reason": reason,
+                }
+            )
+        return repaired
+
+    def repair_legacy_parked_items(
+        self, *, actor: str = "startup", item_ids: set[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """Re-queue items parked by the retired unknown-class self-repair rule.
+
+        The old rule parked known and unknown technical failures with the same
+        ``support.park_reason``.  Returning them to their stage lets the current
+        failure pipeline classify or escalate them; removing the stale reason
+        keeps it out of the next turn's support context.  Idempotent because a
+        repaired row is queued.
+        """
+        from .gates import items_parked_by_legacy_unknown_class
+
+        repaired: list[dict[str, Any]] = []
+        for item in items_parked_by_legacy_unknown_class(self):
+            if item_ids is not None and item.id not in item_ids:
+                continue
+            spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+            support = spec.get("support")
+            if isinstance(support, dict):
+                support = dict(support)
+                support.pop("park_reason", None)
+                spec["support"] = support
+            reason = "legacy unknown-class park: re-queued for the failure pipeline"
+            try:
+                self.transition_item(
+                    item.id,
+                    to_status=ItemStatus.QUEUED,
+                    expected_version=item.version,
+                    updates={
+                        "spec": spec,
+                        "retry_count": 0,
+                        "last_error_sig": "",
+                        "next_retry_at": 0.0,
+                    },
+                    actor=actor,
+                    reason=reason,
+                )
+            except (ConflictError, InvalidTransitionError, ValueError):
+                continue
+            self.append_event(
+                "item",
+                item.id,
+                "item.legacy_park_repaired",
+                actor=actor,
+                payload={
+                    "reason": reason,
+                    "stage": item.stage.value,
+                    "prior_status": item.status.value,
                 },
             )
             repaired.append(
@@ -9054,6 +9152,28 @@ class FactoryDB:
         with self.transaction() as conn:
             if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
                 raise NotFoundError(f"cannot create stage run for unknown item: {item_id!r}")
+            base_id = resolved_id
+            existing = conn.execute(
+                "SELECT item_id, finished_at FROM stage_runs WHERE id = ?",
+                (resolved_id,),
+            ).fetchone()
+            if existing is not None:
+                # A finished run's id is deterministic for replayable turns
+                # (resolver iterations, for example).  A re-dispatched turn
+                # reuses its id, so give the replay a fresh suffix instead of
+                # failing on the primary key.
+                if existing["item_id"] != item_id or not existing["finished_at"]:
+                    raise ConflictError(
+                        f"cannot create stage_run {resolved_id!r}: "
+                        "UNIQUE constraint failed: stage_runs.id"
+                    )
+                serial = 2
+                while conn.execute(
+                    "SELECT 1 FROM stage_runs WHERE id = ?",
+                    (f"{base_id}-{serial}",),
+                ).fetchone() is not None:
+                    serial += 1
+                resolved_id = f"{base_id}-{serial}"
             try:
                 conn.execute(
                     """

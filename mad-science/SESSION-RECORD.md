@@ -17940,3 +17940,70 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   requirement (the uncited `local-inference-lab` row supplies the clean model credit). Source item
   `item-89322fe09c4b` remains blocked only by deferred gate `gate-544c20cc9aa3`; its requeue at
   pre-production follows when the verifying stage resolves that gate with `decision: approve`.
+
+## 2026-12-17 — StorageRefused self-repair for Loyal-6GB
+
+- **Triage.** Delegated `failure_triage` for the pre-production storage-pool refusal on
+  `LoyalAI/loyal-6gb@0508997ee518ecf7372cddf59200c83a694ab27f`: admission requested
+  6,163,839,520 bytes against 0 unpaired bytes and 0 unpaired model credits. The pool itself was
+  healthy (13,684,100,300,800 bytes used against the 19,000,000,000,000-byte target, sentinel
+  absent), so the fix is ledger credit from measured unreferenced-asset removals, not a cap edit;
+  `storage-budget.json` was left unchanged (no preauthorized entry, no cap raise).
+- **Recorded removals.** The three 2026-12-17 08:44 `free` rows had already contributed
+  769,825,177,600 unpaired bytes (`vllm-project/Kimi-K3.1-Pro-pruned75`,
+  `harness-hub/Qwen3.8-27B-pi-adapted`, `reflection/Beam-1.0-501B-A23B-NVFP4`, each a whole-repo
+  `hf cache rm` on the head with `retire:` receipts) but carried `--models 0`, leaving the model
+  credit at 0. Removed the retired attic arm's whole cached repo
+  `prism-ml/Ternary-Bonsai-2.5-27B-GGUF` (arm `ternary-bonsai-2.5-27b-q2_0-multimodal-llamacpp`,
+  retired in `f5ad4791337f67a647e53c66914400d03e8c7319`) with
+  `HF_HOME=/mnt/beegfs/huggingface hf cache rm model/prism-ml/Ternary-Bonsai-2.5-27B-GGUF -y` on
+  the head. The repo was absent from active recipes, README tables, factory items, holds, and boot
+  leases. Measured `df -B1 /mnt/beegfs` used delta 52,844,036,096 bytes (before 13,685,068,660,736;
+  after 13,632,224,624,640; available delta matched 52,844,036,096). Recorded free row
+  `storage-e249fcb52b8e` with `--models 1` and receipt
+  `retire:ternary-bonsai-2.5-27b-q2_0-multimodal-llamacpp@f5ad4791337f67a647e53c66914400d03e8c7319`.
+- **Headroom.** `unpaired.bytes: 822,669,213,696` exceeds the 6,163,839,520-byte request by
+  816,505,374,176 bytes, and `unpaired.models: 1` satisfies the one-model requirement.
+- **Current state.** `./autofactory/bin/autofactory storage status --json` reports
+  `pool_status: ok`, `sentinel: null`, `over_cap_finding: null`, `measured_used:
+  13,632,224,624,640` against the 19,000,000,000,000-byte target and 20,000,000,000,000-byte cap.
+  Gate `gate-59d870132435` was approved with the storage-ledger evidence above, and source item
+  `item-5e13f80d7251` is queued at `pre_production` for its admission retry.
+
+## 2026-12-17 — Asset acquisition for Loyal-6GB
+
+- **Triage.** Delegated `asset_acquisition` gate `gate-74d78b259274` for source item
+  `item-5e13f80d7251`: pre-production was blocked because the head snapshot for
+  `LoyalAI/loyal-6gb@0508997ee518ecf7372cddf59200c83a694ab27f` was absent from the HF cache.
+- **Verification.** The snapshot directory
+  `/mnt/beegfs/huggingface/hub/models--LoyalAI--loyal-6gb/snapshots/0508997ee518ecf7372cddf59200c83a694ab27f`
+  exists on the head node with symlinks `.gitattributes`, `LICENSE`, `README.md`, `SHA256SUMS`,
+  `loyal-6gb.gguf`, and `runtime/`, all blob links resolving under the HF cache.
+  `sha256sum -c SHA256SUMS` reports `loyal-6gb.gguf: OK`.
+- **Current state.** Snapshot is present and checksum-valid; no recipe files were added or
+  modified. Source item `item-5e13f80d7251` can resume from `pre_production`.
+
+## 2026-12-17 — StorageRefused self-repair for WeMM-Video 35B-A3B NVFP4
+
+- **Triage.** Delegated `failure_triage` gate `gate-236450063259` for the pre-production
+  storage-pool refusal on `tencent/WeMM-Video-35BA3B-NVFP4@9aa3057a8df58d48cb1910175cb0ce7f35b7afbc`:
+  admission requested 25,869,267,664 bytes and one model credit against 0 unpaired bytes. The
+  pool was healthy and under the 19,000,000,000,000-byte target, so the fix is ledger credit from
+  measured unreferenced-asset removals, not a cap edit; `storage-budget.json` was left unchanged.
+- **Recorded removals.** Two whole-repo `hf cache rm` removals on the head
+  (`/mnt/beegfs/huggingface/hub`), both retired attic arms absent from active recipes, README
+  tables, factory items, holds, and leases, carry `--models 1` and `retire:` receipts:
+  `nvidia/Qwen3.8-27B-NVFP4-QAD` recorded 19,911,933,952 bytes (`storage-d66548a4ad01`, measured
+  `df -B1` used delta before 13,652,244,037,632, after 13,632,332,103,680, receipt
+  `retire:qwen3.8-27b-nvfp4-qad-vllm@cce7730b4f1c5ea7211a767bcb63e1bfa8c8ab03`); and
+  `unsloth/Inkling-2-Mini-GGUF` recorded 17,249,599,488 bytes (`storage-22363f8f1f48`, measured
+  `df -B1` used delta before 13,632,332,103,680, after 13,615,082,504,192, receipt
+  `retire:inkling-2-mini-q4km-llamacpp@6bb7800c9e7049c88e4972556d04658d19f374a8`).
+- **Headroom.** `unpaired.bytes: 37,161,533,440` and `unpaired.models: 2` exceeded the
+  25,869,267,664-byte and one-model requirements before the retry.
+- **Current state.** Gate `gate-236450063259` was approved with the ledger evidence above and
+  source item `item-9a375689d86b` was requeued at `pre_production`. Its admission row
+  `storage-302dc21cca0a` recorded 25,869,267,664 bytes and one model, pairing both free rows to it
+  and closing `storage:admit:tencent/WeMM-Video-35BA3B-NVFP4`. `./autofactory/bin/autofactory
+  storage status --json` reports `unpaired.bytes: 0`, `unpaired.models: 0`, `pool_status: ok`,
+  `sentinel: null`, and `over_cap_finding: null`.

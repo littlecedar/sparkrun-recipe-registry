@@ -147,7 +147,9 @@ CLASSES: tuple[FailureClass, ...] = (
     FailureClass(
         "storage_pool",
         (
+            r"storage_pool",
             r"storage-refused",
+            r"pool is over",
             r"over-budget",
             r"unpaired-bytes",
             r"unpaired-models",

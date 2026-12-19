@@ -236,6 +236,34 @@ def _repair_owns_branch(item: Item) -> bool:
     return item.status is ItemStatus.RUNNING
 
 
+def _repair_finished_on_branch(item: Item, branch: str, head_sha: str) -> bool:
+    """A completed repair card that landed ``head_sha`` on ``branch``.
+
+    A single-PR card records the branch on the item and the validated commit
+    under ``support.artifacts``; a batch card records each member's branch,
+    outcome and pushed commit. Only the exact head the repair validated clears
+    the owner's stale authored commit, so a later unvalidated push still waits.
+    """
+    if not head_sha:
+        return False
+    if item.stage is not Stage.DONE and item.status is not ItemStatus.DONE:
+        return False
+    if item.pr_branch == branch and _content_final(item, head_sha)[0]:
+        return True
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    batch = spec.get("merge_fix_batch")
+    members = batch.get("members") if isinstance(batch, dict) else None
+    if not isinstance(members, list):
+        return False
+    return any(
+        isinstance(member, dict)
+        and str(member.get("head_branch") or "") == branch
+        and str(member.get("outcome") or "") == "fixed"
+        and str(member.get("commit_sha") or "") == head_sha
+        for member in members
+    )
+
+
 def _support_state(item: Item) -> dict[str, Any]:
     spec = item.spec if isinstance(item.spec, dict) else {}
     support = spec.get("support")
@@ -389,6 +417,7 @@ def _owner_decision(
     *,
     head_sha: str = "",
     pool: Sequence[Item] = (),
+    allow_retired_repair: bool = False,
 ) -> tuple[str, str, dict[str, Any]]:
     """The merge owner for one PR: ``(owner_id, basis, detail)`` or a skip reason.
 
@@ -399,7 +428,9 @@ def _owner_decision(
     whose live head is the commit it authored and validated is final even while
     the item waits on an unrelated gate or a deploy it cannot get without this
     merge. Shared by the queue pass and the blocked-job retry pass so the two
-    can never disagree about who owns a PR.
+    can never disagree about who owns a PR. A blocked job that already has a
+    done repair card on its branch may finish with that card as owner even when
+    the original owner retired after queuing the merge.
     """
     repairs = [item for item in candidates if is_merge_repair(item)]
     active = next((item for item in repairs if _repair_owns_branch(item)), None)
@@ -409,6 +440,14 @@ def _owner_decision(
             "stage": active.stage.value,
             "status": active.status.value,
         }
+    done_fix = next(
+        (
+            item
+            for item in repairs
+            if item.status is ItemStatus.DONE and item.pr_branch == branch
+        ),
+        None,
+    )
     owners = [item for item in candidates if not is_merge_repair(item)]
     if len(owners) > 1:
         return "", "owning_item_ambiguous", {
@@ -416,14 +455,6 @@ def _owner_decision(
         }
     owner = owners[0] if owners else None
     if owner is None:
-        done_fix = next(
-            (
-                item
-                for item in repairs
-                if item.status is ItemStatus.DONE and item.pr_branch == branch
-            ),
-            None,
-        )
         if done_fix is None:
             return "", "owning_item_unknown", {}
         return done_fix.id, "merge_fix", {}
@@ -438,15 +469,31 @@ def _owner_decision(
     if owner.status is ItemStatus.RETIRED:
         # Only the inclusion stage's own retirement PR lands a retirement;
         # an item retired for any other reason (an abandoned turn, a spend
-        # escalation) must not auto-merge what its branch still carries.
+        # escalation) must not auto-merge what its branch still carries,
+        # unless a blocked merge job's repair card already landed the fix.
         owner_spec = owner.spec if isinstance(owner.spec, dict) else {}
         pr_title = str(owner_spec.get("pr_title") or "")
         if owner.pr_branch == branch and pr_title.startswith("Retire "):
             return owner.id, "item_retired", {}
+        if allow_retired_repair and done_fix is not None:
+            return done_fix.id, "merge_fix", {}
         return "", "owning_item_retired", {"item_id": owner.id}
     final, why = _content_final(owner, head_sha) if head_sha else (False, "pr_head_unknown")
-    if final and not _authoring_active(owner):
+    authoring = _authoring_active(owner)
+    if final and not authoring:
         return owner.id, "content_final", {}
+    if (
+        why == "head_moved_since_authored"
+        and not authoring
+        and any(
+            _repair_finished_on_branch(item, branch, head_sha)
+            for item in repairs
+        )
+    ):
+        # A completed merge-repair card landed a validated head on this PR;
+        # the owner's authored commit is stale by design and must not pin the
+        # merge job to the pre-repair head forever.
+        return owner.id, "merge_fix", {}
     return "", "owning_item_active", {
         "item_id": owner.id,
         "stage": owner.stage.value,
@@ -642,6 +689,47 @@ def auto_queue_merge_jobs(
     return report
 
 
+def _close_conflict_verdict_pr(
+    db: FactoryDB,
+    job: Item,
+    merge: Mapping[str, Any],
+    view: Mapping[str, Any],
+    *,
+    number: int,
+    repo_dir: Path | None,
+    gh_bin: str,
+    actor: str,
+) -> str | None:
+    """Close an open PR whose job already carries a conflict verdict.
+
+    ``None`` when the record is already terminal; ``""`` when this call closed
+    the live PR and recorded it; otherwise the failure detail to retry later.
+    """
+    pr_url = str(view.get("url") or merge.get("pr_url") or job.pr_url or "")
+    repo = pr_slug(pr_url)
+    record = db.pull_request(repo, number) if repo else None
+    if record is not None and str(record.get("state") or "") in PR_TERMINAL_STATES:
+        return None
+    signature = str(merge.get("conflict_signature") or merge.get("signature") or "")
+    base_sha = str(merge.get("base_sha") or "")
+    comment = (
+        f"Closed automatically: the repair loop could not clear this conflict "
+        f"(signature `{signature[:12]}`, base `{base_sha[:12]}`)."
+    )
+    try:
+        _close_pull_request(number, comment, repo_dir=repo_dir, gh_bin=gh_bin)
+    except Exception as exc:  # noqa: BLE001 - one PR must not stop the pass
+        return f"{type(exc).__name__}: {exc}"[:200]
+    if repo:
+        try:
+            db.close_pull_request(
+                repo, number, state="closed", reason="conflict_verdict", actor=actor
+            )
+        except Exception as exc:  # noqa: BLE001 - one PR must not stop the pass
+            return f"{type(exc).__name__}: {exc}"[:200]
+    return ""
+
+
 def auto_retry_blocked_merges(
     db: FactoryDB,
     *,
@@ -667,7 +755,13 @@ def auto_retry_blocked_merges(
     is audited; skips deduplicate per PR and reason, so a repeated tick is a
     no-op.
     """
-    report: dict[str, Any] = {"retried": [], "skipped": [], "raced": [], "escalated": []}
+    report: dict[str, Any] = {
+        "retried": [],
+        "skipped": [],
+        "raced": [],
+        "escalated": [],
+        "closed": [],
+    }
     view_by_number: dict[int, Mapping[str, Any]] = {}
     for view in views:
         try:
@@ -687,6 +781,53 @@ def auto_retry_blocked_merges(
     def skip(number: int, reason: str, **detail: Any) -> None:
         _skip_event(db, number, reason, actor=actor, detail=detail)
         report["skipped"].append({"pr_number": number, "reason": reason, **detail})
+
+    # A conflict verdict written without a checkout (or by an older wait sweep)
+    # left the live PR open, which kept the merge job skipped forever. Close any
+    # such PR now, including parked jobs an operator already evicted, but only
+    # while the job still waits and the live PR is still conflicted: a requeued
+    # job carrying a stale verdict must not be closed mid-merge.
+    for job in all_items:
+        if job.kind is not ItemKind.MERGE_PR:
+            continue
+        if job.stage in {Stage.DONE, Stage.RETIRED} or job.status not in {
+            ItemStatus.BLOCKED,
+            ItemStatus.PARKED,
+        }:
+            continue
+        spec = job.spec if isinstance(job.spec, dict) else {}
+        merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+        if not merge.get("conflict_verdict"):
+            continue
+        number = int(merge.get("pr_number") or _pull_number(job.pr_url) or 0)
+        if number <= 0:
+            continue
+        view = view_by_number.get(number)
+        if view is None or str(view.get("state") or "").upper() != "OPEN":
+            continue
+        if _pr_record_state(view) != "conflicted":
+            continue
+        error = _close_conflict_verdict_pr(
+            db,
+            job,
+            merge,
+            view,
+            number=number,
+            repo_dir=repo_dir,
+            gh_bin=gh_bin,
+            actor=actor,
+        )
+        if error:
+            skip(
+                number,
+                "pr_conflict_verdict_close_failed",
+                merge_item_id=job.id,
+                error=error,
+            )
+        elif error == "":
+            report["closed"].append(
+                {"pr_number": number, "merge_item_id": job.id, "reason": "conflict_verdict"}
+            )
 
     for job in sorted(blocked_jobs, key=lambda row: row.updated_at):
         spec = job.spec if isinstance(job.spec, dict) else {}
@@ -769,6 +910,7 @@ def auto_retry_blocked_merges(
             branch,
             head_sha=str(view.get("headRefOid") or ""),
             pool=all_items,
+            allow_retired_repair=True,
         )
         if owner_id:
             record_repo = pr_slug(str(view.get("url") or ""))
@@ -1154,6 +1296,8 @@ def _escalate_exhausted_pr(
     )
     _close_pull_request(number, comment, repo_dir=repo_dir, gh_bin=gh_bin)
     repo = str((record or {}).get("repo") or "")
+    if not repo:
+        repo = pr_slug(str(merge.get("pr_url") or job.pr_url or ""))
     if repo:
         db.close_pull_request(
             repo, number, state="closed", reason="conflict_verdict", actor=actor
@@ -1431,13 +1575,16 @@ def _classify_pr(
     candidates = _linked_items(
         items_by_pr, items_by_branch, items_by_id, number, branch, str(view.get("body") or "")
     )
+    job = merge_jobs.get(number)
     owner_id, basis, owner_detail = _owner_decision(
         candidates,
         branch,
         head_sha=str(view.get("headRefOid") or ""),
         pool=all_items,
+        allow_retired_repair=(
+            job is not None and job.status in _MERGE_JOB_WAITING_STATUSES
+        ),
     )
-    job = merge_jobs.get(number)
     if job is not None:
         row["merge_item_id"] = job.id
         row["item_id"] = str(owner_id or _merge_state_source(job))
@@ -3165,6 +3312,7 @@ def reconcile_open_pull_requests(
         )
         report["retried"] = retry_report["retried"]
         report["escalated"] = retry_report.get("escalated") or []
+        report["closed"].extend(retry_report.get("closed") or [])
     return report
 
 
@@ -4965,6 +5113,8 @@ class FactoryScheduler:
                 now=now,
                 actor="scheduler",
                 document=document,
+                repo_dir=self._pr_repo_dir,
+                gh_bin=self._pr_gh_bin,
             )
         except Exception:  # noqa: BLE001 - a wait sweep must not stop a tick
             LOGGER.exception("wait deadline sweep failed")

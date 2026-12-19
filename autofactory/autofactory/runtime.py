@@ -1687,11 +1687,14 @@ class FactoryRuntime:
     def _episode_events(self, item_id: str) -> list[Any]:
         """Item events since the last episode boundary.
 
-        Boundaries: a successful stage, an approved gate, and an operator
-        transition. A human who requeued the card after fixing the environment
-        restarts the troubleshooting budget; without that boundary the next
-        failure escalates at once on the previous episode's spent deadline and
-        error signature.
+        Boundaries: a successful stage, an operator-approved gate, and an
+        operator transition. A human who requeued the card after fixing the
+        environment restarts the troubleshooting budget; without that boundary
+        the next failure escalates at once on the previous episode's spent
+        deadline and error signature.  A self-repair closes a technical gate
+        with decision=approved and requeues a support item with reason
+        ``self-repair: ...`` too, but it is the item's own retry and must not
+        restart the episode's attempt or deadline bounds.
         """
         events = self.db.list_recent_events(entity_type="item", entity_id=item_id, limit=2000)
         boundary = 0
@@ -1699,12 +1702,14 @@ class FactoryRuntime:
             if event.event_type == "troubleshooting.episode_reset":
                 boundary = max(boundary, event.id)
             elif event.event_type == "item.transitioned" and event.actor == "operator":
-                boundary = max(boundary, event.id)
+                if not str((event.payload or {}).get("reason") or "").startswith("self-repair:"):
+                    boundary = max(boundary, event.id)
         for event in self.db.list_recent_events(entity_type="gate", limit=2000):
             if (
                 event.event_type == "gate.resolved"
                 and str(event.payload.get("item_id", "")) == item_id
                 and str(event.payload.get("decision", "")) == "approved"
+                and not str(event.payload.get("note", "")).startswith("self-repair:")
             ):
                 boundary = max(boundary, event.id)
         return [e for e in events if e.id > boundary]
@@ -3181,6 +3186,13 @@ class FactoryRuntime:
                 len(repaired),
                 "; ".join(f"{row['item_id']} ({row['reason']})" for row in repaired),
             )
+        released = self.db.repair_legacy_parked_items(actor="startup")
+        if released:
+            logging.getLogger(__name__).info(
+                "re-queued %d item(s) parked by the legacy unknown-class rule: %s",
+                len(released),
+                "; ".join(f"{row['item_id']} ({row['reason']})" for row in released),
+            )
         violations = health.awaiting_without_owner_gate(self.db)
         if violations:
             logging.getLogger(__name__).warning(
@@ -3199,11 +3211,14 @@ class FactoryRuntime:
                 ),
             )
         try:
+            github_cfg = getattr(self.cfg.app, "github", None)
             wait_report = waits.sweep(
                 self.db,
                 now=time.time(),
                 actor="startup",
                 document=self.budget_store.document(),
+                repo_dir=Path(self.cfg.app.paths.repo_dir),
+                gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
             )
             self._startup_wait_sweep = wait_report
             if wait_report.get("resolved"):

@@ -392,6 +392,10 @@ def _prepare(
             actor=actor,
             step="resolve",
         )
+    # A conflict verdict is terminal only after the PR is closed. A fresh run on
+    # an open PR must re-evaluate the conflict instead of inheriting the flag
+    # that makes wait, retry and auto-retry passes skip the job forever.
+    merge.pop("conflict_verdict", None)
     merge = {
         **merge,
         "state": "running",
@@ -1442,7 +1446,8 @@ def _gate_or_block(
 
     A pass is cached by (tree, base, gate version), so a retried job over the
     same inputs records a cached-pass step and skips the 77-89 s run. A red gate
-    is never cached and always re-runs.
+    is never cached and always re-runs. An interrupted run is not a verdict: it
+    defers the job instead of blocking the PR and spawning a repair card.
     """
     tree_sha, base_sha, gate_version = _gate_cache_key(tree, remote, base)
     if db.gate_pass_cached(tree_sha, base_sha, gate_version):
@@ -1455,6 +1460,11 @@ def _gate_or_block(
         )
         return None
     gate_ok, gate_detail = _run_local_gate(tree)
+    if gate_ok is None:
+        return _defer_merge(
+            db, item, actor=actor, wait_s=MERGE_ROUND_BACKOFF_S, step="local_gate",
+            detail=gate_detail[:OUTPUT_EXCERPT] or "local gate interrupted",
+        )
     if gate_ok:
         db.record_gate_pass(tree_sha, base_sha, gate_version, pr_number=pr_number)
         _record_step(db, item, actor=actor, step="local_gate", status="ok", detail=detail)
@@ -1714,16 +1724,24 @@ def _conflicted_paths(tree: Path) -> list[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
-def _run_local_gate(tree: Path) -> tuple[bool, str]:
-    """Run the repo's local gate on the rebased tree; 'green' is the only pass."""
+def _run_local_gate(tree: Path) -> tuple[bool | None, str]:
+    """Run the repo's local gate on the rebased tree; 'green' is the only pass.
+
+    ``None`` marks an interrupted run (SIGTERM/SIGKILL from a daemon restart or
+    the gate timeout), which is not a verdict on the tree.
+    """
     for name, argv in GATE_COMMANDS:
         try:
             proc = subprocess.run(
                 list(argv), cwd=str(tree), capture_output=True, text=True,
                 timeout=GATE_TIMEOUT_S, check=False,
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired as exc:
+            return None, f"{name} interrupted (timeout): {type(exc).__name__}: {exc}"[:OUTPUT_EXCERPT]
+        except OSError as exc:
             return False, f"{name}: {type(exc).__name__}: {exc}"[:OUTPUT_EXCERPT]
+        if proc.returncode < 0 or proc.returncode in (137, 143):
+            return None, f"{name} interrupted (rc={proc.returncode}):\n{_excerpt(proc)}"
         if proc.returncode != 0:
             return False, f"{name} failed (rc={proc.returncode}):\n{_excerpt(proc)}"
     return True, ""
@@ -2470,6 +2488,7 @@ def _block(
     merge = {
         **merge,
         "state": "blocked",
+        "conflict_verdict": False,
         "blocked_reason": reason[:1000],
         "fix_item_id": fix_item_id,
         "base_sha": base_sha or str(merge.get("base_sha") or ""),

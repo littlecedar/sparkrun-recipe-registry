@@ -543,6 +543,7 @@ class _BootOutcome:
     exec_status: str = ""
     gate: Gate | None = None
     run_id: str = ""
+    missing_asset: bool = False
     # Pair bookkeeping: every leg's receipt, oldest first.  A one-leg boot leaves
     # it empty.
     receipts: tuple[Any, ...] = ()
@@ -586,8 +587,12 @@ def _repair_batch_context(
     return {"class": repair_class(item), "members": members}
 
 
-def _support_spec(item: Item, updates: dict[str, Any]) -> dict[str, Any]:
+def _support_spec(
+    item: Item, updates: dict[str, Any], *, remove: tuple[str, ...] = ()
+) -> dict[str, Any]:
     support = _support_state(item)
+    for key in remove:
+        support.pop(key, None)
     support.update(updates)
     return {**item.spec, "support": support}
 
@@ -1102,9 +1107,15 @@ def _delegation_tier(item: Item) -> int:
     return max(1, min(3, max(stored, _DELEGATION_STAGE_TIERS.get(item.stage, 1))))
 
 
-def _spec_with(item: Item, updates: dict[str, Any], *, tier: int | None = None) -> dict[str, Any]:
+def _spec_with(
+    item: Item,
+    updates: dict[str, Any],
+    *,
+    tier: int | None = None,
+    remove: tuple[str, ...] = (),
+) -> dict[str, Any]:
     """Support-state updates that also advance the delegated tier for this turn."""
-    spec = _support_spec(item, updates)
+    spec = _support_spec(item, updates, remove=remove)
     delegation = _delegation_state(item)
     if delegation:
         delegation["tier"] = max(int(delegation.get("tier") or 1), tier or 1)
@@ -1419,22 +1430,25 @@ def _episode_boundary_ts(db: FactoryDB, item: Item) -> str:
     """When a human last restarted the item's cost episode.
 
     Only an explicit episode reset, an operator transition, or an operator's
-    approved gate restarts it.  Support's own advances and the runtime's
-    requeues never do, so ``support_max_episode_cost_usd`` accumulates over the
-    item's whole life instead of resetting every turn.
+    approved gate restarts it.  Support's own advances, the runtime's requeues,
+    and a ``self-repair: ...`` operator transition or gate close never do, so
+    ``support_max_episode_cost_usd`` accumulates over the item's whole life
+    instead of resetting every turn.
     """
     boundary = ""
     for event in db.list_recent_events(entity_type="item", entity_id=item.id, limit=2000):
         if event.event_type == "troubleshooting.episode_reset":
             boundary = max(boundary, event.ts)
         elif event.event_type == "item.transitioned" and _operator_actor(event.actor):
-            boundary = max(boundary, event.ts)
+            if not str((event.payload or {}).get("reason") or "").startswith("self-repair:"):
+                boundary = max(boundary, event.ts)
     for event in db.list_recent_events(entity_type="gate", limit=2000):
         if (
             event.event_type == "gate.resolved"
             and str(event.payload.get("item_id") or "") == item.id
             and str(event.payload.get("decision") or "") == "approved"
             and _operator_actor(event.actor)
+            and not str(event.payload.get("note") or "").startswith("self-repair:")
         ):
             boundary = max(boundary, event.ts)
     return boundary
@@ -1574,7 +1588,7 @@ def _gate_for_escalation(
     is_owner = gates.escalation_is_owner(requirements, requested_kind=kind)
     carried = (extra or {}).get("escalation")
     carried = carried if isinstance(carried, Mapping) else None
-    if kind in {"license", "licence"}:
+    if kind in {"license", "license"}:
         summary_kind = "License"
     elif is_owner:
         summary_kind = "Owner"
@@ -1606,7 +1620,7 @@ def _gate_for_escalation(
             if decision is not None
             else (
                 GateType.LICENSE_UNLOCK
-                if kind in {"license", "licence"}
+                if kind in {"license", "license"}
                 else GateType.FAILURE_TRIAGE
             )
         )
@@ -2196,6 +2210,25 @@ def _apply_authoring_batch(
     return SupportStageResult(ok=True, item=updated)
 
 
+def _updates_pinned_model(item: Item) -> str:
+    """The pinned base repo a census finding compares its observed candidate against."""
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    updates = spec.get("updates")
+    if not isinstance(updates, Mapping):
+        return ""
+    evidence = updates.get("evidence")
+    if isinstance(evidence, list):
+        for entry in evidence:
+            if isinstance(entry, Mapping) and str(entry.get("pinned") or "").strip():
+                return str(entry["pinned"]).strip()
+    deterministic = updates.get("deterministic")
+    if isinstance(deterministic, Mapping):
+        entry = deterministic.get("evidence")
+        if isinstance(entry, Mapping):
+            return str(entry.get("pinned") or "").strip()
+    return ""
+
+
 def _apply_authoring(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -2220,24 +2253,56 @@ def _apply_authoring(
         if not target.is_file():
             raise SupportStageError(f"declared path does not exist: {rel!r}")
 
+    declared_paths = list(payload["paths"])
     recipe_path = (
         str(payload.get("verification_recipe") or "").strip()
         or str(item.recipe_path or "").strip()
-        or next((p for p in payload["paths"] if p.endswith(".yaml")), "")
+        or next((p for p in declared_paths if p.endswith(".yaml")), "")
     )
+    if (
+        recipe_path
+        and recipe_path not in declared_paths
+        and not (root / recipe_path).is_file()
+    ):
+        # The item's recorded recipe_path may have moved or been retired since the
+        # card was created; an unrelated support edit must not fail on it.
+        recipe_path = next((p for p in declared_paths if p.endswith(".yaml")), "")
     validation_autofix: list[dict[str, Any]] = []
     validation_note = (
         "Only the declared paths were checked to exist inside the clone; the payload names "
         "no recipe, so no recipe validation applied."
     )
     if recipe_path:
-        mod_paths = tuple(p for p in payload["paths"] if p.endswith((".sh", ".py")))
+        mod_paths = tuple(p for p in declared_paths if p.endswith((".sh", ".py")))
         # A runtime item has no checkpoint identity: its model_repo is the engine
         # code repo, and its node_cost is the runtime floor, not the arm's shape.
         # Validate and render the authored arm on its own recipe shape instead.
         runtime_item = item.kind is ItemKind.RUNTIME
-        expected_model_repo = "" if runtime_item else item.model_repo
-        expected_model_revision = "" if runtime_item else item.model_revision
+        recipe_authored = recipe_path in declared_paths
+        expected_model_repo = (
+            "" if runtime_item or not recipe_authored else item.model_repo
+        )
+        expected_model_revision = (
+            "" if runtime_item or not recipe_authored else item.model_revision
+        )
+        if not runtime_item and recipe_authored:
+            # A census finding's model_repo is the observed candidate, not the
+            # recipe's target: a decline plan keeps or restores the pinned base
+            # model instead of adopting the candidate.
+            pinned_repo = _updates_pinned_model(item)
+            recipe_file = root / recipe_path
+            if pinned_repo and recipe_file.is_file():
+                try:
+                    meta = parse_recipe_meta(recipe_file.read_text(encoding="utf-8"))
+                except OSError:
+                    meta = None
+                if (
+                    meta is not None
+                    and meta.model.partition(":")[0]
+                    == pinned_repo.partition(":")[0]
+                ):
+                    expected_model_repo = ""
+                    expected_model_revision = ""
         render_nodes = (
             max(item.node_cost, _recipe_min_nodes(root, recipe_path))
             if runtime_item
@@ -2409,6 +2474,7 @@ def _apply_authoring(
     published: dict[str, Any] = {"pr_branch": ws.branch_name} if changed_files else {}
     if pr is not None and pr.pr_url:
         published["pr_url"] = pr.pr_url
+    boot_removals: tuple[str, ...] = ()
     if payload["request_boot"]:
         boot_nodes = item.node_cost
         if item.kind is ItemKind.RUNTIME:
@@ -2421,7 +2487,14 @@ def _apply_authoring(
             "requested_at": artifacts["authored_at"],
             "requested_by": actor,
         }
-    spec = _spec_with(item, support_updates, tier=_delegation_tier(item))
+        boot_removals = ("verification_boot_progress",)
+    else:
+        # _spec_with merges into the prior support state; a re-authored decline
+        # must drop the old boot request instead of re-arming it in verifying.
+        boot_removals = ("verification_boot", "verification_boot_progress")
+    spec = _spec_with(
+        item, support_updates, tier=_delegation_tier(item), remove=boot_removals
+    )
 
     if payload["requires"]:
         requirements = list(payload["requires"])
@@ -2484,7 +2557,9 @@ def _apply_authoring(
                     "stage": item.stage.value,
                 },
             )
-        spec = _spec_with(item, support_updates, tier=_delegation_tier(item))
+        spec = _spec_with(
+            item, support_updates, tier=_delegation_tier(item), remove=boot_removals
+        )
         if boundary_reqs:
             decision = gates.requirement_decision(boundary_reqs)
             if decision is None:
@@ -3239,6 +3314,89 @@ def _run_support_boot(
     )
 
 
+def _pending_asset_downloads(
+    support: Mapping[str, Any],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Recorded ``kind: download`` acquisitions that no boot has fetched yet."""
+    recorded = support.get("asset_downloads")
+    recorded = recorded if isinstance(recorded, dict) else {}
+    pending: list[tuple[str, dict[str, Any]]] = []
+    for acquired in support.get("asset_acquisitions") or []:
+        if not isinstance(acquired, dict):
+            continue
+        asset_id = str(acquired.get("id") or "").strip()
+        if not asset_id or asset_id in recorded:
+            continue
+        downloads = [
+            dict(entry)
+            for entry in list(acquired.get("requirements") or [])
+            if isinstance(entry, dict)
+            and str(entry.get("kind") or "").strip().lower() == "download"
+        ]
+        if downloads:
+            pending.append((asset_id, downloads[0]))
+    return pending
+
+
+def _download_command(hub: str, model: str, revision: str) -> str:
+    cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(model)}"
+    if revision:
+        cmd += f" --revision {shlex.quote(revision)}"
+    return cmd
+
+
+def _materialize_asset_downloads(
+    support: Mapping[str, Any],
+    *,
+    recipe_file: Path,
+    fallback_model: str,
+    fallback_revision: str,
+    hub: str,
+    transport: Any,
+) -> tuple[dict[str, Any], str]:
+    """Fetch every declared checkpoint download on head once before the boot.
+
+    The support path has no asset acquirer of its own, so a declared
+    ``kind: download`` that stays unexecuted makes the boot preflight fail
+    ``cache_unhealthy`` and requeue the item forever. The model and revision
+    come from the recipe itself: ``item.model_revision`` is empty on a
+    census-created card. Returns the merged ledger and an error string.
+    """
+    recorded = support.get("asset_downloads")
+    recorded = dict(recorded) if isinstance(recorded, dict) else {}
+    pending = _pending_asset_downloads(support)
+    if not pending:
+        return recorded, ""
+    model = ""
+    revision = ""
+    if recipe_file.is_file():
+        meta = parse_recipe_meta(recipe_file.read_text(encoding="utf-8"))
+        model = str(meta.model or "").strip()
+        revision = str(meta.model_revision or "").strip()
+    model = (model or str(fallback_model or "").strip()).split(":", 1)[0].strip()
+    revision = revision or str(fallback_revision or "").strip()
+    if not model:
+        return recorded, "declared download has no recipe model to fetch"
+    for asset_id, _requirement in pending:
+        cmd = _download_command(hub, model, revision)
+        res = transport.run_head(cmd, timeout=6 * 3600.0)
+        if not res.ok:
+            detail = (
+                getattr(res, "transport_error", "") or res.stderr or res.stdout or ""
+            ).strip()
+            return recorded, (
+                f"hf download failed on head for {model}@{revision or 'default'} "
+                f"(rc={res.returncode}): {detail[-800:]}"
+            )
+        recorded[asset_id] = {
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "model": model,
+            "revision": revision,
+            "command": cmd,
+        }
+    return recorded, ""
+
+
 def _run_support_boot_leg(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -3289,6 +3447,39 @@ def _run_support_boot_leg(
 
     effective_repo = Path(str(support.get("workspace_path") or repo_dir))
     recipe_file = effective_repo / recipe_path
+    transport = getattr(executor, "_transport", None)
+
+    if _pending_asset_downloads(support):
+        if transport is None:
+            return _BootOutcome(
+                status="failed",
+                error_class="download_failed",
+                error="no transport is available to fetch the declared checkpoint download",
+                exec_status="download_failed",
+            )
+        downloads, download_error = _materialize_asset_downloads(
+            support,
+            recipe_file=recipe_file,
+            fallback_model=str(item.model_repo or ""),
+            fallback_revision=str(item.model_revision or ""),
+            hub=cfg.fleet.cluster.beegfs_hf_hub,
+            transport=transport,
+        )
+        if download_error:
+            return _BootOutcome(
+                status="failed",
+                error_class="download_failed",
+                error=download_error,
+                detail=download_error[:2000],
+                exec_status="download_failed",
+            )
+        fresh = db.get_item(item.id) or item
+        item = db.update_item(
+            fresh.id,
+            spec=_support_spec(fresh, {"asset_downloads": downloads}),
+            actor=actor,
+        )
+        support = _support_state(item)
 
     # A live lease that already covers the shape is this item's reservation: boot
     # on it instead of competing. A pair's second leg lands here and reuses the
@@ -3314,7 +3505,6 @@ def _run_support_boot_leg(
         # Exclude nodes whose serving port is already bound (e.g. an
         # infrastructure daemon on :8010) so placement cannot lease a host the
         # boot could never serve on.
-        transport = getattr(executor, "_transport", None)
         port = (
             parse_recipe_meta(recipe_file.read_text(encoding="utf-8")).port
             if recipe_file.is_file()
@@ -3633,6 +3823,17 @@ def _run_support_boot_leg(
         actor=actor,
     )
     if not healthy:
+        preflight = exec_res.preflight
+        bad_snaps = tuple(
+            snap for snap in (preflight.snapshots if preflight is not None else ()) if not snap.ok
+        )
+        missing_asset = bool(
+            exec_res.status == "preflight_failed"
+            and preflight is not None
+            and preflight.status == "cache_unhealthy"
+            and bad_snaps
+            and all(snap.status in {"missing", "corrupt"} for snap in bad_snaps)
+        )
         return _BootOutcome(
             status="failed",
             evidence=evidence,
@@ -3644,6 +3845,7 @@ def _run_support_boot_leg(
             detail=f"boot_verdict={boot_verdict}, oom_verdict={exec_res.oom_verdict}: {exec_res.detail}"[:2000],
             exec_status=exec_res.status,
             run_id=run.id,
+            missing_asset=missing_asset,
         )
     return _BootOutcome(status="ok", evidence=evidence, receipt=receipt, exec_status=exec_res.status, run_id=run.id)
 
@@ -3733,6 +3935,74 @@ def _build_requirement_pairs(
     return pending
 
 
+def _recorded_asset_build(
+    item: Item, requirement: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Match a completed ``spec.assets.container_builds`` entry to a requirement.
+
+    The builder records its asset before returning; a support ledger that lost
+    that receipt to a stale CAS write can be reconciled from the asset record.
+    """
+    from autofactory.containerbuild import BuildSpec
+
+    assets = item.spec.get("assets") if isinstance(item.spec, dict) else None
+    builds = assets.get("container_builds") if isinstance(assets, dict) else None
+    if not isinstance(builds, list):
+        return None
+    try:
+        want = BuildSpec.from_requirement(requirement)
+    except Exception:  # noqa: BLE001 - an unparseable requirement stays pending
+        return None
+    for entry in reversed(builds):
+        if not isinstance(entry, dict):
+            continue
+        dockerfile = entry.get("dockerfile")
+        path = dockerfile.get("path") if isinstance(dockerfile, dict) else dockerfile
+        args = entry.get("build_args")
+        args = {str(k): str(v) for k, v in args.items()} if isinstance(args, dict) else {}
+        if (
+            str(entry.get("digest") or "").strip()
+            and str(entry.get("package") or "") == want.package
+            and str(entry.get("image") or "") in ("", want.base)
+            and str(entry.get("tag") or "") == want.tag
+            and path == want.dockerfile
+            and str(entry.get("context") or ".") == want.context
+            and str(entry.get("platform") or want.platform) == want.platform
+            and args == dict(want.build_args)
+        ):
+            return dict(entry)
+    return None
+
+
+def _persist_container_builds(
+    db: FactoryDB,
+    item: Item,
+    recorded: dict[str, list[dict[str, Any]]],
+    actor: str,
+) -> Item:
+    # A build records its asset on the item while it runs, bumping the item
+    # version; merge into the latest row instead of CAS-updating from the
+    # dispatch snapshot, which would drop the recorded builds and leave the
+    # gate pending forever.
+    for _attempt in range(3):
+        current = db.get_item(item.id) or item
+        current_support = _support_state(current)
+        merged = current_support.get("container_builds")
+        merged = dict(merged) if isinstance(merged, dict) else {}
+        merged.update(recorded)
+        spec = _support_spec(current, {"container_builds": merged})
+        try:
+            updated = db.update_item(
+                current.id, expected_version=current.version, spec=spec, actor=actor
+            )
+            return updated
+        except ConflictError:
+            continue
+        except Exception:  # noqa: BLE001 - a losing CAS race keeps the build receipt
+            break
+    return db.get_item(item.id) or item
+
+
 def _materialize_approved_builds(
     db: FactoryDB,
     item: Item,
@@ -3744,6 +4014,31 @@ def _materialize_approved_builds(
     pending = _build_requirement_pairs(db, item)
     if not pending:
         return item, None
+    recorded = _support_state(item).get("container_builds")
+    recorded = dict(recorded) if isinstance(recorded, dict) else {}
+    if workspace is None:
+        # No checkout means no build can run here (the verifying path): a
+        # requirement already satisfied by a recorded asset receipt is
+        # reconciled instead of refusing the item forever.
+        reconciled: dict[str, list[dict[str, Any]]] = {}
+        for gate_id, requirements in pending:
+            matches = [
+                _recorded_asset_build(item, requirement) for requirement in requirements
+            ]
+            if any(match is None for match in matches):
+                break
+            reconciled[gate_id] = [match for match in matches if match is not None]
+        if len(reconciled) == len(pending):
+            for gate_id, built in reconciled.items():
+                recorded[gate_id] = built
+                db.append_event(
+                    "item",
+                    item.id,
+                    "support.container_build",
+                    actor=actor,
+                    payload={"gate_id": gate_id, "builds": built},
+                )
+            return _persist_container_builds(db, item, recorded, actor), None
     if asset_build is None:
         return item, SupportStageResult(
             ok=False,
@@ -3762,9 +4057,6 @@ def _materialize_approved_builds(
             detail="a build runs from the item's authoring workspace; reassess this item to authoring",
             exec_status="build_refused",
         )
-    support = dict(_support_state(item))
-    recorded = support.get("container_builds")
-    recorded = dict(recorded) if isinstance(recorded, dict) else {}
     for gate_id, requirements in pending:
         built: list[dict[str, Any]] = []
         for requirement in requirements:
@@ -3788,16 +4080,7 @@ def _materialize_approved_builds(
             actor=actor,
             payload={"gate_id": gate_id, "builds": built},
         )
-    support["container_builds"] = recorded
-    spec = dict(item.spec or {})
-    spec["support"] = support
-    try:
-        updated = db.update_item(
-            item.id, expected_version=item.version, spec=spec, actor=actor
-        )
-    except Exception:  # noqa: BLE001 - a losing CAS race keeps the build receipt
-        updated = db.get_item(item.id) or item
-    return updated, None
+    return _persist_container_builds(db, item, recorded, actor), None
 
 
 def run_support_stage(
@@ -4000,6 +4283,46 @@ def run_support_stage(
                 detail=boot_outcome.detail,
             )
         if boot_outcome.status == "failed":
+            if boot_outcome.missing_asset:
+                # A missing checkpoint is a deterministic asset miss, not an
+                # environment blip: returning to authoring lets the turn fix the
+                # pin or declare the download instead of requeueing the same boot
+                # forever, and drops the stale boot request for the next pass.
+                # A pair boot may have persisted leg progress, bumping the row's
+                # version after this dispatch's snapshot was read.
+                current = db.get_item(item.id) or item
+                spec = _support_spec(
+                    current,
+                    {},
+                    remove=("verification_boot", "verification_boot_progress"),
+                )
+                requeued = db.transition_item(
+                    current.id,
+                    to_stage=Stage.AUTHORING,
+                    to_status=ItemStatus.QUEUED,
+                    expected_stage=current.stage,
+                    expected_status=current.status,
+                    expected_version=current.version,
+                    updates={
+                        "retry_count": 0,
+                        "last_error_sig": "",
+                        "next_retry_at": 0.0,
+                        "spec": spec,
+                    },
+                    actor=actor,
+                    reason=(
+                        "support boot preflight cache_unhealthy: checkpoint absent "
+                        "from the BeeGFS hub"
+                    ),
+                )
+                return SupportStageResult(
+                    ok=True,
+                    item=requeued,
+                    receipt=boot_outcome.receipt,
+                    error="cache_unhealthy",
+                    detail=boot_outcome.detail,
+                    exec_status=boot_outcome.exec_status,
+                )
             return SupportStageResult(
                 ok=False,
                 item=db.get_item(item.id) or item,

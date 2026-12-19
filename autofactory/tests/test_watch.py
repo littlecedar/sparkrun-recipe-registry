@@ -1464,6 +1464,16 @@ class RepairTests(_DBTestCase):
             self.db, self._finding("stalled_item", {"item_id": item.id}), snap
         )
         self.assertTrue(applied.applied)
+        merge_job = self.db.create_item(
+            item_id="item-merge-pr-77", kind=ItemKind.MERGE_PR, title="M",
+            track=Track.SUPPORT, stage=Stage.BACKLOG, status=ItemStatus.BLOCKED,
+        )
+        snap["items"] = [row.to_dict() for row in self.db.list_items()]
+        refused_merge = repairs.requeue_item(
+            self.db, self._finding("stalled_item", {"item_id": merge_job.id}), snap
+        )
+        self.assertFalse(refused_merge.applied)
+        self.assertIn("merge job", refused_merge.refusal)
 
     def test_fail_dead_run_refuses_quiet_and_only_fails_dead(self):
         item = self.db.create_item(
@@ -3233,6 +3243,29 @@ class TechnicalFailureWatchTests(_DBTestCase):
         result = repairs.self_repair_failure(self.db, finding, self._snapshot())
         self.assertFalse(result.applied)
         self.assertIn("owner gate", result.refusal)
+
+    def test_storage_pool_repair_delegates_without_resolver_escalation(self):
+        item, gate = self._tech_item("Pool", "storage-refused: unpaired-bytes")
+        snapshot = self._snapshot()
+        finding = self._class_finding(snapshot, "storage_pool")
+        self.assertTrue(repairs.apply_allowlist(self.db, finding, snapshot).applied)
+        refreshed = self.db.get_gate(gate.id)
+        self.assertIs(refreshed.status, GateStatus.DEFERRED)
+        support_id = (refreshed.details.get("agent_handling") or {}).get(
+            "support_item_id"
+        )
+        support = self.db.get_item(support_id) if support_id else None
+        self.assertIsNotNone(support)
+        self.assertIs(support.track, Track.SUPPORT)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.RUNNING)
+        self.assertEqual(
+            [
+                row.id
+                for row in self.db.list_items()
+                if "resolver_case" in (row.spec if isinstance(row.spec, dict) else {})
+            ],
+            [],
+        )
 
     def test_sqlite_class_sets_next_retry_at(self):
         item, _ = self._tech_item(
