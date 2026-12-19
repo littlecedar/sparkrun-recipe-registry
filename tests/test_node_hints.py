@@ -55,10 +55,6 @@ EXEMPT = {
     # forbids the key outright; rank comes from ANEDA_NODE_RANK.
     "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml": "AnedaContract forbids the key; launcher owns the rank",
     "recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml": "AnedaContract forbids the key; launcher owns the rank",
-    # Flare + Rust GLP proxy: Flare owns its TP=4 rank rendezvous on port 29800;
-    # setting defaults.tensor_parallel under vllm runtime would inject torch flags
-    # and gate on TCP 25000.
-    "recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml": "internal TP=4 Flare launcher; vllm runtime would add torch flags",
 }
 
 

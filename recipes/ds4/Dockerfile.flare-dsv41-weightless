@@ -11,18 +11,22 @@
 #
 # Build (on an arm64 GB10 node; build context is recipes/ds4/):
 #   docker build -f recipes/ds4/Dockerfile.flare-dsv41-weightless \
-#     -t littlecedar-flare:dsv41-weightless-a0df39ba recipes/ds4
+#     -t littlecedar-flare:dsv41-weightless-d1010f77 recipes/ds4
 #
-# Not in this image: the exported TP=4 Flare core, source checkpoint, and GLP
-# GGUF file. Those live under /cache/runtime/flare/ and /cache/runtime/glp/ —
-# see recipes/ds4/mods/flare-glp-launcher/README.md for Ignition export and
-# join commands.
+# Not in this image: the TP=4 Flare core, source checkpoint, and GLP GGUF file.
+# The serving recipe resolves the core from the configured HF cache snapshot
+# (Sparkrun mounts it at /cache/huggingface), materializes a hardlinked real-
+# directory core tree there, and serves its model.safetensors directly
+# (production trust under /cache/runtime/flare/trust); the GLP vector is staged
+# under /cache/runtime/glp/.
+# See recipes/ds4/mods/flare-glp-launcher/README.md for Ignition export and join
+# commands.
 # ===========================================================================
 
 FROM rust:1.94.1-slim-trixie@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a AS build
 
 ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
-ARG FLARE_REF=a0df39ba0943e6fa75072600f3da433b0c1167f5
+ARG FLARE_REF=d1010f77395f66ada1de0c38daf23875c30b6568
 ARG TARGETARCH
 
 RUN apt-get update \
@@ -33,12 +37,14 @@ RUN apt-get update \
     fi \
     && rm -rf /var/lib/apt/lists/*
 
-# Pin asserted, not assumed: a moved ref fails the build rather than shipping.
+# Assert an exact 40-hex FLARE_REF; branch refs are resolved by fetch.
 RUN git init /src/hyperflare-inference \
     && git -C /src/hyperflare-inference remote add origin "${FLARE_REPO}" \
     && git -C /src/hyperflare-inference fetch --depth 1 origin "${FLARE_REF}" \
     && git -C /src/hyperflare-inference checkout --detach FETCH_HEAD \
-    && test "$(git -C /src/hyperflare-inference rev-parse HEAD)" = "${FLARE_REF}"
+    && if printf '%s' "${FLARE_REF}" | grep -Eq '^[0-9a-f]{40}$'; then \
+           test "$(git -C /src/hyperflare-inference rev-parse HEAD)" = "${FLARE_REF}"; \
+       fi
 
 COPY flare-glp-proxy/ /src/flare-glp-proxy/
 
@@ -60,12 +66,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && strip /out/flare-glp-proxy
 
 # Build gates: verify rank-local startup support and proxy CLI surface.
-RUN /out/flare run --help | grep -F -- '--prestaged' \
+# --prestaged is hidden from --help, so probe clap's parser directly; an unknown
+# flag must be rejected so this cannot pass vacuously.
+RUN /out/flare run --prestaged --help >/dev/null \
+    && ! /out/flare run --flare-build-gate-unknown-flag --help >/dev/null 2>&1 \
     && /out/flare-glp-proxy --help | grep -F -- '--steered-alpha'
 
 FROM debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
 
-ARG FLARE_REF=a0df39ba0943e6fa75072600f3da433b0c1167f5
+ARG FLARE_REF=d1010f77395f66ada1de0c38daf23875c30b6568
 
 LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
       org.opencontainers.image.description="Stock Hyperflare serving runtime (${FLARE_REF}) plus Rust flare-glp-proxy for DeepSeek-V4.1-Flash GLP steering on 4x DGX Spark" \

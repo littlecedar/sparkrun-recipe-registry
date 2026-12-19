@@ -39,7 +39,7 @@ class PluginPackageTest(unittest.TestCase):
 
     def test_every_entry_point_names_its_module(self):
         points = manifest()["project"]["entry-points"]["sparkrun.plugins"]
-        self.assertEqual(set(points), {"aneda_runtime", "pooling_bench_framework"})
+        self.assertEqual(set(points), {"aneda_runtime", "flare_glp_runtime", "pooling_bench_framework"})
         for name, target in points.items():
             with self.subTest(name):
                 # Module-only value: the loader calls `EntryPoint.load()` and

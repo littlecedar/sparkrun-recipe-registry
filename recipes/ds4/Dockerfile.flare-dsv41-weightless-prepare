@@ -35,9 +35,9 @@ COPY Dockerfile.flare-dsv41-weightless-prepare.dockerignore /.recipes_local_plac
 FROM nvidia/cuda:13.2.0-devel-ubuntu24.04@sha256:f9492f2eea77fbc3d0c14fa8738f35946b42da72917bf5959d284ca39b4f209a
 
 ARG FLARE_REPO=https://github.com/littlecedar/hyperflare-inference
-ARG FLARE_REF=a0df39ba0943e6fa75072600f3da433b0c1167f5
+ARG FLARE_REF=d1010f77395f66ada1de0c38daf23875c30b6568
 ARG RECIPES_REPO=https://github.com/littlecedar/hyperflare-recipes
-ARG RECIPES_REF=main
+ARG RECIPES_REF=f6d786809b1946fd46e8b32193ffb2a7a96b75a2
 ARG TARGETARCH
 
 LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
@@ -67,7 +67,7 @@ ENV PATH="/opt/flare/.venv/bin:/usr/local/cargo/bin:${PATH}" \
 
 WORKDIR /opt/flare
 
-# Pin asserted, not assumed: a moved core SHA fails the build rather than shipping.
+# Assert an exact 40-hex core SHA; branch refs are resolved by fetch.
 RUN git init /opt/flare \
     && git -C /opt/flare remote add origin "${FLARE_REPO}" \
     && git -C /opt/flare fetch --depth 1 origin "${FLARE_REF}" \
@@ -133,14 +133,19 @@ for name, source in overrides.items():
 project.write_text(text[:section.start(1)] + "\n".join(lines) + "\n\n" + text[section.end(1):])
 PYTHON
 
-# Sync Python preparation environment (including PyO3 flare-heliopause) and build
-# the matching `flare` binary for post-export cryptographic `flare inspect`.
+# Sync Python preparation environment, including PyO3 flare-heliopause.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --project /opt/flare/recipes --python /usr/bin/python3.12 --no-dev
+
+COPY check_flare_prepare_dependencies.py /opt/flare/check_flare_prepare_dependencies.py
+
+# Validate dependencies before building the `flare` binary for post-export
+# cryptographic `flare inspect`.
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,id=flare-prep-target-${TARGETARCH},target=/opt/flare/flare-cli/target \
-    uv sync --project /opt/flare/recipes --python /usr/bin/python3.12 --no-dev \
-    && uv pip check --python /opt/flare/.venv/bin/python \
+    /opt/flare/.venv/bin/python /opt/flare/check_flare_prepare_dependencies.py \
     && cargo build --locked --release \
         --manifest-path /opt/flare/flare-cli/Cargo.toml \
         --bin flare \

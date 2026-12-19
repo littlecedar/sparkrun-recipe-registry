@@ -1,28 +1,39 @@
 recipe_version: "2"
+# The top-level model/revision select sparkrun's runtime-cache leaf
+# (runtime-cache/vllm/deepseek-ai__DeepSeek-V4.1-Flash-1214-76e92077) and
+# served metadata; keep them aligned with the runtime-cache state. The
+# flare_glp.source below materializes the published littlecedar core from the
+# configured HF cache instead of using a local core copy.
 model: deepseek-ai/DeepSeek-V4.1-Flash-1214
 # Checkpoint revision GLP-L40 was derived against.
 model_revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
-cluster_config:
-  remote_cache_dir: /mnt/beegfs/huggingface
-runtime: vllm
-# Built from recipes/ds4/Dockerfile.flare-dsv41-weightless on an arm64 GB10 node;
-# local tag until published to GHCR and pinned by digest.
-container: littlecedar-flare:dsv41-weightless-a0df39ba
+flare_glp:
+  source:
+    repository: littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
+    revision: 94496e4adea3256a4b9f873fb67c5539b202fe20
+    publisher_namespace: littlecedar
+    publisher_public_key: cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce
+    publisher_name: Little Cedar Group
+runtime: flare-glp
+# Built from recipes/ds4/Dockerfile.flare-dsv41-weightless on an arm64 GB10 node
+# from the pinned Flare and recipe revisions; pinned to the GHCR image digest.
+container: ghcr.io/littlecedar/littlecedar-flare@sha256:1033d89248db827d9e26fe76e321de0ea13e80751902eb3353e28b9ebec9b2ca
 distribution_config:
   containers:
     enabled: false
+  # Published-source recipe: keep sparkrun's model prefetch off. Enabling model
+  # distribution would fetch the ~481 GiB littlecedar core through the control
+  # host; nodes resolve flare_glp.source from the configured HF cache. The
+  # explicit models block also prevents the default top-level model fallback.
   models:
-    entries:
-      - name: "{model}"
-        revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
-      - name: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
-        revision: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
+    enabled: false
 min_nodes: 4
 max_nodes: 4
 description: >-
   TRIAL PROBE (zz-): DeepSeek-V4.1-Flash-1214 on 4x DGX Spark (GB10, SM121)
-  served by stock Hyperflare (`flare`) behind the Rust `flare-glp-proxy`
-  model-alias proxy over switched ConnectX-7 RoCEv2, exposing stock
+  served by the registry's `flare-glp` runtime plugin (stock Hyperflare `flare`
+  behind the Rust `flare-glp-proxy` model-alias proxy) over switched
+  ConnectX-7 RoCEv2, exposing stock
   `deepseek-ai/DeepSeek-V4.1-Flash-1214` (`steering_scale=0.0`) and
   GLP-steered `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless`
   (`steering_scale=1.0`, GLP-L40 spec-v3 vector, layers 1-30) from one loaded
@@ -37,16 +48,29 @@ metadata:
   kv_dtype: fp8
   tags: ds4, reasoning, agent, fast, large_context, vision, tools, uncensored
   caveats: >
-    Requires an exported TP=4 GLP Flare core staged under /cache/runtime/flare/core/
-    from littlecedar/hyperflare-recipes with --steering-sidecar /cache/runtime/glp/vector.gguf,
-    plus the local arm64 image built from recipes/ds4/Dockerfile.flare-dsv41-weightless.
-    GLP-L40 is MIT under an access-gated Hugging Face repository staged at
-    revision 6f87d6a0 with sha256 8361f1d1...b633.
+    Model distribution is intentionally disabled: this published-source recipe
+    resolves the published littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless
+    core at 94496e4a from the configured Hugging Face cache snapshot (WOPR uses
+    a BeeGFS-backed cache; NFS or local writable caches work too). The
+    flare-glp plugin materializes a real-directory core tree under
+    <HF_HUB_CACHE>/models--.../flare-glp-materialized/<revision>/
+    using hardlinks to snapshot/blob files on that same filesystem (no symlinks
+    inside the tree, no bulk copy), serves .../model.safetensors directly,
+    writes and validates production publisher trust files from flare_glp.source
+    under /cache/runtime/flare/trust, and runs flare inspect per rank. Hardlinks
+    require the configured HF cache to be writable and on one filesystem.
+    Pre-stage the gated littlecedar
+    and GLP snapshots in the configured HF cache for fresh hosts; accept the HF
+    agreements or disable gating there. The GHCR-pinned arm64 image is built
+    from recipes/ds4/Dockerfile.flare-dsv41-weightless; GLP-L40 is MIT under an
+    access-gated Hugging Face repository staged at revision 6f87d6a0 with sha256
+    8361f1d1...b633.
 mods:
   - "mods/flare-glp-launcher"
   - "mods/glp-vector-stage"
 executor_config:
   entrypoint: ""
+  network: host
   devices:
     - /dev/infiniband
   cap_add:
@@ -57,38 +81,39 @@ executor_config:
 env:
   FLARE_NODE_RANK: "{launch.node_rank}"
   FLARE_NODE_HOST: "{launch.node_host}"
-  FLARE_WORLD_SIZE: "4"
-  FLARE_PRESTAGED: "1"
-  FLARE_ROCE_SWITCH_ONLY: "1"
-  FLARE_EMBEDDING_STORAGE: "disk"
-  FLARE_EMBEDDING_CACHE_SIZE: "1GiB"
-  FLARE_INTERNAL_PORT: "18000"
-  FLARE_STEER_PARAM: "steering_scale"
-  FLARE_ALLOW_ALPHA_OVERRIDE: "true"
   FLARE_AUTH: "0"
   GLP_REPO: msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
   GLP_REVISION: 6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2
   GLP_FILE: glp.dsv41-flash-1214-GLP-40-L1-30.gguf
   GLP_SHA256: 8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633
 defaults:
+  tensor_parallel: 4
+  # Model context limit (text_config.max_position_embeddings = 1048576):
+  # scheduler KV-cache metadata only; Flare's prepared package owns capacity.
+  max_model_len: 1048576
   port: 8000
+  host: 0.0.0.0
+  internal_host: 127.0.0.1
+  internal_port: 18000
+  rendezvous_port: 29800
+  offline: true
+  prestaged: true
+  roce_switch_only: true
+  no_advertise: true
+  embedding_table_storage: disk
+  embedding_table_cache_size: 1GiB
   max_num_seqs: 32
-  # Do NOT set defaults.tensor_parallel: vllm runtime treats it as a torch world
-  # and injects --nnodes/--node-rank + a TCP 25000 rendezvous gate Flare never binds.
   served_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214
   steered_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless
-  steered_alpha: "1.0"
-command: >
-  bash /workspace/mods/flare-glp-launcher/launch.sh
-  --model {model}
-  --revision {model_revision}
-  --served-model-name {served_model_name}
-  --steered-model-name {steered_model_name}
-  --steered-alpha {steered_alpha}
-  --port {port}
+  steered_alpha: 1.0
+  steering_param: steering_scale
+  allow_alpha_override: true
+  max_body_bytes: 134217728
+  proxy_startup_timeout: 1800s
 readiness:
-  # flare-glp-proxy binds port 8000 only after Helios loads all four ranks and
-  # /v1/models advertises steering_scale covering steered_alpha.
+  # The flare-glp runtime plugin binds flare on loopback 18000 and starts
+  # flare-glp-proxy on port 8000; the proxy binds 8000 only after Helios loads
+  # all four ranks and /v1/models advertises steering_scale covering steered_alpha.
   inference: false
   port_timeout_s: 3600
   health_timeout_s: 1800

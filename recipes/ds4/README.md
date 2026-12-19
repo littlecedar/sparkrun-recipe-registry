@@ -53,6 +53,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [deepseek-v4.1-flash-1017-aneda-tp4-1m (shipped production arm)](#deepseek-v41-flash-1017-aneda-tp4-1m-shipped-production-arm)
   - [Aneda, Weightless and the Picom ds41f runtime](ANEDA-WEIGHTLESS-PICOM.md)
   - [Install the Aneda runtime plugin](ANEDA-PLUGIN-INSTALL.md)
+  - [Install the flare-glp runtime plugin](FLARE-GLP-PLUGIN-INSTALL.md)
 - [picom vs knapcio: one model, two engines on four GB10s](#picom-vs-knapcio-one-model-two-engines-on-four-gb10s)
 - [External stack: spark-ds41f (survey, 2026-11-08)](#external-stack-spark-ds41f-survey-2026-11-08)
 - [Upgrade candidates (measured elsewhere, not queued)](#upgrade-candidates-measured-elsewhere-not-queued)

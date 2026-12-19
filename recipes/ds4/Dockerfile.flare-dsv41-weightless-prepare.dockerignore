@@ -1,2 +1,3 @@
 *
 !Dockerfile.flare-dsv41-weightless-prepare.dockerignore
+!check_flare_prepare_dependencies.py
