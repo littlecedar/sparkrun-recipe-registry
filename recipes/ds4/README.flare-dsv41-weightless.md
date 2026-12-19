@@ -88,7 +88,11 @@ repositories to acquire: the published
 `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`. Sparkrun's model distribution pulls
 a missing snapshot into the configured Hugging Face cache, and validates and
 reuses a complete existing one. The explicit entries also prevent fallback to
-the top-level `deepseek-ai/DeepSeek-V4.1-Flash-1214` checkpoint. The WOPR
+the top-level `deepseek-ai/DeepSeek-V4.1-Flash-1214` checkpoint. The recipe
+omits `distribution_config.containers`, so container distribution remains
+enabled by default: sparkrun derives the pinned `container:` image into its
+container plan and distributes that public digest's layers to the launch
+hosts instead of relying on an SSH preload. The WOPR
 cluster profile disables per-launch model distribution because the shared
 BeeGFS cache already holds the snapshots. Sparkrun's cluster profile or cache
 probe supplies the configured cache at `/cache/huggingface` (NFS or local
@@ -378,11 +382,13 @@ build.
 The `zz-` recipe is an unqualified candidate for an isolated smoke test. Review
 its YAML and both lane-local mods before launch; `sparkrun` mods are executable
 pre-launch logic. Do not use `--trust` for an unreviewed recipe. The checked-in
-recipe uses `runtime: flare-glp` and pins the published GHCR serving digest; pull
-or preload that digest on every host and verify matching image IDs before
-launching. It also declares `executor: flare-glp-docker`; the WOPR cluster
-profile selects `executor: docker`, so a `--cluster WOPR` launch (including the
-Autofactory `performance_assessment` stage) needs this recipe-level override for
+recipe uses `runtime: flare-glp` and pins the published GHCR serving digest;
+sparkrun's container distribution ships that pinned public image to the launch
+targets, so verify anonymous pull of the digest and matching image IDs on the
+hosts before launching. It also declares `executor: flare-glp-docker`; the WOPR
+cluster profile selects `executor: docker`, so a `--cluster WOPR` launch
+(including the Autofactory `performance_assessment` stage) needs this
+recipe-level override for
 coordinated shutdown. For a local build with the default local tag, use a local
 copy of the recipe whose `container:` is `littlecedar-flare:dsv41-weightless-d1010f77-thinking-alias` (or
 your custom local tag); leave the checked-in recipe on the GHCR digest. The
@@ -532,17 +538,20 @@ requires a reviewed recipe change in this registry:
    configurations that have passed the qualification gates below.
 2. Keep `container:` pinned to the serving image's immutable
    `ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc`
-   reference. Do not replace it with the local default tag. The
+   reference. Do not replace it with the local default tag. The checked-in
+   recipe omits `distribution_config.containers`, so sparkrun's container
+   distribution stays enabled and ships the pinned public digest's layers to
+   every launch target. Before deployment, verify anonymous pull of that GHCR
+   digest and that the exact deployed `sparkrun` version plans and stages the
+   pinned image to every target host with matching image IDs; a dry-run/plan or
+   isolated distribution test must not disturb a live serve. The
    [`build-flare-dsv41-weightless-images.sh`](build-flare-dsv41-weightless-images.sh)
-   script preloads the selected tag and verifies matching image IDs; if the
-   recipe uses a digest reference, confirm that every host resolves that digest
-   to the same image ID, or configure and test the installed `sparkrun` container
-   distribution path for the digest.
-   For the documented SSH preload path, keep
-   `distribution_config.containers.enabled: false`; enable Sparkrun image
-   distribution only after verifying that path for the public digest.
-   Preparation images are used for export and signing, not by the serving
-   recipe.
+   script preloads the selected local tag and verifies matching image IDs; that
+   SSH preload path is only for a local-build copy whose `container:` uses a
+   local tag, and that local copy must set
+   `distribution_config.containers.enabled: false`. Do not disable container
+   distribution in the checked-in digest recipe. Preparation images are used
+   for export and signing, not by the serving recipe.
 3. Set `env.FLARE_AUTH` to `"1"`. The `flare-glp-launcher` staging mod creates a
    persistent API key with file mode `0600`; deliver it to clients only through
    the approved secret channel. Put the service behind a private TLS gateway
@@ -562,8 +571,8 @@ requires a reviewed recipe change in this registry:
    materialized-core requirements consistent.
    Do not change the top-level model without updating the runtime-cache leaf
    and the published-source staging state on every host. Validate the completed
-   recipe and image distribution behavior using the exact `sparkrun` version
-   deployed on the cluster.
+   recipe and container distribution behavior using the exact `sparkrun`
+   version deployed on the cluster.
 
 Before deployment, render and validate the promoted recipe:
 
