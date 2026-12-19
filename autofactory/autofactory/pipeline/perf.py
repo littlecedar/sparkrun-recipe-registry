@@ -47,7 +47,13 @@ from autofactory.executor import (
     ReadyContext,
     parse_recipe_meta,
 )
-from autofactory.fleet import PortConflict, check_port_conflicts
+from autofactory.fleet import PortConflict, check_port_conflicts, snapshot_dir_for_model
+from autofactory.pipeline.asset import (
+    MissingAssetIdentity,
+    ensure_asset_for_consumer,
+    missing_asset_from_preflight,
+    requeue_consumer_for_asset,
+)
 from autofactory.leases import LeaseManager
 from autofactory.logs import tail_capped
 from autofactory.models import (
@@ -119,22 +125,9 @@ def _write_baseline_recipe(root: Path, recipe_rel: str, pin: Mapping[str, str]) 
     return str(target.relative_to(root))
 
 
-# Snapshot verdicts a routine checkpoint download can fix. Pool faults and
-# unprobeable hosts stay on the existing troubleshooting path.
-DOWNLOADABLE_SNAPSHOT_STATUSES: frozenset[str] = frozenset({"missing", "corrupt"})
-
-
 def _is_missing_asset_preflight(exec_res: ExecutionResult) -> bool:
     """True when a perf preflight failed only because the checkpoint is absent."""
-    preflight = exec_res.preflight
-    if exec_res.status != "preflight_failed" or preflight is None:
-        return False
-    if preflight.status != "cache_unhealthy":
-        return False
-    bad_snaps = [snap for snap in preflight.snapshots if not snap.ok]
-    return bool(bad_snaps) and all(
-        snap.status in DOWNLOADABLE_SNAPSHOT_STATUSES for snap in bad_snaps
-    )
+    return missing_asset_from_preflight(exec_res)
 
 
 def measured_lane_kind(lane_kind: str, runtime: str) -> str:
@@ -767,10 +760,95 @@ def run_perf_stage(
         )
 
     if _is_missing_asset_preflight(exec_res):
-        # A missing checkpoint is a deterministic asset miss, not an arm failure:
-        # route the item back through pre-production, whose head asset checker
-        # opens the acquisition gate, instead of spending the retry budget on
-        # troubleshooting a download the factory itself can perform.
+        # A missing checkpoint is a deterministic asset miss, not an arm failure.
+        # Ensure the download asset card and requeue this consumer at its own
+        # stage; unresolvable identity keeps the legacy preprod bounce.
+        repo = str(
+            (recipe_meta.model if recipe_meta is not None else "") or item.model_repo or ""
+        ).strip()
+        revision = str(
+            (recipe_meta.model_revision if recipe_meta is not None else "")
+            or item.model_revision
+            or ""
+        ).strip()
+        result = None
+        if repo and revision:
+            snapshot_path = snapshot_dir_for_model(
+                fleet_config.cluster.beegfs_hf_hub, repo, revision
+            )
+            try:
+                result = ensure_asset_for_consumer(
+                    db,
+                    item,
+                    kind="download",
+                    model_repo=repo,
+                    model_revision=revision,
+                    snapshot_path=snapshot_path,
+                    actor=actor,
+                )
+            except MissingAssetIdentity:
+                result = None
+        if result is not None:
+            fresh = db.get_item(item.id) or item
+            if result.rejected:
+                db.finish_stage_run(
+                    run.id,
+                    status="failed",
+                    output={
+                        "receipt_id": receipt.id,
+                        "measured": False,
+                        "requeue": "owner_asset_rejected",
+                        "asset_item_id": result.asset.id,
+                    },
+                    log_path=str(receipt_dir / "receipt.json"),
+                    error_class="cache_unhealthy",
+                    error_detail=tail_capped(exec_res.detail),
+                    actor=actor,
+                )
+                return PerfStageResult(
+                    ok=True,
+                    item=fresh,
+                    measured=False,
+                    receipt=receipt,
+                    verdict=verdict,
+                    execution=exec_res,
+                    error="asset_rejected",
+                    detail=exec_res.detail,
+                    exec_status=exec_res.status,
+                )
+            if not result.satisfied:
+                requeued = requeue_consumer_for_asset(
+                    db,
+                    fresh,
+                    asset_id=result.asset.id,
+                    stage=Stage.PERFORMANCE_ASSESSMENT,
+                    actor=actor,
+                )
+                db.finish_stage_run(
+                    run.id,
+                    status="failed",
+                    output={
+                        "receipt_id": receipt.id,
+                        "measured": False,
+                        "requeue": "asset_acquisition",
+                        "asset_item_id": result.asset.id,
+                    },
+                    log_path=str(receipt_dir / "receipt.json"),
+                    error_class="cache_unhealthy",
+                    error_detail=tail_capped(exec_res.detail),
+                    actor=actor,
+                )
+                return PerfStageResult(
+                    ok=True,
+                    item=requeued,
+                    measured=False,
+                    receipt=receipt,
+                    verdict=verdict,
+                    execution=exec_res,
+                    error="cache_unhealthy",
+                    detail=exec_res.detail,
+                    exec_status=exec_res.status,
+                )
         db.finish_stage_run(
             run.id,
             status="failed",

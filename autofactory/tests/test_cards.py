@@ -678,9 +678,9 @@ class OperatorCardTests(unittest.TestCase):
 
     def test_stage_progress_counts_completed_stages_only(self) -> None:
         cases = [
-            (("fit_assessment", "queued", "production"), (0, 4, 0)),
-            (("performance_assessment", "running", "production"), (2, 4, 50)),
-            (("done", "done", "production"), (4, 4, 100)),
+            (("fit_assessment", "queued", "production"), (0, 5, 0)),
+            (("performance_assessment", "running", "production"), (2, 5, 40)),
+            (("done", "done", "production"), (5, 5, 100)),
             (("verifying", "queued", "support"), (3, 4, 75)),
         ]
         for args, expected in cases:
@@ -688,8 +688,8 @@ class OperatorCardTests(unittest.TestCase):
                 bar = cards.stage_progress(*args)
                 self.assertIsNotNone(bar)
                 self.assertEqual((bar["done"], bar["total"], bar["percent"]), expected)
-                if expected[0] == 4:
-                    self.assertIn("All 4 stages done", bar["label"])
+                if expected[0] == expected[1]:
+                    self.assertIn(f"All {expected[1]} stages done", bar["label"])
                 else:
                     self.assertIn(f"{expected[0]} of", bar["label"])
         self.assertEqual(

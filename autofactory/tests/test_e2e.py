@@ -186,14 +186,34 @@ class EndToEndFiveStageTests(unittest.TestCase):
                 workspaces_root=root / "ws",
                 transcript_dir=tdir,
                 sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(True, False, "download"),
             )
-            self.assertTrue(pp1.ok and pp1.gate is not None)
-            self.assertEqual(pp1.gate.gate_type, GateType.ASSET_ACQUISITION)
-
-            self.assertEqual(api.handle("POST", f"/api/gates/{pp1.gate.id}/approve", {"actor": "op"}).status, 200)
+            self.assertTrue(pp1.ok)
+            self.assertEqual(pp1.exec_status, "waiting_asset")
+            asset = db.find_live_asset_item(
+                f"download:org/e2e-nvfp4@{'a' * 40}"
+            )
+            assert asset is not None
+            self.assertEqual(asset.kind, ItemKind.ASSET)
+            self.assertIn(item.id, db.get_blocked(asset.id))
+            # Complete the acquisition card, then re-dispatch the consumer.
+            db.transition_item(
+                asset.id,
+                to_status=ItemStatus.RUNNING,
+                expected_status=ItemStatus.QUEUED,
+            )
+            db.transition_item(
+                asset.id,
+                to_stage=Stage.DONE,
+                to_status=ItemStatus.DONE,
+                expected_status=ItemStatus.RUNNING,
+                reason="e2e asset acquired",
+            )
             item = db.get_item(item.id)
             assert item is not None
-            item = db.transition_item(item.id, to_status=ItemStatus.RUNNING, expected_version=item.version)
+            item = db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_version=item.version
+            )
             pp2 = run_preprod_stage(
                 db,
                 OmpRunner(omp_bin=str(omp_pre)),

@@ -11,10 +11,19 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
 ## Project Overview
 
 - Each candidate is a work item in one SQLite state store on one of two tracks. Production-bound work
-  advances through five stages: `discovery (fresh candidates, held) → fit_assessment → pre_production →
-  performance_assessment → inclusion_assessment → done|retired`. Support work (research, development,
-  updates, troubleshooting) has its own queue and four states:
+  advances through `discovery (fresh candidates, held) → fit_assessment → pre_production →
+  performance_assessment → inclusion_assessment → done|retired`; the production track also carries
+  deterministic `asset` cards (`kind=asset`, stage `asset_acquisition`, transition
+  `asset_acquisition → done|retired`) for missing checkpoints and container images. Support work
+  (research, development, updates, troubleshooting) has its own queue and four states:
   `backlog → researching → authoring → verifying → done|retired`. Both tracks share the terminal states.
+- One asset card = one content-keyed acquisition: downloads key on
+  `download:<normalized repo>@<revision>` (de-duplicated across consumers), builds/pulls on
+  `build:<consumer id>:<sha256(BuildSpec)>` (consumer-bound). Consumers never acquire inline: they
+  call `ensure_asset_for_consumer`, which creates/dedups the card and adds the dependency
+  `asset → consumer`; the scheduler skips the consumer `blocked_by:<asset>` and requeues it queued at
+  its current stage with no attempt consumed. Done asset cards stamp `shipped_at`, count in Shipped and
+  the daily report, and carry `spec.no_pr_reason` (no repository change).
 - Every item records a `source` — `discovery` (landed by the discovery sweep), `operator` (manual
   UI/API/CLI request), or `maintenance` (pin moves, refreshes, updates) — set at creation and shown as
   the card's origin on the Work DAG.
@@ -531,8 +540,10 @@ candidate that does not fit is skipped, never partially placed, and smaller work
 tier/weight/queue-age order is the tiebreak for equal reservations, with production before support;
 support runs under the single support track cap. An item queued past `queue_starve_s` (default
 900 s) is boosted ahead of larger non-starved work, so a stream of large reservations cannot pin it
-forever. Merge jobs and their repair cards are mechanical lanes that reserve no nodes, so they keep
-their prefix. Beside those lanes, the PR reconcile pass observes GitHub's merge queue and, by default, queues
+forever. Merge jobs, asset acquisition cards and their repair cards are mechanical lanes that reserve no
+nodes, so they keep their prefix. Asset cards are exempt from the spend hard stop, the production
+track cap and stage caps, and count only toward the global `max_parallel_runs` cap; the scheduler
+dispatches them in the mechanical prefix ahead of ordinary production/agent work. Beside those lanes, the PR reconcile pass observes GitHub's merge queue and, by default, queues
 per-PR merge jobs instead of filling the queue itself. `[scheduler.merge_batch] enabled` defaults
 true: merge jobs batch in `pipeline/merge_batch.py` (select eligible queued jobs including operator
 Merge-button PRs, same origin only, sequentially rebase onto the predicted main in a throwaway
@@ -547,6 +558,9 @@ with live merge jobs (jobs own their queue events), fail closed on unreadable pr
 with `--auto` and polls the queue probe; adaptive wait budget is depth × measured merge-group
 duration (`depth*group*1.5 + group`), rebased on drift, ejections are classified and recovered
 under bounded retries, and exhaustion opens a resolver case while leaving the PR open.
+`asset` items (`kind=asset`, `source=maintenance`, stage `asset_acquisition`) are the acquisition
+cards described above; `POST /api/items` defaults them to `asset_acquisition` and validates
+`spec.asset` (download key/repo/revision, build requirements), defaulting `no_pr_reason`.
 `merge_pr` items are the exception: the board's Merge button queues one and it runs in a lane of
 its own that never consumes the support track or a stage cap (`merge_lane_cap`, absent or null =
 unlimited, the shipped default; a positive integer caps with reason `at_merge_lane_limit`, and 0 is
@@ -640,13 +654,20 @@ pin/image work is planned, never asked. A pending owner card leads with
 `cards.decision_rows()` — what the gate releases, why a human is needed (the boundary, or the recorded
 `gate.auto_resolve_skipped` reason), the exact command/effect and cost, the risk of approving, the
 consequence of declining, the expiry line and one item link; ids, field tables, history and the raw
-payload sit behind one collapsed disclosure, and the TUI detail draws the same rows. An approved
-build/download uses
-`asset_acquisition`: the acquirer downloads checkpoints onto BeeGFS and executes a structured
-`kind: build` requirement (`autofactory/containerbuild.py`) — lease exactly one free node, build the
-item branch checkout with the repo's documented arm64 `docker build` line, push, make a new package
-public, prove it anonymously pullable, and pin the captured digest. A requirement without
-`package`/`dockerfile`/`tag` is refused with those names, never guessed. Fleet reservations are not an owner decision: a multi-node
+payload sit behind one collapsed disclosure, and the TUI detail draws the same rows. Asset acquisition is deterministic `pipeline/asset.py` on the asset card: probe the head snapshot
+first (ok → done), open the owner `asset_acquisition` gate on the **asset card** (autonomy may bypass
+it at creation and records `asset.approval`), acquire, then verify before done. Downloads admit pool
+bytes and run `hf download` on head; builds run `ContainerImageBuilder` (`autofactory/containerbuild.py`)
+from the consumer's checkout/workspace — lease exactly one free node, build with the repo's documented
+arm64 `docker build` line, push, make a new package public, prove it anonymously pullable, pin the
+captured digest, and require the verified digest before done. Transient failures retry with
+`retry_count`/`next_retry_at` up to `scheduler.max_retries`; exhaustion opens a technical
+`failure_triage` gate on the asset card. Auth failures open `license_unlock` on the asset card. Owner
+rejection retires the asset; the next consumer hook opens one deduped pending owner `failure_triage`
+gate per live consumer with the root-cause text (asset key/card, rejected kind, rejection note) and
+never recreates the card. Downloads reject unresolved identity (no 40-char revision) rather than
+creating an unusable card. A build requirement without `package`/`dockerfile`/`tag` is refused with
+those names, never guessed. Fleet reservations are not an owner decision: a multi-node
 item (`node_cost > 1`, or `tp`/`pp` > 1) leases free nodes automatically when it reaches its boot,
 with memory-risky shapes placed away from excluded nodes, and returns to `queued` with an
 `insufficient_nodes` reason when no placement is free. An expired unlaunched lease is released and
@@ -846,6 +867,12 @@ Key invariants and traps:
   `stop_boot_release` when clean), uses the existing release for manual leases, and
   refuses fences (use unfence). The board's Work DAG, item detail, Discovery page, and
   fleet lease cards carry the Axe forms.
+- Support authoring `requires` entries create dependency-linked asset cards instead of recording
+  phantom acquisitions or a false `asset.acquired` event: `download` entries carry `model_repo` and
+  `model_revision` (or resolve from the verified recipe, else schema/stage error); executable
+  `build` entries keep `package`/`dockerfile`/`tag`/`recipe_path` validation. The item reaches
+  `verifying` queued, held there by its asset dependencies until the cards complete. Legacy
+  `spec.support.asset_acquisitions` rows stay inert; only old approved build gates still materialize.
 - `source` is set at creation (`discovery`/`operator`/`maintenance`) and changed only by
   `reassess_item`, which may correct it and records an `item.reassessed` event.
 - Reaching `done` stamps `shipped_at` and moves the card to the Shipped page (7-day retention;

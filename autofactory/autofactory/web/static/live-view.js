@@ -129,6 +129,7 @@ function humanLabel(value) {
     fit_assessment: "fit check",
     performance_assessment: "performance test",
     inclusion_assessment: "inclusion review",
+    asset_acquisition: "asset acquisition",
     awaiting_approval: "waiting for approval",
     support: "technical support",
   };

@@ -1555,6 +1555,8 @@ class FactoryAPI:
                 track, stage_choice = holding_route_for(kind, source_choice)
             elif track is Track.SUPPORT:
                 stage_choice = Stage.BACKLOG
+            elif kind is ItemKind.ASSET:
+                stage_choice = Stage.ASSET_ACQUISITION
             else:
                 stage_choice = Stage.FIT_ASSESSMENT
             status_choice = ItemStatus(data.get("status", "queued"))
@@ -1587,6 +1589,73 @@ class FactoryAPI:
                     raise ValueError(
                         f"a re-pin item needs a trigger: {repin.trigger_detail(trigger_code)}"
                     )
+            if kind is ItemKind.ASSET:
+                from autofactory.pipeline.asset import (
+                    MissingAssetIdentity,
+                    build_key,
+                    download_key,
+                    normalize_model_repo,
+                )
+
+                asset_spec = spec_payload.get("asset")
+                if not isinstance(asset_spec, dict):
+                    raise ValueError("an asset item needs spec.asset")
+                asset_spec = dict(asset_spec)
+                key = str(asset_spec.get("key") or "").strip()
+                asset_kind = str(asset_spec.get("kind") or "").strip().lower()
+                if asset_kind not in {"download", "build", "pull"}:
+                    raise ValueError(
+                        "spec.asset.kind must be download, build or pull"
+                    )
+                if asset_kind == "download":
+                    repo = normalize_model_repo(
+                        str(asset_spec.get("model_repo") or data.get("model_repo") or "")
+                    )
+                    revision = str(
+                        asset_spec.get("model_revision")
+                        or data.get("model_revision")
+                        or ""
+                    ).strip()
+                    try:
+                        expected_key = download_key(repo, revision)
+                    except MissingAssetIdentity as exc:
+                        raise ValueError(f"asset download spec is invalid: {exc}") from exc
+                    if key and key != expected_key:
+                        raise ValueError(
+                            f"asset download key must be {expected_key!r}, got {key!r}"
+                        )
+                    asset_spec["key"] = expected_key
+                    asset_spec["model_repo"] = repo
+                    asset_spec["model_revision"] = revision
+                else:
+                    requirements = asset_spec.get("requirements")
+                    if not isinstance(requirements, list) or not requirements:
+                        raise ValueError(
+                            "a build asset needs spec.asset.requirements with a build requirement"
+                        )
+                    if not key:
+                        consumer_hint = str(asset_spec.get("consumer_item_id") or "operator")
+                        key = build_key(consumer_hint, requirements[0])
+                    asset_spec["key"] = key
+                asset_spec.setdefault(
+                    "requirements",
+                    [
+                        {
+                            "kind": "download",
+                            "summary": f"download {asset_spec.get('model_repo')}@{asset_spec.get('model_revision')}",
+                        }
+                    ]
+                    if asset_kind == "download"
+                    else [],
+                )
+                spec_payload = {**spec_payload, "asset": asset_spec}
+                spec_payload.setdefault(
+                    "no_pr_reason", "asset acquisition; no repository change"
+                )
+                if not str(data.get("model_repo") or "").strip():
+                    data["model_repo"] = asset_spec.get("model_repo") or ""
+                if not str(data.get("model_revision") or "").strip():
+                    data["model_revision"] = asset_spec.get("model_revision") or ""
             item = self.db.create_item(
                 kind=kind,
                 title=str(data["title"]),

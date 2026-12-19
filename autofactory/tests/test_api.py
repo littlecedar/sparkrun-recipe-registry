@@ -683,7 +683,7 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(nodes[ids[2]]["critical_path"]["ids"], ids[:2])
         self.assertAlmostEqual(nodes[ids[2]]["critical_path"]["hours"], 6.0)
         self.assertEqual(nodes[ids[0]]["critical_path"], {"ids": [], "hours": 1.0})
-        self.assertEqual(nodes[ids[2]]["drain"], {"stage": "done", "remaining_states": 4})
+        self.assertEqual(nodes[ids[2]]["drain"], {"stage": "done", "remaining_states": 5})
         self.assertEqual(nodes[ids[2]]["track"], "production")
         self.assertEqual(nodes[ids[2]]["target_lane"], "")
         self.assertEqual(nodes[support.id]["track"], "support")

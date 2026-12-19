@@ -1267,10 +1267,18 @@ def _validate_support_authoring(payload: dict[str, Any]) -> dict[str, Any]:
         allowed = {"kind", "summary"}
         if req.get("kind") == "build":
             allowed |= set(_BUILD_REQUIREMENT_TEXT_KEYS) | set(_BUILD_REQUIREMENT_EXTRA_KEYS)
+        if req.get("kind") == "download":
+            allowed |= {"model_repo", "model_revision"}
         if not set(req) <= allowed or not {"kind", "summary"} <= set(req):
             raise OmpSchemaError(
                 f"authoring requires[{idx}] must carry kind/summary"
-                + (" and only the build fields" if req.get("kind") == "build" else "")
+                + (
+                    " and only the build fields"
+                    if req.get("kind") == "build"
+                    else " and only the download identity fields"
+                    if req.get("kind") == "download"
+                    else ""
+                )
             )
         if req["kind"] not in {"build", "download", "deploy", "retry", "verify"}:
             raise OmpSchemaError(
@@ -1307,6 +1315,16 @@ def _validate_support_authoring(payload: dict[str, Any]) -> dict[str, Any]:
                         f"authoring requires[{idx}].min_free_gb must be a positive integer"
                     )
                 entry["min_free_gb"] = free
+        if req["kind"] == "download":
+            for key in ("model_repo", "model_revision"):
+                if key not in req:
+                    continue
+                value = req[key]
+                if not isinstance(value, str) or not value.strip():
+                    raise OmpSchemaError(
+                        f"authoring requires[{idx}].{key} must be a non-empty string"
+                    )
+                entry[key] = value.strip()
         requires.append(entry)
     return {
         "paths": paths,

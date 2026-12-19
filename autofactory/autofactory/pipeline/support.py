@@ -27,7 +27,7 @@ from autofactory.commit_message import support_commit, support_pr_body
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor, ExecutionRequest, parse_recipe_meta
-from autofactory.fleet import check_port_conflicts
+from autofactory.fleet import check_port_conflicts, snapshot_dir_for_model
 from autofactory.identity import code_identity
 from autofactory.leases import LeaseManager
 from autofactory.models import (
@@ -48,6 +48,12 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
+from autofactory.pipeline.asset import (
+    MissingAssetIdentity,
+    ensure_asset_for_consumer,
+    normalize_model_repo,
+    requeue_consumer_for_asset,
+)
 from autofactory.pipeline.merge import (
     ensure_merge_fix_item,
     is_batch_repair,
@@ -544,6 +550,7 @@ class _BootOutcome:
     gate: Gate | None = None
     run_id: str = ""
     missing_asset: bool = False
+    asset_item_id: str = ""
     # Pair bookkeeping: every leg's receipt, oldest first.  A one-leg boot leaves
     # it empty.
     receipts: tuple[Any, ...] = ()
@@ -2530,36 +2537,68 @@ def _apply_authoring(
                 "requested_at": utc_now_iso(),
                 "deploy_head": code_identity(),
             }
-        if asset_reqs:
-            acquisitions = list(support_updates.get("asset_acquisitions") or [])
-            asset_id = f"asset-{item.id}-{len(acquisitions) + 1}"
-            acquisitions.append(
-                {
-                    "id": asset_id,
-                    "at": utc_now_iso(),
-                    "requirements": asset_reqs[:10],
-                    "cost_usd": payload.get("cost_usd"),
-                    "duration_h": payload.get("duration_h"),
-                    "stage": item.stage.value,
-                }
-            )
-            support_updates["asset_acquisitions"] = acquisitions
-            db.append_event(
-                "item",
-                item.id,
-                "asset.acquired",
-                actor=actor,
-                payload={
-                    "id": asset_id,
-                    "requirements": asset_reqs[:10],
-                    "cost_usd": payload.get("cost_usd"),
-                    "duration_h": payload.get("duration_h"),
-                    "stage": item.stage.value,
-                },
-            )
         spec = _spec_with(
             item, support_updates, tier=_delegation_tier(item), remove=boot_removals
         )
+        if asset_reqs:
+            item = db.update_item(
+                item.id, expected_version=item.version, spec=spec, actor=actor
+            )
+            results = []
+            for req in asset_reqs:
+                req_kind = str(req.get("kind") or "").strip().lower()
+                if req_kind == "download":
+                    repo, revision = _support_download_identity_for_authoring(
+                        item, root, recipe_path, payload, req
+                    )
+                    snapshot_path = snapshot_dir_for_model(
+                        cfg.fleet.cluster.beegfs_hf_hub, repo, revision
+                    )
+                    results.append(
+                        ensure_asset_for_consumer(
+                            db,
+                            item,
+                            kind="download",
+                            model_repo=repo,
+                            model_revision=revision,
+                            snapshot_path=snapshot_path,
+                            requirements=[dict(req)],
+                            actor=actor,
+                        )
+                    )
+                elif req_kind == "build":
+                    if not _executable_build(req):
+                        raise SupportStageError(
+                            "build requirement is not executable; name package, "
+                            "dockerfile, tag and recipe_path"
+                        )
+                    results.append(
+                        ensure_asset_for_consumer(
+                            db,
+                            item,
+                            kind="build",
+                            requirements=[dict(req)],
+                            extra_spec={
+                                "asset": {
+                                    "consumer_workspace": str(ws.path),
+                                    "consumer_branch": ws.branch_name,
+                                }
+                            },
+                            actor=actor,
+                        )
+                    )
+                else:
+                    raise SupportStageError(
+                        f"asset requirement kind {req_kind!r} is not handled here"
+                    )
+            fresh = db.get_item(item.id) or item
+            rejected = [res for res in results if res.rejected]
+            if rejected:
+                return SupportStageResult(
+                    ok=True, item=fresh, gate=rejected[0].gate
+                )
+            item = fresh
+            spec = dict(item.spec) if isinstance(item.spec, dict) else spec
         if boundary_reqs:
             decision = gates.requirement_decision(boundary_reqs)
             if decision is None:
@@ -3182,6 +3221,7 @@ def _run_support_boot(
     receipts_root: Path,
     logs_url: str,
     actor: str,
+    asset_probe: Callable[[str, str], Any] | None = None,
 ) -> _BootOutcome:
     """Boot the item's ``verification_boot``: one leg, or a pinned pair on one lease."""
     support = _support_state(item)
@@ -3254,6 +3294,7 @@ def _run_support_boot(
             # between legs and is the only claim allowed on it.
             hold_lease=not last and not exclusive,
             pin_nodes=pinned_hosts,
+            asset_probe=asset_probe,
         )
         if index == 0 and not pinned_hosts:
             # An exclusive leg released its lease above, so the evidence is the
@@ -3314,87 +3355,158 @@ def _run_support_boot(
     )
 
 
-def _pending_asset_downloads(
-    support: Mapping[str, Any],
-) -> list[tuple[str, dict[str, Any]]]:
-    """Recorded ``kind: download`` acquisitions that no boot has fetched yet."""
-    recorded = support.get("asset_downloads")
-    recorded = recorded if isinstance(recorded, dict) else {}
-    pending: list[tuple[str, dict[str, Any]]] = []
-    for acquired in support.get("asset_acquisitions") or []:
-        if not isinstance(acquired, dict):
+def _download_identity(
+    item: Item,
+    *,
+    recipe_file: Path | None = None,
+    requirement: Mapping[str, Any] | None = None,
+) -> tuple[str, str] | None:
+    """Resolve (repo, exact revision) from a requirement, recipe, or item."""
+    req = requirement or {}
+    repo = str(req.get("model_repo") or req.get("model") or "").strip()
+    revision = str(req.get("model_revision") or req.get("revision") or "").strip()
+    meta = None
+    if recipe_file is not None and recipe_file.is_file():
+        try:
+            meta = parse_recipe_meta(recipe_file.read_text(encoding="utf-8"))
+        except OSError:
+            meta = None
+    if meta is not None:
+        if not repo:
+            repo = str(meta.model or "").strip()
+        if not revision:
+            revision = str(meta.model_revision or "").strip()
+    item_repo = normalize_model_repo(item.model_repo)
+    if not repo:
+        repo = item.model_repo
+        if not revision:
+            revision = str(item.model_revision or "").strip()
+    elif (
+        not revision
+        and item_repo
+        and normalize_model_repo(repo) == item_repo
+    ):
+        revision = str(item.model_revision or "").strip()
+    repo = normalize_model_repo(repo)
+    revision = revision.strip()
+    if not repo or not revision:
+        return None
+    return repo, revision
+
+
+def _support_download_identity_for_authoring(
+    item: Item,
+    root: Path,
+    recipe_path: str,
+    payload: Mapping[str, Any],
+    requirement: Mapping[str, Any],
+) -> tuple[str, str]:
+    candidates: list[Path] = []
+    verification = str(payload.get("verification_recipe") or "").strip()
+    if verification:
+        candidates.append(root / verification)
+    if recipe_path:
+        candidates.append(root / recipe_path)
+    req = dict(requirement)
+    repo = str(req.get("model_repo") or req.get("model") or "").strip()
+    revision = str(req.get("model_revision") or req.get("revision") or "").strip()
+    for path in candidates:
+        if not path.is_file():
             continue
-        asset_id = str(acquired.get("id") or "").strip()
-        if not asset_id or asset_id in recorded:
+        try:
+            meta = parse_recipe_meta(path.read_text(encoding="utf-8"))
+        except OSError:
             continue
-        downloads = [
-            dict(entry)
-            for entry in list(acquired.get("requirements") or [])
-            if isinstance(entry, dict)
-            and str(entry.get("kind") or "").strip().lower() == "download"
-        ]
-        if downloads:
-            pending.append((asset_id, downloads[0]))
-    return pending
+        if not repo:
+            repo = str(meta.model or "").strip()
+        if not revision:
+            revision = str(meta.model_revision or "").strip()
+        if repo and revision:
+            break
+    if not repo:
+        repo = str(item.model_repo or "").strip()
+    if not revision:
+        revision = str(item.model_revision or "").strip()
+    repo = normalize_model_repo(repo)
+    revision = revision.strip()
+    if not repo or not revision:
+        raise SupportStageError(
+            "download requirement needs model_repo and model_revision (or a verified "
+            "recipe carrying a 40-char model_revision)"
+        )
+    return repo, revision
 
 
-def _download_command(hub: str, model: str, revision: str) -> str:
-    cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(model)}"
-    if revision:
-        cmd += f" --revision {shlex.quote(revision)}"
-    return cmd
-
-
-def _materialize_asset_downloads(
-    support: Mapping[str, Any],
+def _waiting_asset_outcome(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
     *,
     recipe_file: Path,
-    fallback_model: str,
-    fallback_revision: str,
-    hub: str,
-    transport: Any,
-) -> tuple[dict[str, Any], str]:
-    """Fetch every declared checkpoint download on head once before the boot.
-
-    The support path has no asset acquirer of its own, so a declared
-    ``kind: download`` that stays unexecuted makes the boot preflight fail
-    ``cache_unhealthy`` and requeue the item forever. The model and revision
-    come from the recipe itself: ``item.model_revision`` is empty on a
-    census-created card. Returns the merged ledger and an error string.
-    """
-    recorded = support.get("asset_downloads")
-    recorded = dict(recorded) if isinstance(recorded, dict) else {}
-    pending = _pending_asset_downloads(support)
-    if not pending:
-        return recorded, ""
-    model = ""
-    revision = ""
-    if recipe_file.is_file():
-        meta = parse_recipe_meta(recipe_file.read_text(encoding="utf-8"))
-        model = str(meta.model or "").strip()
-        revision = str(meta.model_revision or "").strip()
-    model = (model or str(fallback_model or "").strip()).split(":", 1)[0].strip()
-    revision = revision or str(fallback_revision or "").strip()
-    if not model:
-        return recorded, "declared download has no recipe model to fetch"
-    for asset_id, _requirement in pending:
-        cmd = _download_command(hub, model, revision)
-        res = transport.run_head(cmd, timeout=6 * 3600.0)
-        if not res.ok:
-            detail = (
-                getattr(res, "transport_error", "") or res.stderr or res.stdout or ""
-            ).strip()
-            return recorded, (
-                f"hf download failed on head for {model}@{revision or 'default'} "
-                f"(rc={res.returncode}): {detail[-800:]}"
-            )
-        recorded[asset_id] = {
-            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "model": model,
-            "revision": revision,
-            "command": cmd,
-        }
-    return recorded, ""
+    asset_probe: Callable[[str, str], Any] | None,
+    actor: str,
+    force_missing: bool = False,
+) -> _BootOutcome | None:
+    """Ensure the download asset card when this boot leg sees a missing snapshot."""
+    if asset_probe is None:
+        return None
+    identity = _download_identity(item, recipe_file=recipe_file)
+    if identity is None:
+        return None
+    repo, revision = identity
+    if not force_missing:
+        try:
+            snap = asset_probe(repo, revision)
+        except Exception:  # noqa: BLE001 - unprobeable keeps the environment path
+            return None
+        if getattr(snap, "ok", False):
+            return None
+        status = str(getattr(snap, "status", "") or "").strip()
+        if status not in {"missing", "corrupt"}:
+            return None
+    snapshot_path = snapshot_dir_for_model(
+        cfg.fleet.cluster.beegfs_hf_hub, repo, revision
+    )
+    requirement = {
+        "kind": "download",
+        "summary": f"download {repo}@{revision} into {snapshot_path}",
+    }
+    try:
+        result = ensure_asset_for_consumer(
+            db,
+            item,
+            kind="download",
+            model_repo=repo,
+            model_revision=revision,
+            snapshot_path=snapshot_path,
+            requirements=[requirement],
+            actor=actor,
+        )
+    except MissingAssetIdentity:
+        return None
+    fresh = db.get_item(item.id) or item
+    if result.rejected:
+        return _BootOutcome(
+            status="waiting_asset",
+            gate=result.gate,
+            asset_item_id=result.asset.id,
+            detail=(
+                f"asset acquisition {result.asset.id} was rejected; owner gate "
+                f"{result.gate.id if result.gate else 'pending'}"
+            ),
+            error="asset_rejected",
+        )
+    if result.satisfied:
+        return None
+    requeued = requeue_consumer_for_asset(
+        db, fresh, asset_id=result.asset.id, stage=fresh.stage, actor=actor
+    )
+    return _BootOutcome(
+        status="waiting_asset",
+        asset_item_id=result.asset.id,
+        detail=f"waiting for asset acquisition {result.asset.id}",
+        exec_status="waiting_asset",
+    )
 
 
 def _run_support_boot_leg(
@@ -3412,6 +3524,7 @@ def _run_support_boot_leg(
     leg_subdir: str,
     hold_lease: bool,
     pin_nodes: tuple[str, ...] = (),
+    asset_probe: Callable[[str, str], Any] | None = None,
 ) -> _BootOutcome:
     support = _support_state(item)
     recipe_path = str(boot.get("recipe_path") or "").strip()
@@ -3449,37 +3562,17 @@ def _run_support_boot_leg(
     recipe_file = effective_repo / recipe_path
     transport = getattr(executor, "_transport", None)
 
-    if _pending_asset_downloads(support):
-        if transport is None:
-            return _BootOutcome(
-                status="failed",
-                error_class="download_failed",
-                error="no transport is available to fetch the declared checkpoint download",
-                exec_status="download_failed",
-            )
-        downloads, download_error = _materialize_asset_downloads(
-            support,
-            recipe_file=recipe_file,
-            fallback_model=str(item.model_repo or ""),
-            fallback_revision=str(item.model_revision or ""),
-            hub=cfg.fleet.cluster.beegfs_hf_hub,
-            transport=transport,
-        )
-        if download_error:
-            return _BootOutcome(
-                status="failed",
-                error_class="download_failed",
-                error=download_error,
-                detail=download_error[:2000],
-                exec_status="download_failed",
-            )
-        fresh = db.get_item(item.id) or item
-        item = db.update_item(
-            fresh.id,
-            spec=_support_spec(fresh, {"asset_downloads": downloads}),
-            actor=actor,
-        )
-        support = _support_state(item)
+    # Missing checkpoint resolved before any lease: wait on a deduped asset card.
+    waiting = _waiting_asset_outcome(
+        db,
+        cfg,
+        item,
+        recipe_file=recipe_file,
+        asset_probe=asset_probe,
+        actor=actor,
+    )
+    if waiting is not None:
+        return waiting
 
     # A live lease that already covers the shape is this item's reservation: boot
     # on it instead of competing. A pair's second leg lands here and reuses the
@@ -3834,6 +3927,23 @@ def _run_support_boot_leg(
             and bad_snaps
             and all(snap.status in {"missing", "corrupt"} for snap in bad_snaps)
         )
+        if missing_asset:
+            waiting = _waiting_asset_outcome(
+                db,
+                cfg,
+                db.get_item(item.id) or item,
+                recipe_file=recipe_file,
+                asset_probe=asset_probe,
+                actor=actor,
+                force_missing=True,
+            )
+            if waiting is not None:
+                return replace(
+                    waiting,
+                    evidence=evidence,
+                    receipt=receipt,
+                    exec_status=exec_res.status,
+                )
         return _BootOutcome(
             status="failed",
             evidence=evidence,
@@ -4100,6 +4210,7 @@ def run_support_stage(
     is_paused: Callable[[], bool] | None = None,
     pause_identity: Callable[[], Mapping[str, Any]] | None = None,
     asset_build: Callable[[Item, dict[str, Any], Any], dict[str, Any]] | None = None,
+    asset_probe: Callable[[str, str], Any] | None = None,
 ) -> SupportStageResult:
     """Run one support stage turn and atomically apply its evidence and transition."""
     del transport  # reserved for future stage-specific transports; the executor owns SSH
@@ -4264,6 +4375,7 @@ def run_support_stage(
             receipts_root=receipts_root,
             logs_url=logs_url,
             actor=actor,
+            asset_probe=asset_probe,
         )
         if boot_outcome.run_id and not db.stage_run_is_current(item.id, boot_outcome.run_id):
             # The item moved on while the support boot ran: its result belongs to
@@ -4274,6 +4386,18 @@ def run_support_stage(
                 error_class="superseded_turn",
                 detail="support boot superseded by a newer dispatch",
                 exec_status="superseded",
+            )
+        if boot_outcome.status == "waiting_asset":
+            return SupportStageResult(
+                ok=True,
+                item=db.get_item(item.id) or item,
+                gate=boot_outcome.gate,
+                receipt=boot_outcome.receipt,
+                error="waiting_asset" if boot_outcome.gate is None else "asset_rejected",
+                detail=boot_outcome.detail,
+                exec_status=(
+                    "waiting_asset" if boot_outcome.gate is None else "asset_rejected"
+                ),
             )
         if boot_outcome.status == "deferred":
             return SupportStageResult(

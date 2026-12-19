@@ -830,9 +830,9 @@ class PipelineStagesTests(unittest.TestCase):
             },
         )
 
-    def _run_preprod_to_asset_approval(self, item, root: Path):
+    def _run_preprod_download_requeue(self, item, root: Path):
         checker = lambda _i: AssetCheckResult(True, False, "download")
-        first = run_preprod_stage(
+        result = run_preprod_stage(
             self.db,
             mock.Mock(),
             item,
@@ -842,190 +842,86 @@ class PipelineStagesTests(unittest.TestCase):
             sparkrun_bin="sparkrun",
             asset_checker=checker,
         )
-        self.assertTrue(first.ok)
-        assert first.gate is not None
-        self.db.resolve_gate(
-            first.gate.id,
-            GateStatus.APPROVED,
-            actor="operator",
-            next_item_status=ItemStatus.RUNNING,
-        )
-        return checker
-
-    def test_preprod_download_authorization_failure_opens_license_gate(self) -> None:
-        item = self._preprod_download_item("item-gated-download")
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            checker = self._run_preprod_to_asset_approval(item, root)
-            current = self.db.get_item(item.id)
-            assert current is not None
-
-            def deny(_item, _info):
-                raise AssetAcquisitionError(
-                    "hf download failed on head (rc=255): 403 Client Error: Forbidden for url: "
-                    "https://huggingface.co/org/licensed",
-                    returncode=255,
-                    detail=(
-                        "hf download failed on head (rc=255): 403 Client Error: Forbidden for "
-                        "url: https://huggingface.co/org/licensed?token=super-secret\n"
-                        "HF_TOKEN=super-secret Authorization: Bearer super-secret"
-                    ),
-                )
-
-            result = run_preprod_stage(
-                self.db,
-                mock.Mock(),
-                current,
-                source_repo=root / "src",
-                workspaces_root=root / "ws",
-                transcript_dir=root / "t",
-                sparkrun_bin="sparkrun",
-                asset_checker=checker,
-                asset_acquirer=deny,
-            )
         self.assertTrue(result.ok)
-        assert result.gate is not None
-        self.assertEqual(result.gate.gate_type, GateType.LICENSE_UNLOCK)
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
-        details = result.gate.details
-        self.assertEqual(details["signature"], "http-403")
-        self.assertEqual(details["license_status"], "unknown")
-        self.assertEqual(details["license_name"], "custom-gated")
-        self.assertEqual(details["model_repo"], "org/licensed")
-        self.assertEqual(details["model_revision"], "b" * 40)
+        self.assertEqual(result.exec_status, "waiting_asset")
+        current = self.db.get_item(item.id)
+        self.assertEqual((current.stage, current.status), (Stage.PRE_PRODUCTION, ItemStatus.QUEUED))
+        key = f"download:{item.model_repo}@{item.model_revision}"
+        asset = self.db.find_live_asset_item(key)
+        assert asset is not None
+        self.assertEqual(asset.kind, ItemKind.ASSET)
+        self.assertEqual(asset.stage, Stage.ASSET_ACQUISITION)
+        self.assertEqual(asset.spec["asset"]["key"], key)
+        self.assertIn(item.id, self.db.get_blocked(asset.id))
+        self.assertEqual(self.db.get_blockers(item.id), [asset.id])
         self.assertEqual(
-            details["model_card_url"], "https://huggingface.co/org/licensed"
+            [
+                gate
+                for gate in self.db.list_gates(item_id=item.id)
+                if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
+            ],
+            [],
         )
-        self.assertNotIn("super-secret", details["signature_detail"])
-        self.assertNotIn("super-secret", details["license_notes"])
-        self.assertIn("http-403", result.gate.summary)
-        self.assertEqual(
-            self.db.list_gates(item_id=item.id, gate_type=GateType.FAILURE_TRIAGE), []
-        )
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
+        return checker, asset
 
-    def test_preprod_download_license_gate_reuses_pending_gate(self) -> None:
-        item = self._preprod_download_item("item-reuse-license-gate")
+    def test_preprod_missing_download_ensures_asset_card_and_requeues(self) -> None:
+        item = self._preprod_download_item("item-download-card")
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            checker = self._run_preprod_to_asset_approval(item, root)
-            existing = self.db.open_gate(
-                item.id,
-                GateType.LICENSE_UNLOCK,
-                "existing license gate",
-                gate_id="gate-existing-license",
-                actor="fit",
-            )
+            self._run_preprod_download_requeue(item, Path(td))
 
-            def deny(_item, _info):
-                raise AssetAcquisitionError(
-                    "hf download failed: 401 Client Error: Unauthorized for url: "
-                    "https://huggingface.co/org/licensed",
-                    returncode=255,
-                    detail="hf download failed: 401 Client Error",
-                )
-
+    def test_preprod_unresolved_download_identity_never_creates_card(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="No revision",
+            model_repo="org/no-revision",
+            model_revision="",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": True, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
             result = run_preprod_stage(
                 self.db,
                 mock.Mock(),
-                self.db.get_item(item.id),
-                source_repo=root / "src",
-                workspaces_root=root / "ws",
-                transcript_dir=root / "t",
-                sparkrun_bin="sparkrun",
-                asset_checker=checker,
-                asset_acquirer=deny,
-            )
-        self.assertTrue(result.ok)
-        self.assertEqual(result.gate.id, existing.id)
-        self.assertEqual(
-            len(self.db.list_gates(item_id=item.id, gate_type=GateType.LICENSE_UNLOCK)),
-            1,
-        )
-
-    def test_preprod_non_license_download_failures_return_a_clean_triaged_result(self) -> None:
-        cases = [
-            (
-                "lock",
-                "hf download failed on head (rc=255):\nStill waiting to acquire lock on "
-                "/mnt/beegfs/huggingface/hub/.locks/models--org--licensed/x.lock "
-                "(elapsed: 230.1 seconds)",
-            ),
-            ("500", "500 Server Error for url: https://huggingface.co/org/licensed (hf download)"),
-            ("timeout", "TimeoutError: timed out while downloading from huggingface.co"),
-            (
-                "missing-repo",
-                "hf download failed on head (rc=1): Model 'NVIDIA/hyperflare-inference' not found",
-            ),
-        ]
-        for name, detail in cases:
-            with self.subTest(name=name):
-                item = self._preprod_download_item(f"item-non-license-{name}")
-                with tempfile.TemporaryDirectory() as td:
-                    root = Path(td)
-                    checker = self._run_preprod_to_asset_approval(item, root)
-
-                    def deny(_item, _info, _detail=detail):
-                        raise AssetAcquisitionError(
-                            _detail, returncode=1, detail=_detail
-                        )
-
-                    result = run_preprod_stage(
-                        self.db,
-                        mock.Mock(),
-                        self.db.get_item(item.id),
-                        source_repo=root / "src",
-                        workspaces_root=root / "ws",
-                        transcript_dir=root / "t",
-                        sparkrun_bin="sparkrun",
-                        asset_checker=checker,
-                        asset_acquirer=deny,
-                    )
-                # A failed acquisition is a triaged stage failure, never a crash.
-                self.assertFalse(result.ok)
-                self.assertIsNone(result.gate)
-                self.assertEqual(result.exec_status, "asset_acquisition_failed")
-                self.assertEqual(result.error_class, "AssetAcquisitionError")
-                self.assertIn("org/licensed", result.error)
-                self.assertIn("model_repo", result.error)
-                self.assertEqual(
-                    self.db.list_gates(
-                        item_id=item.id, gate_type=GateType.LICENSE_UNLOCK
-                    ),
-                    [],
-                )
-
-    def test_preprod_missing_upstream_repo_names_the_reason(self) -> None:
-        """A renamed/absent Hub repo reaches triage with the id and the 404 line."""
-        item = self._preprod_download_item("item-missing-upstream")
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            checker = self._run_preprod_to_asset_approval(item, root)
-
-            def deny(_item, _info):
-                raise AssetAcquisitionError(
-                    "hf download failed on head (rc=1): Model 'NVIDIA/hyperflare-inference' not found",
-                    returncode=1,
-                    detail=(
-                        "\x1b[1m\x1b[31mError: Model 'NVIDIA/hyperflare-inference' not found\x1b[0m"
-                    ),
-                )
-
-            result = run_preprod_stage(
-                self.db,
-                mock.Mock(),
-                self.db.get_item(item.id),
-                source_repo=root / "src",
-                workspaces_root=root / "ws",
-                transcript_dir=root / "t",
-                sparkrun_bin="sparkrun",
-                asset_checker=checker,
-                asset_acquirer=deny,
+                item,
+                source_repo=Path(td) / "src",
+                workspaces_root=Path(td) / "ws",
+                transcript_dir=Path(td) / "t",
+                asset_checker=lambda _i: AssetCheckResult(True, False, "download"),
             )
         self.assertFalse(result.ok)
-        self.assertIn("NVIDIA/hyperflare-inference", result.error)
-        self.assertIn("not found", result.error)
-        self.assertIn("renamed, private or absent", result.error)
-        self.assertNotIn("\x1b[", result.error)
+        self.assertEqual(result.exec_status, "asset_identity_missing")
+        self.assertEqual(self.db.list_items(kind=ItemKind.ASSET), [])
+
+    def test_preprod_absorbs_legacy_pending_asset_gate(self) -> None:
+        item = self._preprod_download_item("item-legacy-gate")
+        legacy = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "legacy asset gate",
+            details={
+                "needs_download": True,
+                "boundary": "spend",
+                "decision_kind": "download",
+                "requirements": [{"kind": "download", "summary": "legacy download"}],
+                "stage": "pre_production",
+            },
+            actor="preprod",
+            pause_item=False,
+        )
+        assert legacy is not None
+        with tempfile.TemporaryDirectory() as td:
+            _checker, asset = self._run_preprod_download_requeue(item, Path(td))
+        voided = self.db.get_gate(legacy.id)
+        assert voided is not None
+        self.assertIs(voided.status, GateStatus.REJECTED)
+        self.assertTrue(voided.details.get("voided"))
+        self.assertEqual(voided.details.get("superseded_by"), asset.id)
+        self.assertTrue(asset.spec["asset"].get("legacy_gates"))
+        self.assertEqual(
+            asset.spec["asset"]["legacy_gates"][0]["gate_id"], legacy.id
+        )
 
     def test_preprod_phantom_payload_mod_is_a_clean_failure(self) -> None:
         """A payload mod the recipe never references fails cleanly, not as a missing file."""
@@ -1164,12 +1060,18 @@ class PipelineStagesTests(unittest.TestCase):
                 asset_checker=make_head_asset_checker(SimpleNamespace(fleet=fleet), ssh),
             )
         self.assertTrue(res.ok)
-        assert res.gate is not None
-        self.assertEqual(res.gate.gate_type, GateType.ASSET_ACQUISITION)
-        self.assertTrue(res.gate.details["needs_download"])
-        self.assertEqual(res.gate.details["model_revision"], "b" * 40)
-        self.assertIn("head snapshot missing", res.gate.summary)
-        # The gate pauses before the clone: no authoring run ever starts.
+        self.assertEqual(res.exec_status, "waiting_asset")
+        self.assertIsNone(res.gate)
+        asset = self.db.find_live_asset_item(
+            f"download:Aleph-Alpha/Kolibri-1.1@{'b' * 40}"
+        )
+        assert asset is not None
+        self.assertEqual(asset.stage, Stage.ASSET_ACQUISITION)
+        self.assertEqual(asset.model_revision, "b" * 40)
+        self.assertEqual(asset.spec["asset"]["model_revision"], "b" * 40)
+        self.assertIn("models--Aleph-Alpha--Kolibri-1.1", asset.spec["asset"]["snapshot_path"])
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        # The card waits before the clone: no authoring run ever starts.
         self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
 
     def test_preprod_head_probe_present_snapshot_skips_gate(self) -> None:
@@ -1260,15 +1162,20 @@ class PipelineStagesTests(unittest.TestCase):
                 asset_checker=checker,
             )
             self.assertTrue(res.ok)
-            assert res.gate is not None
-            self.assertEqual(res.gate.gate_type, GateType.ASSET_ACQUISITION)
+            self.assertIsNone(res.gate)
+            self.assertEqual(res.exec_status, "waiting_asset")
             current = self.db.get_item(item.id)
             self.assertEqual(current.model_repo, "gradium/phonon-31m-en")
             self.assertEqual(current.model_revision, new)
-            self.assertEqual(res.gate.details["model_repo"], "gradium/phonon-31m-en")
+            asset = self.db.find_live_asset_item(
+                f"download:gradium/phonon-31m-en@{new}"
+            )
+            assert asset is not None
+            self.assertEqual(asset.model_repo, "gradium/phonon-31m-en")
+            self.assertEqual(asset.model_revision, new)
             downloads = [
                 requirement
-                for requirement in res.gate.details["requirements"]
+                for requirement in asset.spec["asset"]["requirements"]
                 if requirement["kind"] == "download"
             ]
             self.assertEqual(len(downloads), 1)
@@ -1290,7 +1197,7 @@ class PipelineStagesTests(unittest.TestCase):
 
             recorder = _RecordingTransport()
             acquirer = make_head_asset_acquirer(cfg, recorder)
-            acquirer(current, checker(current))
+            acquirer(asset, checker(asset))
             self.assertEqual(len(recorder.commands), 1)
             self.assertIn("hf download gradium/phonon-31m-en", recorder.commands[0])
             self.assertIn(f"--revision {new}", recorder.commands[0])
@@ -1403,7 +1310,7 @@ class PipelineStagesTests(unittest.TestCase):
             )
             runner = OmpRunner(omp_bin=str(omp_bin))
 
-            # 1. First call pauses at asset_acquisition gate!
+            # 1. First call ensures the download asset card and requeues the consumer.
             r1 = run_preprod_stage(
                 self.db,
                 runner,
@@ -1414,19 +1321,28 @@ class PipelineStagesTests(unittest.TestCase):
                 sparkrun_bin=str(fake_sr),
             )
             self.assertTrue(r1.ok)
-            assert r1.gate is not None
-            self.assertEqual(r1.gate.gate_type, GateType.ASSET_ACQUISITION)
-
-            # Approve asset_acquisition gate.
-            self.db.resolve_gate(
-                r1.gate.id,
-                GateStatus.APPROVED,
-                actor="operator",
-                next_item_status=ItemStatus.RUNNING,
+            self.assertIsNone(r1.gate)
+            self.assertEqual(r1.exec_status, "waiting_asset")
+            asset = self.db.find_live_asset_item(
+                f"download:org/expected-model@{'a' * 40}"
+            )
+            assert asset is not None
+            # Simulate the asset card finishing, then the consumer re-dispatching.
+            self.db.transition_item(
+                asset.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
+            self.db.transition_item(
+                asset.id,
+                to_stage=Stage.DONE,
+                to_status=ItemStatus.DONE,
+                expected_status=ItemStatus.RUNNING,
+                reason="test asset acquired",
             )
 
             # 2. First authoring attempt fails validation -> requeued with retry_count=1.
-            it = self.db.get_item(item.id)
+            it = self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
             assert it is not None
             r2 = run_preprod_stage(
                 self.db,
@@ -2171,14 +2087,24 @@ class PipelineStagesTests(unittest.TestCase):
             assert res.validation is not None
             self.assertEqual([e.code for e in res.validation.errors], [])
 
-    def test_preprod_advances_after_asset_acquirer_bumps_version(self) -> None:
-        """The acquirer's db.update_item version bump must not drop the turn as stale."""
+    def test_preprod_advances_after_asset_card_completes(self) -> None:
+        """After the asset card finishes, the consumer resumes and authors."""
         item = self._preprod_download_item("item-asset-version-bump")
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _, src = _init_bare_and_source(root)
             fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
-            checker = self._run_preprod_to_asset_approval(item, root)
+            checker, asset = self._run_preprod_download_requeue(item, root)
+            self.db.transition_item(
+                asset.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
+            self.db.transition_item(
+                asset.id,
+                to_stage=Stage.DONE,
+                to_status=ItemStatus.DONE,
+                expected_status=ItemStatus.RUNNING,
+                reason="test asset acquired",
+            )
             rel = "recipes/qwen4/licensed.yaml"
             revision = "b" * 40
             body = (
@@ -2199,18 +2125,9 @@ class PipelineStagesTests(unittest.TestCase):
                 },
                 write_recipe=(rel, body),
             )
-            acquired_versions: list[int] = []
-
-            def acquire(current, _info):
-                acquired_versions.append(current.version)
-                self.db.update_item(
-                    current.id,
-                    expected_version=current.version,
-                    spec={**current.spec, "asset_acquisition": {"status": "ready"}},
-                )
-
-            before = self.db.get_item(item.id)
-            assert before is not None
+            before = self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
             res = run_preprod_stage(
                 self.db,
                 OmpRunner(omp_bin=str(omp_bin)),
@@ -2219,18 +2136,14 @@ class PipelineStagesTests(unittest.TestCase):
                 workspaces_root=root / "ws",
                 transcript_dir=root / "t",
                 sparkrun_bin=str(fake_sr),
-                asset_checker=checker,
-                asset_acquirer=acquire,
+                asset_checker=lambda _i: AssetCheckResult(False, False),
             )
             current = self.db.get_item(item.id)
             assert current is not None
         self.assertTrue(res.ok, res.detail or res.error)
-        self.assertEqual(acquired_versions, [before.version])
         self.assertGreater(current.version, before.version)
         self.assertEqual(current.stage, Stage.PERFORMANCE_ASSESSMENT)
         self.assertEqual(current.status, ItemStatus.QUEUED)
-        # next_spec is built from the post-acquisition row, not the stale one.
-        self.assertEqual(current.spec["asset_acquisition"], {"status": "ready"})
 
 
 class RootIndexRowTests(unittest.TestCase):

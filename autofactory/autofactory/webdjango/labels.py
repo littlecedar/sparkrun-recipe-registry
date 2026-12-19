@@ -156,6 +156,7 @@ STAGE_WORDS = {
     "pre_production": "pre-production",
     "performance_assessment": "performance test",
     "inclusion_assessment": "inclusion review",
+    "asset_acquisition": "asset acquisition",
     "backlog": "backlog planning",
     "researching": "research",
     "authoring": "authoring",
@@ -185,6 +186,7 @@ KIND_WORDS = {
     "repin": "pin-refresh",
     "maintenance": "maintenance",
     "merge_pr": "PR merge",
+    "asset": "asset acquisition",
 }
 GATE_WORDS = {
     "post_fit": "fit decision",

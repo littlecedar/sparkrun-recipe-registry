@@ -61,6 +61,7 @@ DISPATCH_STAGES = frozenset(
         Stage.PRE_PRODUCTION,
         Stage.PERFORMANCE_ASSESSMENT,
         Stage.INCLUSION_ASSESSMENT,
+        Stage.ASSET_ACQUISITION,
         Stage.BACKLOG,
         Stage.RESEARCHING,
         Stage.AUTHORING,
