@@ -1,0 +1,61 @@
+recipe_version: "2"
+model: LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw
+model_revision: 0be63c3337efbb2a0061d5b8bb4006fa186d433f
+runtime: llama-cpp
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
+builder: docker-pull
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Single-node DGX Spark (GB10) smoke boot of the standalone TensorFold v1.4.3
+  Zig/CUDA engine on DeepSeek-V4.1-Flash-1017 EXL3 2.9bpw. The engine is the
+  release's prebuilt Linux aarch64 CUDA tarball, fetched and sha256-pinned by
+  the lane-local runtime mod into /cache/runtime. The recipe's `runtime:
+  llama-cpp` is the schema mapping for standalone-native engines; the command
+  invokes `tensorfold-native serve` directly at TP=1.
+metadata:
+  model_url: https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: exl3
+  kv_dtype: fp8
+  tags: smoke, tensorfold, large_context
+  caveats: >
+    Runtime-only validation arm: TensorFold v1.4.3 is fetched from the GitHub
+    release into /cache/runtime and verified against its pinned sha256. The
+    engine requires an R580+ driver and targets GB10 aarch64. The checkpoint is
+    the same EXL3 pack as the shipping TP=2 tensorfold arm; this single-node
+    arm is an engine smoke boot, not a production serving footprint.
+
+mods:
+  - "mods/tensorfold-v143-runtime"
+
+executor_config:
+  entrypoint: ""
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw
+  tensor_parallel: 1
+  max_model_len: 32768
+  parallel: 10
+
+command: >
+  /cache/runtime/tensorfold-1.4.3-linux-aarch64/bin/tensorfold-native serve {model}
+  --name {served_model_name}
+  --host {host}
+  --port {port}
+  --tp {tensor_parallel}
+  --rank 0
+  --context {max_model_len}
+  --parallel {parallel}
+  --mtp-drafts 5
+  --temperature 0
+  --no-update-check
+
+readiness:
+  inference: true
+  port_timeout_s: 3600
+  health_timeout_s: 1800
