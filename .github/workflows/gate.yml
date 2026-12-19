@@ -80,7 +80,7 @@ jobs:
       validate: ${{ steps.filter.outputs.validate }}
       syntax: ${{ steps.filter.outputs.syntax }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
@@ -150,7 +150,7 @@ jobs:
   guards:
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
@@ -186,11 +186,11 @@ jobs:
     if: needs.select.outputs.syntax == 'true'
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         id: uv
         continue-on-error: true
 
@@ -232,11 +232,11 @@ jobs:
       # A shallow fetch is enough: nothing here reads history, and `select` fetches its
       # own base commit. 1 is checkout's default; pinned so a later `fetch-depth: 0`
       # copy does not silently make 16 jobs clone the whole log.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         id: uv
         continue-on-error: true
         # Its own cache keys on the lockfiles alone; the sparkrun wheel is built from a
@@ -317,11 +317,11 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         id: uv
         continue-on-error: true
         # Its own cache keys on the lockfiles alone; the sparkrun wheel is built from a
@@ -384,11 +384,11 @@ jobs:
     env:
       SPARKRUN_HOME: ${{ github.workspace }}/.local/sparkrun-home
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         id: uv
         continue-on-error: true
         # Its own cache keys on the lockfiles alone; the sparkrun wheel is built from a

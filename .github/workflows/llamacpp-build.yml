@@ -42,7 +42,7 @@ jobs:
     # exception: GitHub's hosted arm64 runner, and the only job not on RUNNER_LABELS.
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Free disk space and check headroom
         # A runner with under ~20 GB free on `/` cannot hold the CUDA devel stage plus the full

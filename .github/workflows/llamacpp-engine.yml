@@ -74,7 +74,7 @@ jobs:
     # names the host. Unset, it is the self-hosted runner; moving hosts is one edit there.
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Refs, releases and upstream feature gates
         env:
@@ -94,7 +94,7 @@ jobs:
       kolibri1: ${{ steps.filter.outputs.kolibri1 }}
       decision2: ${{ steps.filter.outputs.decision2 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0        # the diff needs the pushed base, not a shallow tip
 

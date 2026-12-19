@@ -35,7 +35,7 @@ jobs:
     # names the host. Unset, it is the self-hosted runner; moving hosts is one edit there.
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: PR body follows the template
         # The body reaches the checker through the environment: on a fork PR it is
