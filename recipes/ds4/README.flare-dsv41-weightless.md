@@ -709,6 +709,11 @@ single-name receipt `rcpt-2e9b2c1a5416` remains untouched. This evidence does no
 promote the arm: it stays `zz-`, `FLARE_AUTH=0`, with no TLS gateway, and the
 steered refusal behaviour is a pre-shipping risk for the owner to review.
 
+Row-cache sizing evidence for this arm is in
+[FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md): the ten-leg sweep
+retains the `1GiB` default and records the steered-refusal findings as a
+pre-shipping risk.
+
 ## Production qualification gates
 
 A script exit code or successful HTTP response is not a production
