@@ -54,7 +54,7 @@ jobs:
       APPLY: ${{ inputs.apply }}
       FAIL_ON_DRIFT: ${{ inputs.exit_code_on_drift }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Sweep (report only)
         id: sweep
@@ -108,7 +108,7 @@ jobs:
 
       - name: Upload the sweep report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: refresh-sweep
           path: |
