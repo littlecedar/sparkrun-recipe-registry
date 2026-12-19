@@ -150,6 +150,16 @@ jobs:
   guards:
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     steps:
+      # /tmp on the runner is ~1.7 GB and shared by every runner instance, while the
+      # suites write sqlite DBs, clones and temp trees. runner.temp is on the larger
+      # workspace disk; GITHUB_ENV shares it with checkout, uv and the child tests
+      # (the runner context is illegal in job-level env).
+      - name: Move job temp files off /tmp
+        env:
+          JOB_TEMP: ${{ runner.temp }}
+        run: |
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$JOB_TEMP" "$JOB_TEMP" "$JOB_TEMP" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
@@ -186,6 +196,16 @@ jobs:
     if: needs.select.outputs.syntax == 'true'
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     steps:
+      # /tmp on the runner is ~1.7 GB and shared by every runner instance, while the
+      # suites write sqlite DBs, clones and temp trees. runner.temp is on the larger
+      # workspace disk; GITHUB_ENV shares it with checkout, uv and the child tests
+      # (the runner context is illegal in job-level env).
+      - name: Move job temp files off /tmp
+        env:
+          JOB_TEMP: ${{ runner.temp }}
+        run: |
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$JOB_TEMP" "$JOB_TEMP" "$JOB_TEMP" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
@@ -230,6 +250,16 @@ jobs:
     env:
       SPARKRUN_HOME: ${{ github.workspace }}/.local/sparkrun-home
     steps:
+      # /tmp on the runner is ~1.7 GB and shared by every runner instance, while the
+      # suites write sqlite DBs, clones and temp trees. runner.temp is on the larger
+      # workspace disk; GITHUB_ENV shares it with checkout, uv and the child tests
+      # (the runner context is illegal in job-level env).
+      - name: Move job temp files off /tmp
+        env:
+          JOB_TEMP: ${{ runner.temp }}
+        run: |
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$JOB_TEMP" "$JOB_TEMP" "$JOB_TEMP" >> "$GITHUB_ENV"
+
       # A shallow fetch is enough: nothing here reads history, and `select` fetches its
       # own base commit. 1 is checkout's default; pinned so a later `fetch-depth: 0`
       # copy does not silently make 16 jobs clone the whole log.
@@ -318,6 +348,16 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
+      # /tmp on the runner is ~1.7 GB and shared by every runner instance, while the
+      # suites write sqlite DBs, clones and temp trees. runner.temp is on the larger
+      # workspace disk; GITHUB_ENV shares it with checkout, uv and the child tests
+      # (the runner context is illegal in job-level env).
+      - name: Move job temp files off /tmp
+        env:
+          JOB_TEMP: ${{ runner.temp }}
+        run: |
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$JOB_TEMP" "$JOB_TEMP" "$JOB_TEMP" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
@@ -385,6 +425,16 @@ jobs:
     env:
       SPARKRUN_HOME: ${{ github.workspace }}/.local/sparkrun-home
     steps:
+      # /tmp on the runner is ~1.7 GB and shared by every runner instance, while the
+      # suites write sqlite DBs, clones and temp trees. runner.temp is on the larger
+      # workspace disk; GITHUB_ENV shares it with checkout, uv and the child tests
+      # (the runner context is illegal in job-level env).
+      - name: Move job temp files off /tmp
+        env:
+          JOB_TEMP: ${{ runner.temp }}
+        run: |
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$JOB_TEMP" "$JOB_TEMP" "$JOB_TEMP" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
