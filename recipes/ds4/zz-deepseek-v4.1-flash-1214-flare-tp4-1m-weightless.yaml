@@ -87,10 +87,10 @@ defaults:
   steering_param: steering_scale
   allow_alpha_override: true
   max_body_bytes: 134217728
-  proxy_startup_timeout: 1800s
+  proxy_startup_timeout: 180s
 readiness:
   # The proxy binds 8000 only after Helios loads all ranks and /v1/models
   # advertises steering_scale covering steered_alpha.
   inference: false
-  port_timeout_s: 3600
-  health_timeout_s: 1800
+  port_timeout_s: 600
+  health_timeout_s: 300

@@ -205,7 +205,7 @@ def glp_defaults(**extra):
         "steering_param": "steering_scale",
         "allow_alpha_override": True,
         "max_body_bytes": 134217728,
-        "proxy_startup_timeout": "1800s",
+        "proxy_startup_timeout": "180s",
         "trust_store": "/cache/runtime/flare/trust/trust.toml",
         "publisher_keys": "/cache/runtime/flare/trust/publisher.json",
     }
@@ -363,7 +363,16 @@ class GlpCommandTests(unittest.TestCase):
         self.assertEqual(flag_value(proxy, "--steered-alpha"), "1.0")
         self.assertEqual(flag_value(proxy, "--allow-alpha-override"), "true")
         self.assertEqual(flag_value(proxy, "--max-body-bytes"), "134217728")
-        self.assertEqual(flag_value(proxy, "--startup-timeout"), "1800s")
+        self.assertEqual(flag_value(proxy, "--startup-timeout"), "180s")
+
+    def test_proxy_startup_timeout_default_is_180s(self):
+        defaults = glp_defaults()
+        defaults.pop("proxy_startup_timeout")
+        recipe = FakeRecipe(defaults=defaults, mode="cluster")
+        _, _, _, proxy = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+        )
+        self.assertEqual(flag_value(proxy, "--startup-timeout"), "180s")
 
     def test_worker_command_has_rank_and_no_proxy(self):
         recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
