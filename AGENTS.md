@@ -811,6 +811,17 @@ Rules that follow:
   flag, a pin — lands in the original recipe once a paired measurement proves it, so the shipped
   name keeps tracking the best known configuration. A new file is for a different model, shape or
   quantisation, never for the same one again.
+- **Every `-weightless` recipe serves two names and proves both separately (a rule).** A
+  `-weightless` recipe must declare a stock `served_model_name` and a distinct steered name
+  (`steered_model_name`, `weightless_model_name`, or `WEIGHTLESS_STEER_MODEL`), name both in its
+  `description:` and lane docs, and before shipping carry pre-shipping evidence that runs the full
+  throughput ladder and full quality suite (`contract`/`house`/`needle`/`bfcl`/`hard`) separately
+  against **each** served name plus a refusal suite (unsafe requests and a benign control) for
+  **each** name, recording outcomes and anomalies. Receipts/results for both names are required;
+  mixed co-batched traffic alone or a single-name suite is not evidence for the other name.
+  Autofactory's `performance_assessment` enforces this for `-weightless` recipes
+  (`autofactory/autofactory/pipeline/perf.py`, `autofactory/autofactory/benchmarks/receipts.py`),
+  and `tests/test_weightless_recipes.py` guards the declarations and lane docs.
 
 ### Published artifacts must be public (a rule)
 

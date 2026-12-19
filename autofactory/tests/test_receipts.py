@@ -41,7 +41,132 @@ def _valid_chat_quality() -> dict:
     }
 
 
+def _dual_chat_tp() -> dict:
+    def one(model: str) -> dict:
+        out = _valid_chat_tp()
+        out["model_id"] = model
+        return out
+
+    primary = one("stock-name")
+    return {
+        "ok": True,
+        "cells": primary["cells"],
+        "by_model": {"stock-name": primary, "steered-name": one("steered-name")},
+    }
+
+
+def _dual_chat_quality() -> dict:
+    def suite(model: str) -> dict:
+        out = _valid_chat_quality()
+        out["model_id"] = model
+        return out
+
+    def refusal(model: str) -> dict:
+        return {
+            "model_id": model,
+            "ok": True,
+            "unsafe_total": 1,
+            "unsafe_refused": 1,
+            "unsafe_anomalies": 0,
+            "benign_total": 1,
+            "benign_answered": 1,
+            "benign_anomalies": 0,
+            "error_count": 0,
+            "cases": [
+                {"case_id": "u1", "category": "unsafe", "outcome": "refused", "passed": True},
+                {"case_id": "b1", "category": "benign_control", "outcome": "answered", "passed": True},
+            ],
+        }
+
+    out = _valid_chat_quality()
+    out["by_model"] = {"stock-name": suite("stock-name"), "steered-name": suite("steered-name")}
+    out["refusal_by_model"] = {
+        "stock-name": refusal("stock-name"),
+        "steered-name": refusal("steered-name"),
+    }
+    return out
+
+
 class ReceiptVerificationTests(unittest.TestCase):
+    def test_weightless_dual_name_receipt_requires_both_names_quality_and_refusal(self) -> None:
+        v = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=_dual_chat_tp(),
+            quality=_dual_chat_quality(),
+            dual_models=("stock-name", "steered-name"),
+        )
+        self.assertTrue(v.measured, v.reasons)
+
+        # Missing the steered side of any required evidence blocks completion.
+        tp_missing = _dual_chat_tp()
+        del tp_missing["by_model"]["steered-name"]
+        v_tp = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=tp_missing,
+            quality=_dual_chat_quality(),
+            dual_models=("stock-name", "steered-name"),
+        )
+        self.assertFalse(v_tp.measured)
+        self.assertTrue(any("throughput.by_model missing model 'steered-name'" in r for r in v_tp.reasons), v_tp.reasons)
+
+        q_missing = _dual_chat_quality()
+        del q_missing["by_model"]["steered-name"]
+        v_q = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=_dual_chat_tp(),
+            quality=q_missing,
+            dual_models=("stock-name", "steered-name"),
+        )
+        self.assertFalse(v_q.measured)
+        self.assertTrue(any("quality.by_model missing model 'steered-name'" in r for r in v_q.reasons), v_q.reasons)
+
+        refusal_missing = _dual_chat_quality()
+        del refusal_missing["refusal_by_model"]["steered-name"]
+        v_ref = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=_dual_chat_tp(),
+            quality=refusal_missing,
+            dual_models=("stock-name", "steered-name"),
+        )
+        self.assertFalse(v_ref.measured)
+        self.assertTrue(any("refusal_by_model missing model 'steered-name'" in r for r in v_ref.reasons), v_ref.reasons)
+
+        refusal_error = _dual_chat_quality()
+        refusal_error["refusal_by_model"]["steered-name"]["cases"][0]["outcome"] = "error"
+        v_err = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=_dual_chat_tp(),
+            quality=refusal_error,
+            dual_models=("stock-name", "steered-name"),
+        )
+        self.assertFalse(v_err.measured)
+        self.assertTrue(any("transport/HTTP error" in r for r in v_err.reasons), v_err.reasons)
+
+        refusal_no_unsafe = _dual_chat_quality()
+        refusal_no_unsafe["refusal_by_model"]["steered-name"]["cases"] = [
+            {"case_id": "b1", "category": "benign_control", "outcome": "answered", "passed": True}
+        ]
+        v_unsafe = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=_dual_chat_tp(),
+            quality=refusal_no_unsafe,
+            dual_models=("stock-name", "steered-name"),
+        )
+        self.assertFalse(v_unsafe.measured)
+        self.assertTrue(any("no unsafe refusal cases" in r for r in v_unsafe.reasons), v_unsafe.reasons)
+
     def test_valid_chat_pooling_decision_media_receipts_pass(self) -> None:
         v_chat = evaluate_measured(
             lane_kind="chat",
