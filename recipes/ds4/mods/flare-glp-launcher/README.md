@@ -124,7 +124,7 @@ weightless recipe sets them explicitly):
 | `steering_param` | `steering_scale` | Helios `core_parameters` key |
 | `allow_alpha_override` | `true` | Honor caller-supplied `core_parameters.<steering_param>` on steered requests |
 | `max_body_bytes` | `134217728` | Proxy request body limit |
-| `proxy_startup_timeout` | `1800s` | Maximum wait for upstream `/v1/models` steering verification |
+| `proxy_startup_timeout` | `180s` | Maximum wait for upstream `/v1/models` steering verification |
 | `trust_store` / `publisher_keys` | unset | Flare trust files under the runtime cache (`/cache/runtime/flare/trust/`) |
 | `api_key_file` | unset (or `/cache/runtime/flare/run/api-key` when `FLARE_AUTH=1`) | Shared 0600 key for Flare and the proxy |
 

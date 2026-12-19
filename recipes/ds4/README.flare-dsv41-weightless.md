@@ -411,6 +411,21 @@ sparkrun run "$SMOKE_RECIPE" \
   -H "$HOSTS"
 ```
 
+### Startup and readiness timeouts
+
+The candidate recipe uses optimistic bounds so a failed boot surfaces in minutes,
+not tens of minutes: `defaults.proxy_startup_timeout: 180s` (maximum wait for
+upstream `/v1/models` steering verification), `readiness.port_timeout_s: 600`
+(outer wait for proxy port 8000), and `readiness.health_timeout_s: 300`
+(post-port health wait). Two healthy four-rank t17 boots reached ready in
+**42.011 s** (`rcpt-2e9b2c1a5416`) and **41.791 s** (`rcpt-383d7f021a7c`), so
+180 s leaves more than four times the measured TTR for an ordinary cold-cache
+start while failing a bad proxy/upstream verification within three minutes;
+the proxy exits rc=2 and the supervisor drains Flare at that bound. The plugin
+default for an omitted `proxy_startup_timeout` is also `180s`. If a future
+hardware, core, or image change needs a larger margin, change these values from
+measured boot evidence rather than restoring 1800/3600-second "safe" waits.
+
 The candidate YAML sets `FLARE_AUTH=0`; run it only on an isolated, access-controlled
 network and with non-sensitive prompts. With the `flare-glp` plugin enabled (see
 [the install guide](FLARE-GLP-PLUGIN-INSTALL.md)), verify discovery,

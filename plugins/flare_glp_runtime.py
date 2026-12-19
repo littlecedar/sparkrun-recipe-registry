@@ -935,7 +935,7 @@ class FlareGlpRuntime(RuntimePlugin):
             )
             timeout = config.get("proxy_startup_timeout")
             if timeout is None:
-                timeout = "1800s"
+                timeout = "180s"
             elif isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and math.isfinite(timeout) and timeout > 0:
                 timeout = f"{timeout}s"
             glp["proxy_startup_timeout"] = _text(timeout, "proxy_startup_timeout")
