@@ -717,6 +717,42 @@ class PoolCapacityConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "scheduler.merge_queue_fill"):
             self._load('[scheduler]\nmerge_queue_fill = "yes"\n')
 
+    def test_merge_batch_defaults_on_with_queue_derived_size(self) -> None:
+        policy = self._load("").scheduler.merge_batch
+        self.assertTrue(policy.enabled)
+        self.assertEqual(policy.batch_size, 0)
+        self.assertEqual(policy.max_gate_runs, 4)
+        self.assertEqual(policy.queue_retries, 2)
+        self.assertEqual(policy.drain_drift_ratio, 0.5)
+        self.assertEqual(policy.drain_sample, 5)
+
+    def test_merge_batch_loads_kill_switch_and_limits(self) -> None:
+        loaded = self._load(
+            "[scheduler.merge_batch]\n"
+            "enabled = false\nbatch_size = 3\nmax_gate_runs = 6\n"
+            "queue_retries = 0\ndrain_drift_ratio = 0.25\ndrain_sample = 2\n"
+        ).scheduler.merge_batch
+        self.assertFalse(loaded.enabled)
+        self.assertEqual(loaded.batch_size, 3)
+        self.assertEqual(loaded.max_gate_runs, 6)
+        self.assertEqual(loaded.queue_retries, 0)
+        self.assertEqual(loaded.drain_drift_ratio, 0.25)
+        self.assertEqual(loaded.drain_sample, 2)
+
+    def test_merge_batch_refuses_bad_values_and_unknown_keys_by_name(self) -> None:
+        for body, key in (
+            ("[scheduler.merge_batch]\nbatch_size = -1\n", "scheduler.merge_batch.batch_size"),
+            ("[scheduler.merge_batch]\nmax_gate_runs = 0\n", "scheduler.merge_batch.max_gate_runs"),
+            ("[scheduler.merge_batch]\nqueue_retries = -1\n", "scheduler.merge_batch.queue_retries"),
+            ("[scheduler.merge_batch]\ndrain_drift_ratio = -0.1\n", "scheduler.merge_batch.drain_drift_ratio"),
+            ("[scheduler.merge_batch]\ndrain_sample = 0\n", "scheduler.merge_batch.drain_sample"),
+            ("[scheduler.merge_batch]\nenabled = \"yes\"\n", "scheduler.merge_batch.enabled"),
+            ("[scheduler.merge_batch]\nbogus = true\n", "scheduler.merge_batch"),
+        ):
+            with self.assertRaises(ConfigError) as caught:
+                self._load(body)
+            self.assertIn(key, str(caught.exception))
+
 
 class GatesAutonomyConfigTests(unittest.TestCase):
     def _load(self, body: str):

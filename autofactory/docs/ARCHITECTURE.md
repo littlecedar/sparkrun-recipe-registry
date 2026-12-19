@@ -268,27 +268,41 @@ lever (`scheduler-limits.json`; absent or null = unlimited, the shipped default;
 caps with skip reason `at_repair_limit`; 0 stops starts), consumes no support track or
 stage cap, stays bounded by `max_parallel_runs`, and ranks after merges and before production;
 `support_dispatch=false` still stops its agent work.
-Beside that lane, one reconcile pass keeps GitHub's merge queue full instead of landing one PR per
-lane slot: every open factory PR that is green, mergeable (`MERGEABLE`, `CLEAN` or `BEHIND`),
-non-draft and whose owning item is done is enqueued in the same pass with `gh pr merge --merge
---auto` (`scheduler.merge_queue_fill`, default on; owner directive 2026-12-11). The pass reads the
-queue's membership over GraphQL (`gh pr view --json` has no queue field) and enqueues at most
-`scheduler.merge_queue_depth` (default 20, matching the queue's configured depth on GitHub) minus
-the entries it can see in the queue and the arms already pending — it fills free slots, never
-over-fills. Fail-closed: an unreadable rules probe, a base without a required `gate` check, or an
-unreadable queue means nothing is enqueued and the error is reported. GitHub still builds and
-merges one merge group at a time, so depth buys a continuously fed queue and fewer rebase retries,
-not parallel merges (20 entries at a roughly two-minute merge group is roughly forty minutes of
-queue time). Per-PR state lives in `pr.merge_queue_enqueued|entered|ejected|rearmed` events:
-an ejection is routine for a stale entry once main moves, its reason is recorded, and it is
-re-armed once only after the branch actually moved; a second ejection goes to the merge-job lane,
-which repairs and re-gates rather than looping. A blocked job does not hide a healthy PR: a block
-that is the merge worker's arm timeout, with no repair card and a live PR that is green, mergeable
-and owned, classifies `queue` (`stale_merge_block`) and the fill re-arms it. A repair card holds
-its PR's branch only while its turn is running; a queued card classifies `repair_not_running`
-instead of keeping a clean PR out of the queue. `GET /api/prs/reconcile` reports `queued_before`,
-`armed_pending`, `free_slots`, `enqueued`, `merge_group_seconds` (the last completed merge-group
-run's duration) and `drain_minutes`, and the PR board shows each PR's queue state and wait.
+Beside that lane, one reconcile pass observes GitHub's merge queue instead of landing one PR per
+lane slot. With `[scheduler.merge_batch] enabled = true` (the default) the fill stops direct
+enqueue and queues per-PR merge jobs instead; `enabled = false` restores the legacy fill that
+enqueues every green, mergeable (`MERGEABLE`, `CLEAN` or `BEHIND`), non-draft, owner-done factory
+PR with `gh pr merge --merge --auto` (`scheduler.merge_queue_fill`, default on). Both read
+membership and `queue_entries`/`queue_config` over GraphQL (`gh pr view --json` has no queue
+field), cap at `scheduler.merge_queue_depth` (default 20) minus visible entries and pending arms,
+and skip observers for PRs with a live merge job, which own their own queue events. Fail-closed:
+an unreadable rules probe, a base without a required `gate` check, or an unreadable queue means
+nothing is enqueued and the error is reported. GitHub still builds and merges one merge group at a
+time, so depth buys a continuously fed queue, not parallel merges. Per-PR state lives in
+`pr.merge_queue_enqueued|entered|ejected|rearmed` events; a queue arm uses `--auto` in the merge
+job too and polls the GraphQL queue probe (a probe failure defers, never infers ejection).
+Queue waits use an adaptive budget from depth × measured completed merge-group duration
+(`depth*group*1.5 + group`), rebased when duration or depth drifts past `drain_drift_ratio`;
+an ejection is classified as conflict/red/flake/unknown/lost and recovered under
+`queue_retries`: conflict re-prepares and re-arms, red blocks with a repair card, flake retries
+re-arm the same gated head without regating, and exhaustion opens a `merge_queue_ejection`
+resolver case and blocks the job while the PR stays open. A blocked job does not hide a healthy PR:
+the old worker arm-timeout block still classifies `stale_merge_block`, while resolver-owned
+exhausted blocks wait. `GET /api/prs/reconcile` reports `queued_before`, `armed_pending`,
+`free_slots`, `enqueued`, `queue_entries`, `queue_config`, `merge_group_seconds` and
+`drain_minutes`, and the PR board shows each PR's queue state, batch position, retries and
+resolver case.
+Batching (`pipeline/merge_batch.py`, default on; `batch_size=0` derives the cap from GitHub's
+`maximumEntriesToMerge`, capped by free slots) runs inside merge jobs under `merge_lock` for
+prepare/enqueue and lock-free for CI: it selects eligible queued merge jobs (operator Merge-button
+and owner-eligible auto jobs, same origin only, forks refused), sequentially rebases each onto the
+predicted predecessor tip in one throwaway clone, gates the combined tree (bisecting red prefixes
+up to `max_gate_runs`, blocking a single culprit with a repair card or opening a resolver case for
+an interaction), pushes the chain with `--force-with-lease`, waits for combined checks, enqueues
+members in order with `--match-head-commit`, and persists batch membership in each member's merge
+spec with append-only `merge_batch.*` events. Ejection of one member cancels and dequeues later
+suffix members so they re-plan; when every member merges the batch records `completed`. A small
+ready batch enqueues immediately rather than waiting for `minimumEntriesToMerge`.
 The job holds the DB-backed `merge_lock` row in two separate scopes
 (`FactoryDB.acquire_merge_lock`): PREPARE (resolve, fast path, clone, rebase, gate, push) and ADMIT
 (re-view the PR, prove the base, `gh pr merge --match-head-commit`). The CI wait runs between them
@@ -325,15 +339,15 @@ before admission starts the next round, and after three rounds the job defers fo
 base that no longer equals `gated_base`; GitHub's checks run per head push, not against a base, so
 this equality is what makes the CI verdict cover the combination that actually lands. When the
 base branch's rules make GitHub
-authoritative the check wait is handed over instead: a required merge queue arms with `gh pr merge
---merge --match-head-commit <sha>` (no `--auto`), a required `gate` check arms with `--auto
---merge --match-head-commit`, `spec.merge.state` becomes `armed` (mode, owner `github`, armed head
-and time) and the job requeues for a one-minute poll without holding `merge_lock` for the wait;
-the poll finishes on merged, blocks on closed, and stops the arm (`--disable-auto`, best-effort)
-and falls back when the head moved, the auto-merge request vanished (auto mode), the PR is
-dirty/draft (or behind, auto mode only — a queue entry is expected to be behind), or, for an
-auto-mode arm only, thirty minutes pass without a merge (tooling block, no card; a queue entry
-keeps polling, since its drain exceeds that window at a configured depth). No required check, a
+authoritative the check wait is handed over instead: both queue and `gate`-check modes arm with
+`gh pr merge --merge --auto --match-head-commit <sha>`, `spec.merge.state` becomes `armed` (mode,
+owner `github`, armed head and time) and the job requeues for a one-minute poll without holding
+`merge_lock` for the wait; the poll finishes on merged, blocks on closed, and for auto mode stops
+the arm (`--disable-auto`) and falls back when the head moved, the auto-merge request vanished,
+the PR is dirty/draft/behind, or thirty minutes pass without a merge (tooling block, no card).
+Queue mode trusts GitHub's queue probe: it records entry/ejection transitions, rebases the
+adaptive deadline, and recovers by ejection class as described above; a queue arming also
+dequeues when retired. No required check, a
 probe error, a refused arm or a second auto-mode arm keeps the synchronous path, a PR armed
 elsewhere blocks and is never adopted, and retiring an armed job stops its arm; `gate.yml` carries
 `merge_group:` so queue branches run the same gate. A second request for a blocked job (`POST

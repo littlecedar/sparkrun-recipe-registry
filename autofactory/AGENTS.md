@@ -532,12 +532,21 @@ tier/weight/queue-age order is the tiebreak for equal reservations, with product
 support runs under the single support track cap. An item queued past `queue_starve_s` (default
 900 s) is boosted ahead of larger non-starved work, so a stream of large reservations cannot pin it
 forever. Merge jobs and their repair cards are mechanical lanes that reserve no nodes, so they keep
-their prefix. Beside those lanes, the PR reconcile pass keeps GitHub's merge queue full: every
-green, mergeable, non-draft factory PR whose owner is done is enqueued in one pass with `gh pr
-merge --merge --auto`, filling only the free slots of `scheduler.merge_queue_depth` (default 20,
-matching the queue's depth on GitHub) minus the entries and pending arms it can see. GitHub still
-merges one merge group at a time, so this feeds the queue; it does not merge in parallel.
-`scheduler.merge_queue_fill` (default on) switches it off, and every unreadable probe arms nothing.
+their prefix. Beside those lanes, the PR reconcile pass observes GitHub's merge queue and, by default, queues
+per-PR merge jobs instead of filling the queue itself. `[scheduler.merge_batch] enabled` defaults
+true: merge jobs batch in `pipeline/merge_batch.py` (select eligible queued jobs including operator
+Merge-button PRs, same origin only, sequentially rebase onto the predicted main in a throwaway
+clone, gate the combined tree with bounded bisect, push with `--force-with-lease`, wait for
+checks, then enqueue in order with `--auto --match-head-commit`); `batch_size=0` derives the cap
+from GitHub's `maximumEntriesToMerge` and free slots (`scheduler.merge_queue_depth`, default 20).
+`enabled=false` restores the legacy fill (`scheduler.merge_queue_fill`, default on), which enqueues
+green, mergeable, owner-done factory PRs in one pass at most at depth minus visible entries and
+pending arms. Both read membership/entries/configuration over GraphQL, skip observers for PRs
+with live merge jobs (jobs own their queue events), fail closed on unreadable probes, and report
+`queue_entries`/`queue_config` plus drain metrics from `GET /api/prs/reconcile`. Queue mode arms
+with `--auto` and polls the queue probe; adaptive wait budget is depth × measured merge-group
+duration (`depth*group*1.5 + group`), rebased on drift, ejections are classified and recovered
+under bounded retries, and exhaustion opens a resolver case while leaving the PR open.
 `merge_pr` items are the exception: the board's Merge button queues one and it runs in a lane of
 its own that never consumes the support track or a stage cap (`merge_lane_cap`, absent or null =
 unlimited, the shipped default; a positive integer caps with reason `at_merge_lane_limit`, and 0 is
@@ -567,13 +576,15 @@ re-gates against the new tip), and `gh pr merge --merge
 --match-head-commit <sha>` pins the gated head; any other guard failure falls back to the rebase
 path and a merge refusal is tooling (no card). When the base branch's rules make GitHub
 authoritative, the
-wait is handed over instead: a required merge queue arms with `gh pr merge --merge
---match-head-commit <sha>` (no `--auto`) and a required `gate` check arms with `--auto --merge
---match-head-commit`, `spec.merge.state` becomes `armed` (mode, owner `github`, armed head, armed
-time) and the job polls once a minute; the poll finishes on merged, blocks on closed, and stops
-the arm (`--disable-auto`, best-effort) and falls back on a moved head, a dropped auto-merge
-request, a dirty/draft PR (or behind, auto mode only) or thirty minutes without a merge (tooling,
-no card). No required check, a probe error, a refused arm or a second auto-mode arm keeps the
+wait is handed over instead: both a required merge queue and a required `gate` check arm with
+`gh pr merge --merge --auto --match-head-commit <sha>`, `spec.merge.state` becomes `armed` (mode,
+owner `github`, armed head, armed time) and the job polls once a minute; auto mode finishes on
+merged, blocks on closed, and stops the arm (`--disable-auto`) and falls back on a moved head, a
+dropped auto-merge request, a dirty/draft PR (or behind, auto mode only) or thirty minutes
+without a merge (tooling, no card). Queue mode trusts the GraphQL queue probe, records
+entered/ejected transitions and adaptive-budget rebases, recovers ejections by class (conflict
+re-prepares; red opens a repair card; flake retries the same head without regating; exhausted
+opens a resolver case and leaves the PR open), and dequeues on retirement. No required check, a probe error, a refused arm or a second auto-mode arm keeps the
 synchronous path; a PR armed elsewhere blocks and is never adopted; retiring an armed job stops
 its arm, the board shows an armed badge with its merge button disabled, and `gate.yml` carries
 `merge_group:` so queue branches run the same gate. A merge that fails for a tooling

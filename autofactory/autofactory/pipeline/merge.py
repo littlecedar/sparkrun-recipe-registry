@@ -49,7 +49,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from autofactory.config import FactoryConfig, RepairBatchConfig
+from autofactory.config import FactoryConfig, MergeBatchConfig, RepairBatchConfig
 from autofactory.db import FactoryDB
 from autofactory.models import (
     ConflictError,
@@ -59,6 +59,16 @@ from autofactory.models import (
     Stage,
     pr_slug,
     utc_now_iso,
+)
+from autofactory.pipeline.merge_queue import (
+    PullRequestListError,
+    adaptive_wait_budget,
+    dequeue_pull_request,
+    emit_queue_event,
+    measure_merge_group_seconds,
+    probe_ejection_evidence,
+    probe_pr_queue,
+    queue_config_from_rules,
 )
 
 
@@ -76,6 +86,11 @@ GATE_TIMEOUT_S = 30 * 60
 # making progress, so the arm is stopped and the job blocks as tooling.
 ARMING_POLL_S = 60.0
 ARMING_WAIT_TIMEOUT_S = 30 * 60.0
+# An ejected/lost queue arm retries with a backoff instead of spinning.
+QUEUE_RETRY_BACKOFF_S = 300.0
+# A batch member waits for its leader; past this the lease is expired.
+BATCH_WAIT_POLL_S = 60.0
+BATCH_LEASE_S = 10 * 60.0
 # A live merge hold renews its queue lock once a minute; the ten-minute TTL in
 # db.py only bounds a row nobody renews.
 MERGE_LOCK_HEARTBEAT_S = 60.0
@@ -180,6 +195,43 @@ class MergeOutcome:
     deferred: bool = False
 
 
+@dataclass(frozen=True)
+class _ArmedPoll:
+    """The armed poll result: a terminal outcome, or fall through to this run."""
+
+    outcome: MergeOutcome | None = None
+    arm_allowed: bool = False
+
+
+def _merge_batch_policy(cfg: FactoryConfig | None) -> MergeBatchConfig | None:
+    scheduler = getattr(getattr(cfg, "app", None), "scheduler", None) if cfg else None
+    policy = getattr(scheduler, "merge_batch", None)
+    return policy if isinstance(policy, MergeBatchConfig) else None
+
+
+def _queue_wait_fields(
+    cfg: FactoryConfig | None,
+    gh_bin: str,
+    slug: str,
+    repo_dir: Path,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Measured merge-group drain fields and the batch policy for queue waits."""
+    policy = _merge_batch_policy(cfg) or MergeBatchConfig()
+    scheduler = getattr(getattr(cfg, "app", None), "scheduler", None) if cfg else None
+    depth = max(1, int(getattr(scheduler, "merge_queue_depth", 20) or 20))
+    group_seconds, _samples = measure_merge_group_seconds(
+        gh_bin, slug, cwd=repo_dir, sample=policy.drain_sample
+    )
+    budget, _rebased = adaptive_wait_budget(
+        depth, group_seconds, drift_ratio=policy.drain_drift_ratio
+    )
+    return {
+        "queue_group_seconds": group_seconds,
+        "queue_wait_budget_s": budget,
+        "queue_depth": depth,
+    }, {"policy": policy, "depth": depth, "group_seconds": group_seconds, "budget": budget}
+
+
 class _MergeLockHeartbeat:
     """Renew the merge lock once a minute for as long as one scope holds it.
 
@@ -262,14 +314,11 @@ def run_merge_stage(
     foreign_check = True
     if str(merge.get("state") or "") == "armed":
         polled = _poll_armed(db, cfg, item, merge, actor=actor)
-        if polled is not None:
-            return polled
-        # GitHub's arm is gone: finish synchronously in this run. Do not re-arm
-        # (the plan falls back for good here), and do not refuse the request a
-        # failed --disable-auto may still show — it was settled above.
+        if polled.outcome is not None:
+            return polled.outcome
         item = db.get_item(item.id) or item
         merge = _merge_state(item)
-        arm_allowed = False
+        arm_allowed = bool(polled.arm_allowed)
         foreign_check = False
     repair = _active_repair_item(db, item, merge, pr_number)
     if repair is not None:
@@ -292,6 +341,25 @@ def run_merge_stage(
             exec_status="deferred",
             deferred=True,
         )
+    if str(merge.get("queue_rearm_head") or ""):
+        rearmed = _try_queue_rearm(
+            db, cfg, item, merge, pr_number=pr_number, actor=actor
+        )
+        if rearmed is not None:
+            return rearmed
+        item = db.get_item(item.id) or item
+        merge = _merge_state(item)
+    policy = _merge_batch_policy(cfg)
+    if policy is not None and policy.enabled:
+        from autofactory.pipeline import merge_batch
+
+        batch_outcome = merge_batch.handle_merge_job(
+            db, cfg, item, merge, pr_number=pr_number, actor=actor
+        )
+        if batch_outcome is not None:
+            return batch_outcome
+        item = db.get_item(item.id) or item
+        merge = _merge_state(item)
     # The merge queue's lock is taken twice — for PREPARE and for ADMIT — and
     # the CI wait in between holds nothing, so two jobs can wait together.
     try:
@@ -433,6 +501,7 @@ def _prepare(
         base=base,
         head_branch=head_branch,
         head_sha=head_sha,
+        slug=_pr_slug(str(merge.get("pr_url") or view.get("url") or "")),
         actor=actor,
     )
     if fast is not None:
@@ -557,6 +626,7 @@ def _prepare(
                 repo_dir=repo_dir,
                 pr_number=pr_number,
                 head_sha=head_for_checks,
+                cfg=cfg,
                 actor=actor,
             )
             if armed is not None:
@@ -894,12 +964,28 @@ def _admit(
     repo_dir = Path(cfg.app.paths.repo_dir)
     batch = _repair_batch_policy(cfg)
 
-    again = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", "state,headRefOid"], repo_dir)
+    again = _gh_json(
+        gh_bin,
+        ["pr", "view", str(pr_number), "--json", "state,mergeCommit,headRefOid"],
+        repo_dir,
+    )
     again_state = str(again.get("state") or "")
     if again_state == "MERGED":
+        oid = _merge_oid(again)
+        if not oid:
+            return _Admitted(
+                outcome=_block(
+                    db,
+                    item,
+                    merge,
+                    f"PR #{pr_number} is MERGED but its merge commit is unreadable",
+                    actor=actor,
+                    step="merge",
+                )
+            )
         return _Admitted(
             outcome=_merged(
-                db, item, merge, merge_commit="", actor=actor,
+                db, item, merge, merge_commit=oid, actor=actor,
                 detail="PR merged before this run completed its own merge call",
                 checks=ci_urls,
             )
@@ -938,9 +1024,16 @@ def _admit(
             ),
         )
         return _Admitted(retry_round=True)
+    slug = _pr_slug(str(merge.get("pr_url") or ""))
+    queue_mode = False
+    if slug:
+        try:
+            queue_mode = _arm_mode(_gh_rules(gh_bin, slug, base, repo_dir)) == "queue"
+        except MergeError:
+            queue_mode = False
     # No hard-coded shortcut around this call: green local gate AND green CI
     # on this sha are the only entry conditions, and a conflict never reaches it.
-    proc = _gh_merge(gh_bin, repo_dir, pr_number, match_sha=head_sha)
+    proc = _gh_merge(gh_bin, repo_dir, pr_number, match_sha=head_sha, auto=queue_mode)
     if proc.returncode != 0:
         return _Admitted(
             outcome=_block(
@@ -955,16 +1048,90 @@ def _admit(
                 batch=batch,
             )
         )
-    final = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", "state,mergeCommit"], repo_dir)
+    final = _gh_json(
+        gh_bin,
+        ["pr", "view", str(pr_number), "--json", "state,mergeCommit,headRefOid,autoMergeRequest"],
+        repo_dir,
+    )
+    final_state = str(final.get("state") or "").upper()
+    final_oid = _merge_oid(final)
+    if final_state == "MERGED" or final_oid:
+        if not final_oid:
+            return _Admitted(
+                outcome=_block(
+                    db,
+                    item,
+                    merge,
+                    f"PR #{pr_number} reports MERGED but its merge commit is unreadable",
+                    actor=actor,
+                    step="merge",
+                )
+            )
+        return _Admitted(
+            outcome=_merged(
+                db,
+                item,
+                merge,
+                merge_commit=final_oid,
+                actor=actor,
+                detail="merged",
+                checks=ci_urls,
+            )
+        )
+    probe: dict[str, Any] = {}
+    if slug:
+        try:
+            probe = probe_pr_queue(gh_bin, slug, pr_number, cwd=repo_dir, base=base)
+        except PullRequestListError:
+            probe = {}
+    in_queue = bool(probe.get("in_queue")) or final.get("autoMergeRequest") is not None
+    if final_state == "OPEN" and (queue_mode or in_queue):
+        now = time.time()
+        wait_fields, wait_info = _queue_wait_fields(cfg, gh_bin, slug, repo_dir)
+        armed = {
+            **merge,
+            "state": "armed",
+            "mode": "queue" if queue_mode else "auto",
+            "owner": "github",
+            "armed_head": head_sha,
+            "armed_at": now,
+            "queue_state": "armed",
+            "queue_entered_head": "",
+            "queue_pr_id": str(probe.get("pr_id") or ""),
+            **wait_fields,
+            "queue_deadline_at": now + float(wait_info["budget"]),
+        }
+        item = db.update_item(
+            item.id, expected_version=item.version, spec=_merge_spec(item, armed), actor=actor
+        )
+        emit_queue_event(
+            db,
+            pr_number,
+            "pr.merge_queue_rearmed"
+            if int(armed.get("queue_ejections") or 0) > 0
+            else "pr.merge_queue_enqueued",
+            {
+                "pr_number": pr_number,
+                "head_sha": head_sha,
+                "mode": armed["mode"],
+                "source": "merge_job",
+            },
+            actor=actor,
+        )
+        detail = f"merge queue owns the merge at {head_sha[:12]}"
+        _record_step(db, item, actor=actor, step="armed", status="ok", detail=detail)
+        _record_state(db, item, armed, actor=actor)
+        return _Admitted(
+            outcome=_defer_armed_poll(db, item, actor=actor, detail=detail)
+        )
     return _Admitted(
-        outcome=_merged(
+        outcome=_block(
             db,
             item,
             merge,
-            merge_commit=_merge_oid(final),
+            f"PR #{pr_number} is still {final_state or 'unknown'} after the merge call",
             actor=actor,
-            detail="merged",
-            checks=ci_urls,
+            step="merge",
         )
     )
 
@@ -1030,13 +1197,15 @@ def _arm_github_merge(
     repo_dir: Path,
     pr_number: int,
     head_sha: str,
+    cfg: FactoryConfig | None = None,
     actor: str,
 ) -> MergeOutcome | None:
     """Arm GitHub to own the merge wait when the base branch's rules require it.
 
-    Returns the deferred outcome when armed, a blocked outcome when the PR is
-    already armed by someone else, and ``None`` when this run must poll the
-    checks itself: no rule, a probe error, a refused arm, or a second auto arm.
+    Both modes pass ``--auto``: with pending checks GitHub enables auto-merge and
+    queues the PR once checks pass; with green checks it adds the PR to the
+    queue immediately. Returns deferred when armed, blocked when another owner
+    already armed the PR, and ``None`` when this run must poll checks itself.
     """
     slug = _pr_slug(str(merge.get("pr_url") or ""))
     if not slug:
@@ -1073,19 +1242,25 @@ def _arm_github_merge(
         )
         return None
     if view.get("autoMergeRequest") is not None:
-        return _block(
-            db,
-            item,
-            merge,
-            f"PR #{pr_number} already has auto-merge set by someone else; "
-            "this merge job does not adopt another owner's arm",
-            actor=actor,
-            step="armed",
+        own_arm = str(merge.get("owner") or "") == "github" and (
+            str(merge.get("armed_head") or "") == head_sha
+            or int(merge.get("queue_retries") or 0) > 0
+            or int(merge.get("queue_ejections") or 0) > 0
         )
+        if own_arm:
+            _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir, dequeue=True)
+        else:
+            return _block(
+                db,
+                item,
+                merge,
+                f"PR #{pr_number} already has auto-merge set by someone else; "
+                "this merge job does not adopt another owner's arm",
+                actor=actor,
+                step="armed",
+            )
     rollup = view.get("statusCheckRollup") if isinstance(view.get("statusCheckRollup"), list) else []
     if _rollup_verdict(rollup)[0] == "red":
-        # A red PR would wait for a timeout GitHub never resolves; today's
-        # polled path blocks it now and spawns the repair card.
         _record_step(
             db, item, actor=actor, step="armed", status="skipped",
             detail="the checks are already red; the polled path blocks them",
@@ -1099,10 +1274,10 @@ def _arm_github_merge(
                 detail=f"auto-merge is already armed on {other}; one arm at a time",
             )
             return None
-    args = ["pr", "merge", str(pr_number), "--merge", "--match-head-commit", head_sha]
-    # The queue detects no --auto of its own: arming it is the plain merge call.
-    if mode == "auto":
-        args.insert(3, "--auto")
+    args = [
+        "pr", "merge", str(pr_number), "--merge", "--auto",
+        "--match-head-commit", head_sha,
+    ]
     proc = subprocess.run(
         [gh_bin, *args], cwd=str(repo_dir), capture_output=True, text=True,
         timeout=300, check=False,
@@ -1113,18 +1288,42 @@ def _arm_github_merge(
             detail=f"{mode} arm refused (rc={proc.returncode}): {_excerpt(proc)}"[:800],
         )
         return None
+    now = time.time()
     merge = {
         **merge,
         "state": "armed",
         "mode": mode,
         "owner": "github",
         "armed_head": head_sha,
-        "armed_at": time.time(),
+        "armed_at": now,
         "blocked_reason": "",
     }
+    if mode == "queue":
+        wait_fields, wait_info = _queue_wait_fields(cfg, gh_bin, slug, repo_dir)
+        merge.update(
+            wait_fields,
+            queue_state="armed",
+            queue_entered_head="",
+            queue_deadline_at=now + float(wait_info["budget"]),
+        )
     item = db.update_item(
         item.id, expected_version=item.version, spec=_merge_spec(item, merge), actor=actor
     )
+    if mode == "queue":
+        emit_queue_event(
+            db,
+            pr_number,
+            "pr.merge_queue_rearmed"
+            if int(merge.get("queue_ejections") or 0) > 0
+            else "pr.merge_queue_enqueued",
+            {
+                "pr_number": pr_number,
+                "head_sha": head_sha,
+                "mode": mode,
+                "source": "merge_job",
+            },
+            actor=actor,
+        )
     detail = (
         f"merge queue owns the merge at {head_sha[:12]}"
         if mode == "queue"
@@ -1168,9 +1367,247 @@ def _gh_rules(gh_bin: str, slug: str, base: str, cwd: Path) -> list[dict[str, An
     return [rule for rule in value if isinstance(rule, dict)]
 
 
+def _persist_merge(
+    db: FactoryDB, item: Item, merge: dict[str, Any], *, actor: str
+) -> Item:
+    """CAS the merge spec, tolerating a racing spec write by re-reading once."""
+    try:
+        return db.update_item(
+            item.id, expected_version=item.version, spec=_merge_spec(item, merge), actor=actor
+        )
+    except ConflictError:
+        fresh = db.get_item(item.id) or item
+        combined = {**_merge_state(fresh), **merge}
+        return db.update_item(
+            fresh.id,
+            expected_version=fresh.version,
+            spec=_merge_spec(fresh, combined),
+            actor=actor,
+        )
+
+
+def _open_queue_resolver_case(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    merge: dict[str, Any],
+    evidence: dict[str, Any],
+    *,
+    actor: str,
+) -> str:
+    """Hand an exhausted merge-queue ejection to the resolver; '' on failure."""
+    from autofactory import resolver
+
+    pr_number = int(merge.get("pr_number") or 0)
+    cls = str(evidence.get("class") or "unknown")
+    reason = str(evidence.get("reason") or "")
+    digest = hashlib.sha1(f"{cls}:{reason}".encode("utf-8")).hexdigest()[:10]
+    key = f"merge_queue:{pr_slug(str(merge.get('pr_url') or ''))}:{pr_number}:{digest}"
+    candidate = {
+        "key": key,
+        "family": "merge_queue_ejection",
+        "kind": "merge_queue",
+        "item_id": item.id,
+        "evidence": {
+            "pr_number": pr_number,
+            "merge_item_id": item.id,
+            "class": cls,
+            "reason": reason,
+            "detail": evidence.get("evidence") or {},
+        },
+    }
+    try:
+        case = resolver.ensure_case(
+            db,
+            candidate,
+            repo_dir=Path(cfg.app.paths.repo_dir),
+            actor=actor,
+            cfg=cfg,
+        )
+    except Exception:  # noqa: BLE001 - a resolver failure must not hide the block
+        return ""
+    return case.id if case is not None else ""
+
+
+def _handle_queue_ejection(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    merge: dict[str, Any],
+    evidence: dict[str, Any],
+    *,
+    gh_bin: str,
+    repo_dir: Path,
+    actor: str,
+) -> _ArmedPoll:
+    """Record an ejection/lost arm/timeout and apply its bounded recovery."""
+    policy = _merge_batch_policy(cfg) or MergeBatchConfig()
+    pr_number = int(merge.get("pr_number") or 0)
+    armed_head = str(merge.get("armed_head") or "")
+    cls = str(evidence.get("class") or "unknown")
+    reason = str(evidence.get("reason") or "unknown")
+    now = time.time()
+    failure = _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir, dequeue=True)
+    ejections = int(merge.get("queue_ejections") or 0) + 1
+    emit_queue_event(
+        db,
+        pr_number,
+        "pr.merge_queue_ejected",
+        {
+            "pr_number": pr_number,
+            "head_sha": armed_head,
+            "group_head": str(merge.get("queue_group_head") or ""),
+            "class": cls,
+            "reason": reason,
+            "at": now,
+        },
+        actor=actor,
+    )
+    batch_id = str(merge.get("batch_id") or "")
+    if batch_id:
+        try:
+            from autofactory.pipeline import merge_batch
+
+            merge_batch.note_member_ejection(
+                db, cfg, item, merge, evidence=evidence, actor=actor
+            )
+        except Exception:  # noqa: BLE001 - batch bookkeeping must not stop recovery
+            pass
+        merge = {
+            key: value
+            for key, value in merge.items()
+            if not key.startswith("batch_")
+        }
+    merge = {
+        **_disarm_spec(merge, state="queued"),
+        "queue_state": "ejected",
+        "queue_ejections": ejections,
+        "queue_entered_head": "",
+        "queue_group_head": "",
+        "queue_pr_id": "",
+        "queue_deadline_at": 0.0,
+        "queue_ejection_class": cls,
+        "queue_ejection_reason": reason,
+        "queue_last_transition_at": now,
+    }
+    suffix = f" ({failure})" if failure else ""
+    if cls in {"conflict", "behind", "head_moved"}:
+        item = _persist_merge(db, item, merge, actor=actor)
+        _record_step(
+            db, item, actor=actor, step="armed", status="ejected",
+            detail=(
+                f"ejected from the merge queue ({cls}): {reason}; "
+                f"re-preparing and re-arming{suffix}"
+            )[:2000],
+        )
+        return _ArmedPoll(None, arm_allowed=True)
+    if cls == "red":
+        item = _persist_merge(db, item, merge, actor=actor)
+        _record_step(
+            db, item, actor=actor, step="armed", status="ejected",
+            detail=f"ejected from the merge queue (red): {reason}{suffix}"[:2000],
+        )
+        return _ArmedPoll(
+            outcome=_block(
+                db,
+                item,
+                merge,
+                f"PR #{pr_number} was ejected from the merge queue: {reason}"[:1000],
+                actor=actor,
+                step="armed",
+                fix_title=f"Fix failing merge queue check on PR #{pr_number}",
+                fix_output=str(evidence.get("evidence") or reason)[:OUTPUT_EXCERPT],
+                batch=_repair_batch_policy(cfg),
+            )
+        )
+    retries = int(merge.get("queue_retries") or 0)
+    limit = int(getattr(policy, "queue_retries", 2))
+    if retries < limit:
+        merge["queue_retries"] = retries + 1
+        if cls != "timeout" and armed_head and not batch_id:
+            # Retry the same gated head without re-running the local gate; a
+            # moved base or head falls back to PREPARE. Batch members instead
+            # re-enter the batch planner.
+            merge["queue_rearm_head"] = armed_head
+        item = _persist_merge(db, item, merge, actor=actor)
+        detail = (
+            f"ejected from the merge queue ({cls}): {reason}; "
+            f"retry {retries + 1}/{limit}{suffix}"
+        )
+        _record_step(db, item, actor=actor, step="armed", status="retrying", detail=detail[:2000])
+        outcome = _defer_merge(
+            db, item, actor=actor, wait_s=QUEUE_RETRY_BACKOFF_S, step="armed", detail=detail
+        )
+        return _ArmedPoll(outcome=outcome, arm_allowed=True)
+    case_id = _open_queue_resolver_case(db, cfg, item, merge, evidence, actor=actor)
+    merge["queue_resolver_case"] = case_id or "unavailable"
+    merge["queue_state"] = "exhausted"
+    item = _persist_merge(db, item, merge, actor=actor)
+    handoff = f"resolver case {case_id}" if case_id else "resolver case unavailable"
+    text = (
+        f"PR #{pr_number} left the merge queue ({cls}: {reason}) after "
+        f"{retries} retries; {handoff}; PR stays open{suffix}"
+    )
+    return _ArmedPoll(
+        outcome=_block(
+            db, item, merge, text[:1000], actor=actor, step="armed"
+        )
+    )
+
+
+def _try_queue_rearm(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    merge: dict[str, Any],
+    *,
+    pr_number: int,
+    actor: str,
+) -> MergeOutcome | None:
+    """Re-arm an unchanged gated head after a flaky ejection without regating."""
+    wanted = str(merge.get("queue_rearm_head") or "")
+    if not wanted:
+        return None
+    github = cfg.app.github
+    gh_bin = str(getattr(github, "gh_binary", "") or "gh")
+    remote = str(getattr(github, "remote", "") or "origin")
+    base = str(getattr(github, "base_branch", "") or "main")
+    repo_dir = Path(cfg.app.paths.repo_dir)
+    merge.pop("queue_rearm_head", None)
+    try:
+        view = _gh_json(
+            gh_bin, ["pr", "view", str(pr_number), "--json", _ARM_VIEW_FIELDS], repo_dir
+        )
+    except MergeError:
+        return None
+    head = str(view.get("headRefOid") or "")
+    if str(view.get("state") or "").upper() != "OPEN" or head != wanted:
+        return None
+    gated_base = str(merge.get("gated_base") or "")
+    try:
+        base_now = _remote_branch_sha(repo_dir, remote, base)
+    except MergeError:
+        base_now = ""
+    if not gated_base or base_now != gated_base:
+        return None
+    item = _persist_merge(db, item, merge, actor=actor)
+    return _arm_github_merge(
+        db,
+        item,
+        merge,
+        gh_bin=gh_bin,
+        base=base,
+        repo_dir=repo_dir,
+        pr_number=pr_number,
+        head_sha=head,
+        cfg=cfg,
+        actor=actor,
+    )
+
+
 def _poll_armed(
     db: FactoryDB, cfg: FactoryConfig, item: Item, merge: dict[str, Any], *, actor: str
-) -> MergeOutcome | None:
+) -> _ArmedPoll:
     """Watch a merge GitHub owns: settle it, or disarm and hand back to this run."""
     pr_number = int(merge.get("pr_number") or 0)
     armed_head = str(merge.get("armed_head") or "")
@@ -1183,86 +1620,315 @@ def _poll_armed(
             gh_bin, ["pr", "view", str(pr_number), "--json", _ARM_VIEW_FIELDS], repo_dir
         )
     except MergeError as exc:
-        # A failed read is not evidence the arm is gone; poll again.
-        return _defer_armed_poll(
-            db, item, actor=actor,
-            detail=f"armed; the poll failed and will be retried: {exc}"[:800],
+        return _ArmedPoll(
+            outcome=_defer_armed_poll(
+                db, item, actor=actor,
+                detail=f"armed; the poll failed and will be retried: {exc}"[:800],
+            )
         )
     state = str(view.get("state") or "").upper()
     if state == "MERGED":
-        return _merged(
-            db, item, merge, merge_commit=_merge_oid(view), actor=actor,
-            detail=f"merged by GitHub ({mode})",
+        return _ArmedPoll(
+            outcome=_merged(
+                db, item, merge, merge_commit=_merge_oid(view), actor=actor,
+                detail=f"merged by GitHub ({mode})",
+            )
         )
     if state != "OPEN":
-        return _block(
-            db, item, merge,
-            f"PR #{pr_number} is {state or 'in an unknown state'} while {mode}-armed",
-            actor=actor, step="armed",
+        return _ArmedPoll(
+            outcome=_block(
+                db, item, merge,
+                f"PR #{pr_number} is {state or 'in an unknown state'} while {mode}-armed",
+                actor=actor, step="armed",
+            )
         )
     head = str(view.get("headRefOid") or "")
     merge_state = str(view.get("mergeStateStatus") or "").upper()
-    # A queue entry is expected to be behind (it retests against the tip) and
-    # its auto-merge request shape is unverified, so those signals disable only
-    # an auto-mode arm; a moved head or a dirty/draft PR disables either mode.
-    request_gone = mode == "auto" and view.get("autoMergeRequest") is None
+    stale = bool(armed_head and head and head != armed_head)
     blocked_state = merge_state in {"DIRTY", "DRAFT"} or (
         mode == "auto" and merge_state == "BEHIND"
     )
-    stale = bool(armed_head and head and head != armed_head)
-    if stale or request_gone or blocked_state:
-        if stale:
-            why = f"the head moved from {armed_head[:12]} to {head[:12]}"
-        elif request_gone:
-            why = "GitHub no longer holds the auto-merge request"
-        else:
-            why = f"merge state is {merge_state or 'unknown'}"
+    if mode == "auto" and (stale or blocked_state):
+        why = (
+            f"the head moved from {armed_head[:12]} to {head[:12]}"
+            if stale
+            else f"merge state is {merge_state or 'unknown'}"
+        )
         failure = _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir)
         merge = _disarm_spec(merge)
-        item = db.update_item(
-            item.id, expected_version=item.version, spec=_merge_spec(item, merge), actor=actor
-        )
+        item = _persist_merge(db, item, merge, actor=actor)
         _record_step(
             db, item, actor=actor, step="armed", status="disarmed",
             detail=f"{why}; falling back to the polled path" + (f" ({failure})" if failure else ""),
         )
-        return None
-    elapsed = time.time() - float(merge.get("armed_at") or 0.0)
-    # A queue entry waits behind every merge group ahead of it; at a configured
-    # depth its drain exceeds this window, and the block it writes is not
-    # repairable, so the timeout is for auto-mode arms only — GitHub owns a
-    # queue entry.
-    if mode != "queue" and elapsed >= ARMING_WAIT_TIMEOUT_S:
-        failure = _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir)
-        merge = _disarm_spec(merge, state="blocked")
-        return _block(
-            db,
-            item,
-            merge,
-            f"PR #{pr_number} was not merged within "
-            f"{int(ARMING_WAIT_TIMEOUT_S // 60)} minutes of {mode}-arming; "
-            "the arm was stopped" + (f" ({failure})" if failure else ""),
-            actor=actor,
-            step="armed",
+        return _ArmedPoll(None, arm_allowed=False)
+    if mode == "auto":
+        if view.get("autoMergeRequest") is None:
+            failure = _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir)
+            merge = _disarm_spec(merge)
+            item = _persist_merge(db, item, merge, actor=actor)
+            _record_step(
+                db, item, actor=actor, step="armed", status="disarmed",
+                detail="GitHub no longer holds the auto-merge request; falling back to the "
+                "polled path" + (f" ({failure})" if failure else ""),
+            )
+            return _ArmedPoll(None, arm_allowed=False)
+        elapsed = time.time() - float(merge.get("armed_at") or 0.0)
+        if elapsed >= ARMING_WAIT_TIMEOUT_S:
+            failure = _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir)
+            merge = _disarm_spec(merge, state="blocked")
+            return _ArmedPoll(
+                outcome=_block(
+                    db,
+                    item,
+                    merge,
+                    f"PR #{pr_number} was not merged within "
+                    f"{int(ARMING_WAIT_TIMEOUT_S // 60)} minutes of {mode}-arming; "
+                    "the arm was stopped" + (f" ({failure})" if failure else ""),
+                    actor=actor,
+                    step="armed",
+                )
+            )
+        return _ArmedPoll(
+            outcome=_defer_armed_poll(
+                db, item, actor=actor,
+                detail=f"armed ({mode}) at {armed_head[:12]}; GitHub owns the merge",
+            )
         )
-    return _defer_armed_poll(
-        db, item, actor=actor,
-        detail=f"armed ({mode}) at {armed_head[:12]}; GitHub owns the merge",
+    # Queue mode: GitHub's own membership/entry is authoritative.
+    slug = _pr_slug(str(merge.get("pr_url") or view.get("url") or ""))
+    if not slug:
+        return _ArmedPoll(
+            outcome=_defer_armed_poll(
+                db, item, actor=actor,
+                detail="armed (queue); the merge job carries no repository slug for the probe",
+            )
+        )
+    try:
+        queue = probe_pr_queue(
+            gh_bin, slug, pr_number, cwd=repo_dir,
+            base=str(view.get("baseRefName") or getattr(github, "base_branch", "main") or "main"),
+        )
+    except PullRequestListError as exc:
+        return _ArmedPoll(
+            outcome=_defer_armed_poll(
+                db, item, actor=actor,
+                detail=f"armed (queue); queue probe failed and will be retried: {exc}"[:800],
+            )
+        )
+    policy = _merge_batch_policy(cfg) or MergeBatchConfig()
+    scheduler = getattr(getattr(cfg, "app", None), "scheduler", None)
+    depth = max(1, int(getattr(scheduler, "merge_queue_depth", 20) or 20))
+    group_seconds, _samples = measure_merge_group_seconds(
+        gh_bin, slug, cwd=repo_dir, sample=policy.drain_sample
+    )
+    previous_budget = float(merge.get("queue_wait_budget_s") or 0.0) or None
+    previous_depth_raw = merge.get("queue_depth")
+    previous_depth = int(previous_depth_raw) if previous_depth_raw is not None else None
+    budget, rebased = adaptive_wait_budget(
+        depth,
+        group_seconds,
+        drift_ratio=policy.drain_drift_ratio,
+        previous_budget=previous_budget,
+        previous_depth=previous_depth,
+        current_depth=depth,
+    )
+    armed_at = float(merge.get("armed_at") or time.time())
+    spec_dirty = previous_budget != float(budget) or previous_depth != depth
+    merge = {
+        **merge,
+        "queue_group_seconds": group_seconds,
+        "queue_wait_budget_s": budget,
+        "queue_depth": depth,
+    }
+    if rebased:
+        merge["queue_deadline_at"] = armed_at + float(budget)
+        emit_queue_event(
+            db,
+            pr_number,
+            "pr.merge_queue_wait_rebased",
+            {
+                "pr_number": pr_number,
+                "head_sha": armed_head,
+                "old_budget_s": previous_budget or 0,
+                "new_budget_s": budget,
+                "group_seconds": group_seconds,
+                "depth": depth,
+            },
+            actor=actor,
+        )
+        _record_step(
+            db, item, actor=actor, step="armed", status="rebased",
+            detail=(
+                f"queue wait budget rebased {int(previous_budget or 0)}s -> {budget}s "
+                f"(depth {depth}, merge group {group_seconds or 'unknown'}s)"
+            ),
+        )
+        spec_dirty = True
+    elif not merge.get("queue_deadline_at"):
+        merge["queue_deadline_at"] = armed_at + float(budget)
+        spec_dirty = True
+    deadline = float(merge.get("queue_deadline_at") or 0.0)
+    now = time.time()
+    if queue.get("in_queue"):
+        changed = spec_dirty
+        if str(merge.get("queue_entered_head") or "") != armed_head:
+            merge.update(
+                queue_state="queued",
+                queue_entered_head=armed_head,
+                queue_group_head=str(queue.get("group_head") or ""),
+                queue_position=queue.get("position"),
+                queue_pr_id=str(queue.get("pr_id") or ""),
+            )
+            emit_queue_event(
+                db,
+                pr_number,
+                "pr.merge_queue_entered",
+                {
+                    "pr_number": pr_number,
+                    "head_sha": armed_head,
+                    "group_head": str(queue.get("group_head") or ""),
+                    "position": queue.get("position"),
+                    "batch_id": str(merge.get("batch_id") or ""),
+                },
+                actor=actor,
+            )
+            _record_step(
+                db, item, actor=actor, step="armed", status="queued",
+                detail=(
+                    f"in merge queue at {armed_head[:12]}"
+                    + (f" position {queue.get('position')}" if queue.get("position") else "")
+                ),
+            )
+            changed = True
+        else:
+            if queue.get("group_head") and merge.get("queue_group_head") != queue.get("group_head"):
+                merge["queue_group_head"] = str(queue.get("group_head") or "")
+                changed = True
+            if queue.get("position") != merge.get("queue_position"):
+                merge["queue_position"] = queue.get("position")
+                changed = True
+            if queue.get("pr_id") and merge.get("queue_pr_id") != queue.get("pr_id"):
+                merge["queue_pr_id"] = str(queue.get("pr_id") or "")
+                changed = True
+        if changed:
+            item = _persist_merge(db, item, merge, actor=actor)
+        if deadline and now >= deadline:
+            evidence = {
+                "class": "timeout",
+                "reason": (
+                    f"merge queue wait exceeded {int(budget)}s "
+                    f"(~{int(budget // 60)}m) while queued"
+                ),
+                "evidence": {
+                    "position": queue.get("position"),
+                    "group_head": queue.get("group_head"),
+                    "group_seconds": group_seconds,
+                    "depth": depth,
+                },
+            }
+            return _handle_queue_ejection(
+                db, cfg, item, merge, evidence,
+                gh_bin=gh_bin, repo_dir=repo_dir, actor=actor,
+            )
+        entry_state = str(queue.get("entry_state") or "")
+        return _ArmedPoll(
+            outcome=_defer_armed_poll(
+                db, item, actor=actor,
+                detail=(
+                    f"merge queue owns the merge at {armed_head[:12]}"
+                    + (f" ({entry_state})" if entry_state else "")
+                ),
+            )
+        )
+    entered_head = str(merge.get("queue_entered_head") or "")
+    was_entered = bool(entered_head and entered_head == armed_head)
+    auto_present = bool(
+        view.get("autoMergeRequest") is not None or queue.get("auto_merge")
+    )
+    if was_entered:
+        evidence = probe_ejection_evidence(
+            gh_bin,
+            slug,
+            pr_number,
+            group_head=str(merge.get("queue_group_head") or ""),
+            pr_head=head,
+            rollup=view.get("statusCheckRollup"),
+            merge_state=merge_state,
+            cwd=repo_dir,
+        )
+        return _handle_queue_ejection(
+            db, cfg, item, merge, evidence,
+            gh_bin=gh_bin, repo_dir=repo_dir, actor=actor,
+        )
+    if not auto_present:
+        evidence = {
+            "class": "lost",
+            "reason": "auto-merge request vanished before the PR entered the merge queue",
+            "evidence": {},
+        }
+        return _handle_queue_ejection(
+            db, cfg, item, merge, evidence,
+            gh_bin=gh_bin, repo_dir=repo_dir, actor=actor,
+        )
+    if deadline and now >= deadline:
+        evidence = {
+            "class": "timeout",
+            "reason": (
+                f"merge queue wait exceeded {int(budget)}s (~{int(budget // 60)}m) "
+                "without entering the queue"
+            ),
+            "evidence": {"group_seconds": group_seconds, "depth": depth},
+        }
+        return _handle_queue_ejection(
+            db, cfg, item, merge, evidence,
+            gh_bin=gh_bin, repo_dir=repo_dir, actor=actor,
+        )
+    if spec_dirty:
+        item = _persist_merge(db, item, merge, actor=actor)
+    return _ArmedPoll(
+        outcome=_defer_armed_poll(
+            db, item, actor=actor,
+            detail=(
+                f"merge-queue armed at {armed_head[:12]}; auto-merge set, "
+                "awaiting queue admission"
+            ),
+        )
     )
 
 
 def _stop_arm(
-    merge: dict[str, Any], *, gh_bin: str, repo_dir: Path
+    merge: dict[str, Any],
+    *,
+    gh_bin: str,
+    repo_dir: Path,
+    dequeue: bool = False,
 ) -> str:
-    """Best-effort ``gh pr merge --disable-auto``; returns the failure text, '' on success."""
+    """Best-effort ``--disable-auto`` (and queue dequeue); '' on success."""
     pr_number = int(merge.get("pr_number") or 0)
+    failure = ""
     proc = subprocess.run(
         [gh_bin, "pr", "merge", str(pr_number), "--disable-auto"],
         cwd=str(repo_dir), capture_output=True, text=True, timeout=120, check=False,
     )
     if proc.returncode != 0:
-        return f"gh pr merge --disable-auto failed (rc={proc.returncode}): {_excerpt(proc)[:300]}"
-    return ""
+        failure = f"gh pr merge --disable-auto failed (rc={proc.returncode}): {_excerpt(proc)[:300]}"
+    if dequeue:
+        pr_id = str(merge.get("queue_pr_id") or "")
+        if not pr_id:
+            slug = _pr_slug(str(merge.get("pr_url") or ""))
+            if slug:
+                try:
+                    probe = probe_pr_queue(gh_bin, slug, pr_number, cwd=repo_dir)
+                    if probe.get("in_queue"):
+                        pr_id = str(probe.get("pr_id") or "")
+                except PullRequestListError:
+                    pr_id = ""
+        if pr_id:
+            dq_failure = dequeue_pull_request(gh_bin, pr_id, cwd=repo_dir)
+            if dq_failure and not failure:
+                failure = dq_failure
+    return failure
 
 
 def _disarm_spec(merge: dict[str, Any], *, state: str = "running") -> dict[str, Any]:
@@ -1297,7 +1963,15 @@ def retire_armed_item(
     if repo_dir is None or pr_number <= 0:
         failure = "no repository path; GitHub auto-merge was not stopped"
     else:
-        failure = _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir)
+        slug = _pr_slug(str(merge.get("pr_url") or item.pr_url or ""))
+        if slug:
+            try:
+                probe = probe_pr_queue(gh_bin, slug, pr_number, cwd=repo_dir)
+                if probe.get("pr_id"):
+                    merge = {**merge, "queue_pr_id": str(probe.get("pr_id") or "")}
+            except PullRequestListError:
+                pass
+        failure = _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir, dequeue=True)
     merge = _disarm_spec(merge, state="cancelled")
     item = db.update_item(item.id, actor=actor, spec=_merge_spec(item, merge))
     _record_step(
@@ -1429,6 +2103,35 @@ def _gate_cache_key(tree: Path, remote: str, base: str) -> tuple[str, str, str]:
     return tree_sha, base_sha, GATE_VERSION
 
 
+def gate_tree(
+    db: FactoryDB,
+    tree: Path,
+    remote: str,
+    base: str,
+    *,
+    pr_number: int = 0,
+) -> tuple[bool | None, str, bool]:
+    """Run/cache the local gate on ``tree``: ``(ok, detail, cached)``.
+
+    ``ok`` is True (pass), False (red) or None (interrupted, not a verdict).
+    Only passes are cached, keyed by (tree, base, gate version).
+    """
+    tree_sha, base_sha, gate_version = _gate_cache_key(tree, remote, base)
+    if db.gate_pass_cached(tree_sha, base_sha, gate_version):
+        return (
+            True,
+            (
+                f"cached pass: tree {tree_sha[:12]} on base {base_sha[:12]} "
+                f"({gate_version}); the gate was not re-run"
+            ),
+            True,
+        )
+    gate_ok, gate_detail = _run_local_gate(tree)
+    if gate_ok is True:
+        db.record_gate_pass(tree_sha, base_sha, gate_version, pr_number=pr_number)
+    return gate_ok, gate_detail, False
+
+
 def _gate_or_block(
     db: FactoryDB,
     item: Item,
@@ -1449,24 +2152,21 @@ def _gate_or_block(
     is never cached and always re-runs. An interrupted run is not a verdict: it
     defers the job instead of blocking the PR and spawning a repair card.
     """
-    tree_sha, base_sha, gate_version = _gate_cache_key(tree, remote, base)
-    if db.gate_pass_cached(tree_sha, base_sha, gate_version):
+    gate_ok, gate_detail, cached = gate_tree(
+        db, tree, remote, base, pr_number=pr_number
+    )
+    if cached:
         _record_step(
             db, item, actor=actor, step="local_gate", status="ok",
-            detail=(
-                f"cached pass: tree {tree_sha[:12]} on base {base_sha[:12]} "
-                f"({gate_version}); the gate was not re-run"
-            ),
+            detail=gate_detail[:OUTPUT_EXCERPT],
         )
         return None
-    gate_ok, gate_detail = _run_local_gate(tree)
     if gate_ok is None:
         return _defer_merge(
             db, item, actor=actor, wait_s=MERGE_ROUND_BACKOFF_S, step="local_gate",
             detail=gate_detail[:OUTPUT_EXCERPT] or "local gate interrupted",
         )
     if gate_ok:
-        db.record_gate_pass(tree_sha, base_sha, gate_version, pr_number=pr_number)
         _record_step(db, item, actor=actor, step="local_gate", status="ok", detail=detail)
         return None
     _record_step(db, item, actor=actor, step="local_gate", status="failed",
@@ -1497,16 +2197,28 @@ def _try_fast_merge(
     base: str,
     head_branch: str,
     head_sha: str,
+    slug: str = "",
     actor: str,
 ) -> MergeOutcome | None:
     """Merge a mergeable, disjoint PR as-is; ``None`` means use the rebase path.
 
     Every guard failure falls back to the existing rebase path, which stays the
-    only writer of branch state. The gate runs on the tree that will actually
-    land (a local no-ff merge of the head with the current base), and the merge
-    pins the gated head with ``--match-head-commit``.
+    only writer of branch state. A branch whose rules require the merge queue
+    always takes the rebase-and-arm path: the queue retests combined trees and
+    a direct merge call there only enqueues.
     """
     batch = _repair_batch_policy(cfg)
+    if slug:
+        try:
+            rules = _gh_rules(gh_bin, slug, base, repo_dir)
+        except MergeError:
+            rules = None
+        if _arm_mode(rules) == "queue":
+            _record_step(
+                db, item, actor=actor, step="fast_path", status="skipped",
+                detail="the base branch requires the merge queue; using the rebase path",
+            )
+            return None
     try:
         view = _fast_view(gh_bin, pr_number, repo_dir)
     except MergeError as exc:
@@ -1681,9 +2393,11 @@ def _fetch_pr_refs(repo_dir: Path, remote: str, base: str, head: str) -> None:
 
 
 def _gh_merge(
-    gh_bin: str, repo_dir: Path, pr_number: int, *, match_sha: str = ""
+    gh_bin: str, repo_dir: Path, pr_number: int, *, match_sha: str = "", auto: bool = False
 ) -> subprocess.CompletedProcess[str]:
     args = [gh_bin, "pr", "merge", str(pr_number), "--merge"]
+    if auto:
+        args.append("--auto")
     if match_sha:
         args += ["--match-head-commit", match_sha]
     return subprocess.run(
@@ -2324,6 +3038,13 @@ def _merged(
         reason=f"merged PR #{int(merge.get('pr_number') or 0)} as {merge_commit[:12]}",
     )
     _record_state(db, item, merge, actor=actor)
+    if merge.get("batch_id"):
+        try:
+            from autofactory.pipeline import merge_batch
+
+            merge_batch.note_member_merged(db, item, merge, actor=actor)
+        except Exception:  # noqa: BLE001 - batch bookkeeping must not fail a merge
+            pass
     return MergeOutcome(ok=True, item=item, exec_status="merged")
 
 

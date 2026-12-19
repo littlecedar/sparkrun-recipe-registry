@@ -4735,13 +4735,23 @@ class FactoryDB:
         merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
         prior_reason = str(merge.get("blocked_reason") or "")
         merge = {
-            **merge,
-            "state": "queued",
-            "blocked_reason": "",
-            "prior_blocked_reason": prior_reason,
-            "requester": requester[:80],
-            "conflict_verdict": False,
+            key: value
+            for key, value in merge.items()
+            if not key.startswith("batch_") and not key.startswith("queue_")
         }
+        merge.update(
+            {
+                "state": "queued",
+                "mode": "",
+                "owner": "",
+                "armed_head": "",
+                "armed_at": 0.0,
+                "blocked_reason": "",
+                "prior_blocked_reason": prior_reason,
+                "requester": requester[:80],
+                "conflict_verdict": False,
+            }
+        )
         merge.pop("conflict_verdict", None)
         with self.transaction() as conn:
             self._insert_event(
@@ -4779,6 +4789,12 @@ class FactoryDB:
             "merge_commit": str(merge.get("merge_commit") or ""),
             "blocked_reason": str(merge.get("blocked_reason") or ""),
             "fix_item_id": str(merge.get("fix_item_id") or ""),
+            "queue_retries": int(merge.get("queue_retries") or 0),
+            "queue_state": str(merge.get("queue_state") or ""),
+            "queue_ejection_reason": str(merge.get("queue_ejection_reason") or ""),
+            "queue_resolver_case": str(merge.get("queue_resolver_case") or ""),
+            "batch_id": str(merge.get("batch_id") or ""),
+            "batch_position": merge.get("batch_position"),
         }
 
     def list_shipped(

@@ -3428,6 +3428,7 @@ class FactoryAPI:
                 merge_queue_depth=int(
                     getattr(self.scheduler, "_merge_queue_depth", 20)
                 ),
+                merge_batch=getattr(self.scheduler, "_merge_batch", None),
                 refresh_views=lambda: list_open_pull_requests(
                     gh_bin=os.environ.get("AUTOFACTORY_GH_BIN", "gh"),
                     repo_dir=self.repo_dir,

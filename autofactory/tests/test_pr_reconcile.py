@@ -90,7 +90,15 @@ def _item(
     )
 
 
-def _job(db: FactoryDB, pr: int, *, status: str = "queued", reason: str = ""):
+def _job(
+    db: FactoryDB,
+    pr: int,
+    *,
+    status: str = "queued",
+    reason: str = "",
+    **merge_extra,
+):
+    merge = {"pr_number": pr, "state": "queued", "blocked_reason": reason, **merge_extra}
     job = db.create_item(
         kind="merge_pr",
         title=f"Merge PR #{pr}",
@@ -100,7 +108,7 @@ def _job(db: FactoryDB, pr: int, *, status: str = "queued", reason: str = ""):
         status="queued",
         pr_branch=f"autofactory/item-{pr}",
         pr_url=f"https://github.com/example/repo/pull/{pr}",
-        spec={"merge": {"pr_number": pr, "state": "queued", "blocked_reason": reason}},
+        spec={"merge": merge},
         actor="test",
     )
     if status == "blocked":
@@ -649,6 +657,42 @@ class ReconcileTests(unittest.TestCase):
         row = self._row(self._classify([_view(5, "autofactory/owner-5")]), 5)
         self.assertEqual(row["action"], "queue")
         self.assertEqual(row["reason"], "stale_merge_block")
+
+    def test_exhausted_queue_ejection_block_is_not_requeued_as_stale(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        _job(
+            self.db,
+            5,
+            status="blocked",
+            reason=(
+                "PR #5 left the merge queue (flake: merge queue check flaked: "
+                "gate (CANCELLED)) after 2 retries; resolver case item-resolver-1; "
+                "PR stays open"
+            ),
+            queue_resolver_case="item-resolver-1",
+            queue_state="exhausted",
+        )
+        row = self._row(self._classify([_view(5, "autofactory/owner-5")]), 5)
+        self.assertEqual(row["action"], "wait")
+        self.assertEqual(row["reason"], "queue_resolver_case")
+        self.assertIsNone(self.db.get_item("item-merge-fix-pr-5"))
+
+    def test_queue_wait_timeout_block_is_not_requeued_as_stale(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        _job(
+            self.db,
+            5,
+            status="blocked",
+            reason=(
+                "merge queue wait exceeded 3720s (~62m) while queued; dequeued and "
+                "left for repair"
+            ),
+            queue_state="exhausted",
+            queue_resolver_case="unavailable",
+        )
+        row = self._row(self._classify([_view(5, "autofactory/owner-5")]), 5)
+        self.assertEqual(row["action"], "wait")
+        self.assertEqual(row["reason"], "queue_resolver_case")
 
     def test_a_stale_arm_timeout_block_with_a_red_check_waits(self) -> None:
         _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
