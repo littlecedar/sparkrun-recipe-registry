@@ -11,6 +11,7 @@ flare_glp:
     publisher_public_key: cb58b9353ad2436a743ac5482354b2585e99d0823725a84abbdf4034ce7977ce
     publisher_name: Little Cedar Group
 runtime: flare-glp
+executor: flare-glp-docker
 container: ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc
 distribution_config:
   containers:

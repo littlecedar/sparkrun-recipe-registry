@@ -499,6 +499,7 @@ class RecipeMigrationTests(unittest.TestCase):
     def test_weightless_recipe_uses_structured_flare_glp_runtime(self):
         clean = self._weightless_recipe_text()
         self.assertRegex(clean, r"(?m)^runtime: flare-glp$")
+        self.assertRegex(clean, r"(?m)^executor: flare-glp-docker$")
         self.assertNotRegex(clean, r"(?m)^command:")
         self.assertNotIn("remote_cache_dir", clean)
         self.assertNotIn("launch.sh", clean)
