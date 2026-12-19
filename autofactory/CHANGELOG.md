@@ -23,7 +23,10 @@ named in `AGENTS.md`; PATCH releases do not.
   `model_repo`/`model_revision` fields) and the support boot pre-lease probe create cards instead of
   inline acquisition, phantom `asset_acquisitions` records or false `asset.acquired` events. Asset
   cards dispatch in the mechanical prefix, exempt from spend/track/stage caps but bounded by the
-  global cap; done asset cards appear on Shipped and the daily report. API, labels, card ladder,
+  global cap; done asset cards appear on Shipped and the daily report. A download card missing its
+  checkpoint size (support cards carry no fit payload) resolves it from Hugging Face metadata before
+  storage admission and persists `spec.asset.total_size_bytes`; unknown metadata leaves the size
+  unset and admission still refuses `size-unknown`. API, labels, card ladder,
   board JS, prompts and docs carry the new kind/stage.
 - Merge-queue truth and intelligent batching. Merge jobs arm with `--auto`, poll GitHub's
   GraphQL queue membership (fail-closed on probe errors), record entered/ejected/rearmed events,

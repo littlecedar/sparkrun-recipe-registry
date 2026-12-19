@@ -22,8 +22,11 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `build:<consumer id>:<sha256(BuildSpec)>` (consumer-bound). Consumers never acquire inline: they
   call `ensure_asset_for_consumer`, which creates/dedups the card and adds the dependency
   `asset → consumer`; the scheduler skips the consumer `blocked_by:<asset>` and requeues it queued at
-  its current stage with no attempt consumed. Done asset cards stamp `shipped_at`, count in Shipped and
-  the daily report, and carry `spec.no_pr_reason` (no repository change).
+  its current stage with no attempt consumed. A download card missing a checkpoint size (support
+  cards carry no fit payload) resolves it from Hugging Face metadata before storage admission;
+  unknown metadata leaves the size unset and admission refuses `size-unknown`. Done asset cards
+  stamp `shipped_at`, count in Shipped and the daily report, and carry `spec.no_pr_reason` (no
+  repository change).
 - Every item records a `source` — `discovery` (landed by the discovery sweep), `operator` (manual
   UI/API/CLI request), or `maintenance` (pin moves, refreshes, updates) — set at creation and shown as
   the card's origin on the Work DAG.

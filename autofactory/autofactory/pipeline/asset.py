@@ -69,6 +69,34 @@ def normalize_model_repo(value: str) -> str:
     return str(value or "").strip().split(":", 1)[0].strip()
 
 
+def positive_size_bytes(value: Any) -> int | None:
+    """A usable byte count, or None; booleans and non-positive values are unknown."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def resolve_download_size(
+    model_repo: str,
+    model_revision: str,
+    inspector: Callable[[str, str], Any] | None,
+) -> int | None:
+    """Resolve checkpoint bytes from HF metadata; None fails closed at admission."""
+    repo = normalize_model_repo(model_repo)
+    revision = str(model_revision or "").strip()
+    if not repo or not revision or inspector is None:
+        return None
+    try:
+        info = inspector(repo, revision)
+    except Exception:  # noqa: BLE001 - an unreadable metadata lookup is unknown size
+        return None
+    for attr in ("total_size_bytes", "used_storage_bytes"):
+        size = positive_size_bytes(getattr(info, attr, None))
+        if size is not None:
+            return size
+    return None
+
+
 def download_key(model_repo: str, model_revision: str) -> str:
     repo = normalize_model_repo(model_repo)
     revision = str(model_revision or "").strip()
@@ -404,10 +432,10 @@ def ensure_asset_for_consumer(
             if isinstance(consumer_fit.get("hf_checkpoint"), dict)
             else {}
         )
-        size = checkpoint.get("total_size_bytes")
-        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
-            size = checkpoint.get("used_storage_bytes")
-        if isinstance(size, int) and not isinstance(size, bool) and size > 0:
+        size = positive_size_bytes(checkpoint.get("total_size_bytes"))
+        if size is None:
+            size = positive_size_bytes(checkpoint.get("used_storage_bytes"))
+        if size is not None:
             asset_block["total_size_bytes"] = size
     extra = dict(extra_spec or {})
     if isinstance(extra.get("asset"), dict):
@@ -964,6 +992,7 @@ def run_asset_stage(
     asset_checker: Callable[[Item], Any] | None = None,
     storage_admitter: Callable[[Item, Any], Any] | None = None,
     asset_acquirer: Callable[[Item, Any], Any] | None = None,
+    size_resolver: Callable[[str, str], int | None] | None = None,
     max_retries: int = 3,
     clock: Callable[[], float] = time.time,
     actor: str = "asset",
@@ -1148,6 +1177,35 @@ def run_asset_stage(
             details=details,
         )
         if storage_admitter is not None:
+            stored_size = positive_size_bytes(asset_block.get("total_size_bytes"))
+            size = stored_size
+            if size is None and size_resolver is not None:
+                try:
+                    size = positive_size_bytes(
+                        size_resolver(
+                            str(asset_block.get("model_repo") or item.model_repo or ""),
+                            str(
+                                asset_block.get("model_revision")
+                                or item.model_revision
+                                or ""
+                            ),
+                        )
+                    )
+                except Exception:  # noqa: BLE001 - unresolved size fails closed at admission
+                    size = None
+            if size is not None and stored_size is None:
+                current = db.get_item(item.id) or item
+                spec = dict(current.spec or {})
+                block = dict(_asset_block(current))
+                block["total_size_bytes"] = size
+                spec["asset"] = block
+                item = db.update_item(
+                    current.id,
+                    expected_version=current.version,
+                    spec=spec,
+                    actor=actor,
+                )
+                asset_block = block
             try:
                 storage_admitter(item, info)
             except AssetAcquisitionError as exc:
