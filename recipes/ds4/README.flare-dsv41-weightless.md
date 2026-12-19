@@ -694,7 +694,7 @@ confirms both names in `GET /v1/models` and verifies routes `/v1/models/{model}`
 
 | Check | Unsteered `deepseek-ai/DeepSeek-V4.1-Flash-1214` | Steered `deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless` |
 |---|---|---|
-| Throughput C1/C2/C5/C10 (tg t/s, 5 runs) | 65.96 / 97.59 / 156.19 / 179.40 | 69.87 / 101.37 / 161.93 / 220.11 |
+| Earlier single-pass throughput C1/C2/C5/C10 (tg t/s, 5 runs; no cold/warm split) | 65.96 / 97.59 / 156.19 / 179.40 | 69.87 / 101.37 / 161.93 / 220.11 |
 | Prefill C1/C10 (pp t/s) | 1589.00 / 2805.11 | 4241.73 / 4380.29 |
 | Quality contract / needle / bfcl / hard | 2/2, 2/2, 2/2, 2/2 | 2/2, 2/2, 2/2, 2/2 |
 | Quality house | 3/4 (`house_hard_mod` 60 vs 81) | 2/4 (`house_hard_reverse` `nrukraps` vs `nurkraps`; `house_hard_mod` 70 vs 81) |
@@ -709,10 +709,32 @@ single-name receipt `rcpt-2e9b2c1a5416` remains untouched. This evidence does no
 promote the arm: it stays `zz-`, `FLARE_AUTH=0`, with no TLS gateway, and the
 steered refusal behaviour is a pre-shipping risk for the owner to review.
 
-Row-cache sizing evidence for this arm is in
-[FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md): the ten-leg sweep
-retains the `1GiB` default and records the steered-refusal findings as a
-pre-shipping risk.
+### Row-cache sweep: cold vs pre-heated throughput (2026-12-19, t28)
+
+The ten-leg row-cache sweep at the recipe default (`max_num_seqs: 10`,
+`embedding_table_cache_size: 1GiB`) is in
+[FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md); it retains the
+`1GiB` default and records the steered-refusal findings as a pre-shipping risk.
+The sweep measured throughput on the primary unsteered name
+`deepseek-ai/DeepSeek-V4.1-Flash-1214` only. Its 1GiB baseline screen leg
+(`1g`) reports depth-0 `tg` throughput in the report's Cold / first-pass
+results and Warm / preheated results tables (mean of 5 runs; warm/preheated is
+the primary working-condition evidence):
+
+| Pass | C1 | C2 | C5 | C10 | Depth-8192 C10 |
+|---|---:|---:|---:|---:|---:|
+| Cold / first | 64.24 | 103.49 | 154.35 | 163.90 | 198.15 |
+| Warm / preheated | 68.26 | 103.18 | 164.96 | 206.82 | 207.25 |
+
+Both names ran the verifier and the full dual-name quality/refusal battery on
+the baseline `A2` 1GiB leg and candidate `B2` 8GiB leg, with the steered
+refusal anomalies recorded in that report. No separate steered cold/warm
+throughput was measured; the steered throughput in the earlier receipt table
+above is its single-pass value, not a cold/warm split. The paired ABBA 1GiB
+legs measured warm depth-0 C10 240.82 t/s (`A1`) and 226.18 t/s (`A2`); the
+report's runs 2-5 paired means are 232.29 t/s for 1GiB and 229.48 t/s for 8GiB
+(a sign-inconsistent -1.21%), so the sweep finds no repeatable c10 gain above
+1GiB.
 
 ## Production qualification gates
 
