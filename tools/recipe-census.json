@@ -2781,7 +2781,7 @@
   },
   {
    "base_model": "",
-   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:1033d89248db827d9e26fe76e321de0ea13e80751902eb3353e28b9ebec9b2ca",
+   "container": "ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc",
    "draft_model": "",
    "eval_only": false,
    "family": "deepseek-v4.1-flash",
@@ -9606,6 +9606,6 @@
    ]
   }
  ],
- "source_commit": "bfdb15b770fbf933c6cfaf09822e5a2f60624ada",
+ "source_commit": "8996069713c37919737df9adfb0befaac96e5c94",
  "version": 1
 }
