@@ -116,7 +116,8 @@ weightless recipe sets them explicitly):
 | `rendezvous_port` | `29800` | Rank-0 TCP rendezvous port |
 | `offline` / `prestaged` | `false` | Pass `--offline` / `--prestaged` to every rank |
 | `roce_switch_only` | `false` | Pass `--roce-switch-only` for switched CX7 fabrics |
-| `embedding_table_storage` / `embedding_table_cache_size` | unset / unset | Engram storage and host RAM cache size |
+| `embedding_table_storage` / `embedding_table_cache_size` | unset / unset | Engram storage (`disk` or `ram`) and host RAM cache size |
+| `embedding_table_resident_scales` / `embedding_table_workers` | unset / unset | Pin Engram scales in host RAM and set the disk worker count (`1`, `2`, `4`, or `8`) |
 | `no_advertise` | `true` with GLP | Keep rank-0 Flare out of discovery behind the proxy |
 | `served_model_name` | required with GLP | Primary unsteered model name |
 | `steered_model_name` | unset | Enables the GLP proxy; steered model alias |
