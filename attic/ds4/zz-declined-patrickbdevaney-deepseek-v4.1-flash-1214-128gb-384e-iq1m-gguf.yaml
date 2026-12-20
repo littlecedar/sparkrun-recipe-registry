@@ -1,0 +1,72 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding 3e3f6fa5e789 for
+# patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF (observed HF
+# sha aba09e51233d7c586780865728ec265923fe2fd0, lastModified
+# 2026-12-19T20:55:29Z, MIT). See recipes/ds4/README.md (Declined updates):
+# the finding proposes replacing the top-level `model:` of
+# recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml with
+# this repo, but that recipe is a flare-glp TP=4 runtime whose serving weights
+# come from flare_glp.source
+# (littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless @
+# 94496e4adea3256a4b9f873fb67c5539b202fe20). Its top-level model/revision
+# (deepseek-ai/DeepSeek-V4.1-Flash-1214 @
+# 1589ebaad349c28fa53ee02584ff0b48c1728522) is only the runtime-cache leaf
+# and served metadata.
+#
+# The proposed repo is a 7-shard IQ1_M llama.cpp pack
+# (DeepSeek-V4.1-Flash-1214-128GB-384E-A384g-IQ1_M-00001..00007-of-00007.gguf,
+# plus dspark-...Q8_0.gguf and mmproj-...bf16.gguf) for the author's
+# patrickbdevaney/llama.cpp branch v41-384-tiered @ 40b326ae2c89, with tiered
+# experts aimed at Jetson Thor. It is derived from the same base revision the
+# lane already pins, is not a newer base-model quantization, and cannot be
+# served by flare-glp. The lane has no image or arm for the v41-384-tiered
+# llama.cpp fork; swapping the top-level model would break the
+# runtime-cache-leaf/published-source contract and orphan the 2026-12-19
+# measured receipt.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF
+model_revision: aba09e51233d7c586780865728ec265923fe2fd0
+# Stock llama.cpp image for the pack's engine family; the author's custom
+# v41-384-tiered fork is not available in the lane, which is why this stays a
+# non-runnable tombstone.
+container: ghcr.io/littlecedar/littlecedar-llamacpp:upstream-b80ec40-20261208@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
+runtime: llama-cpp
+# Tombstones are not runnable arms; keep the archival record at a single-node,
+# single-rank shape so validation/render checks do not claim a multi-node boot.
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Declined tombstone for update finding 3e3f6fa5e789:
+  patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF. A 7-shard
+  IQ1_M llama.cpp pack for the patrickbdevaney/llama.cpp branch
+  v41-384-tiered @ 40b326ae2c89 (tiered experts aimed at Jetson Thor), derived
+  from the same base revision already pinned, not a newer base-model
+  quantization. The lane arm is a flare-glp TP=4 runtime whose weights come
+  from flare_glp.source
+  (littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless @
+  94496e4adea3256a4b9f873fb67c5539b202fe20); its top-level model is only the
+  runtime-cache leaf and served metadata. The lane has no image or arm for the
+  v41-384-tiered llama.cpp fork, so adopting this pack would break the
+  leaf/source contract and orphan the 2026-12-19 measured receipt. MIT,
+  recorded and not a blocker. Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: iq1_m
+  kv_dtype: fp8
+  tags: declined, gguf, iq1_m, ds4, do-not-boot
+
+defaults:
+  tensor_parallel: 1
+  parallel: 10
+  ctx_size: 131072
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF

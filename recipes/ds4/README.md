@@ -57,6 +57,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [picom vs knapcio: one model, two engines on four GB10s](#picom-vs-knapcio-one-model-two-engines-on-four-gb10s)
 - [External stack: spark-ds41f (survey, 2026-11-08)](#external-stack-spark-ds41f-survey-2026-11-08)
 - [Upgrade candidates (measured elsewhere, not queued)](#upgrade-candidates-measured-elsewhere-not-queued)
+- [Declined updates](#declined-updates)
 - [Quality benchmarks](#quality-benchmarks)
 - [Attic index](#attic-index)
 
@@ -3625,6 +3626,39 @@ None of it is measured on this lane, and none of it is a recipe change:
 The shortlist's A/B rules are this lane's own (§12.16): alternate arms A/B/A/B, `--fresh` on every
 bench call, assert `/v1/models` per boot, pre-register the target cell and falsifier, three boots per
 arm for anything quoted, and hold the shipped pool/pin constant across arms.
+
+## Declined updates
+
+### Update finding `3e3f6fa5e789` — `patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF` (declined 2026-12-20)
+
+The `D:newer-quantisation` finding proposes replacing the top-level `model:` of
+`recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` with
+`patrickbdevaney/DeepSeek-V4.1-Flash-1214-128GB-384E-IQ1M-GGUF` (observed
+HF API sha `aba09e51233d7c586780865728ec265923fe2fd0`, lastModified
+2026-12-19T20:55:29Z, MIT). It is **not adopted** — it is a 7-shard IQ1_M
+llama.cpp pack for a custom tiered-expert fork, not a newer quantization the
+lane can serve:
+
+- **runtime mismatch** — the repo carries `DeepSeek-V4.1-Flash-1214-128GB-384E-A384g-IQ1_M-00001..00007-of-00007.gguf`
+  plus `dspark-...Q8_0.gguf` and `mmproj-...bf16.gguf` for
+  `patrickbdevaney/llama.cpp` branch `v41-384-tiered` @ `40b326ae2c89`, with
+  tiered experts aimed at Jetson Thor. The lane arm is a `flare-glp` TP=4
+  runtime with no image or arm for that fork, so the pack cannot be served here.
+- **not a newer base quant** — the pack is derived from the same base revision
+  already pinned; the recipe's top-level model/revision
+  (`deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaad349c28fa53ee02584ff0b48c1728522`)
+  is only the runtime-cache leaf and served metadata, while the serving weights
+  come from `flare_glp.source`
+  (`littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless` @ `94496e4adea3256a4b9f873fb67c5539b202fe20`).
+- **receipt and contract** — swapping the top-level model would break the
+  runtime-cache-leaf/published-source contract and orphan the 2026-12-19
+  measured receipt.
+
+`recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` is
+unchanged. An archival tombstone at
+[`attic/ds4/zz-declined-patrickbdevaney-deepseek-v4.1-flash-1214-128gb-384e-iq1m-gguf.yaml`](../../attic/ds4/zz-declined-patrickbdevaney-deepseek-v4.1-flash-1214-128gb-384e-iq1m-gguf.yaml)
+records the declined repo and finding identity so the update census skips the
+repo; it is not a runnable arm and must not be booted.
 
 ## Quality benchmarks
 
