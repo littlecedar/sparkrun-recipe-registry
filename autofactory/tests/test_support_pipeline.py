@@ -59,7 +59,12 @@ from autofactory.pipeline.support import (
 )
 from autofactory.scheduler import FactoryScheduler
 from tests.support import make_test_fleet_config
-from tests.test_workspace import _git, _init_bare_and_source, _write_fake_sparkrun
+from tests.test_workspace import (
+    _git,
+    _init_bare_and_source,
+    _write_fake_sparkrun,
+    _write_host_check_sparkrun,
+)
 from autofactory.workspace import IsolatedWorkspace, PublishedPR, WorkspaceError
 
 
@@ -922,6 +927,94 @@ class SupportPipelineTests(unittest.TestCase):
         support = self.db.get_item(item.id).spec["support"]
         self.assertEqual(support["verification_boot"]["node_cost"], 2)
         self.assertTrue(support["last_validation"]["ok"])
+
+    def test_model_support_card_validates_the_live_recipe_on_its_own_shape(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(
+            "model: org/example\n"
+            "min_nodes: 4\n"
+            "defaults:\n"
+            "  tensor_parallel: 4\n",
+            encoding="utf-8",
+        )
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add TP4 recipe")
+        _git(src, "push", "origin", "main")
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_host_check_sparkrun(self.tmp / "sparkrun", min_hosts=4)),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.AUTHORING,
+            recipe_path="recipes/explore/example.yaml",
+            node_cost=1,
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["README.md"],
+                "summary": "decline the update; keep the live TP4 recipe",
+                "request_boot": True,
+                "verification_recipe": "recipes/explore/example.yaml",
+                "reason": "the recipe stays on four nodes",
+            },
+            write_recipe=("README.md", "# Registry\n\nupdated\n"),
+        )
+        self.assertTrue(res.ok, res.error)
+        support = self.db.get_item(item.id).spec["support"]
+        self.assertTrue(support["last_validation"]["ok"], support["last_validation"])
+        self.assertEqual(support["verification_boot"]["node_cost"], 4)
+
+    def test_model_support_card_boots_the_live_recipe_on_its_own_shape(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text(
+            "model: org/example\n"
+            "min_nodes: 4\n"
+            "defaults:\n"
+            "  tensor_parallel: 4\n",
+            encoding="utf-8",
+        )
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add TP4 recipe")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path="recipes/explore/example.yaml",
+            node_cost=1,
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/explore/example.yaml",
+                        "node_cost": 4,
+                    }
+                }
+            },
+        )
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        executor = _RecordingBootExecutor()
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "pass",
+                "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                "reason": "the four-node boot is healthy",
+            },
+            lease_manager=LeaseManager(self.db, make_test_fleet_config()),
+            executor=executor,
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(len(executor.seen_nodes), 1)
+        self.assertEqual(len(executor.seen_nodes[0]), 4)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
 
     def test_authoring_one_file_change_creates_exactly_one_branch(self) -> None:
         bare, src, cfg, item, res = self._authoring_run()

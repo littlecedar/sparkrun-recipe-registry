@@ -3515,6 +3515,20 @@ def _queue_entry_epoch(item: Item) -> float:
         return 0.0
 
 
+def _support_boot(item: Item) -> dict[str, Any]:
+    support = item.spec.get("support") if isinstance(item.spec, dict) else None
+    boot = support.get("verification_boot") if isinstance(support, dict) else None
+    return boot if isinstance(boot, dict) else {}
+
+
+def item_node_requirement(kind: Track, item: Item) -> int:
+    """Nodes a dispatch must leave free: a support boot's shape beats the card floor."""
+    required = int(item.node_cost)
+    if kind is Track.SUPPORT and item.stage is Stage.VERIFYING:
+        required = max(required, int(_support_boot(item).get("node_cost") or 0))
+    return required
+
+
 def item_needs_nodes(kind: Track, item: Item) -> bool:
     """True when dispatch must hold fleet capacity for this item.
 
@@ -3525,9 +3539,8 @@ def item_needs_nodes(kind: Track, item: Item) -> bool:
         return item.stage is Stage.PERFORMANCE_ASSESSMENT
     if kind is not Track.SUPPORT or item.stage is not Stage.VERIFYING:
         return False
-    support = item.spec.get("support") if isinstance(item.spec, dict) else {}
-    boot = support.get("verification_boot") if isinstance(support, dict) else {}
-    return isinstance(boot, dict) and bool(str(boot.get("recipe_path") or "").strip())
+    boot = _support_boot(item)
+    return bool(str(boot.get("recipe_path") or "").strip() or boot.get("legs"))
 
 
 def order_dispatch_candidates(
@@ -3571,10 +3584,11 @@ def order_dispatch_candidates(
     def key(row: tuple[int, Track, RankedItem]) -> tuple[int, int, int, int, int]:
         index, kind, entry = row
         item = entry.item
+        required = item_node_requirement(kind, item)
         fits = (
             free_nodes is None
             or not item_needs_nodes(kind, item)
-            or int(item.node_cost) <= int(free_nodes)
+            or required <= int(free_nodes)
         )
         starved = (
             starve_s > 0
@@ -3585,7 +3599,7 @@ def order_dispatch_candidates(
             0 if item.id in reserved_ids else 1,
             0 if starved else 1,
             0 if fits else 1,
-            -int(item.node_cost),
+            -required,
             index,
         )
 
@@ -4684,13 +4698,14 @@ class FactoryScheduler:
     def register_support_handler(self, stage: Stage, handler: Callable[[Item], Any]) -> None:
         self._support_handlers[stage] = handler
 
-    def _item_holds_nodes(self, item: Item) -> bool:
+    def _item_holds_nodes(self, item: Item, required_nodes: int | None = None) -> bool:
         """True when a live lease already holds the item's nodes."""
+        required = int(item.node_cost) if required_nodes is None else int(required_nodes)
         try:
             return any(
                 lease.item_id == item.id
                 and not lease.permanent
-                and len(lease.node_ids) >= item.node_cost
+                and len(lease.node_ids) >= required
                 for lease in self._db.list_active_leases()
             )
         except Exception:  # noqa: BLE001 - fall back to the free-node probe
@@ -4926,14 +4941,15 @@ class FactoryScheduler:
         # Performance Assessment and support boot verification are the only stages
         # whose dispatch depends on free fleet capacity. Everything else is CPU work.
         needs_nodes = item_needs_nodes(kind, item)
+        required_nodes = item_node_requirement(kind, item)
         if (
             needs_nodes
             and self._available_nodes_fn is not None
-            and not self._item_holds_nodes(item)
+            and not self._item_holds_nodes(item, required_nodes)
         ):
             free_nodes = self._available_nodes_fn()
-            if item.node_cost > free_nodes:
-                skipped[item.id] = f"insufficient_nodes:need={item.node_cost},free={free_nodes}"
+            if required_nodes > free_nodes:
+                skipped[item.id] = f"insufficient_nodes:need={required_nodes},free={free_nodes}"
                 return False
 
         # Transition queued -> running transactionally (re-verifies no unresolved gates via DB).
