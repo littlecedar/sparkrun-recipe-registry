@@ -9,6 +9,16 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Resolver and reviewer turns get a staged read-only database tool at
+  `.resolver/bin/resolver-db` instead of hand-rolling `sqlite3`: `tables`,
+  `describe`, `item`, `gate`, `events`, `runs`, `case` and a bounded
+  SELECT/EXPLAIN `query` subcommand return compact JSON from
+  `.resolver/db-snapshot.db`. The tool opens only that snapshot immutable
+  read-only (`mode=ro&immutable=1`, `PRAGMA query_only=ON`), validates one
+  statement, denies writes/ATTACH/PRAGMA/unsafe functions in a SQLite
+  authorizer, caps rows, cells, VM steps and output bytes, and refuses any path
+  other than a `.resolver/db-snapshot.db` regular file, so the live factory
+  database cannot be opened or mutated. Both stage prompts point to the tool.
 - Asset acquisition is now one dependency-linked DAG card per asset: schema 37 adds
   `ItemKind.ASSET`, production `Stage.ASSET_ACQUISITION`, the live-key partial unique index and
   `db.ensure_asset_acquisition`. Downloads key on `download:<repo>@<revision>` (shared consumers),

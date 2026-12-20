@@ -631,7 +631,12 @@ vote, insufficient evidence, apply failure or tampered patch continues the conve
 turn-count allowance. Every turn is appended to
 `<state>/resolver/<case>/conversation.jsonl` (two rows per exchange) and each turn is handed a
 newest-first projection of it capped by the models page's `conversation_max_bytes` (default 262144,
-floor 16384) plus every earlier patch under `.resolver/previous/`. The case's own allowance is written
+floor 16384) plus every earlier patch under `.resolver/previous/`. Each turn also stages
+`.resolver/bin/resolver-db` (`resolver_db.py`): bounded read-only JSON queries (`tables`,
+`describe`, `item`, `gate`, `events`, `runs`, `case`, single-statement SELECT/EXPLAIN `query`)
+against `.resolver/db-snapshot.db` opened immutable read-only, with writes, ATTACH, PRAGMA,
+multi-statement SQL and non-snapshot paths refused in code; both stage prompts name it. The
+case's own allowance is written
 at creation from `[resolver] case_cost_usd`/`case_time_h` (10 USD/24 h); before each turn the recorded
 spend and run time plus that turn's own step ceiling are compared against it, and a shortfall stops
 the pair as `case_budget_exhausted` with one `resolver.stopped` event — a total failure the daily

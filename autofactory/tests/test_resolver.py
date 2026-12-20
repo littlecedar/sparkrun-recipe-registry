@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -448,6 +450,77 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual([row["n"] for row in rows], [1, 2, 3, 4, 5, 6])
         self.assertEqual(rows[0]["changeset"]["sha256"], rows[1]["changeset"]["sha256"])
         self.assertEqual(rows[1]["verdict"], "disagree")
+
+    def test_resolver_turn_stages_and_runs_the_db_tool_for_both_roles(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        probes: list[dict] = []
+
+        class ProbeOmp(FakeOmp):
+            def run_stage(self, stage, **kwargs):
+                if stage in ("resolver", "resolver_review"):
+                    cwd = Path(kwargs["cwd"])
+                    tool = cwd / ".resolver" / "bin" / "resolver-db"
+                    request_name = (
+                        "turn-request.json" if stage == "resolver" else "review-request.json"
+                    )
+                    request = json.loads(
+                        (cwd / ".resolver" / request_name).read_text(encoding="utf-8")
+                    )
+                    proc = subprocess.run(
+                        [sys.executable, str(tool), "item", affected.id],
+                        cwd=str(cwd),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    probes.append(
+                        {
+                            "stage": stage,
+                            "exists": tool.is_file(),
+                            "executable": os.access(tool, os.X_OK),
+                            "request_tool": request.get("db_tool"),
+                            "rc": proc.returncode,
+                            "stdout": proc.stdout,
+                            "stderr": proc.stderr,
+                        }
+                    )
+                return super().run_stage(stage, **kwargs)
+
+        omp = ProbeOmp(
+            [resolver_payload(self.base, key)],
+            [review_payload(verdict="agree")],
+        )
+        result = resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(
+            [probe["stage"] for probe in probes], ["resolver", "resolver_review"]
+        )
+        for probe in probes:
+            self.assertTrue(probe["exists"], probe)
+            self.assertTrue(probe["executable"], probe)
+            self.assertEqual(probe["request_tool"], ".resolver/bin/resolver-db")
+            self.assertEqual(probe["rc"], 0, probe["stderr"])
+            payload = json.loads(probe["stdout"])
+            self.assertEqual(payload["item"]["id"], affected.id)
+
+    def test_resolver_and_reviewer_prompts_name_the_db_tool(self) -> None:
+        from autofactory.omp_runner import load_stage_prompt
+
+        resolver_prompt = load_stage_prompt("resolver")
+        self.assertIn(".resolver/bin/resolver-db", resolver_prompt)
+        self.assertIn("No network, fleet, docker or database writes", resolver_prompt)
+        review_prompt = load_stage_prompt("resolver_review")
+        self.assertIn(".resolver/bin/resolver-db", review_prompt)
+        self.assertIn("db-snapshot.db", review_prompt)
 
     def test_turn_ceiling_exhaustion_retires_with_recorded_verdict(self) -> None:
         affected, case_item = self._case()

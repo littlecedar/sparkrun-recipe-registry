@@ -1167,6 +1167,11 @@ def _write_inputs(
         (root / "logs" / f"{idx:02d}-{Path(path).name}").write_text(tail, encoding="utf-8")
     snapshot = root / "db-snapshot.db"
     db.snapshot_to(snapshot)
+    tool_dir = root / "bin"
+    tool_dir.mkdir(parents=True, exist_ok=True)
+    tool = tool_dir / "resolver-db"
+    tool.write_bytes(Path(__file__).with_name("resolver_db.py").read_bytes())
+    tool.chmod(0o755)
     if patch_path is not None and patch_path.is_file():
         (root / "changeset.patch").write_bytes(patch_path.read_bytes())
     (root / "verify").mkdir(exist_ok=True)
@@ -1421,6 +1426,8 @@ def _run_reviewer(
             ),
             "patch": ".resolver/changeset.patch" if patch_path is not None else "",
             "case": ".resolver/case.json",
+            "db_snapshot": ".resolver/db-snapshot.db (read-only)",
+            "db_tool": ".resolver/bin/resolver-db",
             "changeset_sha": sha,
             "turn_budget": {"cost_usd": cost_usd, "time_s": max_time_s},
             "notice": _turn_notice(cost_usd, max_time_s),
@@ -1796,6 +1803,7 @@ def _run_iteration(
                 {
                     "case": ".resolver/case.json",
                     "db_snapshot": ".resolver/db-snapshot.db (read-only)",
+                    "db_tool": ".resolver/bin/resolver-db",
                     "logs": ".resolver/logs/",
                     "turn_budget": case["turn_budget"],
                     "notice": _turn_notice(cost_usd, max_time_s),
