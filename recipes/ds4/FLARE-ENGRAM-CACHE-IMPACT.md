@@ -525,3 +525,42 @@ outputs, `metrics-*.prom` and `metrics-*.json`, `system-*.json`, `monitor-*.json
 | abba-b2 | 8GiB | abba | `head:~/benchmarks/flare-embedding-cache-20261219/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache-abba-b2` |
 | abba-a2 | 1GiB | abba | `head:~/benchmarks/flare-embedding-cache-20261219/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache-abba-a2` |
 
+## Official non-GLP Flare baseline comparison (2026-12-19)
+
+The official `spark-arena/recipe-registry` recipe
+`official-recipes/deepseek4-flash/deepseek-v4.1-flash-1214-tp4-flare.yaml`
+(last touched `d76c04ec`, identical at main `f8b84c5d`) was measured the same
+day on four GB10 ranks as a non-GLP baseline. It runs `runtime: flare`
+(official Flare plugin, no GLP steering), model
+`deepseek-ai/DeepSeek-V4.1-Flash-1214@8108c1f477ea07125394e8be834696f6f9b13cfe`,
+core `sparkarena/DeepSeek-V4.1-Flash-1214-FLARE@main` resolved
+`44a826bf3c89642fd78f9ce9c17b1d23830d892b`, image
+`sparkrun-flare:git-55e29380f5453c44e3700844-arm64`, and official defaults of
+32 slots, `embedding_table_cache_size: 16GiB`, `memory_limit: "-10G"`, 4
+workers, resident scales, and 1M context. Shared-HF-cache staging verified
+5631/5631 files (500,307,652,227 bytes, `errors=0`), with rank hardlink trees
+from cache and no node downloads. The report, preserved aborted attempts
+(concurrent download and container-name regex), and receipt
+`official-deepseek-v4.1-flash-1214-tp4-flare-baseline/` live under
+`head:~/benchmarks/flare-official-baseline-20261219/`
+(`OFFICIAL-FLARE-1214-BASELINE.md`).
+
+| Pass | depth0 C1 | C2 | C5 | C10 | depth8192 C10 | House |
+|---|---:|---:|---:|---:|---:|---:|
+| Cold / first | 68.93 | 101.07 | 157.19 | 182.27 | 220.44 | 93 |
+| Warm / preheated | 71.81 | 104.02 | 168.69 | 248.32 | 211.17 | 87 |
+
+Preheat depth8192 C10 was 230.78 t/s (2 runs: 231.21, 230.35). All throughput
+cells are `tg agg mean5` t/s from llama-benchy JSON; the endpoint metrics
+scrape was `no_probe` (no `/metrics?format=json` on the expected port).
+
+Against this sweep's weightless 1GiB screen leg, cold/warm depth0 C10 was
+163.90/206.82 vs 182.27/248.32 t/s, cold/warm depth8192 C10 was 198.15/207.25
+vs 220.44/211.17 t/s, and house was cold 93/warm 100 vs 93/87. This is not a
+controlled steering comparison: slots (10 vs 32), embedding row cache (1GiB vs
+16GiB), and upstream Hyperflare core/image all differ. The official baseline
+also dipped below this sweep's 12 GiB `MemAvailable` safety floor (minimum
+10,216,960,000 B on one rank; ~10.52 GB on the others) with no swap growth and
+no earlyoom/cgroup OOM; its probe returned `rc=9` for those safety rows only
+while all benchmark subpasses returned 0.
+
