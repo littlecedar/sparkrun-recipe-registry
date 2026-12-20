@@ -891,8 +891,9 @@ the ledger and never appears in a budget total. Everything below is derived from
 #### Resolver cases (`resolver.py`)
 
 An anomaly the routine triage loop structurally cannot fix opens one support-track case item
-(`spec.resolver_case`): a tier-3 technical gate older than `grace_s`, an item stuck at a working stage
-with no gate/live run/deploy wait for `stuck_s`, one `(stage, error_class, signature)` failing
+(`spec.resolver_case`): a tier-3 technical gate older than `grace_s`, a blocked item stuck at a working
+stage with no gate/live run/deploy wait for `stuck_s` (operator-parked holds are excluded), one
+`(stage, error_class, signature)` failing
 `repeat_n` times since the last success, or one `(stage, error_class)` on two distinct items in 24 h.
 The daemon computes the key (`tier3:*`, `stuck:*`, `sig:*`, `sys:*`) and the family
 (`<stage>:<error_class>`); same-key/same-family cases dedupe hourly, a wrong-diagnosis successor gets
