@@ -431,6 +431,35 @@ class OmpRunnerTests(unittest.TestCase):
             with self.assertRaises(OmpSchemaError, msg=f"{stage} accepted {payload}"):
                 validate_stage_payload(stage, payload)
 
+    def test_authoring_accepts_an_empty_paths_list_for_a_no_edit_turn(self) -> None:
+        payload = validate_stage_payload(
+            "authoring",
+            {
+                "paths": [],
+                "summary": "the PR branch already carries the pushed repair",
+                "request_boot": False,
+                "reason": "the live head is repaired; no further edit was needed",
+                "requires": [
+                    {"kind": "verify", "summary": "re-check PR #645 checks and mergeability"}
+                ],
+                "members": [],
+                "cost_usd": 0.0,
+                "duration_h": 0.0,
+            },
+        )
+        self.assertEqual(payload["paths"], [])
+        self.assertEqual(payload["requires"][0]["kind"], "verify")
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "authoring",
+                {
+                    "paths": "recipes/x.yaml",
+                    "summary": "x",
+                    "request_boot": False,
+                    "reason": "z",
+                },
+            )
+
     def test_authoring_accepts_an_empty_members_list_from_a_non_batch_card(self) -> None:
         # The output template shows ``members``; a non-batch turn that echoes it
         # as an empty list names no batch member and must validate.

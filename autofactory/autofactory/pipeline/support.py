@@ -2525,6 +2525,11 @@ def _apply_authoring(
                 asset_reqs.append(req)
             elif req_decision.boundary in gates.OWNER_DECISION_KINDS:
                 boundary_reqs.append(req)
+            elif req_kind == "verify":
+                # Authoring already hands off to the verifying stage below;
+                # treating verify as a retry requirement would requeue
+                # authoring instead of checking the pushed change.
+                continue
             else:
                 failure_reqs.append(req)
         if deploy:
