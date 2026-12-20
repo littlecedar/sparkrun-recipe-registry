@@ -18007,3 +18007,29 @@ Operator request (ViBoard t154): ship the best of the five in-flight 122B arms a
   and closing `storage:admit:tencent/WeMM-Video-35BA3B-NVFP4`. `./autofactory/bin/autofactory
   storage status --json` reports `unpaired.bytes: 0`, `unpaired.models: 0`, `pool_status: ok`,
   `sentinel: null`, and `over_cap_finding: null`.
+
+## 2026-12-20 — StorageRefused self-repair for Muse-Glimmer-1.5-30B
+
+- **Triage.** Delegated `failure_triage` gate `gate-19fba5568baa` for source item
+  `item-d3a6a8e3e106`: asset acquisition for
+  `meta-models/Muse-Glimmer-1.5-30B@4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa` requested
+  59,553,253,376 bytes and one model credit against 0 unpaired bytes. The pool was healthy and
+  under target, so the fix is recorded credit from a measured unreferenced-asset removal, not a
+  cap edit; `storage-budget.json` was left unchanged.
+- **Recorded removal.** Removed the retired attic arm's whole cached repo
+  `XingChen-AGI/Xing4.1-Preview-NVFP4` (arm `xing4.1-preview-285b-a17b-nvfp4-tp4-sglang`,
+  retired at `2780250c8170511fff212e3506420bd08f68712e`) with `hf cache rm
+  model/XingChen-AGI/Xing4.1-Preview-NVFP4 -y` under `/mnt/beegfs/huggingface/hub`. The repo was
+  absent from active recipes, READMEs, active items, holds, and boot leases. Measured `df -B1
+  /mnt/beegfs` used delta 184,173,985,792 bytes (before 17,122,651,537,408; after
+  16,938,477,551,616). Recorded free row `storage-0f7b92f35927` with `--models 1` and receipt
+  `retire:xing4.1-preview-285b-a17b-nvfp4-tp4-sglang@2780250c8170511fff212e3506420bd08f68712e`.
+- **Headroom.** That single whole-repo row exceeds the 59,553,253,376-byte request by
+  124,620,732,416 bytes and supplies the required model credit. Current `./autofactory/bin/autofactory
+  storage status --json` reports `unpaired.bytes: 304,237,899,776`, `unpaired.models: 2`,
+  `pool_status: ok`, `measured_used: 16,932,707,762,176` against the 19,000,000,000,000-byte
+  target and 20,000,000,000,000-byte cap, `sentinel: null`, and `over_cap_finding: null`.
+- **Current state.** Source item `item-d3a6a8e3e106` remains blocked on deferred gate
+  `gate-19fba5568baa`; once this support item resolves that gate, its `asset_acquisition` retry
+  can admit and download the checkpoint. No recipe, model source, or storage-budget file was
+  edited.
