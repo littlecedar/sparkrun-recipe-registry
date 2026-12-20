@@ -469,6 +469,8 @@ repository root unless the docstring says otherwise.
 | `tools/enable-io-uring.py` | Enable the three io_uring syscalls for every container on one Docker node. |
 | `tools/enable-io-uring.sh` | Enable the three io_uring syscalls for containers on the whole fleet, node by node. |
 | `tools/engine-exit-capture.sh` | engine-exit-capture.sh <capture-dir> <max-seconds> [label-filter] |
+| `tools/engram-cache-leg.sh` | engram-cache-leg.sh -- one fresh-boot c16 leg of the deterministic Engram row-cache profile. |
+| `tools/engram-cache-profile.py` | engram-cache-profile.py -- deterministic Engram row-cache profile. |
 | `tools/ensure-sparkrun-plugins.py` | Keep the registry's plugin distribution in the sparkrun tool venv. |
 | `tools/eval-suite.py` | The standard evaluation suite for a live sparkrun serve (SOP). |
 | `tools/fleet-fence.py` | Declare which fleet nodes may be used and which are reserved for a shipped serve. |
