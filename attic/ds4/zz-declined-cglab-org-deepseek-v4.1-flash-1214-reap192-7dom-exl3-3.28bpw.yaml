@@ -1,0 +1,78 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding acca7b367868 for
+# cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw, proposed
+# against recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml.
+# The live recipe is unchanged: it serves the pinned
+# littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless TP=4 core plus the
+# msuiche/...-GLP-L40 steering vector through flare-glp; see decline_reason
+# below.
+#
+# The finding carries no resolved 40-character model_revision, so none is
+# pinned here.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw
+container: ghcr.io/littlecedar/dgx-spark-dsv41@sha256:1e7a01659f10dcc6c4e002161585dfa5728b169bce4c39871e819b1f4554315a
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+decline_reason: >-
+  Decline the repin; keep deepseek-ai/DeepSeek-V4.1-Flash-1214 @
+  1589ebaad349c28fa53ee02584ff0b48c1728522 and the flare-glp arm.
+  cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw is not a
+  drop-in newer quantisation of the pinned weights: it is an experimental,
+  under-evaluation REAP K=192 derivative (384 -> 192 routed experts per
+  layer, vision dropped, 7-domain calibrated) in EXL3 3.28 bpw format, and it
+  additionally requires source FP8 Engram shards. The target recipe
+  recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml is not
+  an EXL3 arm: it serves the pinned
+  littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless TP=4 core from
+  flare_glp.source plus the msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40
+  steering vector through flare-glp, and its top-level model/model_revision
+  are runtime-cache and served-metadata selectors rather than the served
+  weights. There is no live in-tree ds4 EXL3 loader lane (the retired
+  EXL3/vLLM material is under attic/ds4/), and swapping the model would
+  invalidate the published core, GLP vector pairing, trust files, dual-name
+  served aliases (deepseek-ai/DeepSeek-V4.1-Flash-1214 and
+  deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless), and existing receipts.
+  The finding carries no resolved 40-character model_revision. Revisit only
+  with a live EXL3 loader lane, a resolved revision pin, the required Engram
+  shards, vision restored or explicitly accepted, and a measured quality and
+  throughput ladder against the shipped flare-glp arm.
+
+description: >-
+  Declined tombstone for update finding acca7b367868:
+  cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw. Not adopted
+  for recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml;
+  archival only.
+metadata:
+  model_url: https://huggingface.co/cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: exl3
+  kv_dtype: fp8
+  tags: declined, exl3, ds4, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: cglab-org/DeepSeek-V4.1-Flash-1214-REAP192-7dom-EXL3-3.28bpw
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.65
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
