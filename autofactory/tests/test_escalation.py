@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
@@ -28,6 +29,7 @@ class EscalationPayloadTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.db.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _run(self, log_lines: list[str], attempts: list[dict], *, error_class: str, detail: str):
         log = self.tmp / f"run-{len(attempts)}.jsonl"
