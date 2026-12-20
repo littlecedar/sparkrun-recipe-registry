@@ -129,7 +129,7 @@ _UNSUPPORTED = {
 _CHOICES = {
     "kv_cache_limit": {"memory", "context", "concurrency"},
     "scheduler_policy": {"balanced", "throughput"},
-    "embedding_table_storage": {"disk", "ram"},
+    "embedding_table_storage": {"disk", "ram", "hybrid"},
     "lossless_kv_compression": {"cpu", "gpu", "off"},
     "embedding_table_workers": {1, 2, 4, 8},
 }
@@ -623,6 +623,20 @@ if __name__ == "__main__":
 '''
 
 
+def _size_is_zero(value) -> bool:
+    text = str(value).strip()
+    digits = 0
+    while digits < len(text) and (text[digits].isdigit() or text[digits] == "."):
+        digits += 1
+    number, suffix = text[:digits], text[digits:].strip().upper()
+    if suffix not in {"", "B", "K", "KB", "KIB", "M", "MB", "MIB", "G", "GB", "GIB", "T", "TB", "TIB"}:
+        return False
+    try:
+        return float(number) == 0.0
+    except ValueError:
+        return False
+
+
 def _text(value, key: str) -> str:
     if not isinstance(value, str) or not value.strip() or "\x00" in value or "\n" in value or "\r" in value:
         raise ValueError(f"{key} must be a nonempty single-line string")
@@ -982,6 +996,13 @@ class FlareGlpRuntime(RuntimePlugin):
         for key, choices in _CHOICES.items():
             if values[key] is not None and (not isinstance(values[key], (str, int)) or values[key] not in choices):
                 raise ValueError(f"{key} must be one of {', '.join(map(str, sorted(choices)))}")
+        if values["embedding_table_storage"] == "ram":
+            if values["embedding_table_cache_size"] is not None and not _size_is_zero(values["embedding_table_cache_size"]):
+                raise ValueError("embedding row cache requires disk table storage")
+            if values["embedding_table_resident_scales"]:
+                raise ValueError("resident embedding scales require disk table storage; RAM storage already retains all planes")
+            if values["embedding_table_workers"] is not None:
+                raise ValueError("embedding table workers require disk storage")
         for key in _FLOATS:
             value = values[key]
             if value is None:

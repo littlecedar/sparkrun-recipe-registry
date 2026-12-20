@@ -432,6 +432,33 @@ class GlpCommandTests(unittest.TestCase):
         )
         self.assertNotIn("--api-key-file", worker_flare)
 
+    def test_hybrid_storage_renders_flag_and_cache_budget(self):
+        recipe = FakeRecipe(
+            defaults=glp_defaults(embedding_table_storage="hybrid", embedding_table_cache_size="8GiB"),
+            mode="cluster",
+        )
+        _, _, flare, _ = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+        )
+        self.assertEqual(flag_value(flare, "--embedding-table-storage"), "hybrid")
+        self.assertEqual(flag_value(flare, "--embedding-table-cache-size"), "8GiB")
+        self.assertIn("--embedding-table-resident-scales", flare)
+        self.assertEqual(flag_value(flare, "--embedding-table-workers"), "1")
+
+    def test_override_precedence_applies_to_storage_argv(self):
+        recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
+        overrides = {"embedding_table_storage": "hybrid", "embedding_table_cache_size": "8GiB"}
+        _, _, flare, _ = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, overrides, "192.0.2.1", 4, 0)
+        )
+        self.assertEqual(flag_value(flare, "--embedding-table-storage"), "hybrid")
+        self.assertEqual(flag_value(flare, "--embedding-table-cache-size"), "8GiB")
+        _, _, default_flare, _ = parsed_supervisor(
+            self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+        )
+        self.assertEqual(flag_value(default_flare, "--embedding-table-storage"), "disk")
+        self.assertEqual(flag_value(default_flare, "--embedding-table-cache-size"), "1GiB")
+
     def test_override_alpha_and_custom_proxy_settings(self):
         recipe = FakeRecipe(
             defaults=glp_defaults(
@@ -469,6 +496,51 @@ class ConfigValidationTests(unittest.TestCase):
         self.assertInvalid("max_body_bytes", max_body_bytes=0)
         self.assertInvalid("boolean", allow_alpha_override="yes")
         self.assertInvalid("served_model_name", served_model_name=None)
+
+    def test_embedding_table_storage_choices(self):
+        for storage in ("disk", "hybrid"):
+            recipe = FakeRecipe(defaults=glp_defaults(embedding_table_storage=storage), mode="cluster")
+            _, values, _ = self.runtime._validated_config(recipe)
+            self.assertEqual(values["embedding_table_storage"], storage)
+        recipe = FakeRecipe(
+            defaults=glp_defaults(
+                embedding_table_storage="ram",
+                embedding_table_cache_size="0",
+                embedding_table_resident_scales=False,
+                embedding_table_workers=None,
+            ),
+            mode="cluster",
+        )
+        _, values, _ = self.runtime._validated_config(recipe)
+        self.assertEqual(values["embedding_table_storage"], "ram")
+        self.assertInvalid("must be one of disk, hybrid, ram", embedding_table_storage="auto")
+        self.assertInvalid("must be one of disk, hybrid, ram", embedding_table_storage="nvme")
+
+    def test_embedding_table_storage_ram_conflicts(self):
+        self.assertInvalid(
+            "embedding row cache requires disk table storage",
+            embedding_table_storage="ram",
+            embedding_table_cache_size="1GiB",
+            embedding_table_resident_scales=False,
+            embedding_table_workers=None,
+        )
+        self.assertInvalid(
+            "resident embedding scales require disk table storage",
+            embedding_table_storage="ram",
+            embedding_table_cache_size="0",
+            embedding_table_workers=None,
+        )
+        self.assertInvalid(
+            "embedding_table_resident_scales and no_embedding_table_resident_scales conflict",
+            embedding_table_resident_scales=True,
+            no_embedding_table_resident_scales=True,
+        )
+        self.assertInvalid(
+            "embedding table workers require disk storage",
+            embedding_table_storage="ram",
+            embedding_table_cache_size="0",
+            embedding_table_resident_scales=False,
+        )
 
     def test_package_path_and_revision_rules(self):
         recipe = FakeRecipe(defaults=glp_defaults(package_path="relative/core.safetensors"), mode="cluster")

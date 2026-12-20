@@ -805,3 +805,91 @@ scripts.
 - Factory pause/lease clear was explicitly operator-approved; node-30 and
   node-35 workloads were not disturbed and the factory was left paused.
 
+## Flare hybrid Engram storage feasibility (2026-12-20)
+
+Read-only geometry check on the `flare-glp` weightless arm with the pinned
+image digest
+`ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc`
+and published core `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless @
+94496e4adea3256a4b9f873fb67c5539b202fe20`, against engine source
+`NVIDIA/hyperflare-inference @ d1010f77`. The check used `flare inspect --json
+--all --deployment gb10-tp4-cluster` on the materialized core under
+`/mnt/beegfs/huggingface/hub` on one idle GB10 node, with publisher
+verification, and no serving container or boot. `--all` is required for the
+`engram.tables` detail; the summary and `--unverified` outputs report only the
+table count.
+The plugin now accepts `embedding_table_storage: hybrid`; no hybrid ABBA boot
+was run because the geometry makes any safe promotion budget infeasible under
+the retained c10 settings.
+
+### Logical table geometry
+
+The core has two logical `(layer, event)` Engram tables, each with four TP
+shards. Both use FP8 E4M3 weights and E8M0 scales (`FP8_E4M3_E8M0`), 256-wide
+embeddings, and 129,280 token-map entries (99,092 compressed vocabulary).
+
+| Logical table | Rows | TP4 weight bytes | TP4 scale bytes | Rank-0 shard weight / scale | Rank-3 shard weight / scale |
+|---|---:|---:|---:|---:|---:|
+| Layer 1 | 384,006,168 | 98,305,579,008 | 3,072,049,344 | 24,576,354,816 / 768,011,088 | 24,576,439,296 / 768,013,728 |
+| Layer 14 | 384,016,682 | 98,308,270,592 | 3,072,133,456 | 24,577,020,928 / 768,031,904 | 24,577,102,848 / 768,034,464 |
+
+Per-rank shard bytes (the engine plans one local group per host):
+
+| Rank | Layer 1 weight / scale | Layer 14 weight / scale | Total weight / scale | Smallest promo (resident scales) | Smallest promo (no resident scales) |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 24,576,354,816 / 768,011,088 | 24,577,020,928 / 768,031,904 | 49,153,375,744 / 1,536,042,992 | 24,576,354,816 (22.8885 GiB) | 25,344,365,904 (23.6038 GiB) |
+| 1 | 24,576,382,464 / 768,011,952 | 24,577,058,304 / 768,033,072 | 49,153,440,768 / 1,536,045,024 | 24,576,382,464 (22.8885 GiB) | 25,344,394,416 (23.6038 GiB) |
+| 2 | 24,576,402,432 / 768,012,576 | 24,577,088,512 / 768,034,016 | 49,153,490,944 / 1,536,046,592 | 24,576,402,432 (22.8885 GiB) | 25,344,415,008 (23.6038 GiB) |
+| 3 | 24,576,439,296 / 768,013,728 | 24,577,102,848 / 768,034,464 | 49,153,542,144 / 1,536,048,192 | 24,576,439,296 (22.8886 GiB) | 25,344,453,024 (23.6039 GiB) |
+
+The worst-rank `smallest_logical_table_promo_bytes` is therefore
+**24,576,439,296 B (22.8886 GiB)** with `embedding_table_resident_scales:
+true`, and **25,344,453,024 B (23.6039 GiB)** with resident scales off. With
+resident scales on, hybrid promotion counts the promoted table's weights in
+the budget and adds both tables' scales once to `resident_bytes`; promoting
+layer 1 on rank 3 becomes 26,112,487,488 B (24.318 GiB) resident before
+staging. The engine's `logical_table_promo_bytes` matches this (weights only
+when scales are resident; weights plus scales otherwise).
+
+### Why no safe hybrid budget exists at c10
+
+The measured t40 startup line at retained settings (`disk`, `1GiB`,
+resident scales, one worker, `max_num_seqs: 10`) reports `per GPU: 80.14 GiB
+loaded · 27.60 GiB cache budget · KV auto-capped at 10 contexts · 81920 KV
+pages · ... MemAvailable 36.85 GiB` before KV allocation, and finishes with
+minimum MemAvailable 26.16-26.62 GiB. The 8 GiB and 16 GiB disk legs finished
+at 19.06-19.77 GiB and 11.29 GiB, respectively; the 10 GiB abort floor leaves
+headroom for at most about a 17 GiB cache budget. That is below the smallest
+table's 22.89 GiB promotion cost.
+
+Promoting one table loads its 22.89 GiB of weights before KV sizing, which
+drops the plan-time MemAvailable from 36.85 GiB to about 13.96 GiB. The engine
+subtracts its scaled host reserve (2 GiB plus total/20 = about 8.08 GiB) and
+64 MiB headroom; only about 5.8 GiB remains for KV, below the 8.7 GiB
+81,920-page ceiling. KV fills that budget, leaving the engine's roughly
+8.1 GiB reserve, or about 7.3-7.8 GiB after the 0.4-0.9 GiB runtime overhead
+seen in t40: below the 10 GiB MemAvailable abort floor by more than 2 GiB. A
+disk control at the same budget also ends at the reserve because its deferred
+row cache consumes the same budget. Any budget at or below the safe ~17 GiB
+ceiling is below 22.89 GiB, so explicit `hybrid` promotes 0/2 tables and
+behaves as the disk row cache; `flare_engram_gather_outcomes_total{outcome=
+"ram"}` stays zero.
+
+### Decision and receipts
+
+Keep `embedding_table_storage: disk`, `embedding_table_cache_size: 1GiB`,
+`embedding_table_resident_scales: true`, `embedding_table_workers: 1`,
+`max_num_seqs: 10`, and no `memory_limit` in the recipe. No hybrid ABBA boot
+or quality run was executed; a non-default hybrid recipe would need a lower
+concurrent KV footprint or a smaller Engram table geometry, which is an
+operator decision beyond the retained settings. Automated preflight confirmed
+all four ranks clean with matching image and core, the autofactory scheduler
+paused, and no containers left after the check.
+
+The raw `flare inspect` JSON (`--all` and per-rank `--rank 0..3`), compact
+geometry summary, preflight results, factory-paused status, and window scripts
+are under `head:~/benchmarks/flare-hybrid-20261220/`
+(`t41-geometry-all.json`, `t41-geometry-rank{0..3}.json`,
+`t41-geometry-summary.json`, `t41-preflight.json`,
+`t41-factory-status-before.json`, `logs/`).
+

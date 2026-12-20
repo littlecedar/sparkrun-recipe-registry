@@ -410,8 +410,11 @@ The recipe keeps Engram disk-backed (`embedding_table_storage: disk`) with a
 `1GiB` row cache (`embedding_table_cache_size: 1GiB`), resident scales
 (`embedding_table_resident_scales: true`, about 1.4 GiB host RAM per rank), and
 one disk worker (`embedding_table_workers: 1`); prefetch remains at its engine
-default. The 2026-12-19 row-cache sweep and the 2026-12-20 Engram RAM A/B sweep
-that retained these settings are in
+default. The plugin also accepts `embedding_table_storage: hybrid`, but one
+logical table costs 22.89 GiB per rank to promote, above the safe c10
+headroom, so the recipe stays on `disk`. The 2026-12-19 row-cache sweep, the
+2026-12-20 Engram RAM A/B sweep that retained these settings, and the hybrid
+geometry check are in
 [FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md).
 
 Render the recipe against the reserved hosts before starting containers, then
