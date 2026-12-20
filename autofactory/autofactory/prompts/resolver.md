@@ -14,6 +14,16 @@ proposals and the reviewer's verdicts and disagreements), and `previous/`
 (each earlier changeset as `iter-<n>.patch`). `case.json` also carries a bounded
 `conversation` projection of the newest turns; the JSONL is the full record.
 
+Query `db-snapshot.db` with `.resolver/bin/resolver-db` instead of hand-rolling
+sqlite commands or digging through the schema. Its subcommands return bounded
+JSON: `tables` (list tables), `describe <table>`, `item <id>`, `gate <id>`,
+`events <item-id> [--type <event-type>]`, `runs <item-id>`,
+`case <case-item-id-or-anomaly-key>`, and
+`query "SELECT ..." [--limit N] [--param VALUE]`; run `--help` for the full
+surface. The tool opens only this read-only snapshot, refuses writes, PRAGMA
+mutations, ATTACH and multiple statements, and never opens the live factory
+database.
+
 ## What to produce
 
 1. Diagnose from evidence. Name the symptom, the root cause, why retry, reassess

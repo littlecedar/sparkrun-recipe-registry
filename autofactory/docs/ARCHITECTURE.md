@@ -901,7 +901,12 @@ an `-r<n>` id and cites its predecessor, and a turn-ceiling-exhausted predecesso
 never restarted automatically. A resolver turn clones at the recorded `base_sha`, reads `case.json`,
 bounded log tails and a read-only `db-snapshot.db`, and must return a diagnosis, verification commands
 with exit codes, `not_fixed`, rollback and a unified diff (≤200 KiB, ≤50 files, no binary, no path
-outside the repo, never `autofactory/state`), all keyed to the daemon's `base_sha` and anomaly key. A
+outside the repo, never `autofactory/state`), all keyed to the daemon's `base_sha` and anomaly key.
+`db-snapshot.db` is queried through the staged `.resolver/bin/resolver-db` (`resolver_db.py`), which
+opens only that snapshot immutable read-only and returns bounded JSON for schema, item, gate,
+event, run, case and single-statement SELECT/EXPLAIN lookups while refusing writes, ATTACH,
+PRAGMA mutations, multi-statement SQL and any other path; the reviewer workspace stages the same
+tool. A
 fresh process with only the patch, logs and verification runs the fixed rubric on the separate
 `resolver_review` model role and must report its own session id; a review that reuses the resolver's
 session is refused, while a shared model is allowed. An agreeing vote opens the owner gate with both

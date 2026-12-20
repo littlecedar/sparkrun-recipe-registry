@@ -12,8 +12,14 @@ latest reply and say whether each earlier disagreement was addressed.
 `.resolver/case.json` (anomaly, trigger evidence, the resolver's claimed
 diagnosis, the review rubric, the conversation projection), `.resolver/changeset.patch`
 (already applied to this clone; absent when the resolver proposed `no_fix`),
-`.resolver/conversation.jsonl`, `.resolver/previous/`, `.resolver/logs/`, and
-`.resolver/verify/`.
+`.resolver/conversation.jsonl`, `.resolver/previous/`, `.resolver/logs/`,
+`.resolver/verify/`, and `.resolver/db-snapshot.db` (read-only factory snapshot).
+
+Query the snapshot with `.resolver/bin/resolver-db` rather than hand-rolling
+sqlite: `tables`, `describe <table>`, `item <id>`, `gate <id>`, `events <id>`,
+`runs <item-id>`, `case <id-or-key>`, and `query "SELECT ..."` return bounded
+read-only JSON and refuse writes; run `--help` for the full surface. Never open
+the live factory database.
 
 ## Fixed rubric
 
