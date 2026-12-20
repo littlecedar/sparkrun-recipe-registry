@@ -182,10 +182,9 @@ Cost is storage-bound on the small-cache legs: the prior single-pass 256-prompt 
 ran at 1.93 s/prompt and 105 MiB/s of direct-I/O row reads with the 1 GiB row cache full
 and evicting. That extrapolates to roughly 50-65 minutes for the 0-1 GiB two-pass legs;
 larger caches evict fewer rows and should finish faster, but each leg's measured elapsed
-time is the receipt value. The shipped recipe stays at `embedding_table_cache_size: 1GiB`
-until the sweep decides the value. **11 GiB is the intended shipped value if the sweep
-supports it; the operator would prefer 12 GiB if it proves possible**, so the 7-leg run
-includes both 11 GiB and 12 GiB.
+time is the receipt value. Before the sweep the shipped recipe was
+`embedding_table_cache_size: 1GiB`; the 2026-12-20 sweep below measured both 11 GiB and
+12 GiB, and the recipe now ships `12GiB`.
 
 ## Memory safety and production floor
 
@@ -304,3 +303,107 @@ full and evicting, confirming the workload is row-cache and storage bound rather
 repeating a small working set. The smoke also confirmed the recipe's other Engram flags
 stayed fixed (`disk`, resident scales 1,536,045,056 B, one worker, `max_num_seqs=16`).
 This workstream did not change the recipe.
+
+## Sweep results
+
+Measured 2026-12-20 on the four GB10 ranks (node-31 to node-34) from head commit `106b7add`,
+recipe `recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml`, image
+`ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc`
+(core revision `94496e4adea3256a4b9f873fb67c5539b202fe20`), with the autofactory
+scheduler paused and no other traffic. Each leg was one fresh boot, sequential, with the
+production floor (`8.1469 GiB`, 8,542,619-8,542,623 KiB per host) enforced by
+`engram-cache-leg.sh`; only `embedding_table_cache_size` changed. Fill pass is 1,536
+prompts / 9,704,548 prompt tokens; steady pass is 128 prompts / 808,967 tokens. Every
+leg booted at `max_num_seqs=16` with `disk` storage, resident scales `1,536,045,056 B`,
+one worker, and the engine plan line `KV auto-capped at 16 contexts`, `131072` KV pages
+(`16,777,216` KV tokens), `3968` shared snapshot slots, `limited by auto` (loaded
+80.11-80.18 GiB per rank). The post-pass KV gauges were absent from the rank-0 scrape
+(`null`), so the launch-log plan is the KV evidence. This sweep ran on `106b7add` with
+the initial exact-replay steady pass (see **Live sweep finding** above): the pass-1 fill
+evidence below remains valid, while the pass-2 rows are retracted.
+
+### Per-leg summary and safety
+
+| Cache | Result | Elapsed s | Aggregate hit rate | Misses | Evictions | Disk GiB | Min MemAvailable GiB | Max swap drop KiB | Below floor | Guard / trigger |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| 0 | ok | 3463.8 | n/a | 0 | 0 | 387.10 | 21.6719 | 4 | no | none |
+| 1GiB | ok | 2935.0 | 22.88% | 78,388,884 | 27,491,304 | 301.94 | 20.7587 | 4 | no | none |
+| 2GiB | ok | 2818.5 | 28.23% | 73,044,330 | 33,345,751 | 282.70 | 19.7685 | 4 | no | none |
+| 4GiB | ok | 2655.2 | 34.89% | 66,187,059 | 33,369,642 | 255.51 | 17.7107 | 0 | no | none |
+| 8GiB | ok | 2476.9 | 42.82% | 58,122,967 | 21,920,595 | 223.19 | 13.7984 | 4 | no | none |
+| 11GiB | failed (pass 1 prompt 882/1536) | n/a | n/a | n/a | n/a | n/a | 10.8685 | 1612 | no | node-34 `swap_growth` 16,749,020 -> 16,747,408 KiB |
+| 12GiB | ok | 2380.0 | 46.66% | 54,266,052 | 8,692,569 | 208.57 | 9.8822 | 32 | no | none |
+
+Production floor was 8.1469 GiB on every host; no rank crossed it and no earlyoom/Cgroup
+OOM fired. The 12 GiB leg's per-rank minima were 9.8822 GiB (node-31), 10.3623 GiB
+(node-32), 10.1760 GiB (node-33) and 10.3227 GiB (node-34). The totals above include
+the retracted pass 2; the fill-pass table below is the cache-sizing evidence.
+
+### Fill pass (pass 1, cold working-set evidence)
+
+| Cache | Hit rate | Delta vs 0 (pp) | Gain/GiB (pp) | Hits | Misses | Miss/prompt tok | Evictions | Resident / capacity rows | Disk reads | Disk GiB | Wait s | IOPS | MiB/s | Mean / p95 latency ms | Prompt tok/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 | n/a* | n/a | n/a | n/a* | n/a* | n/a* | 0 | 0 / 0 | 100,673,332 | 386.1770 | 4587.220 | 29,176.4 | 114.60 | 31,988.2 / 37,067.0 | 2,812 |
+| 1GiB | 22.878% | +22.878 | 22.88 | 23,209,391 | 78,239,830 | 8.062 | 27,460,530 | 3,712,140 / 3,712,140 | 78,626,751 | 301.3671 | 3566.292 | 26,881.0 | 105.50 | 27,254.7 / 31,856.7 | 3,318 |
+| 2GiB | 28.208% | +28.208 | 14.10 | 28,621,498 | 72,844,495 | 7.506 | 33,277,425 | 7,546,928 / 7,546,928 | 73,571,377 | 281.9187 | 3336.178 | 26,214.6 | 102.86 | 26,243.2 / 30,243.4 | 3,458 |
+| 4GiB | 34.868% | +34.868 | 8.72 | 35,381,963 | 66,091,583 | 6.810 | 33,329,148 | 15,216,512 / 15,216,512 | 66,607,118 | 255.1500 | 3018.723 | 25,170.6 | 98.73 | 24,996.8 / 29,361.7 | 3,667 |
+| 8GiB | 42.763% | +42.763 | 5.35 | 43,368,228 | 58,047,714 | 5.981 | 21,879,807 | 30,541,370 / 30,555,688 | 58,209,933 | 222.9049 | 2677.968 | 23,587.0 | 92.49 | 23,354.1 / 28,478.8 | 3,932 |
+| 12GiB | 46.533% | +46.533 | 3.88 | 47,203,699 | 54,238,077 | 5.589 | 8,672,143 | 44,631,943 / 45,894,856 | 54,442,905 | 208.4440 | 2496.125 | 22,961.2 | 90.02 | 22,550.1 / 27,422.1 | 4,093 |
+
+\* At cache size 0 the row cache is disabled, so the engine exposes zero hit/miss counters
+and no hit rate (`n/a`); `compare` normalizes that baseline to 0% for `Delta` and gain/GiB.
+The 11 GiB leg failed during fill and has no pass row.
+
+### Steady pass (pass 2), retracted (prefix-cache-served)
+
+| Cache | Elapsed s | Hit rate | Hits | Misses | Miss/prompt tok | Disk reads | Disk GiB | Mean latency ms | Prompt tok/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 13.31 | n/a* | n/a* | n/a* | n/a* | 241,151 | 0.9226 | 598.3 | 60,792 |
+| 1GiB | 10.05 | 25.485% | 50,978 | 149,054 | 0.184 | 148,493 | 0.5679 | 587.5 | 80,492 |
+| 2GiB | 11.98 | 35.216% | 108,629 | 199,835 | 0.247 | 204,858 | 0.7843 | 670.2 | 67,520 |
+| 4GiB | 8.95 | 47.362% | 85,906 | 95,476 | 0.118 | 95,186 | 0.3638 | 552.9 | 90,422 |
+| 8GiB | 8.99 | 68.027% | 160,108 | 75,253 | 0.093 | 75,080 | 0.2868 | 574.8 | 90,011 |
+| 12GiB | 8.92 | 90.329% | 261,294 | 27,975 | 0.035 | 33,758 | 0.1288 | 627.3 | 90,688 |
+
+The steady pass replayed the exact fill prompt texts, so the engine's prefix/snapshot cache
+served it in 8.9-13.3 s with only 0.13-0.92 GiB of disk reads (versus 386.18 GiB in the
+0-cache fill pass), at 0.22-0.38 lookups per prompt token versus 10.37-10.46 in fill.
+These pass-2 numbers are retracted as invalid; the warm-replay protocol now in this
+document postdates the run. Pass 1 is the cache-sizing evidence.
+
+### 11 GiB failure and comparison
+
+The 11 GiB leg failed during pass 1 at prompt 882/1536 (20:47:57Z) because the live swap
+guard triggered on `node-34`: `swap_growth base_SwapFree_kB=16749020
+now_SwapFree_kB=16747408` (1,612 KiB, above the 1 MiB trigger). MemAvailable never crossed
+the production floor (minimum 10.8685 GiB; per-rank minima 10.87 / 11.25 / 11.18 /
+11.24 GiB), and earlyoom did not fire; the guard's `sparkrun stop` ended the boot. The
+receipt records `ok=false` and `guard_triggered=true`. Because the guard fired and the leg
+is incomplete, 11 GiB is recorded as failed, not as a valid curve point or ship basis.
+
+`engram-cache-profile.py compare` with the current lookup guard marks every pass-2 row in
+this run `INVALID` (0.22-0.38 lookups/prompt token, 0.021x-0.036x fill coverage) and exits
+1, consistent with the retraction above. Every pass-1 fill row is valid (`10.37-10.46`
+lookups/token), schedule checksums and per-pass tokenization hashes match across legs, and
+the cache0 baseline is normalized to 0% for `Delta` and gain/GiB. The failed `cache11g`
+leg (`ok=false`) also rejects the all-seven glob as designed.
+
+### Ship decision and provenance
+
+**12 GiB is supported and shipped.** The 12 GiB leg completed cleanly with minimum
+MemAvailable 9.8822 GiB (1.74 GiB above the 8.1469 GiB production floor), worst swap drop
+32 KiB (no trigger), no earlyoom/OOM, KV auto-capped at 16 contexts / 131072 pages, and
+fill hit rate 46.533%, cutting fill-pass disk reads from 386.18 GiB at 0 cache to
+208.44 GiB (-46.0%). The fill hit-rate curve is monotonic with diminishing marginal gain:
+22.878%, 28.208%, 34.868%, 42.763% and 46.533% at 1, 2, 4, 8 and 12 GiB (22.88, 14.10,
+8.72, 5.35 and 3.88 pp/GiB). The recipe now sets
+`embedding_table_cache_size: 12GiB`.
+
+Receipts: `head:~/benchmarks/flare-engram-cache/receipts-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache{0,1,2,4,8,11,12}g/`
+(`engram-cache-profile.json`, `engram-cache-profile.pass{1,2}-{before,after}.prom`,
+`launch.log`, `docker-*.log`, `run.log`; the failed cache11g leg also keeps its
+`mem-series-*.csv` and stop-trigger copy). Sweep log:
+`head:~/benchmarks/flare-engram-cache/receipts-20261220/sweep.log`; per-leg logs:
+`head:~/benchmarks/flare-engram-cache/receipts-20261220/logs/`. The scheduler was left
+paused with zero active leases/fences, and all four hosts finished with no containers or
+leftover guard/sampler processes.

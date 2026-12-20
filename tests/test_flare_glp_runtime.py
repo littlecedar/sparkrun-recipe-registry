@@ -605,7 +605,7 @@ class RecipeMigrationTests(unittest.TestCase):
         for key in (
             "tensor_parallel: 4",
             "embedding_table_storage: disk",
-            "embedding_table_cache_size: 1GiB",
+            "embedding_table_cache_size: 12GiB",
             "embedding_table_resident_scales: true",
             "embedding_table_workers: 1",
             "max_num_seqs: 16",
