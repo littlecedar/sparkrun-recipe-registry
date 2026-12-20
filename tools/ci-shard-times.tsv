@@ -52,6 +52,7 @@ ms	tests	kind	unit
 29161	4	class	tests.test_engine_exit_capture.FailClosed
 21102	3	class	tests.test_engine_exit_capture.LateAppearance
 20169	4	class	tests.test_engine_exit_capture.NegativeControls
+1039	6	module	tests.test_engram_cache_profile
 86	12	module	tests.test_ensure_sparkrun_plugins
 264	8	module	tests.test_ernie55_flashinfer_sparse_mod
 69	3	module	tests.test_executable_modes
