@@ -14,6 +14,8 @@ runtime: flare-glp
 executor: flare-glp-docker
 container: ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc
 distribution_config:
+  containers:
+    enabled: false
   models:
     entries:
       # Published TP=4 GLP core and steering vector; the top-level model is
@@ -76,22 +78,19 @@ defaults:
   prestaged: true
   roce_switch_only: true
   no_advertise: true
-  # Engram stays disk-backed; resident scales pin scales in host RAM per rank.
   embedding_table_storage: disk
   embedding_table_cache_size: 1GiB
-  embedding_table_resident_scales: true
-  embedding_table_workers: 4
-  max_num_seqs: 10
+  max_num_seqs: 32
   served_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214
   steered_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1214-Weightless
   steered_alpha: 1.0
   steering_param: steering_scale
   allow_alpha_override: true
   max_body_bytes: 134217728
-  proxy_startup_timeout: 180s
+  proxy_startup_timeout: 1800s
 readiness:
   # The proxy binds 8000 only after Helios loads all ranks and /v1/models
   # advertises steering_scale covering steered_alpha.
   inference: false
-  port_timeout_s: 600
-  health_timeout_s: 300
+  port_timeout_s: 3600
+  health_timeout_s: 1800
