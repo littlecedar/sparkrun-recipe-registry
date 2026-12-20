@@ -338,10 +338,13 @@ measured `df -B1` delta:
 | `reclaim-20261220-images-spark-3578` | `docker-images/spark-3578` | 63,549,440 |
 | `reclaim-20261220-images-spark-324e` | `docker-images/spark-324e` | 63,549,440 |
 
-Those ten rows total 304,237,899,776 bytes. `autofactory storage status` after the
-reclaim reported 304,237,899,776 unpaired bytes, no sentinel, measured pool use
-of 16,932,698,849,280 bytes against the unchanged 19,000,000,000,000-byte
-target, and `storage-budget.json` unchanged.
+Those ten rows total 304,237,899,776 bytes. `autofactory storage status` rechecks
+report 304,237,899,776 unpaired bytes across 2 models (11 rows), no sentinel,
+`pool_status: ok`, and measured pool use of 16,932,707,762,176 bytes against
+the unchanged 19,000,000,000,000-byte target, leaving 2,067,292,237,824 bytes
+of headroom; `storage-budget.json` is unchanged. Both unpaired bytes and model
+count clear the 110,091,566,076-byte request for
+`local-inference-lab/Qwen3.8-Flash-Next-NVFP4@c7905098299b9db92f4fa6814759be6e609632f7`.
 
 ---
 
