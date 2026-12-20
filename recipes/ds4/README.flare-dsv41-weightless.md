@@ -736,6 +736,19 @@ report's runs 2-5 paired means are 232.29 t/s for 1GiB and 229.48 t/s for 8GiB
 (a sign-inconsistent -1.21%), so the sweep finds no repeatable c10 gain above
 1GiB.
 
+An official non-GLP Flare baseline was measured the same day from the
+`spark-arena/recipe-registry` recipe (32 slots, `16GiB` embedding cache,
+upstream Hyperflare image/core). Its cold depth-0 `tg` C1/C2/C5/C10 was
+`68.93 / 101.07 / 157.19 / 182.27` t/s and warm was
+`71.81 / 104.02 / 168.69 / 248.32` t/s; depth-8192 C10 was `220.44` cold and
+`211.17` warm (`230.78` preheat); house scored `93` cold / `87` warm. It is
+baseline context, not a controlled GLP comparison: slots (32 vs 10), row cache
+(16GiB vs 1GiB), and upstream core/image differ. The run also dipped below the
+t28 12 GiB `MemAvailable` safety floor with no swap growth or OOM, and its
+probe returned `rc=9` for those safety rows only. Details and provenance are in
+[FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md)
+§Official non-GLP Flare baseline comparison.
+
 ## Production qualification gates
 
 A script exit code or successful HTTP response is not a production
