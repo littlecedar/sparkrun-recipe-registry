@@ -1,0 +1,83 @@
+recipe_version: "2"
+# DECLINED TOMBSTONE — not a runnable arm and never booted.
+#
+# Records the decline of update finding b7c095b62265 (D:newer-quantisation)
+# for Adolphsson/DeepSeek-V4.1-Flash-1214-UNCENSORED-Maya against
+# recipes/ds4/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml.
+# The finding proposed replacing the pinned model
+# deepseek-ai/DeepSeek-V4.1-Flash-1214 @
+# 1589ebaad349c28fa53ee02584ff0b48c1728522. Observed HF API head sha
+# 29702421ffc435cc7030c20acb444566eee8d1b8, lastModified
+# 2026-12-20T03:17:33Z, 0 downloads, license MIT. The repo is tagged
+# abliterated/uncensored/gguf and carries only README.md and .gitattributes
+# (no model weights or files); it is an abliterated GGUF derivative targeting
+# llama.cpp, not a newer quantisation of the pinned weights and not servable by
+# this arm's flare-glp runtime. See recipes/ds4/README.flare-dsv41-weightless.md
+# (Declined updates) and decline_reason below.
+#
+# The file exists only so the update census treats this repo as already triaged
+# (attic models are skipped) and to keep the finding's identity on record; do
+# not boot it.
+model: Adolphsson/DeepSeek-V4.1-Flash-1214-UNCENSORED-Maya
+model_revision: 29702421ffc435cc7030c20acb444566eee8d1b8
+# Placeholder runtime/container for a non-runnable archive; this arm's runtime
+# is flare-glp and cannot serve GGUF.
+container: lmsysorg/sglang:inkling-2-mini@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+decline_reason: >-
+  Decline finding b7c095b62265 (D:newer-quantisation); keep the pinned model
+  deepseek-ai/DeepSeek-V4.1-Flash-1214 @
+  1589ebaad349c28fa53ee02584ff0b48c1728522. The finding proposed replacing it
+  with Adolphsson/DeepSeek-V4.1-Flash-1214-UNCENSORED-Maya. The observed repo
+  (HF sha 29702421ffc435cc7030c20acb444566eee8d1b8, lastModified
+  2026-12-20T03:17:33Z, 0 downloads, license MIT) is tagged
+  abliterated/uncensored/gguf and carries only README.md and .gitattributes
+  (no model weights/files). It is an abliterated GGUF derivative targeting
+  llama.cpp, not a newer quantisation of the pinned weights and not servable by
+  this arm's flare-glp runtime. The recipe does not serve top-level model
+  weights (they come from
+  littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless @ 94496e4a… with the
+  msuiche GLP vector @ 6f87d6a0…), and changing top-level model/model_revision
+  would move the runtime-cache leaf and orphan /cache/runtime trust files and
+  plugin state (recipes/ds4/README.flare-dsv41-weightless.md lines 120-127,
+  567-575). The tombstone exists so the update census treats the repo as
+  known/triaged and must not be booted.
+
+description: >-
+  Declined tombstone for update finding b7c095b62265:
+  Adolphsson/DeepSeek-V4.1-Flash-1214-UNCENSORED-Maya. An abliterated GGUF
+  derivative targeting llama.cpp with no model weights in the repo, not a newer
+  quantisation of deepseek-ai/DeepSeek-V4.1-Flash-1214 @
+  1589ebaad349c28fa53ee02584ff0b48c1728522 and not servable by the flare-glp
+  runtime. Observed HF API sha 29702421ffc435cc7030c20acb444566eee8d1b8.
+  License MIT recorded. Not adopted; archival only.
+metadata:
+  model_url: https://huggingface.co/Adolphsson/DeepSeek-V4.1-Flash-1214-UNCENSORED-Maya
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  kv_dtype: bf16
+  tags: declined, abliterated, uncensored, gguf, no-weights, ds4, do-not-boot
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  served_model_name: Adolphsson/DeepSeek-V4.1-Flash-1214-UNCENSORED-Maya
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.45
+  max_model_len: 32768
+command: >
+  sglang serve
+  --model-path {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --tp-size {tensor_parallel}
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}

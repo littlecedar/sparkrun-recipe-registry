@@ -853,3 +853,29 @@ cores as a generic cleanup step. The preparation image's dependency check
 accepts only the verified `nvidia-cusparselt-cu13` 0.8.1 Linux ARM64 wheel-tag
 diagnostic; any unrelated dependency error remains fatal and must be fixed
 rather than bypassed.
+
+## Declined updates
+
+### Update finding `b7c095b62265` — `Adolphsson/DeepSeek-V4.1-Flash-1214-UNCENSORED-Maya` (declined 2026-12-20)
+
+The `D:newer-quantisation` finding proposes swapping this lane's pinned
+`deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522`
+on `zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` for
+`Adolphsson/DeepSeek-V4.1-Flash-1214-UNCENSORED-Maya`. It is **not adopted** —
+it is an abliterated GGUF derivative, not a newer quantisation of the pinned
+weights:
+
+| item | evidence |
+|---|---|
+| repository contents | observed HF API sha `29702421ffc435cc7030c20acb444566eee8d1b8`, lastModified 2026-12-20T03:17:33Z, 0 downloads. The repo is tagged `abliterated`, `uncensored`, and `gguf` and carries only `README.md` and `.gitattributes`, with no model weights or files. |
+| derivative, not a requantisation | an abliterated GGUF derivative targeting llama.cpp, not a newer quantisation of the pinned weights. |
+| runtime | the arm's `flare-glp` runtime cannot serve GGUF; the served core is the mxfp4 FLARE-GLP package from `littlecedar/DeepSeek-V4.1-Flash-1214-FLARE-Weightless@94496e4adea3256a4b9f873fb67c5539b202fe20` with the `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40` vector at `6f87d6a03d17a0adbb3cfdfb901d3d979d974fd2`. |
+| top-level identity | the recipe does not serve top-level model weights; top-level `model:` and `model_revision:` are the runtime-cache identity, and changing them would move the runtime-cache leaf and orphan `/cache/runtime` trust files and plugin state (see lines 120-127 and 567-575 above). |
+| license | MIT recorded. |
+
+`zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless.yaml` is unchanged and
+still pins `deepseek-ai/DeepSeek-V4.1-Flash-1214` at
+`1589ebaad349c28fa53ee02584ff0b48c1728522`. An archival tombstone at
+[`attic/ds4/zz-declined-adolphsson-deepseek-v4.1-flash-1214-uncensored-maya.yaml`](../../attic/ds4/zz-declined-adolphsson-deepseek-v4.1-flash-1214-uncensored-maya.yaml)
+records the declined repo so the update census skips it; it is not a runnable
+arm and must not be booted.
