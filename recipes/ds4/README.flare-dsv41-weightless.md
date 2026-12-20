@@ -406,6 +406,13 @@ from the configured cache on each host. Both published repositories are
 access-gated: accept their access terms for the HF account whose token the
 launch uses; do not bypass gating.
 
+The recipe keeps Engram disk-backed (`embedding_table_storage: disk`) with a
+`1GiB` row cache (`embedding_table_cache_size: 1GiB`), resident scales
+(`embedding_table_resident_scales: true`, about 1.4 GiB host RAM per rank), and
+four disk workers (`embedding_table_workers: 4`); prefetch remains at its
+engine default. The row-cache sweep retaining the `1GiB` cache is in
+[FLARE-ENGRAM-CACHE-IMPACT.md](FLARE-ENGRAM-CACHE-IMPACT.md).
+
 Render the recipe against the reserved hosts before starting containers, then
 launch it:
 
