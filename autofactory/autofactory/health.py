@@ -780,10 +780,10 @@ def resolver_candidates(
 ) -> list[dict[str, Any]]:
     """Anomalies the routine triage loop structurally cannot fix.
 
-    Four independent triggers: a tier-3 technical gate, an item stuck at a
-    working stage with no gate or live run, one repeated failure signature, and
-    one defect class failing several distinct items. The daemon computes every
-    key; the agent never supplies one.
+    Four independent triggers: a tier-3 technical gate, a blocked item stuck at
+    a working stage with no gate or live run, one repeated failure signature,
+    and one defect class failing several distinct items. The daemon computes
+    every key; the agent never supplies one.
     """
     ts = time.time() if now is None else float(now)
     items = db.list_items()
@@ -835,7 +835,10 @@ def resolver_candidates(
         gate.item_id for gate in gates
     }
     for item in items:
-        if item.status not in (ItemStatus.BLOCKED, ItemStatus.PARKED):
+        # PARKED is an explicit operator hold / attempt-bound review wait
+        # (waits.py reports it as parked_review under operator_hold) and is
+        # surfaced by parked_items(); waiting on a human is not a stuck item.
+        if item.status is not ItemStatus.BLOCKED:
             continue
         if item.stage.value not in _RESOLVER_WORKING_STAGES:
             continue
