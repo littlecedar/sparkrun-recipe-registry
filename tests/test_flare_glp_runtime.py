@@ -445,6 +445,20 @@ class GlpCommandTests(unittest.TestCase):
         self.assertIn("--embedding-table-resident-scales", flare)
         self.assertEqual(flag_value(flare, "--embedding-table-workers"), "1")
 
+    def test_embedding_table_cache_size_accepts_one_gib_steps(self):
+        for value in ("0", "1GiB", "2GiB", "3GiB", "4GiB", "5GiB", "6GiB", "7GiB",
+                      "8GiB", "9GiB", "10GiB", "11GiB", "12GiB", "13GiB", "14GiB",
+                      "15GiB", "16GiB"):
+            recipe = FakeRecipe(
+                defaults=glp_defaults(embedding_table_storage="disk",
+                                      embedding_table_cache_size=value),
+                mode="cluster",
+            )
+            _, _, flare, _ = parsed_supervisor(
+                self.runtime.generate_node_command(recipe, {}, "192.0.2.1", 4, 0)
+            )
+            self.assertEqual(flag_value(flare, "--embedding-table-cache-size"), value)
+
     def test_override_precedence_applies_to_storage_argv(self):
         recipe = FakeRecipe(defaults=glp_defaults(), mode="cluster")
         overrides = {"embedding_table_storage": "hybrid", "embedding_table_cache_size": "8GiB"}

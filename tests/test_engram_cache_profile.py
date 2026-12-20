@@ -5,9 +5,11 @@ Stdlib-only, like the rest of tools/ and tests/.
 """
 from __future__ import annotations
 
+import contextlib
 import gzip
 import hashlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -238,7 +240,7 @@ class RunProfileEndToEnd(unittest.TestCase):
         thread.start()
         return server, handler
 
-    def test_run_records_counters_and_prompt_identity(self):
+    def test_run_records_two_passes_and_prompt_identity(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             _shard, _meta, manifest_path, cache = build_fixture(tmp)
@@ -252,24 +254,33 @@ class RunProfileEndToEnd(unittest.TestCase):
                     "--metrics-url", base + "/metrics", "--out", str(out),
                     "--leg", "test", "--cache-size", "1GiB",
                     "--concurrency", "2", "--max-tokens", "4", "--timeout", "10",
-                    "--settle-s", "0",
+                    "--settle-s", "0", "--passes", "2",
+                    "--fill-prompts", "5", "--steady-prompts", "2",
                 ])
                 self.assertEqual(rc, 0)
                 result = json.loads(out.read_text())
                 self.assertTrue(result["ok"], result.get("error"))
-                self.assertEqual(result["prompts_used"], 5)
-                self.assertEqual(result["requests"]["batch_count"], 3)
-                self.assertEqual(result["summary"]["hits"], 5 * 17)
-                self.assertEqual(result["summary"]["misses"], 5 * 3)
-                self.assertEqual(result["summary"]["evictions"], 5)
+                self.assertEqual(result["requests"]["prompts_sent"], 7)
+                self.assertEqual([p["role"] for p in result["passes"]], ["fill", "steady"])
+                self.assertEqual([p["prompts"] for p in result["passes"]], [5, 2])
+                self.assertEqual(result["schedule"]["steady_indices"], [1, 3])
+                self.assertEqual(result["summary"]["hits"], 7 * 17)
+                self.assertEqual(result["summary"]["misses"], 7 * 3)
+                self.assertEqual(result["summary"]["evictions"], 7)
                 self.assertAlmostEqual(result["summary"]["hit_rate"], 17 / 20)
-                self.assertEqual(result["summary"]["disk_reads"], 10)
-                self.assertIsNotNone(result["requests"]["prompt_tokens_sha256"])
+                self.assertEqual(result["summary"]["disk_reads"], 14)
+                self.assertEqual(result["requests"]["completion_tokens_total"], 7)
+                self.assertIsNotNone(result["requests"]["latency_ms"]["p95_ms"])
                 manifest = json.loads(manifest_path.read_text())
                 expected = TOOL.load_prompt_cache(cache, manifest)
-                self.assertEqual(sorted(handler.posts), sorted(p["text"] for p in expected))
-                self.assertTrue((out.parent / "result.metrics-before.prom").is_file())
-                self.assertTrue((out.parent / "result.metrics-after.prom").is_file())
+                expected_posts = [p["text"] for p in expected] + [expected[1]["text"], expected[3]["text"]]
+                self.assertEqual(sorted(handler.posts), sorted(expected_posts))
+                self.assertNotEqual(result["passes"][0]["prompt_tokens_sha256"],
+                                    result["passes"][1]["prompt_tokens_sha256"])
+                self.assertNotEqual(result["passes"][0]["prompts_checksum"],
+                                    result["passes"][1]["prompts_checksum"])
+                self.assertTrue((out.parent / "result.pass1-before.prom").is_file())
+                self.assertTrue((out.parent / "result.pass2-after.prom").is_file())
             finally:
                 server.shutdown()
                 server.server_close()
@@ -287,6 +298,7 @@ class RunProfileEndToEnd(unittest.TestCase):
                     "--manifest", str(manifest_path), "--prompts-cache", str(cache),
                     "--metrics-url", base + "/metrics", "--out", str(out),
                     "--concurrency", "2", "--timeout", "5", "--settle-s", "0",
+                    "--fill-prompts", "5", "--steady-prompts", "2",
                 ])
                 self.assertNotEqual(rc, 0)
                 result = json.loads(out.read_text())
@@ -295,6 +307,90 @@ class RunProfileEndToEnd(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+
+class ScheduleAndSafety(unittest.TestCase):
+    def test_steady_indices_are_evenly_spaced_and_deterministic(self):
+        indices = TOOL.steady_indices(1536, 128)
+        self.assertEqual(len(indices), 128)
+        self.assertEqual(indices[0], 6)
+        self.assertEqual(indices[-1], 1530)
+        self.assertEqual(indices, sorted(set(indices)))
+        self.assertEqual(indices, TOOL.steady_indices(1536, 128))
+
+    def test_production_floor_formula_on_gb10(self):
+        # 121.69 GiB MemTotal host: min(2 GiB, total/32) + total/20 + 64 MiB.
+        total_kb = 127601213
+        floor_kib = TOOL.production_floor_kib(total_kb)
+        self.assertAlmostEqual(floor_kib / (1024 ** 2), 8.147, places=3)
+        self.assertLess(floor_kib, 8.16 * 1024 ** 2)
+        self.assertEqual(TOOL.parse_floor_per_host("rank-a:8542748,rank-b:8542748"),
+                         {"rank-a": 8542748, "rank-b": 8542748})
+
+    def test_mem_series_records_production_floor_swap_and_trigger(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "mem-series-rank-a.csv").write_text(
+                "ts_unix,MemTotal_kB,MemFree_kB,MemAvailable_kB,SwapFree_kB,SwapTotal_kB\n"
+                "1,127601213,1000000,9000000,1000,0\n"
+                "2,127601213,500000,8000000,900,0\n")
+            (root / "mem-stop-trigger-rank-a").write_text(
+                "low_mem ts=2 MemAvailable_kB=8000000 floor_kB=8542748")
+            floor = TOOL.production_floor_kib(127601213)
+            mem = TOOL.summarize_mem_series(str(root), floor_kib=floor)
+            self.assertEqual(mem["min_mem_available_gib"], 8000000 / 1024 ** 2)
+            self.assertEqual(mem["max_swap_drop_kib"], 100)
+            self.assertEqual(mem["min_production_floor_kib"], floor)
+            self.assertEqual(mem["floor_source"], "override")
+            self.assertTrue(mem["below_floor"])
+            self.assertTrue(mem["guard_triggered"])
+            self.assertIn("rank-a", mem["guard_triggers"])
+            disabled = TOOL.summarize_mem_series(str(root), floor_kib=0,
+                                                 below_floor_expected=True)
+            self.assertEqual(disabled["floor_source"], "disabled-below-floor-expected")
+            self.assertFalse(disabled["below_floor"])
+            self.assertTrue(disabled["below_production_floor"])
+
+    def test_compare_reports_marginal_hit_rate_and_rejects_mismatch(self):
+        def make_result(cache: str, rate: float, checksum: str, token_hash: str) -> dict:
+            return {
+                "ok": True, "leg": f"cache{cache}", "cache_size": cache,
+                "schedule": {"passes": 2, "fill_prompts": 5, "steady_prompts": 2,
+                             "fill_checksum": checksum, "steady_checksum": checksum},
+                "passes": [{
+                    "pass": 1, "role": "fill", "prompts": 5, "prompt_tokens_total": 100,
+                    "prompts_checksum": checksum, "prompt_tokens_sha256": token_hash,
+                    "prompt_tokens_per_s": 50.0,
+                    "latency_ms": {"mean_ms": 10.0},
+                    "summary": {
+                        "hits": 1, "misses": 1, "hit_rate": rate, "evictions": 0,
+                        "disk_reads": 1, "disk_gib": 0.1, "disk_wait_s": 0.1,
+                        "disk_iops": 10.0, "disk_mib_per_s": 5.0,
+                        "misses_per_prompt_token": 0.1,
+                        "row_cache_resident_rows_after": 10,
+                        "row_cache_capacity_rows_after": 100,
+                    },
+                }],
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            r0 = root / "r0.json"
+            r2 = root / "r2.json"
+            r0.write_text(json.dumps(make_result("0", 0.2, "c", "t")))
+            r2.write_text(json.dumps(make_result("2GiB", 0.5, "c", "t")))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(TOOL.compare_results([str(r0), str(r2)]), 0)
+            out = buf.getvalue()
+            self.assertIn("gain/GiB", out)
+            self.assertIn("0.1500", out)
+            bad = root / "bad.json"
+            bad.write_text(json.dumps(make_result("4GiB", 0.5, "other", "t")))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(TOOL.compare_results([str(r0), str(bad)]), 1)
+            self.assertIn("WARNING", buf.getvalue())
 
 
 if __name__ == "__main__":
