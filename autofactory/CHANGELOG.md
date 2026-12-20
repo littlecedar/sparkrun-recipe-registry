@@ -671,6 +671,10 @@ named in `AGENTS.md`; PATCH releases do not.
 - A `self-deploy` refusal for a live stage run is recorded in `self-deploy.json`. The gate returned
   before the state write, so the file stayed at the previous attempt's `attempting` and never named
   the refusal; it now records `refused` with the live run ids it named.
+- A parked item is no longer reported as a stuck resolver anomaly. `PARKED` is an explicit hold
+  (operator pause, resolver eviction or the support attempt bound) already surfaced by
+  `health.parked_items`; only a `BLOCKED` working-stage card with no pending gate or live run opens
+  a `stuck` case, so a deliberately parked card cannot keep spawning resolver work.
 - A re-pin card whose measurement group carries a pin but no `owner` — the shape promotion
   writes — measures its own pin again instead of failing `link_pin_mismatch`. Performance
   assessment and the ship gate's evidence block now treat a group as linked only when it names a
