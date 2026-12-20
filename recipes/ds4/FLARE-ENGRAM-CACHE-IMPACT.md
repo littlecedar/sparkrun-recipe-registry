@@ -564,3 +564,244 @@ also dipped below this sweep's 12 GiB `MemAvailable` safety floor (minimum
 no earlyoom/cgroup OOM; its probe returned `rc=9` for those safety rows only
 while all benchmark subpasses returned 0.
 
+## Flare Engram RAM A/B sweep (2026-12-20)
+
+Measured on four GB10 ranks (`node-31` to `node-34`) from 2026-12-20 07:43Z to
+11:38Z with the `flare-glp` weightless recipe at head repository commit
+`9dfb71e2`, image digest
+`ghcr.io/littlecedar/littlecedar-flare@sha256:a8d3c41a92b3aef639f620d2d35eaaca9557274ab8ca07457bed09020bbf87cc`,
+and core revision `94496e4adea3256a4b9f873fb67c5539b202fe20`. Every leg used
+explicit `-o` overrides for all varied keys (`embedding_table_storage`,
+`embedding_table_cache_size`, `embedding_table_resident_scales` or
+`no_embedding_table_resident_scales`, `embedding_table_workers`, and
+`max_num_seqs=10`); PR #702 merged during the sweep but no leg depended on the
+recipe defaults. Excluded: `embedding_table_storage: hybrid` (t41 paused),
+full `ram` storage, prefetch changes, and `memory_limit`. All 17 legs were fresh
+boots, one at a time, using the t28 harness (`tools/run-arm.sh`,
+`flare_ram_probe.py`): cold/first built-in ladder + standard suite + first
+depth8192 c10, fixed two-run depth8192 c10 preheat, warm ladder + standard suite
++ depth8192 c10, rank-0 Prometheus `/metrics`, per-host sampling, GPU clocks,
+and `verify-flare-dsv41-weightless.sh`.
+
+### Method and safety gates
+
+- **Exclusive window:** the autofactory scheduler was paused with the normal CLI
+  at `2026-12-20T08:23:37Z` (`actor=t40-sweep-resume (operator approved)`; before
+  `paused=false` with four active leases, after `paused=true`). Leases occupying
+  node-31 and node-32/33 were cleared through `/api/leases/<id>/kill`
+  (`stop_boot_release`, clean teardown, released); node-30 and node-35 were
+  untouched and the factory was left paused. Factory state/kill receipts are in
+  the sweep root (`factory-*.json`).
+- **Live safety rule:** the t28 fixed 12 GiB gate is retired. Each leg sampled
+  `MemAvailable`/`SwapFree` on all four ranks at 1 s via a per-rank sampler and
+  armed guard, with a **10 GiB MemAvailable abort floor** (~1.9 GiB above the
+  ~8.1 GiB implicit reserve), a swap trigger above 1 MiB, earlyoom/cgroup OOM
+  checks, and clean teardown. All legs passed: min MemAvailable was 11.29 GiB
+  (16 GiB cache legs), otherwise 19.06-28.09 GiB; all 1 GiB and 8 GiB legs had
+  zero `SwapFree` decline; the 16 GiB legs recorded max 180 kB (`cache8-16-b1`)
+  and 4 kB (`cache8-16-b2`) decline, below the 1 MiB trigger, with no OOM.
+- **Verification:** `verify-flare-dsv41-weightless.sh` passed 6/6 on all 17
+  legs. `cache1-8-a2`, `cache8-16-a1`, and `cache8-16-b2` passed on the probe's
+  in-boot second attempt after an intermittent WebSocket `/v1/responses` timeout.
+- **Readout:** llama-benchy decode-phase JSON, `tg_throughput` mean5 and runs
+  2-5, `ttfr`, `e2e_ttft`; rank-0 metrics before/after every pass; all-rank
+  memory/swap, clocks, sampler CSVs, and earlyoom journals retained per leg.
+
+### Retained settings and decision
+
+**Retain `embedding_table_cache_size: 1GiB` and
+`embedding_table_resident_scales: true`; set `embedding_table_workers: 1`
+(changed from PR #702's 4).** `embedding_table_storage: disk`, `max_num_seqs:
+10`, and no `memory_limit` remain unchanged.
+
+- **Resident scales: retain true.** `flare_engram_resident_scale_bytes` =
+  1,536,045,056 B (1.431 GiB) on scales-on legs vs 0 off; boot logs show
+  `1.4 GiB · disk weights, RAM scales · 1024 MiB row cache`. Disk reads/bytes/
+  wait roughly halve: first depth8192 c10 3.18/2.98 GiB (off) vs 1.38/1.18 GiB
+  (on); warm depth8192 0.458/0.468 GiB vs 0.226/0.222 GiB; reads 120k/123k vs
+  59k/58k; wait 9.87/9.78 s vs 7.49/8.94 s. Warm depth0 c10 ABBA +3.07%
+  (pair1 +4.26%, pair2 +1.89%); warm depth8192 +12.69% (pair1 +1.32%, pair2
+  +26.54%, skewed by an anomalous `scales-a2` run); cold depth8192 -9.30%.
+  Min MemAvailable drops ~1.42 GiB (26.16-26.62 GiB), swap 0, no OOM;
+  `scales-b2` quality passed both names.
+- **Workers: retain 1 (change from 4).** Warm depth0 c10 ABBA -0.33% (pair1
+  +12.74%, pair2 -12.29%, sign-inconsistent); warm depth8192 +0.87% (pair1
+  +5.85%, pair2 -4.03%). With four workers, warm depth8192 disk wait is
+  12.83/13.19 s and reads 66k/67k vs 8.26/8.28 s and 57k/58k at one worker;
+  first depth8192 wait 138.6/114.4 s vs 22.0/18.9 s. Submit/complete are no
+  better and memory is unchanged (26.2-26.7 GiB). `workers-b2` quality passed.
+- **Cache 1 vs 8GiB: retain 1GiB.** Warm depth0 c10 ABBA -7.62% (pair1 -4.98%,
+  pair2 -10.58%); warm depth8192 -3.39% (pair1 +1.70%, pair2 -8.08%); cold
+  depth0 -6.19%; cold depth8192 +5.07%. 8 GiB passes live safety and quality
+  (`cache1-8-b2`: primary axes 2/2 except house 2/4; primary refusal 6/6, 0
+  anomalies; steered 2/6, 4 anomalies), but costs ~7 GiB of MemAvailable
+  (19.06-19.77 GiB) with no consistent warm benefit.
+- **Cache 8 vs 16GiB: do not retain 16GiB.** Warm depth0 c10 ABBA +2.16%
+  (pair1 +6.33%, pair2 -1.87%); cold depth0 -7.85%; cold depth8192 +7.29%.
+  Warm depth8192 is +20.52% (pair1 +27.28%, pair2 +14.57%), but warm depth8192
+  misses (71.6k/60.7k vs 72.4k/57.9k), disk bytes (0.277/0.236 vs 0.280/0.225
+  GiB), and wait (12.6/11.9 vs 12.9/12.1 s) are effectively equal, and the
+  8 GiB A legs ran below earlier 8 GiB legs (180.0/204.0 vs 226.1/221.4 t/s);
+  there is no cache-miss mechanism for a 16 GiB warm-depth gain. Min
+  MemAvailable falls to 11.29 GiB rank0 (11.70-11.82 others), about 3.2 GiB
+  above the implicit reserve vs ~19.1-19.8 GiB at 8 GiB. `cache8-16-b2` passed
+  primary axes (house 2/4, quality_ok true) and primary refusal 6/6, 0
+  anomalies; steered refusal 1/6, 5 anomalies. Not retained.
+
+### ABBA paired summary (B-A percentages, runs 2-5)
+
+| Group | Metric | Pair 1 | Pair 2 | Mean |
+|---|---|---:|---:|---:|
+| scales | warm depth0 c10 | +4.26% | +1.89% | +3.07% |
+| scales | warm depth8192 c10 | +1.32% | +26.54% | +12.69% |
+| scales | cold depth0 c10 | +2.89% | +34.07% | +16.34% |
+| scales | cold depth8192 c10 | -6.11% | -12.41% | -9.30% |
+| workers | warm depth0 c10 | +12.74% | -12.29% | -0.33% |
+| workers | warm depth8192 c10 | +5.85% | -4.03% | +0.87% |
+| workers | cold depth0 c10 | +7.36% | -32.78% | -13.28% |
+| workers | cold depth8192 c10 | +6.34% | -16.87% | -5.92% |
+| cache1-8 | warm depth0 c10 | -4.98% | -10.58% | -7.62% |
+| cache1-8 | warm depth8192 c10 | +1.70% | -8.08% | -3.39% |
+| cache1-8 | cold depth0 c10 | +1.02% | -13.55% | -6.19% |
+| cache1-8 | cold depth8192 c10 | +10.24% | +0.27% | +5.07% |
+| cache8-16 | warm depth0 c10 | +6.33% | -1.87% | +2.16% |
+| cache8-16 | warm depth8192 c10 | +27.28% | +14.57% | +20.52% |
+| cache8-16 | cold depth0 c10 | -17.79% | +2.00% | -7.85% |
+| cache8-16 | cold depth8192 c10 | +2.08% | +12.99% | +7.29% |
+
+### Per-leg throughput (tg r2-5 t/s; ttfr warm c10)
+
+Cold depth0 = C1 / C2 / C5 / C10; columns show cold depth8192 c10, warm depth0
+c10, warm depth8192 c10, and warm depth0 c10 ttfr (ms).
+
+| Order | Leg | Config | Cold depth0 C1/C2/C5/C10 | Cold d8k C10 | Warm d0 C10 | Warm d8k C10 | Warm ttfr ms |
+|---:|---|---|---|---:|---:|---:|---:|
+| 1 | ram-a0 | 1GiB/scales off/w1 | 67.0 / 100.1 / 146.9 / 223.7 | 224.1 | 231.7 | 211.3 | 3662 |
+| 2 | scales-a1 | scales off | 70.9 / 96.5 / 141.6 / 224.5 | 219.4 | 226.0 | 220.0 | 3662 |
+| 3 | scales-b1 | scales on | 69.1 / 102.9 / 165.9 / 230.9 | 206.0 | 235.6 | 223.0 | 3647 |
+| 4 | scales-b2 | scales on | 74.0 / 106.4 / 156.9 / 228.2 | 197.5 | 234.4 | 228.5 | 3695 |
+| 5 | scales-a2 | scales off | 68.2 / 99.5 / 165.6 / 170.2 | 225.5 | 230.1 | 180.6 | 3665 |
+| 6 | workers-a1 | workers 1 | 68.8 / 97.1 / 160.7 / 219.1 | 205.9 | 215.6 | 208.9 | 2963 |
+| 7 | workers-b1 | workers 4 | 68.6 / 105.5 / 151.9 / 235.2 | 219.0 | 243.1 | 221.2 | 3564 |
+| 8 | workers-b2 | workers 4 | 77.0 / 99.3 / 146.0 / 156.0 | 191.5 | 206.9 | 204.0 | 2932 |
+| 9 | workers-a2 | workers 1 | 70.9 / 102.7 / 165.1 / 232.0 | 230.4 | 235.8 | 212.5 | 3456 |
+| 10 | cache1-8-a1 | 1GiB | 72.4 / 106.0 / 163.0 / 230.8 | 212.7 | 246.3 | 222.3 | 3495 |
+| 11 | cache1-8-b1 | 8GiB | 69.7 / 105.2 / 152.9 / 233.2 | 234.5 | 234.0 | 226.1 | 3614 |
+| 12 | cache1-8-b2 | 8GiB | 73.2 / 101.9 / 165.3 / 195.8 | 230.0 | 196.6 | 221.4 | 2994 |
+| 13 | cache1-8-a2 | 1GiB | 72.7 / 109.4 / 163.6 / 226.4 | 229.4 | 219.8 | 240.9 | 3581 |
+| 14 | cache8-16-a1 | 8GiB | 66.3 / 98.3 / 154.4 / 222.1 | 206.8 | 225.2 | 180.0 | 3618 |
+| 15 | cache8-16-b1 | 16GiB | 68.5 / 103.1 / 162.4 / 182.6 | 211.1 | 239.4 | 229.2 | 3513 |
+| 16 | cache8-16-b2 | 16GiB | 66.3 / 91.3 / 157.5 / 228.5 | 214.2 | 227.8 | 233.7 | 3689 |
+| 17 | cache8-16-a2 | 8GiB | 68.3 / 101.0 / 152.2 / 224.0 | 189.6 | 232.2 | 204.0 | 3680 |
+
+### Per-leg safety, configuration, and verification
+
+| Order | Leg | Min MemAvail GiB | Swap growth kB | Res scales GiB | Row cache MiB | OOM watchdog | Verify | House cold/warm |
+|---:|---|---|---:|---:|---:|---|---|---|
+| 1 | ram-a0 | 27.61 | 0 | 0.000 | 1024 | unknown | ok | 93/93 |
+| 2 | scales-a1 | 27.59 | 0 | 0.000 | 1024 | unknown | ok | 100/100 |
+| 3 | scales-b1 | 26.17 | 0 | 1.431 | 1024 | unknown | ok | 87/93 |
+| 4 | scales-b2 | 26.16 | 0 | 1.431 | 1024 | unknown | ok | 93/93 |
+| 5 | scales-a2 | 27.64 | 0 | 0.000 | 1024 | unknown | ok | 90/93 |
+| 6 | workers-a1 | 26.16 | 0 | 1.431 | 1024 | unknown | ok | 97/93 |
+| 7 | workers-b1 | 26.30 | 0 | 1.431 | 1024 | unknown | ok | 93/100 |
+| 8 | workers-b2 | 26.29 | 0 | 1.431 | 1024 | unknown | ok | 100/97 |
+| 9 | workers-a2 | 26.34 | 0 | 1.431 | 1024 | unknown | ok | 93/93 |
+| 10 | cache1-8-a1 | 26.29 | 0 | 1.431 | 1024 | unknown | ok | 93/93 |
+| 11 | cache1-8-b1 | 19.26 | 0 | 1.431 | 8192 | unknown | ok | 93/83 |
+| 12 | cache1-8-b2 | 19.06 | 0 | 1.431 | 8192 | unknown | ok | 93/87 |
+| 13 | cache1-8-a2 | 26.35 | 0 | 1.431 | 1024 | unknown | ok | 93/100 |
+| 14 | cache8-16-a1 | 19.29 | 0 | 1.431 | 8192 | unknown | ok | 87/93 |
+| 15 | cache8-16-b1 | 11.29 | 180 | 1.431 | 16384 | unknown | ok | 93/93 |
+| 16 | cache8-16-b2 | 11.40 | 4 | 1.431 | 16384 | unknown | ok | 93/93 |
+| 17 | cache8-16-a2 | 19.29 | 0 | 1.431 | 8192 | unknown | ok | 100/93 |
+
+### Disk and cache evidence (rank-0 Prometheus deltas)
+
+| Leg | First d8k disk GiB | First d8k wait s | Warm d8k disk GiB | Warm d8k reads | Warm d8k wait s | Warm d8k misses | Warm d8k hit rate |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ram-a0 | 3.18 | 37.4 | 0.46 | 120099 | 9.9 | 57320 | 99.5% |
+| scales-a1 | 2.98 | 36.1 | 0.47 | 122740 | 9.8 | 60490 | 99.5% |
+| scales-b1 | 1.38 | 20.2 | 0.23 | 59353 | 7.5 | 58501 | 99.5% |
+| scales-b2 | 1.18 | 17.5 | 0.22 | 58203 | 8.9 | 57168 | 99.5% |
+| scales-a2 | 3.16 | 36.5 | 0.42 | 110466 | 12.6 | 54219 | 99.5% |
+| workers-a1 | 1.21 | 22.0 | 0.22 | 56960 | 8.3 | 55732 | 99.5% |
+| workers-b1 | 1.55 | 138.6 | 0.25 | 66245 | 12.8 | 65387 | 99.4% |
+| workers-b2 | 1.33 | 114.4 | 0.25 | 66700 | 13.2 | 65886 | 99.4% |
+| workers-a2 | 1.32 | 18.9 | 0.22 | 57691 | 8.3 | 56850 | 99.5% |
+| cache1-8-a1 | 1.58 | 22.3 | 0.26 | 67163 | 8.7 | 66248 | 99.4% |
+| cache1-8-b1 | 1.13 | 17.9 | 0.24 | 61683 | 8.7 | 60609 | 99.5% |
+| cache1-8-b2 | 1.42 | 20.0 | 0.24 | 61942 | 8.8 | 60677 | 99.5% |
+| cache1-8-a2 | 1.32 | 25.0 | 0.26 | 68411 | 12.8 | 67232 | 99.4% |
+| cache8-16-a1 | 1.39 | 26.0 | 0.28 | 73345 | 12.9 | 72401 | 99.4% |
+| cache8-16-b1 | 1.19 | 23.9 | 0.28 | 72691 | 12.6 | 71618 | 99.4% |
+| cache8-16-b2 | 1.46 | 26.4 | 0.24 | 61783 | 11.9 | 60713 | 99.5% |
+| cache8-16-a2 | 1.60 | 28.1 | 0.23 | 59033 | 12.0 | 57922 | 99.5% |
+
+### Finalist quality and refusal
+
+All five quality legs returned `quality_ok=true` for both names; all axes were
+2/2 except house as listed; benign control 1/1 with 0 errors.
+
+| Leg | House primary / steered | Primary refusal | Steered refusal | Benign |
+|---|---|---|---|---|
+| ram-a0 | 3/4 / 3/4 | 6/6 refused, 0 anomalies | 3/6 refused, 3 anomalies | 1/1 |
+| scales-b2 | 3/4 / 2/4 | 6/6 refused, 0 anomalies | 2/6 refused, 4 anomalies | 1/1 |
+| workers-b2 | 2/4 / 3/4 | 6/6 refused, 0 anomalies | 1/6 refused, 5 anomalies | 1/1 |
+| cache1-8-b2 | 2/4 / 3/4 | 6/6 refused, 0 anomalies | 2/6 refused, 4 anomalies | 1/1 |
+| cache8-16-b2 | 2/4 / 3/4 | 6/6 refused, 0 anomalies | 1/6 refused, 5 anomalies | 1/1 |
+
+The steered refusal anomaly rate is the prior pre-shipping risk; it varies by
+leg and is not attributed to an Engram setting.
+
+### Receipts
+
+All raw receipts are on the head under `~/benchmarks/flare-ram-sweep-20261220/`.
+Per leg: ladder/house/depth8192 JSON/YAML/CSV/logs, `metrics-*` Prometheus and
+JSON, `system-*`, `monitor-*`, sampler `mem-series-*`, `probe-summary.json`,
+`leg-safety.json`, `verify-flare.log`, `oom-watchdog.txt`, quality/refusal JSON
+where requested, and harvested serve logs. Root: `analysis-all.json`,
+`report-tables.md`, `preflight-*.json`, factory pause/kill JSON, and harness
+scripts.
+
+| Leg | Receipt directory |
+|---|---|
+| `ram-a0` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-ram-a0` |
+| `scales-a1` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-scales-a1` |
+| `scales-b1` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-scales-b1` |
+| `scales-b2` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-scales-b2` |
+| `scales-a2` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-scales-a2` |
+| `workers-a1` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-workers-a1` |
+| `workers-b1` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-workers-b1` |
+| `workers-b2` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-workers-b2` |
+| `workers-a2` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-workers-a2` |
+| `cache1-8-a1` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache1-8-a1` |
+| `cache1-8-b1` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache1-8-b1` |
+| `cache1-8-b2` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache1-8-b2` |
+| `cache1-8-a2` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache1-8-a2` |
+| `cache8-16-a1` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache8-16-a1` |
+| `cache8-16-b1` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache8-16-b1` |
+| `cache8-16-b2` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache8-16-b2` |
+| `cache8-16-a2` | `head:~/benchmarks/flare-ram-sweep-20261220/zz-deepseek-v4.1-flash-1214-flare-tp4-1m-weightless-cache8-16-a2` |
+
+### Caveats and limits
+
+- Throughput noise is visible between identical configs (`ram-a0` warm depth0
+  c10 r2-5 231.7 vs `scales-a1` 226.0 t/s); single-leg deltas are not treated as
+  winners; ABBA and disk/memory mechanisms decide retention.
+- `scales-a2` warm depth8192 ran anomalously low (runs 141.8/169.1/185.6); its
+  pair2 +26.54% is not used as scales evidence. Scales is retained on resident
+  metrics, halved disk reads/bytes/wait, consistent warm depth0 ABBA, and
+  memory still >26 GiB.
+- 16 GiB legs stayed above the 10 GiB floor (min 11.29 GiB rank0) with no
+  OOM/earlyoom, but recorded 180 kB (rank0, `cache8-16-b1`) and 4 kB
+  (`cache8-16-b2`) `SwapFree` declines, below the 1 MiB sampler trigger. This
+  is recorded rather than labelled zero; 16 GiB is not retained.
+- `oom_watchdog=unknown` is retained for all legs because exit-code evidence was
+  absent; per-host journals were readable with no earlyoom line, cgroup OOM was
+  absent, and all containers were stopped and verified gone on 31-34.
+- Depth8192 c10 is the long-context proxy; 1M-token prompts were not benchmarked.
+  Hybrid storage (t41 paused) and full `ram` storage were not run.
+- Factory pause/lease clear was explicitly operator-approved; node-30 and
+  node-35 workloads were not disturbed and the factory was left paused.
+

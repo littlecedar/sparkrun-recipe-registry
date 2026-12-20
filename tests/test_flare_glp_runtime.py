@@ -199,7 +199,7 @@ def glp_defaults(**extra):
         "embedding_table_storage": "disk",
         "embedding_table_cache_size": "1GiB",
         "embedding_table_resident_scales": True,
-        "embedding_table_workers": 4,
+        "embedding_table_workers": 1,
         "max_num_seqs": 10,
         "served_model_name": PRIMARY,
         "steered_model_name": STEERED,
@@ -350,7 +350,7 @@ class GlpCommandTests(unittest.TestCase):
         self.assertEqual(flag_value(flare, "--embedding-table-storage"), "disk")
         self.assertEqual(flag_value(flare, "--embedding-table-cache-size"), "1GiB")
         self.assertIn("--embedding-table-resident-scales", flare)
-        self.assertEqual(flag_value(flare, "--embedding-table-workers"), "4")
+        self.assertEqual(flag_value(flare, "--embedding-table-workers"), "1")
         self.assertEqual(flag_value(flare, "--trust-store"), "/cache/runtime/flare/trust/trust.toml")
         self.assertEqual(flag_value(flare, "--publisher-keys"), "/cache/runtime/flare/trust/publisher.json")
         self.assertEqual(flag_value(flare, "--core-cache"), "/cache/runtime/flare/cores")
@@ -521,7 +521,7 @@ class RecipeMigrationTests(unittest.TestCase):
             "embedding_table_storage: disk",
             "embedding_table_cache_size: 1GiB",
             "embedding_table_resident_scales: true",
-            "embedding_table_workers: 4",
+            "embedding_table_workers: 1",
             "max_num_seqs: 10",
             "offline: true",
             "prestaged: true",
