@@ -185,6 +185,7 @@ class LogChannel:
         self._offsets_path = stem / f"{base}.offsets.json" if stem is not None else None
         self._claim_path = stem / f"{base}.owner" if stem is not None else None
         self._state_lock = threading.RLock()
+        self._heartbeat_lock = threading.Lock()
         self._offsets: dict[str, int] = {}
         self._source_state: dict[str, dict[str, Any]] = {}
         self._last_src = ""
@@ -241,12 +242,15 @@ class LogChannel:
         with self.lock:
             if self.state not in {"ended", "failed"}:
                 self.state = "ended"
+        # Write the terminal heartbeat before publishing ended_at, so a reader
+        # that waits for ended_at always observes the terminal frame.
+        self._write_heartbeat(terminal=f"killed: {reason}" if reason not in {"ended"} else "ended")
+        with self.lock:
             self._end_locked(reason)
         self._stop.set()
         self._boot_stop.set()
         self._attach.set()
         self._hb_stop.set()
-        self._write_heartbeat(terminal=f"killed: {reason}" if reason not in {"ended"} else "ended")
         self._release_claim()
 
     def _release_claim(self) -> None:
@@ -662,25 +666,26 @@ class LogChannel:
     def _write_heartbeat(self, *, terminal: str = "") -> None:
         if self.heartbeat_path is None:
             return
-        with self._state_lock:
-            if self._terminal_written:
-                return
+        with self._heartbeat_lock:
+            with self._state_lock:
+                if self._terminal_written:
+                    return
+                if terminal:
+                    self._terminal_written = True
+                    self._tail_override = terminal.split(":", 1)[0]
+            tail = self._tail_override if terminal else self._tail()
+            frame = self._heartbeat_frame(tail)
+            # state/tail describe this log channel, never the boot's liveness.
+            frame["state"] = self.state
             if terminal:
-                self._terminal_written = True
-                self._tail_override = terminal.split(":", 1)[0]
-        tail = self._tail_override if terminal else self._tail()
-        frame = self._heartbeat_frame(tail)
-        # state/tail describe this log channel, never the boot's liveness.
-        frame["state"] = self.state
-        if terminal:
-            frame["reason"] = terminal
-        self._flush_offsets(force=True)
-        line = json.dumps(frame, sort_keys=True) + "\n"
-        try:
-            with self.heartbeat_path.open("a", encoding="utf-8") as handle:
-                handle.write(line)
-        except OSError as exc:
-            logger.warning("channel %s heartbeat failed: %s", self.id, exc)
+                frame["reason"] = terminal
+            self._flush_offsets(force=True)
+            line = json.dumps(frame, sort_keys=True) + "\n"
+            try:
+                with self.heartbeat_path.open("a", encoding="utf-8") as handle:
+                    handle.write(line)
+            except OSError as exc:
+                logger.warning("channel %s heartbeat failed: %s", self.id, exc)
 
     def _heartbeat_loop(self) -> None:
         interval = max(0.2, float(getattr(self.cfg, "heartbeat_s", 60.0)))
@@ -723,9 +728,12 @@ class LogChannel:
             with self.lock:
                 if self.state not in {"ended", "failed"}:
                     self.state = "ended"
-                self._end_locked(self.fatal_line or self.state)
                 reason = self.state
+            # Write the terminal heartbeat before publishing ended_at, so a
+            # reader that waits for ended_at always sees the terminal frame.
             self._write_heartbeat(terminal="ended" if reason != "refused" else "refused")
+            with self.lock:
+                self._end_locked(self.fatal_line or self.state)
             self._release_claim()
 
     def _start_boot_sources(self) -> None:
